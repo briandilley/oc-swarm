@@ -50,7 +50,9 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         cat /proc/$(pgrep -f '[h]elper serve')/oom_score_adj; (cat /proc/self/oom_score_adj)";
     assert_eq!(helper.shell(marks).await.0, "200\n0\n0\n200\n");
     // Nobody hears that a command ended while it still runs, even without a supervisor.
-    let script = "sleep 1001 & setsid sleep 1002 & echo ready; sleep 1003; true";
+    // Not even if it keeps starting others.
+    let script = "sleep 1001 & setsid sleep 1002 & (while :; do sleep 0.01; done) & \
+        echo ready; sleep 1003; true";
     let mut command = helper.start(script).await;
     assert_eq!(
         reply(&mut command).await,

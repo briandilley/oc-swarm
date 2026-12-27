@@ -39,6 +39,7 @@ use tokio::{
     net::unix::pipe::{Receiver, Sender, pipe},
     signal::unix::{SignalKind, signal},
     sync::{Semaphore, mpsc},
+    task::yield_now,
     time::{Instant, sleep},
 };
 
@@ -418,8 +419,10 @@ fn processes() -> impl Iterator<Item = Pid> {
 }
 
 /// Ends a command that lost its supervisor, before anyone hears that it ended. Nothing adopts
-/// what it starts any more, so this finds only its descendants and its own group.
+/// what it starts any more, so this finds only its descendants and its own group. Gives up on
+/// one that starts others faster than this can stop them.
 async fn end_unsupervised(command: Pid) {
+    let deadline = Instant::now() + GRACE;
     let mut found = HashSet::new();
     // First stops them all, because those whose parent has ended can't be found.
     loop {
@@ -435,14 +438,18 @@ async fn end_unsupervised(command: Pid) {
                 let _ = kill_process(process, Signal::STOP);
             }
         }
-        if found.len() == before {
+        if found.len() == before || Instant::now() >= deadline {
             break;
         }
+        // Everything else in the helper goes on meanwhile.
+        yield_now().await;
     }
-    let deadline = Instant::now() + GRACE;
-    // Fails for those that are gone.
-    while !found.is_empty() && Instant::now() < deadline {
+    loop {
+        // At least once, however long that took. Fails for those that are gone.
         found.retain(|process| kill_process(*process, Signal::KILL).is_ok());
+        if found.is_empty() || Instant::now() >= deadline {
+            break;
+        }
         sleep(Duration::from_millis(10)).await;
     }
 }
