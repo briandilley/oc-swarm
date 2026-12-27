@@ -170,6 +170,14 @@ message Sandbox {
   // 1000 is one processor.
   uint32 cpu_millis = 8;
   uint32 memory_mb = 9;
+  // Present if it holds its owner's agent daemon instead of project code. It then
+  // has no machine, and the worker chooses the image.
+  Agent agent = 10;
+}
+
+message Agent {
+  // The AI services that it may reach, like in Network.
+  repeated string destinations = 1;
 }
 
 // The state of every sandbox on the server's list. Sent whenever it changes and

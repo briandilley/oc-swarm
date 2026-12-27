@@ -242,8 +242,16 @@ async fn relay(keeper: Arc<Keeper>, mut request: streams::Stream) {
     let Ok(open) = streams::read::<OpenSandbox>(&mut request).await else {
         return;
     };
+    let opened = async {
+        let (id, owner) = (&open.sandbox_id, &open.owner_id);
+        if open.agent {
+            keeper.open_agent(id, owner).await
+        } else {
+            keeper.open(id, owner).await
+        }
+    };
     let opened = tokio::select! {
-        opened = keeper.open(&open.sandbox_id, &open.owner_id) => opened,
+        opened = opened => opened,
         // The server says nothing more until it has our answer, so it gave up.
         _ = request.read_u8() => return,
     };

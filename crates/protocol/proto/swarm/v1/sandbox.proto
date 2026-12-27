@@ -16,6 +16,9 @@ message OpenSandbox {
   string sandbox_id = 1;
   // The worker checks this too.
   string owner_id = 2;
+  // Connects to the agent daemon in there instead of the helper. The stream then
+  // carries HTTP.
+  bool agent = 3;
 }
 
 message Opened {

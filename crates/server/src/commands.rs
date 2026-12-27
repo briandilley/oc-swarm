@@ -71,6 +71,7 @@ impl Sandboxes {
         let open = OpenSandbox {
             sandbox_id: id.to_string(),
             owner_id: by.user_id.to_string(),
+            agent: false,
         };
         let run = Run {
             command: vec!["sh".into(), "-c".into(), command.into()],

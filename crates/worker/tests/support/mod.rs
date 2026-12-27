@@ -9,6 +9,7 @@ use swarm_protocol::{
     v1::{HelperReply, HelperRequest, Run, helper_reply::Body, helper_request},
 };
 use swarm_worker::{
+    agents::Program,
     backend::{Backend, Spec},
     docker::Docker,
 };
@@ -25,6 +26,13 @@ pub fn spec(image: &str) -> Spec {
         image: image.into(),
         cpu_millis: 500,
         memory_mb: 128,
+    }
+}
+
+/// For tests without agent daemons.
+pub fn no_agents() -> Program {
+    Program {
+        folders: Vec::new(),
     }
 }
 

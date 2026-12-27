@@ -23,9 +23,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    agents::{self, Program},
     backend::{Backend, Condition, Failure, Found, Spec},
     budget::{Budget, Place},
-    links::Links,
+    links::{Links, NOT_RUNNING, Running},
     meter::Meter,
     network::Network,
 };
@@ -42,22 +43,18 @@ pub struct Keeper {
     network: Arc<Network>,
     links: Arc<Links>,
     wanted: watch::Sender<Option<Sandboxes>>,
-    /// The latest found running.
-    running: watch::Receiver<HashMap<String, Running>>,
     reports: watch::Receiver<SandboxReports>,
     _work: JoinSet<()>,
 }
 
-/// A running sandbox as its backend describes it, whatever the server says.
-#[derive(Clone)]
-struct Running {
-    owner: String,
-    backend: Arc<dyn Backend>,
-}
-
 impl Keeper {
     /// While `locked`, it stops everything and forgets what the server wanted.
-    pub fn start(backends: Backends, network: Network, locked: watch::Receiver<bool>) -> Self {
+    pub fn start(
+        backends: Backends,
+        network: Network,
+        locked: watch::Receiver<bool>,
+        daemon: Program,
+    ) -> Self {
         // Until the server's first list, nothing here is known to be unwanted.
         let (wanted, list) = watch::channel(None);
         let (sender, reports) = watch::channel(SandboxReports::default());
@@ -65,17 +62,23 @@ impl Keeper {
         let mut work = JoinSet::new();
         let meter = Meter::default();
         let network = Arc::new(network);
-        let links = Arc::new(Links::new(network.clone()));
+        let links = Arc::new(Links::new(network.clone(), running));
         for backend in backends.values() {
             work.spawn(meter.clone().measure(backend.clone()));
         }
-        let keep = Work::new(backends, meter, network.clone(), links.clone(), found);
+        let keep = Work::new(
+            backends,
+            meter,
+            network.clone(),
+            links.clone(),
+            found,
+            daemon,
+        );
         work.spawn(keep.keep(wanted.clone(), list, locked, sender));
         Self {
             network,
             links,
             wanted,
-            running,
             reports,
             _work: work,
         }
@@ -89,17 +92,27 @@ impl Keeper {
     /// Opens a stream to the helper in one person's running sandbox. Otherwise says
     /// why not, in words to show them.
     pub async fn open(&self, id: &str, owner: &str) -> Result<Stream, String> {
+        self.check(id, owner, false)?;
+        self.links.open(id).await
+    }
+
+    /// Opens a connection to one person's agent daemon.
+    pub async fn open_agent(&self, id: &str, owner: &str) -> Result<Stream, String> {
+        self.check(id, owner, true)?;
+        agents::connect(&self.links, id).await
+    }
+
+    fn check(&self, id: &str, owner: &str, agent: bool) -> Result<(), String> {
         let is_wanted = {
             let wanted = self.wanted.borrow();
             let mut sandboxes = wanted.iter().flat_map(|list| &list.sandboxes);
             sandboxes.any(|sandbox| sandbox.id == id && sandbox.wanted() == Wanted::Running)
         };
-        let running = self.running.borrow().get(id).cloned();
-        match running {
-            Some(running) if is_wanted && running.owner == owner => {
-                self.links.open(id, &*running.backend).await
+        match self.links.running(id) {
+            Some(running) if is_wanted && running.owner == owner && running.agent == agent => {
+                Ok(())
             }
-            _ => Err("This sandbox isn't running.".into()),
+            _ => Err(NOT_RUNNING.into()),
         }
     }
 
@@ -116,6 +129,9 @@ struct Work {
     links: Arc<Links>,
     /// Connecting to helpers.
     connecting: JoinSet<()>,
+    daemon: Program,
+    /// Each keeps one agent daemon running.
+    daemons: HashMap<String, JoinSet<()>>,
     jobs: JoinSet<Finished>,
     /// The job that is changing each sandbox right now.
     busy: HashMap<String, Job>,
@@ -164,6 +180,7 @@ impl Work {
         network: Arc<Network>,
         links: Arc<Links>,
         running: watch::Sender<HashMap<String, Running>>,
+        daemon: Program,
     ) -> Self {
         Self {
             backends,
@@ -171,6 +188,8 @@ impl Work {
             network,
             links,
             connecting: JoinSet::new(),
+            daemon,
+            daemons: HashMap::new(),
             jobs: JoinSet::new(),
             busy: HashMap::new(),
             next_job: 0,
@@ -227,6 +246,7 @@ impl Work {
 
     /// Drops everything it was doing, such as downloading an image.
     async fn interrupt(&mut self) {
+        self.daemons.clear();
         self.links.keep_only(&HashSet::new());
         self.connecting.shutdown().await;
         self.jobs.shutdown().await;
@@ -286,11 +306,19 @@ impl Work {
         while self.connecting.try_join_next().is_some() {}
         let running = self.running.borrow().clone();
         self.links.keep_only(&running.keys().cloned().collect());
-        for (id, Running { backend, .. }) in running {
-            if !self.links.is_connected(&id) {
+        self.daemons.retain(|id, _| running.contains_key(id));
+        for (id, Running { agent, .. }) in running {
+            if agent {
+                let (links, daemon) = (self.links.clone(), self.daemon.clone());
+                self.daemons.entry(id).or_insert_with_key(|id| {
+                    let mut work = JoinSet::new();
+                    work.spawn(agents::keep_running(links, id.clone(), daemon));
+                    work
+                });
+            } else if !self.links.is_connected(&id) {
                 let links = self.links.clone();
                 self.connecting.spawn(async move {
-                    if let Err(problem) = links.connect(&id, &*backend).await {
+                    if let Err(problem) = links.connect(&id).await {
                         tracing::warn!(sandbox = id, problem, "can't connect to a sandbox");
                     }
                 });
@@ -401,6 +429,7 @@ impl Work {
                 let found = Running {
                     owner: owner.clone(),
                     backend: backend.clone(),
+                    agent: sandbox.agent.is_some(),
                 };
                 running.insert(sandbox.id.clone(), found);
             }
@@ -466,7 +495,10 @@ impl Work {
                         id: sandbox.id,
                         owner: sandbox.owner_id,
                         machine: sandbox.machine_id,
-                        image: sandbox.image,
+                        image: match sandbox.agent {
+                            Some(_) => agents::IMAGE.into(),
+                            None => sandbox.image,
+                        },
                         cpu_millis: sandbox.cpu_millis,
                         memory_mb: sandbox.memory_mb,
                     };

@@ -31,7 +31,9 @@ done
 # The tests run the programs themselves.
 cargo build --workspace --locked
 ./crates/helper/build
-docker image inspect alpine:3.20 >/dev/null 2>&1 || docker pull -q alpine:3.20
+for image in alpine:3.20 node:24-alpine; do
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
+done
 cargo test --workspace --locked
 
 docker exec "$postgres" createdb -U postgres pages

@@ -6,12 +6,14 @@ use std::{
     collections::HashMap,
     io,
     net::{IpAddr, SocketAddr},
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use swarm_protocol::{
     address::is_public,
+    streams::Stream,
     v1::{Refused, Sandboxes},
 };
 use sysinfo::Networks;
@@ -35,6 +37,16 @@ const MAIL: u16 = 25;
 /// Each lookup keeps a thread busy, for a while even if nobody waits for it.
 const MOST_LOOKUPS: usize = 128;
 const MOST_LOOKUPS_EACH: usize = 16;
+
+/// A connection to what a program asked for.
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// Connects an agent daemon to what it can reach besides the internet, if a name
+/// belongs to that.
+pub type Inside = Box<
+    dyn FnOnce(&str) -> Option<Pin<Box<dyn Future<Output = Result<Stream, String>> + Send>>> + Send,
+>;
 
 pub struct Network {
     may_reach: fn(IpAddr) -> bool,
@@ -144,11 +156,17 @@ impl Network {
         let mut sandboxes = self.lock();
         let mut old = std::mem::take(&mut *sandboxes);
         let new = list.sandboxes.iter().map(|sandbox| {
-            let policy = policies.get(sandbox.machine_id.as_str());
+            let policy = match &sandbox.agent {
+                Some(agent) => Some(Arc::new(Policy {
+                    public: false,
+                    destinations: agent.destinations.clone(),
+                })),
+                None => policies.get(sandbox.machine_id.as_str()).cloned(),
+            };
             let known = old.remove(&sandbox.id).unwrap_or_default();
             let sandbox_now = Sandbox {
                 // Without one, nothing is allowed.
-                policy: policy.cloned().unwrap_or_default(),
+                policy: policy.unwrap_or_default(),
                 ..known
             };
             (sandbox.id.clone(), sandbox_now)
@@ -165,7 +183,12 @@ impl Network {
     }
 
     /// Handles one connection to the proxy in a sandbox. Nothing in it is trusted.
-    pub async fn serve(&self, sandbox: &str, mut client: impl AsyncRead + AsyncWrite + Unpin) {
+    pub async fn serve(
+        &self,
+        sandbox: &str,
+        mut client: impl AsyncRead + AsyncWrite + Unpin,
+        inside: Option<Inside>,
+    ) {
         let Ok(Ok(head)) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
             return;
         };
@@ -174,10 +197,17 @@ impl Network {
             Some(_) if place.is_err() => Err(Problem::Failed(
                 "This host has too many connections open. Try again shortly.".into(),
             )),
-            Some(request) => self
-                .connect(sandbox, &request)
-                .await
-                .map(|to| (request, to)),
+            Some(request) => {
+                let inside = inside.and_then(|inside| inside(&request.host.to_string()));
+                let to = match inside {
+                    Some(open) => open
+                        .await
+                        .map(|to| Box::new(to) as _)
+                        .map_err(Problem::Failed),
+                    None => self.connect(sandbox, &request).await,
+                };
+                to.map(|to| (request, to))
+            }
             None => Err(Problem::Unclear),
         };
         let (status, text) = match result {
@@ -188,7 +218,8 @@ impl Network {
                         client.write_all(ready).await?;
                         client.flush().await?;
                     }
-                    server.write_all(&request.first).await
+                    server.write_all(&request.first).await?;
+                    server.flush().await
                 };
                 if started.await.is_ok() {
                     let _ = copy_bidirectional(&mut client, &mut server).await;
@@ -218,7 +249,7 @@ impl Network {
         let _ = client.shutdown().await;
     }
 
-    async fn connect(&self, sandbox: &str, request: &Request) -> Result<TcpStream, Problem> {
+    async fn connect(&self, sandbox: &str, request: &Request) -> Result<Box<dyn Io>, Problem> {
         let Request { host, port, .. } = request;
         let destination = match port {
             80 | 443 => host.to_string(),
@@ -262,7 +293,7 @@ impl Network {
             found = true;
             if let Ok(Ok(server)) = timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {
                 let _ = server.set_nodelay(true);
-                return Ok(server);
+                return Ok(Box::new(server));
             }
         }
         if found {

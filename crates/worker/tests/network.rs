@@ -6,7 +6,7 @@ mod support;
 
 use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
 
-use support::{Helper, IMAGE, TestDocker, spec};
+use support::{Helper, IMAGE, TestDocker, no_agents, spec};
 use swarm_protocol::v1::{
     Machine, Network as Policy, Refused, Sandbox, Sandboxes, sandbox::Wanted,
 };
@@ -58,7 +58,12 @@ impl Home {
         let backend = Docker::new(&docker.host, vec![helpers.into()]);
         let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
         let (lock, unlocked) = watch::channel(false);
-        let keeper = Keeper::start(backends, Network::with_rule(100, may_reach), unlocked);
+        let keeper = Keeper::start(
+            backends,
+            Network::with_rule(100, may_reach),
+            unlocked,
+            no_agents(),
+        );
         let sandbox = spec(IMAGE);
         Self {
             docker,
@@ -79,6 +84,7 @@ impl Home {
             image: IMAGE.into(),
             cpu_millis: self.sandbox.cpu_millis,
             memory_mb: self.sandbox.memory_mb,
+            agent: None,
         };
         let policy = Policy {
             public,

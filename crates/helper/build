@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the sandbox helper for Linux, on any system, into target/sandbox. Pass
-# x86_64 or aarch64 to build for another processor than this computer's.
+# Builds the sandbox helper for Linux, on any system, into target/sandbox. Also gets
+# ripgrep, which agents use to search. Pass x86_64 or aarch64 to build for another
+# processor than this computer's.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -13,3 +14,24 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 cargo build --locked --quiet -p swarm-helper --profile helper --target "$target" --target-dir target
 mkdir -p target/sandbox
 cp "target/$target/helper/swarm-helper" "target/sandbox/swarm-helper-$arch"
+
+# Published by its author, and checked against what we tested.
+version=16.0.0
+case $arch in
+  x86_64) sum=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0 ;;
+  aarch64) sum=374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110 ;;
+esac
+name="ripgrep-$version-$target"
+archive="target/$name.tar.gz"
+if [ ! -f "$archive" ]; then
+  curl -fsSL -o "$archive.part" \
+    "https://github.com/BurntSushi/ripgrep/releases/download/$version/$name.tar.gz"
+  mv "$archive.part" "$archive"
+fi
+if command -v sha256sum >/dev/null; then check=sha256sum; else check="shasum -a 256"; fi
+echo "$sum  $archive" | $check -c - >/dev/null || {
+  rm -f "$archive"
+  echo "The downloaded ripgrep isn't the expected one. Try again." >&2
+  exit 1
+}
+tar -xzOf "$archive" "$name/rg" >"target/sandbox/rg-$arch"

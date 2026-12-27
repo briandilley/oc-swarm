@@ -35,6 +35,11 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     let greeting = helper.shell("echo hello; echo problem >&2; exit 3").await;
     assert_eq!(greeting, ("hello\n".into(), "problem\n".into(), 3));
 
+    let search = helper
+        .shell("echo needle > file && /.swarm/rg needle")
+        .await;
+    assert_eq!(search.0, "file:needle\n");
+
     let activity = async |id: &str| *backend.activity().await.unwrap().get(id).unwrap();
     let before = activity(id).await.unwrap();
     assert!(before.memory_bytes > 0 && before.memory_bytes < 128 << 20);

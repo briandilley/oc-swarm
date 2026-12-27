@@ -5,7 +5,7 @@ mod support;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use support::{Helper, IMAGE, TestDocker, spec};
+use support::{Helper, IMAGE, TestDocker, no_agents, spec};
 use swarm_protocol::v1::{
     Machine, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
 };
@@ -31,6 +31,7 @@ fn list(all: &[(&Spec, Wanted)]) -> Sandboxes {
         image: spec.image.clone(),
         cpu_millis: spec.cpu_millis,
         memory_mb: spec.memory_mb,
+        agent: None,
     };
     Sandboxes {
         sandboxes: all.iter().map(describe).collect(),
@@ -74,7 +75,12 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     };
     let (first, second) = (spec(IMAGE), spec(IMAGE));
     let (lock, locked) = watch::channel(false);
-    let keeper = Keeper::start(backends.clone(), Network::new(100), locked.clone());
+    let keeper = Keeper::start(
+        backends.clone(),
+        Network::new(100),
+        locked.clone(),
+        no_agents(),
+    );
     keeper.want(list(&[(&first, Wanted::Running)]));
     wait_for(&keeper, &first.id, Status::Running).await;
     let stream = keeper.open(&first.id, &first.owner).await.unwrap();
@@ -111,7 +117,7 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     // A worker that starts out locked doesn't need to hear from the server first.
     drop(keeper);
     lock.send_replace(true);
-    let _keeper = Keeper::start(backends, Network::new(100), locked);
+    let _keeper = Keeper::start(backends, Network::new(100), locked, no_agents());
     wait_until_stopped(&first.id).await;
 }
 
@@ -164,7 +170,7 @@ impl Backend for Stuck {
 async fn an_unwanted_sandbox_is_not_finished() {
     let backends = HashMap::from([("docker", Arc::new(Stuck) as Arc<dyn Backend>)]);
     let (_lock, unlocked) = watch::channel(false);
-    let keeper = Keeper::start(backends, Network::new(100), unlocked);
+    let keeper = Keeper::start(backends, Network::new(100), unlocked, no_agents());
     let sandbox = spec(IMAGE);
     for (wanted, status) in [
         (Wanted::Running, Status::Preparing),

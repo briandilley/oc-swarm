@@ -390,6 +390,7 @@ impl Sandboxes {
             image: row.image,
             cpu_millis: row.cpu_millis.unsigned_abs(),
             memory_mb: row.memory_mb.unsigned_abs(),
+            agent: None,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))

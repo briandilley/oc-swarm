@@ -20,6 +20,7 @@ use lock::{Lock, Record};
 use state::{Joining, State};
 use swarm_protocol::{address, v1};
 use swarm_worker::{
+    agents::Program,
     backend::Backend,
     docker::Docker,
     keeper::{Backends, Keeper, clear_out},
@@ -137,7 +138,12 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     let usage = Usage::measure();
     // Before connecting, because it stops everything if the host is locked.
     let network = Network::new(open_files::raise_limit() / 4);
-    let keeper = Arc::new(Keeper::start(backends(host), network, lock.watch()));
+    let keeper = Arc::new(Keeper::start(
+        backends(host),
+        network,
+        lock.watch(),
+        Program { folders: folders() },
+    ));
     let mut cleaning = JoinSet::new();
     for earlier in &state.settings.earlier_host_ids {
         cleaning.spawn(clear_out(backends(earlier), false));
@@ -196,15 +202,19 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn backends(host: &str) -> Backends {
+/// Where to find the programs that run in sandboxes.
+fn folders() -> Vec<PathBuf> {
     let folder = std::env::current_exe().unwrap_or_default();
     let folder = folder.parent().unwrap_or(Path::new("."));
-    let helpers = match std::env::var_os("SWARM_HELPER_DIR") {
+    match std::env::var_os("SWARM_HELPER_DIR") {
         Some(chosen) => vec![chosen.into()],
         // Next to the worker once installed, or where this project builds it.
         None => vec![folder.into(), folder.join("../sandbox")],
-    };
-    HashMap::from([("docker", Arc::new(Docker::new(host, helpers)) as _)])
+    }
+}
+
+fn backends(host: &str) -> Backends {
+    HashMap::from([("docker", Arc::new(Docker::new(host, folders())) as _)])
 }
 
 /// Tells the server what administrators can choose here.

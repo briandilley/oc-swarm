@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -12,18 +13,36 @@ use swarm_protocol::{
     streams::{self, CantOpen, End, Opener, Stream},
 };
 use tokio::{
-    sync::{self, Semaphore},
+    sync::{self, Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
 
-use crate::{backend::Backend, keeper::describe, network::Network};
+use crate::{
+    agents,
+    backend::Backend,
+    keeper::describe,
+    network::{Inside, Network},
+};
+
+pub const NOT_RUNNING: &str = "This sandbox isn't running.";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Links {
     network: Arc<Network>,
+    /// The latest found running.
+    running: watch::Receiver<HashMap<String, Running>>,
     links: Mutex<HashMap<String, Slot>>,
+}
+
+/// A running sandbox as its backend describes it, whatever the server says.
+#[derive(Clone)]
+pub struct Running {
+    pub owner: String,
+    pub backend: Arc<dyn Backend>,
+    /// Whether it holds an agent daemon.
+    pub agent: bool,
 }
 
 /// Locked while connecting, so that each sandbox gets one connection.
@@ -36,17 +55,37 @@ struct Link {
 }
 
 impl Links {
-    pub fn new(network: Arc<Network>) -> Self {
+    pub fn new(network: Arc<Network>, running: watch::Receiver<HashMap<String, Running>>) -> Self {
         Self {
             network,
+            running,
             links: Mutex::default(),
         }
     }
 
+    pub fn running(&self, id: &str) -> Option<Running> {
+        self.running.borrow().get(id).cloned()
+    }
+
+    /// Opens a stream to one person's running sandbox, for their agent. Boxed because
+    /// connecting an agent leads here again.
+    pub fn open_for(
+        self: Arc<Self>,
+        id: String,
+        owner: String,
+    ) -> Pin<Box<dyn Future<Output = Result<Stream, String>> + Send>> {
+        Box::pin(async move {
+            match self.running(&id) {
+                Some(sandbox) if sandbox.owner == owner && !sandbox.agent => self.open(&id).await,
+                _ => Err(NOT_RUNNING.into()),
+            }
+        })
+    }
+
     /// Opens a stream to a running sandbox's helper.
-    pub async fn open(&self, id: &str, backend: &dyn Backend) -> Result<Stream, String> {
+    pub async fn open(self: &Arc<Self>, id: &str) -> Result<Stream, String> {
         for _ in 0..2 {
-            match self.connect(id, backend).await?.open().await {
+            match self.connect(id).await?.open().await {
                 Ok(stream) => return Ok(stream),
                 Err(CantOpen::Busy) => {
                     return Err("This sandbox is doing too many things at once.".into());
@@ -60,7 +99,12 @@ impl Links {
 
     /// Connects to a running sandbox's helper, unless it already is. The sandbox can
     /// only reach the internet while connected.
-    pub async fn connect(&self, id: &str, backend: &dyn Backend) -> Result<Opener, String> {
+    pub async fn connect(self: &Arc<Self>, id: &str) -> Result<Opener, String> {
+        let Running {
+            owner,
+            backend,
+            agent,
+        } = self.running(id).ok_or(NOT_RUNNING)?;
         let slot = {
             let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
             links.entry(id.into()).or_default().clone()
@@ -77,13 +121,23 @@ impl Links {
         };
         let places = Arc::new(Semaphore::new(SANDBOX_CONNECTIONS));
         let (network, id) = (self.network.clone(), Arc::<str>::from(id));
+        // Weak, because this connection belongs to them.
+        let links = Arc::downgrade(self);
         let proxy = move |stream| {
             let (network, id) = (network.clone(), id.clone());
+            let links = links.clone();
+            let inside: Option<Inside> = agent.then(|| {
+                let owner = owner.clone();
+                Box::new(move |name: &str| {
+                    let id = name.strip_suffix(agents::SUFFIX)?;
+                    Some(links.upgrade()?.open_for(id.into(), owner))
+                }) as _
+            });
             // The helper should keep to this by itself, but may be hostile.
             let place = places.clone().try_acquire_owned();
             async move {
                 if place.is_ok() {
-                    network.serve(&id, stream).await;
+                    network.serve(&id, stream, inside).await;
                 }
             }
         };

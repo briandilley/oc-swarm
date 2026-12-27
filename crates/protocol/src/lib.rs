@@ -6,7 +6,7 @@ pub mod capacity;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";
@@ -26,6 +26,9 @@ pub const SANDBOX_CONNECTIONS: usize = 128;
 
 /// Where the helper offers its HTTP proxy, inside the sandbox only.
 pub const PROXY_PORT: u16 = 3128;
+
+/// Where agent daemons listen, inside their own containers only.
+pub const AGENT_PORT: u16 = 4096;
 
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/swarm.v1.rs"));

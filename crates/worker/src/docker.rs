@@ -189,12 +189,16 @@ impl Docker {
             Some("arm64") => "aarch64",
             other => return Err(anyhow!("unsupported processor {other:?}").into()),
         };
-        let name = format!("swarm-helper-{arch}");
-        let mut paths = self.helpers.iter().map(|folder| folder.join(&name));
-        let path = paths
-            .find(|path| path.exists())
-            .with_context(|| format!("can't find {name}. Set SWARM_HELPER_DIR to its folder"))?;
-        let helper = fs::read(&path).with_context(|| format!("can't read {}", path.display()))?;
+        let read = |name: String| {
+            let mut paths = self.helpers.iter().map(|folder| folder.join(&name));
+            let path = paths.find(|path| path.exists()).with_context(|| {
+                format!("can't find {name}. Set SWARM_HELPER_DIR to its folder")
+            })?;
+            fs::read(&path).with_context(|| format!("can't read {}", path.display()))
+        };
+        let helper = read(format!("swarm-helper-{arch}"))?;
+        // Agents search with it, and few images have it.
+        let search = read(format!("rg-{arch}"))?;
 
         let mut archive = tar::Builder::new(Vec::new());
         let mut add = |path: &str, owner: u64, contents: Option<&[u8]>| {
@@ -212,6 +216,7 @@ impl Docker {
         };
         add(".swarm/", 0, None)?;
         add(".swarm/helper", 0, Some(&helper))?;
+        add(".swarm/rg", 0, Some(&search))?;
         if new {
             add("workspace/", USER, None)?;
             add("home/agent/", USER, None)?;
