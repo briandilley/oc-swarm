@@ -2,14 +2,18 @@
 
 import type { OpenCode } from "@opencode/sdk/effect"
 import { AbsolutePath, Location, Session, SessionMessage, Workspace } from "@opencode/sdk/effect"
-import { Effect, Queue, Schedule, type Scope, Stream } from "effect"
+import { Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
+import { rm } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 import { type Changes, Starts } from "./changes"
 import { model } from "./connections"
-import { type Entry, type Question, type Settled, textID, toEntry } from "./entries"
+import { type Entry, type Question, type Settled, toEntry } from "./entries"
 import type { Guidances } from "./guidance"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
+import { type Writes, Writing } from "./writing"
 
 export type Prompt = {
   id: string
@@ -27,10 +31,19 @@ export type Stop = {
   prompts: string[]
 }
 
+export type Remove = {
+  /** Missing if it is already gone. */
+  sandbox: string | null
+}
+
 export type Line =
   | ({ session: string; n: number } & Entry)
-  /** More of a text that is still being written. Not kept. */
-  | { session: string; type: "more"; id: string; text: string }
+  /** Texts that are still being written. Not kept. */
+  | ({ session: string } & Writes)
+  /** The server has everything up to now. */
+  | { session: string; type: "synced" }
+  /** The server knows this session, but it isn't here any more. */
+  | { session: string; type: "lost" }
   /** OpenCode doesn't keep these, so they have no number. */
   | ({ session: string } & (Question | Settled))
   /** All that a session waits for. The server may still think there is more. */
@@ -46,6 +59,8 @@ const FOLDER = AbsolutePath.make("/workspace")
 /** How often stopping looks again for work that started in the meantime. */
 const MOST_STOPS = 5
 const LONGEST_WAIT = "2 seconds"
+/** Where OpenCode puts what is too long to show an agent, for a week. */
+const LONG_OUTPUTS = join(homedir(), ".local/share/opencode/tool-output")
 
 // The server's IDs, in the form that OpenCode expects.
 const sessionID = (id: string) => Session.ID.make(`ses_${id}`)
@@ -58,19 +73,43 @@ export class Sessions {
   private readonly helpers = new Map<string, string>()
   private readonly questions: Questions
   private readonly starts: Starts
+  private readonly writing: Writing
+  /** Those that change right now. */
+  private readonly locks = new Map<string, Semaphore.Semaphore>()
+  /** In case a prompt for one is still on its way. */
+  private readonly removed = new Set<string>()
 
   constructor(
     private readonly opencode: OpenCode.Interface,
     folder: string,
     private readonly guidances: Guidances,
+    private readonly redact: (text: string) => string,
     private readonly say: (message: string) => void,
   ) {
     this.starts = new Starts(folder)
+    this.writing = new Writing(opencode, (session, writes) => this.follower?.tell({ session, ...writes }))
     this.questions = new Questions(opencode, (session, event) => this.follower?.tell({ session, ...event }), say)
   }
 
   /** Has to run all the time, or nobody hears what agents ask. */
-  watch = () => Effect.all([this.questions.watch(), this.watchHelpers()], { concurrency: "unbounded", discard: true })
+  watch = () =>
+    Effect.all([this.questions.watch(), this.watchHelpers(), this.writing.watch()], {
+      concurrency: "unbounded",
+      discard: true,
+    })
+
+  /** Runs one of these at a time for each session. */
+  private alone = <A, E>(id: string, work: Effect.Effect<A, E>) => {
+    const lock = this.locks.get(id) ?? Semaphore.makeUnsafe(1)
+    this.locks.set(id, lock)
+    return lock.withPermit(work)
+  }
+
+  private find = (sessionID: Session.ID) =>
+    this.opencode.sessions.get({ sessionID }).pipe(
+      Effect.map((info) => info as Session.Info | undefined),
+      Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)),
+    )
 
   private watchHelpers = () =>
     Stream.runForEach(
@@ -122,14 +161,17 @@ export class Sessions {
    * has the session, for example because its files were lost.
    */
   prompt = (id: string, prompt: Prompt) =>
+    this.alone(
+      id,
+      Effect.suspend(() => (this.removed.has(id) ? Effect.succeed(false) : this.take(id, prompt))),
+    )
+
+  private take = (id: string, prompt: Prompt) =>
     Effect.gen({ self: this }, function* () {
       const { sessions, workspace } = this.opencode
       const session = sessionID(id)
       const chosen = model(prompt.connection, prompt.model)
-      const found = yield* sessions.get({ sessionID: session }).pipe(
-        Effect.map((info) => info as Session.Info | undefined),
-        Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)),
-      )
+      const found = yield* this.find(session)
       if (!found) {
         if (!prompt.first) return false
         yield* Effect.promise(() => this.starts.record(id, prompt.sandbox))
@@ -150,6 +192,43 @@ export class Sessions {
       return true
     })
 
+  /**
+   * Stops a session and deletes everything that this host has of it, except its sandbox.
+   * Can be repeated if it was interrupted.
+   */
+  remove = (id: string, { sandbox }: Remove) =>
+    this.alone(
+      id,
+      Effect.gen({ self: this }, function* () {
+        const { sessions, workspace } = this.opencode
+        const root = sessionID(id)
+        this.removed.add(id)
+        const found = yield* this.find(root)
+        // Each session has a sandbox of its own.
+        const own = found?.location.workspaceID?.slice("wrk_".length) ?? sandbox
+        if (found && own) yield* this.stop(id, { sandbox: own, prompts: [] })
+        if (found) yield* this.forgetOutputs(root)
+        yield* Effect.promise(() => this.starts.forget(id))
+        if (own) yield* Effect.promise(() => this.guidances.forget(own))
+        // Last, because it says what else there is.
+        if (found) yield* sessions.remove({ sessionID: root })
+        if (own) yield* workspace.destroy({ workspaceID: workspaceID(own) })
+      }),
+    )
+
+  /** OpenCode keeps these outside of the session, which only says where they are. */
+  private forgetOutputs = (root: Session.ID) =>
+    Effect.gen({ self: this }, function* () {
+      for (const sessionID of yield* this.tree(root))
+        yield* Stream.runForEach(this.opencode.experimental.session.log({ sessionID, follow: false }), (event) =>
+          Effect.promise(async () => {
+            if (!("data" in event)) return
+            for (const [, name = ""] of JSON.stringify(event.data).matchAll(/\/tool-output\/(tool_\w+)/g))
+              await rm(join(LONG_OUTPUTS, name), { force: true })
+          }),
+        )
+    })
+
   changes = (id: string, sandbox: string): Promise<Changes> => this.starts.changes(id, sandbox)
 
   /**
@@ -160,11 +239,7 @@ export class Sessions {
     Effect.gen({ self: this }, function* () {
       const { sessions, experimental } = this.opencode
       const root = sessionID(id)
-      const exists = yield* sessions.get({ sessionID: root }).pipe(
-        Effect.as(true),
-        Effect.catchTag("Session.NotFoundError", () => Effect.succeed(false)),
-      )
-      if (!exists) return prompts
+      if (!(yield* this.find(root))) return prompts
       const waiting = new Set((yield* sessions.inbox.list({ sessionID: root })).map((item) => String(item.id)))
       const missing: string[] = []
       for (const prompt of prompts) {
@@ -227,7 +302,7 @@ export class Sessions {
   /** Everything after these positions, and then whatever happens. */
   follow = (after: Positions, send: (line: Line) => Effect.Effect<void>): Effect.Effect<void, unknown, Scope.Scope> =>
     Effect.gen({ self: this }, function* () {
-      const { sessions, events, experimental } = this.opencode
+      const { experimental } = this.opencode
       const told = yield* Queue.unbounded<Line>()
       const followed = new Set<string>()
       const started: string[] = []
@@ -247,34 +322,26 @@ export class Sessions {
             const questions = this.questions.of(session)
             for (const event of [...this.questions.settledOf(session), ...questions]) tell({ session, ...event })
             tell({ session, type: "asking", ids: questions.map(({ id }) => id) })
+            tell({ session, ...this.writing.of(session) })
             this.tellHelping(sessionID(session))
           }
         }),
         () => Effect.sync(() => this.follower === follower && (this.follower = undefined)),
       )
 
-      const live = Stream.runForEach(events.subscribe(), (event) => {
-        if (event.type !== "session.text.delta" && event.type !== "session.reasoning.delta") return Effect.void
-        const id = event.data.sessionID.slice("ses_".length)
-        if (!followed.has(id)) return Effect.void
-        const type = event.type === "session.text.delta" ? "text" : "thinking"
-        return send({ session: id, type: "more", id: textID(type, event.data), text: event.data.delta })
-      })
       const tells = Effect.forever(Effect.flatMap(Queue.take(told), send))
       const log = (id: string) =>
         Stream.runForEach(
           experimental.session.log({ sessionID: sessionID(id), after: after[id] as never, follow: true }),
           (event) => {
-            const entry = "durable" in event && toEntry(event)
+            if (event.type === "log.synced") return send({ session: id, type: "synced" })
+            const entry = "durable" in event && toEntry(event, this.redact)
             return entry ? send({ session: id, n: event.durable.seq, ...entry }) : Effect.void
           },
         )
       for (const id of Object.keys(after)) {
-        const exists = yield* sessions.get({ sessionID: sessionID(id) }).pipe(
-          Effect.as(true),
-          Effect.catchTag("Session.NotFoundError", () => Effect.succeed(false)),
-        )
-        if (exists) follow(id)
+        if (yield* this.find(sessionID(id))) follow(id)
+        else tell({ session: id, type: after[id] ? "lost" : "synced" })
       }
       const logs = Effect.gen(function* () {
         while (true) {
@@ -285,6 +352,6 @@ export class Sessions {
           })
         }
       })
-      yield* Effect.all([live, logs, tells], { concurrency: "unbounded", discard: true })
+      yield* Effect.all([logs, tells], { concurrency: "unbounded", discard: true })
     })
 }

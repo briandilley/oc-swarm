@@ -12,6 +12,7 @@ mod name;
 mod password;
 mod people;
 mod providers;
+mod redact;
 mod repositories;
 mod sandboxes;
 mod sessions;

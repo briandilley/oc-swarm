@@ -72,9 +72,40 @@ it five seconds later.
 3. The daemon calls the model and runs its tools in the sandbox through the worker.
 4. The server follows the daemon's log. It saves every numbered entry, then passes it on
    to open pages. A page that reconnects asks for what comes after its last entry.
-5. The daemon stops when none of the user's sessions there were active for 15 minutes. It
+5. A text that is still being written isn't an entry yet. The daemon and the server keep it
+   in memory, so a page that opens in the middle shows what is there so far.
+6. The daemon stops when none of the user's sessions there were active for 15 minutes. It
    keeps the sessions, and the next prompt starts it again. It stays while an agent or one
    of its subagents works or waits for an answer.
+
+## How the server's copy stays complete
+
+- OpenCode numbers what happens in each session. When the server connects, it tells the
+  daemon the last number it saved for each, and the daemon continues from there. The
+  database refuses a number that it already has.
+- The daemon says when the server has caught up with a session. Until then, or while the
+  host is offline, the page says that there may be more if the agent wasn't finished.
+- If the host was away for so long that it locked itself, the agents that were working stop
+  when it is back. What they did until then is still copied.
+- If the daemon no longer has a session, that ends. The server's copy stays readable, and
+  says that its end may be missing if the agent was working.
+- The daemon takes out the AI keys it holds. The server does it again with all keys that the
+  owner saved, because it doesn't trust daemons. It holds back the end of an unfinished text
+  while that could be the start of a key.
+
+## How a session is deleted
+
+1. The server deletes its copy at once, has the worker delete the sandbox, and remembers
+   that the daemon still has its part.
+2. When the host is connected, the server starts the daemon if needed. Before the daemon
+   gets any keys, it stops the session's work and deletes it from OpenCode's database, with
+   its subagents, long outputs, starting point and guidance.
+3. The server forgets the session once the daemon confirms. If anything fails, it tries
+   again, also after a restart.
+4. If the daemon has no other sessions, the worker deletes the whole daemon instead.
+
+OpenCode's database can keep deleted text in unused parts of its file until it writes over
+them. Only the host's administrator could read that.
 
 ## How a session starts from a repository
 

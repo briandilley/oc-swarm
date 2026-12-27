@@ -125,7 +125,7 @@ impl Capacity {
         .await?;
         let agents: Vec<(Uuid, i32, i32)> = sqlx::query_as(
             "SELECT host_id, cpu_millis, memory_mb FROM agents a WHERE host_id = ANY($1)
-                 AND EXISTS (SELECT 1 FROM active_sessions WHERE agent_id = a.id)",
+                 AND id IN (SELECT id FROM active_agents)",
         )
         .bind(hosts)
         .fetch_all(change)

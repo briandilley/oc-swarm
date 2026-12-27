@@ -15,6 +15,7 @@ export class Swarm {
   private host = ""
   private service?: Server
   private gitHost?: Server
+  private worker?: { child: ChildProcess; env: Record<string, string> }
   /** Lets the AI service finish its reply. */
   finishReply = () => {}
   /** Lets the Git host answer. */
@@ -59,7 +60,19 @@ export class Swarm {
     joining.stdin?.end(`${code}\n`)
     const status = await new Promise((done) => joining.on("exit", done))
     if (status !== 0) throw new Error(`swarm-worker join failed with ${status}`)
-    this.run("swarm-worker", ["run"], env)
+    this.worker = { child: this.run("swarm-worker", ["run"], env), env }
+  }
+
+  /** Takes the host offline, as if someone pulled the plug. */
+  async stopWorker() {
+    const child = this.worker!.child
+    const ended = new Promise((done) => child.on("exit", done))
+    child.kill("SIGKILL")
+    await ended
+  }
+
+  startWorker() {
+    this.worker!.child = this.run("swarm-worker", ["run"], this.worker!.env)
   }
 
   /** An AI service that does what the prompt says. Each line is a command or a reply. */
@@ -68,7 +81,9 @@ export class Swarm {
       let body = ""
       for await (const part of request) body += part
       const { messages, tools } = JSON.parse(body)
-      const last = messages.findLastIndex((message: { role: string }) => message.role === "user")
+      // OpenCode has an agent go on in this way after its daemon ended.
+      const goesOn = (message: object) => JSON.stringify(message).includes("The server restarted while")
+      const last = messages.findLastIndex((message: { role: string }) => message.role === "user" && !goesOn(message))
       const done = messages.slice(last).filter((message: { role: string }) => message.role === "tool").length
       const { content } = messages[last]
       const lines = (typeof content === "string" ? content : content[0].text).split("\n")

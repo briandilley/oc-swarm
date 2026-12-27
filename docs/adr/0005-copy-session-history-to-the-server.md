@@ -11,6 +11,9 @@ expects, while users can read past sessions when a host is offline or lost.
 - Copying must resume after a disconnect without losing or duplicating history.
   Show when the server's copy is behind.
 - History written just before a disk failure may be lost if it was not copied.
-- The server's copy contains source snippets. Apply the transcript access,
-  redaction and audit rules, and include it in backups.
+- The server's copy contains source snippets. Only the session's owner can list,
+  read or delete it. Remove saved AI keys before keeping it, and include it in
+  backups.
+- Deleting a session removes the server's copy at once and the host's copy when
+  the host is connected. The server remembers what a host still has to delete.
 - Uncommitted files stay on the host. This copies conversation history only.

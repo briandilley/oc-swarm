@@ -13,11 +13,12 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::{Agents, Changes, Update, drop_prompts, lock_session},
-    hosts::lock_host_of_machine,
+    audit::{Action, Entry},
+    hosts::{Hosts, lock_host_of_machine},
     identity::SignedIn,
     name::Name,
     repositories::{Clones, Repository, STOPPED},
-    sandboxes::{Denied, Sandboxes},
+    sandboxes::{Denied, Sandboxes, want},
 };
 
 /// What an agent daemon may use.
@@ -67,6 +68,10 @@ pub struct Session {
     problem: Option<String>,
     /// Why it can never continue, if so.
     ended_because: Option<&'static str>,
+    /// Its machine is, so nothing new arrives.
+    offline: bool,
+    /// The agent may have done more than the server knows about.
+    behind: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -87,6 +92,7 @@ enum State {
 struct Row {
     id: Uuid,
     title: String,
+    agent_id: Option<Uuid>,
     machine_id: Option<Uuid>,
     machine_name: String,
     sandbox_id: Option<Uuid>,
@@ -103,7 +109,9 @@ struct Row {
     lost: bool,
     stopping: bool,
     waiting: bool,
+    sent: bool,
     asking: bool,
+    begun: bool,
     host_id: Option<Uuid>,
     agent_reported: Option<String>,
     agent_problem: Option<String>,
@@ -114,8 +122,11 @@ struct Row {
 
 const SESSION: &str = "SELECT s.*, host_id,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id) AS waiting,
+        EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent) AS sent,
         EXISTS (SELECT 1 FROM session_questions q
             WHERE q.session_id = s.id AND answer IS NULL) AS asking,
+        EXISTS (SELECT 1 FROM session_entries e
+            WHERE e.session_id = s.id AND source IS NOT NULL) AS begun,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem
     FROM sessions s LEFT JOIN agents a ON a.id = agent_id
@@ -140,9 +151,26 @@ impl Row {
         }
     }
 
-    fn describe(self, is_online: impl Fn(Uuid) -> bool) -> Session {
+    /// Whether the agent may have done something that nobody told the server yet.
+    fn is_behind(&self, online: bool, agents: &Agents) -> bool {
+        if online && (self.agent_id).is_some_and(|agent| agents.is_synced(agent, self.id)) {
+            return false;
+        }
+        // After the end of a turn there is hardly ever more. Only a command that the agent
+        // left in the background wakes it again.
+        let unfinished = self.working || self.helping || self.stopping;
+        if online {
+            unfinished && self.begun
+        } else {
+            unfinished || self.sent
+        }
+    }
+
+    fn describe(self, hosts: &Hosts, agents: &Agents) -> Session {
         let row = self;
         let ended_because = row.ended_because();
+        let online = row.host_id.is_some_and(|host| hosts.is_online(host));
+        let behind = row.is_behind(online, agents);
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
             _ if ended_because.is_some() => State::Idle,
@@ -160,7 +188,7 @@ impl Row {
         let problem = match state {
             State::Idle => None,
             State::NotCloned => Some(row.clone_problem),
-            _ if !row.host_id.is_some_and(is_online) => {
+            _ if !online => {
                 Some("This machine is offline. The session continues once it is back.".into())
             }
             _ if row.sandbox_wanted.as_deref() == Some("stopped") => {
@@ -186,6 +214,8 @@ impl Row {
             stopping: row.stopping,
             problem,
             ended_because,
+            offline: !online && ended_because.is_none(),
+            behind,
         }
     }
 }
@@ -243,9 +273,8 @@ impl Sessions {
             .bind(MOST_LISTED)
             .fetch_all(&self.pool)
             .await?;
-        let is_online = |host| self.sandboxes.hosts.is_online(host);
-        let sessions = rows.into_iter().map(|row| row.describe(is_online));
-        Ok(sessions.collect())
+        let describe = |row: Row| row.describe(&self.sandboxes.hosts, &self.agents);
+        Ok(rows.into_iter().map(describe).collect())
     }
 
     async fn find(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Row>> {
@@ -273,9 +302,8 @@ impl Sessions {
         .fetch_all(&self.pool)
         .await?;
         let row = self.find(of, id).await?;
-        let is_online = |host| self.sandboxes.hosts.is_online(host);
         Ok(row.map(|row| Shown {
-            session: row.describe(is_online),
+            session: row.describe(&self.sandboxes.hosts, &self.agents),
             waiting,
             answered,
         }))
@@ -456,13 +484,14 @@ impl Sessions {
 
     /// Ends what the agent does in one of the person's own sessions, and takes back the
     /// prompts it hasn't read. The session can go on with a new one.
-    pub async fn stop(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Result<(), Denied>> {
+    pub async fn stop(&self, by: &SignedIn, id: Uuid) -> anyhow::Result<Result<(), Denied>> {
         let Some(row) = self.find(by, id).await? else {
             return Ok(Err(Denied::Missing));
         };
         if let Some(reason) = row.ended_because() {
             return Ok(Denied::unavailable(reason));
         }
+        let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
         let unsent: Vec<String> = sqlx::query_scalar(
@@ -471,7 +500,7 @@ impl Sessions {
         .bind(id)
         .fetch_all(&mut *change)
         .await?;
-        let dropped = drop_prompts(&mut change, id, &unsent).await?;
+        let dropped = drop_prompts(&mut change, id, &unsent, &keys).await?;
         sqlx::query(
             "UPDATE sessions SET clone = 'failed', clone_problem = $2
              WHERE id = $1 AND clone = 'waiting'",
@@ -497,6 +526,76 @@ impl Sessions {
         self.agents.tell(id, dropped);
         self.look(&row).await?;
         Ok(Ok(()))
+    }
+
+    /// Deletes one of the person's own sessions, along with its sandbox. What its host has
+    /// goes once that is connected. Returns whether it existed.
+    pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
+        let mut change = self.pool.begin().await?;
+        let host: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM hosts WHERE id = (
+                 SELECT host_id FROM agents a JOIN sessions s ON agent_id = a.id
+                 WHERE s.id = $1 AND s.owner_id = $2
+             ) FOR UPDATE",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .fetch_optional(&mut *change)
+        .await?;
+        let deleted: Option<(Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
+            "DELETE FROM sessions WHERE id = $1 AND owner_id = $2
+             RETURNING agent_id, sandbox_id, machine_name",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .fetch_optional(&mut *change)
+        .await?;
+        let Some((agent, sandbox, machine)) = deleted else {
+            return Ok(false);
+        };
+        if let Some(agent) = agent {
+            // Its host deletes a daemon that has no other sessions, with all of its files.
+            let last = sqlx::query(
+                "DELETE FROM agents WHERE id = $1
+                     AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)",
+            )
+            .bind(agent)
+            .execute(&mut *change)
+            .await?;
+            if last.rows_affected() == 0 {
+                sqlx::query(
+                    "INSERT INTO deleted_sessions (id, agent_id, sandbox_id) VALUES ($1, $2, $3)",
+                )
+                .bind(id)
+                .bind(agent)
+                .bind(sandbox)
+                .execute(&mut *change)
+                .await?;
+            }
+        }
+        if let Some(sandbox) = sandbox {
+            let shared = sqlx::query("SELECT 1 FROM sessions WHERE sandbox_id = $1 LIMIT 1")
+                .bind(sandbox)
+                .fetch_optional(&mut *change)
+                .await?;
+            if shared.is_none() {
+                want(&mut change, sandbox, "deleted").await?;
+            }
+        }
+        // Without its title, which says what it was about.
+        Entry::new(Action::SessionDeleted)
+            .by(&by.username)
+            .detail(&format!("Machine {machine}"))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.clones.stop(id);
+        self.agents.forget(id);
+        if let Some(host) = host {
+            self.sandboxes.hosts.sync(host);
+            self.agents.look(host).await?;
+        }
+        Ok(true)
     }
 
     /// Lets the agent daemon of a session know at once that something waits for it.
@@ -589,11 +688,14 @@ impl Sessions {
         if self.find(of, id).await?.is_none() {
             return Ok(None);
         }
+        // Before reading what is saved, so that nothing falls in between.
+        let (writing, updates) = self.agents.watch(id);
         let follower = Follower {
             pool: self.pool.clone(),
+            agents: self.agents.clone(),
             session: id,
-            // Before reading what is saved, so that nothing falls in between.
-            updates: self.agents.watch(id),
+            updates,
+            writing: Some(writing),
             after,
             behind: true,
             ready: false,
@@ -605,8 +707,11 @@ impl Sessions {
 
 struct Follower {
     pool: PgPool,
+    agents: Agents,
     session: Uuid,
     updates: Receiver<Update>,
+    /// What was being written when the updates began. Follows what is saved.
+    writing: Option<Update>,
     after: i64,
     /// There may be more in the database.
     behind: bool,
@@ -632,6 +737,12 @@ impl Follower {
                 .fetch_all(&self.pool)
                 .await
                 .ok()?;
+                // Its owner may have deleted it just now.
+                sqlx::query("SELECT 1 FROM sessions WHERE id = $1")
+                    .bind(self.session)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()??;
                 self.behind = saved.len() as i64 == ENTRIES_AT_ONCE;
                 for (number, entry) in saved {
                     self.after = number;
@@ -640,6 +751,11 @@ impl Follower {
                 if !self.behind && !self.ready {
                     self.ready = true;
                     self.lines.push_back(line(None, json!({ "type": "ready" })));
+                }
+                if !self.behind
+                    && let Some(writing) = self.writing.take()
+                {
+                    self.lines.push_back(line(None, writing.entry));
                 }
                 continue;
             }
@@ -658,7 +774,11 @@ impl Follower {
                     }
                     self.lines.push_back(line(number, entry));
                 }
-                Err(RecvError::Lagged(_)) => self.behind = true,
+                Err(RecvError::Lagged(_)) => {
+                    let (writing, updates) = self.agents.watch(self.session);
+                    (self.writing, self.updates) = (Some(writing), updates);
+                    self.behind = true;
+                }
                 Err(RecvError::Closed) => return None,
             }
         }
@@ -679,8 +799,8 @@ async fn needs_agent(
     owner: Uuid,
 ) -> sqlx::Result<Option<(i32, i32)>> {
     let runs = sqlx::query(
-        "SELECT 1 FROM agents a JOIN active_sessions s ON agent_id = a.id
-         WHERE host_id = $1 AND owner_id = $2 LIMIT 1",
+        "SELECT 1 FROM agents WHERE host_id = $1 AND owner_id = $2
+             AND id IN (SELECT id FROM active_agents)",
     )
     .bind(host)
     .bind(owner)

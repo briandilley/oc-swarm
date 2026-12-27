@@ -1000,11 +1000,14 @@ async fn stop_all_on(
     .bind(because)
     .execute(&mut *change)
     .await?;
-    // Their agents wait for another prompt too, instead of starting again.
+    // Their agents wait for another prompt too, instead of starting again. Those that were
+    // working have to hear that, and still have to say what they did in the meantime.
     sqlx::query(
-        "UPDATE sessions SET working = false, helping = false,
+        "UPDATE sessions s SET working = false, helping = false,
+             stopping = stopping OR working OR helping OR EXISTS (
+                 SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent),
              active_at = least(active_at, now() - interval '1 day')
-         WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)",
+         WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost",
     )
     .bind(host)
     .execute(change)

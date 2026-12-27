@@ -32,7 +32,7 @@ pub const LONGEST_BODY: usize = 8 * LONGEST_PROMPT;
 pub fn router() -> Router<App> {
     Router::new()
         .route("/sessions", get(list).post(create))
-        .route("/sessions/{id}", get(show))
+        .route("/sessions/{id}", get(show).delete(delete))
         .route("/sessions/{id}/prompts", post(prompt))
         .route("/sessions/{id}/questions/{question}", post(answer))
         .route("/sessions/{id}/clone", post(clone_again))
@@ -171,6 +171,18 @@ async fn stop(
 ) -> Result<StatusCode, Problem> {
     sessions.stop(&by, id).await??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    if sessions.delete(&by, id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Problem::NOT_FOUND)
+    }
 }
 
 /// Not a `GET`, because it may start the agent daemon.

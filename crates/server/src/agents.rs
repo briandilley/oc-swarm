@@ -22,7 +22,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{ai::AiConnections, hosts::Hosts, providers::Service};
+use crate::{ai::AiConnections, hosts::Hosts, providers::Service, redact::Keys};
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Daemons say something every 5 seconds.
@@ -36,6 +36,9 @@ const LARGEST_CHANGES: usize = 32 * 1024 * 1024;
 const LONGEST_ID: usize = 200;
 /// How far a page may fall behind before it has to load the rest again.
 const MOST_WAITING: usize = 1024;
+/// Agents write one text at a time. These limits are for daemons that misbehave.
+const MOST_TEXTS: usize = 8;
+const LONGEST_TEXT: usize = 512 * 1024;
 
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
@@ -44,10 +47,82 @@ struct Inner {
     pool: PgPool,
     hosts: Hosts,
     ai: AiConnections,
-    /// The daemons it is connected to, and how to say that there is more to deliver.
-    followed: Mutex<HashMap<Uuid, Arc<Notify>>>,
-    /// Pages that show a session right now.
-    watched: Mutex<HashMap<Uuid, broadcast::Sender<Update>>>,
+    /// The daemons it is connected to.
+    followed: Mutex<HashMap<Uuid, Arc<Followed>>>,
+    /// Sessions that a page shows or an agent writes in right now.
+    live: Mutex<HashMap<Uuid, Live>>,
+}
+
+#[derive(Default)]
+struct Followed {
+    /// There is more to deliver.
+    more: Notify,
+    /// The sessions of which the database has everything that the daemon has.
+    synced: Mutex<HashSet<Uuid>>,
+}
+
+impl Followed {
+    fn is_synced(&self, session: Uuid) -> bool {
+        lock(&self.synced).contains(&session)
+    }
+}
+
+struct Live {
+    pages: broadcast::Sender<Update>,
+    /// What the agent hasn't finished writing, which isn't in the database.
+    texts: Vec<Text>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            pages: broadcast::channel(MOST_WAITING).0,
+            texts: Vec::new(),
+        }
+    }
+}
+
+impl Live {
+    fn writing(&self) -> Update {
+        let texts = self.texts.iter();
+        let texts: Vec<_> = texts
+            .map(|text| json!({ "id": text.id, "text": text.shown }))
+            .collect();
+        Update {
+            number: None,
+            entry: json!({ "type": "writing", "texts": texts }),
+        }
+    }
+}
+
+/// One that is still being written.
+struct Text {
+    id: String,
+    shown: String,
+    /// Could be the start of a key, so nobody sees it until more arrives.
+    held: String,
+}
+
+impl Text {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            shown: String::new(),
+            held: String::new(),
+        }
+    }
+
+    /// Returns what can be shown now.
+    fn add(&mut self, more: &str, keys: &Keys) -> String {
+        if self.shown.len() + more.len() > LONGEST_TEXT {
+            return String::new();
+        }
+        self.held.push_str(more);
+        let (clean, held) = keys.remove_so_far(&self.held);
+        self.held = held.to_owned();
+        self.shown.push_str(&clean);
+        clean
+    }
 }
 
 /// Something that just happened in a session.
@@ -109,17 +184,35 @@ impl Agents {
             hosts,
             ai,
             followed: Mutex::default(),
-            watched: Mutex::default(),
+            live: Mutex::default(),
         }))
     }
 
-    /// Everything that happens in a session from now on.
-    pub fn watch(&self, session: Uuid) -> broadcast::Receiver<Update> {
-        let mut watched = lock(&self.0.watched);
-        let updates = watched.entry(session);
-        updates
-            .or_insert_with(|| broadcast::channel(MOST_WAITING).0)
-            .subscribe()
+    /// What the agent writes in a session right now, and everything that happens after that.
+    pub fn watch(&self, session: Uuid) -> (Update, broadcast::Receiver<Update>) {
+        let mut live = lock(&self.0.live);
+        let live = live.entry(session).or_default();
+        (live.writing(), live.pages.subscribe())
+    }
+
+    /// Leaves everyone who follows a session. Delete it first.
+    pub fn forget(&self, session: Uuid) {
+        lock(&self.0.live).remove(&session);
+    }
+
+    /// What has to stay out of a person's sessions.
+    pub async fn keys(&self, owner: Uuid) -> anyhow::Result<Keys> {
+        let mut keys = Keys::default();
+        keys.add(self.0.ai.keys(owner).await?);
+        Ok(keys)
+    }
+
+    /// Whether the database has everything that an agent did in a session. Only certain
+    /// while its host is connected.
+    pub fn is_synced(&self, agent: Uuid, session: Uuid) -> bool {
+        let followed = lock(&self.0.followed);
+        let followed = followed.get(&agent);
+        followed.is_some_and(|followed| followed.is_synced(session))
     }
 
     /// Shows new entries on open pages. Save them first.
@@ -179,15 +272,15 @@ impl Agents {
         .await?;
         for agent in running {
             let mut followed = lock(&self.0.followed);
-            if let Some(more) = followed.get(&agent.id) {
-                more.notify_one();
+            if let Some(followed) = followed.get(&agent.id) {
+                followed.more.notify_one();
                 continue;
             }
-            let more = Arc::new(Notify::new());
-            followed.insert(agent.id, more.clone());
+            let new = Arc::new(Followed::default());
+            followed.insert(agent.id, new.clone());
             let inner = self.0.clone();
             tokio::spawn(async move {
-                if let Err(error) = inner.follow(&agent, &more).await {
+                if let Err(error) = inner.follow(&agent, &new).await {
                     let error = format!("{error:#}");
                     tracing::info!(agent = %agent.id, error, "lost an agent daemon");
                 }
@@ -200,9 +293,27 @@ impl Agents {
 
 impl Inner {
     /// Ends when the connection does. The next look connects again.
-    async fn follow(&self, agent: &Agent, more: &Notify) -> anyhow::Result<()> {
+    async fn follow(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
+        // Before it has any keys, so that nothing goes on in a deleted session.
+        self.delete(agent).await;
+        let deleting = async {
+            loop {
+                sleep(DELIVER_EVERY).await;
+                self.delete(agent).await;
+            }
+        };
+        tokio::select! {
+            ended = self.listen(agent, followed) => ended,
+            () = deleting => Ok(()),
+        }
+    }
+
+    async fn listen(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
+        // Those of connections that end in the meantime stay in here, because the agent may
+        // still repeat them.
+        let mut keys = Keys::default();
+        keys.add(self.ai.keys(agent.owner_id).await?);
         let mut sent = Needed::new();
-        self.send_connections(agent, &mut sent).await?;
         let positions: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT id, coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
              FROM sessions s WHERE agent_id = $1 AND NOT lost",
@@ -222,23 +333,69 @@ impl Inner {
                         return Ok(());
                     };
                     heard = Instant::now();
-                    self.receive(agent, &mut known, &line).await?;
+                    self.receive(agent, followed, &mut known, &keys, &line).await?;
                 }
-                () = more.notified() => self.deliver(agent, &mut sent).await?,
+                () = followed.more.notified() => {
+                    self.deliver(agent, followed, &mut keys, &mut sent).await?;
+                }
                 _ = deliver.tick() => {
                     if heard.elapsed() > SILENCE_TIMEOUT {
                         bail!("it stopped answering");
                     }
-                    self.deliver(agent, &mut sent).await?;
+                    self.deliver(agent, followed, &mut keys, &mut sent).await?;
                 }
             }
         }
     }
 
+    /// Has a daemon delete its part of sessions that are gone here. Those that fail stay
+    /// for the next time.
+    async fn delete(&self, agent: &Agent) {
+        let deleted = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
+            "SELECT id, sandbox_id FROM deleted_sessions WHERE agent_id = $1",
+        );
+        let deleted = deleted.bind(agent.id).fetch_all(&self.pool).await;
+        let mut done = false;
+        for (session, sandbox) in deleted.unwrap_or_default() {
+            match self.delete_one(agent, session, sandbox).await {
+                Ok(()) => done = true,
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(%session, error, "can't delete a session on its host yet");
+                }
+            }
+        }
+        if done {
+            // It may have run only for this.
+            self.hosts.sync(agent.host_id);
+        }
+    }
+
+    async fn delete_one(
+        &self,
+        agent: &Agent,
+        session: Uuid,
+        sandbox: Option<Uuid>,
+    ) -> anyhow::Result<()> {
+        let path = format!("sessions/{session}/remove");
+        let body = json!({ "sandbox": sandbox });
+        let status = self.ask(agent, &path, &body).await?.status();
+        if !status.is_success() {
+            bail!("it answered with {status}");
+        }
+        sqlx::query("DELETE FROM deleted_sessions WHERE id = $1")
+            .bind(session)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn receive(
         &self,
         agent: &Agent,
+        followed: &Followed,
         known: &mut HashSet<Uuid>,
+        keys: &Keys,
         line: &[u8],
     ) -> anyhow::Result<()> {
         let Ok(Value::Object(mut entry)) = serde_json::from_slice(line) else {
@@ -252,8 +409,9 @@ impl Inner {
         let Some(session) = session else {
             return Ok(());
         };
-        // It can only speak for its own sessions.
-        if !known.contains(&session) {
+        // It can only speak for its own sessions. Their owners may have deleted one since,
+        // which matters for what is kept outside of the database.
+        if !known.contains(&session) || entry.get("type") == Some(&json!("writing")) {
             let owned = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND agent_id = $2")
                 .bind(session)
                 .bind(agent.id)
@@ -265,7 +423,12 @@ impl Inner {
             known.insert(session);
         }
         let mut entry = Value::Object(entry);
-        clean(&mut entry);
+        // A key can be split between their parts, so these are cleaned as a whole.
+        if number.is_none() && (entry["type"] == "writing" || entry["type"] == "more") {
+            self.write(session, &entry, keys);
+            return Ok(());
+        }
+        keys.clean(&mut entry);
         let added = match (number, entry["type"].as_str().unwrap_or_default()) {
             (Some(number), _) => self.store(session, number, entry).await?,
             (None, "helping") => {
@@ -277,11 +440,14 @@ impl Inner {
                 Vec::new()
             }
             (None, "asks" | "settled" | "asking") => self.question(session, entry).await?,
-            // Parts of a text. All of it follows.
-            (None, "more") => vec![Update {
-                number: None,
-                entry,
-            }],
+            (None, "synced") => {
+                lock(&followed.synced).insert(session);
+                Vec::new()
+            }
+            (None, "lost") => {
+                self.lose(session).await?;
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         for update in added {
@@ -291,11 +457,60 @@ impl Inner {
     }
 
     fn tell(&self, session: Uuid, update: Update) {
-        let mut watched = lock(&self.watched);
-        if let Some(updates) = watched.get(&session)
-            && updates.send(update).is_err()
+        let mut all = lock(&self.live);
+        let Some(live) = all.get_mut(&session) else {
+            return;
+        };
+        // What was written until now is an entry by itself, or will never be finished.
+        match update.entry["type"].as_str() {
+            Some("text" | "thinking") => live.texts.retain(|text| update.entry["id"] != text.id),
+            Some("started" | "ended") => live.texts.clear(),
+            _ => {}
+        }
+        if live.pages.send(update).is_err() && live.texts.is_empty() {
+            all.remove(&session);
+        }
+    }
+
+    /// Keeps what an agent is writing, for pages that open before it is finished.
+    fn write(&self, session: Uuid, entry: &Value, keys: &Keys) {
+        let text =
+            |value: &Value, field: &str| value[field].as_str().unwrap_or_default().to_owned();
+        let mut all = lock(&self.live);
+        let update = if entry["type"] == "writing" {
+            let live = all.entry(session).or_default();
+            let texts = entry["texts"].as_array().into_iter().flatten();
+            let texts = texts.take(MOST_TEXTS).map(|one| {
+                let id = text(one, "id").chars().take(LONGEST_ID).collect::<String>();
+                let mut new = Text::new(keys.remove(&id));
+                new.add(&text(one, "text"), keys);
+                new
+            });
+            live.texts = texts.collect();
+            live.writing()
+        } else {
+            // It may have been finished just now.
+            let id = text(entry, "id");
+            let Some(live) = all.get_mut(&session) else {
+                return;
+            };
+            let Some(found) = live.texts.iter_mut().find(|text| text.id == id) else {
+                return;
+            };
+            let more = found.add(&text(entry, "text"), keys);
+            if more.is_empty() {
+                return;
+            }
+            Update {
+                number: None,
+                entry: json!({ "type": "more", "id": id, "text": more }),
+            }
+        };
+        if let Some(live) = all.get(&session)
+            && live.pages.send(update).is_err()
+            && live.texts.is_empty()
         {
-            watched.remove(&session);
+            all.remove(&session);
         }
     }
 
@@ -303,7 +518,9 @@ impl Inner {
     /// know its questions any more, so nobody can answer them.
     async fn question(&self, session: Uuid, entry: Value) -> sqlx::Result<Vec<Update>> {
         let mut change = self.pool.begin().await?;
-        lock_session(&mut change, session).await?;
+        if !lock_session(&mut change, session).await? {
+            return Ok(Vec::new());
+        }
         let id = entry["id"].as_str().unwrap_or_default().to_owned();
         let mut added = Vec::new();
         match entry["type"].as_str() {
@@ -390,7 +607,12 @@ impl Inner {
 
     /// Stops agents whose owners want that. Comes before anything newer is delivered, so
     /// doing it again can't stop more than they meant.
-    async fn deliver_stops(&self, agent: &Agent) -> anyhow::Result<()> {
+    async fn deliver_stops(
+        &self,
+        agent: &Agent,
+        followed: &Followed,
+        keys: &Keys,
+    ) -> anyhow::Result<()> {
         #[derive(serde::Deserialize)]
         struct Stopped {
             missing: Vec<String>,
@@ -404,6 +626,10 @@ impl Inner {
         .fetch_all(&self.pool)
         .await?;
         for (session, sandbox, prompts) in stopping {
+            // What happened before comes first.
+            if !followed.is_synced(session) {
+                continue;
+            }
             let body = json!({ "sandbox": sandbox, "prompts": prompts });
             let path = format!("sessions/{session}/stop");
             let answer = self.ask(agent, &path, &body).await?;
@@ -418,7 +644,7 @@ impl Inner {
                 .bind(session)
                 .execute(&mut *change)
                 .await?;
-            let dropped = drop_prompts(&mut change, session, &missing).await?;
+            let dropped = drop_prompts(&mut change, session, &missing, keys).await?;
             change.commit().await?;
             for update in dropped {
                 self.tell(session, update);
@@ -451,7 +677,13 @@ impl Inner {
 
     /// Sends the prompts whose sandboxes are ready. Until they come back as entries they
     /// are sent again, which the daemon notices.
-    async fn deliver(&self, agent: &Agent, sent: &mut Needed) -> anyhow::Result<()> {
+    async fn deliver(
+        &self,
+        agent: &Agent,
+        followed: &Followed,
+        keys: &mut Keys,
+        sent: &mut Needed,
+    ) -> anyhow::Result<()> {
         #[derive(sqlx::FromRow)]
         struct Waiting {
             id: String,
@@ -462,8 +694,9 @@ impl Inner {
             model: String,
             first: bool,
         }
+        keys.add(self.ai.keys(agent.owner_id).await?);
+        self.deliver_stops(agent, followed, keys).await?;
         self.send_connections(agent, sent).await?;
-        self.deliver_stops(agent).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.ai_connection_id, s.model,
@@ -499,37 +732,43 @@ impl Inner {
             let path = format!("sessions/{}/prompts", prompt.session_id);
             match self.ask(agent, &path, &body).await?.status() {
                 StatusCode::NO_CONTENT => {}
-                StatusCode::GONE => {
-                    let mut change = self.pool.begin().await?;
-                    sqlx::query("UPDATE sessions SET lost = true, working = false, helping = false WHERE id = $1")
-                        .bind(prompt.session_id)
-                        .execute(&mut *change)
-                        .await?;
-                    for query in [
-                        "DELETE FROM session_prompts WHERE session_id = $1",
-                        "DELETE FROM session_questions WHERE session_id = $1",
-                    ] {
-                        sqlx::query(query)
-                            .bind(prompt.session_id)
-                            .execute(&mut *change)
-                            .await?;
-                    }
-                    change.commit().await?;
-                }
+                StatusCode::GONE => self.lose(prompt.session_id).await?,
                 status => bail!("it answered a prompt with {status}"),
             }
         }
         Ok(())
     }
 
-    /// Gives the daemon exactly the keys that its active sessions use, if that changed.
+    /// Ends a session whose files on the host are gone. If the agent was working, nobody
+    /// can know what else it did, so that stays as it is.
+    async fn lose(&self, session: Uuid) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        for query in [
+            "UPDATE sessions SET lost = true WHERE id = $1",
+            "DELETE FROM session_prompts WHERE session_id = $1",
+            "DELETE FROM session_questions WHERE session_id = $1",
+        ] {
+            sqlx::query(query)
+                .bind(session)
+                .execute(&mut *change)
+                .await?;
+        }
+        change.commit().await
+    }
+
+    /// Gives the daemon exactly the keys that its active sessions use, if that changed. One
+    /// that only has to stop doesn't get its key back, or it would first go on.
     async fn send_connections(&self, agent: &Agent, sent: &mut Needed) -> anyhow::Result<()> {
+        let has: Vec<Uuid> = sent.iter().map(|(id, _)| *id).collect();
         let needed: Needed = sqlx::query_as(
-            "SELECT ai_connection_id, array_agg(DISTINCT model ORDER BY model)
-             FROM active_sessions WHERE agent_id = $1 GROUP BY ai_connection_id
-             ORDER BY ai_connection_id",
+            "SELECT a.ai_connection_id, array_agg(DISTINCT a.model ORDER BY a.model)
+             FROM active_sessions a JOIN sessions s ON s.id = a.id
+             WHERE a.agent_id = $1 GROUP BY a.ai_connection_id
+             HAVING NOT bool_and(stopping) OR a.ai_connection_id = ANY($2)
+             ORDER BY a.ai_connection_id",
         )
         .bind(agent.id)
+        .bind(has)
         .fetch_all(&self.pool)
         .await?;
         if needed == *sent {
@@ -595,13 +834,14 @@ async fn read(answer: Response<Incoming>, most: usize) -> anyhow::Result<Bytes> 
     Ok(body.map_err(anyhow::Error::from_boxed)?.to_bytes())
 }
 
-/// Entries get their numbers one after the other while this is locked.
-pub async fn lock_session(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
-    sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE")
+/// Entries get their numbers one after the other while this is locked. Returns whether the
+/// session still exists.
+pub async fn lock_session(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
+    let found = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE")
         .bind(session)
-        .execute(change)
+        .fetch_optional(change)
         .await?;
-    Ok(())
+    Ok(found.is_some())
 }
 
 /// Saves an entry of a session that is locked, unless it has this one already. Show it
@@ -634,6 +874,7 @@ pub async fn drop_prompts(
     change: &mut PgConnection,
     session: Uuid,
     ids: &[String],
+    keys: &Keys,
 ) -> sqlx::Result<Vec<Update>> {
     let mut dropped: Vec<(String, String)> = sqlx::query_as(
         "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2) RETURNING id, text",
@@ -647,7 +888,7 @@ pub async fn drop_prompts(
     let mut added = Vec::new();
     for (id, text) in dropped {
         for entry in [
-            json!({ "type": "prompt", "id": id, "text": text }),
+            json!({ "type": "prompt", "id": id, "text": keys.remove(&text) }),
             json!({ "type": "dropped", "id": id }),
         ] {
             added.extend(add_entry(change, session, None, entry).await?);
@@ -694,23 +935,6 @@ impl Lines {
     }
 }
 
-/// The database refuses this one character, which output may contain.
-fn clean(value: &mut Value) {
-    let fix = |text: &str| text.replace('\0', "\u{fffd}");
-    match value {
-        Value::String(text) if text.contains('\0') => *text = fix(text),
-        Value::Array(items) => items.iter_mut().for_each(clean),
-        Value::Object(fields) => {
-            if fields.keys().any(|name| name.contains('\0')) {
-                let old = std::mem::take(fields);
-                fields.extend(old.into_iter().map(|(name, value)| (fix(&name), value)));
-            }
-            fields.values_mut().for_each(clean);
-        }
-        _ => {}
-    }
-}
-
 /// The daemons that should exist on a host, along with its sandboxes.
 pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sandbox>> {
     #[derive(sqlx::FromRow)]
@@ -724,7 +948,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, owner_id, backend, cpu_millis, memory_mb,
-             EXISTS (SELECT 1 FROM active_sessions WHERE agent_id = a.id) AS active
+             id IN (SELECT id FROM active_agents) AS active
          FROM agents a WHERE host_id = $1",
     )
     .bind(host)

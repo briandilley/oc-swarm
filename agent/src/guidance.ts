@@ -6,7 +6,7 @@
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { AbsolutePath, Skill } from "@opencode/sdk/effect"
 import { Effect } from "effect"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { parse } from "yaml"
 
@@ -45,6 +45,10 @@ export class Guidances {
     const file = this.file(sandbox)
     await writeFile(`${file}.part`, JSON.stringify(guidance))
     await rename(`${file}.part`, file)
+  }
+
+  forget = async (sandbox: string) => {
+    for (const file of [this.file(sandbox), `${this.file(sandbox)}.part`]) await rm(file, { force: true })
   }
 
   private file = (sandbox: string) => join(this.folder, `${sandbox}.json`)

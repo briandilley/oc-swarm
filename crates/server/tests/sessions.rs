@@ -13,30 +13,41 @@ use futures_util::{StreamExt, stream::iter};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    browser::{Browser, PASSWORD, done, refused},
+    browser::{Browser, PASSWORD, audit, done, refused},
     git::{self, GitHost},
     home::{Home, docker, id},
 };
 use tokio::{
     net::TcpListener,
+    sync::watch,
     task::JoinSet,
     time::{Duration, sleep, timeout},
 };
 
 const IMAGE: &str = "alpine:3.20";
 const KEY: &str = "sk-planted-0123456789";
+/// Of a connection that no session uses, so the agent daemon doesn't know it.
+const OTHER_KEY: &str = r#"other"key\5678"#;
+/// Agents say the first part of a key before the rest.
+const HALF: usize = 9;
 
 /// What the AI service was asked.
 #[derive(Clone, Default)]
-struct Asked(Arc<Mutex<Vec<(String, Value)>>>);
+struct Asked(Arc<Mutex<Vec<(String, Value)>>>, watch::Sender<bool>);
 
 impl Asked {
     fn all(&self) -> Vec<(String, Value)> {
         self.0.lock().unwrap().clone()
     }
+
+    /// Lets no reply go on after a `|` until this is undone.
+    fn hold(&self, held: bool) {
+        self.1.send_replace(held);
+    }
 }
 
-/// Each line of a prompt is one step, such as `shell: ls` or `say: Done`.
+/// Each line of a prompt is one step, such as `shell: ls` or `say: Done`. It says that word
+/// by word, and a `|` splits a word. `<key>` and `<other key>` are said in two parts.
 async fn answer(
     State(asked): State<Asked>,
     headers: HeaderMap,
@@ -45,12 +56,15 @@ async fn answer(
     let key = headers["authorization"].to_str().unwrap().to_owned();
     asked.0.lock().unwrap().push((key, question.clone()));
     let messages = question["messages"].as_array().unwrap();
-    let is_prompt = |message: &Value| message["role"] == "user";
-    let last = messages.iter().rposition(is_prompt).unwrap();
-    let text = match &messages[last]["content"] {
+    let text = |message: &Value| match &message["content"] {
         Value::String(text) => text.clone(),
-        parts => parts[0]["text"].as_str().unwrap().to_owned(),
+        parts => parts[0]["text"].as_str().unwrap_or_default().to_owned(),
     };
+    // OpenCode has an agent go on in this way after its daemon ended.
+    let goes_on = |message: &Value| text(message).starts_with("The server restarted while");
+    let is_prompt = |message: &Value| message["role"] == "user" && !goes_on(message);
+    let last = messages.iter().rposition(is_prompt).unwrap();
+    let text = text(&messages[last]);
     let done = messages[last..].iter();
     let done = done.filter(|message| message["role"] == "tool").count();
     let step = if question["tools"].is_array() {
@@ -79,13 +93,24 @@ async fn answer(
         }
         _ => Value::Null,
     };
-    let deltas = if kind == "say" {
-        let words = rest.split_inclusive(' ');
-        words.map(|word| json!({ "content": word })).collect()
+    // Whether each of them waits while replies are held.
+    let split = |key: &str| {
+        let (start, end) = key.split_at(HALF);
+        format!("{start}|{end}")
+    };
+    let said = rest.replace("<key>", &split(KEY));
+    let said = said.replace("<other key>", &split(OTHER_KEY));
+    let deltas: Vec<(bool, Value)> = if kind == "say" {
+        let parts = said.split('|').enumerate();
+        let words = parts.flat_map(|(n, part)| {
+            let words = part.split_inclusive(' ').enumerate();
+            words.map(move |(word, text)| (n > 0 && word == 0, json!({ "content": text })))
+        });
+        words.collect()
     } else {
         let function = json!({ "name": kind, "arguments": input.to_string() });
         let call = json!({ "index": 0, "id": format!("call-{done}"), "type": "function", "function": function });
-        vec![json!({ "tool_calls": [call] })]
+        vec![(false, json!({ "tool_calls": [call] }))]
     };
     let finish = if kind == "say" { "stop" } else { "tool_calls" };
     let chunk = |delta: Value, finish: Value| {
@@ -96,13 +121,20 @@ async fn answer(
         });
         format!("data: {chunk}\n\n")
     };
-    let deltas = deltas.into_iter().map(|delta| chunk(delta, Value::Null));
+    let deltas = deltas.into_iter();
+    let deltas = deltas.map(|(waits, delta)| (waits, chunk(delta, Value::Null)));
     let end = [chunk(json!({}), finish.into()), "data: [DONE]\n\n".into()];
-    let chunks: Vec<String> = deltas.chain(end).collect();
-    // Like a real one, it takes time to write.
-    let body = iter(chunks).then(async |chunk| {
-        sleep(Duration::from_millis(50)).await;
-        Ok::<_, Infallible>(chunk)
+    let chunks: Vec<_> = deltas.chain(end.map(|chunk| (false, chunk))).collect();
+    let body = iter(chunks).then(move |(waits, chunk)| {
+        let mut held = asked.1.subscribe();
+        async move {
+            if waits {
+                held.wait_for(|held| !held).await.unwrap();
+            }
+            // Like a real one, it takes time to write.
+            sleep(Duration::from_millis(50)).await;
+            Ok::<_, Infallible>(chunk)
+        }
     });
     let body = axum::body::Body::from_stream(body);
     ([("content-type", "text/event-stream")], body).into_response()
@@ -209,6 +241,33 @@ impl Place {
     async fn prompt(&self, session: &str, text: &str) {
         let path = format!("{session}/prompts");
         done(self.home.riley.post(&path, json!({ "text": text })).await).await;
+    }
+
+    /// How much OpenCode has of a session, or of what the skill in it says.
+    async fn stored(&self, session: &str) -> i64 {
+        // Every table, because OpenCode adds new ones.
+        let script = format!(
+            "const {{ DatabaseSync }} = require('node:sqlite')
+             const data = new DatabaseSync('/home/agent/.swarm-daemon/opencode.db', {{ readOnly: true }})
+             const tables = data.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all()
+             const rows = tables.flatMap(({{ name }}) => data.prepare(`SELECT * FROM \"${{name}}\"`).all()
+                 .filter((row) => /{session}|Swim/.test(JSON.stringify(row))).map(() => name))
+             console.error([...new Set(rows)].join(' '))
+             console.log(rows.length)"
+        );
+        let daemon = self.daemon().await;
+        let stored = docker(&["exec", &daemon, "node", "-e", &script]).await;
+        stored.lines().last().unwrap().parse().unwrap()
+    }
+
+    /// Waits until the agent daemon has nothing left to delete.
+    async fn host_deleted_all(&self) {
+        let deleted = async {
+            while self.home.database.count("deleted_sessions").await != "0" {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(Duration::from_secs(60), deleted).await.unwrap();
     }
 
     /// The agent daemon's container.
@@ -370,12 +429,9 @@ async fn an_agent_works_in_a_sandbox_and_keeps_its_session() {
     place.prompt(&session, "say: Still here").await;
     let second = turn(&place, &session, after).await;
     assert_eq!(of(&second, "text")[0]["text"], "Still here");
-    // The parts add up to the same text, if they arrived while reading.
-    let parts: String = of(&second, "more")
-        .iter()
-        .map(|more| more["text"].as_str().unwrap())
-        .collect();
-    assert_eq!(parts, "Still here");
+    // Its parts came before. All of it may be faster than the last of them.
+    let parts = written(&second).unwrap();
+    assert!("Still here".starts_with(&parts), "{parts}");
     let (_, question) = place.asked.all().pop().unwrap();
     assert!(question.to_string().contains("from the agent"));
     // Reopening shows everything once.
@@ -1226,4 +1282,304 @@ async fn a_failed_clone_starts_no_agent() {
             .iter()
             .any(|(_, one)| one.to_string().contains("Never said"))
     );
+}
+
+/// The numbers of everything that happened, and each of these entries.
+fn history<'a>(entries: &'a [Value], kinds: &[&str]) -> (Vec<i64>, Vec<&'a Value>) {
+    let kept = entries.iter().filter(|entry| entry["number"].is_i64());
+    let numbers = kept.clone().map(|entry| entry["number"].as_i64().unwrap());
+    let some = kept.filter(|entry| kinds.contains(&entry["type"].as_str().unwrap()));
+    (numbers.collect(), some.collect())
+}
+
+/// What an agent wrote since someone began to read.
+fn written(entries: &[Value]) -> Option<String> {
+    let last = entries
+        .iter()
+        .rposition(|entry| entry["type"] == "writing")?;
+    let before = entries[last]["texts"][0]["text"].as_str();
+    let more = of(&entries[last..], "more");
+    let more = more.iter().map(|more| more["text"].as_str().unwrap());
+    Some(before.unwrap_or_default().to_owned() + &more.collect::<String>())
+}
+
+/// Waits until a page that opens now shows this as unfinished.
+async fn being_written(place: &Place, session: &str, text: &str) {
+    let shows = |entries: &[Value]| written(entries).is_some_and(|written| written == text);
+    until(place, session, 0, shows).await;
+}
+
+#[tokio::test]
+async fn nothing_is_missing_or_repeated_after_losing_the_connection() {
+    let mut place = Place::new().await;
+    place.asked.hold(true);
+    let session = place.start("say: Once upon |a time").await;
+    // Someone who opens it now also sees how the reply began.
+    being_written(&place, &session, "Once upon ").await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!([&shown["offline"], &shown["behind"]], [false, false]);
+
+    // The server restarts in the middle of a reply.
+    place.home.restart_server().await;
+    being_written(&place, &session, "Once upon ").await;
+    let caught_up = |session: &Value| session["behind"] == false;
+    place.home.riley.wait_for(&session, caught_up).await;
+    place.asked.hold(false);
+    let mut all = turn(&place, &session, 0).await;
+    let mut replies = vec!["Once upon a time"];
+
+    // It finishes while the server is away.
+    place.asked.hold(true);
+    place.prompt(&session, "say: There lived |a penguin").await;
+    until(&place, &session, last_number(&all), |entries| {
+        !of(entries, "writing").is_empty()
+    })
+    .await;
+    place.home.server.process.kill().await.unwrap();
+    place.asked.hold(false);
+    sleep(Duration::from_secs(2)).await;
+    place.home.start_server_again().await;
+    all = turns(&place, &session, 0, 2).await;
+    replies.push("There lived a penguin");
+
+    // The worker is killed.
+    place.asked.hold(true);
+    place.prompt(&session, "say: It met |an ostrich").await;
+    being_written(&place, &session, "It met ").await;
+    place.home.kill_worker().await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!([&shown["offline"], &shown["behind"]], [true, true]);
+    // All that the server has can still be read, and it knows that this isn't everything.
+    being_written(&place, &session, "It met ").await;
+    let read = until(&place, &session, 0, |entries| {
+        !of(entries, "ready").is_empty()
+    });
+    assert_eq!(history(&read.await, &["text"]).1.len(), 2);
+    let listed = &place.home.riley.json("/sessions").await[0];
+    assert_eq!([&listed["offline"], &listed["behind"]], [true, true]);
+    place.home.start_worker_again().await;
+    place.asked.hold(false);
+    let turns_so_far = history(&all, &["ended"]).1.len();
+    turns(&place, &session, 0, turns_so_far + 1).await;
+    replies.push("It met an ostrich");
+
+    // The agent daemon is killed. The agent starts its reply again.
+    place.asked.hold(true);
+    place.prompt(&session, "say: They went |home").await;
+    being_written(&place, &session, "They went ").await;
+    let asked = place.asked.all().len();
+    docker(&["kill", &place.daemon().await]).await;
+    let again = async {
+        while place.asked.all().len() == asked {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), again).await.unwrap();
+    being_written(&place, &session, "They went ").await;
+    place.asked.hold(false);
+    replies.push("They went home");
+    let is_idle = |session: &Value| session["state"] == "idle" && session["behind"] == false;
+    place.home.riley.wait_for(&session, is_idle).await;
+
+    let all = until(&place, &session, 0, |entries| {
+        !of(entries, "ready").is_empty()
+    })
+    .await;
+    let (numbers, texts) = history(&all, &["text"]);
+    let expected: Vec<i64> = (1..=numbers.len() as i64).collect();
+    assert_eq!(numbers, expected);
+    let texts: Vec<_> = texts.iter().map(|text| &text["text"]).collect();
+    assert_eq!(texts, replies);
+    assert_eq!(history(&all, &["prompt"]).1.len(), 4);
+}
+
+#[tokio::test]
+async fn what_an_agent_did_in_a_long_outage_still_arrives() {
+    let mut place = Place::new().await;
+    let limit = json!({ "outageLimitSeconds": 10 });
+    done(place.home.alex.patch(&place.home.host, limit).await).await;
+    place.asked.hold(true);
+    let session = place
+        .start("say: Before |the outage\nshell: echo never")
+        .await;
+    being_written(&place, &session, "Before ").await;
+    // Long enough for a heartbeat to bring the new limit.
+    sleep(Duration::from_secs(6)).await;
+    place.home.server.process.kill().await.unwrap();
+    place.asked.hold(false);
+    let log = place.home.worker_files.log.clone();
+    log.wait_for_line(" locked").await;
+    let asked = place.asked.all().len();
+    place.home.start_server_again().await;
+    let is_idle = |session: &Value| {
+        session["state"] == "idle" && session["stopping"] == false && session["behind"] == false
+    };
+    place.home.riley.wait_for(&session, is_idle).await;
+    let all = turn(&place, &session, 0).await;
+    let (numbers, texts) = history(&all, &["text"]);
+    assert!(numbers.is_sorted_by(|one, next| one < next));
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0]["text"], "Before the outage");
+    // Nothing went on by itself, and its owner can continue.
+    assert_eq!(place.asked.all().len(), asked);
+    place.prompt(&session, "say: After it").await;
+    let next = turn(&place, &session, last_number(&all)).await;
+    assert_eq!(of(&next, "text")[0]["text"], "After it");
+}
+
+#[tokio::test]
+async fn deleting_a_session_removes_every_copy() {
+    let (mut place, host) = Place::with_git().await;
+    // OpenCode keeps what is so long in a file of its own.
+    let long = format!(
+        "---\nname: long\ndescription: Long\n---\n{}",
+        "Swim.\n".repeat(3000)
+    );
+    let files = [
+        ("AGENTS.md", "Greet the penguins."),
+        (".agents/skills/long/SKILL.md", &long),
+    ];
+    host.commit("shop", "main", &files).await;
+    let kept = place.start("say: Kept").await;
+    turn(&place, &kept, 0).await;
+    let container = place.daemon().await;
+    // What the daemon has of a session, apart from OpenCode's database.
+    let files = async |place: &Place| {
+        let list = "cd; find .swarm-daemon/starts .swarm-daemon/guidance .local/share/opencode/tool-output -mindepth 1 -maxdepth 1 | sort";
+        docker(&["exec", &place.daemon().await, "sh", "-c", list]).await
+    };
+    let before = files(&place).await;
+    assert_eq!(before.lines().count(), 2, "{before}");
+
+    // One that works.
+    let prompt = "skill: long\nsubagent: say: Helped\nshell: sleep 4242\nsay: Never said";
+    let session = place.start_from("shop", "", prompt).await;
+    let question = path(&session, &asks(&place, &session, 0).await);
+    let allow = json!({ "answer": "once" });
+    done(place.home.riley.post(&question, allow).await).await;
+    assert!(place.stored(id(&session)).await > 0);
+    let working = files(&place).await;
+    assert_eq!(working.lines().count(), 5, "{working}");
+    let shown = place.home.riley.json(&session).await;
+    let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+
+    // Nobody else can, not even an administrator.
+    let theirs = place.home.alex.delete(&session).await;
+    let missing = session.replace(id(&session), "00000000-0000-4000-8000-000000000000");
+    let none = place.home.riley.delete(&missing).await;
+    assert_eq!(theirs.status(), StatusCode::NOT_FOUND);
+    assert_eq!(theirs.text().await.unwrap(), none.text().await.unwrap());
+
+    let riley = &place.home.riley;
+    let mut followed = riley.get(&format!("{session}/entries")).await;
+    done(riley.delete(&session).await).await;
+    for path in [session.clone(), format!("{session}/entries")] {
+        assert_eq!(riley.get(&path).await.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(riley.delete(&session).await.status(), StatusCode::NOT_FOUND);
+    let end = async { while followed.chunk().await.unwrap().is_some() {} };
+    timeout(Duration::from_secs(5), end).await.unwrap();
+    let listed = riley.json("/sessions").await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    place.home.wait_until_gone(&sandbox).await;
+    place.host_deleted_all().await;
+    assert_eq!(files(&place).await, before);
+    assert_eq!(place.stored(id(&session)).await, 0);
+    // It ran in the same daemon, which goes on.
+    assert_eq!(place.daemon().await, container);
+    place.prompt(&kept, "say: Still here").await;
+    let turns_of_kept = turns(&place, &kept, 0, 2).await;
+    assert_eq!(of(&turns_of_kept, "text")[1]["text"], "Still here");
+
+    // Also while the host is offline. The server remembers it when it restarts.
+    place.asked.hold(true);
+    let prompt = "say: Quite |secret";
+    let session = place.start_from("shop", "", prompt).await;
+    being_written(&place, &session, "Quite ").await;
+    place.home.kill_worker().await;
+    place.asked.hold(false);
+    done(place.home.riley.delete(&session).await).await;
+    let gone = place.home.riley.get(&session).await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    place.home.server.process.kill().await.unwrap();
+    place.home.start_server_again().await;
+    place.home.start_worker_again().await;
+    place.host_deleted_all().await;
+    assert_eq!(files(&place).await, before);
+    assert_eq!(place.stored(id(&session)).await, 0);
+    let gone = place.home.riley.get(&session).await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    let left = "SELECT count(DISTINCT session_id)::text FROM session_entries";
+    assert_eq!(place.home.database.text(left).await, "1");
+
+    // The last one takes the whole daemon with it.
+    done(place.home.riley.delete(&kept).await).await;
+    let empty = async {
+        while !place.daemon().await.is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), empty).await.unwrap();
+    assert_eq!(place.home.riley.json("/sessions").await, json!([]));
+
+    // Administrators learn that it happened, and nothing about what was in there.
+    let events = audit(&place.home.alex).await;
+    let deleted: Vec<_> = events
+        .iter()
+        .filter(|event| event[1] == "Deleted a session")
+        .collect();
+    let expected = ["riley", "Deleted a session", "", "Machine Linux containers"];
+    assert_eq!(deleted, [&expected, &expected, &expected]);
+}
+
+#[tokio::test]
+async fn keys_never_reach_the_history() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let new = json!({
+        "name": "Other", "provider": "openai", "key": OTHER_KEY
+    });
+    done(riley.post("/ai-connections", new).await).await;
+    place.asked.hold(true);
+    let session = place
+        .start("say: Mine is <key> and <other key> there")
+        .await;
+    being_written(&place, &session, "Mine is ").await;
+    let mut followed = riley.get(&format!("{session}/entries")).await;
+    place.asked.hold(false);
+    let first = turn(&place, &session, 0).await;
+    let text = &of(&first, "text")[0]["text"];
+    assert_eq!(text, "Mine is [key removed] and [key removed] there");
+    // Prompts have them too.
+    let prompt = [
+        format!("write: {KEY}.txt {KEY} {OTHER_KEY}"),
+        format!("shell: echo {KEY} '{OTHER_KEY}'; echo {KEY} >&2"),
+        format!("refuse: Bad {OTHER_KEY}"),
+    ];
+    place.prompt(&session, &prompt.join("\n")).await;
+    let second = allowed_turn(&place, &session, last_number(&first)).await;
+    assert_eq!(of(&second, "asks").len(), 1);
+    let output = of(&second, "result")[1]["text"].as_str().unwrap();
+    assert!(output.contains("[key removed] [key removed]"), "{output}");
+    place
+        .home
+        .riley
+        .wait_for(&session, |session| session["title"] != "")
+        .await;
+
+    // Not even half of one was sent to the page that was open all the time.
+    let mut sent = String::new();
+    while !sent.contains("Bad ") || sent.matches("\"ended\"").count() < 2 {
+        let chunk = timeout(Duration::from_secs(20), followed.chunk()).await;
+        sent += &String::from_utf8_lossy(&chunk.unwrap().unwrap().unwrap());
+    }
+    let shown = riley.json(&session).await.to_string();
+    let saved = "SELECT string_agg(entry::text, '') || (SELECT string_agg(title, '') FROM sessions)
+         FROM session_entries";
+    let saved = place.home.database.text(saved).await;
+    for (place, text) in [("page", sent), ("session", shown), ("database", saved)] {
+        for part in [&KEY[..HALF], &KEY[HALF..], "other\\\"", "5678"] {
+            assert!(!text.contains(part), "{part} in {place}: {text}");
+        }
+    }
 }

@@ -72,6 +72,8 @@ export class Starts {
     return work
   }
 
+  forget = (session: string) => rm(join(this.folder, session), { recursive: true, force: true })
+
   private async read(session: string): Promise<Saved | undefined> {
     const text = await readFile(join(this.folder, session, "start.json"), "utf8").catch(() => undefined)
     return text === undefined ? undefined : JSON.parse(text)

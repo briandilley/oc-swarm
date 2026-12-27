@@ -12,7 +12,7 @@ import { Guidances } from "./guidance"
 import { Refused } from "./helper"
 import type { Reply } from "./questions"
 import { sandboxes } from "./sandbox"
-import { type Line, type Positions, type Prompt, Sessions, type Stop } from "./sessions"
+import { type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
 
 /** Everything else is refused, including tools that newer versions add. */
 const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
@@ -72,6 +72,9 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   } else if (kind === "sessions" && id && more === "stop") {
     const missing = await Effect.runPromise(sessions.stop(id, body as Stop))
     send(response, 200, { missing })
+  } else if (kind === "sessions" && id && more === "remove") {
+    await Effect.runPromise(sessions.remove(id, body as Remove))
+    response.writeHead(204).end()
   } else if (kind === "sessions" && id && more === "changes") {
     const { sandbox } = body as { sandbox: string }
     const changes = await sessions.changes(id, sandbox).catch((error) => {
@@ -126,7 +129,7 @@ async function read(request: http.IncomingMessage): Promise<unknown> {
 
 // Lives as long as the process.
 const started = await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe()))
-const sessions = new Sessions(started, join(data, "starts"), guidances, say)
+const sessions = new Sessions(started, join(data, "starts"), guidances, connections.redact, say)
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.
   say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)

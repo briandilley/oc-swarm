@@ -22,6 +22,9 @@ const WAIT_FOR_KEY = 60_000
 /** For models that OpenCode knows nothing about. */
 const CAUTIOUS = { context: 128_000, output: 16_000 }
 
+/** Services without keys accept any word, and removing that would damage ordinary texts. */
+const SHORTEST_SECRET = 8
+
 const name = (id: string) => `ai-${id}`
 
 export const model = (connection: string, id: string) =>
@@ -44,7 +47,9 @@ export class Connections {
 
   /** Removes keys from a text, in case a service repeats one in an error. */
   redact = (text: string) => {
-    for (const { key } of this.all.values()) text = text.replaceAll(key, "[key removed]")
+    const keys = [...this.all.values()].map(({ key }) => key).filter(({ length }) => length >= SHORTEST_SECRET)
+    // The longest first, in case it starts with another one.
+    for (const key of keys.sort((a, b) => b.length - a.length)) text = text.replaceAll(key, "[key removed]")
     return text
   }
 

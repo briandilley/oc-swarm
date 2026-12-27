@@ -562,7 +562,7 @@ async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Resul
     .await
 }
 
-async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
+pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = ''
          WHERE id = $1",

@@ -143,6 +143,10 @@ export type Session = {
   problem: string | null
   /** Why it can never continue, if so. */
   endedBecause: string | null
+  /** Its machine is, so nothing new arrives. */
+  offline: boolean
+  /** The agent may have done more than the server knows about. */
+  behind: boolean
 }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {

@@ -26,7 +26,7 @@ _Avoid_: Invitation
 
 **Runner**: The **Role** that grants permission to run **Tasks** on a specific **Machine**.
 
-**Administrator**: A **User** who manages **Machines**, capacity, and access rules and can inspect other **Users**' operational details, logs, and session transcripts.
+**Administrator**: A **User** who manages **Machines**, capacity, and access rules and can inspect other **Users**' operational details and logs, but not their **Sessions**.
 
 **Provider account**: A **User**'s identity with an AI provider.
 _Avoid_: Account (unqualified)
@@ -111,7 +111,7 @@ _Avoid_: Host
 
 **Starting point**: How the files in a **Session**'s workspace were before its **Agent** did anything, such as a fresh clone of a **Repository** or an empty folder. The changes that a person reviews are the differences from it.
 
-**Session transcript**: The record of prompts, replies, and tool output in a **Session**.
+**Session transcript**: The record of prompts, replies, and tool output in a **Session**. The **Host** has the original and the server a copy, which only the **Session**'s owner can read or delete.
 
 **Remote session**: A **Session** with an **Agent** on a selected remote **Machine**.
 

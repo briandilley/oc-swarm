@@ -39,8 +39,6 @@ export type Answer = "once" | "session" | "refuse"
 
 export const LONGEST_TEXT = 100_000
 
-const cut = (text: string) => (text.length > LONGEST_TEXT ? `${text.slice(0, LONGEST_TEXT)}\n[cut]` : text)
-
 /** The same for the parts of a text while it is written and for all of it. */
 export const textID = (type: "text" | "thinking", data: { assistantMessageID: string; ordinal: number }) =>
   `${type}-${data.assistantMessageID}-${data.ordinal}`
@@ -53,7 +51,12 @@ type Contents = readonly ({ type: "text"; text: string } | { type: "file"; name?
 const plain = (contents: Contents = []) =>
   contents.map((part) => (part.type === "text" ? part.text : `[${part.name ?? "file"}]`)).join("\n")
 
-export function toEntry(event: ExperimentalSessionLogOutput): Entry | undefined {
+/** `redact` removes keys. That comes before cutting a text, which could leave half of one. */
+export function toEntry(event: ExperimentalSessionLogOutput, redact: (text: string) => string): Entry | undefined {
+  const cut = (long: string) => {
+    const text = redact(long)
+    return text.length > LONGEST_TEXT ? `${text.slice(0, LONGEST_TEXT)}\n[cut]` : text
+  }
   switch (event.type) {
     case "session.inbox.enqueued": {
       const { inboxID, item } = event.data
@@ -62,7 +65,7 @@ export function toEntry(event: ExperimentalSessionLogOutput): Entry | undefined 
     case "session.inbox.cancelled":
       return { type: "dropped", id: event.data.inboxID }
     case "session.renamed":
-      return { type: "title", title: event.data.title.slice(0, 200) }
+      return { type: "title", title: redact(event.data.title).slice(0, 200) }
     case "session.execution.started":
       return { type: "started" }
     case "session.execution.succeeded":

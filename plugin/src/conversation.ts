@@ -20,7 +20,9 @@ export type Entry = { number?: number } & (
   | ({ type: "asks"; tool: string } & Asked)
   /** Answered, or the agent doesn't wait for it any more. */
   | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
-  /** The next part of a text that is still being written. */
+  /** All texts that are still being written, as far as they are. */
+  | { type: "writing"; texts: { id: string; text: string }[] }
+  /** The next part of one of them. */
   | { type: "more"; id: string; text: string }
   /** Everything from before has arrived. */
   | { type: "ready" }
@@ -95,8 +97,8 @@ export async function follow(
     try {
       const signal = AbortSignal.any([left, quiet.signal])
       const batches = await open(after, signal)
-      // What was being written may have a gap now. All of it comes when it is finished.
-      change((all) => ({ ...all, connected: true, items: all.items.filter((item) => !("writing" in item && item.writing)) }))
+      // What is still being written follows again, and may not go on from here.
+      change((all) => ({ ...all, connected: true, items: all.items.filter((item) => !isWriting(item)) }))
       for await (const lines of batches) {
         clearTimeout(timer)
         timer = setTimeout(() => quiet.abort(), SILENCE)
@@ -120,6 +122,11 @@ export async function follow(
   }
 }
 
+type Text = Extract<Item, { kind: "text" | "thinking" }>
+
+const isWriting = (item: Item): item is Text => "writing" in item && item.writing
+const kindOf = (id: string) => (id.startsWith("thinking") ? "thinking" : "text")
+
 export function add(before: Conversation, entries: Entry[]): Conversation {
   const items = [...before.items]
   let { working, ready } = before
@@ -139,6 +146,20 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       ready = true
       continue
     }
+    if (entry.type === "writing") {
+      const texts = new Map(entry.texts.map(({ id, text }) => [id, text]))
+      // The agent gave up on others, such as when it was interrupted. It writes them again.
+      const left = items.filter((item) => !isWriting(item) || texts.has(item.id))
+      items.splice(0, items.length, ...left)
+      for (const [id, text] of texts) {
+        const index = find(id)
+        const item = items[index]
+        if (!item) items.push({ kind: kindOf(id), id, text, writing: true })
+        // It may have been finished in the meantime.
+        else if (isWriting(item)) items[index] = { ...item, text }
+      }
+      continue
+    }
     // It is over once anything else happens.
     if (items.at(-1)?.kind === "retry") items.pop()
     switch (entry.type) {
@@ -152,7 +173,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         working = false
         // Nothing comes after this, such as the rest of a text or a result.
         for (const [index, item] of items.entries()) {
-          if ("writing" in item && item.writing) items[index] = { ...item, writing: false }
+          if (isWriting(item)) items[index] = { ...item, writing: false }
           if (item.kind === "tool" && !item.result) items[index] = { ...item, left: true }
         }
         const id = `ended-${entry.number}`
@@ -174,9 +195,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       case "more": {
         const index = find(entry.id)
         const item = items[index]
-        const kind = entry.id.startsWith("thinking") ? "thinking" : "text"
-        if (!item) items.push({ kind, id: entry.id, text: entry.text, writing: true })
-        else if ("writing" in item && item.writing) items[index] = { ...item, text: item.text + entry.text }
+        if (item && isWriting(item)) items[index] = { ...item, text: item.text + entry.text }
         break
       }
       case "tool":

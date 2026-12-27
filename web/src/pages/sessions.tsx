@@ -31,7 +31,7 @@ import {
   useChange,
 } from "../api"
 import { type Question, useConversation } from "../conversation"
-import { Empty, List, Loaded, Page, When } from "../parts"
+import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
 import { QuestionCard } from "./session-questions"
@@ -54,6 +54,12 @@ function SessionState({ session }: { session: Session }) {
     return (
       <Badge variant="light" color="gray">
         Ended
+      </Badge>
+    )
+  if (session.offline)
+    return (
+      <Badge variant="light" color="gray">
+        Offline
       </Badge>
     )
   if (session.problem && session.state !== "notCloned")
@@ -357,6 +363,7 @@ function Talk({ session }: { session: OpenSession }) {
         <Group gap="xs">
           <SessionState session={session} />
           {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && <ChangesButton session={session} />}
+          <DeleteButton session={session} />
         </Group>
       }
       about={
@@ -397,9 +404,10 @@ function Talk({ session }: { session: OpenSession }) {
             answered={session.answered.find(({ id }) => id === question.id)?.answer}
           />
         ))}
+        {ready && <Missed session={session} />}
         {session.state === "notCloned" ? (
           <NotCloned session={session} text={(waiting[0] ?? items.find((item) => item.kind === "prompt"))?.text ?? ""} />
-        ) : session.problem ? (
+        ) : session.offline ? null : session.problem ? (
           <Alert color="yellow">{session.problem}</Alert>
         ) : (
           (busy || waiting.length > 0) &&
@@ -434,6 +442,51 @@ function Talk({ session }: { session: OpenSession }) {
         )}
       </Box>
     </Page>
+  )
+}
+
+/** Says so when there may be more than the page shows. */
+function Missed({ session }: { session: Session }) {
+  if (session.endedBecause)
+    return session.behind && <Alert color="yellow">The end of this conversation may be missing.</Alert>
+  if (session.offline)
+    return (
+      <Alert color="yellow" title="This machine is offline">
+        {session.behind
+          ? "The agent may have done more than you see here. The rest appears once the machine is back."
+          : "You see everything that arrived before. The session can continue once the machine is back."}
+      </Alert>
+    )
+  return session.behind && <Alert color="yellow">The newest part of this conversation is still on its way.</Alert>
+}
+
+function DeleteButton({ session }: { session: Session }) {
+  const navigate = useNavigate()
+  const remove = useChange(() => request("DELETE", `/sessions/${session.id}`), { done: () => navigate("/sessions") })
+  const text = [
+    "This deletes the conversation for good.",
+    session.sandboxId && "It also deletes the session's sandbox with all files in it.",
+    !session.endedBecause && "If the agent is working, it stops.",
+    session.offline &&
+      "The machine is offline, so its own copy is deleted once it is back. Until then, the agent may keep working there.",
+  ]
+  return (
+    <Button
+      size="xs"
+      color="red"
+      variant="light"
+      loading={remove.isPending}
+      onClick={() =>
+        confirm({
+          title: "Delete this session?",
+          text: text.filter(Boolean).join(" "),
+          action: "Delete",
+          run: () => remove.mutate(),
+        })
+      }
+    >
+      Delete
+    </Button>
   )
 }
 

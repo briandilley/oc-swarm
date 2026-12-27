@@ -54,6 +54,7 @@ actions! {
     MachineNetworkChanged "machine.network_changed" "Changed where a machine's sandboxes may connect"
     SandboxCreated "sandbox.created" "Created a sandbox"
     SandboxDeleted "sandbox.deleted" "Deleted a sandbox"
+    SessionDeleted "session.deleted" "Deleted a session"
     PersonAdded "person.added" "Added a person"
     PersonRemoved "person.removed" "Removed a person"
     LinkCreated "person.link_created" "Created a sign-in link"

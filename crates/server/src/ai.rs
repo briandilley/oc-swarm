@@ -149,6 +149,17 @@ impl AiConnections {
         };
         found.into_iter().map(open).collect()
     }
+
+    /// The keys of all of a person's connections, to keep them out of their sessions.
+    pub async fn keys(&self, owner: Uuid) -> anyhow::Result<Vec<Secret>> {
+        let found: Vec<(Uuid, Vec<u8>)> =
+            sqlx::query_as("SELECT id, api_key FROM ai_connections WHERE owner_id = $1")
+                .bind(owner)
+                .fetch_all(&self.pool)
+                .await?;
+        let open = |(id, key): (Uuid, Vec<u8>)| self.vault.decrypt(&key, &belongs_to(id, owner));
+        found.into_iter().map(open).collect()
+    }
 }
 
 fn belongs_to(id: Uuid, owner: Uuid) -> String {

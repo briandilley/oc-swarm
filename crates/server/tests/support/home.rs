@@ -54,12 +54,26 @@ impl Home {
 
     /// At the same address, so that everyone finds it again.
     pub async fn restart_server(&mut self) {
-        let address = self.server.url.replace("http://", "");
         self.server.process.kill().await.unwrap();
+        self.start_server_again().await;
+        self.alex.wait_until_online(&self.host, true).await;
+    }
+
+    pub async fn start_server_again(&mut self) {
+        let address = self.server.url.replace("http://", "");
         let mut command = command(&self.database.url());
         command.env("SWARM_LISTEN", address);
         self.server = Server::run(command).await;
         self.server.wait_for_ready(200).await;
+    }
+
+    pub async fn kill_worker(&mut self) {
+        self.worker.kill().await.unwrap();
+        self.alex.wait_until_online(&self.host, false).await;
+    }
+
+    pub async fn start_worker_again(&mut self) {
+        (self.worker, self.worker_files.log) = self.worker_files.run_logged();
         self.alex.wait_until_online(&self.host, true).await;
     }
 
