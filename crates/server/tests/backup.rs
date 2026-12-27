@@ -1,10 +1,11 @@
-//! Backing up and upgrading, with the scripts in `deploy/` and a real PostgreSQL.
+//! Backing up, restoring and upgrading, with the scripts in `deploy/` and a real PostgreSQL.
 
 mod support;
 
 use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use support::{
     browser::{Browser, add},
     installation::Installation,
@@ -359,6 +360,506 @@ async fn an_older_server_doesnt_touch_a_newer_database() {
         assert!(
             !ended.status.success() && text.contains("newer version"),
             "{text}"
+        );
+    }
+}
+
+/// Alex's server with something of everything, and its backup.
+async fn backed_up() -> (Installation, String) {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    let new = json!({ "name": "Work", "provider": "anthropic", "address": "", "key": KEY });
+    add(&alex, "/ai-connections", new).await;
+    let made = home.run("backup", &["backups"]).await;
+    assert!(made.worked, "{}", made.text);
+    let backup = home.backups()[0].to_str().unwrap().to_owned();
+    // Made after the backup, so it isn't in there.
+    add_host(&alex, "Later").await;
+    (home, backup)
+}
+
+#[tokio::test]
+async fn a_backup_restores_on_an_empty_computer() {
+    let (home, backup) = backed_up().await;
+    let key = home.read("deploy/secrets/encryption-key");
+    let new = Installation::new().await;
+
+    // Another key, and then a damaged file. Neither leaves anything behind.
+    new.type_in(&"ab".repeat(32));
+    let wrong = new.run("restore", &[&backup]).await;
+    assert!(
+        !wrong.worked && wrong.text.contains("but this backup needs"),
+        "{}",
+        wrong.text
+    );
+    assert!(wrong.text.contains("Nothing was restored"));
+    let mut damaged = fs::read(&backup).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    fs::write(new.path("damaged"), &damaged).unwrap();
+    fs::write(new.path("half"), &damaged[..middle]).unwrap();
+    new.type_in(&key);
+    for file in ["damaged", "half"] {
+        let ended = new.run("restore", &[file]).await;
+        assert!(
+            !ended.worked && ended.text.contains("damaged"),
+            "{}",
+            ended.text
+        );
+    }
+    assert!(!new.path("stand-in/process").exists());
+
+    new.type_in(&format!("{key}\n"));
+    let restored = new.run("restore", &[&backup]).await;
+    assert!(restored.worked, "{}", restored.text);
+    assert!(!restored.text.contains(&key));
+    let alex = new.sign_in("alex").await;
+    assert_eq!(new.names_of_hosts(&alex).await, ["Tower"]);
+    let list = alex.json("/ai-connections").await;
+    assert_eq!(list[0]["name"], "Work");
+    assert_eq!(new.sql("swarm", "SELECT count(*) FROM sign_ins").await, "1");
+    // Hosts recognize it.
+    for name in ["encryption-key", "certificate-key"] {
+        let secret = format!("deploy/secrets/{name}");
+        assert_eq!(new.read(&secret).trim(), home.read(&secret).trim());
+    }
+    assert!(!new.path("deploy/secrets/restoring-key").exists());
+}
+
+#[tokio::test]
+async fn restoring_over_a_server_needs_a_choice_and_can_be_undone() {
+    let (home, backup) = backed_up().await;
+    let refused = home.run("restore", &[&backup]).await;
+    assert!(
+        !refused.worked && refused.text.contains("--replace"),
+        "{}",
+        refused.text
+    );
+    let alex = home.sign_in("alex").await;
+    assert_eq!(home.names_of_hosts(&alex).await, ["Later", "Tower"]);
+
+    // It has the right key already, so nobody has to type it.
+    let replaced = home.run("restore", &["--replace", &backup]).await;
+    assert!(replaced.worked, "{}", replaced.text);
+    let alex = home.sign_in("alex").await;
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+    let newer = home.backups().pop().unwrap();
+    assert_ne!(newer.to_str().unwrap(), backup);
+    let undone = home
+        .run("restore", &["--replace", newer.to_str().unwrap()])
+        .await;
+    assert!(undone.worked, "{}", undone.text);
+    let alex = home.sign_in("alex").await;
+    assert_eq!(home.names_of_hosts(&alex).await, ["Later", "Tower"]);
+}
+
+#[tokio::test]
+async fn a_restore_that_fails_at_its_last_step_leaves_the_server_as_it_was() {
+    let (home, backup) = backed_up().await;
+    let keys = ["encryption-key", "certificate-key"].map(|name| format!("deploy/secrets/{name}"));
+    let before = keys.each_ref().map(|key| home.read(key));
+    home.break_docker("[ \"$1 $2\" != 'tag oc-swarm-server:new' ] || exit 1");
+    let failed = home.run("restore", &["--replace", &backup]).await;
+    assert!(
+        !failed.worked && failed.text.contains("Nothing was restored"),
+        "{}",
+        failed.text
+    );
+    let alex = home.sign_in("alex").await;
+    assert_eq!(home.names_of_hosts(&alex).await, ["Later", "Tower"]);
+    assert_eq!(keys.each_ref().map(|key| home.read(key)), before);
+    let databases = "SELECT string_agg(datname, ' ') FROM pg_database WHERE datname LIKE 'swarm%'";
+    assert_eq!(home.sql("postgres", databases).await, "swarm");
+}
+
+#[tokio::test]
+async fn a_restore_that_cant_go_back_says_what_can_still_bring_the_server_back() {
+    let (home, backup) = backed_up().await;
+    home.break_docker(&format!(
+        "{NO_WAY_BACK}\n[ \"$1 $2\" != 'tag oc-swarm-server:new' ] || exit 1"
+    ));
+    let failed = home.run("restore", &["--replace", &backup]).await;
+    assert!(!failed.worked, "{}", failed.text);
+    for words in [
+        "can't be put back",
+        "./deploy/start",
+        "deploy/secrets/before-",
+    ] {
+        assert!(failed.text.contains(words), "no {words} in {}", failed.text);
+    }
+    assert!(
+        !failed.text.contains("Nothing was restored"),
+        "{}",
+        failed.text
+    );
+
+    home.break_docker("");
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    let alex = home.sign_in("alex").await;
+    assert_eq!(home.names_of_hosts(&alex).await, ["Later", "Tower"]);
+}
+
+#[tokio::test]
+async fn a_backup_from_a_newer_version_waits_for_that_version() {
+    let (home, _alex) = Installation::with_alex().await;
+    let later = "INSERT INTO _sqlx_migrations VALUES (9999, 'later', now(), true, '', 1)";
+    home.sql("swarm", later).await;
+    assert!(home.run("backup", &["backups"]).await.worked);
+    let backup = home.backups()[0].to_str().unwrap().to_owned();
+    let new = Installation::new().await;
+    let refused = new.run("restore", &[&backup]).await;
+    assert!(
+        !refused.worked && refused.text.contains("newer version"),
+        "{}",
+        refused.text
+    );
+}
+
+#[tokio::test]
+async fn without_the_key_everything_but_ai_keys_comes_back() {
+    let (_home, backup) = backed_up().await;
+    let new = Installation::new().await;
+    let restored = new.run("restore", &["--without-key", &backup]).await;
+    assert!(restored.worked, "{}", restored.text);
+    let alex = new.sign_in("alex").await;
+    assert_eq!(new.names_of_hosts(&alex).await, ["Tower"]);
+    assert_eq!(alex.json("/ai-connections").await, json!([]));
+    let again = json!({ "name": "Work", "provider": "anthropic", "address": "", "key": KEY });
+    add(&alex, "/ai-connections", again).await;
+}
+
+#[tokio::test]
+async fn a_restore_survives_a_power_cut_at_every_step() {
+    let (home, backup) = backed_up().await;
+    let mut calls = 1;
+    'all: loop {
+        for (script, arguments) in [("restore", &["--replace", &backup][..]), ("start", &[])] {
+            home.cut_power("swarm_new RENAME", calls);
+            let ended = home.run("restore", &["--replace", &backup]).await;
+            home.break_docker("");
+            if ended.worked {
+                break 'all;
+            }
+            if script == "restore" {
+                sleep(Duration::from_millis(1100)).await;
+            }
+            let again = home.run(script, arguments).await;
+            let after = format!("{script} after {calls}: {}{}", ended.text, again.text);
+            assert!(again.worked, "{after}");
+            let alex = home.sign_in("alex").await;
+            let mut hosts = home.names_of_hosts(&alex).await;
+            assert_eq!(hosts.pop().as_deref(), Some("Tower"), "{after}");
+            // Before the swap, starting the server only gives back what was there.
+            assert!(
+                hosts.is_empty() || script == "start" && calls == 1,
+                "{after}"
+            );
+            if hosts.is_empty() {
+                add_host(&alex, "Later").await;
+            }
+        }
+        calls += 1;
+    }
+    assert!(calls > 4, "only {calls} steps");
+
+    // On an empty computer, the same command works again too, without another option.
+    let key = home.read("deploy/secrets/encryption-key");
+    for call in 1..calls {
+        let new = Installation::new().await;
+        new.type_in(&key);
+        new.cut_power("swarm_new RENAME", call);
+        let ended = new.run("restore", &[&backup]).await;
+        assert!(!ended.worked, "{}", ended.text);
+        new.break_docker("");
+        let again = new.run("restore", &[&backup]).await;
+        let after = format!("restore after {call}: {}{}", ended.text, again.text);
+        assert!(again.worked, "{after}");
+        let alex = new.sign_in("alex").await;
+        assert_eq!(new.names_of_hosts(&alex).await, ["Tower"], "{after}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_backup_is_only_accepted_without_the_key() {
+    let (home, backup) = backed_up().await;
+    // With checksums that fit again, as anyone could make them.
+    let parts = home.path("parts");
+    fs::create_dir(&parts).unwrap();
+    let names = ["checksums", "seal", "manifest", "settings", "database"];
+    for name in names {
+        fs::write(parts.join(name), part(backup.as_ref(), name)).unwrap();
+    }
+    fs::write(parts.join("settings"), "SWARM_PORT=1\n").unwrap();
+    let checksums = names[2..].iter().map(|name| {
+        let hash = Sha256::digest(fs::read(parts.join(name)).unwrap());
+        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{hash}  {name}\n")
+    });
+    fs::write(parts.join("checksums"), checksums.collect::<String>()).unwrap();
+    let changed = home.path("changed.backup");
+    let mut tar = Command::new("tar");
+    let made = tar
+        .arg("-cf")
+        .arg(&changed)
+        .arg("-C")
+        .arg(&parts)
+        .args(names)
+        .status();
+    assert!(made.unwrap().success());
+    let changed = changed.to_str().unwrap();
+
+    let new = Installation::new().await;
+    new.type_in(&home.read("deploy/secrets/encryption-key"));
+    let refused = new.run("restore", &[changed]).await;
+    assert!(
+        !refused.worked && refused.text.contains("was changed after it was made"),
+        "{}",
+        refused.text
+    );
+    assert!(!new.path("deploy/.env").exists());
+
+    let restored = new.run("restore", &["--without-key", changed]).await;
+    assert!(restored.worked, "{}", restored.text);
+    assert!(
+        restored
+            .text
+            .contains("nobody can tell whether this backup was changed"),
+        "{}",
+        restored.text
+    );
+    // So its settings aren't used either.
+    assert!(!new.path("deploy/.env").exists());
+    assert_eq!(new.read("deploy/.env.from-backup"), "SWARM_PORT=1\n");
+}
+
+#[tokio::test]
+async fn a_restore_that_cant_look_for_people_stops() {
+    let (home, backup) = backed_up().await;
+    for question in ["to_regclass", "FROM users"] {
+        home.break_docker(&format!("case \"$*\" in *'{question}'*) exit 1 ;; esac"));
+        let refused = home.run("restore", &["--replace", &backup]).await;
+        assert!(
+            !refused.worked && refused.text.contains("Can't tell whether"),
+            "{}",
+            refused.text
+        );
+        let alex = home.sign_in("alex").await;
+        assert_eq!(home.names_of_hosts(&alex).await, ["Later", "Tower"]);
+    }
+    assert_eq!(home.backups().len(), 1);
+}
+
+#[tokio::test]
+async fn replacing_the_first_version_makes_a_backup_of_it() {
+    let (home, backup) = backed_up().await;
+    home.use_first_version();
+    assert!(home.run("start", &[]).await.worked);
+    let replaced = home.run("restore", &["--replace", &backup]).await;
+    assert!(replaced.worked, "{}", replaced.text);
+    assert_eq!(home.backups().len(), 2);
+    let alex = home.sign_in("alex").await;
+    has_everything(&home, &alex, "restore").await;
+}
+
+/// What Docker's command does when it gets Ctrl+C too: it goes on, it does nothing, or it only
+/// says so.
+const INTERRUPTED: [&str; 3] = ["", "exit 130", "\"$real\" \"$@\"; exit 130"];
+const NAMES: &str = "SELECT string_agg(name, ' ' ORDER BY name) FROM hosts";
+
+fn keys(home: &Installation) -> [String; 2] {
+    ["encryption-key", "certificate-key"].map(|name| {
+        let key = home.read(&format!("deploy/secrets/{name}"));
+        key.trim().to_owned()
+    })
+}
+
+/// Whether it says that the backup is restored. It has to say that or the opposite.
+fn says_restored(text: &str) -> bool {
+    let restored = text.contains("is restored");
+    assert_ne!(restored, text.contains("Nothing was restored"), "{text}");
+    restored
+}
+
+#[tokio::test]
+async fn ctrl_c_while_replacing_a_server_leaves_all_of_one_or_the_other() {
+    let (home, first) = backed_up().await;
+    let (other, alex) = Installation::with_alex().await;
+    add_host(&alex, "Attic").await;
+    assert!(other.run("backup", &["backups"]).await.worked);
+    let second = other.backups().remove(0);
+    let copy = home.path("backups").join(second.file_name().unwrap());
+    fs::copy(second, &copy).unwrap();
+    let backups = [
+        (first, "Tower", keys(&home)),
+        (copy.to_str().unwrap().to_owned(), "Attic", keys(&other)),
+    ];
+    let old = home.runs();
+    home.next_version("");
+    let new = home.read("stand-in/next");
+    let image = || {
+        home.read("stand-in/images/oc-swarm-server:local")
+            .trim()
+            .to_owned()
+    };
+
+    // The server always has one of them, and this restores the other one.
+    let (mut one, mut calls, mut last) = (1, 0, false);
+    while !last {
+        calls += 1;
+        for then in INTERRUPTED {
+            home.use_version(&old);
+            assert!(home.run("start", &[]).await.worked);
+            let before = (home.sql("swarm", NAMES).await, keys(&home), old.clone());
+            let (backup, hosts, needed) = &backups[one];
+            home.type_in(&needed[0]);
+            // The first thing it does after the backup of the server that is there.
+            home.interrupt("image ls", calls, then);
+            let ended = home.run("restore", &["--replace", backup]).await;
+            home.break_docker("");
+            let after = format!("{calls} {then}: {}", ended.text);
+            let now = (home.sql("swarm", NAMES).await, keys(&home), image());
+            if says_restored(&ended.text) {
+                assert_eq!(
+                    now,
+                    ((*hosts).to_owned(), needed.clone(), new.clone()),
+                    "{after}"
+                );
+                // This was while it started the server.
+                last |= !ended.worked;
+                assert!(home.run("start", &[]).await.worked, "{after}");
+                one = 1 - one;
+            } else {
+                assert_eq!(now, before, "{after}");
+                assert_eq!(home.runs(), old, "{after}");
+            }
+            let ready = reqwest::get(format!("{}/ready", home.url)).await;
+            assert!(
+                ready.is_ok_and(|ready| ready.status().is_success()),
+                "{after}"
+            );
+            for made in home.backups() {
+                if backups
+                    .iter()
+                    .all(|(backup, ..)| made.to_str() != Some(backup))
+                {
+                    fs::remove_file(made).unwrap();
+                }
+            }
+        }
+    }
+    assert!(calls > 8, "only {calls} steps");
+    home.sign_in("alex").await;
+}
+
+#[tokio::test]
+async fn ctrl_c_on_an_empty_computer_leaves_all_of_the_backup_or_nothing() {
+    let (home, _) = backed_up().await;
+    let settings = "SWARM_BACKUPS_TO_KEEP=9\n";
+    home.write("deploy/.env", settings);
+    sleep(Duration::from_millis(1100)).await;
+    assert!(home.run("backup", &["backups"]).await.worked);
+    let backup = home.backups().pop().unwrap();
+    let backup = backup.to_str().unwrap();
+    let needed = keys(&home);
+
+    let (mut empty, mut calls, mut last) = (None, 0, false);
+    while !last {
+        calls += 1;
+        for then in [INTERRUPTED[0], INTERRUPTED[2]] {
+            let new = match empty.take() {
+                Some(new) => new,
+                None => Installation::new().await,
+            };
+            new.type_in(&needed[0]);
+            new.interrupt("pg_restore", calls, then);
+            let ended = new.run("restore", &[backup]).await;
+            new.break_docker("");
+            let after = format!("{calls} {then}: {}", ended.text);
+            if says_restored(&ended.text) {
+                assert_eq!(new.read("deploy/.env"), settings, "{after}");
+                assert_eq!(keys(&new), needed, "{after}");
+                assert_eq!(new.sql("swarm", NAMES).await, "Later Tower", "{after}");
+                last |= !ended.worked;
+                assert!(new.run("start", &[]).await.worked, "{after}");
+            } else {
+                assert!(!new.path("deploy/.env").exists(), "{after}");
+                assert_ne!(keys(&new)[0], needed[0], "{after}");
+                let people = "SELECT to_regclass('public.users') IS NULL";
+                assert_eq!(new.sql("swarm", people).await, "t", "{after}");
+                empty = Some(new);
+            }
+        }
+    }
+    assert!(calls > 10, "only {calls} steps");
+
+    // Also while the same command goes on after a power cut.
+    let new = Installation::new().await;
+    new.write("deploy/.env", "SWARM_BACKUPS_TO_KEEP=5\n");
+    new.type_in(&needed[0]);
+    new.cut_power("swarm_new RENAME", 2);
+    assert!(!new.run("restore", &[backup]).await.worked);
+    new.interrupt("DROP DATABASE", 1, "");
+    let ended = new.run("restore", &[backup]).await;
+    assert!(
+        !ended.worked && says_restored(&ended.text),
+        "{}",
+        ended.text
+    );
+    new.break_docker("");
+    // Not being able to write the other settings doesn't matter to the server.
+    fs::create_dir(new.path("deploy/.env.from-backup")).unwrap();
+    let again = new.run("restore", &[backup]).await;
+    assert!(again.worked && says_restored(&again.text), "{}", again.text);
+    assert!(again.text.contains("couldn't be written"), "{}", again.text);
+    let alex = new.sign_in("alex").await;
+    assert_eq!(new.names_of_hosts(&alex).await, ["Later", "Tower"]);
+}
+
+#[tokio::test]
+async fn ctrl_c_waits_for_a_swap_that_goes_on_in_the_container() {
+    let (home, backup) = backed_up().await;
+    // Docker's command ends, but what it started goes on for a while.
+    home.break_docker(
+        "case \"$*\" in *'swarm_new RENAME TO swarm;'*)\n\
+           . \"$STAND_IN/settings\"\n\
+           for sql; do :; done\n\
+           \"$docker\" exec \"$container\" psql -U swarm -d postgres \\\n\
+             -c \"${sql%COMMIT}SELECT pg_sleep(3); COMMIT\" >/dev/null 2>&1 &\n\
+           sleep 1; exit 130 ;;\n\
+         esac",
+    );
+    let ended = home.run("restore", &["--replace", &backup]).await;
+    assert!(
+        !ended.worked && !says_restored(&ended.text),
+        "{}",
+        ended.text
+    );
+    let alex = home.sign_in("alex").await;
+    assert_eq!(home.names_of_hosts(&alex).await, ["Later", "Tower"]);
+}
+
+#[tokio::test]
+async fn without_the_key_someone_at_a_terminal_has_to_agree() {
+    let (_home, backup) = backed_up().await;
+    let new = Installation::new().await;
+    for (typed, agrees) in [("\n", false), ("no\n", false), ("yes\n", true)] {
+        new.type_in(typed);
+        let ended = new
+            .run_in_terminal("restore", &["--without-key", &backup])
+            .await;
+        assert!(
+            ended.text.contains("Only go on if nobody else could write"),
+            "{}",
+            ended.text
+        );
+        assert_eq!(ended.worked, agrees, "{typed}: {}", ended.text);
+        assert_eq!(says_restored(&ended.text), agrees);
+        assert_eq!(
+            ended.text.contains("Loading the backup"),
+            agrees,
+            "{}",
+            ended.text
         );
     }
 }

@@ -152,11 +152,29 @@ impl Installation {
         arguments: &[&str],
         settings: &[(&str, &str)],
     ) -> Ended {
+        let mut command = Command::new(format!("./deploy/{script}"));
+        command.args(arguments);
+        self.finish(command, settings).await
+    }
+
+    /// Runs one with a terminal, where someone types what `type_in` got.
+    pub async fn run_in_terminal(&self, script: &str, arguments: &[&str]) -> Ended {
+        let script = format!("./deploy/{script}");
+        let mut command = Command::new("script");
+        if cfg!(target_os = "macos") {
+            command.args(["-q", "/dev/null", &script]).args(arguments);
+        } else {
+            let line = format!("{script} {}", arguments.join(" "));
+            command.args(["-qec", &line, "/dev/null"]);
+        }
+        self.finish(command, &[]).await
+    }
+
+    async fn finish(&self, mut command: Command, settings: &[(&str, &str)]) -> Ended {
         let _ = fs::remove_file(self.path("stand-in/calls"));
         // Files, because the server that a script starts keeps running with its output.
         let (output, printed) = (self.path("output"), self.path("printed"));
-        let status = Command::new(format!("./deploy/{script}"))
-            .args(arguments)
+        let status = command
             .current_dir(self.folder.path())
             .env_clear()
             .env(
@@ -222,12 +240,21 @@ impl Installation {
     /// Ends the next script with everything it started, right before it uses Docker for the
     /// `call`th time. Counts from the first time that has `from` in it.
     pub fn cut_power(&self, from: &str, call: usize) {
+        self.at_call(from, call, "kill -9 0");
+    }
+
+    /// Presses Ctrl+C at that time instead. Then the command goes on, or does what is in `then`.
+    pub fn interrupt(&self, from: &str, call: usize, then: &str) {
+        self.at_call(from, call, &format!("trap '' INT; kill -INT 0\n{then}"));
+    }
+
+    fn at_call(&self, from: &str, call: usize, script: &str) {
         self.break_docker(&format!(
             "calls=$STAND_IN/calls\n\
              case \"$*\" in *'{from}'*) [ -f \"$calls\" ] || echo 0 > \"$calls\" ;; esac\n\
              if [ -f \"$calls\" ]; then\n\
                n=$(($(cat \"$calls\") + 1)); echo $n > \"$calls\"\n\
-               [ $n != {call} ] || kill -9 0\n\
+               if [ $n = {call} ]; then\n{script}\nfi\n\
              fi"
         ));
     }

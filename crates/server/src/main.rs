@@ -229,6 +229,25 @@ async fn run(
             );
         }
         Task::SealBackup => println!("{}", backup::seal(&read_to_string(stdin())?, vault)?),
+        Task::CheckBackup {
+            checksums,
+            seal,
+            without_key,
+        } => {
+            let description = read_to_string(stdin())?;
+            let key = backup::check(&description, checksums, seal, vault, *without_key)?;
+            if let Some(key) = key {
+                println!("{}", key.reveal());
+            }
+        }
+        Task::FinishRestore { made, without_key } => {
+            if *without_key {
+                database.migrate().await?;
+                vault.start_over(&database.pool).await?;
+            }
+            bring_up_to_date(database, vault).await?;
+            backup::finish(&database.pool, made).await?;
+        }
     }
     Ok(())
 }

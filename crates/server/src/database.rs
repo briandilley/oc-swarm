@@ -29,6 +29,12 @@ pub fn is_away(error: &sqlx::Error) -> bool {
     }
 }
 
+/// The newest schema that this server knows.
+pub fn newest_schema() -> i64 {
+    let versions = MIGRATIONS.iter().map(|migration| migration.version);
+    versions.max().unwrap_or_default()
+}
+
 /// The server's database, which may be unavailable at any time.
 #[derive(Clone)]
 pub struct Database {

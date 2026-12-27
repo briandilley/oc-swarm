@@ -1,0 +1,246 @@
+#!/bin/sh
+# Brings a server back from a backup, on an empty computer or in place of what is here:
+#   ./deploy/restore /path/to/file.backup
+# It asks for the encryption key that the backup needs. Nothing changes until all of the backup
+# was read and loaded. If something ends this in between, run it again. Options, before the file:
+#   --replace      this computer has a server with people. Makes a backup of it first
+#   --without-key  the key is lost. Deletes saved AI connections, and every host has to join again.
+#                  Only for a backup that nobody else could change, because nothing can check that
+set -eu
+umask 077
+from=$PWD
+cd "$(dirname "$0")"
+. ./common.sh
+
+replace= without_key=
+while :; do
+  case ${1-} in
+    --replace) replace=yes ;;
+    --without-key) without_key=--without-key ;;
+    *) break ;;
+  esac
+  shift
+done
+file=${1-}
+[ -n "$file" ] && [ $# = 1 ] || fail "Say which backup: ./deploy/restore /path/to/file.backup"
+case $file in /*) ;; *) file=$from/$file ;; esac
+
+# The commands below would read what is typed or piped in, so only the question for the key gets it.
+exec 3<&0 </dev/null
+mkdir -p -m 700 secrets
+rm -rf secrets/restore.*
+work=$(mktemp -d "$PWD/secrets/restore.XXXXXX")
+new_settings= stopped= loading= kept=
+clean_up() {
+  code=$?
+  trap '' HUP INT TERM
+  trap - EXIT
+  set +e
+  [ "$code" != 0 ] || code=1
+  [ ! -t 3 ] || stty echo <&3
+  # From then on, nothing is undone.
+  if cmp -s secrets/restored/checksums "$work/checksums"; then
+    rm -rf "$work"
+    echo "The backup is restored, but its server doesn't run yet. Start it with ./deploy/start." >&2
+    exit "$code"
+  fi
+  rm -rf "$work"
+  if [ -d secrets/restoring ]; then
+    touch secrets/restoring/undo
+    if ! settle; then
+      echo "The database from before can't be put back now, so the server is stopped. Nothing is lost: that database is" >&2
+      echo "still there. Once Docker works, ./deploy/start tries this again." >&2
+      [ -z "$kept" ] || echo "Its backup is in $(dirname "$file"), and the keys for that in deploy/$kept." >&2
+      exit "$code"
+    fi
+  fi
+  [ -z "$loading" ] || sql "DROP DATABASE IF EXISTS swarm_new"
+  [ -z "$stopped" ] || ./start
+  # So that trying again starts like this time.
+  [ -z "$new_settings" ] || rm -f .env
+  echo "Nothing was restored." >&2
+  exit "$code"
+}
+trap clean_up EXIT
+trap 'exit 1' HUP INT TERM
+
+# From a copy, so that nobody can change the file between checking and loading it.
+[ -f "$file" ] || fail "There is no file $file."
+cp "$file" "$work/backup" || fail "The backup can't be copied to this computer. Is its disk full?"
+# Reads only the parts that we know, so that nothing else in there is ever written.
+part() {
+  tar -xOf "$work/backup" "$1"
+}
+for name in checksums seal manifest settings; do
+  part "$name" > "$work/$name" 2>/dev/null || fail "$file isn't a backup of OpenCode Swarm, or it is damaged."
+done
+is_whole() {
+  sum=$(checksums | cut -d ' ' -f 1)
+  [ -n "$sum" ] && [ "$sum" = "$(awk -v name="$1" '$2 == name { print $1 }' "$work/checksums")" ]
+}
+for name in manifest settings database; do
+  part "$name" 2>/dev/null | is_whole "$name" || fail "This backup is damaged. Copy it again from where it is kept, or use another one."
+done
+made=$(value_of made "$work/manifest")
+number=$(value_of encryption-key "$work/manifest")
+
+# Stops if it can't find out, because otherwise a server could be replaced without a question.
+look_for_people() {
+  start_database
+  unknown="Can't tell whether this computer has a server with people, so nothing was changed."
+  there=$(sql "SELECT to_regclass('public.users') IS NOT NULL" swarm) || fail "$unknown"
+  case $there in
+    f) people=0 ;;
+    t) people=$(sql "SELECT count(*) FROM users WHERE password_hash IS NOT NULL" swarm) || fail "$unknown" ;;
+    *) fail "$unknown" ;;
+  esac
+}
+
+load() {
+  people=
+  if [ -s secrets/encryption-key ]; then
+    look_for_people
+    # Something ended this right after the swap, and starting the database did the rest.
+    if cmp -s secrets/restored/checksums "$work/checksums"; then
+      echo "This backup was loaded already, before something ended ./deploy/restore."
+      return
+    fi
+  fi
+  if [ "${people:-0}" != 0 ] && [ -z "$replace" ]; then
+    fail "This computer already has a server with people. To replace it with the backup, use:
+  ./deploy/restore --replace $file"
+  fi
+
+  if [ -n "$without_key" ]; then
+    echo "Without the key, nobody can tell whether this backup was changed after it was made. A changed one can add an"
+    echo "administrator. Loading it can also run any program where the database runs, and read or change the data of a"
+    echo "server that is on this computer now."
+    echo "Only go on if nobody else could write to the place where the backup was kept."
+    if [ -t 3 ]; then
+      printf 'Type yes to go on: '
+      read -r answer <&3 || answer=
+      [ "$answer" = yes ] || fail "Without a yes, the backup isn't loaded."
+    fi
+  fi
+
+  make_secrets
+  echo "Building the server of this source. The first time takes some minutes."
+  with_new compose build server || fail "The server can't be built."
+  cp secrets/encryption-key "$work/key"
+  if ! check; then
+    grep -q "but this backup needs" "$work/problem" || fail "$(cat "$work/problem")"
+    echo "This backup needs encryption key $number, which isn't in it. Paste the key here. It doesn't show."
+    [ ! -t 3 ] || stty -echo <&3
+    read -r key <&3 || key=${key-}
+    [ ! -t 3 ] || stty echo <&3
+    printf %s "$key" | tr -d ' \r' > "$work/key"
+    check || fail "$(cat "$work/problem")
+If the key is lost, --without-key restores the rest. Everyone then has to enter their AI keys
+again, and every host has to join again."
+  fi
+
+  # Without the key, nobody knows whose settings they are.
+  if [ -z "$without_key" ] && [ ! -f .env ] && [ -s "$work/settings" ]; then
+    # They can name another project, which then has the database.
+    new_settings=yes people=
+    cp "$work/settings" .env
+    . ./common.sh
+    # The first name may be another one.
+    with_new compose build server || fail "The server can't be built."
+  fi
+  if [ -z "$people" ]; then
+    look_for_people
+    [ "$people" = 0 ] || [ -n "$replace" ] ||
+      fail "The settings in this backup belong to a server that is on this computer and has people. Use --replace."
+  fi
+
+  echo "Loading the backup."
+  # Left by something that a power cut ended.
+  sql "DROP DATABASE IF EXISTS swarm_new"
+  sql "DROP DATABASE IF EXISTS swarm_old"
+  loading=yes
+  sql "CREATE DATABASE swarm_new TEMPLATE template0"
+  part database | in_database pg_restore -U swarm -d swarm_new --single-transaction --exit-on-error --no-owner ||
+    fail "The backup can't be loaded. Is there enough space where Docker keeps its volumes?"
+  try_key -e DATABASE_URL=postgres://swarm@database/swarm_new server finish-restore --made "$made" $without_key ||
+    fail "The backup was loaded, but this server can't use it."
+
+  [ "$people" = 0 ] || stopped=yes
+  compose stop server >/dev/null 2>&1 || true
+  if [ "$people" != 0 ]; then
+    # Must not delete an older one now, which may be the one that this restores. With the new
+    # version, because the first ones didn't know about backups.
+    (export SWARM_BACKUPS_TO_KEEP=1000000 && with_new ./backup "$(dirname "$file")") ||
+      fail "The server that was here can't be backed up, so it stays."
+    kept=secrets/before-$(date -u +%Y%m%d-%H%M%S)
+    mkdir "$kept"
+    cp secrets/encryption-key secrets/certificate-key "$kept"
+    echo "The keys of the server that was here are in deploy/$kept. Its backup needs them."
+  fi
+
+  # From here on, settle in common.sh can finish this or undo it. That includes the version.
+  there=$(docker image ls -q "$image") || fail "Can't tell which version of the server is here."
+  if [ -n "$there" ]; then
+    docker tag "$image" "$before"
+  else
+    docker image rm "$before" >/dev/null 2>&1 || true
+  fi
+  mkdir "$work/notes"
+  for name in encryption-key certificate-key; do
+    cp "secrets/$name" "$work/notes/old-$name"
+  done
+  cp "$work/key" "$work/notes/new-encryption-key"
+  if [ -s "$work/certificate-key" ]; then
+    cp "$work/certificate-key" "$work/notes/new-certificate-key"
+  else
+    cp secrets/certificate-key "$work/notes/new-certificate-key"
+  fi
+  cp "$work/checksums" "$work/notes/checksums"
+  echo $$ > "$work/notes/process"
+  mv "$work/notes" secrets/restoring
+  sync
+  # Too late for Ctrl+C now. It can still end Docker's commands, and then clean_up undoes this.
+  trap '' HUP INT TERM
+  swap swarm_new swarm_old
+  settle
+}
+
+# With a key that isn't the server's yet. The container's own user reads this file, and the
+# folder keeps others out.
+try_key() {
+  chmod 644 "$work/key"
+  with_new ask_server -v "$work/key:/restoring-key:ro" -e SWARM_ENCRYPTION_KEY_FILE=/restoring-key "$@"
+}
+check() {
+  try_key server check-backup $without_key --checksums "$(cat "$work/checksums")" --seal "$(cat "$work/seal")" \
+    < "$work/manifest" > "$work/certificate-key" 2> "$work/problem"
+}
+
+load
+if [ -s "$work/settings" ] && ! cmp -s "$work/settings" .env; then
+  if cat "$work/settings" > .env.from-backup; then
+    echo "The settings of the backup are in deploy/.env.from-backup, and aren't used. Copy what you need to deploy/.env."
+  else
+    echo "The settings of the backup aren't used, and couldn't be written to deploy/.env.from-backup." >&2
+  fi
+fi
+trap - EXIT
+rm -rf "$work"
+docker image rm "$new" >/dev/null 2>&1 || true
+trap - HUP INT TERM
+
+echo
+echo "The backup from $made (UTC) is restored. Starting the server."
+# In another container, because the keys and the program may be new.
+./start --force-recreate server || fail "The backup is restored, but the server doesn't start, as it says above. Settings came from the
+backup too, such as the path of your own certificate. Correct deploy/.env, then run ./deploy/start."
+cat <<'T'
+
+Before you go on:
+1. Turn off the server that you replaced, if it still runs somewhere. Both would have the same
+   certificate, so hosts could connect to either one and stop and start work each time.
+2. If this computer has another address than the old one, run this on each host:
+     sudo swarm-worker move https://the-new-address:8080
+3. What was removed after the backup is back: people, hosts, access and AI connections. Passwords
+   that changed since are the old ones again.
+T

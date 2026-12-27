@@ -26,6 +26,7 @@ macro_rules! actions {
 actions! {
     InstallationSetUp "installation.set_up" "Set up the server"
     EncryptionKeyReplaced "installation.encryption_key_replaced" "Replaced the encryption key"
+    Restored "installation.restored" "Restored a backup"
     SignedIn "sign_in.started" "Signed in"
     SignInFailed "sign_in.failed" "Failed to sign in"
     SignedOut "sign_in.signed_out" "Signed out"

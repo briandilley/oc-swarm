@@ -1,14 +1,16 @@
-//! What `deploy/backup` and `deploy/upgrade` ask the server, because only it
+//! What `deploy/backup`, `deploy/upgrade` and `deploy/restore` ask the server, because only it
 //! knows its key and its database. Those scripts do the rest with PostgreSQL's own programs.
 
-use std::{fs, path::Path};
+use std::{collections::HashMap, fs, path::Path};
 
 use anyhow::{Context, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
+use sqlx::PgPool;
 
 use crate::{
-    database::Database,
-    vault::{Secret, Vault},
+    audit::{Action, Entry},
+    database::{Database, newest_schema},
+    vault::{Secret, Vault, from_hex},
 };
 
 /// Raise it when an older server would get a description wrong.
@@ -28,6 +30,29 @@ pub enum Task {
     /// Read the checksums of a backup, and print a seal for them
     #[command(hide = true)]
     SealBackup,
+    /// Read such a description, and print the certificate's key if this server can restore it
+    #[command(hide = true)]
+    CheckBackup {
+        /// The checksums of all its parts
+        #[arg(long)]
+        checksums: String,
+        /// What `seal-backup` said about them
+        #[arg(long)]
+        seal: String,
+        /// The key is lost, so any other one will do
+        #[arg(long)]
+        without_key: bool,
+    },
+    /// Bring a restored database up to date before a server uses it
+    #[command(hide = true)]
+    FinishRestore {
+        /// When the backup was made
+        #[arg(long)]
+        made: String,
+        /// Delete what needs the lost key
+        #[arg(long)]
+        without_key: bool,
+    },
 }
 
 /// One `name=value` in each line, so that scripts can read it. Nothing in it is a secret: the
@@ -77,4 +102,72 @@ pub async fn describe(
 pub fn seal(checksums: &str, vault: &Vault) -> anyhow::Result<String> {
     let sealed = vault.encrypt(&Secret::new(checksums.trim()), CHECKSUMS)?;
     Ok(BASE64_STANDARD.encode(sealed))
+}
+
+/// Says why this server can't restore a backup with that description, or returns the key of
+/// its certificate, if it has one. The checksums have to fit the backup already.
+pub fn check(
+    description: &str,
+    checksums: &str,
+    seal: &str,
+    vault: &Vault,
+    without_key: bool,
+) -> anyhow::Result<Option<Secret>> {
+    let lines = description.lines().filter_map(|line| line.split_once('='));
+    let about: HashMap<_, _> = lines.collect();
+    let number = |name: &str| about.get(name).and_then(|value| value.parse::<i64>().ok());
+    let (Some(format), Some(schema)) = (number("format"), number("schema")) else {
+        bail!("this isn't a backup of OpenCode Swarm, or it is damaged");
+    };
+    if format > FORMAT || schema > newest_schema() {
+        bail!(
+            "this backup is from a newer version of the server. Get that version of the source, \
+             and try again"
+        );
+    }
+    if without_key {
+        return Ok(None);
+    }
+    let (needed, given) = (about.get("encryption-key"), vault.number());
+    if needed != Some(&given) {
+        let needed = needed.copied().unwrap_or("another one");
+        bail!("that is the encryption key with the number {given}, but this backup needs {needed}");
+    }
+    let sealed = BASE64_STANDARD.decode(seal.trim()).unwrap_or_default();
+    let sealed = vault.decrypt(&sealed, CHECKSUMS).ok();
+    if sealed.is_none_or(|sealed| sealed.reveal() != checksums.trim()) {
+        bail!(
+            "this backup was changed after it was made, so don't trust it. Use another one, and \
+             find out who can write to the place where it was kept"
+        );
+    }
+    let Some(sealed) = about.get("certificate-key") else {
+        return Ok(None);
+    };
+    let sealed = BASE64_STANDARD.decode(sealed).unwrap_or_default();
+    let key = vault.decrypt(&sealed, CERTIFICATE_KEY).ok();
+    let key = key.filter(|key| from_hex(key.reveal()).is_some());
+    Ok(Some(key.context(
+        "the certificate's key in this backup is damaged",
+    )?))
+}
+
+/// Ends whatever could let someone in who was signed out after the backup was made. Browsers and
+/// devices sign in again. Hosts have keys of their own, and stay.
+pub async fn finish(pool: &PgPool, made: &str) -> sqlx::Result<()> {
+    let mut change = pool.begin().await?;
+    for query in [
+        "DELETE FROM device_requests",
+        "DELETE FROM sign_ins",
+        "DELETE FROM setup_links",
+        "DELETE FROM host_codes",
+    ] {
+        sqlx::query(query).execute(&mut *change).await?;
+    }
+    let detail = format!("Made at {made} UTC. Everyone was signed out");
+    Entry::new(Action::Restored)
+        .detail(&detail)
+        .record(&mut *change)
+        .await?;
+    change.commit().await
 }

@@ -107,6 +107,40 @@ line with `crontab -e`. Use a user who may run Docker:
 
 Look at the folder now and then. If a backup fails, the older ones stay, and the log says why.
 
+### Restore
+
+On a new computer, get the source, and copy the backup there. If something failed on this
+computer, and its server still has people, add `--replace`. It then makes a backup of that server
+first.
+
+1. Turn the old server off, if it still runs somewhere. Both have the same certificate, so hosts
+   would go back and forth between them, and stop and start work each time.
+2. Run this, and paste the encryption key when it asks:
+
+   ```sh
+   ./deploy/restore /path/to/file.backup
+   ```
+
+3. If the server has another address now, run this on each host. It only accepts your own server:
+
+   ```sh
+   sudo ./target/release/swarm-worker move https://the-new-address:8080
+   ```
+
+Everyone signs in again, and connects OpenCode again. What was removed after the backup is back,
+such as people, hosts and access, and so are passwords that changed. Look through them first.
+
+If something ends this, such as a power cut, run the same command again.
+
+If you lost the encryption key, `./deploy/restore --without-key /path/to/file.backup` brings back
+everything else. People enter their AI keys again, and every host has to join again. The settings in
+the backup aren't used, and are in `deploy/.env.from-backup`.
+
+**Only do this if nobody else could write to the place where the backup was kept.** Without the key,
+nothing can tell whether it was changed. A changed backup can add an administrator, and loading it
+can also run programs in the database's container, which has the data of the server that is there
+now. In a terminal, `restore` asks you to confirm this. Elsewhere, `--without-key` is your answer.
+
 ### If you lose the encryption key
 
 A running server goes on until it restarts, and won't start with another key. This deletes all
