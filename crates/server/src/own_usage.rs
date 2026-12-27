@@ -102,6 +102,16 @@ struct Row {
     sums: Sums,
 }
 
+/// What one session used so far.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct SessionUsage {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    used: Used,
+    /// Whether a Claude plan is part of it, which has no cost.
+    plan: bool,
+}
+
 /// Something that stands out. These only state what happened.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(
@@ -250,6 +260,18 @@ pub async fn read(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<OwnUsa
         sessions,
         total,
     })
+}
+
+/// For the owner of the session, and nobody else.
+pub async fn of_session(pool: &PgPool, session: Uuid) -> sqlx::Result<SessionUsage> {
+    let sql = format!(
+        "SELECT {USED}, coalesce(bool_or(provider = 'claude-plan'), false) AS plan
+         FROM usage WHERE session_id = $1"
+    );
+    sqlx::query_as(AssertSqlSafe(sql))
+        .bind(session)
+        .fetch_one(pool)
+        .await
 }
 
 /// At most one of each kind. With only a little usage, everything would stand out.

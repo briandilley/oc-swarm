@@ -430,6 +430,8 @@ test("Alex works with a remote agent next to local work", async () => {
   await terminal.shows("Working…")
   await terminal.capture("session-working")
   swarm.finishReply()
+  // Two answers and the title.
+  await terminal.shows(/Used so far: 3,300 tokens\. No cost is known/)
   await terminal.shows("This is Linux and all is done")
   await terminal.shows(/Checking the kernel ● Ready/)
   await terminal.capture("session")
@@ -928,7 +930,8 @@ test("what is on its way when an agent stops or loses its AI connection has a tr
   await terminal.command("other-model")
   await terminal.shows("The connection was lost while you chose another AI connection.")
   cable.change()
-  await terminal.shows(/Spare too wasn't chosen .*before your choice arrived, so nothing changed\./)
+  // The conversation shows to the left of its lines.
+  await terminal.shows(/Spare too wasn't chosen .*before your choice arrived, so .*nothing changed\./)
   await terminal.shows("ctrl+o choose AI connection")
   assert.equal((await look(session)).aiConnectionId, null)
   await choose()

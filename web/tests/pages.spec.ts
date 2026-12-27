@@ -406,6 +406,7 @@ test("Riley works with an agent", async () => {
   await expect(replies.getByRole("img")).toHaveCount(0)
   await heading(riley, "Checking the kernel")
   await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await expect(riley.getByText(/^Used so far: 4,400 tokens\. No cost is known\.$/)).toBeVisible({ timeout: 15_000 })
   await talk.getByRole("button", { name: /uname/ }).click()
   await expect(talk.getByText("Linux", { exact: false }).first()).toBeVisible()
 

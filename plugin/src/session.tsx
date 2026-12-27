@@ -10,6 +10,7 @@ import { QuestionView } from "./question.tsx"
 import { clone, entries, Problem, session as load, stop } from "./server.ts"
 import { choiceIn, type Draft, placeOf, type Swarm } from "./swarm.ts"
 import { titleOf } from "./text.ts"
+import { inWords, tokensOf } from "./used.ts"
 
 /** Long sessions would slow OpenCode down, and local work with it. */
 const MOST_SHOWN = 300
@@ -309,6 +310,13 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
               <span style={{ fg: tone(stateOf(session()).tone) }}>● {stateOf(session()).label}</span> · Remote on{" "}
               {session().machineName} · {session().model}
               {session().repository ? ` · ${placeOf({ address: session().repository!, branch: session().branch ?? "" })}` : ""}
+            </text>
+          )}
+        </Show>
+        <Show when={current.value?.used && tokensOf(current.value.used) > 0 && current.value.used}>
+          {(used) => (
+            <text fg={context.theme.text.muted} wrapMode="none" truncate height={1}>
+              Used so far: {inWords(used())}
             </text>
           )}
         </Show>

@@ -33,6 +33,7 @@ import {
   useChange,
 } from "../api"
 import { missed } from "../../../plugin/src/conversation"
+import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { ChangesButton } from "./session-changes"
@@ -512,6 +513,7 @@ function Talk({ session }: { session: OpenSession }) {
               </Anchor>
             </>
           )}
+          {tokensOf(session.used) > 0 && <div>Used so far: {inWords(session.used)}.</div>}
         </>
       }
     >

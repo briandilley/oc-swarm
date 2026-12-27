@@ -19,6 +19,7 @@ use crate::{
     identity::SignedIn,
     live::Update,
     name::Name,
+    own_usage::{self, SessionUsage},
     people::lock_owner,
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
@@ -100,6 +101,7 @@ pub struct Asking {
 pub struct Shown {
     #[serde(flatten)]
     session: Session,
+    used: SessionUsage,
     waiting: Vec<Waiting>,
     answered: Vec<Answered>,
 }
@@ -161,9 +163,12 @@ impl Sessions {
         .bind(id)
         .fetch_all(&self.pool)
         .await?;
-        let row = self.find(of, id).await?;
-        Ok(row.map(|row| Shown {
+        let Some(row) = self.find(of, id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(Shown {
             session: row.describe(&self.sandboxes.hosts, &self.agents),
+            used: own_usage::of_session(&self.pool, id).await?,
             waiting,
             answered,
         }))

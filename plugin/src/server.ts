@@ -8,6 +8,7 @@ import { CannotCheck, canCheck, fetchFrom, Impostor, isUntrusted, lookAt, type S
 import type { Changes } from "./changes.ts"
 import type { Answer } from "./conversation.ts"
 import { safe } from "./text.ts"
+import type { SessionUsed } from "./used.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
@@ -82,6 +83,8 @@ export type Session = {
 }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {
+  /** Older servers don't say. */
+  used?: SessionUsed
   waiting: { id: string; text: string }[]
   answered: { id: string; answer: Answer }[]
 }

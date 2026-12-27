@@ -206,6 +206,17 @@ async fn usage_matches_what_the_ai_service_said() {
     assert_eq!(database.text(priced).await, "true");
     assert_eq!(place.unfinished().await, "0");
     assert_eq!(place.number("sum(tools_failed)").await, 1);
+    // Its owner sees that on the session too.
+    let used = &riley.json(&session).await["used"];
+    let sum = |of: fn(&Spent) -> i64| Value::from(spent.iter().map(of).sum::<i64>());
+    assert_eq!(used["input"], sum(|one| one.input));
+    assert_eq!(used["output"], sum(|one| one.output));
+    assert_eq!(used["cacheRead"], sum(|one| one.cached));
+    assert_eq!(
+        (&used["unpriced"], &used["plan"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(used["cost"].as_f64().unwrap() > 0.0);
 
     // It waits for its owner, who then refuses.
     let waited = async || place.number("sum(waited)").await;

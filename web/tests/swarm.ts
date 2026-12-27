@@ -176,7 +176,8 @@ export class Swarm {
       const line: string = tools ? (lines[done] ?? "Nothing left") : "Checking the kernel"
       const send = (delta: object, finish_reason: string | null = null) => {
         const chunk = { id: "x", created: 1, model: "test", object: "chat.completion.chunk" }
-        response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
+        const usage = finish_reason ? { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 } : undefined
+        response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }], usage })}\n\n`)
       }
       response.writeHead(200, { "content-type": "text/event-stream" })
       if (tools && /^[$@] /.test(line)) {

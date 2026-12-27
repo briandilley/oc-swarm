@@ -2,7 +2,7 @@ import { notifications } from "@mantine/notifications"
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 
 import type { Answer } from "../../plugin/src/conversation"
-import type { Used } from "../../plugin/src/used"
+import type { SessionUsed, Used } from "../../plugin/src/used"
 
 export type { Answer }
 export type { ChangedFile, Changes } from "../../plugin/src/changes"
@@ -237,6 +237,7 @@ export type Session = {
 }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {
+  used: SessionUsed
   waiting: { id: string; text: string }[]
   answered: { id: string; answer: Answer }[]
 }
