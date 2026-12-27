@@ -209,6 +209,8 @@ impl Sessions {
             Then::Leave => None,
         };
         change.commit().await?;
+        // Whatever its owner has open there ends now, even if the agents take a while to stop.
+        self.sandboxes.hosts.say_changed();
         for (id, dropped) in dropped {
             self.clones.stop(id);
             self.agents.live().tell(id, dropped);

@@ -1,6 +1,9 @@
 //! Sessions that share the personal sandbox of their owner.
 
+use tokio::time::Instant;
+
 use super::*;
+use crate::support::terminals::{self, Page};
 
 impl Home {
     /// Riley's personal sandbox, which they may have already.
@@ -912,4 +915,74 @@ async fn sessions_from_before_keep_their_own_sandboxes() {
     done(riley.delete(&asking).await).await;
     place.home.wait_until_gone(&own).await;
     assert_eq!(place.home.inside(&sandbox, "ls -A /workspace").await, "");
+}
+
+#[tokio::test]
+async fn people_work_in_a_terminal_next_to_their_agents() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let work = "shell: sleep 4241\nsay: Never said";
+    let working = place.start_in(&sandbox, work, json!({})).await;
+    let question = asks(&place, &working, 0).await;
+    allow(&place, &working, &question).await;
+    wait_for_sleeping(&place, &sandbox, "1").await;
+
+    // It starts in the folder of the session, as the same person with the same programs.
+    let terminal = terminals::start(riley, &sandbox, id(&working)).await;
+    let mut page = Page::open(riley, &terminal, terminals::show("page")).await;
+    page.until(riley, "$ ").await;
+    let seen = page.run(riley, "pwd; pgrep -x sleep | wc -l").await;
+    let expected = format!("{}\n1\n", folder(&working));
+    assert!(seen.starts_with(&expected), "{seen}");
+    let tools = "id -u; echo $HOME; echo $PATH";
+    let in_terminal = page.run(riley, tools).await;
+    let other = place
+        .start_in(&sandbox, &format!("shell: {tools}\nsay: Done"), json!({}))
+        .await;
+    let entries = allowed_turn(&place, &other, 0).await;
+    let of_agent = of(&entries, "result")[0]["text"].as_str().unwrap();
+    let lines: Vec<_> = in_terminal.lines().collect();
+    // Without the next prompt.
+    let (_, lines) = lines.split_last().unwrap();
+    assert!(lines.len() >= 3, "{in_terminal}");
+    for line in lines {
+        assert!(of_agent.contains(line), "{line} isn't in {of_agent}");
+    }
+
+    // Terminals that print without end don't hold up an agent.
+    let quick = "say: Quick";
+    let turn_takes = async |after: i64| {
+        let start = Instant::now();
+        place.prompt(&other, quick).await;
+        let all = turn(&place, &other, after).await;
+        (start.elapsed(), last_number(&all))
+    };
+    let (quiet, after) = turn_takes(last_number(&entries)).await;
+    for _ in 0..3 {
+        let (_, mut endless) = Page::new(riley, &sandbox).await;
+        endless.type_in(riley, "yes 0123456789\r").await;
+    }
+    let (busy, _) = turn_takes(after).await;
+    println!("a turn takes {quiet:?}, and {busy:?} next to endless output");
+    assert!(
+        busy < quiet * 2 + Duration::from_secs(1),
+        "{quiet:?} {busy:?}"
+    );
+
+    // They don't need the agent daemon.
+    let daemon = place.daemon().await;
+    docker(&["pause", &daemon]).await;
+    assert!(page.run(riley, "echo here").await.starts_with("here\n"));
+    // A reset waits for the agents, and terminals don't wait for that.
+    let shown = json!({ "sessions": [id(&working), id(&other)] });
+    done(riley.post(&format!("{sandbox}/reset"), shown).await).await;
+    let last = timeout(Duration::from_secs(2), page.end()).await;
+    let last = last.expect("it still shows the terminal").unwrap();
+    assert_eq!(last["problem"], "This sandbox was reset or deleted.");
+    let new = json!({ "size": terminals::size() });
+    let late = riley.post(&format!("{sandbox}/terminals"), new).await;
+    refused(late, StatusCode::CONFLICT).await;
+    docker(&["unpause", &daemon]).await;
+    place.home.wait_until_gone(&sandbox).await;
 }

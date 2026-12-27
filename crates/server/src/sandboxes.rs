@@ -62,6 +62,16 @@ impl Sandbox {
     pub fn is_running(&self) -> bool {
         matches!(self.state, State::Running)
     }
+
+    /// Why nothing in it can be used any more, if so.
+    pub fn why_gone(&self) -> Option<&'static str> {
+        let deleted = matches!(self.state, State::Deleting);
+        deleted.then_some(if self.personal {
+            "This sandbox was reset or deleted."
+        } else {
+            "This sandbox was deleted."
+        })
+    }
 }
 
 /// What all sandboxes on one machine are using together.

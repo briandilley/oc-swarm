@@ -81,6 +81,9 @@ impl Sandboxes {
         let Some(sandbox) = self.get(by, id).await? else {
             return Ok(Err(Denied::Missing));
         };
+        if let Some(why) = sandbox.why_gone() {
+            return Ok(Denied::unavailable(why));
+        }
         // They may have lost access to the machine since they made it.
         let machine = self.access.machine(by.user_id, sandbox.machine_id).await?;
         let Some(machine) = machine else {

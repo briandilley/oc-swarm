@@ -839,12 +839,18 @@ impl Hosts {
     /// Sends a host its list of sandboxes, because it changed.
     pub fn sync(&self, host: Uuid) {
         self.connected.sync(host);
-        self.changed.send_replace(());
+        self.say_changed();
     }
 
     /// Sends every host its list again.
     pub fn sync_all(&self) {
         self.connected.sync_all();
+        self.say_changed();
+    }
+
+    /// Has everything that depends on a sandbox look again whether it is still there, before the
+    /// host hears of a change.
+    pub fn say_changed(&self) {
         self.changed.send_replace(());
     }
 
