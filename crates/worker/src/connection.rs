@@ -29,6 +29,7 @@ use tokio_tungstenite::{
 use crate::{
     lock::{Lock, Moment},
     state::{Settings, State},
+    usage::Usage,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,7 +95,7 @@ pub async fn open(state: &State, code: &str, lock: &Lock) -> Result<(Connection,
 
 impl Connection {
     /// Keeps the host online. Returns why the connection ended.
-    pub async fn stay(mut self, lock: &Lock) -> Failure {
+    pub async fn stay(mut self, lock: &Lock, usage: &Usage) -> Failure {
         let mut heartbeat = interval(HEARTBEAT_EVERY);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_heard = Instant::now();
@@ -105,7 +106,8 @@ impl Connection {
                 _ = heartbeat.tick() => {
                     number += 1;
                     unanswered.push_back((number, Moment::now()));
-                    self.send(worker_message::Body::Heartbeat(Heartbeat { number })).await
+                    let usage = usage.latest();
+                    self.send(worker_message::Body::Heartbeat(Heartbeat { number, usage })).await
                 }
                 message = self.next() => match message {
                     Ok(server_message::Body::Authorized(authorized)) => {

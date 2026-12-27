@@ -34,6 +34,14 @@ export type Host = {
   revoked: boolean
   outageLimitSeconds: number
   online: boolean
+  usage: Usage | null
+}
+export type Usage = {
+  processors: number
+  cpuPercent: number
+  memoryBytes: number
+  memoryUsedBytes: number
+  disks: { path: string; bytes: number; usedBytes: number }[]
 }
 export type HostWithMachines = Host & { machines: MachineSetup[] }
 export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[] }

@@ -9,7 +9,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
     PROTOCOL_VERSION, proof,
-    v1::{ServerMessage, WorkerHello, rejected::Reason},
+    v1::{HostUsage, ServerMessage, WorkerHello, rejected::Reason},
 };
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -22,6 +22,8 @@ use crate::{
     name::{Name, name_taken},
     token::Token,
 };
+
+const MOST_DISKS: usize = 32;
 
 #[derive(Clone)]
 pub struct Hosts {
@@ -49,6 +51,50 @@ pub struct Host {
     pub outage_limit_seconds: i32,
     #[sqlx(skip)]
     pub online: bool,
+    /// Missing while it is offline, and shortly after it connects.
+    #[sqlx(skip)]
+    pub usage: Option<Usage>,
+}
+
+/// How busy a host says it is.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    processors: u32,
+    cpu_percent: f32,
+    memory_bytes: u64,
+    memory_used_bytes: u64,
+    disks: Vec<Disk>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Disk {
+    path: String,
+    bytes: u64,
+    used_bytes: u64,
+}
+
+impl From<HostUsage> for Usage {
+    /// Hosts describe themselves, so keep it within reason.
+    fn from(told: HostUsage) -> Self {
+        let disk = |disk: swarm_protocol::v1::Disk| Disk {
+            path: shorten(&disk.path),
+            bytes: disk.bytes,
+            used_bytes: disk.used_bytes.min(disk.bytes),
+        };
+        Self {
+            processors: told.processors,
+            cpu_percent: if told.cpu_percent.is_finite() {
+                told.cpu_percent.clamp(0.0, 100.0)
+            } else {
+                0.0
+            },
+            memory_bytes: told.memory_bytes,
+            memory_used_bytes: told.memory_used_bytes.min(told.memory_bytes),
+            disks: told.disks.into_iter().take(MOST_DISKS).map(disk).collect(),
+        }
+    }
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -147,7 +193,7 @@ impl Hosts {
             .fetch_all(&self.pool)
             .await?;
         for host in &mut hosts {
-            host.online = self.connected.has(host.id);
+            self.connected.describe(host);
         }
         Ok(hosts)
     }
@@ -159,7 +205,7 @@ impl Hosts {
             .fetch_optional(&self.pool)
             .await?;
         if let Some(host) = &mut host {
-            host.online = self.connected.has(id);
+            self.connected.describe(host);
         }
         Ok(host)
     }
@@ -676,17 +722,29 @@ fn shorten(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(60).collect()
 }
 
-/// The sender for each connected host. Dropping one ends that connection.
 #[derive(Clone, Default)]
-struct Connected(Arc<Mutex<HashMap<Uuid, mpsc::Sender<ServerMessage>>>>);
+struct Connected(Arc<Mutex<HashMap<Uuid, Connection>>>);
+
+struct Connection {
+    /// Dropping this ends the connection.
+    sender: mpsc::Sender<ServerMessage>,
+    usage: Option<Usage>,
+}
 
 impl Connected {
-    fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, mpsc::Sender<ServerMessage>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, Connection>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn has(&self, host: Uuid) -> bool {
         self.lock().contains_key(&host)
+    }
+
+    fn describe(&self, host: &mut Host) {
+        if let Some(connection) = self.lock().get(&host.id) {
+            host.online = true;
+            host.usage = connection.usage.clone();
+        }
     }
 
     fn disconnect(&self, host: Uuid) {
@@ -700,23 +758,44 @@ impl Connected {
             host,
             sender: sender.downgrade(),
         };
-        self.lock().insert(host, sender);
+        let connection = Connection {
+            sender,
+            usage: None,
+        };
+        self.lock().insert(host, connection);
         (presence, receiver)
     }
 }
 
+/// One connection from a host. A newer one may take its place.
 pub struct Presence {
     connected: Connected,
     host: Uuid,
     sender: mpsc::WeakSender<ServerMessage>,
 }
 
+impl Presence {
+    pub fn report(&self, usage: HostUsage) {
+        let mut connected = self.connected.lock();
+        if let Some(current) = connected.get_mut(&self.host)
+            && self.is(current)
+        {
+            current.usage = Some(usage.into());
+        }
+    }
+
+    fn is(&self, current: &Connection) -> bool {
+        let ours = self.sender.upgrade();
+        ours.is_some_and(|ours| ours.same_channel(&current.sender))
+    }
+}
+
 impl Drop for Presence {
     fn drop(&mut self) {
-        // A newer connection may have taken this one's place.
         let mut connected = self.connected.lock();
-        if let (Some(ours), Some(current)) = (self.sender.upgrade(), connected.get(&self.host))
-            && ours.same_channel(current)
+        if connected
+            .get(&self.host)
+            .is_some_and(|current| self.is(current))
         {
             connected.remove(&self.host);
         }

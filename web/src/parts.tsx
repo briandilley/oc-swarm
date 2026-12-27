@@ -11,6 +11,7 @@ import {
   Group,
   Loader,
   Paper,
+  Progress,
   Stack,
   Table,
   Text,
@@ -193,6 +194,41 @@ const FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeSty
 export const When = ({ at }: { at: string | Date }) => (
   <time dateTime={new Date(at).toISOString()}>{FORMAT.format(new Date(at))}</time>
 )
+
+const percent = (used: number, total: number) => (total > 0 ? Math.round((used / total) * 100) : 0)
+
+const bytes = (amount: number) => {
+  const gigabytes = amount / 1024 ** 3
+  const [value, unit] = gigabytes >= 1000 ? [gigabytes / 1024, "TB"] : [gigabytes, "GB"]
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`
+}
+
+/** How full something is. Stands out when little is left. */
+export function Gauge(props: { label: string; used: number; total: number; about?: string; compact?: boolean }) {
+  const value = percent(props.used, props.total)
+  const color = value >= 90 ? "red" : value >= 75 ? "yellow" : "indigo"
+  const bar = <Progress value={value} color={color} size={props.compact ? "sm" : "md"} aria-label={props.label} />
+  if (props.compact)
+    return (
+      <Stack gap={4} miw={64}>
+        <Text size="sm">{value}%</Text>
+        {bar}
+      </Stack>
+    )
+  return (
+    <div>
+      <Group justify="space-between" mb={6} gap="xs">
+        <Text size="sm" fw={500} style={{ overflowWrap: "anywhere" }}>
+          {props.label}
+        </Text>
+        <Text size="sm" c="dimmed">
+          {props.about ?? `${bytes(props.used)} of ${bytes(props.total)}`} · {value}%
+        </Text>
+      </Group>
+      {bar}
+    </div>
+  )
+}
 
 /** Asks before doing something that can't easily be undone. */
 export const confirm = (options: { title: string; text: ReactNode; action: string; run: () => void }) =>

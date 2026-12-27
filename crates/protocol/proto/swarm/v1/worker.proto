@@ -63,6 +63,25 @@ message Rejected {
 // Sent by the worker every few seconds.
 message Heartbeat {
   uint64 number = 1;
+  // Missing until the worker has measured it.
+  HostUsage usage = 2;
+}
+
+// How busy the whole computer is, including with other work.
+message HostUsage {
+  uint32 processors = 1;
+  // Of all processors together, from 0 to 100.
+  float cpu_percent = 2;
+  uint64 memory_bytes = 3;
+  uint64 memory_used_bytes = 4;
+  repeated Disk disks = 5;
+}
+
+message Disk {
+  // Where it is mounted.
+  string path = 1;
+  uint64 bytes = 2;
+  uint64 used_bytes = 3;
 }
 
 // The server's answer, sent only after checking that the host still belongs to

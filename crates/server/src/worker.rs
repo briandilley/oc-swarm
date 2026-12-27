@@ -60,7 +60,7 @@ async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
         } => (id, name, outage_limit_seconds),
         Admission::Refused(reason) => return reject(&mut socket, reason).await,
     };
-    let (_presence, mut outgoing) = hosts.connect(id);
+    let (presence, mut outgoing) = hosts.connect(id);
     let welcome = Welcome {
         host_name: host.clone(),
         authorized: Some(Authorized {
@@ -91,6 +91,9 @@ async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
                             let Some(limit) = hosts.check_in(id, &hello.public_key).await? else {
                                 return reject(&mut socket, Reason::UnknownHost).await;
                             };
+                            if let Some(usage) = heartbeat.usage {
+                                presence.report(usage);
+                            }
                             let authorized = Authorized {
                                 heartbeat_number: heartbeat.number,
                                 outage_limit_seconds: limit,

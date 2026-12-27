@@ -4,14 +4,16 @@ use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 
 use ed25519_dalek::SigningKey;
 use reqwest::{Method, StatusCode};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
     browser::{Browser, add_machine, audit, done, refused, set_up},
     command,
     worker::{FakeWorker, TestHost, add_host, create_code, running_host, signal},
 };
-use swarm_protocol::v1::{rejected::Reason, server_message};
+use swarm_protocol::v1::{
+    Disk, Heartbeat, HostUsage, rejected::Reason, server_message, worker_message,
+};
 use tokio::{process::Command, time::Instant};
 
 fn text(output: &std::process::Output) -> String {
@@ -208,6 +210,53 @@ async fn joining_can_be_interrupted_and_only_one_worker_runs() {
     let (_page, host, _worker) = running_host(&server, &alex, "Tower").await;
     let second = host.command().arg("run").output().await.unwrap();
     assert!(text(&second).contains("already running"));
+}
+
+#[tokio::test]
+async fn hosts_report_how_busy_they_are() {
+    let (_database, server, alex) = set_up().await;
+    let (page, _host, mut worker) = running_host(&server, &alex, "Tower").await;
+    let host = alex.wait_for(&page, |host| host["usage"].is_object()).await;
+    let usage = &host["usage"];
+    assert!(usage["processors"].as_u64().unwrap() > 0);
+    let within = |used: &Value, total: &Value| {
+        let (used, total) = (used.as_u64().unwrap(), total.as_u64().unwrap());
+        assert!(0 < used && used <= total, "{used} of {total}");
+    };
+    within(&usage["memoryUsedBytes"], &usage["memoryBytes"]);
+    within(&usage["disks"][0]["usedBytes"], &usage["disks"][0]["bytes"]);
+    worker.kill().await.unwrap();
+    let host = alex.wait_until_online(&page, false).await;
+    assert!(host["usage"].is_null());
+
+    // A host can't make the page show nonsense.
+    let code = create_code(&alex, &page).await;
+    let mut liar = FakeWorker::connect(&server).await;
+    let hello = liar.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    assert_eq!(liar.introduce(hello).await, Ok(()));
+    let disk = Disk {
+        path: "x".repeat(500),
+        bytes: 1,
+        used_bytes: 2,
+    };
+    let usage = HostUsage {
+        cpu_percent: f32::NAN,
+        memory_used_bytes: 5,
+        disks: vec![disk; 1000],
+        ..HostUsage::default()
+    };
+    let heartbeat = Heartbeat {
+        number: 1,
+        usage: Some(usage),
+    };
+    liar.send(worker_message::Body::Heartbeat(heartbeat)).await;
+    let host = alex.wait_for(&page, |host| host["usage"].is_object()).await;
+    let usage = &host["usage"];
+    assert_eq!(usage["cpuPercent"], 0.0);
+    assert_eq!(usage["memoryUsedBytes"], 0);
+    assert_eq!(usage["disks"].as_array().unwrap().len(), 32);
+    assert_eq!(usage["disks"][0]["usedBytes"], 1);
+    assert_eq!(usage["disks"][0]["path"].as_str().unwrap().len(), 60);
 }
 
 #[tokio::test]

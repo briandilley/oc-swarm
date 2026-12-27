@@ -96,6 +96,11 @@ test("Alex joins a host and adds machines", async () => {
   // Without reloading.
   await expect(alex.getByText("Online", { exact: true })).toBeVisible({ timeout: 15_000 })
 
+  const resources = alex.getByRole("region", { name: "Resources" })
+  await expect(resources.getByText(/^\d+ processors? · \d+%$/)).toBeVisible({ timeout: 10_000 })
+  await expect(resources.getByRole("progressbar", { name: "Memory" })).toBeVisible()
+  await expect(resources.getByRole("progressbar", { name: "Disk /", exact: true })).toBeVisible()
+
   await press(alex, "Add machine")
   await fill(alex, "Name", "Linux containers", "Add machine")
   await expect(alex.getByRole("link", { name: "Linux containers" })).toBeVisible()

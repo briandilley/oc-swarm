@@ -14,6 +14,7 @@ import {
   type System,
   SYSTEMS,
   systemLabel,
+  type Usage,
   useApi,
   useChange,
 } from "../api"
@@ -21,6 +22,7 @@ import {
   confirm,
   Empty,
   Facts,
+  Gauge,
   List,
   Loaded,
   NameForm,
@@ -100,7 +102,7 @@ export function Hosts() {
           all.length === 0 ? (
             <Empty>No hosts yet. Add the first one to give people somewhere to run work.</Empty>
           ) : (
-            <List head={["Host", "Status", "Machines"]}>
+            <List head={["Host", "Status", "CPU", "Memory", "Disk", "Machines"]} minWidth={680}>
               {all.map((host) => (
                 <Table.Tr key={host.id}>
                   <Table.Td>
@@ -111,6 +113,7 @@ export function Hosts() {
                   <Table.Td>
                     <HostStatus host={host} />
                   </Table.Td>
+                  <UsageCells usage={host.usage} />
                   <Table.Td>{host.machines.map((machine) => machine.name).join(", ") || "None yet"}</Table.Td>
                 </Table.Tr>
               ))}
@@ -119,6 +122,41 @@ export function Hosts() {
         }
       </Loaded>
     </Page>
+  )
+}
+
+/** The disk cell shows the fullest one. */
+function UsageCells({ usage }: { usage: Usage | null }) {
+  const [fullest] = [...(usage?.disks ?? [])].sort((a, b) => b.usedBytes / b.bytes - a.usedBytes / a.bytes)
+  return (
+    <>
+      <Table.Td>{usage && <Gauge compact label="CPU" used={usage.cpuPercent} total={100} />}</Table.Td>
+      <Table.Td>
+        {usage && <Gauge compact label="Memory" used={usage.memoryUsedBytes} total={usage.memoryBytes} />}
+      </Table.Td>
+      <Table.Td>
+        {fullest && <Gauge compact label={`Disk ${fullest.path}`} used={fullest.usedBytes} total={fullest.bytes} />}
+      </Table.Td>
+    </>
+  )
+}
+
+function Resources({ usage }: { usage: Usage }) {
+  return (
+    <Section title="Resources" about="What the whole computer is using, including work outside the swarm.">
+      <Stack>
+        <Gauge
+          label="CPU"
+          used={usage.cpuPercent}
+          total={100}
+          about={usage.processors === 1 ? "1 processor" : `${usage.processors} processors`}
+        />
+        <Gauge label="Memory" used={usage.memoryUsedBytes} total={usage.memoryBytes} />
+        {usage.disks.map((disk) => (
+          <Gauge key={disk.path} label={`Disk ${disk.path}`} used={disk.usedBytes} total={disk.bytes} />
+        ))}
+      </Stack>
+    </Section>
   )
 }
 
@@ -201,6 +239,8 @@ function HostDetails({ host }: { host: HostWithMachines }) {
             : []),
         ]}
       />
+
+      {host.usage && <Resources usage={host.usage} />}
 
       <Section
         title="Machines"

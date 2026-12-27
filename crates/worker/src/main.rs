@@ -1,6 +1,7 @@
 mod connection;
 mod lock;
 mod state;
+mod usage;
 
 use std::{
     io::{IsTerminal, stderr, stdin},
@@ -21,6 +22,7 @@ use tokio::{
     time::sleep,
 };
 use url::Url;
+use usage::Usage;
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
@@ -119,13 +121,14 @@ async fn read_line() -> anyhow::Result<String> {
 
 async fn run(state: State) -> anyhow::Result<()> {
     let lock = Lock::new();
+    let usage = Usage::measure();
     let mut wait = FIRST_RETRY;
     loop {
         let failure = match connection::open(&state, "", &lock).await {
             Ok((connection, host)) => {
                 tracing::info!(%host, "online");
                 wait = FIRST_RETRY;
-                connection.stay(&lock).await
+                connection.stay(&lock, &usage).await
             }
             Err(failure) => failure,
         };
