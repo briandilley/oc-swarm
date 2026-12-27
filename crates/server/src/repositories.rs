@@ -250,7 +250,8 @@ impl Inner {
             .map(|(name, value)| (name.into(), value.into()))
             .into(),
             input: false,
-            group: String::new(),
+            // For deleting the session.
+            group: job.session.to_string(),
         };
         let Ok(command) = self.hosts.run(host, job.sandbox, job.owner, run).await else {
             // The next look tries again.

@@ -253,3 +253,74 @@ async fn sessions_only_start_in_personal_sandboxes_of_their_owner() {
     let why = machine["personal"][0]["unavailable"].as_str().unwrap();
     assert!(why.contains("draining"), "{why}");
 }
+
+#[tokio::test]
+async fn deleting_a_session_deletes_only_its_folder() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let work = "shell: mkdir -p a/b; ln -s /home/agent out; ln -s .. up; echo x > a/b/x; \
+         chmod 500 a/b; echo kept > ~/kept; env -i setsid sleep 4241 >/dev/null 2>&1 &\nsay: Done";
+    let start = async || {
+        let session = place.start_in(&sandbox, work, json!({})).await;
+        allowed_turn(&place, &session, 0).await;
+        session
+    };
+    let folders = async || place.home.inside(&sandbox, "ls -A /workspace").await;
+    let folders_are = async |sessions: &[&str]| {
+        let mut expected: Vec<_> = sessions.iter().map(|one| id(one)).collect();
+        expected.sort_unstable();
+        let done = async {
+            while folders().await.lines().collect::<Vec<_>>() != expected {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(60), done).await.unwrap();
+    };
+    let one = start().await;
+    let other = start().await;
+    wait_for_sleeping(&place, &sandbox, "2").await;
+    done(riley.delete(&one).await).await;
+    folders_are(&[&other]).await;
+    assert_eq!(sleeping(&place, &sandbox).await, "1");
+    assert_eq!(place.home.inside(&sandbox, "cat ~/kept").await, "kept");
+    assert_eq!(place.changes(&other).await, json!(["a/b/x", "out", "up"]));
+
+    // In a stopped sandbox, it goes once that runs again.
+    let third = start().await;
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    place.home.wait_until(&sandbox, "stopped").await;
+    done(riley.delete(&third).await).await;
+    place.host_deleted_all().await;
+    assert_eq!(place.home.database.count("left_folders").await, "1");
+    done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+    folders_are(&[&other]).await;
+
+    // The last one ends its commands, and only then takes the daemon with it.
+    place
+        .prompt(
+            &other,
+            "shell: env -i setsid sleep 4242 >/dev/null 2>&1 &\nsay: Done",
+        )
+        .await;
+    wait_for_sleeping(&place, &sandbox, "0").await;
+    let question = until(&place, &other, 0, |all| of(all, "asks").len() == 2).await;
+    allow(&place, &other, of(&question, "asks")[1]).await;
+    wait_for_sleeping(&place, &sandbox, "1").await;
+    done(riley.delete(&other).await).await;
+    folders_are(&[]).await;
+    assert_eq!(sleeping(&place, &sandbox).await, "0");
+    let empty = async {
+        while !place.daemon().await.is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), empty).await.unwrap();
+    assert_eq!(place.home.database.count("left_folders").await, "0");
+    assert_eq!(place.home.inside(&sandbox, "cat ~/kept").await, "kept");
+
+    // Administrators learn about the sandbox, and nothing about sessions.
+    let log = format!("{:?}", audit(&place.home.alex).await).to_lowercase();
+    assert!(!log.contains("session"), "{log}");
+    assert_eq!(log.matches("sandbox\"").count(), 1, "{log}");
+}

@@ -116,7 +116,7 @@ async fn handle(mut stream: Stream) {
             files::list_all(&list.path, list.with_contents, &mut replies).await
         }
         Some(Body::End(end)) => commands::end(&end.groups).await,
-        Some(Body::Remove(remove)) => files::remove(&remove.path, remove.recursive).await,
+        Some(Body::Remove(remove)) => files::remove(&remove).await,
         Some(Body::Connect(_)) | None => {
             Err(Stop::Problem("This sandbox is too old for that.".into()))
         }

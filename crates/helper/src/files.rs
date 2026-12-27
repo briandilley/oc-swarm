@@ -3,8 +3,12 @@
 
 use std::{
     collections::HashSet,
+    fs::Permissions,
     io::{self, ErrorKind, Read},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -13,7 +17,7 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 use swarm_protocol::{
     streams::{self, Stream},
-    v1::{self, Entries, Entry, FilePart, entry::Kind, helper_reply::Body},
+    v1::{self, Entries, Entry, FilePart, Remove, entry::Kind, helper_reply::Body},
 };
 use tokio::{
     fs::{self, File, OpenOptions},
@@ -241,20 +245,49 @@ fn walk(folder: &Path, largest: u64, to: &mpsc::Sender<v1::File>) -> bool {
     true
 }
 
-pub async fn remove(path: &str, recursive: bool) -> Result<Body, Stop> {
-    let failed = |error: io::Error| explain(&error, path);
-    let full = absolute(path);
+pub async fn remove(request: &Remove) -> Result<Body, Stop> {
+    let failed = |error: io::Error| explain(&error, &request.path);
+    let full = absolute(&request.path);
     // Removes a link itself, not what it points to.
-    let found = fs::symlink_metadata(&full).await.map_err(failed)?;
+    let found = match fs::symlink_metadata(&full).await {
+        Err(error) if request.may_be_missing && error.kind() == ErrorKind::NotFound => {
+            return Ok(DONE);
+        }
+        found => found.map_err(failed)?,
+    };
     if !found.is_dir() {
         fs::remove_file(full).await
-    } else if recursive {
-        fs::remove_dir_all(full).await
+    } else if request.recursive {
+        remove_all(full).await
     } else {
         fs::remove_dir(full).await
     }
     .map_err(failed)?;
     Ok(DONE)
+}
+
+async fn remove_all(folder: PathBuf) -> io::Result<()> {
+    match fs::remove_dir_all(&folder).await {
+        // Some tools protect what they download, such as Go. That only stops mistakes, because
+        // everything here belongs to the same user.
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            let start = folder.clone();
+            let _ = spawn_blocking(move || unprotect(start)).await;
+            fs::remove_dir_all(folder).await
+        }
+        result => result,
+    }
+}
+
+/// Makes it possible to change every folder in this one. Leaves out what links lead to.
+fn unprotect(folder: PathBuf) {
+    let mut left = vec![folder];
+    while let Some(folder) = left.pop() {
+        let _ = std::fs::set_permissions(&folder, Permissions::from_mode(0o700));
+        let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        let folders = entries.filter(|one| one.file_type().is_ok_and(|kind| kind.is_dir()));
+        left.extend(folders.map(|one| one.path()));
+    }
 }
 
 fn absolute(path: &str) -> PathBuf {

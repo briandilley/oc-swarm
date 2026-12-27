@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     access::usable_machine,
-    agents::{Agents, Changes, KeyHolder},
-    claude,
+    agents::{Agents, Changes, KeyHolder, delete_unneeded},
+    claude, folders,
     follower::Follower,
     history::{drop_prompts, lock_session},
     hosts::lock_host_of_machine,
@@ -589,7 +589,7 @@ impl Sessions {
     }
 
     /// Deletes one of the person's own sessions, along with its sandbox if it had one of its
-    /// own. What its host has goes once that is connected. Returns whether it existed.
+    /// own, or its folder. What its host has goes once that is connected. Returns whether it existed.
     pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
@@ -623,36 +623,25 @@ impl Sessions {
             return Ok(false);
         };
         if let Some(agent) = agent {
-            // Its host deletes a daemon that nothing else needs, with all of its files.
-            let last = sqlx::query(
-                "DELETE FROM agents WHERE id = $1
-                     AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
-                     -- Unless it certainly has no login, and nobody signs in right now.
-                     AND NOT EXISTS (
-                         SELECT 1 FROM ai_connections JOIN claude_plans USING (id)
-                         WHERE agent_id = $1 AND (login IS DISTINCT FROM false
-                             OR signing_in_until > now()))",
+            sqlx::query(
+                "INSERT INTO deleted_sessions (id, agent_id, sandbox_id, folder)
+                 VALUES ($1, $2, $3, $4)",
             )
+            .bind(id)
             .bind(agent)
+            .bind(sandbox)
+            .bind(&folder)
             .execute(&mut *change)
             .await?;
-            if last.rows_affected() == 0 {
-                sqlx::query(
-                    "INSERT INTO deleted_sessions (id, agent_id, sandbox_id, folder)
-                     VALUES ($1, $2, $3, $4)",
-                )
-                .bind(id)
-                .bind(agent)
-                .bind(sandbox)
-                .bind(&folder)
-                .execute(&mut *change)
-                .await?;
-            }
+            // Then its host deletes what it has of all of them.
+            delete_unneeded(&mut change, agent).await?;
         }
-        if let Some(sandbox) = sandbox
-            && folder.is_none()
-        {
-            delete_in(&mut change, by, sandbox).await?;
+        if let Some(sandbox) = sandbox {
+            if folder.is_some() {
+                folders::leave(&mut change, sandbox, id).await?;
+            } else {
+                delete_in(&mut change, by, sandbox).await?;
+            }
         }
         change.commit().await?;
         self.clones.stop(id);

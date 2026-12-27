@@ -7,6 +7,7 @@ mod claude;
 mod commands;
 mod database;
 mod devices;
+mod folders;
 mod follower;
 mod history;
 mod hosts;

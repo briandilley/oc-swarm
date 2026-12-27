@@ -93,8 +93,9 @@ message ListFiles {
 
 message Remove {
   string path = 1;
-  // Needed for a folder that isn't empty.
+  // Needed for a folder that isn't empty. Never follows links.
   bool recursive = 2;
+  bool may_be_missing = 3;
 }
 
 message HelperReply {

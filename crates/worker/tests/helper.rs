@@ -98,7 +98,11 @@ fn write(path: &str) -> Request {
 
 fn remove(path: &str, recursive: bool) -> Request {
     let path = path.into();
-    Request::Remove(Remove { path, recursive })
+    Request::Remove(Remove {
+        path,
+        recursive,
+        may_be_missing: false,
+    })
 }
 
 #[tokio::test]
@@ -375,6 +379,31 @@ async fn files_can_be_changed() {
         assert!(done(reply(&mut sandbox.helper.ask(request).await).await));
     }
     assert_eq!(sandbox.inside("ls -A /workspace").await, "empty\nrun");
+}
+
+#[tokio::test]
+async fn removing_a_folder_never_follows_a_link_out_of_it() {
+    let sandbox = Sandbox::new().await;
+    // Go protects its folders like this.
+    let make = "cd /workspace; mkdir -p kept/deep one/a/b; echo kept > kept/deep/file;
+        echo x > one/a/b/file; ln -s /workspace/kept one/a/link; ln -s ../kept one/other;
+        ln -s kept whole; chmod 500 kept/deep one/a/b; chmod 000 one/a";
+    sandbox.inside(make).await;
+    let mut gone = remove("one", true);
+    for request in [gone.clone(), remove("whole", true)] {
+        let removed = reply(&mut sandbox.helper.ask(request).await).await;
+        assert!(matches!(removed, Some(Body::Done(_))), "{removed:?}");
+    }
+    let left = "cd /workspace; ls -A; cat kept/deep/file; stat -c %a kept/deep";
+    assert_eq!(sandbox.inside(left).await, "kept\nkept\n500");
+
+    let problem = sandbox.problem(gone.clone()).await;
+    assert_eq!(problem, "one doesn't exist.");
+    if let Request::Remove(remove) = &mut gone {
+        remove.may_be_missing = true;
+    }
+    let removed = reply(&mut sandbox.helper.ask(gone).await).await;
+    assert!(matches!(removed, Some(Body::Done(_))), "{removed:?}");
 }
 
 #[tokio::test]

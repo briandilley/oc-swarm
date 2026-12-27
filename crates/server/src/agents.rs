@@ -15,7 +15,7 @@ use hyper::{Request, Response, StatusCode, body::Incoming, client::conn::http1, 
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use swarm_protocol::v1::{self, sandbox::Wanted};
 use tokio::{
     sync::Notify,
@@ -26,8 +26,9 @@ use uuid::Uuid;
 use crate::{
     ai::AiConnections,
     claude,
+    folders::Folders,
     history::{self, drop_prompts, lock_session},
-    hosts::Hosts,
+    hosts::{Hosts, lock_host},
     live::Live,
     providers::Service,
     redact::Keys,
@@ -53,6 +54,7 @@ struct Inner {
     pool: PgPool,
     hosts: Hosts,
     ai: AiConnections,
+    folders: Folders,
     /// The daemons it is connected to.
     followed: Mutex<HashMap<Uuid, Arc<Followed>>>,
     live: Live,
@@ -152,6 +154,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Agents {
     pub fn new(pool: PgPool, hosts: Hosts, ai: AiConnections) -> Self {
         Self(Arc::new(Inner {
+            folders: Folders::new(pool.clone(), hosts.clone()),
             pool,
             hosts,
             ai,
@@ -259,7 +262,8 @@ impl Agents {
         Ok(Ok(serde_json::from_slice(&body)?))
     }
 
-    /// Connects to every daemon that runs on a host, and delivers what waits for it.
+    /// Connects to every daemon that runs on a host, and delivers what waits for it. Also
+    /// deletes what their sessions left there.
     pub async fn look(&self, host: Uuid) -> sqlx::Result<()> {
         let running: Vec<Agent> = sqlx::query_as(
             "SELECT id, host_id, owner_id FROM agents WHERE host_id = $1 AND reported = 'running'",
@@ -284,7 +288,7 @@ impl Agents {
                 lock(&inner.followed).remove(&agent.id);
             });
         }
-        Ok(())
+        self.0.folders.look(host).await
     }
 }
 
@@ -369,6 +373,9 @@ impl Inner {
         if done {
             // It may have run only for this.
             self.hosts.sync(agent.host_id);
+            if let Err(error) = self.folders.look(agent.host_id).await {
+                tracing::warn!(%error, "can't look for folders to delete");
+            }
         }
     }
 
@@ -385,10 +392,15 @@ impl Inner {
         if !status.is_success() {
             bail!("it answered with {status}");
         }
+        let mut change = self.pool.begin().await?;
+        // Nobody starts a session with this daemon in the meantime.
+        lock_host(&mut change, agent.host_id).await?;
         sqlx::query("DELETE FROM deleted_sessions WHERE id = $1")
             .bind(session)
-            .execute(&self.pool)
+            .execute(&mut *change)
             .await?;
+        delete_unneeded(&mut change, agent.id).await?;
+        change.commit().await?;
         Ok(())
     }
 
@@ -856,6 +868,28 @@ impl Lines {
             }
         }
     }
+}
+
+/// Has the host delete a daemon that nothing needs any more, with all of its files. The host
+/// has to be locked. Returns whether it goes.
+pub async fn delete_unneeded(change: &mut PgConnection, agent: Uuid) -> sqlx::Result<bool> {
+    let deleted = sqlx::query(
+        "DELETE FROM agents WHERE id = $1
+             AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
+             -- One in a sandbox that goes on may still have commands there to end.
+             AND NOT EXISTS (
+                 SELECT 1 FROM deleted_sessions d JOIN sandboxes b ON b.id = sandbox_id
+                 WHERE agent_id = $1 AND folder IS NOT NULL AND wanted = 'running')
+             -- Unless it certainly has no login, and nobody signs in right now.
+             AND NOT EXISTS (
+                 SELECT 1 FROM ai_connections JOIN claude_plans USING (id)
+                 WHERE agent_id = $1 AND (login IS DISTINCT FROM false
+                     OR signing_in_until > now()))",
+    )
+    .bind(agent)
+    .execute(change)
+    .await?;
+    Ok(deleted.rows_affected() > 0)
 }
 
 /// The daemons that should exist on a host, along with its sandboxes.
