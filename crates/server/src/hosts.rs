@@ -8,7 +8,7 @@ use std::{
 use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{Connection as _, PgConnection, PgPool, types::Json};
 use swarm_protocol::{
-    PROTOCOL_VERSION,
+    OLDEST_WORKER, PROTOCOL_VERSION,
     capacity::Need,
     proof,
     streams::Opener,
@@ -1149,7 +1149,7 @@ async fn admit_known(
     host: Option<(Uuid, String)>,
 ) -> sqlx::Result<Result<Admission, Reason>> {
     // Checked before the code, so an outdated worker doesn't use it up.
-    if hello.protocol_version != PROTOCOL_VERSION {
+    if !(OLDEST_WORKER..=PROTOCOL_VERSION).contains(&hello.protocol_version) {
         let older = if hello.protocol_version < PROTOCOL_VERSION {
             "worker"
         } else {
@@ -1206,13 +1206,14 @@ async fn admit_known(
     let outage_limit: i32 = sqlx::query_scalar(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
-             needs_update = NULL, backends = $4
+             needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4
          WHERE id = $1 RETURNING outage_limit_seconds",
     )
     .bind(id)
     .bind(shorten(&hello.platform))
     .bind(shorten(&hello.worker_version))
     .bind(Backend::all(&hello.backends))
+    .bind(hello.protocol_version < PROTOCOL_VERSION)
     .fetch_one(change)
     .await?;
     Ok(Ok(Admission::Welcome {

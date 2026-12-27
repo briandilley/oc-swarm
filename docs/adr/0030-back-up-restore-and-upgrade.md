@@ -27,6 +27,11 @@ The server accepts workers from `OLDEST_WORKER` to `PROTOCOL_VERSION`, so hosts 
 after it. Both numbers are in `crates/protocol/src/lib.rs`, with the rule for raising them. This
 is how the server and OpenCode's plugin already work.
 
+One number is enough for the worker, the agent daemon and the helper. The worker brings the other
+two. Each time it starts, it ends any daemon that still runs and writes its own one before it
+starts that. The server only reaches daemons through the worker. So an old worker always means an
+old daemon, and what the server and daemons say to each other falls under the same rule.
+
 We decided against sending workers their update through the connection. A worker has root on its
 host. Whoever took over the server would have every host, and we have no signed releases that
 could prevent that.

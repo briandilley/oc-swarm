@@ -14,6 +14,7 @@ use support::{
 use swarm_protocol::v1::{
     Disk, Heartbeat, HostUsage, rejected::Reason, server_message, worker_message,
 };
+use swarm_protocol::{OLDEST_WORKER, PROTOCOL_VERSION};
 use tokio::{process::Command, time::Instant};
 
 fn text(output: &std::process::Output) -> String {
@@ -268,7 +269,7 @@ async fn incompatible_versions_are_explained() {
 
     let mut worker = FakeWorker::connect(&server).await;
     let mut hello = worker.hello(&key, &code);
-    hello.protocol_version -= 1;
+    hello.protocol_version = OLDEST_WORKER - 1;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
 
@@ -288,11 +289,24 @@ async fn incompatible_versions_are_explained() {
         .await;
     let mut worker = FakeWorker::connect(&server).await;
     let mut hello = worker.hello(&key, "");
-    hello.protocol_version -= 1;
+    hello.protocol_version = OLDEST_WORKER - 1;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
     alex.wait_for(&page, |host| host["needsUpdate"] == "worker")
         .await;
+
+    // Older ones that the server still knows can work, and their page says that they are old.
+    for version in OLDEST_WORKER..=PROTOCOL_VERSION {
+        let mut worker = FakeWorker::connect(&server).await;
+        let mut hello = worker.hello(&key, "");
+        hello.protocol_version = version;
+        assert_eq!(worker.introduce(hello).await, Ok(()));
+        let old = (version < PROTOCOL_VERSION).then_some("worker");
+        alex.wait_for(&page, |host| {
+            host["online"] == true && host["needsUpdate"].as_str() == old
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

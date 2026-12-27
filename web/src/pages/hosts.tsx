@@ -76,6 +76,11 @@ function HostStatus({ host }: { host: Host }) {
     <Group gap={6}>
       <Online online={host.online} />
       {host.draining && <Draining />}
+      {host.needsUpdate === "worker" && (
+        <Badge variant="light" color="gray">
+          Update the worker
+        </Badge>
+      )}
     </Group>
   )
 }

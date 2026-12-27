@@ -518,6 +518,10 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - A question that isn't only about allowing or refusing what it shows needs a `kind`. A plugin
   that doesn't know the kind shows the question, but nobody can answer it there.
 
+The server also lets in older workers, from `OLDEST_WORKER` in `crates/protocol/src/lib.rs`, so
+that hosts can be updated after it. The host's page says which ones still wait for that. A worker
+that is newer than the server is refused, so the server always goes first.
+
 ## Decisions
 
 - [One personal sandbox per person on each machine](adr/0024-one-personal-sandbox-per-machine.md)

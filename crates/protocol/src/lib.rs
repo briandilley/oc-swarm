@@ -8,8 +8,19 @@ pub mod fingerprint;
 pub mod shares;
 pub mod streams;
 
-/// Raised when a change to the messages would break an older peer.
+/// Raise it with every change to the messages between the server and workers, or to what the
+/// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
+/// one number says what all of them know.
 pub const PROTOCOL_VERSION: u32 = 26;
+
+/// Workers from this version on are let in, so that hosts can be updated after their server.
+///
+/// Raise it to the new `PROTOCOL_VERSION` when an older worker would get something wrong. It
+/// skips fields that it doesn't know and says nothing, so this is needed above all when a new
+/// field restricts something, such as what a sandbox may reach. It is also needed when a daemon
+/// can't read a request any more. Leave it when older workers only lack something new that they
+/// refuse or that nobody can ask them for.
+pub const OLDEST_WORKER: u32 = 26;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";
