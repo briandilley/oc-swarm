@@ -610,6 +610,31 @@ test("Riley reads a session while its host is offline, and deletes it", async ()
   await alex.goto(before)
 })
 
+test("Riley hears that a host can't run agents before starting a session", async () => {
+  const restart = async (more?: Record<string, string>) => {
+    await swarm.stopWorker()
+    swarm.startWorker(more)
+  }
+  await restart({ DOCKER_HOST: "unix:///nowhere/docker.sock" })
+  const reason = riley.getByText("Agents can't work on this machine, because its host can't run containers.")
+  await riley.goto("/")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await expect(reason).toBeVisible({ timeout: 60_000 })
+  await expect(riley.getByRole("link", { name: "Start session" })).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/machine-no-agents.png" })
+  await riley.goto("/sessions/new")
+  await expect(riley.getByText("None of your machines can take a new session right now.")).toBeVisible()
+  await expect(reason).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-no-agents.png" })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+
+  await restart()
+  await expect(riley.getByRole("textbox", { name: "Prompt" })).toBeVisible({ timeout: 60_000 })
+})
+
 test("Riley disconnects an AI connection while agents use it", async () => {
   test.setTimeout(180_000)
   const add = async (name: string) => {

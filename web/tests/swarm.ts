@@ -111,8 +111,8 @@ export class Swarm {
     await ended
   }
 
-  startWorker() {
-    this.worker!.child = this.run("swarm-worker", ["run"], this.worker!.env)
+  startWorker(more: Record<string, string> = {}) {
+    this.worker!.child = this.run("swarm-worker", ["run"], { ...this.worker!.env, ...more })
   }
 
   /** An AI service that does what the prompt says. Each line is a command, something for
