@@ -552,6 +552,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
 - [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)
+- [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
 
 ## First version
 
@@ -576,4 +577,3 @@ next starts:
 ## Still open
 
 - Importing a repository's commands, agents and MCP servers safely
-- Backup and upgrade

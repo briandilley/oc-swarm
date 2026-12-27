@@ -8,11 +8,14 @@ use std::{
 
 use sqlx::{
     PgPool,
+    migrate::{MigrateError, Migrator},
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use tokio::time::timeout;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+static MIGRATIONS: Migrator = sqlx::migrate!();
 
 /// Whether a query failed only because the database is away, for example while it restarts.
 pub fn is_away(error: &sqlx::Error) -> bool {
@@ -33,6 +36,15 @@ pub struct Database {
     prepared: Arc<AtomicBool>,
 }
 
+/// Whether bringing it up to date failed because a newer server has used this database.
+/// Trying again can't help then.
+pub fn is_too_new(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref(),
+        Some(MigrateError::VersionMissing(_) | MigrateError::VersionTooNew(..))
+    )
+}
+
 impl Database {
     /// Returns at once. Connections open when they are first needed.
     pub fn new(options: PgConnectOptions) -> Self {
@@ -46,7 +58,7 @@ impl Database {
 
     /// Brings the schema up to date.
     pub async fn migrate(&self) -> anyhow::Result<()> {
-        Ok(sqlx::migrate!().run(&self.pool).await?)
+        Ok(MIGRATIONS.run(&self.pool).await?)
     }
 
     /// Call once everything that needs the database at startup is done.

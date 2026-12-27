@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: oc-swarm-server:local
+    image: ${SWARM_IMAGE:-oc-swarm-server:local}
     restart: unless-stopped
     environment:
       SWARM_LISTEN: 0.0.0.0:8080

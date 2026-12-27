@@ -1,0 +1,67 @@
+#!/bin/sh
+# Stands in for Docker with Compose, because that isn't on every computer that runs the tests.
+# The database is a real container. Images are files with the path of a program, and the server
+# is that program. $STAND_IN has a folder for all this.
+set -eu
+. "$STAND_IN/settings"
+images=$STAND_IN/images
+
+stop() {
+  [ -f "$STAND_IN/process" ] || return 0
+  process=$(cat "$STAND_IN/process")
+  rm "$STAND_IN/process" "$STAND_IN/runs"
+  kill "$process" 2>/dev/null || return 0
+  while kill -0 "$process" 2>/dev/null; do sleep 0.05; done
+}
+
+# Becomes what an image has, with the settings from compose.yaml.
+program() {
+  image=${SWARM_IMAGE:-oc-swarm-server:local}
+  exec env SWARM_LISTEN="127.0.0.1:${SWARM_PORT:-8080}" SWARM_URL="${SWARM_URL:-http://localhost:8080}" \
+    DATABASE_URL="$(echo "$url" | sed "s|@database/|@$database/|")" \
+    DATABASE_PASSWORD_FILE=secrets/database-password \
+    SWARM_ENCRYPTION_KEY_FILE="$key" SWARM_CERTIFICATE_KEY_FILE=secrets/certificate-key \
+    "$(cat "$images/$image")" "$@"
+}
+url=postgres://swarm@database/swarm
+key=secrets/encryption-key
+
+case $1 in
+  image)
+    case $2 in
+      inspect) exec test -f "$images/$3" ;;
+      rm) exec rm "$images/$3" ;;
+    esac ;;
+  tag) exec cp "$images/$2" "$images/$3" ;;
+esac
+shift
+while :; do case $1 in -p | -f) shift 2 ;; *) break ;; esac; done
+command=$1
+shift
+case $command in
+  build) cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}" ;;
+  exec)
+    shift 2
+    if [ "$1" = df ] && [ -f "$STAND_IN/df" ]; then exec cat "$STAND_IN/df"; fi
+    exec "$docker" exec -i "$container" "$@" ;;
+  run)
+    while [ "$1" != server ]; do
+      case $1 in
+        -e) case $2 in DATABASE_URL=*) url=${2#*=} ;; esac; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    shift
+    program "$@" ;;
+  up)
+    [ "${2-}" != database ] || exit 0
+    now=$(cat "$images/${SWARM_IMAGE:-oc-swarm-server:local}")
+    [ "$(cat "$STAND_IN/runs" 2>/dev/null)" != "$now" ] || exit 0
+    stop
+    program >> "$STAND_IN/log" 2>&1 3>&- &
+    echo $! > "$STAND_IN/process"
+    echo "$now" > "$STAND_IN/runs" ;;
+  stop) stop ;;
+  restart) stop; "$0" compose up -d ;;
+  logs) cat "$STAND_IN/log" ;;
+esac

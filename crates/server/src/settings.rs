@@ -5,6 +5,8 @@ use sqlx::postgres::PgConnectOptions;
 use swarm_protocol::address;
 use url::Url;
 
+use crate::backup::Task;
+
 /// Settings the server needs before it can start. Administrators manage
 /// everything else in web settings.
 #[derive(clap::Parser)]
@@ -54,6 +56,9 @@ pub struct Settings {
     /// Time zone of the days that usage is added up for, such as Europe/Berlin
     #[arg(long, env = "SWARM_TIME_ZONE", default_value = "UTC")]
     pub time_zone: String,
+
+    #[command(subcommand)]
+    pub task: Option<Task>,
 
     /// PostgreSQL connection URL
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]

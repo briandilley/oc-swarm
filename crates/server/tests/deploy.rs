@@ -27,7 +27,9 @@ impl Computer {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
         fs::create_dir_all(computer.path("deploy")).unwrap();
         fs::create_dir_all(computer.path("bin")).unwrap();
-        fs::copy(from.join("start"), computer.path("deploy/start")).unwrap();
+        for name in ["start", "common.sh"] {
+            fs::copy(from.join(name), computer.path("deploy").join(name)).unwrap();
+        }
         let usual = addresses.first().map(|(_, address)| {
             format!("echo '1.1.1.1 via 192.168.1.1 dev eth0 src {address} uid 1000'")
         });

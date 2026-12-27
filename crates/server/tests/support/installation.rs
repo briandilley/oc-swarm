@@ -1,0 +1,272 @@
+//! A whole installation, as `deploy/` makes it, with its own PostgreSQL. Its scripts are the
+//! real ones. See `compose.sh` for what stands in for Compose.
+
+use std::{
+    fs,
+    net::TcpListener,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::{process::Command, time::sleep};
+
+use super::{
+    browser::{Browser, PASSWORD, choice, done},
+    home::docker,
+};
+
+const CURRENT: &str = "oc-swarm-server:local";
+
+pub struct Installation {
+    pub folder: TempDir,
+    container: String,
+    pub url: String,
+    port: u16,
+}
+
+pub struct Ended {
+    pub worked: bool,
+    pub text: String,
+}
+
+impl Installation {
+    /// Only its source and an empty database.
+    pub async fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        for name in ["deploy", "deploy/secrets", "bin", "stand-in/images"] {
+            fs::create_dir_all(path(name)).unwrap();
+        }
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for file in fs::read_dir(source.join("../../deploy")).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() && file.file_name() != ".env" {
+                fs::copy(file.path(), path("deploy").join(file.file_name())).unwrap();
+            }
+        }
+        symlink(source.join("tests/support/compose.sh"), path("bin/docker")).unwrap();
+        let container = docker(&[
+            "run",
+            "--rm",
+            "-d",
+            "--memory",
+            "512m",
+            "-e",
+            "POSTGRES_USER=swarm",
+            "-e",
+            "POSTGRES_PASSWORD=test",
+            "-p",
+            "127.0.0.1::5432",
+            "postgres:17-alpine",
+        ])
+        .await;
+        let address = docker(&["port", &container, "5432/tcp"]).await;
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+        let port = port.unwrap().port();
+        let installation = Self {
+            url: format!("http://127.0.0.1:{port}"),
+            folder,
+            container,
+            port,
+        };
+        let real = std::env::var("PATH").unwrap();
+        let real = std::env::split_paths(&real).map(|folder| folder.join("docker"));
+        let real = real.into_iter().find(|path| path.exists()).unwrap();
+        installation.write(
+            "stand-in/settings",
+            &format!(
+                "docker={}\ncontainer={}\ndatabase={}\n",
+                real.display(),
+                installation.container,
+                address.lines().next().unwrap()
+            ),
+        );
+        installation.write("deploy/secrets/database-password", "test");
+        installation.type_in("");
+        let server = env!("CARGO_BIN_EXE_swarm-server");
+        installation.write(&format!("stand-in/images/{CURRENT}"), server);
+        installation.write("stand-in/next", server);
+        let ready = [
+            "exec",
+            &installation.container,
+            "pg_isready",
+            "-h",
+            "127.0.0.1",
+        ];
+        while !quiet(&ready).await {
+            sleep(Duration::from_millis(100)).await;
+        }
+        installation
+    }
+
+    /// One that Alex has set up.
+    pub async fn with_alex() -> (Self, Browser) {
+        let installation = Self::new().await;
+        let started = installation.run("start", &[]).await;
+        assert!(started.worked, "{}", started.text);
+        let link = started.text.lines().find(|line| line.contains("/setup/"));
+        let link = link.expect(&started.text);
+        let link = &link[link.find("/setup/").unwrap()..];
+        let alex = Browser::at(&installation.url, "Alex's laptop");
+        done(alex.post(link, choice("Alex", PASSWORD)).await).await;
+        (installation, alex)
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    pub fn write(&self, name: &str, contents: &str) {
+        fs::write(self.path(name), contents).unwrap();
+    }
+
+    pub fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap()
+    }
+
+    /// Where the tests keep backups.
+    pub fn backups(&self) -> Vec<PathBuf> {
+        let found = fs::read_dir(self.path("backups")).into_iter().flatten();
+        let mut found: Vec<_> = found.map(|file| file.unwrap().path()).collect();
+        found.sort();
+        found
+    }
+
+    /// What someone types while the next scripts run.
+    pub fn type_in(&self, text: &str) {
+        self.write("input", text);
+    }
+
+    /// Runs one of the scripts in `deploy`, from the folder above.
+    pub async fn run(&self, script: &str, arguments: &[&str]) -> Ended {
+        self.run_with(script, arguments, &[]).await
+    }
+
+    pub async fn run_with(
+        &self,
+        script: &str,
+        arguments: &[&str],
+        settings: &[(&str, &str)],
+    ) -> Ended {
+        // Files, because the server that a script starts keeps running with its output.
+        let (output, printed) = (self.path("output"), self.path("printed"));
+        let status = Command::new(format!("./deploy/{script}"))
+            .args(arguments)
+            .current_dir(self.folder.path())
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
+            .env("STAND_IN", self.path("stand-in"))
+            .env("SWARM_PORT", self.port.to_string())
+            .env("SWARM_OPEN_TO", "computer")
+            .envs(settings.iter().copied())
+            .stdin(fs::File::open(self.path("input")).unwrap())
+            .stdout(fs::File::create(&output).unwrap())
+            .stderr(fs::File::create(&printed).unwrap())
+            .status()
+            .await
+            .unwrap();
+        let read = |path| fs::read_to_string(path).unwrap();
+        Ended {
+            worked: status.success(),
+            text: format!("{}{}", read(output), read(printed)),
+        }
+    }
+
+    /// Asks one of the databases.
+    pub async fn sql(&self, database: &str, sql: &str) -> String {
+        let psql = ["exec", &self.container, "psql", "-qAtX", "-U", "swarm"];
+        docker(&[psql.as_slice(), &["-d", database, "-c", sql]].concat()).await
+    }
+
+    /// What a backup's database says, for people.
+    pub async fn plain(&self, dump: &Path) -> Vec<u8> {
+        let restore = ["exec", "-i", &self.container, "pg_restore", "-f", "-"];
+        let mut restore = Command::new("docker")
+            .args(restore)
+            .stdin(fs::File::open(dump).unwrap())
+            .output()
+            .await
+            .unwrap();
+        assert!(restore.status.success(), "{restore:?}");
+        std::mem::take(&mut restore.stdout)
+    }
+
+    /// The next version, which also runs this script when it changes the database at `$url`.
+    pub fn next_version(&self, script: &str) {
+        let psql = format!("docker exec {} psql -qAtX -U swarm", self.container);
+        let settings = self.path("stand-in/settings");
+        let program = format!(
+            "#!/bin/sh\nset -eu\n. {}\nif [ \"${{1-}}\" = migrate ]; then\n\
+             sql() {{ {} -d \"${{DATABASE_URL##*/}}\" -c \"$1\"; }}\n{script}\nfi\nexec {} \"$@\"\n",
+            settings.display(),
+            psql.replacen("docker", "$docker", 1),
+            env!("CARGO_BIN_EXE_swarm-server"),
+        );
+        self.write("next-version", &program);
+        let next = self.path("next-version");
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        self.write("stand-in/next", next.to_str().unwrap());
+    }
+
+    /// Which version runs now.
+    pub fn runs(&self) -> String {
+        self.read("stand-in/runs").trim().to_owned()
+    }
+
+    pub async fn names_of_hosts(&self, alex: &Browser) -> Vec<String> {
+        let hosts = alex.json("/hosts").await;
+        let hosts = hosts.as_array().unwrap().iter();
+        hosts
+            .map(|host| host["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    pub async fn sign_in(&self, username: &str) -> Browser {
+        let browser = Browser::at(&self.url, username);
+        done(
+            browser
+                .post(
+                    "/sign-in",
+                    json!({ "username": username, "password": PASSWORD }),
+                )
+                .await,
+        )
+        .await;
+        browser
+    }
+}
+
+async fn quiet(arguments: &[&str]) -> bool {
+    let mut docker = Command::new("docker");
+    docker
+        .args(arguments)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    docker.status().await.unwrap().success()
+}
+
+impl Drop for Installation {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = fs::read_to_string(self.path("stand-in/log")).unwrap_or_default();
+            eprintln!("The server's log:\n{log}");
+        }
+        if let Ok(process) = fs::read_to_string(self.path("stand-in/process")) {
+            let _ = std::process::Command::new("kill")
+                .arg(process.trim())
+                .status();
+        }
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &self.container])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}

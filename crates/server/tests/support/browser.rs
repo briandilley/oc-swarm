@@ -21,6 +21,10 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(server: &Server, name: &str) -> Self {
+        Self::at(&server.url, name)
+    }
+
+    pub fn at(url: &str, name: &str) -> Self {
         let client = Client::builder()
             .cookie_store(true)
             .redirect(Policy::none())
@@ -29,7 +33,7 @@ impl Browser {
             .unwrap();
         Self {
             client,
-            url: server.url.clone(),
+            url: url.to_owned(),
         }
     }
 

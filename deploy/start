@@ -1,22 +1,11 @@
 #!/bin/sh
 # Starts the server and its database, then waits until they are ready.
-# Pass --build after updating the source. Settings are in the environment or in .env here.
+# After updating the source, use ./upgrade instead. Settings are in the environment or in .env here.
 set -eu
 cd "$(dirname "$0")"
+. ./common.sh
 
-fail() {
-  echo "$1" >&2
-  exit 1
-}
-
-# Compose reads .env by itself, and this script needs some of it too.
-setting() {
-  eval "value=\${$1-}"
-  if [ -z "$value" ] && [ -f .env ]; then
-    value=$(sed -n "s/^$1=//p" .env | tail -n 1 | tr -d "\"'\r")
-  fi
-  echo "$value"
-}
+make_secrets
 
 # Usage is added up for each day, and this says when one begins. Kept, so that it stays the same
 # if this computer travels.
@@ -30,16 +19,6 @@ if [ -z "$(setting SWARM_TIME_ZONE)" ]; then
 fi
 SWARM_TIME_ZONE=$(setting SWARM_TIME_ZONE)
 export SWARM_TIME_ZONE
-
-for secret in database-password encryption-key certificate-key; do
-  file=secrets/$secret
-  if [ ! -s "$file" ]; then
-    mkdir -p -m 700 secrets
-    # The containers' own users read this file, and the folder keeps others out.
-    od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$file"
-    chmod 644 "$file"
-  fi
-done
 
 # The names that other computers may know this one by. The server can't see them from inside
 # its container.
@@ -81,7 +60,6 @@ url=$(setting SWARM_URL)
 open_to=$(setting SWARM_OPEN_TO)
 certificate=$(setting SWARM_TLS_CERT)
 key=$(setting SWARM_TLS_KEY)
-files="-f compose.yaml"
 note=
 
 case $open_to in
@@ -137,11 +115,6 @@ SWARM_PUBLISH=127.0.0.1
 [ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0
 export SWARM_PUBLISH SWARM_URL="$url"
 
-compose() {
-  # shellcheck disable=SC2086 # Several words on purpose.
-  docker compose -p oc-swarm $files "$@"
-}
-
 # Only asks this computer, and sends nothing that is secret.
 ask() {
   curl -fsSk --noproxy 127.0.0.1 "$local$1" 2>/dev/null
@@ -152,14 +125,14 @@ wait_until_ready() {
   until ask /ready >/dev/null; do
     tries=$((tries + 1))
     [ "$tries" -lt 60 ] ||
-      fail "The server isn't ready. See: docker compose -p oc-swarm -f deploy/compose.yaml logs"
+      fail "The server isn't ready. See: docker compose -p $project -f deploy/compose.yaml logs"
     sleep 1
   done
 }
 
 compose up -d "$@"
 wait_until_ready
-status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p oc-swarm -f deploy/compose.yaml logs"
+status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p $project -f deploy/compose.yaml logs"
 case $status in
   *'"setUp":false'*)
     # An earlier link may have expired, and restarting makes a new one.

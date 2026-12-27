@@ -1,0 +1,90 @@
+#!/bin/sh
+# Makes a backup of the server while it runs, checks it and removes old ones:
+#   ./deploy/backup /path/to/folder
+# Without a folder, it uses SWARM_BACKUP_FOLDER from the environment or .env here.
+#   ./deploy/backup --show-key
+# shows the key that restoring needs. It is never in a backup.
+set -eu
+umask 077
+from=$PWD
+cd "$(dirname "$0")"
+. ./common.sh
+
+key=secrets/encryption-key
+[ -s "$key" ] || fail "There is no server here yet. Start it with ./deploy/start."
+start_database
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+ask_server server describe-backup > "$work/manifest" || fail "No backup was made."
+number=$(value_of encryption-key "$work/manifest")
+installation=$(value_of installation "$work/manifest" | cut -c 1-8)
+[ -n "$number" ] && [ -n "$installation" ] || fail "The server didn't describe itself. No backup was made."
+
+if [ "${1-}" = --show-key ]; then
+  echo "Encryption key $number. Keep it apart from your backups, such as in a password manager:"
+  echo
+  echo "  $(cat "$key")"
+  exit
+fi
+
+folder=${1:-$(setting SWARM_BACKUP_FOLDER)}
+[ -n "$folder" ] || fail "Say where to keep backups, best on another disk: ./deploy/backup /path/to/folder"
+case $folder in /*) ;; *) folder=$from/$folder ;; esac
+mkdir -p "$folder"
+folder=$(cd "$folder" && pwd -P)
+case $folder/ in
+  "$(pwd -P)"/*) fail "Choose a folder outside of deploy, which has the encryption key." ;;
+esac
+if [ -n "$(find "$folder" -maxdepth 1 -type f -size -8 -exec grep -lF -f "$key" {} +)" ]; then
+  fail "The encryption key is in $folder. Move it elsewhere first, because whoever has
+both can read everyone's AI keys."
+fi
+keep=$(setting SWARM_BACKUPS_TO_KEEP)
+keep=${keep:-14}
+case $keep in *[!0-9]* | 0*) fail "Set SWARM_BACKUPS_TO_KEEP to 1 or more." ;; esac
+
+# On the same disk as the backup, so that renaming it at the end is all or nothing.
+find "$folder" -maxdepth 1 -type d -name '.oc-swarm.*' -mtime +1 -exec rm -rf {} +
+part=$(mktemp -d "$folder/.oc-swarm.XXXXXX")
+trap 'rm -rf "$work" "$part"' EXIT
+full="The backup couldn't be written to $folder, so there is none. Is the disk full?"
+made=$(date -u +%Y%m%d-%H%M%S)
+{ cat "$work/manifest"; echo "made=$made"; } > "$part/manifest" || fail "$full"
+if [ -f .env ]; then cat .env; fi > "$part/settings" || fail "$full"
+# One moment for all of it, whatever the server does meanwhile.
+in_database pg_dump -U swarm -Fc swarm > "$part/database" || fail "$full"
+export COPYFILE_DISABLE=1
+{
+  (cd "$part" && checksums manifest settings database > checksums) &&
+    tar -cf "$part/backup" -C "$part" checksums manifest settings database &&
+    rm "$part/database"
+} || fail "$full"
+
+# From the finished file, and all of the database. Its list of contents alone would also look
+# good if half of the file was missing.
+mkdir "$part/again"
+{
+  tar -xf "$part/backup" -C "$part/again" &&
+    (cd "$part/again" && checksums -c checksums >/dev/null) &&
+    in_database pg_restore -f /dev/null < "$part/again/database"
+} || fail "The backup is damaged, so it was deleted. Is the disk of $folder full or broken?"
+sync
+name=oc-swarm-$installation-$made.backup
+[ ! -e "$folder/$name" ] || fail "There is already a backup from this second. Try again."
+mv "$part/backup" "$folder/$name"
+
+find "$folder" -maxdepth 1 -type f -name "oc-swarm-$installation-[0-9]*.backup" | sort -r |
+  tail -n "+$((keep + 1))" | while IFS= read -r old; do rm -f "$old"; done
+
+echo "Backup made: $folder/$name"
+echo
+echo "It is sensitive, also without the key: it has everyone's conversations, hashes of their"
+echo "passwords and deploy/.env. Only you can read the file. Keep copies just as safe."
+echo
+echo "Restoring needs encryption key $number, which isn't in there. Keep that somewhere else,"
+echo "such as in a password manager. To see it: ./deploy/backup --show-key"
+echo
+echo "Also not in there: the files in sandboxes and people's Claude logins, which are on their"
+echo "hosts$([ -z "$(setting SWARM_TLS_CERT)" ] || echo ", and your own certificate with its key")."

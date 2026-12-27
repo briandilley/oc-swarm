@@ -5,6 +5,7 @@ use std::{fs, path::Path};
 
 use anyhow::{Context, anyhow, bail};
 use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::{
@@ -34,7 +35,10 @@ impl Secret {
     }
 }
 
-pub struct Vault(RandomizedNonceKey);
+pub struct Vault {
+    key: RandomizedNonceKey,
+    number: String,
+}
 
 impl Vault {
     pub fn open(path: Option<&Path>) -> anyhow::Result<Self> {
@@ -52,10 +56,18 @@ impl Vault {
                 "SWARM_ENCRYPTION_KEY_FILE {path} must contain 64 hexadecimal digits. {HOW_TO_MAKE}"
             )
         })?;
+        let number = Sha256::digest([b"OpenCode Swarm key number\0".as_slice(), &key].concat());
+        let number = number[..4].iter().map(|byte| format!("{byte:02x}"));
         let key = RandomizedNonceKey::new(&AES_256_GCM_SIV, &key);
-        Ok(Self(
-            key.map_err(|_| anyhow!("can't use the encryption key"))?,
-        ))
+        Ok(Self {
+            number: number.collect(),
+            key: key.map_err(|_| anyhow!("can't use the encryption key"))?,
+        })
+    }
+
+    /// Tells people which key they need, and says nothing about the key itself.
+    pub fn number(&self) -> &str {
+        &self.number
     }
 
     /// `of` says what the secret belongs to. It only decrypts for the same one, so
@@ -67,7 +79,7 @@ impl Vault {
     /// The same for something that isn't text.
     pub fn encrypt_bytes(&self, secret: &[u8], of: &str) -> anyhow::Result<Vec<u8>> {
         let mut bytes = secret.to_vec();
-        let nonce = self.0.seal_in_place_append_tag(Aad::from(of), &mut bytes);
+        let nonce = self.key.seal_in_place_append_tag(Aad::from(of), &mut bytes);
         let nonce = nonce.map_err(|_| anyhow!("can't encrypt"))?;
         Ok([&[VERSION], nonce.as_ref().as_slice(), &bytes].concat())
     }
@@ -86,7 +98,7 @@ impl Vault {
             let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
             let mut bytes = rest.to_vec();
             let length = self
-                .0
+                .key
                 .open_in_place(nonce, Aad::from(of), &mut bytes)
                 .ok()?
                 .len();

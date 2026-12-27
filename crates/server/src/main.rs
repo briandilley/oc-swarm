@@ -2,6 +2,7 @@ mod access;
 mod agents;
 mod ai;
 mod audit;
+mod backup;
 mod certificate;
 mod chatgpt;
 mod claude;
@@ -49,7 +50,7 @@ mod zip;
 
 use std::{
     future::pending,
-    io::{IsTerminal, stdout},
+    io::{IsTerminal, stderr, stdout},
     net::TcpListener,
     path::PathBuf,
     sync::Arc,
@@ -59,9 +60,10 @@ use std::{
 use ai::AiConnections;
 use anyhow::{Context, bail};
 use axum_server::{Handle, accept::NoDelayAcceptor, tls_rustls::RustlsConfig};
+use backup::Task;
 use certificate::OwnCertificate;
 use clap::Parser;
-use database::Database;
+use database::{Database, is_too_new};
 use git::GitConnections;
 use hosts::Hosts;
 use identity::Identity;
@@ -81,15 +83,31 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How soon a renewed certificate is used.
 const RELOAD_CERTIFICATE_EVERY: Duration = Duration::from_secs(60 * 60);
 
+const WRONG_KEY: &str = "SWARM_ENCRYPTION_KEY_FILE has a different key than the one that \
+    protects this server's saved secrets. Put the original key back, for example from your \
+    password manager. If it is lost, so are the secrets. Then run the server once with \
+    --replace-encryption-key, which deletes all saved AI and Git connections and drops prompts \
+    that wait with files";
+const TOO_NEW: &str = "a newer version of the server has used this database. Use that version, or \
+    restore the backup from before you upgraded";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_target(false)
-        .with_ansi(stdout().is_terminal())
-        .init();
     let settings = Settings::parse();
+    let log = tracing_subscriber::fmt().with_target(false);
+    match settings.task {
+        None => log.with_ansi(stdout().is_terminal()).init(),
+        // Scripts read the rest of what these print.
+        Some(_) => log
+            .with_ansi(stderr().is_terminal())
+            .with_writer(stderr)
+            .init(),
+    }
     let vault = Arc::new(Vault::open(settings.encryption_key_file.as_deref())?);
     let database = Database::new(settings.database()?);
+    if let Some(task) = &settings.task {
+        return run(task, &settings, &database, &vault).await;
+    }
     if settings.replace_encryption_key {
         database.migrate().await?;
         vault.start_over(&database.pool).await?;
@@ -183,6 +201,37 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn bring_up_to_date(database: &Database, vault: &Vault) -> anyhow::Result<()> {
+    match database.migrate().await {
+        Err(error) if is_too_new(&error) => bail!(TOO_NEW),
+        migrated => migrated?,
+    }
+    if !vault.fits(&database.pool).await? {
+        bail!(WRONG_KEY);
+    }
+    Ok(())
+}
+
+/// Does one thing for a script and stops, without trying again.
+async fn run(
+    task: &Task,
+    settings: &Settings,
+    database: &Database,
+    vault: &Vault,
+) -> anyhow::Result<()> {
+    match task {
+        Task::Migrate => bring_up_to_date(database, vault).await?,
+        Task::DescribeBackup => {
+            let certificate_key = settings.certificate_key_file.as_deref();
+            println!(
+                "{}",
+                backup::describe(database, vault, certificate_key).await?
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn tls(cert: PathBuf, key: PathBuf) -> anyhow::Result<RustlsConfig> {
     let config = RustlsConfig::from_pem_file(&cert, &key)
         .await
@@ -238,13 +287,8 @@ async fn prepare(
         };
         let error = match result.await {
             Ok(true) => break,
-            Ok(false) => bail!(
-                "SWARM_ENCRYPTION_KEY_FILE has a different key than the one that protects this \
-                 server's saved secrets. Put the original key back, for example from a backup. \
-                 If it is lost, so are the secrets. Then run the server once with \
-                 --replace-encryption-key, which deletes all saved AI and Git connections and \
-                 drops prompts that wait with files"
-            ),
+            Ok(false) => bail!(WRONG_KEY),
+            Err(error) if is_too_new(&error) => bail!(TOO_NEW),
             Err(error) => error,
         };
         tracing::warn!(%error, "can't prepare the database, trying again");
