@@ -181,9 +181,9 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
     }),
   )
   // Helpers may work longer than the agent itself.
-  const over = () => current.value?.endedBecause ?? current.value?.stoppedBecause
-  const busy = () => (talk.working || current.value?.state === "working") && !over()
-  const disconnected = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
+  const stopped = () => current.value?.endedBecause ?? current.value?.stoppedBecause
+  const busy = () => (talk.working || current.value?.state === "working") && !stopped()
+  const needsConnection = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
   const notCloned = () => current.value?.state === "notCloned" && !current.value.endedBecause
   const hasFiles = () => !["cloning", "notCloned"].includes(current.value?.state ?? "")
   const canStop = () =>
@@ -233,7 +233,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
       {
         bind: "ctrl+o",
         title: "Choose another AI connection",
-        enabled: disconnected(),
+        enabled: needsConnection(),
         run: () => void swarm.reconnect(id).then(refresh),
       },
       { bind: "ctrl+r", title: "Clone the repository again", enabled: notCloned(), run: () => void cloneAgain() },
@@ -250,7 +250,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
     commands: [{ bind: "escape", title: "Back", run: () => void setAnswering("") }],
   }))
   const unanswered = (question: Question) => {
-    if (current.value?.stopping || current.value?.endedBecause) return "Nobody can answer this any more."
+    if (current.value?.stopping || stopped()) return "Nobody can answer this any more."
     if (isAnswered(question)) return "Sending your answer…"
     return "Press ctrl+y to see all of it and answer."
   }
@@ -324,7 +324,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
           <Show
             when={current.value?.problem}
             fallback={
-              <Show when={(busy() || (waiting().length > 0 && !over())) && questions().length === 0}>
+              <Show when={(busy() || (waiting().length > 0 && !stopped())) && questions().length === 0}>
                 <text fg={context.theme.text.muted}>
                   {busy()
                     ? "Working…"
@@ -357,12 +357,12 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             </text>
           </Notice>
         </Show>
-        <Show when={over()}>
+        <Show when={stopped()}>
           <Notice tone="muted">
-            <text fg={context.theme.text.base}>{over()}</text>
+            <text fg={context.theme.text.base}>{stopped()}</text>
           </Notice>
         </Show>
-        <Show when={!current.value?.endedBecause && !disconnected()}>
+        <Show when={!current.value?.endedBecause && !needsConnection()}>
           <Composer
             placeholder={busy() ? "Correct the agent while it works" : "Ask for something else"}
             sending="Sending…"
@@ -377,7 +377,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
         <Keys
           keys={[
             ...(questions().length ? [["ctrl+y", "answer"] as [string, string]] : []),
-            disconnected() ? ["ctrl+o", "choose AI connection"] : ["enter", "send"],
+            needsConnection() ? ["ctrl+o", "choose AI connection"] : ["enter", "send"],
             ...(canStop() ? [["ctrl+s", "stop"] as [string, string]] : []),
             ...(notCloned() ? [["ctrl+r", "try again"] as [string, string]] : []),
             ...(hasFiles() ? [["ctrl+g", "changes"] as [string, string]] : []),

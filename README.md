@@ -205,8 +205,8 @@ press `a` to allow it once, `s` to allow it and similar commands for the session
 refuse. You can also answer in your browser. The first answer counts.
 
 On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. If you
-disconnected its AI connection, Ctrl+O chooses another one. Send another
-prompt at any time to correct it.
+disconnected its AI connection, Ctrl+O chooses another one. Send another prompt at any time to
+correct the agent.
 
 OpenCode can also show a system notification while you use another window. Turn that on for
 OpenCode and the swarm together, in the same `cli.json`:

@@ -358,8 +358,8 @@ function Talk({ session }: { session: OpenSession }) {
   }, [working, questions.length, ready])
   const end = useFollowedEnd([items, waiting.length, ready, session.stoppedBecause])
   // Helpers may work longer than the agent itself.
-  const over = session.endedBecause || session.stoppedBecause
-  const busy = (working || session.state === "working") && !over
+  const stopped = session.endedBecause || session.stoppedBecause
+  const busy = (working || session.state === "working") && !stopped
   return (
     <Page
       title={titleOf(session)}
@@ -415,7 +415,7 @@ function Talk({ session }: { session: OpenSession }) {
         ) : session.offline ? null : session.problem ? (
           <Alert color="yellow">{session.problem}</Alert>
         ) : (
-          (busy || (waiting.length > 0 && !over)) &&
+          (busy || (waiting.length > 0 && !stopped)) &&
           questions.length === 0 && (
             <Group gap="xs" c="dimmed">
               <Loader size="xs" type="dots" />
@@ -430,7 +430,7 @@ function Talk({ session }: { session: OpenSession }) {
           )
         )}
         {session.stoppedBecause && (
-          <Alert color="yellow" title="The agent doesn't work now">
+          <Alert color="yellow" title="The agent isn't working">
             {session.stoppedBecause}
           </Alert>
         )}

@@ -38,7 +38,7 @@ async fn main() -> ExitCode {
             }
             Ok(())
         }
-        Some("supervise") => commands::supervise(arguments.collect()).await,
+        Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
         #[cfg(target_os = "linux")]
         Some("boot") => boot::start(boot::boot),
         #[cfg(target_os = "linux")]

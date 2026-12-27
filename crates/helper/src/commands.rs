@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use rustix::process::{Pid, Signal, WaitOptions, getpid, kill_process, wait};
+use rustix::process::{Pid, Signal, WaitOptions, WaitStatus, getpid, kill_process, wait};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{FilePart, Run, helper_reply::Body},
@@ -40,7 +40,7 @@ const MOST_LEFT: usize = 2 * 1024 * 1024;
 const MOST_WAITING: usize = 4 * 1024 * 1024;
 /// In place of a path, for a command without input.
 const NO_INPUT: &str = "-";
-const SUPERVISE: &str = "supervise";
+pub const SUPERVISE: &str = "supervise";
 
 pub async fn run(
     run: Run,
@@ -109,11 +109,16 @@ pub async fn run(
                     read.map_err(cant_start)?;
                     break i32::from_ne_bytes(code);
                 }
-                // Something else ended the supervisor.
+                // Often at the same time, so what it said counts. If it said nothing, something
+                // else ended it.
                 status = supervisor.wait() => {
                     let status = status.map_err(cant_start)?;
-                    let signal = status.signal().unwrap_or_default();
-                    break status.code().unwrap_or(128 + signal);
+                    drop(said);
+                    if ended.read_exact(&mut code).await.is_ok() {
+                        break i32::from_ne_bytes(code);
+                    }
+                    let failed = status.code().filter(|code| *code != 0);
+                    break failed.unwrap_or(128 + status.signal().unwrap_or_default());
                 }
             }
         };
@@ -198,6 +203,7 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     rustix::process::set_child_subreaper(Some(getpid()))?;
     let mut child_ended = signal(SignalKind::child())?;
     let mut end_all = signal(SignalKind::terminate())?;
+    // `end` finds the group in the list of processes.
     let [_group, input, said, program, arguments @ ..] = arguments.as_slice() else {
         return Err(ErrorKind::InvalidInput.into());
     };
@@ -236,9 +242,8 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
         loop {
             match wait(WaitOptions::NOHANG) {
                 Ok(Some((process, status))) if process == main => {
-                    let signal = status.terminating_signal().unwrap_or_default();
                     // Whoever asked may have left just now.
-                    let _ = say(status.exit_status().unwrap_or(128 + signal));
+                    let _ = say(code(status));
                     has_ended = true;
                 }
                 Ok(Some(_)) => {}
@@ -258,7 +263,10 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     let deadline = Instant::now() + GRACE;
     // Fails once there are no more children, so nothing can be left.
     while let Ok(ended) = wait(WaitOptions::NOHANG) {
-        if ended.is_some() {
+        if let Some((process, status)) = ended {
+            if process == main {
+                let _ = say(code(status));
+            }
             continue;
         }
         if Instant::now() >= deadline {
@@ -268,6 +276,12 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
         sleep(Duration::from_millis(10)).await;
     }
     Ok(())
+}
+
+/// As a shell reports it.
+fn code(status: WaitStatus) -> i32 {
+    let signal = status.terminating_signal().unwrap_or_default();
+    status.exit_status().unwrap_or(128 + signal)
 }
 
 /// Ends all commands that were started in these groups, with everything they left
@@ -280,11 +294,15 @@ pub async fn end(groups: &[String]) -> Result<Body, Stop> {
         if found.is_empty() {
             return Ok(DONE);
         }
-        if Instant::now() > deadline {
+        let late = Instant::now() > deadline;
+        if Instant::now() > deadline + GRACE {
             return Err(Stop::Problem("Some commands can't be ended.".into()));
         }
         for process in found {
-            if told.insert(process) {
+            if late {
+                // Ours end by then, so this only looks like one.
+                let _ = kill_process(process, Signal::KILL);
+            } else if told.insert(process) {
                 let _ = kill_process(process, Signal::TERM);
             }
         }

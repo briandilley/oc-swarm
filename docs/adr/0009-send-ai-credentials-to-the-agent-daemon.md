@@ -19,4 +19,6 @@ provider's API and carry all model traffic.
   parts may stay there until the daemon stops.
 - If an agent still has something to say when its key is disconnected, the server keeps an
   encrypted copy until that has arrived, only to take the key out of it. No daemon gets it.
+  While a host is offline or disconnected by an administrator, that lasts until it is back,
+  or until it, the session or the person is removed.
 - Shared local models still need a path that hides their endpoints and secrets.

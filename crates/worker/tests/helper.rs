@@ -4,6 +4,7 @@ mod support;
 
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use support::{Helper, IMAGE, TestDocker, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
@@ -192,6 +193,24 @@ async fn canceling_ends_everything_a_command_started() {
     drop(command);
     sandbox.wait_until_quiet().await;
     assert_eq!(sandbox.inside("cat /tmp/result").await, "cleaned");
+}
+
+#[tokio::test]
+async fn every_command_reports_its_own_exit_code() {
+    let sandbox = Sandbox::new().await;
+    // Many at once, because the end of a command can be noticed in two ways.
+    for _ in 0..40 {
+        let runs = (0..16).map(async |_| {
+            let run = Run {
+                command: ["sh", "-c", "exit 3"].map(String::from).into(),
+                ..Default::default()
+            };
+            Helper::rest(sandbox.helper.ask(Request::Run(run)).await)
+                .await
+                .2
+        });
+        assert_eq!(join_all(runs).await, [3; 16]);
+    }
 }
 
 #[tokio::test]

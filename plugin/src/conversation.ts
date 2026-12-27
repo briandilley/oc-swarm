@@ -15,7 +15,7 @@ export type Entry = { number?: number } & (
   | { type: "tool"; id: string; name: string }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
-  /** The agent never read this prompt, because its owner stopped it. */
+  /** The agent stopped before it read this prompt. */
   | { type: "dropped"; id: string }
   | ({ type: "asks"; tool: string } & Asked)
   /** Answered, or the agent doesn't wait for it any more. */

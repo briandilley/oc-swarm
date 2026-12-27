@@ -31,6 +31,15 @@ export type Stop = {
   sandbox: string | null
   /** Prompts that may not have arrived. */
   prompts: string[]
+  /** The number of the last entry that the server has. */
+  after: number
+}
+
+export type Stopped = {
+  /** Which of the prompts never arrived. */
+  missing: string[]
+  /** The number of the last entry, so that the server can wait for it. */
+  last: number
 }
 
 export type Remove = {
@@ -65,6 +74,8 @@ const MOST_STOPS = 5
 const LONGEST_WAIT = "2 seconds"
 /** For everything that was interrupted in one session. */
 const LONGEST_END = "15 seconds"
+/** For commands that were left running. The server waits 20 seconds for all of it. */
+const LONGEST_LEFTOVERS = "10 seconds"
 /** Where OpenCode puts what is too long to show an agent, for a week. */
 const LONG_OUTPUTS = join(homedir(), ".local/share/opencode/tool-output")
 
@@ -86,6 +97,8 @@ export class Sessions {
   private readonly removed = new Set<string>()
   /** Those that this daemon ended when it started, until they get another prompt. */
   private readonly restarted = new Set<string>()
+  /** Prompts that the server took back while they may still have been on their way. */
+  private readonly takenBack = new Set<string>()
 
   constructor(
     private readonly opencode: OpenCode.Interface,
@@ -108,9 +121,10 @@ export class Sessions {
         const id = root.slice("ses_".length)
         const end = Effect.gen({ self: this }, function* () {
           // Ending one of them ended the others as well.
-          if (!(sessionID in (yield* this.opencode.sessions.active()))) return
-          const sandbox = (yield* this.find(root))?.location.workspaceID?.slice("wrk_".length) ?? null
-          yield* this.stop(id, { sandbox, prompts: [] }).pipe(
+          if (!(sessionID in (yield* this.opencode.sessions.active())) || this.interrupted.hasBegun(sessionID)) return
+          // The agent may already work on a new prompt. Then this only ends its old helper.
+          if (this.interrupted.hasBegun(root)) return yield* this.end(sessionID)
+          yield* this.end(root).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 this.restarted.add(id)
@@ -234,9 +248,16 @@ export class Sessions {
         })
         const location = Location.Ref.make({ directory: FOLDER, workspaceID: attached })
         yield* sessions.create({ id: session, location, model: chosen })
-      } else if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID) {
-        yield* sessions.switchModel({ sessionID: session, model: chosen })
+      } else {
+        // OpenCode may not have come to what was interrupted here yet.
+        const { busy, idle } = found.time
+        const wasWorking = busy !== undefined && Number(busy) > Number(idle ?? -1)
+        if (wasWorking && !this.interrupted.hasBegun(session)) yield* this.end(session)
+        if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID)
+          yield* sessions.switchModel({ sessionID: session, model: chosen })
       }
+      if (this.takenBack.has(prompt.id)) return true
+      this.interrupted.begin(session)
       yield* sessions.prompt({ sessionID: session, id: SessionMessage.ID.make(prompt.id), text: prompt.text })
       this.restarted.delete(id)
       this.follower?.follow(id)
@@ -257,7 +278,7 @@ export class Sessions {
         const found = yield* this.find(root)
         // Each session has a sandbox of its own.
         const own = found?.location.workspaceID?.slice("wrk_".length) ?? sandbox
-        if (found && own) yield* this.stop(id, { sandbox: own, prompts: [] })
+        if (found && own) yield* this.end(root, own)
         if (found) yield* this.forgetOutputs(root)
         yield* Effect.promise(() => this.starts.forget(id))
         if (own) yield* Effect.promise(() => this.guidances.forget(own))
@@ -282,15 +303,13 @@ export class Sessions {
 
   changes = (id: string, sandbox: string): Promise<Changes> => this.starts.changes(id, sandbox)
 
-  /**
-   * Ends what the agent does, with everything it started, and forgets prompts that it
-   * hasn't read. Returns which of the given prompts never arrived.
-   */
-  stop = (id: string, { sandbox, prompts }: Stop) =>
+  /** Ends what the agent does, and forgets prompts that it hasn't read. */
+  stop = (id: string, { sandbox, prompts, after }: Stop) =>
     Effect.gen({ self: this }, function* () {
       const { sessions, experimental } = this.opencode
       const root = sessionID(id)
-      if (!(yield* this.find(root))) return prompts
+      for (const prompt of prompts) this.takenBack.add(prompt)
+      if (!(yield* this.find(root))) return { missing: prompts, last: 0 } satisfies Stopped
       const waiting = new Set((yield* sessions.inbox.list({ sessionID: root })).map((item) => String(item.id)))
       const missing: string[] = []
       for (const prompt of prompts) {
@@ -300,6 +319,22 @@ export class Sessions {
         )
         if (!waiting.has(prompt) && !(yield* arrived)) missing.push(prompt)
       }
+      yield* this.end(root, sandbox)
+      let last = 0
+      yield* Stream.runForEach(
+        experimental.session.log({ sessionID: root, after: after as never, follow: false }),
+        (event) =>
+          Effect.sync(() => {
+            if ("durable" in event && toEntry(event, (text) => text)) last = event.durable.seq
+          }),
+      )
+      return { missing, last } satisfies Stopped
+    })
+
+  /** Ends the work of an agent and its subagents, with everything they started. */
+  private end = (root: Session.ID, sandbox?: string | null) =>
+    Effect.gen({ self: this }, function* () {
+      const { sessions, experimental } = this.opencode
       let tree: Session.ID[] = []
       const interrupt = (ids: Session.ID[]) =>
         Effect.gen(function* () {
@@ -321,13 +356,14 @@ export class Sessions {
         yield* interrupt([root])
         yield* Effect.sleep("200 millis")
       }
-      if (sandbox === null) return missing
-      yield* Effect.tryPromise(() => endLeftovers(sandbox, tree)).pipe(
+      const own = sandbox ?? (yield* this.find(root))?.location.workspaceID?.slice("wrk_".length)
+      if (!own) return
+      yield* Effect.tryPromise(() => endLeftovers(own, tree)).pipe(
         Effect.retry({ times: 2, schedule: Schedule.spaced("500 millis") }),
         // There is nothing left to end if the sandbox isn't running.
         Effect.catch((error) => Effect.sync(() => this.say(`can't end leftover commands: ${error.cause}`))),
+        Effect.timeoutOption(LONGEST_LEFTOVERS),
       )
-      return missing
     })
 
   /** Returns how many items it had. */
@@ -376,7 +412,6 @@ export class Sessions {
             tell({ session, type: "asking", ids: questions.map(({ id }) => id) })
             tell({ session, ...this.writing.of(session) })
             this.tellHelping(sessionID(session))
-            if (this.restarted.has(session)) tell({ session, type: "restarted" })
           }
         }),
         () => Effect.sync(() => this.follower === follower && (this.follower = undefined)),
@@ -387,7 +422,11 @@ export class Sessions {
         Stream.runForEach(
           experimental.session.log({ sessionID: sessionID(id), after: after[id] as never, follow: true }),
           (event) => {
-            if (event.type === "log.synced") return send({ session: id, type: "synced" })
+            if (event.type === "log.synced")
+              return send({ session: id, type: "synced" }).pipe(
+                // After the prompt that was interrupted, which would say that all is well.
+                Effect.andThen(Effect.suspend(() => (this.restarted.has(id) ? send({ session: id, type: "restarted" }) : Effect.void))),
+              )
             const entry = "durable" in event && toEntry(event, this.redact)
             return entry ? send({ session: id, n: event.durable.seq, ...entry }) : Effect.void
           },

@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     access::usable_machine,
-    agents::{Agents, Changes, Holder, Update, drop_prompts, lock_session},
+    agents::{Agents, Changes, KeyHolder, Update, drop_prompts, lock_session},
     audit::{Action, Entry},
     hosts::{Hosts, lock_host_of_machine},
     identity::SignedIn,
@@ -70,7 +70,7 @@ pub struct Session {
     stopping: bool,
     /// What keeps the agent from working right now.
     problem: Option<String>,
-    /// Why the agent stopped without its owner asking for that, if so, and how to go on.
+    /// Why the agent stopped or can't work, unless its owner stopped it, and how to go on.
     stopped_because: Option<&'static str>,
     /// Why it can never continue, if so.
     ended_because: Option<&'static str>,
@@ -147,7 +147,7 @@ impl Row {
         if self.lost {
             Some("The agent's files on this machine are gone, so this session can't continue.")
         } else if self.machine_id.is_none() || self.host_id.is_none() {
-            Some("Its machine was removed, so this session can't continue.")
+            Some("You can't use its machine any more, so this session can't continue.")
         } else if self
             .sandbox_wanted
             .as_deref()
@@ -180,8 +180,8 @@ impl Row {
                  continue once that is connected again."
             }
             "restart" => {
-                "The agent was interrupted because its machine restarted it. Nothing it was doing \
-                 goes on by itself. Send a prompt to continue."
+                "The agent was interrupted and had to be started again. Nothing it was doing goes \
+                 on by itself. Send a prompt to continue."
             }
             _ => {
                 "The agent stopped because its machine lost contact with the server or restarted. \
@@ -222,7 +222,7 @@ impl Row {
                 Some("running") => State::Cloning,
                 _ => State::Starting,
             },
-            // Nobody can answer that any more, once the agent hears about it.
+            // It has to stop, so it doesn't work or wait for an answer any more.
             _ if stopped_because.is_some() && row.stopping => State::Idle,
             _ if row.asking => State::Asking,
             (_, true) => State::Working,
@@ -256,12 +256,13 @@ impl Row {
             created_at: row.created_at,
             active_at: row.active_at,
             state,
-            stopping: row.stopping,
+            // Without access, this would tell whether the machine is online.
+            stopping: row.stopping && row.usable,
             problem,
             stopped_because,
             ended_because,
             offline: !online && ended_because.is_none() && row.usable,
-            behind,
+            behind: behind && row.usable,
         }
     }
 }
@@ -609,7 +610,7 @@ impl Sessions {
     /// Has a session go on with another of the person's own AI connections, after the last
     /// one was disconnected. The agent keeps its conversation and its sandbox, and waits for
     /// a prompt.
-    pub async fn connect(
+    pub async fn choose_connection(
         &self,
         by: &SignedIn,
         id: Uuid,
@@ -623,6 +624,7 @@ impl Sessions {
             return Ok(Denied::unavailable(reason));
         }
         let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
         let theirs =
             sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 FOR SHARE")
                 .bind(connection)
@@ -659,7 +661,16 @@ impl Sessions {
     ) -> anyhow::Result<Option<Vec<String>>> {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
-        // First, so that no session starts with it in the meantime.
+        lock_owner(&mut change, by.user_id).await?;
+        // Removing a host changes its sessions too.
+        sqlx::query(
+            "SELECT 1 FROM hosts WHERE id IN (SELECT host_id FROM agents WHERE owner_id = $1)
+             ORDER BY id FOR SHARE",
+        )
+        .bind(by.user_id)
+        .execute(&mut *change)
+        .await?;
+        // Before the sessions, so that none starts with it in the meantime.
         let found =
             sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 FOR UPDATE")
                 .bind(connection)
@@ -677,8 +688,9 @@ impl Sessions {
             .await?;
         let using: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM sessions s WHERE ai_connection_id = $1
-                 AND (id IN (SELECT id FROM active_sessions) OR clone = 'waiting' OR EXISTS (
-                     SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
+                 AND (id IN (SELECT id FROM active_sessions UNION SELECT id FROM open_sessions)
+                     OR clone = 'waiting'
+                     OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
         )
         .bind(connection)
         .fetch_all(&mut *change)
@@ -687,12 +699,17 @@ impl Sessions {
         for id in using {
             dropped.push((id, stop_in(&mut change, id, &keys).await?));
         }
-        let holders: Vec<Holder> = sqlx::query_as(
-            "SELECT DISTINCT a.id AS agent, host_id AS host, machine_name AS machine
-             FROM sessions s JOIN agents a ON a.id = agent_id JOIN hosts h ON h.id = host_id
-             WHERE ai_connection_id = $1 AND reported = 'running' AND may_work_until > now()",
+        // All of the person's daemons, because a session that used it may be deleted already.
+        let holders: Vec<KeyHolder> = sqlx::query_as(
+            "SELECT a.id AS agent, host_id AS host, coalesce((
+                     SELECT machine_name FROM sessions s WHERE agent_id = a.id
+                     ORDER BY ai_connection_id IS NOT DISTINCT FROM $1 DESC, active_at DESC LIMIT 1
+                 ), 'a machine') AS machine
+             FROM agents a JOIN hosts h ON h.id = host_id
+             WHERE owner_id = $2 AND reported = 'running' AND may_work_until > now()",
         )
         .bind(connection)
+        .bind(by.user_id)
         .fetch_all(&mut *change)
         .await?;
         sqlx::query(
@@ -716,7 +733,11 @@ impl Sessions {
         for host in holders.iter().map(|one| one.host).collect::<HashSet<_>>() {
             self.agents.look(host).await?;
         }
-        Ok(Some(self.agents.forgotten(connection, holders).await?))
+        Ok(Some(
+            self.agents
+                .wait_until_forgotten(connection, holders)
+                .await?,
+        ))
     }
 
     /// Deletes one of the person's own sessions, along with its sandbox. What its host has
@@ -1010,6 +1031,15 @@ async fn needs_agent(
         .then_some((AGENT_CPU_MILLIS, AGENT_MEMORY_MB)))
 }
 
+/// Comes first, because removing a person changes their sessions and AI connections too.
+async fn lock_owner(change: &mut sqlx::PgConnection, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+        .bind(id)
+        .execute(change)
+        .await?;
+    Ok(())
+}
+
 /// Ends the work in a session that is locked. Returns what to show on open pages.
 async fn stop_in(
     change: &mut sqlx::PgConnection,
@@ -1035,9 +1065,7 @@ async fn stop_in(
     sqlx::query(
         "UPDATE sessions s SET stopping = stopping OR working OR helping
              OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
-             OR EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id AND reported = 'running')
-                 AND EXISTS (SELECT 1 FROM session_entries e
-                     WHERE e.session_id = s.id AND source IS NOT NULL)
+             OR id IN (SELECT id FROM open_sessions)
          WHERE id = $1",
     )
     .bind(id)

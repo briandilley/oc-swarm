@@ -34,7 +34,7 @@ pub fn router() -> Router<App> {
         .route("/sessions", get(list).post(create))
         .route("/sessions/{id}", get(show).delete(delete))
         .route("/sessions/{id}/prompts", post(prompt))
-        .route("/sessions/{id}/ai-connection", post(connect))
+        .route("/sessions/{id}/ai-connection", post(choose_connection))
         .route("/sessions/{id}/questions/{question}", post(answer))
         .route("/sessions/{id}/clone", post(clone_again))
         .route("/sessions/{id}/stop", post(stop))
@@ -116,21 +116,21 @@ fn model(name: &str) -> Result<String, Problem> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Connected {
+pub struct NewConnection {
     ai_connection_id: Uuid,
     model: String,
 }
 
 /// Replaces an AI connection that was disconnected.
-pub async fn connect(
+pub async fn choose_connection(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-    Body(new): Body<Connected>,
+    Body(new): Body<NewConnection>,
 ) -> Result<StatusCode, Problem> {
     let model = model(&new.model)?;
-    let connected = sessions.connect(&by, id, new.ai_connection_id, &model);
-    connected.await??;
+    let chosen = sessions.choose_connection(&by, id, new.ai_connection_id, &model);
+    chosen.await??;
     Ok(StatusCode::NO_CONTENT)
 }
 

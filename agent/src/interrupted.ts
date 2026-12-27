@@ -15,19 +15,12 @@ const ENDED =
 export class Interrupted {
   /** Agents and subagents that someone asked for something since this daemon started. */
   private readonly begun = new Set<string>()
-  private end: (sessionID: Session.ID) => void = () => {}
-  private readonly ready: Promise<void>
-  private isReady: () => void = () => {}
+  private readonly end = Promise.withResolvers<(sessionID: Session.ID) => void>()
 
-  constructor() {
-    this.ready = new Promise((resolve) => (this.isReady = resolve))
-  }
+  /** `end` has to interrupt the session. Until this is called, all of them wait. */
+  endWith = (end: (sessionID: Session.ID) => void) => this.end.resolve(end)
 
-  /** `end` has to interrupt the session. Until then, all of them wait. */
-  endWith(end: (sessionID: Session.ID) => void) {
-    this.end = end
-    this.isReady()
-  }
+  begin = (sessionID: Session.ID) => void this.begun.add(sessionID)
 
   hasBegun = (sessionID: Session.ID) => this.begun.has(sessionID)
 
@@ -40,8 +33,8 @@ export class Interrupted {
           Effect.gen({ self: this }, function* () {
             if (first) this.begun.add(sessionID)
             if (this.begun.has(sessionID)) return
-            yield* Effect.promise(() => this.ready)
-            this.end(sessionID)
+            const end = yield* Effect.promise(() => this.end.promise)
+            end(sessionID)
             return yield* Effect.never
           }),
         )

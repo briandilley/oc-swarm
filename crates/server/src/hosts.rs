@@ -767,6 +767,16 @@ impl Hosts {
         };
         let users = access::holders(&mut change, id).await?;
         let sandboxes = deleted_sandboxes(&mut change, id).await?;
+        // Also those that seem idle, because a command in the background may wake them.
+        sqlx::query(
+            "UPDATE sessions SET stopping = true WHERE id IN (
+                 SELECT id FROM sessions
+                 WHERE machine_id = $1 AND id IN (SELECT id FROM open_sessions)
+                 ORDER BY id FOR UPDATE)",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
         sqlx::query("DELETE FROM machines WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -904,13 +914,6 @@ impl Hosts {
         .execute(&mut *change)
         .await?;
         stop_all_on(&mut change, id, "revoked").await?;
-        // It may never come back, and nobody should wait for that with a key.
-        sqlx::query(
-            "DELETE FROM ended_ai_keys WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)",
-        )
-        .bind(id)
-        .execute(&mut *change)
-        .await?;
         Entry::new(Action::HostRevoked)
             .by(&by.username)
             .about(&name)
@@ -1016,10 +1019,7 @@ async fn stop_all_on(
              stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
              active_at = least(active_at, now() - interval '1 day')
          FROM (
-             SELECT id, working OR helping OR EXISTS (
-                 SELECT 1 FROM session_prompts p WHERE p.session_id = one.id AND sent
-             ) AS unfinished
-             FROM sessions one
+             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions
              WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost
              ORDER BY id FOR UPDATE
          ) found

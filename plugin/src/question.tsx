@@ -59,7 +59,7 @@ export function QuestionView(props: {
 
   const about = () => wanted(props.question)
   const answered = () => props.session?.answered.find(({ id }) => id === props.question.id)
-  const over = () => props.session?.endedBecause || props.session?.stopping
+  const over = () => props.session?.endedBecause || props.session?.stoppedBecause || props.session?.stopping
   const open = () => ready() && !props.question.settled && !answered() && !over()
 
   const send = async (answer: Answer, reason: string) => {

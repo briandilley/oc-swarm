@@ -40,7 +40,10 @@ pub fn device_router() -> Router<App> {
             "/sessions/{id}/questions/{question}",
             post(sessions::answer),
         )
-        .route("/sessions/{id}/ai-connection", post(sessions::connect))
+        .route(
+            "/sessions/{id}/ai-connection",
+            post(sessions::choose_connection),
+        )
         .route("/sessions/{id}/stop", post(sessions::stop))
         // Only repeats what the person asked for when they started the session.
         .route("/sessions/{id}/clone", post(sessions::clone_again))

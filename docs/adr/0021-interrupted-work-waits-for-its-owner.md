@@ -13,7 +13,7 @@ stopped it, before the agent asks an AI service anything.
 
 - The session says why its agent stopped. What the agent did until then stays, and commands
   without a result are marked as interrupted.
-- The agent learns with the next prompt that it was interrupted, and to do only what it is
+- After a restart, the agent learns with the next prompt that it was interrupted, and to do only what it is
   asked then.
 - Nothing chooses another AI connection. The owner picks one and a model, and the same
   conversation goes on in the same sandbox. The new service then gets the whole conversation.

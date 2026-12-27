@@ -85,12 +85,12 @@ it five seconds later.
   database refuses a number that it already has.
 - The daemon says when the server has caught up with a session. Until then, or while the
   host is offline, the page says that there may be more if the agent wasn't finished.
-- If the host was away for so long that it locked itself, the agents that were working stop
-  when it is back. What they did until then is still copied.
+- If the host was away for so long that it locked itself, it stopped its agents. What they did
+  until then is still copied when it is back.
 - If the daemon no longer has a session, that ends. The server's copy stays readable, and
   says that its end may be missing if the agent was working.
 - The daemon takes out the AI keys it holds. The server does it again with all keys that the
-  owner saved, because it doesn't trust daemons. It holds back the end of an unfinished text
+  owner saved or just disconnected, because it doesn't trust daemons. It holds back the end of an unfinished text
   while that could be the start of a key.
 
 ## How work ends early
@@ -100,12 +100,15 @@ it five seconds later.
   runs for this even if nothing else needs it, but gets no keys.
 - When a user disconnects an AI connection, its daemons lose the key first and then stop its
   sessions. The server answers once they confirm, or after ten seconds with the machines that
-  didn't. A daemon that connects again first gets the exact list of keys it may have.
+  didn't. It doesn't wait for hosts that are offline. A daemon that connects again first gets the exact list of keys it may have.
 - If one of several machines on a host is lost, only the agents there stop. The daemon goes
   on for the user's other sessions.
 - When the outage limit passes, the worker stops the daemons along with the sandboxes.
 - A daemon that starts again stops whatever was at work before, and tells the server.
-- Stopping ends all commands of the session, with everything they left running.
+- Stopping ends all commands of the session, with everything they left running. It is over
+  once the server has everything that the agent did.
+- Every change takes its locks in the same order: the person, hosts, AI connections,
+  sandboxes and then sessions, several of a kind by their ID.
 - The session says why it stopped and waits for a prompt. Without an AI connection, its
   owner chooses another one first. Someone who lost a machine only learns that they can't
   use it.
@@ -147,8 +150,8 @@ them. Only the host's administrator could read that.
    server closes all others, because a daemon that restarted has forgotten them. The agent
    hears that its command didn't run, and may ask again.
 
-When its owner stops an agent, that works the same way: the server saves it and repeats it until the daemon confirms.
-Prompts that the agent hasn't read are taken back.
+When its owner stops an agent, that works the same way: the server saves it and repeats it
+until the daemon confirms. Prompts that the agent hasn't read are taken back.
 
 ## How OpenCode connects
 

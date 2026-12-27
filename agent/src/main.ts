@@ -72,8 +72,7 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     await Effect.runPromise(sessions.answer(id, body as Reply))
     response.writeHead(204).end()
   } else if (kind === "sessions" && id && more === "stop") {
-    const missing = await Effect.runPromise(sessions.stop(id, body as Stop))
-    send(response, 200, { missing })
+    send(response, 200, await Effect.runPromise(sessions.stop(id, body as Stop)))
   } else if (kind === "sessions" && id && more === "remove") {
     await Effect.runPromise(sessions.remove(id, body as Remove))
     response.writeHead(204).end()

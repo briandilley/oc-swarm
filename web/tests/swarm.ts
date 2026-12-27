@@ -82,9 +82,7 @@ export class Swarm {
       let body = ""
       for await (const part of request) body += part
       const { messages, tools } = JSON.parse(body)
-      // OpenCode has an agent go on in this way after its daemon ended.
-      const goesOn = (message: object) => JSON.stringify(message).includes("The server restarted while")
-      const last = messages.findLastIndex((message: { role: string }) => message.role === "user" && !goesOn(message))
+      const last = messages.findLastIndex((message: { role: string }) => message.role === "user")
       const done = messages.slice(last).filter((message: { role: string }) => message.role === "tool").length
       const { content } = messages[last]
       const all: string[] = (typeof content === "string" ? content : content[0].text).split("\n")

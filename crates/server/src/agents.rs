@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use axum::body::Bytes;
+use futures_util::future::join_all;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, Response, StatusCode, body::Incoming, client::conn::http1, header};
 use hyper_util::rt::TokioIo;
@@ -63,6 +64,9 @@ struct Followed {
     synced: Mutex<HashSet<Uuid>>,
     /// The AI connections whose keys it has. Nothing while that isn't certain.
     held: Mutex<Option<HashSet<Uuid>>>,
+    /// The sessions that it stopped, and the last entry of each. The stop is over once the
+    /// server has that too.
+    stopped: Mutex<HashMap<Uuid, i64>>,
 }
 
 impl Followed {
@@ -176,11 +180,22 @@ struct Agent {
 
 /// A daemon that may have the key of an AI connection.
 #[derive(sqlx::FromRow)]
-pub struct Holder {
+pub struct KeyHolder {
     pub agent: Uuid,
     pub host: Uuid,
     /// Of a session there, to tell its owner.
     pub machine: String,
+}
+
+/// A session whose agent has to stop.
+#[derive(sqlx::FromRow)]
+struct Stopping {
+    id: Uuid,
+    sandbox_id: Option<Uuid>,
+    /// Prompts that may not have arrived.
+    prompts: Vec<String>,
+    /// The number of the last entry that the server has.
+    last: i64,
 }
 
 /// The connections a daemon needs, and the models used with each.
@@ -230,10 +245,10 @@ impl Agents {
 
     /// Waits a while until these daemons don't have an AI connection any more that was just
     /// deleted. Returns the machines where that isn't certain.
-    pub async fn forgotten(
+    pub async fn wait_until_forgotten(
         &self,
         connection: Uuid,
-        mut holders: Vec<Holder>,
+        mut holders: Vec<KeyHolder>,
     ) -> sqlx::Result<Vec<String>> {
         let deadline = Instant::now() + FORGET_TIMEOUT;
         loop {
@@ -244,8 +259,9 @@ impl Agents {
             .bind(ids)
             .fetch_all(&self.0.pool)
             .await?;
-            holders.retain(|one| running.contains(&one.agent) && !self.has_left(one, connection));
-            let online = |one: &Holder| self.0.hosts.is_online(one.host);
+            holders
+                .retain(|one| running.contains(&one.agent) && !self.has_forgotten(one, connection));
+            let online = |one: &KeyHolder| self.0.hosts.is_online(one.host);
             if !holders.iter().any(online) || Instant::now() > deadline {
                 let mut machines: Vec<_> = holders.into_iter().map(|one| one.machine).collect();
                 machines.sort();
@@ -256,7 +272,7 @@ impl Agents {
         }
     }
 
-    fn has_left(&self, holder: &Holder, connection: Uuid) -> bool {
+    fn has_forgotten(&self, holder: &KeyHolder, connection: Uuid) -> bool {
         let followed = lock(&self.0.followed);
         followed.get(&holder.agent).is_some_and(|followed| {
             let held = lock(&followed.held);
@@ -388,12 +404,15 @@ impl Inner {
                 }
                 () = followed.more.notified() => {
                     self.deliver(agent, followed, &mut keys, &mut sent).await?;
+                    deliver.reset();
                 }
                 _ = deliver.tick() => {
                     if heard.elapsed() > SILENCE_TIMEOUT {
                         bail!("it stopped answering");
                     }
                     self.deliver(agent, followed, &mut keys, &mut sent).await?;
+                    // However long that took, what the daemon says gets its turn too.
+                    deliver.reset();
                 }
             }
         }
@@ -481,7 +500,14 @@ impl Inner {
         }
         keys.clean(&mut entry);
         let added = match (number, entry["type"].as_str().unwrap_or_default()) {
-            (Some(number), _) => self.store(session, number, entry).await?,
+            (Some(number), _) => {
+                let added = self.store(session, number, entry).await?;
+                let waits_for = lock(&followed.stopped).get(&session).copied();
+                if waits_for.is_some_and(|last| number >= last) {
+                    followed.more.notify_one();
+                }
+                added
+            }
             (None, "helping") => {
                 sqlx::query("UPDATE sessions SET active_at = now(), helping = $2 WHERE id = $1 AND helping <> $2")
                     .bind(session)
@@ -674,53 +700,39 @@ impl Inner {
     }
 
     /// Stops agents that shouldn't go on. Comes before anything newer is delivered, so doing
-    /// it again can't stop more than that. Returns whether there were any.
+    /// it again can't stop more than that. Those that fail stay for the next time, so that
+    /// one of them can't hold up the others. Returns whether any stopped.
     async fn deliver_stops(
         &self,
         agent: &Agent,
         followed: &Followed,
         keys: &Keys,
     ) -> anyhow::Result<bool> {
-        #[derive(serde::Deserialize)]
-        struct Stopped {
-            missing: Vec<String>,
-        }
-        let stopping: Vec<(Uuid, Option<Uuid>, Vec<String>)> = sqlx::query_as(
+        let stopping: Vec<Stopping> = sqlx::query_as(
             "SELECT id, sandbox_id,
                  ARRAY(SELECT id FROM session_prompts p WHERE p.session_id = s.id AND sent)
+                     AS prompts,
+                 coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
+                     AS last
              FROM sessions s WHERE agent_id = $1 AND stopping AND NOT lost",
         )
         .bind(agent.id)
         .fetch_all(&self.pool)
         .await?;
+        // What happened before comes first.
+        let ready = stopping.iter().filter(|one| followed.is_synced(one.id));
+        let stops = join_all(ready.map(|one| self.stop(agent, followed, one, keys))).await;
         let mut stopped_any = false;
-        for (session, sandbox, prompts) in stopping {
-            // What happened before comes first.
-            if !followed.is_synced(session) {
-                continue;
+        for stopped in stops {
+            match stopped {
+                Ok(stopped) => stopped_any |= stopped,
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(agent = %agent.id, error, "can't stop an agent yet");
+                }
             }
-            let body = json!({ "sandbox": sandbox, "prompts": prompts });
-            let path = format!("sessions/{session}/stop");
-            let answer = self.ask(agent, &path, &body).await?;
-            if !answer.status().is_success() {
-                bail!("it answered a stop with {}", answer.status());
-            }
-            let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
-            let Stopped { missing } = serde_json::from_slice(&answer)?;
-            let mut change = self.pool.begin().await?;
-            lock_session(&mut change, session).await?;
-            sqlx::query("UPDATE sessions SET stopping = false WHERE id = $1")
-                .bind(session)
-                .execute(&mut *change)
-                .await?;
-            let dropped = drop_prompts(&mut change, session, &missing, keys).await?;
-            change.commit().await?;
-            for update in dropped {
-                self.tell(session, update);
-            }
-            stopped_any = true;
         }
-        // Nothing more is on its way that could repeat them, except what `keys` still covers.
+        // Nothing more is on its way that could repeat them.
         sqlx::query(
             "DELETE FROM ended_ai_keys WHERE agent_id = $1 AND NOT EXISTS (
                  SELECT 1 FROM sessions WHERE agent_id = $1 AND stopping AND NOT lost)",
@@ -729,6 +741,56 @@ impl Inner {
         .execute(&self.pool)
         .await?;
         Ok(stopped_any)
+    }
+
+    /// Returns whether that is over. The rest of what the agent did may still be on its way.
+    async fn stop(
+        &self,
+        agent: &Agent,
+        followed: &Followed,
+        one: &Stopping,
+        keys: &Keys,
+    ) -> anyhow::Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Stopped {
+            missing: Vec<String>,
+            /// The number of the last entry that the server doesn't have yet, or 0.
+            last: i64,
+        }
+        let known = lock(&followed.stopped).get(&one.id).copied();
+        let last = match known {
+            Some(last) => last,
+            None => {
+                let body = json!({
+                    "sandbox": one.sandbox_id, "prompts": one.prompts, "after": one.last
+                });
+                let path = format!("sessions/{}/stop", one.id);
+                let answer = self.ask(agent, &path, &body).await?;
+                if !answer.status().is_success() {
+                    bail!("it answered a stop with {}", answer.status());
+                }
+                let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
+                let Stopped { missing, last } = serde_json::from_slice(&answer)?;
+                let mut change = self.pool.begin().await?;
+                lock_session(&mut change, one.id).await?;
+                let dropped = drop_prompts(&mut change, one.id, &missing, keys).await?;
+                change.commit().await?;
+                for update in dropped {
+                    self.tell(one.id, update);
+                }
+                lock(&followed.stopped).insert(one.id, last);
+                last
+            }
+        };
+        if last > one.last {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE sessions SET stopping = false WHERE id = $1")
+            .bind(one.id)
+            .execute(&self.pool)
+            .await?;
+        lock(&followed.stopped).remove(&one.id);
+        Ok(true)
     }
 
     /// Sends answers again until the daemon says that the question is settled. It ignores
@@ -798,10 +860,16 @@ impl Inner {
         .await?;
         for prompt in waiting {
             // Its owner may have just taken it back.
-            let still = sqlx::query("UPDATE session_prompts SET sent = true WHERE id = $1")
-                .bind(&prompt.id)
-                .execute(&self.pool)
-                .await?;
+            // Or they lost the machine.
+            let still = sqlx::query(
+                "UPDATE session_prompts SET sent = true WHERE id = $1 AND session_id IN (
+                     SELECT s.id FROM sessions s JOIN active_sessions a ON a.id = s.id
+                     WHERE NOT stopping AND s.ai_connection_id = $2)",
+            )
+            .bind(&prompt.id)
+            .bind(prompt.ai_connection_id)
+            .execute(&self.pool)
+            .await?;
             if still.rows_affected() == 0 {
                 continue;
             }
@@ -841,7 +909,7 @@ impl Inner {
     }
 
     /// Gives the daemon exactly the keys that its active sessions use, if that changed. One
-    /// that only has to stop doesn't get its key back, or it would first go on.
+    /// that only has to stop doesn't get its key back, because it needs none for that.
     async fn send_connections(
         &self,
         agent: &Agent,

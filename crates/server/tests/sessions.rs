@@ -16,7 +16,7 @@ use support::{
     browser::{Browser, PASSWORD, add_machine, audit, done, person, refused, set_access},
     git::{self, GitHost},
     home::{Home, docker, id},
-    worker::signal,
+    worker::{create_code, signal},
 };
 use tokio::{
     net::TcpListener,
@@ -61,9 +61,7 @@ async fn answer(
         Value::String(text) => text.clone(),
         parts => parts[0]["text"].as_str().unwrap_or_default().to_owned(),
     };
-    // OpenCode has an agent go on in this way after its daemon ended.
-    let goes_on = |message: &Value| text(message).starts_with("The server restarted while");
-    let is_prompt = |message: &Value| message["role"] == "user" && !goes_on(message);
+    let is_prompt = |message: &Value| message["role"] == "user";
     let last = messages.iter().rposition(is_prompt).unwrap();
     let text = text(&messages[last]);
     let done = messages[last..].iter();
@@ -754,16 +752,7 @@ async fn stopping_and_correcting_an_agent() {
         .unwrap()
         .to_owned();
     let container = place.home.container(&sandbox).await;
-    let sleeping = async || {
-        let find = "ps -o args | grep -c '^sleep 424'; true";
-        docker(&["exec", &container, "sh", "-c", find]).await
-    };
-    let all_run = async {
-        while sleeping().await != "3" {
-            sleep(Duration::from_millis(200)).await;
-        }
-    };
-    timeout(Duration::from_secs(30), all_run).await.unwrap();
+    wait_for_sleeping(&container, "3").await;
 
     // Arrives, but the agent only reads it once the command ends.
     place.prompt(&session, "say: Never read").await;
@@ -777,7 +766,7 @@ async fn stopping_and_correcting_an_agent() {
     let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
     let shown = riley.wait_for(&session, is_idle).await;
     assert_eq!(shown["waiting"], json!([]));
-    assert_eq!(sleeping().await, "0");
+    assert_eq!(sleeping(&container).await, "0");
     // Nothing wakes it again, such as a word from the subagent.
     let asked = place.asked.all().len();
     sleep(Duration::from_secs(3)).await;
@@ -803,7 +792,7 @@ async fn stopping_and_correcting_an_agent() {
         .await;
     done(riley.post(&format!("{session}/stop"), json!({})).await).await;
     riley.wait_for(&session, is_idle).await;
-    assert_eq!(sleeping().await, "0");
+    assert_eq!(sleeping(&container).await, "0");
     sleep(Duration::from_secs(2)).await;
     riley.wait_for(&session, is_idle).await;
 
@@ -1462,7 +1451,7 @@ async fn latest_entry(place: &Place) -> i64 {
     place.home.database.text(latest).await.parse().unwrap()
 }
 
-/// Lets an agent start three commands that leave four others, and sends another prompt.
+/// Lets an agent start three commands that run `sleep` four times, and sends another prompt.
 async fn begin_work(place: &Place, session: &str, container: &str, after: i64) {
     let first = asks(place, session, after).await;
     allow(place, session, &first).await;
@@ -1532,7 +1521,7 @@ async fn interrupted_work_never_goes_on_by_itself() {
         let reason = stopped_because(&place, &session).await;
         let expected = match ends {
             "host" => "lost contact with the server or restarted",
-            _ => "interrupted because its machine restarted it",
+            _ => "interrupted and had to be started again",
         };
         assert!(reason.contains(expected), "{reason}");
         let entries = turn(&place, &session, after).await;
@@ -1569,6 +1558,18 @@ async fn interrupted_work_never_goes_on_by_itself() {
         assert_eq!(sleeping(&container).await, "0");
         assert_eq!(inside(&container, "wc -l < runs.txt").await, "3");
     }
+
+    // A prompt that is there before the daemon is back isn't stopped along with the rest.
+    let after = latest_entry(&place).await;
+    place.prompt(&session, &work.join("\n")).await;
+    begin_work(&place, &session, &container, after).await;
+    docker(&["kill", &place.daemon().await]).await;
+    place.prompt(&session, "say: Straight on").await;
+    let is_said = |entries: &[Value]| !of(entries, "text").is_empty();
+    let entries = until(&place, &session, after, is_said).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Straight on");
+    place.wait_for_state(&session, "idle").await;
+    assert_eq!(sleeping(&container).await, "0");
 
     // The agent knows what happened, and only does what it is asked next.
     let after = latest_entry(&place).await;
@@ -1649,6 +1650,20 @@ async fn disconnecting_an_ai_connection_ends_its_work() {
     let theirs = place.home.alex.delete(&path).await;
     assert_eq!(theirs.status(), StatusCode::NOT_FOUND);
 
+    // Notes how many turns hadn't arrived completely when the server forgot the key.
+    let note = "
+        CREATE TABLE incomplete (turns bigint);
+        CREATE FUNCTION note_incomplete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            INSERT INTO incomplete SELECT count(*) FROM (
+                SELECT 1 FROM session_entries JOIN sessions s ON s.id = session_id
+                WHERE ai_connection_id IS NULL GROUP BY session_id
+                HAVING count(*) FILTER (WHERE entry->>'type' = 'started')
+                    > count(*) FILTER (WHERE entry->>'type' = 'ended')) one;
+            RETURN OLD;
+        END $$;
+        CREATE TRIGGER note AFTER DELETE ON ended_ai_keys
+            FOR EACH ROW EXECUTE FUNCTION note_incomplete()";
+    place.home.database.run(note).await;
     // Another prompt arrives at the same time. It is refused or stopped.
     let quiet_prompts = format!("{quiet}/prompts");
     let (maybe_on, _) = tokio::join!(
@@ -1689,6 +1704,8 @@ async fn disconnecting_an_ai_connection_ends_its_work() {
     assert_eq!(shown["aiConnectionId"], Value::Null);
     let left = "SELECT (SELECT count(*) FROM ended_ai_keys)::text";
     assert_eq!(place.home.database.text(left).await, "0");
+    let incomplete = "SELECT string_agg(turns::text, ' ') FROM incomplete";
+    assert_eq!(place.home.database.text(incomplete).await, "0");
     let daemon = place.daemon().await;
     let find = format!("grep -rlF {KEY} /home/agent /tmp; true");
     assert_eq!(docker(&["exec", &daemon, "sh", "-c", &find]).await, "");
@@ -1730,6 +1747,36 @@ async fn disconnecting_an_ai_connection_ends_its_work() {
     assert!(last_number(&first) < after);
 }
 
+/// Everyone who changes sessions takes the person first, then hosts, AI connections and
+/// sessions. In another order, two of them can wait for each other, and one fails.
+#[tokio::test]
+async fn disconnecting_waits_for_a_removal() {
+    for table in ["users", "hosts"] {
+        let place = Place::new().await;
+        place.asked.hold(true);
+        let session = place.start("say: About |to go").await;
+        being_written(&place, &session, "About ").await;
+        let which = match table {
+            "users" => "username = 'riley'",
+            _ => "true",
+        };
+        // Like the server does it, but slowly.
+        let remove = format!(
+            "BEGIN; SELECT 1 FROM {table} WHERE {which} FOR UPDATE; SELECT pg_sleep(2);
+             DELETE FROM {table} WHERE {which}; COMMIT"
+        );
+        let path = format!("/ai-connections/{}", place.connection);
+        let disconnect = async {
+            sleep(Duration::from_millis(500)).await;
+            place.home.riley.delete(&path).await.status()
+        };
+        let ((), status) = tokio::join!(place.home.database.run(&remove), disconnect);
+        assert!(!status.is_server_error(), "{table}: {status}");
+        let left = "SELECT (SELECT count(*) FROM ai_connections)::text";
+        assert_eq!(place.home.database.text(left).await, "0", "{table}");
+    }
+}
+
 #[tokio::test]
 async fn a_key_is_useless_once_its_host_is_back() {
     let mut place = Place::new().await;
@@ -1752,17 +1799,24 @@ async fn a_key_is_useless_once_its_host_is_back() {
         reason.as_str().unwrap().contains("Choose another one"),
         "{reason}"
     );
+    // An administrator removes its access and gives it back. What the agent did still comes.
+    let revoke = format!("{}/revoke", place.home.host);
+    done(place.home.alex.post(&revoke, json!({})).await).await;
+    let left = "SELECT (SELECT count(*) FROM ended_ai_keys)::text";
+    assert_eq!(place.home.database.text(left).await, "1");
     // Not even a server that forgot everything shows the key later.
     place.home.server.process.kill().await.unwrap();
     place.asked.hold(false);
     signal(&place.home.worker, "-CONT").await;
     sleep(Duration::from_secs(1)).await;
     place.home.start_server_again().await;
-    place
-        .home
-        .alex
-        .wait_until_online(&place.home.host, true)
-        .await;
+    // The host joins again. Its new daemon doesn't know the key, so only the server does.
+    place.home.kill_worker().await;
+    let code = create_code(&place.home.alex, &place.home.host).await;
+    let url = &place.home.server.url;
+    let joined = place.home.worker_files.join(url, &code, &[]).await;
+    assert!(joined.status.success(), "{joined:?}");
+    place.home.start_worker_again().await;
     stopped_because(&place, &session).await;
     let asked = place.asked.all().len();
     sleep(Duration::from_secs(5)).await;
@@ -1799,9 +1853,36 @@ async fn agents_stop_when_their_machine_is_lost() {
     let session = place.start("say: About |to go\nsay: Never").await;
     being_written(&place, &session, "About ").await;
 
+    // It may have left a command in the background, so this one has to stop as well.
+    let idle = place.start("say: Quiet").await;
+    turn(&place, &idle, 0).await;
+    let note = "
+        CREATE TABLE stops (id uuid);
+        CREATE FUNCTION note_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            INSERT INTO stops VALUES (NEW.id);
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER note AFTER UPDATE ON sessions FOR EACH ROW
+            WHEN (NEW.stopping AND NOT OLD.stopping) EXECUTE FUNCTION note_stop()";
+    place.home.database.run(note).await;
     set_access(alex, &place.home.settings, &person, false).await;
+    let stops = "SELECT string_agg(id::text, ' ') FROM stops";
+    let stops = place.home.database.text(stops).await;
+    assert!(
+        stops.contains(id(&idle)) && stops.contains(id(&session)),
+        "{stops}"
+    );
+    assert!(!stops.contains(id(&safe)), "{stops}");
     let reason = stopped_because(&place, &session).await;
     assert!(reason.contains("once you have access again"), "{reason}");
+    // The page doesn't say when that is over, because it depends on the machine.
+    let stopping = "SELECT (SELECT count(*) FROM sessions WHERE stopping)::text";
+    let all_stop = async {
+        while place.home.database.text(stopping).await != "0" {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), all_stop).await.unwrap();
     let daemon = place.daemon().await;
     let is_running = async || docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await;
     assert_eq!(is_running().await, "true");

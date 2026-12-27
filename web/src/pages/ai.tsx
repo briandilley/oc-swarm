@@ -60,10 +60,9 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
           title: `${name} may still be in use`,
           children: (
             <Text size="sm" role="alert">
-              Nothing new can use it, but {maybeOn.join(" and ")} couldn't confirm that it forgot the key. An agent there may
-              use the key until the machine is back, or until it stops because it can't reach the server. To end that now,{" "}
-              {revoke}. The server keeps an encrypted copy until the machine is back, only to take the key out of what the
-              agent still has to say.
+              Nothing new can use it, but the key may still be on: {maybeOn.join(", ")}. An agent there may use it until the
+              server reaches it again, or until it stops because it can't reach the server. To end that now, {revoke}. The
+              server may keep an encrypted copy until then, only to take the key out of what the agent still has to say.
             </Text>
           ),
         })

@@ -131,8 +131,8 @@ class Output {
 /** Ends what these sessions left running in the background, which no command waits for. */
 export async function endLeftovers(sandbox: string, sessions: string[]) {
   const problem = await endGroups(sandbox, sessions).catch((error: unknown) => error)
-  // Something in there may have ended the helper that kept track of it, or the sandbox still
-  // runs an older one. Then this finds what kept its environment.
+  // Something in there may have ended the helper that kept track of it, or an older helper
+  // started the command. Then this finds what kept its environment.
   const find = `grep -qa ${sessions.map((id) => `-e ${SESSION}=${id}`).join(" ")} "$process/environ"`
   const each = (signal: string) =>
     `for process in /proc/[0-9]*; do ${find} && kill -${signal} "\${process#/proc/}"; done 2>/dev/null`

@@ -42,7 +42,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
           {command !== undefined && <Output>{command}</Output>}
           <Inputs all={inputs} />
         </Box>
-        {session.endedBecause || session.stopping ? (
+        {session.endedBecause || session.stoppedBecause || session.stopping ? (
           <Text size="sm" c="dimmed">
             Nobody can answer this any more.
           </Text>

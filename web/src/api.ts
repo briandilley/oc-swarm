@@ -142,7 +142,7 @@ export type Session = {
   stopping: boolean
   /** What keeps the agent from working right now. */
   problem: string | null
-  /** Why the agent stopped without its owner asking for that, if so, and how to go on. */
+  /** Why the agent stopped or can't work, unless its owner stopped it, and how to go on. */
   stoppedBecause: string | null
   /** Why it can never continue, if so. */
   endedBecause: string | null

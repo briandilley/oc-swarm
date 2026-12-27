@@ -28,7 +28,7 @@ export type Run = {
   environment: Record<string, string>
   /** Whether `send` follows. */
   input: boolean
-  /** Ends it later, along with everything it leaves running. */
+  /** To end it later, along with everything it leaves running. */
   group: string
 }
 

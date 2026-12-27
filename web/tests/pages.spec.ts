@@ -685,7 +685,7 @@ test("Riley disconnects an AI connection while agents use it", async () => {
   await swarm.stopWorker()
   await expect(talk.getByRole("alert")).toContainText("This machine is offline", { timeout: 60_000 })
   await disconnect("Cabin")
-  await expect(dialog(riley)).toContainText("Linux containers couldn't confirm that it forgot the key")
+  await expect(dialog(riley)).toContainText("the key may still be on: Linux containers.")
   await expect(dialog(riley)).toContainText("To end that now, revoke it at the service.")
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/disconnected-offline.png" })
