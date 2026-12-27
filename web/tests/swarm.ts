@@ -1,6 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type Server } from "node:http"
+import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,8 +14,11 @@ export class Swarm {
   private folder = ""
   private host = ""
   private service?: Server
+  private gitHost?: Server
   /** Lets the AI service finish its reply. */
   finishReply = () => {}
+  /** Lets the Git host answer. */
+  finishClone = () => {}
   url = ""
   setupLink = ""
 
@@ -47,7 +51,8 @@ export class Swarm {
   async joinHost(id: string, code: string) {
     this.host = id
     const env: Record<string, string> = { SWARM_STATE_DIR: join(this.folder, "worker") }
-    env.SWARM_TEST_SERVICE = `model.test=127.0.0.1:${await this.startService()}`
+    const [model, git] = [await this.startService(), await this.startGitHost()]
+    env.SWARM_TEST_SERVICE = `model.test=127.0.0.1:${model},git.test=127.0.0.1:${git}`
     // Where to find Docker.
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
     const joining = this.run("swarm-worker", ["join", this.url], env)
@@ -92,6 +97,39 @@ export class Swarm {
     return (this.service.address() as AddressInfo).port
   }
 
+  /** Has one public repository, for `git.test/shop`. Waits before each answer about it. */
+  private async startGitHost() {
+    const folder = join(this.folder, "shop")
+    const [key, certificate] = [join(this.folder, "git-key"), join(this.folder, "git-certificate")]
+    const settings = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }
+    const git = (args: string[], input = "") => execFileSync("git", args, { env: settings, input })
+    git(["init", "-q", "-b", "main", folder])
+    await writeFile(join(folder, "README.md"), "# Shop\n")
+    git(["-C", folder, "add", "-A"])
+    const alex = ["-c", "user.name=Alex", "-c", "user.email=alex@swarm.test"]
+    git(["-C", folder, ...alex, "commit", "-qm", "Open the shop"])
+    const made = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=git.test", "-keyout", key, "-out", certificate]
+    execFileSync("openssl", made, { stdio: "ignore" })
+    const image = new URL("../../crates/server/tests/support/git.Dockerfile", import.meta.url)
+    execFileSync("docker", ["build", "-q", "-t", "swarm-test-git", "-"], { input: await readFile(image) })
+
+    const tls = { key: await readFile(key), cert: await readFile(certificate) }
+    this.gitHost = createSecureServer(tls, async (request, response) => {
+      const parts: Buffer[] = []
+      for await (const part of request) parts.push(part)
+      const asks = request.url === "/shop/info/refs?service=git-upload-pack"
+      if (asks) await new Promise<void>((finish) => (this.finishClone = finish))
+      const answer = execFileSync("git", ["upload-pack", "--stateless-rpc", ...(asks ? ["--advertise-refs"] : []), folder], {
+        env: settings,
+        input: Buffer.concat(parts),
+      })
+      response.setHeader("content-type", `application/x-git-upload-pack-${asks ? "advertisement" : "result"}`)
+      response.end(asks ? Buffer.concat([Buffer.from("001e# service=git-upload-pack\n0000"), answer]) : answer)
+    })
+    await new Promise<void>((ready) => this.gitHost?.listen(0, "127.0.0.1", ready))
+    return (this.gitHost.address() as AddressInfo).port
+  }
+
   /** Changes something in the database that nobody can change on the pages. */
   database(change: string) {
     const { port, pathname } = new URL(process.env.TEST_PAGES_DATABASE!)
@@ -104,6 +142,8 @@ export class Swarm {
   async stop() {
     this.service?.closeAllConnections()
     this.service?.close()
+    this.gitHost?.closeAllConnections()
+    this.gitHost?.close()
     for (const child of this.running) child.kill()
     // A failed test may leave sandboxes behind.
     const list = ["ps", "-aq", "--filter", `label=swarm.host=${this.host}`]

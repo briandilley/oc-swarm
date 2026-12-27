@@ -131,9 +131,12 @@ export type Session = {
   sandboxId: string | null
   aiConnectionId: string | null
   model: string
+  /** What it started from, unless that was an empty folder. */
+  repository: string | null
+  branch: string | null
   createdAt: string
   activeAt: string
-  state: "starting" | "working" | "asking" | "idle"
+  state: "starting" | "cloning" | "notCloned" | "working" | "asking" | "idle"
   /** Its owner stopped it, and the agent hears that soon. */
   stopping: boolean
   /** What keeps the agent from working right now. */

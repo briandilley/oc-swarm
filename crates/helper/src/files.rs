@@ -167,6 +167,8 @@ fn walk(folder: &Path, largest: u64, to: &mpsc::Sender<v1::File>) -> bool {
             .git_ignore(git_ignore)
             .require_git(false)
             .filter_entry(|entry| entry.file_name() != ".git")
+            // What tells agents how to work comes early, even if there are too many files.
+            .sort_by_file_name(|one, other| one.cmp(other))
             .build()
             .flatten()
             .filter_map(|entry| {

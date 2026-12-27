@@ -1,0 +1,120 @@
+// What a workspace tells agents: its AGENTS.md and its skills. OpenCode would only look
+// for them on its own computer, together with settings and plugins that nobody checked.
+// So this hands them over itself, only ever as text. They come from the copy of how the
+// workspace started, so agents can't change what they are told later.
+
+import type { Plugin } from "@opencode/plugin/effect/plugin"
+import { AbsolutePath, Skill } from "@opencode/sdk/effect"
+import { Effect } from "effect"
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { parse } from "yaml"
+
+import type { Start } from "./changes"
+
+type Guidance = { instructions?: string; skills: SkillText[] }
+type SkillText = { id: string; name: string; description?: string; hidden: boolean; path: string; content: string }
+
+const WORKSPACE = "/workspace"
+const INSTRUCTIONS = "AGENTS.md"
+const SKILL = /^\.(?:agents|opencode)\/skills?\/(?:.+\/)?([A-Za-z0-9][\w.-]{0,63})\/SKILL\.md$/
+/** In characters. */
+const LONGEST_TEXT = 100_000
+const LONGEST_HEAD = 10_000
+const LONGEST_DESCRIPTION = 1_000
+const MOST_SKILLS = 50
+
+export class Guidances {
+  constructor(private readonly folder: string) {}
+
+  /** Keeps what a workspace said when it started, for whenever OpenCode loads it. */
+  record = async (sandbox: string, start: Start) => {
+    const instructions = await start.read(INSTRUCTIONS)
+    const skills = new Map<string, SkillText>()
+    for (const path of start.paths) {
+      const id = SKILL.exec(path)?.[1]
+      if (!id || skills.has(id) || skills.size === MOST_SKILLS) continue
+      const text = await start.read(path)
+      if (text) skills.set(id, toSkill(id, path, text))
+    }
+    const guidance: Guidance = {
+      ...(instructions?.trim() ? { instructions: cut(instructions, INSTRUCTIONS) } : {}),
+      skills: [...skills.values()],
+    }
+    await mkdir(this.folder, { recursive: true })
+    const file = this.file(sandbox)
+    await writeFile(`${file}.part`, JSON.stringify(guidance))
+    await rename(`${file}.part`, file)
+  }
+
+  private file = (sandbox: string) => join(this.folder, `${sandbox}.json`)
+
+  private read = async (sandbox: string): Promise<Guidance> => {
+    // Sessions from before this existed have none.
+    const text = await readFile(this.file(sandbox), "utf8").catch(() => undefined)
+    return text === undefined ? { skills: [] } : JSON.parse(text)
+  }
+
+  /** OpenCode loads it once for each workspace, and again after a restart. */
+  readonly plugin: Plugin = {
+    id: "swarm-guidance",
+    effect: (context) =>
+      Effect.gen({ self: this }, function* () {
+        const sandbox = context.location.workspaceID?.slice("wrk_".length)
+        const { instructions, skills } = sandbox
+          ? yield* Effect.promise(() => this.read(sandbox))
+          : { instructions: undefined, skills: [] }
+        yield* context.skill.transform((editor) => {
+          // OpenCode's own are about using OpenCode, which agents here can't.
+          for (const { id } of [...editor.list()]) editor.remove(id)
+          for (const { id, name, description, hidden, path, content } of skills)
+            editor.add({
+              id: Skill.ID.make(id),
+              name: Skill.Name.make(name),
+              ...(description ? { description } : {}),
+              ...(hidden ? { autoinvoke: false } : {}),
+              path: AbsolutePath.make(path),
+              content,
+            })
+        })
+        if (!instructions) return
+        const text = `Instructions from: ${WORKSPACE}/${INSTRUCTIONS}\n${instructions}`
+        // Subagents get them as well.
+        yield* context.session.hook("context", (event) => Effect.sync(() => void event.system.push({ type: "text", text })))
+      }),
+  }
+}
+
+/** The rest stays in the sandbox, where the agent can read it. */
+const cut = (text: string, path: string) =>
+  text.length > LONGEST_TEXT ? `${text.slice(0, LONGEST_TEXT)}\n[The rest is in ${WORKSPACE}/${path}.]` : text
+
+function toSkill(id: string, path: string, text: string): SkillText {
+  const [whole, head = ""] = /^\ufeff?---\r?\n([^]*?)\r?\n---[^\S\n]*(?:\r?\n|$)/.exec(text) ?? [""]
+  const fields = readHead(head)
+  // They are listed one below the other, so each has to stay on its line.
+  const line = (value: unknown, longest: number) =>
+    typeof value === "string" ? value.replace(/\s+/g, " ").replace(/[<>]/g, "").trim().slice(0, longest) : ""
+  const description = line(fields.description, LONGEST_DESCRIPTION)
+  return {
+    id,
+    name: line(fields.name, 64) || id,
+    ...(description ? { description } : {}),
+    hidden: fields["disable-model-invocation"] === true,
+    path: `${WORKSPACE}/${path}`,
+    content: cut(text.slice(whole.length), path),
+  }
+}
+
+/** Never with OpenCode's own reader, which can run JavaScript from there. */
+function readHead(head: string): Record<string, unknown> {
+  if (head.length > LONGEST_HEAD) return {}
+  try {
+    const fields: unknown = parse(head)
+    if (typeof fields === "object" && fields !== null) return fields as Record<string, unknown>
+  } catch {
+    // Many have a colon in the description, which YAML doesn't allow without quotes.
+  }
+  const lines = [...head.matchAll(/^(name|description):[^\S\n]*(.*)$/gm)]
+  return Object.fromEntries(lines.map(([, name, value]) => [name, value]))
+}

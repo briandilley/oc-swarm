@@ -472,7 +472,8 @@ impl Inner {
              FROM session_prompts p JOIN sessions s ON s.id = p.session_id
                  JOIN active_sessions a ON a.id = s.id
                  JOIN sandboxes b ON b.id = s.sandbox_id
-             WHERE s.agent_id = $1 AND NOT stopping AND b.wanted = 'running' AND b.reported = 'running'
+             WHERE s.agent_id = $1 AND NOT stopping AND coalesce(clone, 'done') = 'done'
+                 AND b.wanted = 'running' AND b.reported = 'running'
              ORDER BY p.created_at, p.id",
         )
         .bind(agent.id)

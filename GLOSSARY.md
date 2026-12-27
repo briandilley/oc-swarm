@@ -105,7 +105,11 @@ _Avoid_: Host
 
 **Approval**: The answer of a **Session**'s owner to something its **Agent** asks before it acts. It counts once or for the rest of the **Session**.
 
-**Starting point**: How the files in a **Session**'s workspace were before its **Agent** did anything. The changes that a person reviews are the differences from it.
+**Repository**: The Git repository that a **Session** can start from. Its **Sandbox** clones it before the **Agent** begins.
+
+**Repository guidance**: The `AGENTS.md` and skills in a **Session**'s **Starting point**. They tell its **Agent** how to work, but can't run anything or change its permissions.
+
+**Starting point**: How the files in a **Session**'s workspace were before its **Agent** did anything, such as a fresh clone of a **Repository** or an empty folder. The changes that a person reviews are the differences from it.
 
 **Session transcript**: The record of prompts, replies, and tool output in a **Session**.
 

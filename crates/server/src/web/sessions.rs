@@ -19,6 +19,7 @@ use super::{
 use crate::{
     agents::Changes,
     identity::{Identity, SignedIn},
+    repositories::Repository,
     sessions::{Answer, NewSession, Session, Sessions, Shown},
 };
 
@@ -34,6 +35,7 @@ pub fn router() -> Router<App> {
         .route("/sessions/{id}", get(show))
         .route("/sessions/{id}/prompts", post(prompt))
         .route("/sessions/{id}/questions/{question}", post(answer))
+        .route("/sessions/{id}/clone", post(clone_again))
         .route("/sessions/{id}/stop", post(stop))
         .route("/sessions/{id}/changes", post(changes))
         .route("/sessions/{id}/entries", get(follow))
@@ -64,6 +66,11 @@ pub struct New {
     ai_connection_id: Uuid,
     model: String,
     text: String,
+    /// Both may be empty.
+    #[serde(default)]
+    repository: String,
+    #[serde(default)]
+    branch: String,
 }
 
 #[derive(Serialize)]
@@ -88,6 +95,7 @@ pub async fn create(
         ai_connection: new.ai_connection_id,
         model: model.into(),
         text: checked(new.text)?,
+        repository: Repository::parse(&new.repository, &new.branch).map_err(Problem::mistake)?,
     };
     let id = sessions.create(&by, &new).await??;
     Ok(Json(Added { id }))
@@ -144,6 +152,15 @@ async fn answer(
     }
     let answered = sessions.answer(&by, id, &question, new.answer, reason);
     answered.await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clone_again(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    sessions.clone_again(&by, id).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 

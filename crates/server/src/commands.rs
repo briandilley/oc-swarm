@@ -19,7 +19,7 @@ use crate::{
 const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 
 const LOST_HOST: &str = "The connection to this machine was lost. Try again.";
-const LOST: &str = "The connection to the sandbox was lost, so the command was stopped.";
+pub const LOST: &str = "The connection to the sandbox was lost, so the command was stopped.";
 
 /// A running command. Dropping it stops the command and everything it started.
 pub struct Command(Stream);
@@ -27,9 +27,11 @@ pub struct Command(Stream);
 pub enum Event {
     Stdout(Vec<u8>),
     Stderr(Vec<u8>),
-    /// Nothing follows this or a problem.
+    /// Nothing follows this or what is below.
     Exit(i32),
     Problem(String),
+    /// The connection ended, and the command with it.
+    Lost,
 }
 
 impl Command {
@@ -42,7 +44,7 @@ impl Command {
             Some(helper_reply::Body::Problem(problem)) => {
                 Event::Problem(problem.chars().take(300).collect())
             }
-            _ => Event::Problem(LOST.into()),
+            _ => Event::Lost,
         }
     }
 }
@@ -65,17 +67,8 @@ impl Sandboxes {
             environment: HashMap::new(),
             input: false,
         };
-        let request = HelperRequest {
-            body: Some(helper_request::Body::Run(run)),
-        };
-        let opened = self.hosts.open_sandbox(host, id, by.user_id, false).await;
-        Ok(match opened {
-            Ok(mut stream) => match streams::write(&mut stream, &request).await {
-                Ok(()) => Ok(Command(stream)),
-                Err(_) => Denied::unavailable(LOST_HOST),
-            },
-            Err(problem) => Err(Denied::Unavailable(problem)),
-        })
+        let started = self.hosts.run(host, id, by.user_id, run).await;
+        Ok(started.map_err(Denied::Unavailable))
     }
 
     /// The host of a sandbox that this person may run things in right now.
@@ -96,6 +89,24 @@ impl Sandboxes {
 }
 
 impl Hosts {
+    /// Starts a command in a sandbox. Otherwise says why not, in words to show the owner.
+    pub async fn run(
+        &self,
+        host: Uuid,
+        sandbox: Uuid,
+        owner: Uuid,
+        run: Run,
+    ) -> Result<Command, String> {
+        let request = HelperRequest {
+            body: Some(helper_request::Body::Run(run)),
+        };
+        let mut stream = self.open_sandbox(host, sandbox, owner, false).await?;
+        match streams::write(&mut stream, &request).await {
+            Ok(()) => Ok(Command(stream)),
+            Err(_) => Err(LOST_HOST.into()),
+        }
+    }
+
     /// Opens a stream to the helper in a sandbox, or to an agent daemon. Otherwise says
     /// why not, in words to show the owner.
     pub async fn open_sandbox(

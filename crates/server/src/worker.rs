@@ -29,6 +29,7 @@ use tokio::{
 use crate::{
     agents::Agents,
     hosts::{Admission, Hosts},
+    repositories::Clones,
     sandboxes::Sandboxes,
 };
 
@@ -41,13 +42,14 @@ pub async fn connect(
     State(hosts): State<Hosts>,
     State(sandboxes): State<Sandboxes>,
     State(agents): State<Agents>,
+    State(clones): State<Clones>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, sandboxes, agents).await {
+            if let Err(error) = serve(socket, hosts, sandboxes, agents, clones).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -58,6 +60,7 @@ async fn serve(
     hosts: Hosts,
     sandboxes: Sandboxes,
     agents: Agents,
+    clones: Clones,
 ) -> anyhow::Result<()> {
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce)?;
@@ -147,6 +150,7 @@ async fn serve(
                 Some(worker_message::Body::SandboxReports(reports)) => {
                     presence.report_sandboxes(&reports);
                     sandboxes.report(id, reports).await?;
+                    clones.look(id).await?;
                     agents.look(id).await?;
                 }
                 Some(worker_message::Body::Backends(all)) => hosts.offer(id, &all.backends).await?,

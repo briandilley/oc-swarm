@@ -473,6 +473,77 @@ test("Riley works with an agent", async () => {
   await expect(replies).toHaveCount(3)
 })
 
+test("Riley starts from a Git repository", async () => {
+  // Its machine gets an image with Git, and may reach the Git host.
+  const changed = await alex.evaluate(async () => {
+    const [host] = await (await fetch("/api/hosts")).json()
+    const { machines } = await (await fetch(`/api/hosts/${host.id}`)).json()
+    const machine = machines.find(({ name }: { name: string }) => name === "Linux containers")
+    const change = {
+      sandboxes: { backend: "docker", image: "swarm-test-git", cpuMillis: 1000, memoryMb: 256 },
+      network: { publicInternet: false, destinations: ["git.test"] },
+    }
+    const headers = { "content-type": "application/json" }
+    const path = `/api/hosts/${host.id}/machines/${machine.id}`
+    return (await fetch(path, { method: "PATCH", headers, body: JSON.stringify(change) })).status
+  })
+  expect(changed).toBe(204)
+
+  await go(riley, "Sessions")
+  await riley.getByRole("link", { name: "Start session" }).click()
+  const repository = riley.getByRole("textbox", { name: "Git repository" })
+  const branch = riley.getByRole("textbox", { name: "Branch" })
+  await repository.fill("https://git.test/shop")
+  await branch.fill("nxet")
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("$ cat README.md\nIt is a shop.")
+  await riley.setViewportSize({ width: 1280, height: 900 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/new-session-repository.png" })
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await repository.fill("https://riley:secret@git.test/shop")
+  await press(riley, "Start")
+  await expect(riley.getByRole("alert")).toContainText("Leave the username and password out of the address.")
+  await repository.fill("https://git.test/shop")
+  await press(riley, "Start")
+
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  await expect(talk.getByText("Cloning the repository")).toBeVisible({ timeout: 30_000 })
+  await expect(riley.getByText("git.test/shop, branch nxet")).toBeVisible()
+  await riley.waitForTimeout(1000)
+  await riley.screenshot({ path: "test-results/session-cloning.png" })
+  swarm.finishClone()
+  await expect(talk.getByRole("alert")).toContainText("The repository has no such branch.", { timeout: 30_000 })
+  await expect(riley.getByText("Not cloned", { exact: true })).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-not-cloned.png" })
+  await press(riley, "Try again")
+  await expect(talk.getByText("Cloning the repository")).toBeVisible({ timeout: 30_000 })
+  await riley.waitForTimeout(1000)
+  swarm.finishClone()
+  await expect(talk.getByRole("alert")).toContainText("The repository has no such branch.", { timeout: 30_000 })
+
+  // Nothing has to be typed again.
+  await riley.getByRole("link", { name: "Start over" }).click()
+  await expect(repository).toHaveValue("https://git.test/shop")
+  await expect(riley.getByRole("combobox", { name: "Model" })).toHaveValue("test-model")
+  await branch.fill("main")
+  await press(riley, "Start")
+  await expect(talk.getByText("Cloning the repository")).toBeVisible({ timeout: 30_000 })
+  await riley.waitForTimeout(1000)
+  swarm.finishClone()
+  await choose(talk.getByRole("region", { name: "The agent asks" }), "Allow once")
+  await expect(talk.getByRole("article", { name: "Reply" })).toHaveText("It is a shop.", { timeout: 60_000 })
+  await talk.getByRole("button", { name: /README/ }).click()
+  await expect(talk.getByText("# Shop")).toBeVisible()
+  await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-from-repository.png" })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+})
+
 /** What OpenCode with our plugin sends. */
 async function device(path: string, body?: object, token = "") {
   const response = await fetch(`${swarm.url}/api/device${path}`, {

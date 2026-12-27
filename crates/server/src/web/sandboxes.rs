@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     access::Access,
-    commands::Event,
+    commands::{Event, LOST},
     identity::SignedIn,
     name::Name,
     sandboxes::{Denied, Sandbox, Sandboxes},
@@ -150,6 +150,7 @@ async fn run(
             Event::Stderr(bytes) => (json!({ "stderr": STANDARD.encode(bytes) }), false),
             Event::Exit(code) => (json!({ "exit": code }), true),
             Event::Problem(problem) => (json!({ "problem": problem }), true),
+            Event::Lost => (json!({ "problem": LOST }), true),
         };
         let line = format!("{line}\n");
         Some((line, (!last).then_some(command)))

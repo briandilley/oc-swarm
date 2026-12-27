@@ -13,10 +13,11 @@ import {
   Table,
   Text,
   Textarea,
+  TextInput,
 } from "@mantine/core"
 import { useQuery } from "@tanstack/react-query"
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { Link, useNavigate, useParams, useSearchParams } from "react-router"
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 
 import {
   type AiConnection,
@@ -41,6 +42,8 @@ const titleOf = ({ title }: Session) => title || "New session"
 
 const STATES: Record<Session["state"], { label: string; color: string }> = {
   starting: { label: "Starting", color: "blue" },
+  cloning: { label: "Cloning", color: "blue" },
+  notCloned: { label: "Not cloned", color: "red" },
   working: { label: "Working", color: "blue" },
   asking: { label: "Needs your answer", color: "yellow" },
   idle: { label: "Ready", color: "green" },
@@ -53,14 +56,14 @@ function SessionState({ session }: { session: Session }) {
         Ended
       </Badge>
     )
-  if (session.problem)
+  if (session.problem && session.state !== "notCloned")
     return (
       <Badge variant="light" color="yellow">
         Waiting
       </Badge>
     )
   const { label, color } = session.stopping ? { label: "Stopping", color: "gray" } : STATES[session.state]
-  const moves = session.stopping || session.state === "starting" || session.state === "working"
+  const moves = session.stopping || ["starting", "cloning", "working"].includes(session.state)
   return (
     <Badge variant="light" color={color} leftSection={moves && <Loader size={10} color={color} />}>
       {label}
@@ -134,15 +137,21 @@ export function NewSession() {
   )
 }
 
+/** From a session that couldn't start, to change something and try another one. */
+type Again = { machine: string | null; connection: string | null; model: string; repository: string; branch: string; text: string }
+
 /** Starts with what the person chose last time. */
 function StartForm(props: { machines: Machine[]; connections: AiConnection[]; earlier: Session[] }) {
   const { machines, connections, earlier } = props
   const navigate = useNavigate()
   const [asked] = useSearchParams()
-  const [chosenMachine, setMachine] = useState(asked.get("machine"))
-  const [chosenConnection, setConnection] = useState<string | null>(null)
-  const [chosenModel, setModel] = useState<string>()
-  const [text, setText] = useState("")
+  const again = useLocation().state as Again | null
+  const [chosenMachine, setMachine] = useState(again?.machine ?? asked.get("machine"))
+  const [chosenConnection, setConnection] = useState(again?.connection ?? null)
+  const [chosenModel, setModel] = useState(again?.model)
+  const [repository, setRepository] = useState(again?.repository ?? "")
+  const [branch, setBranch] = useState(again?.branch ?? "")
+  const [text, setText] = useState(again?.text ?? "")
 
   const usable = machines.filter(({ unavailable }) => !unavailable)
   const pick = <T extends { id: string }>(from: T[], ...wanted: (string | null | undefined)[]) =>
@@ -153,7 +162,14 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
 
   const start = useChange(
     () =>
-      request<{ id: string }>("POST", "/sessions", { machineId: machine, aiConnectionId: connection, model, text }),
+      request<{ id: string }>("POST", "/sessions", {
+        machineId: machine,
+        aiConnectionId: connection,
+        model,
+        repository,
+        branch,
+        text,
+      }),
     { quiet: true, done: ({ id }) => navigate(`/sessions/${id}`) },
   )
   const ready = Boolean(machine && connection && model.trim() && text.trim())
@@ -204,6 +220,28 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
           allowDeselect={false}
         />
         {connection && <ModelField key={connection} connection={connection} value={model} change={setModel} />}
+        <TextInput
+          label="Git repository (optional)"
+          description="The agent starts with a copy of it. It has to be public. Leave this empty to start with an empty folder."
+          placeholder="https://github.com/alex/shop"
+          value={repository}
+          onChange={(event) => setRepository(event.currentTarget.value)}
+          maxLength={500}
+          inputMode="url"
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <TextInput
+          label="Branch (optional)"
+          placeholder="The repository's usual one"
+          value={branch}
+          onChange={(event) => setBranch(event.currentTarget.value)}
+          maxLength={200}
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+        />
         <Textarea
           label="Prompt"
           placeholder="What should the agent do?"
@@ -318,12 +356,19 @@ function Talk({ session }: { session: OpenSession }) {
       action={
         <Group gap="xs">
           <SessionState session={session} />
-          {!session.endedBecause && <ChangesButton session={session} />}
+          {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && <ChangesButton session={session} />}
         </Group>
       }
       about={
         <>
           {session.model} on {session.machineName}
+          {session.repository && (
+            <span style={{ overflowWrap: "anywhere" }}>
+              {" · "}
+              {session.repository.replace("https://", "")}
+              {session.branch && `, branch ${session.branch}`}
+            </span>
+          )}
           {session.sandboxId && !session.endedBecause && (
             <>
               {" · "}
@@ -352,14 +397,22 @@ function Talk({ session }: { session: OpenSession }) {
             answered={session.answered.find(({ id }) => id === question.id)?.answer}
           />
         ))}
-        {session.problem ? (
+        {session.state === "notCloned" ? (
+          <NotCloned session={session} text={(waiting[0] ?? items.find((item) => item.kind === "prompt"))?.text ?? ""} />
+        ) : session.problem ? (
           <Alert color="yellow">{session.problem}</Alert>
         ) : (
           (busy || waiting.length > 0) &&
           questions.length === 0 && (
             <Group gap="xs" c="dimmed">
               <Loader size="xs" type="dots" />
-              <Text size="sm">{busy ? "Working" : "Getting the agent and its sandbox ready"}</Text>
+              <Text size="sm">
+                {busy
+                  ? "Working"
+                  : session.state === "cloning"
+                    ? "Cloning the repository"
+                    : "Getting the agent and its sandbox ready"}
+              </Text>
             </Group>
           )
         )}
@@ -371,9 +424,46 @@ function Talk({ session }: { session: OpenSession }) {
             The connection to the server was lost. Trying again. The agent keeps working.
           </Alert>
         )}
-        {session.endedBecause ? <Ended session={session} /> : <Composer session={session} busy={busy || waiting.length > 0 || questions.length > 0} />}
+        {session.endedBecause ? (
+          <Ended session={session} />
+        ) : (
+          <Composer
+            session={session}
+            busy={session.state !== "notCloned" && (busy || waiting.length > 0 || questions.length > 0)}
+          />
+        )}
       </Box>
     </Page>
+  )
+}
+
+/** The agent has nothing to work on yet. */
+function NotCloned({ session, text }: { session: Session; text: string }) {
+  const clone = useChange(() => request("POST", `/sessions/${session.id}/clone`))
+  const again: Again = {
+    machine: session.machineId,
+    connection: session.aiConnectionId,
+    model: session.model,
+    repository: session.repository ?? "",
+    branch: session.branch ?? "",
+    text,
+  }
+  return (
+    <Alert color="red" title="The agent hasn't started">
+      <Stack align="flex-start" gap="sm">
+        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          {session.problem}
+        </Text>
+        <Group gap="xs">
+          <Button size="xs" onClick={() => clone.mutate()} loading={clone.isPending}>
+            Try again
+          </Button>
+          <Button size="xs" variant="default" component={Link} to="/sessions/new" state={again}>
+            Start over
+          </Button>
+        </Group>
+      </Stack>
+    </Alert>
   )
 }
 

@@ -16,6 +16,7 @@ use crate::{
     hosts::lock_host_of_machine,
     identity::SignedIn,
     name::Name,
+    repositories::{Clones, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes},
 };
 
@@ -31,6 +32,7 @@ pub struct Sessions {
     pool: PgPool,
     sandboxes: Sandboxes,
     agents: Agents,
+    clones: Clones,
 }
 
 pub struct NewSession {
@@ -38,6 +40,7 @@ pub struct NewSession {
     pub ai_connection: Uuid,
     pub model: String,
     pub text: String,
+    pub repository: Option<Repository>,
 }
 
 #[derive(serde::Serialize)]
@@ -50,6 +53,9 @@ pub struct Session {
     sandbox_id: Option<Uuid>,
     ai_connection_id: Option<Uuid>,
     model: String,
+    /// What it started from, unless that was an empty folder.
+    repository: Option<String>,
+    branch: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -64,10 +70,13 @@ pub struct Session {
 }
 
 #[derive(serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 enum State {
     /// A prompt waits for its machine.
     Starting,
+    Cloning,
+    /// There is no repository to work on, and the problem says why.
+    NotCloned,
     Working,
     /// The agent waits for an answer.
     Asking,
@@ -83,6 +92,10 @@ struct Row {
     sandbox_id: Option<Uuid>,
     ai_connection_id: Option<Uuid>,
     model: String,
+    repository: Option<String>,
+    branch: Option<String>,
+    clone: Option<String>,
+    clone_problem: String,
     created_at: OffsetDateTime,
     active_at: OffsetDateTime,
     working: bool,
@@ -130,8 +143,14 @@ impl Row {
     fn describe(self, is_online: impl Fn(Uuid) -> bool) -> Session {
         let row = self;
         let ended_because = row.ended_because();
+        let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
             _ if ended_because.is_some() => State::Idle,
+            _ if clone == Some("failed") => State::NotCloned,
+            _ if clone == Some("waiting") => match row.sandbox_reported.as_deref() {
+                Some("running") => State::Cloning,
+                _ => State::Starting,
+            },
             _ if row.asking => State::Asking,
             (_, true) => State::Working,
             (true, false) => State::Starting,
@@ -140,6 +159,7 @@ impl Row {
         let failed = |reported: &Option<String>| reported.as_deref() == Some("failed");
         let problem = match state {
             State::Idle => None,
+            State::NotCloned => Some(row.clone_problem),
             _ if !row.host_id.is_some_and(is_online) => {
                 Some("This machine is offline. The session continues once it is back.".into())
             }
@@ -158,6 +178,8 @@ impl Row {
             sandbox_id: row.sandbox_id,
             ai_connection_id: row.ai_connection_id,
             model: row.model,
+            repository: row.repository,
+            branch: row.branch,
             created_at: row.created_at,
             active_at: row.active_at,
             state,
@@ -204,11 +226,12 @@ pub struct Shown {
 }
 
 impl Sessions {
-    pub fn new(pool: PgPool, sandboxes: Sandboxes, agents: Agents) -> Self {
+    pub fn new(pool: PgPool, sandboxes: Sandboxes, agents: Agents, clones: Clones) -> Self {
         Self {
             pool,
             sandboxes,
             agents,
+            clones,
         }
     }
 
@@ -294,8 +317,10 @@ impl Sessions {
                  ON CONFLICT (host_id, owner_id) DO UPDATE SET backend = agents.backend
                  RETURNING id)
              INSERT INTO sessions (owner_id, agent_id, machine_id, machine_name, sandbox_id,
-                 ai_connection_id, model)
-             SELECT $2, id, $6, $7, $8, $9, $10 FROM agent RETURNING id",
+                 ai_connection_id, model, repository, branch, clone)
+             SELECT $2, id, $6, $7, $8, $9, $10, $11, $12,
+                 CASE WHEN $11 IS NOT NULL THEN 'waiting' END
+             FROM agent RETURNING id",
         )
         .bind(host)
         .bind(by.user_id)
@@ -307,6 +332,8 @@ impl Sessions {
         .bind(sandbox)
         .bind(new.ai_connection)
         .bind(&new.model)
+        .bind(new.repository.as_ref().map(|one| &one.address))
+        .bind(new.repository.as_ref().and_then(|one| one.branch.as_ref()))
         .fetch_one(&mut *change)
         .await?;
         add_prompt(&mut change, id, &new.text).await?;
@@ -321,6 +348,21 @@ impl Sessions {
         by: &SignedIn,
         id: Uuid,
         text: &str,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        self.go_on(by, id, Some(text)).await
+    }
+
+    /// Tries again to clone the repository of one of the person's own sessions. The
+    /// prompts that wait for it still do.
+    pub async fn clone_again(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Result<(), Denied>> {
+        self.go_on(by, id, None).await
+    }
+
+    async fn go_on(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        text: Option<&str>,
     ) -> sqlx::Result<Result<(), Denied>> {
         let Some(row) = self.find(by, id).await? else {
             return Ok(Err(Denied::Missing));
@@ -352,9 +394,25 @@ impl Sessions {
         if let Err(denied) = started {
             return Ok(Err(denied));
         }
-        add_prompt(&mut change, id, text).await?;
+        // The agent needs it for a new prompt as well.
+        let again = sqlx::query(
+            "UPDATE sessions SET clone = 'waiting', clone_tries = 0, clone_problem = '',
+                 active_at = now()
+             WHERE id = $1 AND clone = 'failed'",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
+        match text {
+            Some(text) => add_prompt(&mut change, id, text).await?,
+            None if again.rows_affected() == 0 => {
+                return Ok(Denied::unavailable("This session isn't waiting for that."));
+            }
+            None => {}
+        }
         change.commit().await?;
         self.sandboxes.hosts.sync(host);
+        self.clones.look(host).await?;
         self.agents.look(host).await?;
         Ok(Ok(()))
     }
@@ -414,6 +472,14 @@ impl Sessions {
         .fetch_all(&mut *change)
         .await?;
         let dropped = drop_prompts(&mut change, id, &unsent).await?;
+        sqlx::query(
+            "UPDATE sessions SET clone = 'failed', clone_problem = $2
+             WHERE id = $1 AND clone = 'waiting'",
+        )
+        .bind(id)
+        .bind(STOPPED)
+        .execute(&mut *change)
+        .await?;
         // Unless its agent daemon can't be doing anything, such as before the first prompt.
         sqlx::query(
             "UPDATE sessions s SET stopping = stopping OR working OR helping
@@ -427,6 +493,7 @@ impl Sessions {
         .execute(&mut *change)
         .await?;
         change.commit().await?;
+        self.clones.stop(id);
         self.agents.tell(id, dropped);
         self.look(&row).await?;
         Ok(Ok(()))

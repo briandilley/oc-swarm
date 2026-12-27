@@ -76,6 +76,19 @@ it five seconds later.
    keeps the sessions, and the next prompt starts it again. It stays while an agent or one
    of its subagents works or waits for an answer.
 
+## How a session starts from a repository
+
+1. The server checks the address and branch and saves them with the session. Only `https://`
+   addresses without a password work, and not those of private networks.
+2. Once the sandbox runs, the server runs Git in there, through the same proxy and network
+   rules as everything else. Prompts wait meanwhile.
+3. Only the server decides whether it is done. If the connection to the host or the server
+   itself is lost, the next try empties the workspace and starts over, up to five times.
+4. If Git fails or takes more than ten minutes, the session says why and no prompt reaches
+   the agent. Its owner can try again.
+5. The daemon copies the files before the first prompt. From that copy it gives OpenCode
+   the `AGENTS.md` and the skills, only as text.
+
 ## How an approval travels
 
 1. OpenCode asks before it runs a command. The daemon tells the server exactly what would
@@ -134,6 +147,7 @@ code in the plugin and the web pages, in `plugin/src/conversation.ts`.
 - [Devices sign in with a code and use only what is listed](adr/0017-devices-sign-in-with-a-code.md)
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
+- [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 
 ## First version
 

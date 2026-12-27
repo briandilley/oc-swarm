@@ -7,6 +7,7 @@ import { Effect, Queue, Schedule, type Scope, Stream } from "effect"
 import { type Changes, Starts } from "./changes"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, textID, toEntry } from "./entries"
+import type { Guidances } from "./guidance"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
 
@@ -61,6 +62,7 @@ export class Sessions {
   constructor(
     private readonly opencode: OpenCode.Interface,
     folder: string,
+    private readonly guidances: Guidances,
     private readonly say: (message: string) => void,
   ) {
     this.starts = new Starts(folder)
@@ -131,6 +133,8 @@ export class Sessions {
       if (!found) {
         if (!prompt.first) return false
         yield* Effect.promise(() => this.starts.record(id, prompt.sandbox))
+        const start = yield* Effect.promise(() => this.starts.at(id))
+        yield* Effect.promise(() => this.guidances.record(prompt.sandbox, start))
         const attached = yield* workspace.attach({
           id: workspaceID(prompt.sandbox),
           provider: PROVIDER,

@@ -26,8 +26,8 @@ use url::Url;
 
 use crate::{
     access::Access, agents::Agents, ai::AiConnections, database::Database, devices::Devices,
-    hosts::Hosts, identity::Identity, people::People, sandboxes::Sandboxes, sessions::Sessions,
-    worker,
+    hosts::Hosts, identity::Identity, people::People, repositories::Clones, sandboxes::Sandboxes,
+    sessions::Sessions, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -41,6 +41,7 @@ struct App {
     access: Access,
     agents: Agents,
     ai: AiConnections,
+    clones: Clones,
     cookies: Cookies,
     database: Database,
     devices: Devices,
@@ -62,8 +63,15 @@ pub fn router(
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let agents = Agents::new(database.pool.clone(), hosts.clone(), ai.clone());
+    let clones = Clones::new(database.pool.clone(), hosts.clone(), agents.clone());
     let app = App {
-        sessions: Sessions::new(database.pool.clone(), sandboxes.clone(), agents.clone()),
+        sessions: Sessions::new(
+            database.pool.clone(),
+            sandboxes.clone(),
+            agents.clone(),
+            clones.clone(),
+        ),
+        clones,
         sandboxes,
         agents,
         access,

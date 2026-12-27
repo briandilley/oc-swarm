@@ -8,13 +8,14 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Connection, Connections } from "./connections"
+import { Guidances } from "./guidance"
 import { Refused } from "./helper"
 import type { Reply } from "./questions"
 import { sandboxes } from "./sandbox"
 import { type Line, type Positions, type Prompt, Sessions, type Stop } from "./sessions"
 
 /** Everything else is refused, including tools that newer versions add. */
-const TOOLS = ["edit", "glob", "grep", "read", "subagent", "write"]
+const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
 /** Its owner decides each time. Even in a sandbox, commands can send files elsewhere. */
 const ASK_FIRST = "shell"
 const ALIVE_EVERY = 5_000
@@ -22,15 +23,17 @@ const LONGEST_BODY = 16 * 1024 * 1024
 
 const connections = new Connections()
 const data = join(homedir(), ".swarm-daemon")
+const guidances = new Guidances(join(data, "guidance"))
 const say = (message: string) => console.error(connections.redact(message))
 
 const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
   events: { persist: true },
   models: { fetch: false },
-  plugins: [connections.plugin],
+  plugins: [connections.plugin, guidances.plugin],
   workspaceProviders: { sandbox: sandboxes },
-  // Nothing from a project may change how the daemon works.
+  // Nothing from a project may change how the daemon works. What it may tell agents
+  // comes from the plugin above.
   config: {
     directory: join(data, "config"),
     claude: false,
@@ -123,7 +126,7 @@ async function read(request: http.IncomingMessage): Promise<unknown> {
 
 // Lives as long as the process.
 const started = await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe()))
-const sessions = new Sessions(started, join(data, "starts"), say)
+const sessions = new Sessions(started, join(data, "starts"), guidances, say)
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.
   say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)

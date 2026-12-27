@@ -36,7 +36,7 @@ export type Session = {
   machineName: string
   aiConnectionId: string | null
   model: string
-  state: "starting" | "working" | "asking" | "idle"
+  state: "starting" | "cloning" | "notCloned" | "working" | "asking" | "idle"
   stopping: boolean
   /** What keeps the agent from working right now. */
   problem: string | null

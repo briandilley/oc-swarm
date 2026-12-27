@@ -18,11 +18,14 @@ export function useTone() {
 /** The same words as in the server's web pages. */
 export function stateOf(session: Session): { label: string; tone: Tone } {
   if (session.endedBecause) return { label: "Ended", tone: "muted" }
+  if (session.state === "notCloned") return { label: "Not cloned", tone: "error" }
   if (session.problem) return { label: "Waiting", tone: "warning" }
   if (session.stopping) return { label: "Stopping", tone: "muted" }
   switch (session.state) {
     case "starting":
       return { label: "Starting", tone: "info" }
+    case "cloning":
+      return { label: "Cloning", tone: "info" }
     case "working":
       return { label: "Working", tone: "info" }
     case "asking":

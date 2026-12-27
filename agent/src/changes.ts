@@ -4,7 +4,7 @@
 
 import { structuredPatch } from "diff"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { join, posix } from "node:path"
 
 import { type File, listFiles, readFile as readFromSandbox, Refused } from "./helper"
 
@@ -26,13 +26,23 @@ export type Changes = {
   ignored: number
 }
 
-type Start = {
+/** How a workspace was when its session started. */
+export type Start = {
+  paths: string[]
+  /** Returns nothing if it isn't there, is too large or isn't text. */
+  read: (path: string) => Promise<string | undefined>
+}
+
+type Saved = {
   /** The version of each file, by its path. */
   files: Record<string, string>
+  /** Where each link points. Missing in those from before this was saved. */
+  links?: Record<string, string>
   /** Why there is nothing to compare with, if so. */
   problem?: string
 }
 
+const WORKSPACE = "/workspace"
 const LARGEST = 512 * 1024
 const MOST_KEPT = 256 * 1024 * 1024
 const MOST_SHOWN = 300
@@ -42,6 +52,8 @@ const LONGEST_PATCHES = 4_000_000
 /** Comparing very different files can take forever. In milliseconds, for one file and for all. */
 const LONGEST_COMPARE = 500
 const LONGEST_COMPARES = 4_000
+/** From one link to the next. */
+const MOST_LINKS = 5
 
 const TOO_LARGE = "The changes to this file are too large to show here."
 const NOT_READ = "This file is too large to show here, or can't be read."
@@ -60,7 +72,7 @@ export class Starts {
     return work
   }
 
-  private async read(session: string): Promise<Start | undefined> {
+  private async read(session: string): Promise<Saved | undefined> {
     const text = await readFile(join(this.folder, session, "start.json"), "utf8").catch(() => undefined)
     return text === undefined ? undefined : JSON.parse(text)
   }
@@ -72,12 +84,14 @@ export class Starts {
     await rm(folder, { recursive: true, force: true })
     await mkdir(folder, { recursive: true })
     const files = new Map<string, string>()
+    const links = new Map<string, string>()
     let problem: string | undefined
     let kept = 0
     try {
-      for await (const { path, version, contents } of listFiles(sandbox, LARGEST)) {
+      for await (const { path, link, version, contents } of listFiles(sandbox, LARGEST)) {
         if (!version) continue
         files.set(path, version)
+        if (link) links.set(path, contents?.toString() ?? "")
         if (!contents || kept + contents.length > MOST_KEPT) continue
         kept += contents.length
         await writeFile(join(folder, version), contents)
@@ -87,10 +101,30 @@ export class Starts {
       if (!(error instanceof Refused)) throw error
       problem = error.message
     }
-    const start: Start = { files: Object.fromEntries(files), ...(problem ? { problem } : {}) }
+    const start: Saved = {
+      files: Object.fromEntries(files),
+      links: Object.fromEntries(links),
+      ...(problem ? { problem } : {}),
+    }
     await writeFile(join(folder, "start.part"), JSON.stringify(start))
     // Last, so that it is only there once everything is.
     await rename(join(folder, "start.part"), join(folder, "start.json"))
+  }
+
+  /** Only knows what was in the workspace, so a link can't lead anywhere else. */
+  at = async (session: string): Promise<Start> => {
+    const { files, links = {} } = (await this.read(session)) ?? { files: {} }
+    const [versions, targets] = [new Map(Object.entries(files)), new Map(Object.entries(links))]
+    return {
+      paths: [...versions.keys()],
+      read: async (path) => {
+        for (let count = 0; targets.has(path) && count < MOST_LINKS; count++)
+          path = posix.relative(WORKSPACE, posix.resolve(WORKSPACE, posix.dirname(path), targets.get(path) ?? ""))
+        const version = versions.get(path)
+        const contents = version && !targets.has(path) ? await this.kept(session, version) : undefined
+        return contents && text(contents)
+      },
+    }
   }
 
   /** Fails with `Refused` if they can't be compared. */

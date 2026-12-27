@@ -115,6 +115,21 @@ a session: choose a machine, the connection, a model and what the agent should d
 session gets a sandbox of its own, and the agent's commands and files stay in there.
 You can close the browser while it works.
 
+To work on existing code, enter the address of a public Git repository, and a branch if
+you don't want its usual one. The sandbox clones it before the agent starts, so the
+machine's image needs Git and `ca-certificates`. `buildpack-deps:stable-scm` has both, and
+`debian:stable` has neither. The Git host also has to be among the sites that the machine's
+sandboxes can connect to. If cloning fails, the session's page says why and lets you try
+again.
+
+The clone has the last 50 commits. An agent that needs more can run
+`git fetch --unshallow`. Submodules and files in Git LFS aren't downloaded.
+
+Agents follow the repository's `AGENTS.md`, and can use the skills in its `.agents/skills`
+and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents, commands,
+plugins and MCP servers in `.opencode`, because those could run programs or change what an
+agent is allowed to do.
+
 An agent reads and changes files in its sandbox by itself, but asks before it runs a
 command. You see exactly what would run, and can allow it once, allow it and similar
 commands for the rest of the session, or refuse. Give a reason when you refuse, and the

@@ -189,7 +189,7 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     // Before connecting, because it stops everything if the host is locked.
     let network = Network::new(open_files::raise_limit() / 4);
     #[cfg(debug_assertions)]
-    let network = stand_in(network);
+    let network = stand_ins(network);
     let backends_of = |host: &str| backends(host, folder);
     let backends = backends_of(host)?;
     let keeper = Arc::new(Keeper::start(
@@ -261,12 +261,13 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// Takes a name and an address, such as `model.test=127.0.0.1:8000`.
+/// Takes names and addresses, such as `model.test=127.0.0.1:8000,git.test=127.0.0.1:8001`.
 #[cfg(debug_assertions)]
-fn stand_in(mut network: Network) -> Network {
+fn stand_ins(mut network: Network) -> Network {
     let setting = std::env::var("SWARM_TEST_SERVICE").unwrap_or_default();
-    let parts = setting.split_once('=');
-    network.stand_in = parts.and_then(|(name, address)| Some((name.into(), address.parse().ok()?)));
+    let parts = setting.split(',').filter_map(|one| one.split_once('='));
+    let known = parts.filter_map(|(name, address)| Some((name.into(), address.parse().ok()?)));
+    network.stand_ins = known.collect();
     network
 }
 

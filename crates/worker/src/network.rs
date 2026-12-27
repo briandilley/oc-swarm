@@ -54,10 +54,10 @@ pub struct Network {
     /// Shared by all sandboxes, on top of what each may have.
     connections: Semaphore,
     lookups: Arc<Semaphore>,
-    /// Lets tests of the whole swarm use an AI service of their own. Never part of a
-    /// release.
+    /// Lets tests of the whole swarm use their own AI service and Git host. Never part of
+    /// a release.
     #[cfg(debug_assertions)]
-    pub stand_in: Option<(String, SocketAddr)>,
+    pub stand_ins: HashMap<String, SocketAddr>,
 }
 
 struct Sandbox {
@@ -135,7 +135,7 @@ impl Network {
             connections: Semaphore::new(connections),
             lookups: Arc::new(Semaphore::new(MOST_LOOKUPS)),
             #[cfg(debug_assertions)]
-            stand_in: None,
+            stand_ins: HashMap::new(),
         }
     }
 
@@ -279,9 +279,7 @@ impl Network {
             });
         }
         #[cfg(debug_assertions)]
-        if let Some((of, address)) = &self.stand_in
-            && *of == name
-        {
+        if let Some(address) = self.stand_ins.get(&name) {
             let server = TcpStream::connect(address).await;
             let failed = |error: io::Error| Problem::Failed(error.to_string());
             return Ok(Box::new(server.map_err(failed)?));
