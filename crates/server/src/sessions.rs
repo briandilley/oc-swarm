@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use futures_util::{Stream, stream::unfold};
 use sqlx::PgPool;
+use swarm_protocol::capacity::Need;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -26,8 +27,12 @@ use crate::{
 };
 
 /// What an agent daemon may use.
-const AGENT_CPU_MILLIS: i32 = 1000;
-const AGENT_MEMORY_MB: i32 = 1024;
+const AGENT: Need = Need {
+    cpu_millis: 1000,
+    memory_mb: 1024,
+    new: false,
+    agent: true,
+};
 
 const MOST_LISTED: i64 = 200;
 
@@ -123,6 +128,17 @@ impl Sessions {
             .bind(of.user_id)
             .fetch_optional(&self.pool)
             .await
+    }
+
+    /// Finds one of the person's own sessions that can still go on.
+    async fn find_open(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Result<Row, Denied>> {
+        let Some(row) = self.find(of, id).await? else {
+            return Ok(Err(Denied::Missing));
+        };
+        Ok(match row.ended_because() {
+            Some(reason) => Denied::unavailable(reason),
+            None => Ok(row),
+        })
     }
 
     /// Finds one of the person's own sessions, with what still has to reach the agent.
@@ -255,8 +271,8 @@ impl Sessions {
         .bind(host)
         .bind(by.user_id)
         .bind(&machine.sandboxes.backend)
-        .bind(AGENT_CPU_MILLIS)
-        .bind(AGENT_MEMORY_MB)
+        .bind(AGENT.cpu_millis.cast_signed())
+        .bind(AGENT.memory_mb.cast_signed())
         .bind(machine.id)
         .bind(&machine.name)
         .bind(sandbox)
@@ -305,12 +321,10 @@ impl Sessions {
         id: Uuid,
         new: Option<(&str, Option<Uuid>)>,
     ) -> sqlx::Result<Result<(), Denied>> {
-        let Some(row) = self.find(by, id).await? else {
-            return Ok(Err(Denied::Missing));
+        let row = match self.find_open(by, id).await? {
+            Ok(row) => row,
+            Err(denied) => return Ok(Err(denied)),
         };
-        if let Some(reason) = row.ended_because() {
-            return Ok(Denied::unavailable(reason));
-        }
         let (Some(machine), Some(sandbox)) = (row.machine_id, row.sandbox_id) else {
             return Ok(Err(Denied::Missing));
         };
@@ -386,12 +400,10 @@ impl Sessions {
         answer: Answer,
         reason: &str,
     ) -> sqlx::Result<Result<(), Denied>> {
-        let Some(row) = self.find(by, id).await? else {
-            return Ok(Err(Denied::Missing));
+        let row = match self.find_open(by, id).await? {
+            Ok(row) => row,
+            Err(denied) => return Ok(Err(denied)),
         };
-        if let Some(reason) = row.ended_because() {
-            return Ok(Denied::unavailable(reason));
-        }
         let answered = sqlx::query(
             "UPDATE session_questions SET answer = $3, reason = $4
              WHERE session_id = $1 AND id = $2 AND answer IS NULL
@@ -417,12 +429,10 @@ impl Sessions {
     /// Ends what the agent does in one of the person's own sessions, and takes back the
     /// prompts it hasn't read. The session can go on with a new one.
     pub async fn stop(&self, by: &SignedIn, id: Uuid) -> anyhow::Result<Result<(), Denied>> {
-        let Some(row) = self.find(by, id).await? else {
-            return Ok(Err(Denied::Missing));
+        let row = match self.find_open(by, id).await? {
+            Ok(row) => row,
+            Err(denied) => return Ok(Err(denied)),
         };
-        if let Some(reason) = row.ended_because() {
-            return Ok(Denied::unavailable(reason));
-        }
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
@@ -444,11 +454,8 @@ impl Sessions {
         connection: Uuid,
         model: &str,
     ) -> sqlx::Result<Result<(), Denied>> {
-        let Some(row) = self.find(by, id).await? else {
-            return Ok(Err(Denied::Missing));
-        };
-        if let Some(reason) = row.ended_because() {
-            return Ok(Denied::unavailable(reason));
+        if let Err(denied) = self.find_open(by, id).await? {
+            return Ok(Err(denied));
         }
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
@@ -655,12 +662,10 @@ impl Sessions {
         by: &SignedIn,
         id: Uuid,
     ) -> anyhow::Result<Result<Changes, Denied>> {
-        let Some(row) = self.find(by, id).await? else {
-            return Ok(Err(Denied::Missing));
+        let row = match self.find_open(by, id).await? {
+            Ok(row) => row,
+            Err(denied) => return Ok(Err(denied)),
         };
-        if let Some(reason) = row.ended_because() {
-            return Ok(Denied::unavailable(reason));
-        }
         let (Some(machine), Some(sandbox)) = (row.machine_id, row.sandbox_id) else {
             return Ok(Err(Denied::Missing));
         };
@@ -740,7 +745,7 @@ async fn needs_agent(
     change: &mut sqlx::PgConnection,
     host: Uuid,
     owner: Uuid,
-) -> sqlx::Result<Option<(i32, i32)>> {
+) -> sqlx::Result<Option<Need>> {
     let runs = sqlx::query(
         "SELECT 1 FROM agents WHERE host_id = $1 AND owner_id = $2
              AND id IN (SELECT id FROM active_agents)",
@@ -749,9 +754,7 @@ async fn needs_agent(
     .bind(owner)
     .fetch_optional(change)
     .await?;
-    Ok(runs
-        .is_none()
-        .then_some((AGENT_CPU_MILLIS, AGENT_MEMORY_MB)))
+    Ok(runs.is_none().then_some(AGENT))
 }
 
 /// Ends the work in a session that is locked. `not_cloned` tells its owner why there is no

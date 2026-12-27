@@ -170,7 +170,7 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
     wanted.map((id) => from.find((one) => one.id === id)).find(Boolean) ?? from[0]
   const machine = pick(usable, chosenMachine, earlier[0]?.machineId)?.id
   const connection = pick(connections, chosenConnection, earlier[0]?.aiConnectionId)?.id
-  const model = chosenModel ?? earlier.find(({ aiConnectionId }) => aiConnectionId === connection)?.model ?? ""
+  const model = chosenModel ?? lastModel(earlier, connection)
 
   const start = useChange(
     () =>
@@ -226,17 +226,15 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
           onChange={setMachine}
           allowDeselect={false}
         />
-        <Select
-          label="AI connection"
-          data={connections.map(({ id, name }) => ({ value: id, label: name }))}
-          value={connection}
-          onChange={(id) => {
-            setConnection(id)
-            setModel(undefined)
+        <ConnectionFields
+          connections={connections}
+          connection={connection}
+          model={model}
+          change={(connection, model) => {
+            setConnection(connection)
+            setModel(model)
           }}
-          allowDeselect={false}
         />
-        {connection && <ModelField key={connection} connection={connection} value={model} change={setModel} />}
         <TextInput
           label="Git repository (optional)"
           description="The agent starts with a copy of it. It has to be public. Leave this empty to start with an empty folder."
@@ -290,6 +288,37 @@ function Missing({ to, action, children }: { to: string; action: string; childre
         {action}
       </Button>
     </Stack>
+  )
+}
+
+/** What the person last used with an AI connection. */
+const lastModel = (sessions: Session[] | undefined, connection: string | undefined) =>
+  sessions?.find(({ aiConnectionId }) => aiConnectionId === connection)?.model ?? ""
+
+/** An AI connection and a model for it. Another connection starts without a chosen model. */
+function ConnectionFields(props: {
+  description?: string
+  connections: AiConnection[]
+  connection: string | undefined
+  model: string
+  change: (connection: string, model?: string) => void
+}) {
+  const { connections, connection, model, change } = props
+  return (
+    <>
+      <Select
+        label="AI connection"
+        description={props.description}
+        placeholder="Choose one"
+        data={connections.map(({ id, name }) => ({ value: id, label: name }))}
+        value={connection ?? null}
+        onChange={(id) => id && change(id)}
+        allowDeselect={false}
+      />
+      {connection && (
+        <ModelField key={connection} connection={connection} value={model} change={(model) => change(connection, model)} />
+      )}
+    </>
   )
 }
 
@@ -560,7 +589,7 @@ function Reconnect({ session }: { session: Session }) {
   const [chosen, setChosen] = useState<string | null>(null)
   const [typed, setModel] = useState<string>()
   const connection = connections.data?.find(({ id }) => id === chosen)?.id
-  const model = typed ?? sessions.data?.find(({ aiConnectionId }) => aiConnectionId === connection)?.model ?? ""
+  const model = typed ?? lastModel(sessions.data, connection)
   const save = useChange(
     () => request("POST", `/sessions/${session.id}/ai-connection`, { aiConnectionId: connection, model }),
     { quiet: true },
@@ -588,19 +617,16 @@ function Reconnect({ session }: { session: Session }) {
             {save.error.message}
           </Alert>
         )}
-        <Select
-          label="AI connection"
+        <ConnectionFields
           description="It gets the whole conversation with your next prompt."
-          placeholder="Choose one"
-          data={connections.data?.map(({ id, name }) => ({ value: id, label: name })) ?? []}
-          value={connection ?? null}
-          onChange={(id) => {
-            setChosen(id)
-            setModel(undefined)
+          connections={connections.data ?? []}
+          connection={connection}
+          model={model}
+          change={(connection, model) => {
+            setChosen(connection)
+            setModel(model)
           }}
-          allowDeselect={false}
         />
-        {connection && <ModelField key={connection} connection={connection} value={model} change={setModel} />}
         <Group justify="flex-end">
           <Button type="submit" disabled={!connection || !model.trim()} loading={save.isPending}>
             Use this one

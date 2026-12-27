@@ -165,33 +165,28 @@ impl Capacity {
             }
         }
         for (host, cpu_millis, memory_mb) in agents {
-            all.add_agent(host, cpu_millis, memory_mb);
+            let agent = Need {
+                cpu_millis: cpu_millis.unsigned_abs(),
+                memory_mb: memory_mb.unsigned_abs(),
+                new: false,
+                agent: true,
+            };
+            all.add_agent(host, &agent);
         }
         Ok(all)
     }
 
     /// Leaves room for an agent daemon on a host.
-    pub fn add_agent(&mut self, host: Uuid, cpu_millis: i32, memory_mb: i32) {
+    pub fn add_agent(&mut self, host: Uuid, agent: &Need) {
         if let Some(host) = self.hosts.get_mut(&host) {
-            host.taken.add(&Need {
-                cpu_millis: cpu_millis.unsigned_abs(),
-                memory_mb: memory_mb.unsigned_abs(),
-                new: false,
-                agent: true,
-            });
+            host.taken.add(agent);
         }
     }
 
     /// Why an agent daemon doesn't fit on a host, if so. It doesn't count for any machine.
-    pub fn agent_refusal(&self, host: Uuid, (cpu_millis, memory_mb): (i32, i32)) -> Option<String> {
-        let need = Need {
-            cpu_millis: cpu_millis.unsigned_abs(),
-            memory_mb: memory_mb.unsigned_abs(),
-            new: false,
-            agent: true,
-        };
+    pub fn agent_refusal(&self, host: Uuid, agent: &Need) -> Option<String> {
         let host = self.hosts.get(&host)?;
-        Some(host.limits.reached(&host.taken, &need)?.explain(true))
+        Some(host.limits.reached(&host.taken, agent)?.explain(true))
     }
 
     /// Why another sandbox doesn't fit on a machine, if so.

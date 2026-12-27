@@ -254,7 +254,7 @@ impl Sandboxes {
         by: &SignedIn,
         machine: Uuid,
         name: &Name,
-        agent: Option<(i32, i32)>,
+        agent: Option<Need>,
     ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
             return Ok(Err(Denied::Missing));
@@ -291,14 +291,14 @@ impl Sandboxes {
         change: &mut PgConnection,
         machine: &Machine,
         need: &Need,
-        agent: Option<(i32, i32)>,
+        agent: Option<Need>,
     ) -> sqlx::Result<Option<String>> {
         if let Some(reason) = self.why_closed(machine) {
             return Ok(Some(reason.into()));
         }
         let mut capacity = Capacity::measure(change, &self.hosts, &[machine.host_id]).await?;
-        if let Some((cpu_millis, memory_mb)) = agent {
-            capacity.add_agent(machine.host_id, cpu_millis, memory_mb);
+        if let Some(agent) = agent {
+            capacity.add_agent(machine.host_id, &agent);
         }
         Ok(capacity.refusal(machine, need))
     }
@@ -370,7 +370,7 @@ impl Sandboxes {
         by: &SignedIn,
         id: Uuid,
         running: bool,
-        agent: Option<(i32, i32)>,
+        agent: Option<Need>,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
         let Some(found) = lock(change, by, id).await? else {
             return Ok(Err(Denied::Missing));
@@ -379,7 +379,7 @@ impl Sandboxes {
             // It has its place already, but the agent daemon beside it may have none.
             if let Some(agent) = agent {
                 let capacity = Capacity::measure(change, &self.hosts, &[found.host_id]).await?;
-                if let Some(reason) = capacity.agent_refusal(found.host_id, agent) {
+                if let Some(reason) = capacity.agent_refusal(found.host_id, &agent) {
                     return Ok(Err(Denied::Unavailable(reason)));
                 }
             }
