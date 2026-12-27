@@ -268,7 +268,7 @@ async fn incompatible_versions_are_explained() {
 
     let mut worker = FakeWorker::connect(&server).await;
     let mut hello = worker.hello(&key, &code);
-    hello.protocol_version = 0;
+    hello.protocol_version -= 1;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
 
@@ -281,14 +281,14 @@ async fn incompatible_versions_are_explained() {
 
     let mut worker = FakeWorker::connect(&server).await;
     let mut hello = worker.hello(&key, "");
-    hello.protocol_version = 2;
+    hello.protocol_version += 1;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
     alex.wait_for(&page, |host| host["needsUpdate"] == "server")
         .await;
     let mut worker = FakeWorker::connect(&server).await;
     let mut hello = worker.hello(&key, "");
-    hello.protocol_version = 0;
+    hello.protocol_version -= 1;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
     alex.wait_for(&page, |host| host["needsUpdate"] == "worker")

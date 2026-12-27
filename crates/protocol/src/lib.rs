@@ -4,7 +4,7 @@
 pub mod address;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";

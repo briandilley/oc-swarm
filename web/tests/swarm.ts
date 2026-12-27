@@ -37,7 +37,9 @@ export class Swarm {
 
   /** Joins a host with a code and keeps its worker running. */
   async joinHost(code: string) {
-    const env = { SWARM_STATE_DIR: join(this.folder, "worker") }
+    const env: Record<string, string> = { SWARM_STATE_DIR: join(this.folder, "worker") }
+    // Where to find Docker.
+    for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
     const joining = this.run("swarm-worker", ["join", this.url], env)
     joining.stdin?.end(`${code}\n`)
     const status = await new Promise((done) => joining.on("exit", done))

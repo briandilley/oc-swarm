@@ -9,6 +9,7 @@ use crate::{
     access::Access,
     hosts::{Hosts, Machine, System},
     identity::SignedIn,
+    sandboxes::Sandboxes,
 };
 
 pub fn router() -> Router<App> {
@@ -24,6 +25,8 @@ struct MachineView {
     name: String,
     system: System,
     state: MachineState,
+    /// Why nothing new can run there, if so.
+    unavailable: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -36,7 +39,7 @@ enum MachineState {
 }
 
 impl MachineView {
-    fn new(machine: Machine, hosts: &Hosts) -> Self {
+    fn new(machine: Machine, hosts: &Hosts, sandboxes: &Sandboxes) -> Self {
         let state = if !hosts.is_online(machine.host_id) {
             MachineState::Offline
         } else if !machine.takes_new_work() {
@@ -44,11 +47,13 @@ impl MachineView {
         } else {
             MachineState::Online
         };
+        let unavailable = sandboxes.why_unavailable(&machine);
         Self {
             id: machine.id,
             name: machine.name,
             system: machine.system,
             state,
+            unavailable,
         }
     }
 }
@@ -56,20 +61,22 @@ impl MachineView {
 async fn list(
     State(access): State<Access>,
     State(hosts): State<Hosts>,
+    State(sandboxes): State<Sandboxes>,
     by: SignedIn,
 ) -> Result<Json<Vec<MachineView>>, Problem> {
     let machines = access.machines(by.user_id).await?;
-    let view = |machine| MachineView::new(machine, &hosts);
+    let view = |machine| MachineView::new(machine, &hosts, &sandboxes);
     Ok(Json(machines.into_iter().map(view).collect()))
 }
 
 async fn show(
     State(access): State<Access>,
     State(hosts): State<Hosts>,
+    State(sandboxes): State<Sandboxes>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<MachineView>, Problem> {
     let machine = access.machine(by.user_id, id).await?;
     let machine = machine.ok_or(Problem::NOT_FOUND)?;
-    Ok(Json(MachineView::new(machine, &hosts)))
+    Ok(Json(MachineView::new(machine, &hosts, &sandboxes)))
 }

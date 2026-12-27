@@ -12,7 +12,16 @@ export const SYSTEMS: { value: System; label: string }[] = [
 export const systemLabel = (system: System) => SYSTEMS.find((one) => one.value === system)?.label ?? system
 
 export type Status = { setUp: boolean; user: { username: string; administrator: boolean } | null }
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline" }
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null }
+export type Sandbox = {
+  id: string
+  name: string
+  createdAt: string
+  state: "starting" | "running" | "stopping" | "stopped" | "deleting" | "failed"
+  problem: string
+  image: string
+}
+export type SandboxSettings = { backend: "docker" | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {
   id: string
   hostId: string
@@ -20,7 +29,7 @@ export type MachineSetup = {
   system: System
   draining: boolean
   hostDraining: boolean
-}
+} & SandboxSettings
 export type Host = {
   id: string
   name: string

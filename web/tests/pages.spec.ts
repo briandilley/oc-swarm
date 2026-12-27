@@ -159,6 +159,26 @@ test("Alex invites Riley and gives a group access", async () => {
   await heading(riley, "Page not found")
 })
 
+test("Riley uses a sandbox", async () => {
+  await press(alex, "Set up sandboxes")
+  await fill(alex, "Image", "alpine:3.20", "Save")
+  await expect(alex.getByText("Docker, alpine:3.20.")).toBeVisible()
+
+  await riley.goto("/")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await press(riley, "Create sandbox")
+  await fill(riley, "Name", "Tests", "Create sandbox")
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
+  await press(riley, "Stop Tests")
+  await expect(riley.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 15_000 })
+  await press(riley, "Start Tests")
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 15_000 })
+  await riley.screenshot({ path: "test-results/sandboxes.png" })
+  await press(riley, "Delete Tests")
+  await dialog(riley).getByRole("button", { name: "Delete" }).click()
+  await expect(riley.getByText("No sandboxes yet.")).toBeVisible({ timeout: 15_000 })
+})
+
 test("draining shows to users, and removing asks first", async () => {
   await riley.goto("/")
   await press(alex, "Start draining")

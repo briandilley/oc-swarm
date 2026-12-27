@@ -4,8 +4,10 @@ mod state;
 mod usage;
 
 use std::{
+    collections::HashMap,
     io::{IsTerminal, stderr, stdin},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::Duration,
 };
@@ -16,6 +18,10 @@ use connection::Failure;
 use lock::Lock;
 use state::{Joining, State};
 use swarm_protocol::address;
+use swarm_worker::{
+    docker::Docker,
+    keeper::{Backends, Keeper},
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::oneshot,
@@ -96,9 +102,9 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
         bail!("enter the code from the host's page in web settings");
     }
     match connection::open(joining.state(), code, &Lock::new()).await {
-        Ok((_, host)) => {
+        Ok((_, welcome)) => {
             joining.finish()?;
-            println!("This host joined the swarm as {host}.");
+            println!("This host joined the swarm as {}.", welcome.host_name);
             Ok(())
         }
         Err(Failure::Rejected(reason)) => {
@@ -122,13 +128,16 @@ async fn read_line() -> anyhow::Result<String> {
 async fn run(state: State) -> anyhow::Result<()> {
     let lock = Lock::new();
     let usage = Usage::measure();
+    let mut keeper = None;
     let mut wait = FIRST_RETRY;
     loop {
         let failure = match connection::open(&state, "", &lock).await {
-            Ok((connection, host)) => {
-                tracing::info!(%host, "online");
+            Ok((connection, welcome)) => {
+                tracing::info!(host = welcome.host_name, "online");
                 wait = FIRST_RETRY;
-                connection.stay(&lock, &usage).await
+                let keeper =
+                    keeper.get_or_insert_with(|| Keeper::start(backends(&welcome.host_id)));
+                connection.stay(&lock, &usage, keeper).await
             }
             Err(failure) => failure,
         };
@@ -145,6 +154,17 @@ async fn run(state: State) -> anyhow::Result<()> {
         sleep(wait.mul_f64(0.5 + random_fraction() / 2.0)).await;
         wait = (wait * 2).min(SLOWEST_RETRY);
     }
+}
+
+fn backends(host: &str) -> Backends {
+    let folder = std::env::current_exe().unwrap_or_default();
+    let folder = folder.parent().unwrap_or(Path::new("."));
+    let helpers = match std::env::var_os("SWARM_HELPER_DIR") {
+        Some(chosen) => vec![chosen.into()],
+        // Next to the worker once installed, or where this project builds it.
+        None => vec![folder.into(), folder.join("../sandbox")],
+    };
+    HashMap::from([("docker", Arc::new(Docker::new(host, helpers)) as _)])
 }
 
 fn random_fraction() -> f64 {

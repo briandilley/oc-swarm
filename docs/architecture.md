@@ -2,7 +2,8 @@
 
 This page summarizes the agreed design. The linked decisions explain why.
 So far you can run
-the server, join hosts and choose who may use each machine. The rest is tracked in
+the server, join hosts, choose who may use each machine and create Docker
+sandboxes. The rest is tracked in
 [GitHub Issues](https://github.com/briandilley/oc-swarm/issues).
 
 ```mermaid

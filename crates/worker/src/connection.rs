@@ -13,10 +13,11 @@ use rustls::{
 use swarm_protocol::{
     LARGEST_MESSAGE, PROTOCOL_VERSION, WORKER_PATH, proof,
     v1::{
-        Authorized, Heartbeat, Rejected, ServerMessage, WorkerHello, WorkerMessage,
+        Authorized, Heartbeat, Rejected, ServerMessage, Welcome, WorkerHello, WorkerMessage,
         rejected::Reason, server_message, worker_message,
     },
 };
+use swarm_worker::keeper::Keeper;
 use tokio::{
     net::TcpStream,
     time::{Instant, MissedTickBehavior, interval, sleep_until, timeout},
@@ -50,9 +51,13 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
 
 pub struct Connection(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
-/// Connects and proves who this host is. Returns the host's name as well. The
-/// code is empty unless the host is joining.
-pub async fn open(state: &State, code: &str, lock: &Lock) -> Result<(Connection, String), Failure> {
+/// Connects and proves who this host is. The code is empty unless the host is
+/// joining.
+pub async fn open(
+    state: &State,
+    code: &str,
+    lock: &Lock,
+) -> Result<(Connection, Welcome), Failure> {
     let mut url = state.settings.server.join(WORKER_PATH)?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
@@ -84,9 +89,10 @@ pub async fn open(state: &State, code: &str, lock: &Lock) -> Result<(Connection,
     connection.send(worker_message::Body::Hello(hello)).await?;
     match connection.receive().await? {
         server_message::Body::Welcome(welcome) => {
-            let authorized = welcome.authorized.context("incomplete welcome")?;
-            lock.authorized(asked_at, limit(&authorized));
-            Ok((connection, welcome.host_name))
+            let authorized = welcome.authorized.as_ref();
+            let authorized = authorized.context("incomplete welcome")?;
+            lock.authorized(asked_at, limit(authorized));
+            Ok((connection, welcome))
         }
         server_message::Body::Rejected(rejected) => Err(refused(lock, &rejected)),
         _ => Err(anyhow!("unexpected answer from the server").into()),
@@ -95,12 +101,13 @@ pub async fn open(state: &State, code: &str, lock: &Lock) -> Result<(Connection,
 
 impl Connection {
     /// Keeps the host online. Returns why the connection ended.
-    pub async fn stay(mut self, lock: &Lock, usage: &Usage) -> Failure {
+    pub async fn stay(mut self, lock: &Lock, usage: &Usage, keeper: &Keeper) -> Failure {
         let mut heartbeat = interval(HEARTBEAT_EVERY);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_heard = Instant::now();
         let mut number = 0;
         let mut unanswered = VecDeque::new();
+        let mut reports = keeper.reports();
         loop {
             let result = tokio::select! {
                 _ = heartbeat.tick() => {
@@ -109,7 +116,15 @@ impl Connection {
                     let usage = usage.latest();
                     self.send(worker_message::Body::Heartbeat(Heartbeat { number, usage })).await
                 }
+                Ok(()) = reports.changed() => {
+                    let reports = reports.borrow_and_update().clone();
+                    self.send(worker_message::Body::SandboxReports(reports)).await
+                }
                 message = self.next() => match message {
+                    Ok(server_message::Body::Sandboxes(list)) => {
+                        keeper.want(list);
+                        Ok(())
+                    }
                     Ok(server_message::Body::Authorized(authorized)) => {
                         last_heard = Instant::now();
                         while let Some((number, asked_at)) = unanswered.pop_front() {

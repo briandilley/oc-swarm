@@ -1,0 +1,324 @@
+//! The sandboxes people have on each machine. The database says what should
+//! exist. Each connected worker gets that list, makes it so and reports back.
+
+use sqlx::{PgConnection, PgPool};
+use swarm_protocol::v1::{self, SandboxReports, sandbox::Wanted, sandbox_report::Status};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    access::Access,
+    audit::{Action, Entry},
+    hosts::{Hosts, Machine},
+    identity::SignedIn,
+    name::Name,
+};
+
+#[derive(Clone)]
+pub struct Sandboxes {
+    pool: PgPool,
+    access: Access,
+    hosts: Hosts,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sandbox {
+    id: Uuid,
+    machine_id: Uuid,
+    name: String,
+    #[serde(with = "time::serde::rfc3339")]
+    created_at: OffsetDateTime,
+    state: State,
+    /// Why it failed.
+    problem: String,
+    image: String,
+    cpu_millis: i32,
+    memory_mb: i32,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Starting,
+    Running,
+    Stopping,
+    Stopped,
+    Deleting,
+    Failed,
+}
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: Uuid,
+    machine_id: Uuid,
+    owner_id: Uuid,
+    name: String,
+    created_at: OffsetDateTime,
+    backend: String,
+    image: String,
+    cpu_millis: i32,
+    memory_mb: i32,
+    wanted: String,
+    reported: Option<String>,
+    problem: String,
+    has_run: bool,
+}
+
+impl From<Row> for Sandbox {
+    fn from(row: Row) -> Self {
+        let state = match (row.wanted.as_str(), row.reported.as_deref()) {
+            (_, Some("failed")) => State::Failed,
+            ("deleted", _) => State::Deleting,
+            ("running", Some("running")) => State::Running,
+            ("running", _) => State::Starting,
+            (_, Some("stopped")) => State::Stopped,
+            _ => State::Stopping,
+        };
+        Self {
+            id: row.id,
+            machine_id: row.machine_id,
+            name: row.name,
+            created_at: row.created_at,
+            state,
+            problem: row.problem,
+            image: row.image,
+            cpu_millis: row.cpu_millis,
+            memory_mb: row.memory_mb,
+        }
+    }
+}
+
+pub enum Created {
+    Done(Uuid),
+    /// The person can't use this machine, or it doesn't exist.
+    Missing,
+    /// The machine can't take work, and this says why.
+    Unavailable(&'static str),
+}
+
+impl Sandboxes {
+    pub fn new(pool: PgPool, access: Access, hosts: Hosts) -> Self {
+        Self {
+            pool,
+            access,
+            hosts,
+        }
+    }
+
+    /// The person's own sandboxes on one machine, newest first.
+    pub async fn list(&self, of: &SignedIn, machine: Uuid) -> sqlx::Result<Vec<Sandbox>> {
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT * FROM sandboxes WHERE owner_id = $1 AND machine_id = $2
+             ORDER BY created_at DESC",
+        )
+        .bind(of.user_id)
+        .bind(machine)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Sandbox::from).collect())
+    }
+
+    /// Finds one of the person's own sandboxes.
+    pub async fn get(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Sandbox>> {
+        let row: Option<Row> =
+            sqlx::query_as("SELECT * FROM sandboxes WHERE id = $1 AND owner_id = $2")
+                .bind(id)
+                .bind(of.user_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(Sandbox::from))
+    }
+
+    pub async fn create(&self, by: &SignedIn, machine: Uuid, name: &Name) -> sqlx::Result<Created> {
+        let Some(machine) = self.access.machine(by.user_id, machine).await? else {
+            return Ok(Created::Missing);
+        };
+        if let Some(reason) = self.why_unavailable(&machine) {
+            return Ok(Created::Unavailable(reason));
+        }
+        let mut change = self.pool.begin().await?;
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO sandboxes (machine_id, owner_id, name, backend, image, cpu_millis, memory_mb)
+             SELECT id, $2, $3, backend, image, cpu_millis, memory_mb FROM machines
+             WHERE id = $1 AND backend IS NOT NULL
+             RETURNING id",
+        )
+        .bind(machine.id)
+        .bind(by.user_id)
+        .bind(name.as_str())
+        .fetch_optional(&mut *change)
+        .await?;
+        let Some(id) = id else {
+            return Ok(Created::Missing);
+        };
+        Entry::new(Action::SandboxCreated)
+            .by(&by.username)
+            .about(name.as_str())
+            .detail(&format!("Machine {}", machine.name))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.hosts.sync(machine.host_id);
+        Ok(Created::Done(id))
+    }
+
+    /// Why nothing new can run on a machine, if so.
+    pub fn why_unavailable(&self, machine: &Machine) -> Option<&'static str> {
+        if machine.sandboxes.backend.is_none() {
+            Some("An administrator hasn't chosen how this machine runs sandboxes yet.")
+        } else if !machine.takes_new_work() {
+            Some("This machine is draining, so nothing new can run there.")
+        } else if !self.hosts.is_online(machine.host_id) {
+            Some("This machine is offline.")
+        } else {
+            None
+        }
+    }
+
+    /// Starts or stops one of the person's own sandboxes.
+    pub async fn set_running(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        running: bool,
+    ) -> sqlx::Result<Created> {
+        let mut change = self.pool.begin().await?;
+        let Some(found) = lock(&mut change, by, id).await? else {
+            return Ok(Created::Missing);
+        };
+        if running {
+            // Losing access to the machine still allows stopping and deleting.
+            let Some(machine) = self.access.machine(by.user_id, found.machine_id).await? else {
+                return Ok(Created::Missing);
+            };
+            if let Some(reason) = self.why_unavailable(&machine) {
+                return Ok(Created::Unavailable(reason));
+            }
+        }
+        want(&mut change, id, if running { "running" } else { "stopped" }).await?;
+        change.commit().await?;
+        self.hosts.sync(found.host_id);
+        Ok(Created::Done(id))
+    }
+
+    /// Deletes one of the person's own sandboxes. Returns whether it existed.
+    pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
+        let mut change = self.pool.begin().await?;
+        let Some(found) = lock(&mut change, by, id).await? else {
+            return Ok(false);
+        };
+        want(&mut change, id, "deleted").await?;
+        Entry::new(Action::SandboxDeleted)
+            .by(&by.username)
+            .about(&found.name)
+            .detail(&format!("Machine {}", found.machine_name))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.hosts.sync(found.host_id);
+        Ok(true)
+    }
+
+    /// Everything that should exist on a host. Its worker removes the rest.
+    pub async fn wanted_on(&self, host: Uuid) -> sqlx::Result<v1::Sandboxes> {
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT s.* FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE host_id = $1",
+        )
+        .bind(host)
+        .fetch_all(&self.pool)
+        .await?;
+        let describe = |row: Row| v1::Sandbox {
+            id: row.id.to_string(),
+            owner_id: row.owner_id.to_string(),
+            machine_id: row.machine_id.to_string(),
+            wanted: match row.wanted.as_str() {
+                "running" => Wanted::Running,
+                "deleted" => Wanted::Deleted,
+                _ => Wanted::Stopped,
+            }
+            .into(),
+            has_run: row.has_run,
+            backend: row.backend,
+            image: row.image,
+            cpu_millis: row.cpu_millis.unsigned_abs(),
+            memory_mb: row.memory_mb.unsigned_abs(),
+        };
+        Ok(v1::Sandboxes {
+            sandboxes: rows.into_iter().map(describe).collect(),
+        })
+    }
+
+    /// Records what a host found. It can only speak for its own machines.
+    pub async fn report(&self, host: Uuid, reports: SandboxReports) -> sqlx::Result<()> {
+        for report in reports.reports {
+            let Ok(id) = Uuid::parse_str(&report.id) else {
+                continue;
+            };
+            let reported = match report.status() {
+                Status::Preparing => "preparing",
+                Status::Running => "running",
+                Status::Stopped => "stopped",
+                Status::Failed => "failed",
+                Status::Gone => {
+                    sqlx::query(
+                        "DELETE FROM sandboxes s USING machines m
+                         WHERE s.id = $1 AND m.id = machine_id AND host_id = $2
+                             AND wanted = 'deleted'",
+                    )
+                    .bind(id)
+                    .bind(host)
+                    .execute(&self.pool)
+                    .await?;
+                    continue;
+                }
+                Status::Unspecified => continue,
+            };
+            let problem: String = report.problem.chars().take(300).collect();
+            sqlx::query(
+                "UPDATE sandboxes s SET reported = $3, problem = $4,
+                     has_run = has_run OR $3 = 'running'
+                 FROM machines m
+                 WHERE s.id = $1 AND m.id = machine_id AND host_id = $2
+                     AND (reported, problem) IS DISTINCT FROM ($3, $4)",
+            )
+            .bind(id)
+            .bind(host)
+            .bind(reported)
+            .bind(problem)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Found {
+    name: String,
+    machine_id: Uuid,
+    machine_name: String,
+    host_id: Uuid,
+}
+
+/// Finds one of the person's own sandboxes, unless it is already being deleted.
+async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Found>> {
+    sqlx::query_as(
+        "SELECT s.name, machine_id, m.name AS machine_name, host_id
+         FROM sandboxes s JOIN machines m ON m.id = machine_id
+         WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR UPDATE OF s",
+    )
+    .bind(id)
+    .bind(by.user_id)
+    .fetch_optional(change)
+    .await
+}
+
+async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sandboxes SET wanted = $2, reported = NULL, problem = '' WHERE id = $1")
+        .bind(id)
+        .bind(wanted)
+        .execute(change)
+        .await?;
+    Ok(())
+}

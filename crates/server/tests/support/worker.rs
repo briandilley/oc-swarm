@@ -44,6 +44,12 @@ impl TestHost {
             .env_clear()
             .env("SWARM_STATE_DIR", self.state.path().join("worker"))
             .kill_on_drop(true);
+        // Where to find Docker.
+        for name in ["HOME", "DOCKER_HOST"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         command
     }
 
@@ -156,12 +162,18 @@ impl FakeWorker {
         self.socket.send(frame).await.unwrap();
     }
 
-    /// Returns nothing once the server disconnects.
+    /// Skips lists of sandboxes, which can arrive at any time. Returns nothing once
+    /// the server disconnects.
     pub async fn receive(&mut self) -> Option<server_message::Body> {
-        let frame = timeout(PATIENCE, self.socket.next()).await.unwrap()?;
-        match frame.ok()? {
-            tungstenite::Message::Binary(bytes) => ServerMessage::decode(bytes).unwrap().body,
-            _ => None,
+        loop {
+            let frame = timeout(PATIENCE, self.socket.next()).await.unwrap()?;
+            let tungstenite::Message::Binary(bytes) = frame.ok()? else {
+                return None;
+            };
+            match ServerMessage::decode(bytes).unwrap().body {
+                Some(server_message::Body::Sandboxes(_)) => {}
+                body => return body,
+            }
         }
     }
 

@@ -19,26 +19,34 @@ use swarm_protocol::{
         server_message, worker_message,
     },
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, interval, sleep_until, timeout};
 
-use crate::hosts::{Admission, Hosts};
+use crate::{
+    hosts::{Admission, Hosts},
+    sandboxes::Sandboxes,
+};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Workers send a heartbeat every 5 seconds.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
+const SYNC_EVERY: Duration = Duration::from_secs(10);
 
-pub async fn connect(State(hosts): State<Hosts>, upgrade: WebSocketUpgrade) -> Response {
+pub async fn connect(
+    State(hosts): State<Hosts>,
+    State(sandboxes): State<Sandboxes>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     upgrade
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts).await {
+            if let Err(error) = serve(socket, hosts, sandboxes).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
 }
 
-async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
+async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> anyhow::Result<()> {
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce)?;
     let challenge = Challenge {
@@ -60,9 +68,10 @@ async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
         } => (id, name, outage_limit_seconds),
         Admission::Refused(reason) => return reject(&mut socket, reason).await,
     };
-    let (presence, mut outgoing) = hosts.connect(id);
+    let (presence, mut changed) = hosts.connect(id);
     let welcome = Welcome {
         host_name: host.clone(),
+        host_id: id.to_string(),
         authorized: Some(Authorized {
             heartbeat_number: 0,
             outage_limit_seconds: limit,
@@ -71,39 +80,52 @@ async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
     send(&mut socket, server_message::Body::Welcome(welcome)).await?;
     tracing::info!(%host, "host online");
 
+    // Repeated in case the host itself changed something.
+    let mut sync = interval(SYNC_EVERY);
+    let mut last_heard = Instant::now();
     let result = async {
         loop {
-            tokio::select! {
-                message = outgoing.recv() => {
-                    if let Some(ServerMessage { body: Some(body) }) = message {
-                        send(&mut socket, body).await?;
-                    } else {
+            let message = tokio::select! {
+                change = changed.recv() => {
+                    if change.is_none() {
                         // It connected again, or no longer belongs to the swarm.
                         if hosts.check_in(id, &hello.public_key).await?.is_none() {
                             reject(&mut socket, Reason::UnknownHost).await?;
                         }
                         return Ok(());
                     }
+                    let wanted = sandboxes.wanted_on(id).await?;
+                    send(&mut socket, server_message::Body::Sandboxes(wanted)).await?;
+                    continue;
                 }
-                message = timeout(SILENCE_TIMEOUT, receive(&mut socket)) => {
-                    match message.context("no heartbeat")?? {
-                        Some(worker_message::Body::Heartbeat(heartbeat)) => {
-                            let Some(limit) = hosts.check_in(id, &hello.public_key).await? else {
-                                return reject(&mut socket, Reason::UnknownHost).await;
-                            };
-                            if let Some(usage) = heartbeat.usage {
-                                presence.report(usage);
-                            }
-                            let authorized = Authorized {
-                                heartbeat_number: heartbeat.number,
-                                outage_limit_seconds: limit,
-                            };
-                            send(&mut socket, server_message::Body::Authorized(authorized)).await?;
-                        }
-                        Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
-                        None => return Ok(()),
+                _ = sync.tick() => {
+                    let wanted = sandboxes.wanted_on(id).await?;
+                    send(&mut socket, server_message::Body::Sandboxes(wanted)).await?;
+                    continue;
+                }
+                message = receive(&mut socket) => message?,
+                () = sleep_until(last_heard + SILENCE_TIMEOUT) => bail!("no heartbeat"),
+            };
+            last_heard = Instant::now();
+            match message {
+                Some(worker_message::Body::Heartbeat(heartbeat)) => {
+                    let Some(limit) = hosts.check_in(id, &hello.public_key).await? else {
+                        return reject(&mut socket, Reason::UnknownHost).await;
+                    };
+                    if let Some(usage) = heartbeat.usage {
+                        presence.report(usage);
                     }
+                    let authorized = Authorized {
+                        heartbeat_number: heartbeat.number,
+                        outage_limit_seconds: limit,
+                    };
+                    send(&mut socket, server_message::Body::Authorized(authorized)).await?;
                 }
+                Some(worker_message::Body::SandboxReports(reports)) => {
+                    sandboxes.report(id, reports).await?;
+                }
+                Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
+                None => return Ok(()),
             }
         }
     }

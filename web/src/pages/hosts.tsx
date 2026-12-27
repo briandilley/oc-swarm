@@ -1,4 +1,17 @@
-import { Anchor, Badge, Button, Divider, Group, NumberInput, Select, Stack, Table, Text } from "@mantine/core"
+import {
+  Alert,
+  Anchor,
+  Badge,
+  Button,
+  Divider,
+  Group,
+  NumberInput,
+  Select,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
@@ -362,7 +375,7 @@ function HostDetails({ host }: { host: HostWithMachines }) {
               confirm({
                 title: `Remove ${host.name}?`,
                 text: host.machines.length
-                  ? `This also removes ${host.machines.map((machine) => machine.name).join(", ")}.`
+                  ? `This also removes ${host.machines.map((machine) => machine.name).join(", ")} and all sandboxes there.`
                   : "You can add it again later with a new code.",
                 action: "Remove",
                 run: remove.mutate,
@@ -430,6 +443,85 @@ export function MachineSettingsPage() {
   const { host, id } = useParams()
   const machine = useApi<MachineSettings>(`/hosts/${host}/machines/${id}`)
   return <Loaded query={machine}>{(machine) => <MachineDetails machine={machine} />}</Loaded>
+}
+
+function SandboxForm({ path, machine }: { path: string; machine: MachineSettings }) {
+  const [backend, setBackend] = useState<string>(machine.backend ?? "docker")
+  const [image, setImage] = useState(machine.image)
+  const [cpu, setCpu] = useState<string | number>(machine.cpuMillis / 1000)
+  const [memory, setMemory] = useState<string | number>(machine.memoryMb / 1024)
+  const save = useChange(
+    () =>
+      request("PATCH", path, {
+        sandboxes: {
+          backend: backend === "off" ? null : backend,
+          image: image.trim(),
+          cpuMillis: Math.round(Number(cpu) * 1000),
+          memoryMb: Math.round(Number(memory) * 1024),
+        },
+      }),
+    { quiet: true, done: () => modals.closeAll() },
+  )
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack>
+        {save.error && (
+          <Alert color="red" role="alert">
+            {save.error.message}
+          </Alert>
+        )}
+        <Select
+          label="Made with"
+          data={[
+            { value: "docker", label: "Docker containers" },
+            { value: "off", label: "Off" },
+          ]}
+          value={backend}
+          onChange={(value) => setBackend(value ?? "off")}
+          allowDeselect={false}
+        />
+        {backend !== "off" && (
+          <>
+            <TextInput
+              label="Image"
+              description="The host downloads it the first time"
+              placeholder="debian:stable"
+              value={image}
+              onChange={(event) => setImage(event.currentTarget.value)}
+              required
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+            <Group grow align="start">
+              <NumberInput label="CPU for each" value={cpu} onChange={setCpu} min={0.1} step={1} required />
+              <NumberInput
+                label="Memory for each"
+                suffix=" GB"
+                value={memory}
+                onChange={setMemory}
+                min={0.0625}
+                step={1}
+                required
+              />
+            </Group>
+          </>
+        )}
+        <Text size="sm" c="dimmed">
+          Existing sandboxes keep their settings.
+        </Text>
+        <Group justify="flex-end">
+          <Button type="submit" loading={save.isPending}>
+            Save
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
 }
 
 function MachineDetails({ machine }: { machine: MachineSettings }) {
@@ -517,6 +609,24 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
       </Section>
 
       <Section title="Settings">
+        <Setting
+          title="Sandboxes"
+          about={
+            machine.backend
+              ? `Docker, ${machine.image}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
+              : "Nothing can run here until you choose how to make sandboxes."
+          }
+        >
+          <Button
+            size="xs"
+            variant={machine.backend ? "default" : "filled"}
+            aria-label="Set up sandboxes"
+            onClick={() => openForm("Sandboxes", <SandboxForm path={path} machine={machine} />)}
+          >
+            {machine.backend ? "Change" : "Set up"}
+          </Button>
+        </Setting>
+        <Divider />
         <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
           <Button
             size="xs"
@@ -554,7 +664,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
             onClick={() =>
               confirm({
                 title: `Remove ${machine.name}?`,
-                text: "This removes it for everyone, along with who may use it.",
+                text: "This removes it for everyone, along with who may use it and all sandboxes on it.",
                 action: "Remove",
                 run: remove.mutate,
               })

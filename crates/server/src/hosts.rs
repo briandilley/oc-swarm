@@ -9,7 +9,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
     PROTOCOL_VERSION, proof,
-    v1::{HostUsage, ServerMessage, WorkerHello, rejected::Reason},
+    v1::{HostUsage, WorkerHello, rejected::Reason},
 };
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -107,6 +107,52 @@ pub struct Machine {
     pub system: System,
     pub draining: bool,
     pub host_draining: bool,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub sandboxes: SandboxSettings,
+}
+
+/// How a machine makes sandboxes, and what each one may use.
+#[derive(Clone, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxSettings {
+    /// Nothing can run there without one.
+    pub backend: Option<String>,
+    pub image: String,
+    pub cpu_millis: i32,
+    pub memory_mb: i32,
+}
+
+impl SandboxSettings {
+    /// Says what is wrong with the settings, if anything.
+    pub fn problem(&self) -> Option<&'static str> {
+        let allowed = |c: char| c.is_ascii_alphanumeric() || "._-/:@".contains(c);
+        let starts_well = self.image.starts_with(|c: char| c.is_ascii_alphanumeric());
+        let named = starts_well && self.image.len() <= 255 && self.image.chars().all(allowed);
+        if self.backend.as_deref().is_some_and(|kind| kind != "docker") {
+            Some("Choose one of the listed backends.")
+        } else if self.backend.is_some() && !named {
+            Some("Enter an image, such as docker.io/library/debian:stable.")
+        } else if !(100..=1_024_000).contains(&self.cpu_millis) {
+            Some("Choose at least 0.1 processors.")
+        } else if !(64..=16_777_216).contains(&self.memory_mb) {
+            Some("Choose at least 64 MB of memory.")
+        } else {
+            None
+        }
+    }
+
+    fn describe(&self) -> String {
+        match &self.backend {
+            Some(_) => format!(
+                "Docker, {}, {} CPU, {} MB",
+                self.image,
+                f64::from(self.cpu_millis) / 1000.0,
+                self.memory_mb
+            ),
+            None => "Off".into(),
+        }
+    }
 }
 
 impl Machine {
@@ -116,7 +162,7 @@ impl Machine {
 }
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
-        h.draining AS host_draining
+        h.draining AS host_draining, backend, image, cpu_millis, memory_mb
     FROM machines m JOIN hosts h ON h.id = host_id";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -407,6 +453,42 @@ impl Hosts {
         Ok(Saved::Done)
     }
 
+    /// Existing sandboxes keep the settings they were made with.
+    pub async fn set_sandboxes(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        settings: &SandboxSettings,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(machine) = lock_machine(&mut change, id).await? else {
+            return Ok(Saved::Missing);
+        };
+        if machine.sandboxes == *settings {
+            return Ok(Saved::Done);
+        }
+        sqlx::query(
+            "UPDATE machines SET backend = $2, image = $3, cpu_millis = $4, memory_mb = $5
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&settings.backend)
+        .bind(&settings.image)
+        .bind(settings.cpu_millis)
+        .bind(settings.memory_mb)
+        .execute(&mut *change)
+        .await?;
+        let (new, old) = (settings.describe(), machine.sandboxes.describe());
+        Entry::new(Action::MachineSandboxesChanged)
+            .by(&by.username)
+            .about(&machine.name)
+            .detail(&format!("{new}. Was {old}"))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Saved::Done)
+    }
+
     pub async fn remove_machine(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
         let Some(machine) = lock_machine(&mut change, id).await? else {
@@ -423,7 +505,14 @@ impl Hosts {
             .detail(&listed("Used by", &users))
             .record(&mut *change)
             .await?;
-        change.commit().await
+        change.commit().await?;
+        self.sync(machine.host_id);
+        Ok(())
+    }
+
+    /// Sends a host its list of sandboxes, because it changed.
+    pub fn sync(&self, host: Uuid) {
+        self.connected.sync(host);
     }
 
     /// Decides whether a worker may connect, and registers its key if it has a
@@ -460,8 +549,9 @@ impl Hosts {
     }
 
     /// Marks the host online until the returned value is dropped. An earlier
-    /// connection from the same host ends.
-    pub fn connect(&self, id: Uuid) -> (Presence, mpsc::Receiver<ServerMessage>) {
+    /// connection from the same host ends. The receiver gets a message whenever the
+    /// host's list of sandboxes changes, and closes when it should disconnect.
+    pub fn connect(&self, id: Uuid) -> (Presence, mpsc::Receiver<()>) {
         self.connected.add(id)
     }
 
@@ -591,13 +681,10 @@ async fn lock_host(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<S
 }
 
 async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
-    sqlx::query_as(
-        "SELECT id, host_id, name, system, draining, false AS host_draining
-         FROM machines WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(change)
-    .await
+    sqlx::query_as("SELECT *, false AS host_draining FROM machines WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(change)
+        .await
 }
 
 async fn known_host(
@@ -726,8 +813,8 @@ fn shorten(text: &str) -> String {
 struct Connected(Arc<Mutex<HashMap<Uuid, Connection>>>);
 
 struct Connection {
-    /// Dropping this ends the connection.
-    sender: mpsc::Sender<ServerMessage>,
+    /// Asks the connection to send the list of sandboxes. Dropping this ends it.
+    sender: mpsc::Sender<()>,
     usage: Option<Usage>,
 }
 
@@ -747,12 +834,19 @@ impl Connected {
         }
     }
 
+    fn sync(&self, host: Uuid) {
+        if let Some(connection) = self.lock().get(&host) {
+            // Full means it is about to send the list anyway.
+            let _ = connection.sender.try_send(());
+        }
+    }
+
     fn disconnect(&self, host: Uuid) {
         self.lock().remove(&host);
     }
 
-    fn add(&self, host: Uuid) -> (Presence, mpsc::Receiver<ServerMessage>) {
-        let (sender, receiver) = mpsc::channel(32);
+    fn add(&self, host: Uuid) -> (Presence, mpsc::Receiver<()>) {
+        let (sender, receiver) = mpsc::channel(1);
         let presence = Presence {
             connected: self.clone(),
             host,
@@ -771,7 +865,7 @@ impl Connected {
 pub struct Presence {
     connected: Connected,
     host: Uuid,
-    sender: mpsc::WeakSender<ServerMessage>,
+    sender: mpsc::WeakSender<()>,
 }
 
 impl Presence {

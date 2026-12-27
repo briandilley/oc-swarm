@@ -6,6 +6,7 @@ mod identity;
 mod name;
 mod password;
 mod people;
+mod sandboxes;
 mod settings;
 mod token;
 mod web;

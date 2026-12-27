@@ -1,0 +1,302 @@
+//! The server, a real worker and real Docker together.
+
+mod support;
+
+use std::{process::Stdio, time::Duration};
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{
+    Server, TestDatabase,
+    browser::{Browser, add_machine, audit, done, invite, person, refused, set_access, set_up},
+    worker::{TestHost, add_host, create_code, running_host},
+};
+use tokio::process::{Child, Command};
+
+const IMAGE: &str = "alpine:3.20";
+const MISSING: &str = "127.0.0.1:1/swarm-no-such-image:1";
+
+/// Alex's host with a machine that Riley may use.
+struct Home {
+    database: TestDatabase,
+    _server: Server,
+    alex: Browser,
+    riley: Browser,
+    host: String,
+    worker_files: TestHost,
+    worker: Child,
+    /// Its settings, and how its users see it.
+    settings: String,
+    machine: String,
+}
+
+impl Home {
+    async fn new() -> Self {
+        let (database, server, alex) = set_up().await;
+        let (riley_path, riley) = invite(&server, &alex, "riley").await;
+        let (host, worker_files, worker) = running_host(&server, &alex, "Tower").await;
+        let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
+        set_access(&alex, &settings, &riley_path, true).await;
+        let machine = format!("/machines/{}", id(&settings));
+        Self {
+            database,
+            _server: server,
+            alex,
+            riley,
+            host,
+            worker_files,
+            worker,
+            settings,
+            machine,
+        }
+    }
+
+    async fn use_image(&self, image: &str) {
+        let settings = json!({
+            "backend": "docker", "image": image, "cpuMillis": 500, "memoryMb": 128
+        });
+        let change = json!({ "sandboxes": settings });
+        done(self.alex.patch(&self.settings, change).await).await;
+    }
+
+    async fn create(&self, name: &str) -> String {
+        let sandboxes = format!("{}/sandboxes", self.machine);
+        let body = json!({ "name": name });
+        let added = done(self.riley.post(&sandboxes, body).await).await;
+        format!("/sandboxes/{}", added["id"].as_str().unwrap())
+    }
+
+    async fn wait_until(&self, sandbox: &str, state: &str) -> Value {
+        let is = |sandbox: &Value| sandbox["state"] == state;
+        self.riley.wait_for(sandbox, is).await
+    }
+
+    async fn wait_until_gone(&self, sandbox: &str) {
+        let list = format!("{}/sandboxes", self.machine);
+        let gone = |list: &Value| !list.to_string().contains(id(sandbox));
+        self.riley.wait_for(&list, gone).await;
+    }
+
+    /// The containers on this host, by any label.
+    async fn containers(&self, label: &str) -> String {
+        docker(&["ps", "-aq", "--filter", &format!("label={label}")]).await
+    }
+
+    async fn container(&self, sandbox: &str) -> String {
+        let label = format!("swarm.sandbox={}", id(sandbox));
+        self.containers(&label).await
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        // Stopped first, or it would make them again.
+        let _ = self.worker.start_kill();
+        let list = format!("docker ps -aq --filter label=swarm.host={}", id(&self.host));
+        std::process::Command::new("sh")
+            .args(["-c", &format!("sleep 0.2; {list} | xargs docker rm -f")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+    }
+}
+
+fn id(path: &str) -> &str {
+    path.rsplit('/').next().unwrap()
+}
+
+async fn docker(args: &[&str]) -> String {
+    let output = Command::new("docker").args(args).output().await.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test]
+async fn riley_creates_stops_and_deletes_a_private_sandbox() {
+    let home = Home::new().await;
+    let (alex, riley) = (&home.alex, &home.riley);
+    let list = format!("{}/sandboxes", home.machine);
+    let body = json!({ "name": "Tests" });
+    let reason = refused(riley.post(&list, body.clone()).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("hasn't chosen"), "{reason}");
+    assert_eq!(riley.json(&home.machine).await["unavailable"], reason);
+
+    home.use_image(IMAGE).await;
+    assert!(riley.json(&home.machine).await["unavailable"].is_null());
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    let container = home.container(&sandbox).await;
+    assert!(!container.is_empty());
+
+    // Alex runs the server, but the sandbox is Riley's.
+    refused(alex.get(&list).await, StatusCode::NOT_FOUND).await;
+    set_access(alex, &home.settings, &person(alex, "alex").await, true).await;
+    assert_eq!(alex.json(&list).await, json!([]));
+    refused(alex.get(&sandbox).await, StatusCode::NOT_FOUND).await;
+    let stop = json!({ "running": false });
+    refused(
+        alex.patch(&sandbox, stop.clone()).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    refused(alex.delete(&sandbox).await, StatusCode::NOT_FOUND).await;
+
+    done(riley.patch(&sandbox, stop).await).await;
+    home.wait_until(&sandbox, "stopped").await;
+    done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+    home.wait_until(&sandbox, "running").await;
+    assert_eq!(home.container(&sandbox).await, container);
+
+    done(riley.delete(&sandbox).await).await;
+    home.wait_until_gone(&sandbox).await;
+    assert_eq!(home.container(&sandbox).await, "");
+
+    done(
+        alex.patch(&home.settings, json!({ "draining": true }))
+            .await,
+    )
+    .await;
+    let reason = refused(riley.post(&list, body).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("draining"));
+
+    let events = audit(alex).await;
+    let about: Vec<_> = events
+        .iter()
+        .filter(|event| event[1].contains("sandbox"))
+        .map(|event| event.each_ref().map(String::as_str))
+        .collect();
+    let machine = "Machine Linux containers";
+    let settings = "Docker, alpine:3.20, 0.5 CPU, 128 MB. Was Off";
+    let changed = "Changed how a machine runs sandboxes";
+    let expected = [
+        ["alex", changed, "Linux containers", settings],
+        ["riley", "Created a sandbox", "Tests", machine],
+        ["riley", "Deleted a sandbox", "Tests", machine],
+    ];
+    assert_eq!(about, expected);
+}
+
+#[tokio::test]
+async fn sandboxes_match_the_list_after_interruptions() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let kept = home.create("Kept").await;
+    let deleted = home.create("Deleted").await;
+    home.wait_until(&kept, "running").await;
+    home.wait_until(&deleted, "running").await;
+    let container = home.container(&kept).await;
+
+    home.worker.kill().await.unwrap();
+    home.alex.wait_until_online(&home.host, false).await;
+    done(home.riley.delete(&deleted).await).await;
+    home.wait_until(&deleted, "deleting").await;
+    let host = format!("--label=swarm.host={}", id(&home.host));
+    let unknown = "00000000-0000-4000-8000-000000000001";
+    let sandbox = format!("--label=swarm.sandbox={unknown}");
+    let more = ["--label=swarm.owner=x", "--label=swarm.machine=x", IMAGE];
+    docker(&[&["create", &host, &sandbox], &more[..]].concat()).await;
+    docker(&["stop", "-t", "1", &container]).await;
+
+    home.worker = home.worker_files.run();
+    home.wait_until_gone(&deleted).await;
+    assert_eq!(home.container(&deleted).await, "");
+    // It was stopped behind our back, for example by restarting Docker.
+    home.riley
+        .wait_for(&kept, |kept| kept["state"] == "running")
+        .await;
+    for _ in 0..200 {
+        let running = docker(&["inspect", "-f", "{{.State.Running}}", &container]).await;
+        let left = home.containers(&format!("swarm.sandbox={unknown}")).await;
+        if running == "true" && left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let host = format!("swarm.host={}", id(&home.host));
+    assert_eq!(home.containers(&host).await, container);
+
+    // Lost files are admitted instead of quietly starting over.
+    docker(&["rm", "-f", &container]).await;
+    let lost = home.wait_until(&kept, "failed").await;
+    assert!(lost["problem"].as_str().unwrap().contains("its files"));
+    done(home.riley.delete(&kept).await).await;
+    home.wait_until_gone(&kept).await;
+}
+
+#[tokio::test]
+async fn worker_protects_sandboxes_from_a_confused_server() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Private").await;
+    home.wait_until(&sandbox, "running").await;
+    home.database
+        .run("UPDATE sandboxes SET owner_id = (SELECT id FROM users WHERE username = 'alex')")
+        .await;
+    let failed = |sandbox: &Value| sandbox["state"] == "failed";
+    let seen = home.alex.wait_for(&sandbox, failed).await;
+    assert!(seen["problem"].as_str().unwrap().contains("someone else"));
+    done(home.alex.delete(&sandbox).await).await;
+    home.alex.wait_for(&sandbox, failed).await;
+    assert!(!home.container(&sandbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn problems_are_explained() {
+    let (_database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Tower").await;
+    let code = create_code(&alex, &host).await;
+    let files = TestHost::new();
+    assert!(files.join(&server.url, &code, &[]).await.status.success());
+    let mut worker = files.run();
+    alex.wait_until_online(&host, true).await;
+    let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let list = format!("/machines/{}/sandboxes", id(&settings));
+
+    let configure = |image: &str, cpu: i64, memory: i64| {
+        let sandboxes = json!({
+            "backend": "docker", "image": image, "cpuMillis": cpu, "memoryMb": memory
+        });
+        json!({ "sandboxes": sandboxes })
+    };
+    for (image, cpu, memory) in [
+        ("", 500, 128),
+        ("--privileged", 500, 128),
+        ("a b", 500, 128),
+        (IMAGE, 1, 128),
+        (IMAGE, 500, 1),
+    ] {
+        let response = alex.patch(&settings, configure(image, cpu, memory)).await;
+        refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+
+    done(alex.patch(&settings, configure(MISSING, 500, 128)).await).await;
+    let create = async || {
+        let added = done(alex.post(&list, json!({ "name": "Tests" })).await).await;
+        format!("/sandboxes/{}", added["id"].as_str().unwrap())
+    };
+    let failed = |sandbox: &Value| sandbox["state"] == "failed";
+    let sandbox = create().await;
+    let seen = alex.wait_for(&sandbox, failed).await;
+    assert!(seen["problem"].as_str().unwrap().contains(MISSING));
+    done(alex.delete(&sandbox).await).await;
+    alex.wait_for(&list, |list| *list == json!([])).await;
+
+    worker.kill().await.unwrap();
+    alex.wait_until_online(&host, false).await;
+    let response = alex.post(&list, json!({ "name": "Tests" })).await;
+    let reason = refused(response, StatusCode::CONFLICT).await;
+    assert!(reason.contains("offline"));
+    let _worker = files
+        .command()
+        .env("DOCKER_HOST", "unix:///nowhere/docker.sock")
+        .arg("run")
+        .spawn()
+        .unwrap();
+    alex.wait_until_online(&host, true).await;
+    let sandbox = create().await;
+    let seen = alex.wait_for(&sandbox, failed).await;
+    let problem = seen["problem"].as_str().unwrap();
+    assert!(problem.contains("Docker isn't running"), "{problem}");
+}

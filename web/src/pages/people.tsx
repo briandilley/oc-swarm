@@ -213,7 +213,7 @@ function PersonDetails({ person }: { person: Person }) {
           </Button>
         </Setting>
         <Divider />
-        <Setting title="Remove" about="This signs them out everywhere and removes their access.">
+        <Setting title="Remove" about="This signs them out everywhere and removes their access and sandboxes.">
           <Button
             size="xs"
             color="red"
@@ -221,7 +221,7 @@ function PersonDetails({ person }: { person: Person }) {
             onClick={() =>
               confirm({
                 title: `Remove ${person.username}?`,
-                text: "This can't be undone. You can invite them again, but their access starts from nothing.",
+                text: "This can't be undone. You can invite them again, but they start from nothing.",
                 action: "Remove",
                 run: remove.mutate,
               })

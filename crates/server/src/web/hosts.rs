@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     access::{Access, Grant, Holder},
-    hosts::{Host, Hosts, Machine, System},
+    hosts::{Host, Hosts, Machine, SandboxSettings, System},
     name::Name,
 };
 
@@ -224,6 +224,7 @@ async fn show_machine(
 #[serde(deny_unknown_fields)]
 struct MachineChange {
     description: Option<NewMachine>,
+    sandboxes: Option<SandboxSettings>,
     draining: Option<bool>,
 }
 
@@ -237,6 +238,13 @@ async fn change_machine(
         let name = name(&machine.name)?;
         let saved = hosts.change_machine(&by, id, &name, machine.system).await?;
         saved.or_problem("machine", name.as_str())?;
+    }
+    if let Some(settings) = change.sandboxes {
+        if let Some(problem) = settings.problem() {
+            return Err(Problem::mistake(problem));
+        }
+        let saved = hosts.set_sandboxes(&by, id, &settings).await?;
+        saved.or_problem("machine", "")?;
     }
     if let Some(draining) = change.draining {
         hosts.drain_machine(&by, id, draining).await?;

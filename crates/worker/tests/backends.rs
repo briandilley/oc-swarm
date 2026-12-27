@@ -1,0 +1,219 @@
+//! Every backend has to pass `behaves`. Each also has its own tests for how well
+//! it isolates sandboxes, because that differs too much to share.
+
+use std::{process::Stdio, sync::Arc, time::Duration};
+
+use swarm_worker::{
+    backend::{Backend, Condition, Failure, Found, Spec},
+    docker::Docker,
+};
+use tokio::{process::Command, time::Instant};
+use uuid::Uuid;
+
+const IMAGE: &str = "alpine:3.20";
+
+fn spec(image: &str) -> Spec {
+    Spec {
+        id: Uuid::new_v4().to_string(),
+        owner: "riley".into(),
+        machine: "linux".into(),
+        image: image.into(),
+        cpu_millis: 500,
+        memory_mb: 128,
+    }
+}
+
+async fn condition(backend: &dyn Backend, id: &str) -> Option<Condition> {
+    let all = backend.list().await.unwrap();
+    all.iter()
+        .find(|found| found.id == id)
+        .map(|found| found.condition)
+}
+
+/// `other` is the same backend on behalf of another host.
+async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
+    assert_eq!(backend.list().await.unwrap(), []);
+    let sandbox = spec(image);
+    let id = &sandbox.id;
+    backend.create(&sandbox).await.unwrap();
+    let found = Found {
+        id: id.clone(),
+        owner: "riley".into(),
+        machine: "linux".into(),
+        condition: Condition::Running,
+    };
+    assert_eq!(backend.list().await.unwrap(), [found]);
+    backend.start(id).await.unwrap();
+
+    let second = spec(image);
+    backend.create(&second).await.unwrap();
+    let started = Instant::now();
+    backend.stop(id).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "had to be killed"
+    );
+    backend.stop(id).await.unwrap();
+    assert_eq!(condition(backend, id).await, Some(Condition::Stopped));
+    let unaffected = condition(backend, &second.id).await;
+    assert_eq!(unaffected, Some(Condition::Running));
+    backend.start(id).await.unwrap();
+    assert_eq!(condition(backend, id).await, Some(Condition::Running));
+
+    // Another host sharing the same system can't see or remove it.
+    assert_eq!(other.list().await.unwrap(), []);
+    other.delete(id).await.unwrap();
+    assert!(other.stop(id).await.is_err());
+    assert_eq!(condition(backend, id).await, Some(Condition::Running));
+
+    // A running one can be deleted, and so can one that is already gone.
+    for id in [id, &second.id, id] {
+        backend.delete(id).await.unwrap();
+        assert_eq!(condition(backend, id).await, None);
+    }
+    assert!(backend.start(id).await.is_err());
+
+    let missing = spec("127.0.0.1:1/swarm-no-such-image:1");
+    let Err(Failure::Explained(problem)) = backend.create(&missing).await else {
+        panic!("a missing image should be explained");
+    };
+    assert!(problem.contains("swarm-no-such-image"), "{problem}");
+    assert_ne!(
+        condition(backend, &missing.id).await,
+        Some(Condition::Running)
+    );
+}
+
+/// Docker on behalf of a host that only this test uses.
+struct TestDocker {
+    host: String,
+    backend: Docker,
+}
+
+impl TestDocker {
+    fn new() -> Self {
+        let host = format!("test-{}", Uuid::new_v4());
+        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
+        let backend = Docker::new(&host, vec![helpers.into()]);
+        Self { host, backend }
+    }
+
+    /// Runs a command in a sandbox, the way an attacker inside it could.
+    async fn inside(&self, id: &str, script: &str) -> String {
+        let output = Command::new("docker")
+            .args(["exec", &format!("swarm-{id}"), "sh", "-c", script])
+            .output()
+            .await
+            .unwrap();
+        String::from_utf8([output.stdout, output.stderr].concat())
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+}
+
+impl Drop for TestDocker {
+    fn drop(&mut self) {
+        let list = format!("docker ps -aq --filter label=swarm.host={}", self.host);
+        std::process::Command::new("sh")
+            .args(["-c", &format!("{list} | xargs docker rm -f")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn docker_behaves() {
+    let (docker, other) = (TestDocker::new(), TestDocker::new());
+    behaves(&docker.backend, &other.backend, IMAGE).await;
+}
+
+#[tokio::test]
+async fn docker_isolates_sandboxes() {
+    let docker = TestDocker::new();
+    let sandbox = spec(IMAGE);
+    docker.backend.create(&sandbox).await.unwrap();
+    let inside = async |script: &str| docker.inside(&sandbox.id, script).await;
+
+    assert_eq!(inside("id -u; id -g").await, "1000\n1000");
+    let status = inside("grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/self/status").await;
+    let values: Vec<_> = status.split_whitespace().collect();
+    let none = "0000000000000000";
+    assert_eq!(
+        values,
+        ["CapEff:", none, "CapBnd:", none, "NoNewPrivs:", "1"]
+    );
+    // Some systems list unused devices, but only the internal one is on.
+    let on = inside("ip link | grep '[<,]UP' | cut -d: -f2").await;
+    assert_eq!(on, "lo");
+    let routes = "tail -n +2 /proc/net/route; grep -v ' lo$' /proc/net/ipv6_route";
+    assert_eq!(inside(routes).await, "");
+    assert_eq!(
+        inside("ls -A /workspace /home/agent").await,
+        "/home/agent:\n\n/workspace:"
+    );
+    // Only Docker's own small files come from outside, such as /etc/hosts.
+    let disks =
+        inside("grep ' /dev/' /proc/self/mounts | grep -v ' /etc/'; ls /dev | grep sd").await;
+    assert!(
+        !disks.contains("/dev/sd") && !disks.contains("/dev/vd"),
+        "{disks}"
+    );
+    assert!(
+        inside("find / -name docker.sock 2>/dev/null")
+            .await
+            .is_empty()
+    );
+
+    let limits = "cd /sys/fs/cgroup; cat cpu.max memory.max memory.swap.max pids.max";
+    assert_eq!(inside(limits).await, "50000 100000\n134217728\n0\n2048");
+    assert!(
+        inside("touch /.swarm/helper; echo x > /.swarm/helper")
+            .await
+            .contains("Permission denied")
+    );
+
+    // The first process cleans up after others, and can't be killed from inside.
+    inside("(sleep 0.1 &) ; kill -9 1").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(inside("grep -l 'State:.Z' /proc/[0-9]*/status").await, "");
+
+    // Files outlive a stop, and programs don't.
+    inside("echo kept > /workspace/file; sleep 1000 >/dev/null 2>&1 &").await;
+    docker.backend.stop(&sandbox.id).await.unwrap();
+    docker.backend.start(&sandbox.id).await.unwrap();
+    assert_eq!(inside("cat /workspace/file").await, "kept");
+    assert_eq!(inside("pgrep sleep").await, "");
+}
+
+#[tokio::test]
+async fn docker_replaces_a_half_made_sandbox() {
+    let docker = Arc::new(TestDocker::new());
+    let sandbox = spec(IMAGE);
+    let label = |key: &str, value: &str| format!("--label=swarm.{key}={value}");
+    let made = Command::new("docker")
+        .args(["create", "--name", &format!("swarm-{}", sandbox.id)])
+        .args([label("host", &docker.host), label("sandbox", &sandbox.id)])
+        .args([
+            label("owner", "riley"),
+            label("machine", "linux"),
+            IMAGE.into(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let backend = &docker.backend;
+    assert_eq!(
+        condition(backend, &sandbox.id).await,
+        Some(Condition::Incomplete)
+    );
+    backend.delete(&sandbox.id).await.unwrap();
+    backend.create(&sandbox).await.unwrap();
+    assert_eq!(
+        condition(backend, &sandbox.id).await,
+        Some(Condition::Running)
+    );
+}

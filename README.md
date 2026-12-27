@@ -3,8 +3,8 @@
 Run coding agents on machines you control from one [OpenCode](https://opencode.ai/) client.
 
 **Status: early development.** You can start the central server, invite
-people, join hosts and choose who may use each machine. It can't run agents yet,
-and there is no plugin.
+people, join hosts, choose who may use each machine and create Docker sandboxes on
+them. It can't run commands or agents yet, and there is no plugin.
 
 ## How it would work
 
@@ -43,9 +43,10 @@ the address people will use, such as `https://swarm.example`. If you run
 
 A host is a computer that will run agents. It can be the one running the server.
 Add it under **Hosts** in the server's web pages and create a code. Then build the
-worker on that computer, which needs Rust, and join:
+worker on that computer, which needs Rust with `rustup`, and join:
 
 ```sh
+./crates/helper/build
 cargo build --release -p swarm-worker
 sudo ./target/release/swarm-worker join https://swarm.example
 sudo ./target/release/swarm-worker run
@@ -54,9 +55,14 @@ sudo ./target/release/swarm-worker run
 It asks for the code. `run` keeps the host connected and opens no ports. If the
 server's certificate comes from your own authority, add `--ca-file` to `join`.
 
+The host also needs Docker for running sandboxes. Add a machine to the host, choose
+who can use it, and set up its sandboxes with an image such as `debian:stable`.
+People can then create sandboxes on it. Each one has no network and none of the
+host's files.
+
 ## Work on the code
 
-You need Rust, Node 24 or newer and Docker. Run `./check` for formatting, linting
+You need Rust with `rustup`, Node 24 or newer and Docker. Run `./check` for formatting, linting
 and tests.
 
 The web pages are in `web/`. To see changes as you make them, start the server

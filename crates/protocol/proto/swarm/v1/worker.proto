@@ -12,6 +12,7 @@ message ServerMessage {
     Welcome welcome = 2;
     Rejected rejected = 3;
     Authorized authorized = 4;
+    Sandboxes sandboxes = 5;
   }
 }
 
@@ -19,6 +20,7 @@ message WorkerMessage {
   oneof body {
     WorkerHello hello = 1;
     Heartbeat heartbeat = 2;
+    SandboxReports sandbox_reports = 3;
   }
 }
 
@@ -43,6 +45,8 @@ message WorkerHello {
 message Welcome {
   string host_name = 1;
   Authorized authorized = 2;
+  // Marks what this host creates, so that it never touches anything else.
+  string host_id = 3;
 }
 
 // The server disconnects after sending this. It can come at any time.
@@ -89,4 +93,52 @@ message Disk {
 message Authorized {
   uint64 heartbeat_number = 1;
   uint32 outage_limit_seconds = 2;
+}
+
+// Every sandbox that should exist on this host. The worker removes any others it
+// made. Sent after a Welcome, after each change and every few seconds.
+message Sandboxes {
+  repeated Sandbox sandboxes = 1;
+}
+
+message Sandbox {
+  enum Wanted {
+    WANTED_UNSPECIFIED = 0;
+    WANTED_RUNNING = 1;
+    WANTED_STOPPED = 2;
+    WANTED_DELETED = 3;
+  }
+  string id = 1;
+  string owner_id = 2;
+  string machine_id = 3;
+  Wanted wanted = 4;
+  // If it is missing now, its files are lost, so don't quietly make a new one.
+  bool has_run = 5;
+  string backend = 6;
+  string image = 7;
+  // 1000 is one processor.
+  uint32 cpu_millis = 8;
+  uint32 memory_mb = 9;
+}
+
+// The state of every sandbox on the server's list. Sent whenever it changes and
+// in answer to each list.
+message SandboxReports {
+  repeated SandboxReport reports = 1;
+}
+
+message SandboxReport {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    STATUS_PREPARING = 1;
+    STATUS_RUNNING = 2;
+    STATUS_STOPPED = 3;
+    STATUS_FAILED = 4;
+    // It was wanted deleted, and nothing is left of it.
+    STATUS_GONE = 5;
+  }
+  string id = 1;
+  Status status = 2;
+  // Why it failed, in words to show its owner.
+  string problem = 3;
 }

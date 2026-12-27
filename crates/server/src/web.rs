@@ -8,6 +8,7 @@ mod machines;
 mod people;
 mod problem;
 mod request;
+mod sandboxes;
 
 use axum::{
     Router,
@@ -21,7 +22,8 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, database::Database, hosts::Hosts, identity::Identity, people::People, worker,
+    access::Access, database::Database, hosts::Hosts, identity::Identity, people::People,
+    sandboxes::Sandboxes, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -36,12 +38,15 @@ struct App {
     hosts: Hosts,
     identity: Identity,
     people: People,
+    sandboxes: Sandboxes,
     url: Url,
 }
 
 pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) -> Router {
+    let access = Access::new(database.pool.clone());
     let app = App {
-        access: Access::new(database.pool.clone()),
+        sandboxes: Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone()),
+        access,
         people: People::new(database.pool.clone()),
         cookies: Cookies {
             secure: url.scheme() == "https",
@@ -56,6 +61,7 @@ pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) ->
         .merge(hosts::router())
         .merge(machines::router())
         .merge(people::router())
+        .merge(sandboxes::router())
         .fallback(async || Problem::NOT_FOUND)
         .method_not_allowed_fallback(async || Problem::NOT_FOUND);
     Router::new()

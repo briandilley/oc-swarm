@@ -14,3 +14,12 @@ unsafe_code = "forbid"
 # Password hashing is far too slow to test without optimization.
 [profile.dev.package.argon2]
 opt-level = 3
+
+# Copied into every sandbox, so keep it small.
+[profile.helper]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

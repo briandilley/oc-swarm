@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router"
 
 import { type Machine, systemLabel, useApi } from "../api"
 import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
+import { Sandboxes } from "./sandboxes"
 
 const State = ({ state }: Pick<Machine, "state">) =>
   state === "draining" ? (
@@ -65,7 +66,6 @@ export function MachinePage() {
         <Page
           title={machine.name}
           up={[{ to: "/", label: "Your machines" }]}
-          about="You can use this machine. Running work on it isn't possible yet."
         >
           <Facts
             facts={[
@@ -73,6 +73,7 @@ export function MachinePage() {
               ["System", systemLabel(machine.system)],
             ]}
           />
+          <Sandboxes machine={machine} />
         </Page>
       )}
     </Loaded>

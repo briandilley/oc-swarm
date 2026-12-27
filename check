@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs every check: formatting, linting and tests. Needs Rust, Node and Docker.
+# Runs every check: formatting, linting and tests. Needs Rust with rustup, Node and
+# Docker.
 set -eu
 cd "$(dirname "$0")"
 
@@ -29,6 +30,8 @@ done
 
 # The tests run the programs themselves.
 cargo build --workspace --locked
+./crates/helper/build
+docker image inspect alpine:3.20 >/dev/null 2>&1 || docker pull -q alpine:3.20
 cargo test --workspace --locked
 
 docker exec "$postgres" createdb -U postgres pages

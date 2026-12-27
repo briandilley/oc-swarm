@@ -1,0 +1,318 @@
+//! Makes sandboxes with Docker. Each one is a container without a network, any
+//! privileges or any of the host's files.
+
+use std::{collections::HashMap, fs, path::PathBuf, time::Duration};
+
+use anyhow::{Context, anyhow};
+use async_trait::async_trait;
+use bollard::{
+    Docker as Api, body_full,
+    errors::Error,
+    models::{
+        ContainerCreateBody, ContainerSummary, ContainerSummaryStateEnum as State, HostConfig,
+        HostConfigLogConfig,
+    },
+    query_parameters::{
+        CreateContainerOptions, CreateImageOptions, InspectImageOptions, ListContainersOptions,
+        RemoveContainerOptions, StopContainerOptions, UploadToContainerOptions,
+    },
+};
+use futures_util::TryStreamExt;
+use tokio::{sync::OnceCell, time::timeout};
+
+use crate::backend::{Backend, Condition, Failure, Found, Spec};
+
+const HOST: &str = "swarm.host";
+const SANDBOX: &str = "swarm.sandbox";
+const OWNER: &str = "swarm.owner";
+const MACHINE: &str = "swarm.machine";
+
+/// The user that everything in a sandbox runs as.
+const USER: u64 = 1000;
+const MOST_PROCESSES: i64 = 2048;
+const STOP_SECONDS: i32 = 5;
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub struct Docker {
+    api: OnceCell<Api>,
+    host: String,
+    /// Where the helper programs are, one for each kind of processor.
+    helpers: Vec<PathBuf>,
+}
+
+impl Docker {
+    /// Only ever touches containers it made for this host.
+    pub fn new(host: &str, helpers: Vec<PathBuf>) -> Self {
+        Self {
+            api: OnceCell::new(),
+            host: host.into(),
+            helpers,
+        }
+    }
+
+    async fn api(&self) -> Result<&Api, Failure> {
+        // Follows DOCKER_HOST. Fails if Docker isn't there yet, so try again later.
+        let connect = async || Api::connect_with_defaults().map_err(explain);
+        self.api.get_or_try_init(connect).await
+    }
+
+    async fn containers(&self, more: Option<String>) -> Result<Vec<ContainerSummary>, Failure> {
+        let labels = [Some(format!("{HOST}={}", self.host)), more];
+        let options = ListContainersOptions {
+            all: true,
+            filters: Some(HashMap::from([(
+                "label".into(),
+                labels.into_iter().flatten().collect(),
+            )])),
+            ..Default::default()
+        };
+        let list = self.api().await?.list_containers(Some(options));
+        match timeout(ANSWER_TIMEOUT, list).await {
+            Ok(list) => list.map_err(explain),
+            Err(_) => Err(Failure::Explained("Docker isn't answering.".into())),
+        }
+    }
+
+    /// Docker's own ID for a sandbox. Never one that something else made.
+    async fn find(&self, id: &str) -> Result<Option<String>, Failure> {
+        let found = self.containers(Some(format!("{SANDBOX}={id}"))).await?;
+        Ok(found.into_iter().next().and_then(|container| container.id))
+    }
+
+    async fn existing(&self, id: &str) -> Result<String, Failure> {
+        let found = self.find(id).await?;
+        Ok(found.with_context(|| format!("sandbox {id} doesn't exist"))?)
+    }
+
+    async fn pull_if_missing(&self, image: &str) -> Result<(), Failure> {
+        let api = self.api().await?;
+        match api.inspect_image(image, None::<InspectImageOptions>).await {
+            Ok(_) => return Ok(()),
+            Err(Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => {}
+            Err(error) => return Err(explain(error)),
+        }
+        tracing::info!(image, "downloading an image");
+        let options = CreateImageOptions {
+            from_image: Some(image.into()),
+            ..Default::default()
+        };
+        let pull = api.create_image(Some(options), None, None);
+        let pulled = pull.try_for_each(async |_| Ok(())).await;
+        pulled.map_err(|error| {
+            let reason = error.to_string();
+            tracing::warn!(image, reason, "can't download an image");
+            let missing = ["not found", "manifest unknown", "denied", "unauthorized"];
+            Failure::Explained(if missing.iter().any(|text| reason.contains(text)) {
+                format!("The image {image} doesn't exist, or needs a sign-in.")
+            } else {
+                format!("The image {image} couldn't be downloaded.")
+            })
+        })
+    }
+
+    /// The helper and the sandbox's folders, as an archive to unpack into it.
+    async fn contents(&self) -> Result<Vec<u8>, Failure> {
+        let version = self.api().await?.version().await.map_err(explain)?;
+        let arch = match version.arch.as_deref() {
+            Some("amd64") => "x86_64",
+            Some("arm64") => "aarch64",
+            other => return Err(anyhow!("unsupported processor {other:?}").into()),
+        };
+        let name = format!("swarm-helper-{arch}");
+        let mut paths = self.helpers.iter().map(|folder| folder.join(&name));
+        let path = paths
+            .find(|path| path.exists())
+            .with_context(|| format!("can't find {name}. Set SWARM_HELPER_DIR to its folder"))?;
+        let helper = fs::read(&path).with_context(|| format!("can't read {}", path.display()))?;
+
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut add = |path: &str, owner: u64, contents: Option<&[u8]>| {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_uid(owner);
+            header.set_gid(owner);
+            header.set_entry_type(match contents {
+                Some(_) => tar::EntryType::Regular,
+                None => tar::EntryType::Directory,
+            });
+            let contents = contents.unwrap_or_default();
+            header.set_size(contents.len() as u64);
+            archive.append_data(&mut header, path, contents)
+        };
+        add(".swarm/", 0, None)?;
+        add(".swarm/helper", 0, Some(&helper))?;
+        add("workspace/", USER, None)?;
+        add("home/agent/", USER, None)?;
+        Ok(archive.into_inner()?)
+    }
+}
+
+#[async_trait]
+impl Backend for Docker {
+    async fn list(&self) -> Result<Vec<Found>, Failure> {
+        let containers = self.containers(None).await?;
+        let describe = |container: ContainerSummary| {
+            let mut labels = container.labels?;
+            Some(Found {
+                id: labels.remove(SANDBOX)?,
+                owner: labels.remove(OWNER)?,
+                machine: labels.remove(MACHINE)?,
+                condition: match container.state? {
+                    State::CREATED => Condition::Incomplete,
+                    State::RUNNING | State::PAUSED | State::RESTARTING => Condition::Running,
+                    _ => Condition::Stopped,
+                },
+            })
+        };
+        Ok(containers.into_iter().filter_map(describe).collect())
+    }
+
+    async fn create(&self, sandbox: &Spec) -> Result<(), Failure> {
+        let image = with_tag(&sandbox.image);
+        self.pull_if_missing(&image).await?;
+        let contents = self.contents().await?;
+        let memory = i64::from(sandbox.memory_mb) * 1024 * 1024;
+        let user = format!("{USER}:{USER}");
+        let limits = HostConfig {
+            network_mode: Some("none".into()),
+            cap_drop: Some(vec!["ALL".into()]),
+            security_opt: Some(vec!["no-new-privileges".into()]),
+            nano_cpus: Some(i64::from(sandbox.cpu_millis) * 1_000_000),
+            memory: Some(memory),
+            // The same as memory means no swap.
+            memory_swap: Some(memory),
+            pids_limit: Some(MOST_PROCESSES),
+            // Commands send their output through the helper. This would fill the disk.
+            log_config: Some(HostConfigLogConfig {
+                typ: Some("none".into()),
+                config: None,
+            }),
+            ..Default::default()
+        };
+        let labels = [
+            (HOST, &self.host),
+            (SANDBOX, &sandbox.id),
+            (OWNER, &sandbox.owner),
+            (MACHINE, &sandbox.machine),
+        ];
+        let container = ContainerCreateBody {
+            image: Some(image),
+            hostname: Some("sandbox".into()),
+            user: Some(user),
+            working_dir: Some("/workspace".into()),
+            env: Some(vec!["HOME=/home/agent".into()]),
+            entrypoint: Some(vec!["/.swarm/helper".into()]),
+            cmd: Some(vec!["init".into()]),
+            stop_signal: Some("SIGTERM".into()),
+            labels: Some(
+                labels
+                    .map(|(key, value)| (key.into(), value.clone()))
+                    .into(),
+            ),
+            host_config: Some(limits),
+            ..Default::default()
+        };
+        let options = CreateContainerOptions {
+            name: Some(format!("swarm-{}", sandbox.id)),
+            ..Default::default()
+        };
+        let api = self.api().await?;
+        let created = api
+            .create_container(Some(options), container)
+            .await
+            .map_err(explain)?;
+        let into = UploadToContainerOptions {
+            path: "/".into(),
+            ..Default::default()
+        };
+        api.upload_to_container(&created.id, Some(into), body_full(contents.into()))
+            .await
+            .map_err(explain)?;
+        api.start_container(&created.id, None)
+            .await
+            .map_err(explain)?;
+        Ok(())
+    }
+
+    async fn start(&self, id: &str) -> Result<(), Failure> {
+        let container = self.existing(id).await?;
+        let started = self.api().await?.start_container(&container, None).await;
+        started.map(drop).map_err(explain)
+    }
+
+    async fn stop(&self, id: &str) -> Result<(), Failure> {
+        let container = self.existing(id).await?;
+        let options = StopContainerOptions {
+            t: Some(STOP_SECONDS),
+            ..Default::default()
+        };
+        let api = self.api().await?;
+        let stopped = api.stop_container(&container, Some(options)).await;
+        stopped.map(drop).map_err(explain)
+    }
+
+    async fn delete(&self, id: &str) -> Result<(), Failure> {
+        let Some(container) = self.find(id).await? else {
+            return Ok(());
+        };
+        let options = RemoveContainerOptions {
+            force: true,
+            // Along with any storage that its image asked for.
+            v: true,
+            ..Default::default()
+        };
+        let api = self.api().await?;
+        match api.remove_container(&container, Some(options)).await {
+            Ok(())
+            | Err(Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(error) => Err(explain(error)),
+        }
+    }
+}
+
+/// Without a tag, Docker would download every version of an image.
+fn with_tag(image: &str) -> String {
+    let name = image.rsplit('/').next().unwrap_or(image);
+    if name.contains([':', '@']) {
+        image.into()
+    } else {
+        format!("{image}:latest")
+    }
+}
+
+fn explain(error: Error) -> Failure {
+    match &error {
+        Error::DockerResponseServerError { message, .. } if message.contains("CPUs") => {
+            Failure::Explained("This host has fewer processors than the machine asks for.".into())
+        }
+        Error::DockerResponseServerError { .. } => Failure::Unexpected(error.into()),
+        Error::RequestTimeoutError => Failure::Explained("Docker isn't answering.".into()),
+        _ => {
+            tracing::warn!(%error, "can't use Docker");
+            Failure::Explained(
+                "Docker isn't running on this host, or the worker can't use it.".into(),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_tag;
+
+    #[test]
+    fn only_adds_a_missing_tag() {
+        for (image, full) in [
+            ("alpine", "alpine:latest"),
+            ("alpine:3", "alpine:3"),
+            ("localhost:5000/tools", "localhost:5000/tools:latest"),
+            ("ghcr.io/a/b@sha256:12", "ghcr.io/a/b@sha256:12"),
+        ] {
+            assert_eq!(with_tag(image), full);
+        }
+    }
+}

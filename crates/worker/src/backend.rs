@@ -1,0 +1,68 @@
+//! What every way of making sandboxes has in common. To add one, implement
+//! [`Backend`] and run it through the shared tests in `tests/backends.rs`.
+
+use async_trait::async_trait;
+
+#[async_trait]
+pub trait Backend: Send + Sync {
+    /// Every sandbox this host made here, whatever state it is in.
+    async fn list(&self) -> Result<Vec<Found>, Failure>;
+
+    /// Creates a sandbox and starts it. After a failure, whatever it left behind
+    /// is listed as [`Condition::Incomplete`].
+    async fn create(&self, sandbox: &Spec) -> Result<(), Failure>;
+
+    /// Starts a stopped sandbox with its files as they were. Does nothing if it is
+    /// already running.
+    async fn start(&self, id: &str) -> Result<(), Failure>;
+
+    /// Ends everything running in a sandbox and keeps its files. Does nothing if it
+    /// is already stopped.
+    async fn stop(&self, id: &str) -> Result<(), Failure>;
+
+    /// Removes a sandbox and its files. Does nothing if there isn't one.
+    async fn delete(&self, id: &str) -> Result<(), Failure>;
+}
+
+/// A sandbox to create. Inside, programs run as an ordinary user without any way
+/// to reach the host or a network, and can't use more than this.
+#[derive(Clone, Debug)]
+pub struct Spec {
+    pub id: String,
+    pub owner: String,
+    pub machine: String,
+    pub image: String,
+    /// 1000 is one processor.
+    pub cpu_millis: u32,
+    pub memory_mb: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub owner: String,
+    pub machine: String,
+    pub condition: Condition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Condition {
+    /// Creating it was interrupted. It never ran, so nothing is lost with it.
+    Incomplete,
+    Running,
+    Stopped,
+}
+
+#[derive(Debug)]
+pub enum Failure {
+    /// In words to show the sandbox's owner.
+    Explained(String),
+    /// For the worker's log.
+    Unexpected(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Failure {
+    fn from(error: E) -> Self {
+        Self::Unexpected(error.into())
+    }
+}
