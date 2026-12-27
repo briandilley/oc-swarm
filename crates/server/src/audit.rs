@@ -54,7 +54,6 @@ actions! {
     MachineNetworkChanged "machine.network_changed" "Changed where a machine's sandboxes may connect"
     SandboxCreated "sandbox.created" "Created a sandbox"
     SandboxDeleted "sandbox.deleted" "Deleted a sandbox"
-    SessionDeleted "session.deleted" "Deleted a session"
     PersonAdded "person.added" "Added a person"
     PersonRemoved "person.removed" "Removed a person"
     LinkCreated "person.link_created" "Created a sign-in link"
@@ -89,7 +88,9 @@ impl Event {
     }
 }
 
-/// An event to record. Leave out secrets: administrators can read all of it.
+/// An event to record. Leave out secrets: administrators can read all of it. Also leave out
+/// that a session exists, which only its owner may know. That is why entries about sandboxes
+/// don't have their names: those of sessions would look different.
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
     action: Action,

@@ -16,10 +16,12 @@ using OpenCode on personal computers and a shared pool of machines. See the
   sign-on provider through OpenID Connect.
 - Prevent ordinary users from reading, changing, or using anyone else's files,
   sessions, agents, credentials, AI connections, or Git connections.
-- Limit an administrator's view of another user's work to operational details,
-  logs, and session transcripts. Audit these reads and redact known secrets.
-  Transcripts can contain source snippets. Provide no separate access to the
-  user's files or private settings.
+- Limit an administrator's view of another user's work to operational details and
+  logs. Audit these reads and redact known secrets. Provide no separate access to
+  the user's files or private settings.
+- Only a session's owner can read its transcript, or learn that the session exists.
+  Administrators can't, not even redacted or audited. Transcripts can contain source
+  snippets.
 - Administrators cannot start, resume, or retry work as another user, use another
   user's AI or Git connections, or reveal stored credentials through the application.
   The deployment trusts host administrators with root access.
@@ -54,7 +56,7 @@ using OpenCode on personal computers and a shared pool of machines. See the
   to handle those credentials.
 - Keep vault secrets out of Git, templates, exported settings, logs, and
   transcripts. Administrative access to the application grants no ability
-  to read them.
+  to read these secrets.
 - When a user disconnects a vault-managed Git or AI connection, immediately
   block new and queued tasks that depend on it and stop running tasks with
   access to its credential. Stop the whole sandbox if its processes share
@@ -272,7 +274,7 @@ using OpenCode on personal computers and a shared pool of machines. See the
   later visits to that machine.
 - Leave subscription credentials under Claude Code's control. Never collect,
   copy, synchronize, or proxy its tokens. Exclude the private terminal from
-  platform recording, admin transcripts, logs, and agent context. Isolate
+  platform recording, session transcripts, logs, and agent context. Isolate
   profiles from unrelated tasks and untrusted project code. A profile path
   alone does not enforce this isolation.
 - Keep Claude Max interactive only. Exclude it from delegation plans. Managed
@@ -376,7 +378,7 @@ for tested behavior, remaining risks and proposed validation steps.
 - Limit administrative MCP reads of other users' work to operational data:
   status, resource use, and sanitized failure categories. Keep raw errors,
   prompts, logs, transcripts, and tool output out of MCP responses. Use the
-  audited web interface to inspect permitted redacted records.
+  audited web interface to inspect redacted logs. Transcripts aren't there either.
 - Let users share MCP servers on their own device, such as Playwright and its
   browser, with their remote agents. The plugin runs the calls and the server
   relays them, so the device opens no ports and sandboxes stay offline.

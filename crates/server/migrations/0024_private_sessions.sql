@@ -13,3 +13,9 @@ WHERE NOT lost AND agent_id IS NOT NULL AND (stopping
             OR wanted = 'running'
                 AND (EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
                     OR EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id))));
+
+-- Only a session's owner may know that it exists, but administrators could tell from the audit
+-- log. Its entries about sandboxes have no names any more, or those of sessions would stand
+-- out. Deleting a session also deleted its sandbox, so that is what stays of such entries.
+UPDATE audit_events SET subject = NULL WHERE action IN ('sandbox.created', 'sandbox.deleted');
+UPDATE audit_events SET action = 'sandbox.deleted', subject = NULL WHERE action = 'session.deleted';

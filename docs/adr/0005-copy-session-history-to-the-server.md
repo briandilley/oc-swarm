@@ -14,6 +14,11 @@ expects, while users can read past sessions when a host is offline or lost.
 - The server's copy contains source snippets. Only the session's owner can list,
   read or delete it. Remove saved AI keys before keeping it, and include it in
   backups.
+- Administrators can't read any of it, not even redacted or with an entry in the
+  audit log. The project's owner confirmed this, instead of an earlier requirement.
+- Administrators can't tell that a session exists either. The audit log never says
+  so. It shows the sandbox of a session like any other, so its entries about sandboxes
+  leave out their names.
 - Deleting a session removes the server's copy at once and the host's copy when
   the host is connected. The server remembers what a host still has to delete.
 - Uncommitted files stay on the host. This copies conversation history only.

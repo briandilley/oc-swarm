@@ -2592,14 +2592,18 @@ async fn deleting_a_session_removes_every_copy() {
     timeout(Duration::from_secs(40), empty).await.unwrap();
     assert_eq!(place.home.riley.json("/sessions").await, json!([]));
 
-    // Administrators learn that it happened, and nothing about what was in there.
+    // Administrators only see sandboxes that look like any other.
+    let own = place.home.create("Riley's own").await;
+    done(place.home.riley.delete(&own).await).await;
     let events = audit(&place.home.alex).await;
-    let deleted: Vec<_> = events
-        .iter()
-        .filter(|event| event[1] == "Deleted a session")
-        .collect();
-    let expected = ["riley", "Deleted a session", "", "Machine Linux containers"];
-    assert_eq!(deleted, [&expected, &expected, &expected]);
+    let log = format!("{events:?}").to_lowercase();
+    assert!(!log.contains("session") && !log.contains("own"), "{log}");
+    let machine = "Machine Linux containers";
+    for what in ["Created a sandbox", "Deleted a sandbox"] {
+        let events = events.iter().filter(|event| event[1] == what);
+        let events: Vec<_> = events.collect();
+        assert_eq!(events, [&["riley", what, "", machine]; 4]);
+    }
 }
 
 #[tokio::test]

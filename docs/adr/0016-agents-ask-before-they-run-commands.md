@@ -12,7 +12,8 @@ an answer in one session would count in all others.
 ## Consequences
 
 - Only the session's owner can answer, in a browser or on a device they approved.
-  Administrators can't, and can't tell that the session exists.
+  Administrators can't, and can't tell that the session exists, as in
+  [ADR 0005](0005-copy-session-history-to-the-server.md).
 - The web page and OpenCode show the whole command as the agent wrote it, with hidden
   characters made visible. One that is too long to show is refused, never cut.
 - Subagents ask too, in the session that the owner sees.

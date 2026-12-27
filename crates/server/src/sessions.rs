@@ -13,14 +13,13 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::{Agents, Changes, KeyHolder, Update, drop_prompts, lock_session},
-    audit::{Action, Entry},
     hosts::{Hosts, lock_host_of_machine},
     identity::SignedIn,
     name::Name,
     people::lock_owner,
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
-    sandboxes::{Denied, Sandboxes, want},
+    sandboxes::{Denied, Sandboxes, delete_in},
 };
 
 /// What an agent daemon may use.
@@ -818,15 +817,15 @@ impl Sessions {
         .bind(id)
         .execute(&mut *change)
         .await?;
-        let deleted: Option<(Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
+        let deleted: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
             "DELETE FROM sessions WHERE id = $1 AND owner_id = $2
-             RETURNING agent_id, sandbox_id, machine_name",
+             RETURNING agent_id, sandbox_id",
         )
         .bind(id)
         .bind(by.user_id)
         .fetch_optional(&mut *change)
         .await?;
-        let Some((agent, sandbox, machine)) = deleted else {
+        let Some((agent, sandbox)) = deleted else {
             return Ok(false);
         };
         if let Some(agent) = agent {
@@ -855,15 +854,9 @@ impl Sessions {
                 .fetch_optional(&mut *change)
                 .await?;
             if shared.is_none() {
-                want(&mut change, sandbox, "deleted").await?;
+                delete_in(&mut change, by, sandbox).await?;
             }
         }
-        // Without its title, which says what it was about.
-        Entry::new(Action::SessionDeleted)
-            .by(&by.username)
-            .detail(&format!("Machine {machine}"))
-            .record(&mut *change)
-            .await?;
         change.commit().await?;
         self.clones.stop(id);
         self.agents.forget(id);

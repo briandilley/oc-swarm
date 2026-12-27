@@ -276,7 +276,6 @@ impl Sandboxes {
         };
         Entry::new(Action::SandboxCreated)
             .by(&by.username)
-            .about(name.as_str())
             .detail(&format!("Machine {}", machine.name))
             .record(&mut *change)
             .await?;
@@ -407,18 +406,11 @@ impl Sandboxes {
     pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
         lock_host_of(&mut change, id).await?;
-        let Some(found) = lock(&mut change, by, id).await? else {
+        let Some(host) = delete_in(&mut change, by, id).await? else {
             return Ok(false);
         };
-        want(&mut change, id, "deleted").await?;
-        Entry::new(Action::SandboxDeleted)
-            .by(&by.username)
-            .about(&found.name)
-            .detail(&format!("Machine {}", found.machine_name))
-            .record(&mut *change)
-            .await?;
         change.commit().await?;
-        self.hosts.sync(found.host_id);
+        self.hosts.sync(host);
         Ok(true)
     }
 
@@ -530,7 +522,6 @@ impl Sandboxes {
 
 #[derive(sqlx::FromRow)]
 struct Found {
-    name: String,
     machine_id: Uuid,
     machine_name: String,
     host_id: Uuid,
@@ -562,7 +553,7 @@ async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<
 /// Finds one of the person's own sandboxes, unless it is already being deleted.
 async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Found>> {
     sqlx::query_as(
-        "SELECT s.name, machine_id, m.name AS machine_name, host_id, wanted,
+        "SELECT machine_id, m.name AS machine_name, host_id, wanted,
              s.cpu_millis, s.memory_mb
          FROM sandboxes s JOIN machines m ON m.id = machine_id
          WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR UPDATE OF s",
@@ -573,7 +564,26 @@ async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Resul
     .await
 }
 
-pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
+/// As part of a change that has locked the host. Returns that host, to tell it afterward, or
+/// nothing if there is no such sandbox or it is already being deleted.
+pub async fn delete_in(
+    change: &mut PgConnection,
+    by: &SignedIn,
+    id: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    let Some(found) = lock(change, by, id).await? else {
+        return Ok(None);
+    };
+    want(change, id, "deleted").await?;
+    Entry::new(Action::SandboxDeleted)
+        .by(&by.username)
+        .detail(&format!("Machine {}", found.machine_name))
+        .record(change)
+        .await?;
+    Ok(Some(found.host_id))
+}
+
+async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = ''
          WHERE id = $1",

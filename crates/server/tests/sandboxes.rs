@@ -77,8 +77,8 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
     let changed = "Changed how a machine runs sandboxes";
     let expected = [
         ["alex", changed, "Linux containers", settings],
-        ["riley", "Created a sandbox", "Tests", machine],
-        ["riley", "Deleted a sandbox", "Tests", machine],
+        ["riley", "Created a sandbox", "", machine],
+        ["riley", "Deleted a sandbox", "", machine],
     ];
     assert_eq!(about, expected);
 }
