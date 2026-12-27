@@ -13,7 +13,7 @@ use swarm_protocol::{
         entry::Kind, helper_reply::Body, helper_request::Body as Request,
     },
 };
-use swarm_worker::backend::Backend;
+use swarm_worker::backend::{Backend, Spec};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::{Instant, sleep},
@@ -29,6 +29,10 @@ impl Sandbox {
     async fn new() -> Self {
         let sandboxes = TestSandboxes::new();
         let sandbox = sandboxes.spec();
+        Self::with(sandboxes, sandbox).await
+    }
+
+    async fn with(sandboxes: TestSandboxes, sandbox: Spec) -> Self {
         sandboxes.backend.create(&sandbox).await.unwrap();
         let helper = Helper::connect(&*sandboxes.backend, &sandbox.id).await;
         Self {
@@ -203,6 +207,35 @@ async fn canceling_ends_everything_a_command_started() {
     drop(command);
     sandbox.wait_until_quiet().await;
     assert_eq!(sandbox.inside("cat /tmp/result").await, "cleaned");
+}
+
+#[tokio::test]
+async fn running_out_of_memory_ends_the_command_and_not_the_helper() {
+    if on_qemu() {
+        // Files like those below get at most half of the memory there.
+        return;
+    }
+    let sandboxes = TestSandboxes::new();
+    // No more than fits into the files below.
+    let small = Spec {
+        memory_mb: 64,
+        ..sandboxes.spec()
+    };
+    let sandbox = Sandbox::with(sandboxes, small).await;
+    for _ in 0..3 {
+        // The helper goes on with this. Another command may be the one that Linux ends.
+        let mut other = sandbox.helper.ask(write("other")).await;
+        send_part(&mut other, b"un", false).await;
+        // This file takes memory that belongs to no process, and is gone once `cat` is. That is
+        // smaller than the helper.
+        let fill = "exec 3>/dev/shm/full; rm /dev/shm/full; exec cat /dev/zero >&3";
+        let (_, errors, code) = sandbox.helper.shell(fill).await;
+        let reason = "The sandbox ran out of memory, so Linux ended this command.\n";
+        assert_eq!((errors.as_str(), code), (reason, 137));
+        send_part(&mut other, b"harmed", true).await;
+        assert!(matches!(reply(&mut other).await, Some(Body::Done(_))));
+        assert_eq!(sandbox.read("other").await, b"unharmed");
+    }
 }
 
 #[tokio::test]

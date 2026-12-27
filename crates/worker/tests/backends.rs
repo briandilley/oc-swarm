@@ -5,7 +5,8 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use support::{Helper, IMAGE, TestDocker, TestQemu, spec};
+use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
+use swarm_protocol::v1::helper_reply::Body;
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Found},
     qemu::image,
@@ -43,6 +44,23 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         .shell("echo needle > file && /.swarm/rg needle")
         .await;
     assert_eq!(search.0, "file:needle\n");
+
+    // Linux ends commands before what looks after them, if the memory runs out.
+    let marks = "cat /proc/self/oom_score_adj; sleep 1; cat /proc/$PPID/oom_score_adj; \
+        cat /proc/$(pgrep -f '[h]elper serve')/oom_score_adj; (cat /proc/self/oom_score_adj)";
+    assert_eq!(helper.shell(marks).await.0, "200\n0\n0\n200\n");
+    // Nobody hears that a command ended while it still runs, even without a supervisor.
+    let script = "sleep 1001 & setsid sleep 1002 & echo ready; sleep 1003; true";
+    let mut command = helper.start(script).await;
+    assert_eq!(
+        reply(&mut command).await,
+        Some(Body::Stdout("ready\n".into()))
+    );
+    helper
+        .shell("pkill -9 -f '^/proc/self/exe supervise .*sleep 1001'")
+        .await;
+    assert_eq!(reply(&mut command).await, Some(Body::Exit(137)));
+    assert_eq!(helper.shell("ps -o args | grep '^sleep'").await.0, "");
 
     let activity = async |id: &str| *backend.activity().await.unwrap().get(id).unwrap();
     let before = activity(id).await.unwrap();

@@ -51,6 +51,11 @@ const MOST_LEFT: usize = 2 * 1024 * 1024;
 /// How much input may wait for a command that doesn't read it.
 const MOST_WAITING: usize = 4 * 1024 * 1024;
 pub const SUPERVISE: &str = "supervise";
+/// How much sooner Linux ends a command than the helper, in thousandths of all memory.
+const SOONER: i32 = 200;
+/// What a shell reports for a command that was killed.
+const KILLED: i32 = 137;
+const OUT_OF_MEMORY: &str = "The sandbox ran out of memory, so Linux ended this command.\n";
 
 pub async fn run(
     run: Run,
@@ -70,6 +75,7 @@ pub async fn run(
     let (stdout, mut output) = pipe().map_err(cant_start)?;
     let (stderr, mut errors) = pipe().map_err(cant_start)?;
     let input = run.input.then(pipe).transpose().map_err(cant_start)?;
+    let killed_before = killed_for_memory();
     let (input, reader) = input.unzip();
     // Its supervisor gets everything through this. It must not look for anything in this
     // process, because that may belong to the next command by then.
@@ -94,7 +100,8 @@ pub async fn run(
     let work = async {
         let (mut stdout, mut stderr) = (vec![0; 32 * 1024], vec![0; 32 * 1024]);
         let (mut output_open, mut errors_open) = (true, true);
-        let mut code = [0; 4];
+        let mut number = [0; 4];
+        let mut command = None;
         let code = loop {
             tokio::select! {
                 read = output.read(&mut stdout), if output_open => {
@@ -111,13 +118,22 @@ pub async fn run(
                         replies.send(Body::Stderr(stderr[..length].into())).await?;
                     }
                 }
-                // The supervisor says how the command ended, and may stay longer than that.
-                read = control.read_exact(&mut code) => {
-                    if read.is_ok() {
-                        break i32::from_ne_bytes(code);
+                // The supervisor says which process the command is, and later how it ended. It
+                // may stay longer than that.
+                read = control.read_exact(&mut number) => {
+                    let number = i32::from_ne_bytes(number);
+                    if read.is_ok() && command.is_some() {
+                        break number;
                     }
-                    // It said nothing, so something else ended it.
+                    if read.is_ok() {
+                        command = Some(number);
+                        continue;
+                    }
+                    // Something else ended the supervisor, and its command may go on.
                     let status = supervisor.wait().await.map_err(cant_start)?;
+                    if let Some(command) = command.and_then(Pid::from_raw) {
+                        end_unsupervised(command).await;
+                    }
                     let failed = status.code().filter(|code| *code != 0);
                     break failed.unwrap_or(128 + status.signal().unwrap_or_default());
                 }
@@ -126,6 +142,9 @@ pub async fn run(
         // Anything it left running may keep these open, so don't wait for the end.
         send_rest(&output, &mut stdout, Body::Stdout, replies).await?;
         send_rest(&errors, &mut stderr, Body::Stderr, replies).await?;
+        if code == KILLED && killed_for_memory() > killed_before {
+            replies.send(Body::Stderr(OUT_OF_MEMORY.into())).await?;
+        }
         Ok(Body::Exit(code))
     };
     tokio::select! {
@@ -176,6 +195,38 @@ async fn pass_input(from: &mut ReadHalf<Stream>, input: Option<Sender>) -> Stop 
         () = write => {}
     }
     Stop::Canceled
+}
+
+/// Starts something that Linux ends before the helper and its supervisors if the sandbox runs
+/// out of memory. Without this, it could end the helper, and with it all other commands,
+/// because what many new files take up belongs to no process. A process passes this on to those
+/// it starts. It can also undo it, but only harms its own sandbox with that.
+fn sooner<T>(start: impl FnOnce() -> T) -> T {
+    const PLACE: &str = "/proc/self/oom_score_adj";
+    let own = fs::read_to_string(PLACE).unwrap_or_default();
+    let own: i32 = own.trim().parse().unwrap_or_default();
+    // Starting it matters more, so this may fail.
+    let _ = fs::write(PLACE, (own + SOONER).min(1000).to_string());
+    let started = start();
+    let _ = fs::write(PLACE, own.to_string());
+    started
+}
+
+/// How often Linux ended something in this sandbox for lack of memory.
+fn killed_for_memory() -> u64 {
+    // For containers, in both versions of cgroups, and for a virtual machine. In a container,
+    // the last one counts for the whole host.
+    let places = [
+        "/sys/fs/cgroup/memory.events",
+        "/sys/fs/cgroup/memory/memory.oom_control",
+        "/proc/vmstat",
+    ];
+    let mut counts = places.iter().filter_map(|place| {
+        let all = fs::read_to_string(place).ok()?;
+        let count = all.lines().find_map(|line| line.strip_prefix("oom_kill "));
+        count?.trim().parse().ok()
+    });
+    counts.next().unwrap_or_default()
 }
 
 async fn send_rest(
@@ -243,15 +294,21 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     let input = receive_file(&control)?;
     control.set_nonblocking(true)?;
     let mut until_canceled = tokio::net::UnixStream::from_std(control.try_clone()?)?;
-    // Never has to wait, because nothing else is said.
-    let say = |code: i32| (&control).write_all(&code.to_ne_bytes());
-    let started = std::process::Command::new(program)
+    // Never has to wait, because it only says two numbers.
+    let say = |number: i32| (&control).write_all(&number.to_ne_bytes());
+    let mut command = std::process::Command::new(program);
+    command
         .args(arguments)
         .stdin(input.map_or_else(Stdio::null, Stdio::from))
-        .process_group(0)
-        .spawn();
+        .process_group(0);
+    let started = sooner(|| command.spawn());
     let main = match started {
-        Ok(child) => Pid::from_child(&child),
+        Ok(child) => {
+            let main = Pid::from_child(&child);
+            // Whoever asked may have left already. Then this still has to end the command.
+            let _ = say(main.as_raw_nonzero().get());
+            main
+        }
         Err(error) => {
             let missing = error.kind() == ErrorKind::NotFound;
             let reason = if missing {
@@ -261,6 +318,7 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
             };
             let message = format!("{}: {reason}\n", program.display());
             let _ = io::stderr().write_all(message.as_bytes());
+            let _ = say(0);
             // The same codes as a shell.
             return say(if missing { 127 } else { 126 });
         }
@@ -359,30 +417,66 @@ fn processes() -> impl Iterator<Item = Pid> {
     all.filter_map(|process| Pid::from_raw(process.file_name().to_str()?.parse().ok()?))
 }
 
-/// Signals every process that descends from this one.
-pub fn signal_all(signal: Signal) {
-    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
-    for process in processes() {
-        let id = process.as_raw_nonzero().get();
-        if let Some(parent) = parent(id) {
-            children.entry(parent).or_default().push(id);
+/// Ends a command that lost its supervisor, before anyone hears that it ended. Nothing adopts
+/// what it starts any more, so this finds only its descendants and its own group.
+async fn end_unsupervised(command: Pid) {
+    let mut found = HashSet::new();
+    // First stops them all, because those whose parent has ended can't be found.
+    loop {
+        let mut all = descendants(command);
+        let id = command.as_raw_nonzero().get();
+        all.extend(processes().filter(|process| {
+            let group = |(_, group)| group == id;
+            parent_and_group(process.as_raw_nonzero().get()).is_some_and(group)
+        }));
+        let before = found.len();
+        for process in all {
+            if found.insert(process) {
+                let _ = kill_process(process, Signal::STOP);
+            }
+        }
+        if found.len() == before {
+            break;
         }
     }
-    let mut next = vec![getpid().as_raw_nonzero().get()];
-    while let Some(parent) = next.pop() {
-        for id in children.remove(&parent).unwrap_or_default() {
-            if let Some(process) = Pid::from_raw(id) {
-                let _ = kill_process(process, signal);
-            }
-            next.push(id);
-        }
+    let deadline = Instant::now() + GRACE;
+    // Fails for those that are gone.
+    while !found.is_empty() && Instant::now() < deadline {
+        found.retain(|process| kill_process(*process, Signal::KILL).is_ok());
+        sleep(Duration::from_millis(10)).await;
     }
 }
 
-fn parent(process: i32) -> Option<i32> {
+/// Signals every process that descends from this one.
+pub fn signal_all(signal: Signal) {
+    for process in descendants(getpid()) {
+        let _ = kill_process(process, signal);
+    }
+}
+
+fn descendants(of: Pid) -> Vec<Pid> {
+    let mut children: HashMap<i32, Vec<Pid>> = HashMap::new();
+    for process in processes() {
+        if let Some((parent, _)) = parent_and_group(process.as_raw_nonzero().get()) {
+            children.entry(parent).or_default().push(process);
+        }
+    }
+    let mut found = Vec::new();
+    let mut next = vec![of];
+    while let Some(parent) = next.pop() {
+        let id = parent.as_raw_nonzero().get();
+        let children = children.remove(&id).unwrap_or_default();
+        found.extend(&children);
+        next.extend(children);
+    }
+    found
+}
+
+fn parent_and_group(process: i32) -> Option<(i32, i32)> {
     // The name comes first, in parentheses, and may itself contain anything.
     let status = fs::read(format!("/proc/{process}/stat")).ok()?;
     let status = String::from_utf8_lossy(&status);
     let (_, fields) = status.rsplit_once(')')?;
-    fields.split_whitespace().nth(1)?.parse().ok()
+    let mut fields = fields.split_whitespace().skip(1);
+    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
 }
