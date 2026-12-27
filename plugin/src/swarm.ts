@@ -4,6 +4,7 @@ import { hostname } from "node:os"
 import { createSignal } from "solid-js"
 
 import { type Account, forget, load, prepare, save } from "./account.ts"
+import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import type { Answer } from "./conversation.ts"
 import { Link, Pace } from "./link.ts"
@@ -53,6 +54,8 @@ const OFTEN = 5_000
 const SELDOM = 60_000
 /** The same while the person waits for something. */
 const LONGEST_WAIT = 15_000
+/** How often to look for machines that the person could set up. */
+const MACHINES_EVERY = 60_000
 
 const NOT_SENT = "The connection was lost before this was sent. Press enter to send it."
 const NOT_ANSWERED = "The connection was lost before your answer arrived, so the agent still waits for it."
@@ -63,12 +66,14 @@ const NEVER_ARRIVED = 499
 export const choiceIn = (session: string) => `${session} connection`
 
 const LOOKING = "Looking at your local repository…"
-const EMPTY_SANDBOX: Repository = { address: "", branch: "" }
+const EMPTY_FOLDER: Repository = { address: "", branch: "" }
 
 /** What the person chose for a session that has no prompt yet. Without a repository, it
- * starts with an empty sandbox. */
+ * starts with an empty folder. */
 export type Draft = {
   machine: Machine
+  /** Their own one there. */
+  sandbox: string
   connection: Choice
   model: string
   repository: Repository | undefined
@@ -128,6 +133,8 @@ export class Swarm {
   private settledTimes = 0
   /** Whether the person heard that something needs an update. */
   private toldUpdate = false
+  /** The machines that the person set up or was told about, also by an earlier OpenCode. */
+  private seen?: ReturnType<typeof seenIn>
 
   constructor(context: Context) {
     this.context = context
@@ -153,6 +160,7 @@ export class Swarm {
       renderer.off("focus", hurry)
     })
     this.link.watchClock(this.stopped.signal)
+    this.seen = seenIn(this.context)
     void this.watch()
   }
 
@@ -174,14 +182,14 @@ export class Swarm {
       // Meanwhile, because it may take a moment.
       const looking = this.lookHere()
       const earlier = await this.patiently(this.ask(sessions))
-      const machine = await this.chooseMachine(earlier)
-      const connection = machine && (await this.chooseConnection(earlier, machine.id))
+      const place = await this.choosePlace(earlier)
+      const connection = place && (await this.chooseConnection(earlier, place.machine.id))
       const model = connection && (await this.chooseModel(connection, earlier))
-      if (!machine || !connection || !model) return
+      if (!place || !connection || !model) return
       const local = await this.patiently(looking, LOOKING)
-      const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_SANDBOX
+      const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
       if (!repository) return
-      this.setDraft({ machine, connection, model, local, repository: repository.address ? repository : undefined })
+      this.setDraft({ ...place, connection, model, local, repository: repository.address ? repository : undefined })
       this.show("new")
     })
 
@@ -222,8 +230,9 @@ export class Swarm {
     })
 
   /** Starts the session that was prepared, and shows it. */
-  async begin({ machine, connection, model, repository }: Draft, text: string) {
-    const asked: Omit<NewSession, "promptId"> = { machineId: machine.id, aiConnectionId: connection.id, model, text }
+  async begin({ machine, sandbox, connection, model, repository }: Draft, text: string) {
+    const place = { machineId: machine.id, sandboxId: sandbox }
+    const asked: Omit<NewSession, "promptId"> = { ...place, aiConnectionId: connection.id, model, text }
     if (repository) Object.assign(asked, { repository: repository.address, branch: repository.branch })
     // Sending it twice must not start two agents.
     const promptId = this.idFor("", JSON.stringify(asked))
@@ -388,14 +397,16 @@ export class Swarm {
   }
 
   /**
-   * Notices when an agent waits for the person, also while they work locally. Asks for one
-   * small list at a time. Nobody asked for this, so it doesn't say when the server is away.
+   * Notices when an agent waits for the person, also while they work locally, and when there
+   * is a machine to set up. Asks for one small list at a time. Nobody asked for this, so it
+   * doesn't say when the server is away.
    */
   async watch() {
     const { signal } = this.stopped
     const pace = new Pace(this.link, OFTEN, SELDOM)
     let worked = true
     let refused = ""
+    let nextMachines = 0
     while (!signal.aborted) {
       // First, so that OpenCode can start.
       await pace.rest(worked, signal)
@@ -416,7 +427,13 @@ export class Swarm {
         refused = account.token
         this.setAsking([])
         worked = true
+        continue
       }
+      if (Date.now() < nextMachines) continue
+      nextMachines = Date.now() + MACHINES_EVERY
+      // Later is soon enough if this fails. It mustn't delay the questions of agents.
+      const all = this.request(account, (access) => machines(access, signal))
+      await all.then((all) => this.tellMachines(all)).catch(() => {})
     }
   }
 
@@ -440,6 +457,23 @@ export class Swarm {
       message: `${titleOf(first)} needs your answer`,
       notification: { when: "blurred" },
       sound: { name: "permission", when: seen ? "blurred" : "always" },
+    })
+  }
+
+  /** Says once for each machine that the person can set it up. */
+  private async tellMachines(all: Machine[]) {
+    if (!this.seen) return
+    const [seen, change] = this.seen
+    const isNew = ({ id, personal, unavailable }: Machine) => !personal.length && !unavailable && !seen.ids.includes(id)
+    const fresh = all.filter(isNew)
+    const ids = all.filter(({ id, personal }) => personal.length || seen.ids.includes(id)).map(({ id }) => id)
+    ids.push(...fresh.map(({ id }) => id))
+    // Someone who loses a machine and gets it back hears of it again.
+    if (ids.join() !== seen.ids.join()) await change((draft) => void (draft.ids = ids))
+    if (!fresh.length) return
+    this.context.ui.toast.show({
+      title: fresh.length === 1 ? "You can use another machine" : "You can use more machines",
+      message: `Set up ${fresh.map(({ name }) => name).join(", ")} once to have agents work there. Run /swarm-new to do that.`,
     })
   }
 
@@ -530,28 +564,52 @@ export class Swarm {
     if (router.current().type !== "session" || !panel.open(SESSIONS)) this.show(SESSIONS)
   }
 
-  private async chooseMachine(earlier: Session[]) {
+  /** Has the person choose one of their own sandboxes, or set up a machine to get one. */
+  private async choosePlace(earlier: Session[]): Promise<Pick<Draft, "machine" | "sandbox"> | undefined> {
     for (;;) {
       const all = await this.patiently(this.ask(machines))
       if (!all.length) {
         await this.tell("No machines yet", "You can't use any machine yet. Ask an administrator to add you to one.")
         return
       }
-      const usable = all.filter(({ unavailable }) => !unavailable)
-      const chosen = await this.context.ui.dialog.select({
+      const places = all.flatMap((machine) => machine.personal.map((sandbox) => ({ machine, ...sandbox })))
+      const others = all.filter(({ personal }) => !personal.length)
+      const possible = others.filter(({ unavailable }) => !unavailable)
+      if (!places.length && possible.length) return void (await this.setUp(possible))
+      const usable = places.filter(({ unavailable }) => !unavailable)
+      const chosen = await this.context.ui.dialog.select<{ machine: Machine; id?: string; unavailable: string | null }>({
         title: "Where should the agent work?",
         placeholder: "Search machines",
-        current: usable.find(({ id }) => id === earlier[0]?.machineId) ?? usable[0],
-        options: all.map((machine) => ({
-          title: machine.name,
-          value: machine,
-          description: SYSTEMS[machine.system] ?? machine.system,
-          footer: machine.unavailable && machine.state === "online" ? "Can't be used" : (STATES[machine.state] ?? machine.state),
+        current: usable.find(({ machine }) => machine.id === earlier[0]?.machineId) ?? usable[0],
+        options: [...places, ...others.map((machine) => ({ machine, unavailable: machine.unavailable }))].map((place) => ({
+          title: "id" in place ? place.machine.name : `Set up ${place.machine.name}`,
+          value: place,
+          description: SYSTEMS[place.machine.system] ?? place.machine.system,
+          footer: footerOf(place),
         })),
       })
-      if (!chosen?.unavailable) return chosen
-      await this.tell(`${chosen.name} can't be used`, chosen.unavailable)
+      if (!chosen) return
+      const { machine, id, unavailable } = chosen
+      if (unavailable) await this.tell(`${machine.name} can't be used`, unavailable)
+      else if (id) return { machine, sandbox: id }
+      else return void (await this.setUp([machine]))
     }
+  }
+
+  /** Has the person do that on the web page, where they see what it means. */
+  private async setUp(all: Machine[]) {
+    const [machine, ...more] = all
+    if (!machine) return
+    const page = more.length ? this.server : `${this.server}/machines/${encodeURIComponent(machine.id)}`
+    const open = await this.context.ui.dialog.confirm({
+      title: more.length ? "Set up a machine first" : `Set up ${machine.name} first`,
+      message:
+        "You get a sandbox there that stays, and your sessions work in it. You only do that once, on this page:\n\n" +
+        `${page}\n\nThen run /swarm-new again.`,
+      label: { confirm: "Open in browser", cancel: "Cancel" },
+    })
+    if (open && !(await openInBrowser(page)))
+      await this.tell("The browser didn't open", `Open ${page} yourself, and set up a machine there. Then run /swarm-new again.`)
   }
 
   private async chooseConnection(earlier: Session[], machine: string | null, except?: string | null) {
@@ -613,7 +671,7 @@ export class Swarm {
     return localRepository(directory, this.stopped.signal)
   }
 
-  /** Has no address if the person wants an empty sandbox. */
+  /** Has no address if the person wants an empty folder. */
   private async chooseRepository(local: Local | undefined, now?: Repository): Promise<Repository | undefined> {
     const { dialog } = this.context.ui
     const here = local?.repository
@@ -624,7 +682,7 @@ export class Swarm {
       options: [
         ...(here ? [{ title: "This repository", value: here, description: here.address.replace("https://", "") }] : []),
         { title: "Another repository or branch", value: other },
-        { title: "An empty sandbox", value: EMPTY_SANDBOX },
+        { title: "An empty folder", value: EMPTY_FOLDER },
       ],
     })
     if (chosen !== other) return chosen
@@ -826,6 +884,11 @@ export class Swarm {
     }
   }
 }
+
+const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { ids: [] as string[] } })
+
+const footerOf = ({ machine: { state }, unavailable }: { machine: Machine; unavailable: string | null }) =>
+  unavailable && state === "online" ? "Can't be used" : (STATES[state] ?? state)
 
 /** Says which repository and branch. */
 export const placeOf = ({ address, branch }: Repository) => (branch ? `${address}, branch ${branch}` : address)

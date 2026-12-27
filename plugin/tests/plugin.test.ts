@@ -95,6 +95,9 @@ async function askForCode(terminal: Terminal, server = swarm.url) {
   return code
 }
 
+/** The personal sandboxes of someone who set up a machine. */
+const MINE = [{ id: "s", unavailable: null }]
+
 /** A server that does what a test needs at the right moment. */
 const standIn = (handle: RequestListener) =>
   createWebServer((request, response) => {
@@ -138,6 +141,7 @@ before(async () => {
   machine = machines.find(({ name }: { name: string }) => name === "Linux containers").id
   const sandboxes = swarm.sandboxes("alpine:3.20")
   await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes })
+  await alex("POST", `/machines/${machine}/set-up`)
   // Riley uses the same machine.
   const { id: other } = await alex("POST", "/people", { username: "riley" })
   const { link } = await alex("POST", `/people/${other}/link`)
@@ -374,7 +378,7 @@ test("Alex works with a remote agent next to local work", async () => {
   // Someone without a connection learns what to do.
   await terminal.command("/swarm-new")
   await terminal.shows(/Linux containers Linux Online/)
-  await terminal.shows(/Not set up Linux Can't be used/)
+  await terminal.shows(/Set up Not set up Linux Can't be used/)
   await terminal.shows(/Windows VMs Windows Offline/)
   assert.doesNotMatch(terminal.text(), /Not for Alex/)
   await terminal.capture("machines")
@@ -406,6 +410,8 @@ test("Alex works with a remote agent next to local work", async () => {
   await terminal.shows("You can still type a model's name.")
   await terminal.command("test-model")
   await terminal.shows("New remote session")
+  await terminal.shows("Your sessions on this machine share one sandbox.")
+  await terminal.shows(`start a session with a new sandbox on ${swarm.url}/sessions/new.`)
   await terminal.type("$ uname; echo from-the-sandbox")
   await terminal.type("\n")
   await terminal.type("This is **Linux** ... and `all` is done")
@@ -1313,6 +1319,7 @@ test("an old question stays within reach, and an answer that is too late says so
   const answers: unknown[] = []
   const server = standIn(async (request, response) => {
     const path = request.url!.replace("/api/device", "")
+    if (path === "/machines") return response.end("[]")
     if (path === "/questions")
       return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "Long work", machineName: "Somewhere" }]))
     if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
@@ -1380,6 +1387,7 @@ test("only a deliberate answer counts, for the question on the screen", async ()
   let arrive = () => {}
   const server = standIn(async (request, response) => {
     const path = request.url!.replace("/api/device", "")
+    if (path === "/machines") return response.end("[]")
     if (path === "/questions")
       return response.end(
         JSON.stringify(["one", "two"].map((id) => ({ id, sessionId: "s", title: "Two things", machineName: "Somewhere" }))),
@@ -1470,13 +1478,108 @@ test("only a deliberate answer counts, for the question on the screen", async ()
   }
 })
 
+test("Alex hears of a machine once, sets it up on the web page and works there", async () => {
+  await work()
+  const [{ id: person }] = (await alex("GET", "/people")).filter((one: { username: string }) => one.username === "alex")
+  const [{ id: host }] = (await alex("GET", "/hosts")).filter((one: { name: string }) => one.name === "Home server")
+  await alex("POST", `/hosts/${host}/machines`, { name: "Spare", system: "linux" })
+  const { machines } = await alex("GET", `/hosts/${host}`)
+  const spare = machines.find(({ name }: { name: string }) => name === "Spare").id
+  const settings = `/hosts/${host}/machines/${spare}`
+  await alex("PATCH", settings, { sandboxes: swarm.sandboxes("alpine:3.20") })
+  await alex("PUT", `${settings}/access/person-${person}`)
+  try {
+    let terminal = await laptop.opencode()
+    await signIn(terminal)
+    // Its lines stand next to those of the page.
+    await terminal.shows("You can use another machine")
+    await terminal.shows("Set up Spare once")
+    await terminal.capture("machine-to-set-up")
+    await terminal.escape()
+    await terminal.command("/swarm-new")
+    await terminal.shows(/Linux containers Linux Online/)
+    await terminal.shows(/Set up Spare Linux Online/)
+    await terminal.type("Spare")
+    await terminal.enter()
+    await terminal.shows("Set up Spare first")
+    await terminal.capture("set-up")
+    assert.deepEqual(await laptop.opened(), [])
+    await terminal.enter()
+    await terminal.hides("Set up Spare first")
+    assert.deepEqual(await laptop.opened(), [`${swarm.url}/machines/${spare}`])
+
+    const { id: sandboxId } = await alex("POST", `/machines/${spare}/set-up`)
+    await terminal.command("/swarm-new")
+    await terminal.shows(/ Spare Linux Online/)
+    assert.doesNotMatch(terminal.line(), /Set up Spare Linux/)
+    await terminal.type("Spare")
+    await terminal.enter()
+    await terminal.shows("Which AI connection should it use? ")
+    await terminal.command("Work")
+    await terminal.shows("You can still type a model's name.")
+    await terminal.type("\x15")
+    await terminal.command("test-model")
+    await terminal.shows(/Machine Spare/)
+    await terminal.command("In my own sandbox")
+    await terminal.shows(/● Ready/, 90_000)
+    const [{ id }] = await alex("GET", "/sessions")
+    assert.equal((await look(id)).sandboxId, sandboxId)
+    await terminal.close()
+
+    // Once is enough, also after a restart.
+    terminal = await laptop.opencode()
+    await terminal.neverShows("Set up Spare", sleep(8_000))
+    await terminal.close()
+    await alex("DELETE", `/sandboxes/${sandboxId}`)
+  } finally {
+    await alex("DELETE", `${settings}/access/person-${person}`)
+  }
+})
+
+test("someone without any machine set up learns what to do, also without a browser", async () => {
+  const machine = { id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: [] }
+  const all: object[] = [machine]
+  const server = standIn((request, response) => {
+    response.end(JSON.stringify(request.url === "/api/device/machines" ? all : []))
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const { port } = server.address() as AddressInfo
+  const noBrowser = join(laptop.home, "no-browser")
+  try {
+    await signedInTo(port)
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm-new")
+    await terminal.shows("Set up Somewhere first")
+    await terminal.escape()
+    all.push({ ...machine, id: "other", name: "Elsewhere" })
+    await terminal.command("/swarm-new")
+    await terminal.shows("Set up a machine first")
+    await terminal.enter()
+    await terminal.hides("Set up a machine first")
+    assert.deepEqual(await laptop.opened(), [`http://127.0.0.1:${port}/`])
+
+    // Such as over SSH.
+    await writeFile(noBrowser, "")
+    await terminal.command("/swarm-new")
+    await terminal.shows("Set up a machine first")
+    await terminal.enter()
+    await terminal.shows("The browser didn't open")
+    await terminal.shows(`Open http://127.0.0.1:${port} yourself`)
+    await terminal.close()
+  } finally {
+    await rm(noBrowser, { force: true })
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("a model comes from the list, and a lost answer doesn't start two agents", async () => {
   // What the real server only does with a real AI service, or when a connection breaks.
   const asked: { promptId: string }[] = []
   const looked: string[] = []
   const answers: Record<string, unknown> = {
     "/sessions": [],
-    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null }],
+    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
     "/ai-connections": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "small-1", name: "Small" }, { id: "large-1", name: "Large" }],
   }
@@ -1514,7 +1617,7 @@ test("a model comes from the list, and a lost answer doesn't start two agents", 
     // What was typed is still there, and nothing was sent again by itself.
     await terminal.shows("Do it once")
     const [{ promptId, ...first }] = asked as [{ promptId: string }]
-    assert.deepEqual(first, { machineId: "m", aiConnectionId: "a", model: "large-1", text: "Do it once" })
+    assert.deepEqual(first, { machineId: "m", sandboxId: "s", aiConnectionId: "a", model: "large-1", text: "Do it once" })
     assert.deepEqual([asked.length, looked], [1, [promptId]])
     // The server can tell that it is the same one. This time it arrives.
     arrived = true
@@ -1578,9 +1681,14 @@ async function cloneHere(name: string, address: string, branch = "main") {
 
 test("a remote agent starts from the repository that Alex works in", async () => {
   const [{ id: host }] = await alex("GET", "/hosts")
-  const change = (image: string, network: object) => {
+  const change = async (image: string, network: object) => {
     const sandboxes = swarm.sandboxes(image, 1000, 256)
-    return alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network })
+    await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network })
+    // Only a new sandbox gets the image.
+    const { personal } = await alex("GET", `/machines/${machine}`)
+    const sandbox = `/sandboxes/${personal[0].id}`
+    const sessions = (await alex("GET", `${sandbox}/sessions`)).map(({ id }: { id: string }) => id)
+    await alex("POST", `${sandbox}/reset`, { sessions })
   }
   await change("swarm-test-git", { publicInternet: false, destinations: ["git.test"] })
   await work()
@@ -1602,7 +1710,7 @@ test("a remote agent starts from the repository that Alex works in", async () =>
   await terminal.type("\x15")
   await terminal.command("test-model")
   await terminal.shows(/What should the agent start with\? .*This repository git\.test\/shop/)
-  await terminal.shows(/Another repository or branch .*An empty sandbox/)
+  await terminal.shows(/Another repository or branch .*An empty folder/)
   await terminal.capture("repository")
   await terminal.enter()
   await terminal.shows(/Model test-model Repository/)
@@ -1663,7 +1771,7 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
   const answers: Record<string, unknown> = {
     "/sessions": [],
     "/questions": [],
-    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null }],
+    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
     "/ai-connections": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "large", name: "Large" }],
   }
@@ -1726,15 +1834,15 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     await terminal.type(" now")
     await terminal.enter()
     await terminal.shows(mistake)
-    const asked = { machineId: "m", aiConnectionId: "a", model: "large", text: "Do it now" }
+    const asked = { machineId: "m", sandboxId: "s", aiConnectionId: "a", model: "large", text: "Do it now" }
     assert.deepEqual(sent(), [{ ...asked, repository: "https://github.com/riley/other.git", branch: "next" }])
 
-    // Nor an empty sandbox.
+    // Nor an empty folder.
     await terminal.control("r")
     await terminal.shows("What should the agent start with?")
     await terminal.type("empty")
     await terminal.enter()
-    await terminal.shows("The agent starts with an empty sandbox")
+    await terminal.shows("The agent starts with an empty folder")
     await terminal.enter()
     while (sent().length < 2) await sleep(50)
     assert.deepEqual(sent()[1], asked)
@@ -1745,7 +1853,7 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     laptop.git("tools", "remote", "set-url", "origin", "/srv/git/tools.git")
     terminal = await laptop.opencode("tools")
     await start(terminal)
-    await terminal.shows("The agent starts with an empty sandbox")
+    await terminal.shows("The agent starts with an empty folder")
     await terminal.shows("This folder's repository isn't offered, because its address only works on this computer.")
     await terminal.capture("repository-not-offered")
     await terminal.close()

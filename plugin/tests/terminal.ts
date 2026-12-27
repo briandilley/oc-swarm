@@ -1,7 +1,7 @@
 import pty, { type IPty } from "@lydell/node-pty"
 import xterm from "@xterm/headless"
 import { execFileSync } from "node:child_process"
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -43,7 +43,7 @@ export class Computer {
     this.env = {
       HOME: home,
       TMPDIR: home,
-      PATH: `${join(process.execPath, "..")}:/usr/bin:/bin`,
+      PATH: `${join(home, "bin")}:${join(process.execPath, "..")}:/usr/bin:/bin`,
       SHELL: "/bin/sh",
       TERM: "xterm-256color",
       OPENCODE_DISABLE_FREE_MODELS: "1",
@@ -55,6 +55,10 @@ export class Computer {
     const config = join(computer.home, ".config/opencode")
     await mkdir(join(computer.home, "project"))
     await mkdir(config, { recursive: true })
+    // What systems use to open a browser. This only writes down what it should show.
+    await mkdir(join(computer.home, "bin"))
+    const opener = '#!/bin/sh\n[ ! -e "$HOME/no-browser" ] && echo "$1" >> "$HOME/opened"\n'
+    for (const name of ["open", "xdg-open"]) await writeFile(join(computer.home, "bin", name), opener, { mode: 0o755 })
     // What someone gets from the repository, without anything installed.
     for (const part of ["package.json", "src"]) await cp(join(plugin, part), join(computer.home, "plugin", part), { recursive: true })
     await writeFile(computer.settings, JSON.stringify({
@@ -65,6 +69,14 @@ export class Computer {
     // The usual port may belong to the person who runs the tests.
     computer.run("service", "set", "port", String(await freePort()))
     return computer
+  }
+
+  /** The pages that the browser was asked to show, which are then forgotten. */
+  async opened() {
+    const file = join(this.home, "opened")
+    const pages = await readFile(file, "utf8").catch(() => "")
+    await rm(file, { force: true })
+    return pages.split("\n").filter(Boolean)
   }
 
   run(...args: string[]) {

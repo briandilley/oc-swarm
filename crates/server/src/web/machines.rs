@@ -75,11 +75,12 @@ impl MachineView {
     }
 
     /// For devices, which only ever start agents.
-    pub fn for_agents(self) -> Self {
-        Self {
-            unavailable: self.unavailable.or_else(|| self.no_agents.clone()),
-            ..self
+    pub fn for_agents(mut self) -> Self {
+        let all = self.personal.iter_mut().map(|one| &mut one.unavailable);
+        for unavailable in all.chain([&mut self.unavailable]) {
+            *unavailable = unavailable.take().or_else(|| self.no_agents.clone());
         }
+        self
     }
 }
 

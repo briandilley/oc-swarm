@@ -41,8 +41,9 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// the other side can ignore. A question that needs more than allowing or refusing exactly
 /// what it shows has to get a `kind`, because devices never allow a kind they don't know.
 ///
-/// 1 is what devices spoke before they sent a number. 2 added IDs for prompts.
-const VERSION: u16 = 2;
+/// 1 is what devices spoke before they sent a number. 2 added IDs for prompts. 3 added personal
+/// sandboxes. A device that doesn't name one still gets a new sandbox for each session.
+const VERSION: u16 = 3;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;

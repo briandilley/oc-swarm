@@ -52,6 +52,11 @@ export function NewSessionPage(props: { swarm: Swarm }) {
                 Model <span style={{ fg: context.theme.text.base }}>{draft().model}</span>
               </text>
               <StartsWith draft={draft()} />
+              <text fg={context.theme.text.muted} marginTop={1}>
+                Your sessions on this machine share one sandbox. Each has its own folder, but its code can reach
+                the files of the others and everything you signed in to there. For code you don't trust, start a
+                session with a new sandbox on {swarm.server}/sessions/new.
+              </text>
             </box>
             <Composer
               placeholder="What should the agent do?"
@@ -92,7 +97,7 @@ function StartsWith(props: { draft: Draft }) {
       fallback={
         <box flexDirection="column" marginTop={1} gap={1}>
           <text fg={context.theme.text.muted}>
-            The agent starts with an empty sandbox on that machine. It can't see your local files.
+            The agent starts with an empty folder on that machine. It can't see your local files.
           </text>
           <Show when={props.draft.local?.problem}>
             {(problem) => <text fg={context.theme.text.muted}>{problem()}</text>}

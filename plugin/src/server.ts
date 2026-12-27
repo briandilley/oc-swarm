@@ -11,9 +11,10 @@ import { safe } from "./text.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 2
-/** Older servers don't have what this needs: they would deliver a prompt twice. */
-const OLDEST_SERVER = 2
+export const VERSION = 3
+/** Older servers don't have what this needs: they don't know which machines are set up, and
+ * would start every session in a new sandbox. */
+const OLDEST_SERVER = 3
 const VERSION_HEADER = "swarm-device-version"
 const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
@@ -42,6 +43,9 @@ export type Machine = {
   state: "online" | "draining" | "offline"
   /** Why nothing new can run there, if so. */
   unavailable: string | null
+  /** The person's own sandboxes there, which all their sessions share. Empty until they set
+   * the machine up. */
+  personal: { id: string; unavailable: string | null }[]
 }
 /** One of the person's AI connections or models to choose from. */
 export type Choice = {
@@ -85,6 +89,8 @@ export type OpenSession = Session & {
 export type Asking = { id: string; sessionId: string; title: string; machineName: string }
 export type NewSession = {
   machineId: string
+  /** The personal sandbox to work in. */
+  sandboxId: string
   aiConnectionId: string
   model: string
   text: string
@@ -156,7 +162,8 @@ export const start = (to: Server, name: string) => ask<Started>(to, "POST", "/st
 export const progress = (to: Server, secret: string) => ask<Progress>(to, "POST", "/token", { body: { secret } })
 export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out", { anyVersion: true })
 
-export const machines = (access: Access) => ask<Machine[]>(access, "GET", "/machines")
+export const machines = (access: Access, signal?: AbortSignal) =>
+  ask<Machine[]>(access, "GET", "/machines", { signal })
 export const aiConnections = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections")
 export const models = (access: Access, connection: string) =>
   ask<Choice[]>(access, "GET", `/ai-connections/${encodeURIComponent(connection)}/models`, {

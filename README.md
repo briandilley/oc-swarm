@@ -260,16 +260,20 @@ the same. From then on, OpenCode sends nothing to any other server at that addre
 Then open the page it shows in your browser and type in the code. `/swarm` lists your remote
 sessions with their state, next to the local session you have open.
 
-`/swarm-new` starts a remote session. Choose a machine, an AI connection and a model, then
-type what the agent should do. Its reply and the tools it uses appear as they happen. Press
+`/swarm-new` starts a remote session. Choose a machine that you set up, an AI connection and
+a model, then type what the agent should do. Its reply and the tools it uses appear as they happen. Press
 Esc to go back to your local work, which goes on in the same OpenCode, and run `/swarm` to
 return. Remote agents can't see your local files.
+
+If you haven't set up a machine yet, `/swarm-new` says so and opens the web page where you do
+that. OpenCode also tells you once when there is another machine to set up. Its sessions always
+work in your own sandbox on the machine. To start one in a new sandbox, use the web page.
 
 If you work in a Git repository, `/swarm-new` offers its address and branch as the starting
 point. The repository has to be public, and an SSH address becomes the `https://` one. Before
 you start, OpenCode shows what the agent won't get, such as changes you haven't committed or
 pushed. It goes by what your computer last knew about the repository, and doesn't ask the Git
-host. Press Ctrl+R to choose another repository or branch, or an empty sandbox. Nothing about
+host. Press Ctrl+R to choose another repository or branch, or an empty folder. Nothing about
 your repository leaves your computer until you start the session. If cloning fails, Ctrl+R on
 the session's page tries again.
 
