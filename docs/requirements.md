@@ -64,12 +64,16 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Keep vault secrets out of Git, templates, exported settings, logs, and
   transcripts. Administrative access to the application grants no ability
   to read these secrets.
-- When a user disconnects a vault-managed Git or AI connection, immediately
+- When a user disconnects a vault-managed AI connection, immediately
   block new and queued tasks that depend on it and stop running tasks with
   access to its credential. Stop the whole sandbox if its processes share
   that access. Preserve persistent files. Only the user can select a
   replacement connection and restart work. Explain how to revoke the credential
   at the provider, since vault removal cannot invalidate copies already issued.
+- When a user disconnects a Git connection, or takes it away from a sandbox, no
+  sandbox gets its login any more. Work goes on without it. End the login at the
+  Git host, so that copies stop working too. Where that isn't possible, explain how
+  the user can do it there.
 
 ### Sandbox network access
 

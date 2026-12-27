@@ -4,7 +4,7 @@ use super::*;
 
 impl Home {
     /// Riley's personal sandbox, which they may have already.
-    async fn set_up_machine(&self) -> String {
+    pub async fn set_up_machine(&self) -> String {
         let path = format!("{}/set-up", self.machine);
         let made = done(self.riley.post(&path, Value::Null).await).await;
         format!("/sandboxes/{}", made["id"].as_str().unwrap())
@@ -855,14 +855,16 @@ async fn deleting_a_personal_sandbox_needs_what_its_owner_saw() {
     place.home.wait_until_gone(&sandbox).await;
 }
 
-/// Undoes the migration that added personal sandboxes, for a server that wasn't updated yet.
+/// Undoes the migration that added personal sandboxes, and the later one that needs them, for a
+/// server that wasn't updated yet.
 const BEFORE: &str = "
+    DROP TABLE git_connections, git_choices, git_given, git_steps, ended_git_connections CASCADE;
     DROP TABLE left_folders;
     DROP INDEX sessions_sandbox;
     ALTER TABLE deleted_sessions DROP COLUMN folder;
     ALTER TABLE sessions DROP COLUMN folder;
     ALTER TABLE sandboxes DROP COLUMN personal;
-    DELETE FROM _sqlx_migrations WHERE version = 27";
+    DELETE FROM _sqlx_migrations WHERE version IN (27, 35)";
 
 #[tokio::test]
 async fn sessions_from_before_keep_their_own_sandboxes() {

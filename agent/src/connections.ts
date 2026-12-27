@@ -20,8 +20,8 @@ const PLACEHOLDER = "kept-by-swarm"
 /** For models that OpenCode knows nothing about. */
 const CAUTIOUS = { context: 128_000, output: 16_000 }
 
-/** How Anthropic's keys and logins start. None should get here, but a program may show one. */
-const LOGIN = /sk-ant-[\w-]{8,}/g
+/** How keys and logins at Anthropic start, and logins at GitHub. A program may show one. */
+const LOGIN = /sk-ant-[\w-]{8,}|(?:gh[oprsu]_|github_pat_)[\w.-]{20,}/g
 
 /** Services without keys accept any word, and removing that would damage ordinary texts. */
 const SHORTEST_SECRET = 8

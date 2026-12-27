@@ -7,6 +7,7 @@ mod app;
 mod claude;
 mod devices;
 mod files;
+mod git;
 mod hosts;
 mod machines;
 mod people;
@@ -29,8 +30,9 @@ use url::Url;
 
 use crate::{
     access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
-    devices::Devices, files::Files, hosts::Hosts, identity::Identity, lasting::Lasting,
-    people::People, repositories::Clones, sandboxes::Sandboxes, sessions::Sessions, worker,
+    devices::Devices, files::Files, git::GitConnections, hosts::Hosts, identity::Identity,
+    lasting::Lasting, people::People, repositories::Clones, sandboxes::Sandboxes,
+    sessions::Sessions, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -58,6 +60,7 @@ struct App {
     database: Database,
     devices: Devices,
     files: Files,
+    git: GitConnections,
     hosts: Hosts,
     identity: Identity,
     lasting: Lasting,
@@ -72,6 +75,7 @@ pub fn router(
     identity: Identity,
     hosts: Hosts,
     ai: AiConnections,
+    git: GitConnections,
     address: Address,
 ) -> Router {
     let access = Access::new(database.pool.clone(), hosts.clone());
@@ -105,6 +109,7 @@ pub fn router(
             secure: address.url.scheme() == "https",
         },
         database,
+        git,
         hosts,
         identity,
         address,
@@ -116,6 +121,7 @@ pub fn router(
         .merge(devices::router())
         .nest("/device", devices::device_router())
         .merge(files::router())
+        .merge(git::router())
         .merge(hosts::router())
         .merge(machines::router())
         .merge(people::router())
@@ -126,6 +132,7 @@ pub fn router(
         .method_not_allowed_fallback(async || Problem::NOT_FOUND);
     Router::new()
         .nest("/api", api)
+        .merge(git::returning())
         .route(WORKER_PATH, get(worker::connect))
         .fallback(app::serve)
         .layer(DefaultBodyLimit::max(LONGEST_BODY))
@@ -144,7 +151,12 @@ async fn ready(State(database): State<Database>) -> (StatusCode, &'static str) {
 }
 
 /// Refuses changes sent by other sites and restricts what our pages can do.
-async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -> Response {
+async fn protect(
+    State(cookies): State<Cookies>,
+    State(git): State<GitConnections>,
+    request: Request,
+    next: Next,
+) -> Response {
     let reads = [Method::GET, Method::HEAD].contains(request.method());
     // Devices never send where a request came from. They don't use cookies either, which
     // are what another site could misuse.
@@ -159,14 +171,17 @@ async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -
     let headers = response.headers_mut();
     // An answer may only add rules of its own.
     let own = headers.remove(header::CONTENT_SECURITY_POLICY);
+    // Mantine adds styles inside the page. The form that makes an app goes to GitHub.
+    let policy = format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self' {}; \
+         base-uri 'none'; frame-ancestors 'none'",
+        git.origin()
+    );
+    if let Ok(policy) = policy.parse() {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
     for (name, value) in [
-        (
-            header::CONTENT_SECURITY_POLICY,
-            // Mantine adds styles inside the page.
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-             img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; \
-             base-uri 'none'; frame-ancestors 'none'",
-        ),
         (header::REFERRER_POLICY, "same-origin"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {

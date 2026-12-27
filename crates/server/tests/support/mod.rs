@@ -5,6 +5,7 @@ pub mod backend;
 pub mod browser;
 pub mod commands;
 pub mod git;
+pub mod github;
 pub mod home;
 pub mod link;
 pub mod worker;

@@ -146,6 +146,14 @@ async fn the_server_needs_its_own_encryption_key() {
              INSERT INTO ended_ai_keys SELECT gen_random_uuid(), id, owner_id, '' FROM agent",
         )
         .await;
+    database
+        .run(
+            "INSERT INTO git_connections
+                 (id, owner_id, provider, name, app, server, client_id, client_secret,
+                  personal)
+             SELECT gen_random_uuid(), id, 'github', 'GitHub', '', '', '', '', true FROM users",
+        )
+        .await;
 
     fails(with_key(&other), "--replace-encryption-key").await;
     assert_eq!(database.count("ai_connections").await, "1");
@@ -163,6 +171,7 @@ async fn the_server_needs_its_own_encryption_key() {
     assert!(replaced.status.success(), "{replaced:?}");
     assert_eq!(database.count("ai_connections").await, "0");
     assert_eq!(database.count("ended_ai_keys").await, "0");
+    assert_eq!(database.count("git_connections").await, "0");
     let server = Server::run(with_key(&other)).await;
     server.wait_for_ready(200).await;
     server.stop().await;

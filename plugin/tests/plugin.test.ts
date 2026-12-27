@@ -1978,7 +1978,7 @@ test("a remote agent starts from the repository that Alex works in", async () =>
     const sessions = (await alex("GET", `${sandbox}/sessions`)).map(({ id }: { id: string }) => id)
     await alex("POST", `${sandbox}/reset`, { sessions })
   }
-  await change("swarm-test-git", { publicInternet: false, destinations: ["git.test"] })
+  await change("swarm-test-git-hosts", { publicInternet: false, destinations: ["git.test"] })
   await work()
   const here = await cloneHere("shop", "git@git.test:shop", "sale")
   await writeFile(join(here, "README.md"), "# Our shop\n")

@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry, listed, sentences},
+    git,
     hosts::{Hosts, Saved, deleted_sandboxes},
     identity::{Identity, SignedIn, lock_administrators},
     name::{Name, name_taken},
@@ -224,6 +225,7 @@ impl People {
         .execute(&mut *change)
         .await?;
         let sandboxes = deleted_sandboxes(&mut change, id).await?;
+        git::leave(&mut change, id, None).await?;
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id)
             .execute(&mut *change)

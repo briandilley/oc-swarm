@@ -10,6 +10,8 @@ mod devices;
 mod files;
 mod folders;
 mod follower;
+mod git;
+mod github;
 mod history;
 mod hosts;
 mod identity;
@@ -54,6 +56,7 @@ use axum_server::{Handle, accept::NoDelayAcceptor, tls_rustls::RustlsConfig};
 use certificate::OwnCertificate;
 use clap::Parser;
 use database::Database;
+use git::GitConnections;
 use hosts::Hosts;
 use identity::Identity;
 use listen::Listener;
@@ -87,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let identity = Identity::new(database.pool.clone());
+    let addresses = settings.addresses();
     let own = match &settings.certificate_key_file {
         Some(key) if !settings.certificate_names.is_empty() => {
             Some(OwnCertificate::open(key, &settings.certificate_names)?)
@@ -106,19 +110,33 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(address = %listener.local_addr()?, "server started");
 
     let ai = AiConnections::new(database.pool.clone(), vault.clone())?;
-    let prepared = tokio::spawn(prepare(
+    let hosts = Hosts::new(database.pool.clone());
+    let git = GitConnections::new(
+        database.pool.clone(),
+        vault.clone(),
+        hosts.clone(),
+        addresses,
+    )?;
+    let prepare = prepare(
         database.clone(),
         vault,
         identity.clone(),
         settings.url.clone(),
         settings.time_zone,
-    ));
-    let hosts = Hosts::new(database.pool.clone());
+    );
+    let prepared = tokio::spawn({
+        let git = git.clone();
+        async move {
+            prepare.await?;
+            tokio::spawn(git.keep_up());
+            anyhow::Ok(())
+        }
+    });
     let address = web::Address {
         url: settings.url,
         fingerprint,
     };
-    let app = web::router(database.clone(), identity, hosts, ai, address).into_make_service();
+    let app = web::router(database.clone(), identity, hosts, ai, git, address).into_make_service();
     let handle = Handle::new();
     let stop = stop_requested()?;
     tokio::spawn({
@@ -214,7 +232,7 @@ async fn prepare(
                 "SWARM_ENCRYPTION_KEY_FILE has a different key than the one that protects this \
                  server's saved secrets. Put the original key back, for example from a backup. \
                  If it is lost, so are the secrets. Then run the server once with \
-                 --replace-encryption-key, which deletes all saved AI connections"
+                 --replace-encryption-key, which deletes all saved AI and Git connections"
             ),
             Err(error) => error,
         };

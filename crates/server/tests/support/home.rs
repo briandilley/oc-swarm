@@ -12,7 +12,7 @@ use tokio::{
 use super::{
     Server, TestDatabase,
     backend::{on_qemu, sandboxes, virtual_machines, watchers},
-    browser::{Browser, add_machine, done, invite, set_access, set_up},
+    browser::{Browser, add_machine, done, invite, set_access, set_up_with},
     command,
     commands::Running,
     worker::{TestHost, running_host},
@@ -30,6 +30,7 @@ pub struct Home {
     /// Its settings, and how its users see it.
     pub settings: String,
     pub machine: String,
+    server_settings: Vec<(String, String)>,
 }
 
 impl Home {
@@ -39,7 +40,15 @@ impl Home {
 
     /// With more settings for the worker.
     pub async fn with(settings: &[(&str, &str)]) -> Self {
-        Self::on(set_up().await, settings).await
+        Self::with_both(settings, &[]).await
+    }
+
+    /// With more settings for the worker, and for the server.
+    pub async fn with_both(settings: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
+        let own = |(name, value): &(&str, &str)| ((*name).into(), (*value).into());
+        let mut home = Self::on(set_up_with(server).await, settings).await;
+        home.server_settings = server.iter().map(own).collect();
+        home
     }
 
     /// On a server that Alex has set up.
@@ -61,6 +70,7 @@ impl Home {
             worker_files,
             worker,
             settings,
+            server_settings: Vec::new(),
             machine,
         }
     }
@@ -76,6 +86,7 @@ impl Home {
         let address = self.server.url.replace("http://", "");
         let mut command = command(&self.database.url());
         command.env("SWARM_LISTEN", address);
+        command.envs(self.server_settings.clone());
         self.server = Server::run(command).await;
         self.server.wait_for_ready(200).await;
     }

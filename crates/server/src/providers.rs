@@ -240,19 +240,13 @@ pub struct Checker {
 
 impl Checker {
     pub fn new() -> anyhow::Result<Self> {
-        let roots = webpki_roots::TLS_SERVER_ROOTS.iter().cloned();
-        Self::with(RootCertStore::from_iter(roots), is_public)
+        Self::with(public_authorities(), is_public)
     }
 
     /// Tests have their own authority, and nothing public to connect to.
     fn with(roots: RootCertStore, may_reach: fn(IpAddr) -> bool) -> anyhow::Result<Self> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let tls = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
         Ok(Self {
-            tls,
+            tls: trust(roots)?,
             may_reach,
             places: Semaphore::new(MOST_CHECKS),
         })
@@ -343,6 +337,23 @@ impl Checker {
             .build()?;
         Ok(Ok(client))
     }
+}
+
+fn public_authorities() -> RootCertStore {
+    RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+}
+
+fn trust(roots: RootCertStore) -> anyhow::Result<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+
+/// For services that everyone knows.
+pub fn public_tls() -> anyhow::Result<ClientConfig> {
+    trust(public_authorities())
 }
 
 const BUSY: &str = "The server is busy. Try again shortly.";

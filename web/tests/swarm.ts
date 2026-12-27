@@ -93,7 +93,7 @@ export class Swarm {
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
     if (onQemu) {
       // Now, so that the host has them from the start.
-      for (const image of ["alpine:3.20", "swarm-test-git"]) machineImage(image)
+      for (const image of ["alpine:3.20", "swarm-test-git-hosts"]) machineImage(image)
       await mkdir(join(this.folder, "worker/qemu"), { recursive: true })
       await symlink(join(shared, "qemu/images"), join(this.folder, "worker/qemu/images"))
     }
@@ -234,7 +234,7 @@ export class Swarm {
     const made = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=git.test", "-keyout", key, "-out", certificate]
     execFileSync("openssl", made, { stdio: "ignore" })
     const image = new URL("../../crates/server/tests/support/git.Dockerfile", import.meta.url)
-    execFileSync("docker", ["build", "-q", "-t", "swarm-test-git", "-"], { input: await readFile(image) })
+    execFileSync("docker", ["build", "-q", "-t", "swarm-test-git-hosts", "-"], { input: await readFile(image) })
 
     const tls = { key: await readFile(key), cert: await readFile(certificate) }
     this.gitHost = createSecureServer(tls, async (request, response) => {

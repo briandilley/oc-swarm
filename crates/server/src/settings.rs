@@ -46,7 +46,7 @@ pub struct Settings {
     #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
     pub encryption_key_file: Option<PathBuf>,
 
-    /// Accept a new encryption key because the old one is lost, delete all saved AI
+    /// Accept a new encryption key because the old one is lost, delete all saved AI and Git
     /// connections, and stop
     #[arg(long)]
     pub replace_encryption_key: bool,
@@ -65,6 +65,16 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Every address that people may open this server at, the main one first.
+    pub fn addresses(&self) -> Vec<Url> {
+        let others = self.certificate_names.iter().filter_map(|name| {
+            let mut url = self.url.clone();
+            url.set_host(Some(name.trim())).ok()?;
+            Some(url)
+        });
+        [self.url.clone()].into_iter().chain(others).collect()
+    }
+
     pub fn database(&self) -> anyhow::Result<PgConnectOptions> {
         if !["postgres://", "postgresql://"]
             .iter()

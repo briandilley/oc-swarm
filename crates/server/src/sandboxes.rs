@@ -15,6 +15,7 @@ use crate::{
     access::{Access, usable_machine},
     agents,
     audit::{Action, Entry},
+    git,
     hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host_of_machine},
     identity::SignedIn,
     limits::{Capacity, Limits},
@@ -538,7 +539,9 @@ impl Sandboxes {
             .bind(host)
             .fetch_all(&self.pool)
             .await?;
+        let mut authors = git::authors_on(&self.pool, host).await?;
         let describe = |row: Row| v1::Sandbox {
+            author: authors.remove(&row.id),
             id: row.id.to_string(),
             owner_id: row.owner_id.to_string(),
             machine_id: row.machine_id.to_string(),
@@ -554,7 +557,6 @@ impl Sandboxes {
             cpu_millis: row.cpu_millis.unsigned_abs(),
             memory_mb: row.memory_mb.unsigned_abs(),
             agent: None,
-            author: None,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))

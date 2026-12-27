@@ -6,7 +6,7 @@ use reqwest::{Client, Method, Response, StatusCode, header, redirect::Policy};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
-use super::{Server, TestDatabase};
+use super::{Server, TestDatabase, command};
 
 pub const PASSWORD: &str = "correct horse battery";
 pub const WRONG: &str = "wrong horse battery";
@@ -43,6 +43,16 @@ impl Browser {
     pub async fn get(&self, path: &str) -> Response {
         let request = self.client.get(format!("{}/api{path}", self.url));
         request.send().await.unwrap()
+    }
+
+    /// Opens an address outside of the API, as another site can make a browser do. Returns
+    /// where that leads.
+    pub async fn open(&self, path: &str) -> String {
+        let request = self.client.get(format!("{}{path}", self.url));
+        let response = request.header("sec-fetch-site", "cross-site").send();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{path}");
+        response.headers()["location"].to_str().unwrap().to_owned()
     }
 
     pub async fn json(&self, path: &str) -> Value {
@@ -137,14 +147,24 @@ pub async fn setup_path(server: &Server) -> String {
 
 /// A server where Alex is the administrator and `browser` is signed in.
 pub async fn set_up() -> (TestDatabase, Server, Browser) {
+    set_up_with(&[]).await
+}
+
+/// With more settings for the server.
+pub async fn set_up_with(settings: &[(&str, &str)]) -> (TestDatabase, Server, Browser) {
     let database = TestDatabase::new().await;
-    let (server, browser) = set_up_on(&database.url()).await;
+    let mut command = command(&database.url());
+    command.envs(settings.iter().copied());
+    let (server, browser) = set_up_in(Server::run(command).await).await;
     (database, server, browser)
 }
 
 /// On a database that the test reaches in its own way.
 pub async fn set_up_on(url: &str) -> (Server, Browser) {
-    let server = Server::start(url).await;
+    set_up_in(Server::start(url).await).await
+}
+
+async fn set_up_in(server: Server) -> (Server, Browser) {
     server.wait_for_ready(200).await;
     let browser = Browser::new(&server, "Alex's laptop");
     let path = setup_path(&server).await;

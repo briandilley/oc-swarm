@@ -1,5 +1,6 @@
-//! Takes people's AI keys out of what agents say and do, before it is saved or shown. The
-//! agent daemons do that too, but the server doesn't rely on them.
+//! Takes people's AI keys out of what agents say and do, before it is saved or shown. Also
+//! everything that looks like a login at GitHub, because sandboxes can have one that the server
+//! never saw. The agent daemons do that too, but the server doesn't rely on them.
 
 use serde_json::Value;
 
@@ -8,6 +9,10 @@ use crate::vault::Secret;
 /// Services without keys accept any word, and removing that would damage ordinary texts.
 const SHORTEST: usize = 8;
 const REMOVED: &str = "[key removed]";
+/// How GitHub begins its logins. Ordinary texts about them have less after that.
+const LOGINS: [&str; 6] = ["ghu_", "ghr_", "gho_", "ghp_", "ghs_", "github_pat_"];
+const SHORTEST_LOGIN: usize = 20;
+const LOGIN_REMOVED: &str = "[login removed]";
 
 /// Everything that must not appear in one person's sessions.
 #[derive(Default)]
@@ -40,12 +45,18 @@ impl Keys {
         let mut clean = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(next) = rest.chars().next() {
-            if goes_on && keys().any(|key| key.len() > rest.len() && key.starts_with(rest)) {
+            let login = login(rest);
+            if goes_on
+                && (login == Some(rest.len())
+                    || may_become_login(rest)
+                    || keys().any(|key| key.len() > rest.len() && key.starts_with(rest)))
+            {
                 break;
             }
-            if let Some(key) = keys().find(|key| rest.starts_with(key)) {
-                clean.push_str(REMOVED);
-                rest = &rest[key.len()..];
+            let key = keys().find(|key| rest.starts_with(key)).map(str::len);
+            if let Some(length) = key.max(login) {
+                clean.push_str(if key >= login { REMOVED } else { LOGIN_REMOVED });
+                rest = &rest[length..];
             } else {
                 clean.push(next);
                 rest = &rest[next.len_utf8()..];
@@ -70,6 +81,28 @@ impl Keys {
             _ => {}
         }
     }
+}
+
+/// How much of the text a login takes that it starts with, if it does.
+fn login(text: &str) -> Option<usize> {
+    let start = LOGINS.into_iter().find(|start| text.starts_with(start))?;
+    let rest = secret_part(&text[start.len()..]);
+    (rest >= SHORTEST_LOGIN).then_some(start.len() + rest)
+}
+
+/// Whether all of this could be the start of one, once there is more.
+fn may_become_login(text: &str) -> bool {
+    LOGINS
+        .into_iter()
+        .any(|start| match text.strip_prefix(start) {
+            Some(rest) => secret_part(rest) == rest.len(),
+            None => start.starts_with(text),
+        })
+}
+
+fn secret_part(text: &str) -> usize {
+    let is_part = |one: char| one.is_ascii_alphanumeric() || "_-.".contains(one);
+    text.find(|one| !is_part(one)).unwrap_or(text.len())
 }
 
 #[cfg(test)]
@@ -101,6 +134,30 @@ mod tests {
             }
         });
         assert_eq!(entry, expected);
+    }
+
+    #[test]
+    fn logins_at_github_disappear_however_they_are_split() {
+        let keys = keys(&["sk-12345"]);
+        let login = format!("ghu_{}", "aB3".repeat(12));
+        let new = format!("ghr_{}.{}-x_", "aB3".repeat(12), "cD4".repeat(40));
+        let text =
+            format!("Not ghu_ or ghu_short, but {login}, \"{new}\" and github_pat_{login} g");
+        let expected = "Not ghu_ or ghu_short, but [login removed], \"[login removed]\" and \
+                        [login removed] g";
+        assert_eq!(keys.remove(&text), expected);
+        for size in 1..text.len() {
+            let (mut shown, mut held) = (String::new(), String::new());
+            for part in text.as_bytes().chunks(size) {
+                held.push_str(std::str::from_utf8(part).unwrap());
+                let (clean, rest) = keys.remove_so_far(&held);
+                shown.push_str(&clean);
+                held = rest.to_owned();
+            }
+            // The last letter could be the start of another one.
+            assert_eq!((shown + &held).as_str(), expected);
+            assert_eq!(held, "g");
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ use swarm_worker::{
 use tokio::{process::Command, sync::watch, task::JoinSet, time::sleep};
 
 /// Has `git`, and no `gh`. The tests of the server use it too.
-const IMAGE: &str = "swarm-test-git";
+const IMAGE: &str = "swarm-test-git-hosts";
 /// Says what it got. Its own login is a file, like the real one's.
 const GH: &str = r#"#!/bin/sh
 own=/home/agent/own-login

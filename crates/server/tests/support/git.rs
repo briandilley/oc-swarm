@@ -12,17 +12,21 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Query, State},
-    http::{StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use axum_server::tls_rustls::RustlsConfig;
+use base64::{Engine, prelude::BASE64_STANDARD};
 use tempfile::TempDir;
 use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command, sync::watch, task::JoinSet};
 
 /// What the sandboxes call it.
 pub const NAME: &str = "git.test";
 /// Has Git, unlike the usual test image. `./check` downloads what it is made from.
-pub const IMAGE: &str = "swarm-test-git";
+pub const IMAGE: &str = "swarm-test-git-hosts";
+
+/// Whether a password gets someone in.
+type Accepts = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct GitHost {
     /// Where the worker finds it.
@@ -35,19 +39,34 @@ pub struct GitHost {
 struct Shared {
     folder: Arc<TempDir>,
     asked: Arc<Mutex<Vec<String>>>,
+    /// If only some may do anything here.
+    accepts: Option<Accepts>,
+    /// Every password that somebody sent.
+    received: Arc<Mutex<Vec<String>>>,
     /// Whether to leave everyone waiting.
     held: watch::Sender<bool>,
 }
 
 impl GitHost {
     pub async fn new() -> Self {
+        Self::named(NAME, None).await
+    }
+
+    /// Only lets those in, and lets them change its repositories.
+    pub async fn private(name: &str, accepts: Accepts) -> Self {
+        Self::named(name, Some(accepts)).await
+    }
+
+    async fn named(name: &str, accepts: Option<Accepts>) -> Self {
         make_image().await;
-        let made = rcgen::generate_simple_self_signed([NAME.to_owned()]).unwrap();
+        let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
         let (certificate, key) = (made.cert.pem(), made.signing_key.serialize_pem());
         let tls = RustlsConfig::from_pem(certificate.into(), key.into());
         let shared = Shared {
             folder: Arc::new(tempfile::tempdir().unwrap()),
             asked: Arc::default(),
+            accepts,
+            received: Arc::default(),
             held: watch::Sender::new(false),
         };
         let app = Router::new().fallback(answer).with_state(shared.clone());
@@ -69,7 +88,7 @@ impl GitHost {
     pub async fn commit(&self, repository: &str, branch: &str, files: &[(&str, &str)]) {
         let folder = self.shared.folder.path().join(repository);
         if !folder.exists() {
-            std::fs::create_dir(&folder).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
             git(&folder, &["init", "-q", "-b", branch], b"").await;
         } else {
             git(&folder, &["checkout", "-q", "-B", branch], b"").await;
@@ -95,22 +114,50 @@ impl GitHost {
     pub fn asked(&self) -> Vec<String> {
         self.shared.asked.lock().unwrap().clone()
     }
+
+    pub fn received(&self) -> Vec<String> {
+        self.shared.received.lock().unwrap().clone()
+    }
+
+    /// What Git says about a repository here.
+    pub async fn look(&self, repository: &str, args: &[&str]) -> String {
+        let folder = self.shared.folder.path().join(repository);
+        String::from_utf8(git(&folder, args, b"").await).unwrap()
+    }
+}
+
+fn password(headers: &HeaderMap) -> Option<String> {
+    let given = headers.get("authorization")?.to_str().ok()?;
+    let given = BASE64_STANDARD.decode(given.strip_prefix("Basic ")?).ok()?;
+    let given = String::from_utf8(given).ok()?;
+    Some(given.split_once(':')?.1.to_owned())
 }
 
 async fn answer(
     State(shared): State<Shared>,
     uri: Uri,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (repository, action) = uri.path()[1..].split_once('/').unwrap();
+    let path = &uri.path()[1..];
+    let actions = ["info/refs", "git-upload-pack", "git-receive-pack"];
+    let action = actions.into_iter().find(|action| path.ends_with(action));
+    let action = action.unwrap();
+    let repository = path[..path.len() - action.len()].trim_end_matches('/');
     let folder = shared.folder.path().join(repository);
     if action == "info/refs" {
         shared.asked.lock().unwrap().push(repository.into());
     }
     let mut held = shared.held.subscribe();
     held.wait_for(|held| !held).await.unwrap();
-    if repository == "private" {
+    let given = password(&headers);
+    shared.received.lock().unwrap().extend(given.clone());
+    let refused = match &shared.accepts {
+        Some(accepts) => !given.is_some_and(|given| accepts(&given)),
+        None => repository == "private",
+    };
+    if refused {
         let ask = [("www-authenticate", "Basic realm=\"Git\"")];
         return (StatusCode::UNAUTHORIZED, ask).into_response();
     }
@@ -119,17 +166,24 @@ async fn answer(
     }
     let folder = folder.join(".git");
     let folder = folder.to_str().unwrap();
+    let service = match action {
+        "info/refs" => query["service"].as_str(),
+        action => action,
+    };
+    // Without that, nobody here may change anything.
+    assert!(service == "git-upload-pack" || shared.accepts.is_some());
+    let command = service.strip_prefix("git-").unwrap();
     if action == "info/refs" {
-        assert_eq!(query["service"], "git-upload-pack");
-        let ask = ["upload-pack", "--stateless-rpc", "--advertise-refs", folder];
+        let ask = [command, "--stateless-rpc", "--advertise-refs", folder];
         let refs = git(Path::new("/"), &ask, b"").await;
-        let start = b"001e# service=git-upload-pack\n0000".to_vec();
-        let kind = "application/x-git-upload-pack-advertisement";
+        let start = format!("# service={service}\n");
+        let start = format!("{:04x}{start}0000", start.len() + 4).into_bytes();
+        let kind = format!("application/x-{service}-advertisement");
         ([("content-type", kind)], [start, refs].concat()).into_response()
     } else {
-        let ask = ["upload-pack", "--stateless-rpc", folder];
+        let ask = [command, "--stateless-rpc", folder];
         let pack = git(Path::new("/"), &ask, &body).await;
-        let kind = "application/x-git-upload-pack-result";
+        let kind = format!("application/x-{service}-result");
         ([("content-type", kind)], pack).into_response()
     }
 }

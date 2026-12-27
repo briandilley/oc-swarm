@@ -104,11 +104,14 @@ impl Vault {
         for query in [
             "DELETE FROM ai_connections WHERE api_key IS NOT NULL",
             "DELETE FROM ended_ai_keys",
+            "DELETE FROM git_connections",
+            // Nobody can end these at their Git hosts any more, except their owners.
+            "DELETE FROM ended_git_connections",
         ] {
             sqlx::query(query).execute(&mut *change).await?;
         }
         Entry::new(Action::EncryptionKeyReplaced)
-            .detail("All saved AI connections were deleted")
+            .detail("All saved AI and Git connections were deleted")
             .record(&mut *change)
             .await?;
         Ok(change.commit().await?)

@@ -1,0 +1,422 @@
+//! Speaks to GitHub about people's own connections. Each has a GitHub App of its own, which
+//! belongs to that person, so nobody else ever holds anything that reaches their repositories.
+
+use std::{fmt::Write, time::Duration};
+
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, redirect};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::{providers::public_tls, token::Token, vault::Secret};
+
+/// The only place where `git` and `gh` may send a login.
+pub const HOST: &str = "github.com";
+/// What `git` sends along with it. GitHub ignores it, and people see it in some messages.
+pub const USERNAME: &str = "x-access-token";
+/// Where people can read what our app is.
+const PROJECT: &str = "https://github.com/briandilley/oc-swarm";
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+const LONGEST_ANSWER: usize = 16 * 1024 * 1024;
+const PAGE: usize = 100;
+/// In each account.
+const MOST_PAGES: usize = 3;
+const MOST_ACCOUNTS: usize = 20;
+
+pub struct GitHub {
+    client: Client,
+    web: Url,
+    api: Url,
+}
+
+/// A person's own app, as GitHub made it. It also has a private key, which we never read,
+/// because it could reach the repositories without its owner.
+#[derive(Deserialize)]
+pub struct App {
+    pub slug: String,
+    pub client_id: String,
+    pub client_secret: Secret,
+}
+
+/// What an app's owner uses it with.
+pub struct Credentials {
+    pub id: String,
+    pub secret: Secret,
+}
+
+#[derive(Deserialize)]
+pub struct Login {
+    #[serde(rename = "access_token")]
+    pub access: Secret,
+    /// In seconds.
+    pub expires_in: i64,
+    #[serde(rename = "refresh_token")]
+    pub renewal: Secret,
+}
+
+#[derive(Deserialize)]
+pub struct Account {
+    id: u64,
+    pub login: String,
+    name: Option<String>,
+}
+
+impl Account {
+    pub fn author_name(&self) -> &str {
+        let name = self.name.as_deref().map(str::trim);
+        name.filter(|name| !name.is_empty()).unwrap_or(&self.login)
+    }
+
+    /// GitHub knows whose it is, and nobody can write to it.
+    pub fn private_email(&self) -> String {
+        format!("{}+{}@users.noreply.github.com", self.id, self.login)
+    }
+}
+
+/// What a login reaches, as GitHub says.
+#[derive(Default, Serialize)]
+pub struct Reach {
+    accounts: Vec<Installed>,
+    repositories: Vec<Repository>,
+    /// How many more there are.
+    more: usize,
+}
+
+#[derive(Serialize)]
+struct Installed {
+    name: String,
+    /// Whether it reaches every repository there, also later ones.
+    all: bool,
+    /// Whether the app may change files in `.github/workflows`.
+    workflows: bool,
+}
+
+#[derive(Serialize)]
+struct Repository {
+    name: String,
+    address: String,
+    private: bool,
+}
+
+pub enum Failure {
+    /// GitHub knows no such login, app or code, or doesn't accept it any more.
+    Refused,
+    /// It didn't answer, or had some problem of its own. Whatever was asked may still have
+    /// happened.
+    Unclear,
+}
+
+type Answer<T> = Result<T, Failure>;
+
+impl GitHub {
+    pub fn new() -> anyhow::Result<Self> {
+        let (web, api) = match stand_in() {
+            Some(address) => (Url::parse(&address)?, Url::parse(&address)?.join("api/")?),
+            None => (
+                Url::parse(&format!("https://{HOST}/"))?,
+                Url::parse("https://api.github.com/")?,
+            ),
+        };
+        let client = Client::builder()
+            .tls_backend_preconfigured(public_tls()?)
+            .https_only(web.scheme() == "https")
+            .no_proxy()
+            // Nobody else may get what these requests have in them.
+            .redirect(redirect::Policy::none())
+            .user_agent("OpenCode-Swarm")
+            .timeout(TIMEOUT)
+            .build()?;
+        Ok(Self { client, web, api })
+    }
+
+    /// Where our pages may send a form.
+    pub fn origin(&self) -> String {
+        self.web.origin().ascii_serialization()
+    }
+
+    /// The form that makes a new app, and where it goes. `server` is ours.
+    pub fn new_app(&self, server: &Url, state: &Token, workflows: bool) -> anyhow::Result<Form> {
+        let mut number = [0; 3];
+        getrandom::fill(&mut number)?;
+        let mut name = "OpenCode Swarm ".to_owned();
+        for byte in number {
+            write!(name, "{byte:02x}")?;
+        }
+        let mut permissions = json!({
+            "metadata": "read", "contents": "write", "pull_requests": "write"
+        });
+        if workflows {
+            permissions["workflows"] = "write".into();
+        }
+        let manifest = json!({
+            "name": name,
+            "description": "Lets one person's own OpenCode Swarm work with the repositories \
+                            they choose.",
+            "url": PROJECT,
+            "redirect_url": server.join("git/created")?.as_str(),
+            "callback_urls": [server.join("git/allowed")?.as_str()],
+            "setup_url": server.join("git/installed")?.as_str(),
+            // Otherwise it couldn't reach the repositories of an organization.
+            "public": true,
+            "default_permissions": permissions,
+        });
+        let mut address = self.web.join("settings/apps/new")?;
+        address
+            .query_pairs_mut()
+            .append_pair("state", state.reveal());
+        Ok(Form {
+            address: address.into(),
+            manifest: manifest.to_string(),
+        })
+    }
+
+    /// Where the person allows their app to act for them. Only whoever has the verifier can use
+    /// what comes back.
+    pub fn allow(
+        &self,
+        server: &Url,
+        client_id: &str,
+        state: &Token,
+        verifier: &Token,
+    ) -> anyhow::Result<Url> {
+        let mut address = self.web.join("login/oauth/authorize")?;
+        let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.reveal()));
+        address
+            .query_pairs_mut()
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", server.join("git/allowed")?.as_str())
+            .append_pair("state", state.reveal())
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256");
+        Ok(address)
+    }
+
+    /// Where the person chooses the repositories.
+    pub fn choose(&self, app: &str) -> anyhow::Result<Url> {
+        Ok(self.web.join(&format!("apps/{app}/installations/new"))?)
+    }
+
+    /// Where the person can delete the app, which only they can.
+    pub fn delete(&self, app: &str) -> anyhow::Result<Url> {
+        Ok(self.web.join(&format!("settings/apps/{app}/advanced"))?)
+    }
+
+    pub async fn created(&self, code: &str) -> Answer<App> {
+        // It becomes a part of the address.
+        if code.is_empty() || !code.bytes().all(|one| one.is_ascii_alphanumeric()) {
+            return Err(Failure::Refused);
+        }
+        let path = format!("app-manifests/{code}/conversions");
+        let app: App = read(self.api(Method::POST, &path)?).await?;
+        // So does this one.
+        let is_plain = |one: u8| one.is_ascii_alphanumeric() || b"-_.".contains(&one);
+        if app.slug.is_empty() || !app.slug.bytes().all(is_plain) {
+            return Err(Failure::Unclear);
+        }
+        Ok(app)
+    }
+
+    pub async fn sign_in(
+        &self,
+        server: &Url,
+        app: &Credentials,
+        code: &str,
+        verifier: &Token,
+    ) -> Answer<Login> {
+        // Without one, the person didn't allow it.
+        if code.is_empty() {
+            return Err(Failure::Refused);
+        }
+        let callback = server.join("git/allowed").map_err(|_| Failure::Unclear)?;
+        self.login(json!({
+            "client_id": app.id,
+            "client_secret": app.secret.reveal(),
+            "code": code,
+            "redirect_uri": callback.as_str(),
+            "code_verifier": verifier.reveal(),
+        }))
+        .await
+    }
+
+    /// Gets a new login, which ends the current one. Works once with each `renewal`.
+    pub async fn renew(&self, app: &Credentials, renewal: &Secret) -> Answer<Login> {
+        self.login(json!({
+            "client_id": app.id,
+            "client_secret": app.secret.reveal(),
+            "grant_type": "refresh_token",
+            "refresh_token": renewal.reveal(),
+        }))
+        .await
+    }
+
+    async fn login(&self, ask: Value) -> Answer<Login> {
+        let address = self.web.join("login/oauth/access_token");
+        let address = address.map_err(|_| Failure::Unclear)?;
+        let request = self.client.post(address).body(ask.to_string());
+        let request = request
+            .header("accept", "application/json")
+            .header("content-type", "application/json");
+        // It also says no with a status that means yes.
+        let answer: Value = read(request).await?;
+        if let Some(error) = answer["error"].as_str() {
+            let known: String = error.chars().filter(char::is_ascii).take(60).collect();
+            tracing::info!(error = known, "GitHub refused a login");
+            return Err(Failure::Refused);
+        }
+        serde_json::from_value(answer).map_err(|_| {
+            tracing::warn!("GitHub gave a login in a form that isn't known, or one without an end");
+            Failure::Unclear
+        })
+    }
+
+    /// Ends a login, along with every other one that the app has for this person.
+    pub async fn end(&self, app: &Credentials, access: &Secret) -> Answer<()> {
+        let path = format!("applications/{}/grant", app.id);
+        let request = self
+            .api(Method::DELETE, &path)?
+            .basic_auth(&app.id, Some(app.secret.reveal()))
+            .header("content-type", "application/json")
+            .body(json!({ "access_token": access.reveal() }).to_string());
+        send(request).await.map(drop)
+    }
+
+    pub async fn account(&self, access: &Secret) -> Answer<Account> {
+        read(self.api(Method::GET, "user")?.bearer_auth(access.reveal())).await
+    }
+
+    pub async fn reach(&self, access: &Secret) -> Answer<Reach> {
+        #[derive(Deserialize)]
+        struct Installations {
+            installations: Vec<Installation>,
+        }
+        #[derive(Deserialize)]
+        struct Installation {
+            id: u64,
+            account: Option<Named>,
+            repository_selection: String,
+            #[serde(default)]
+            permissions: Value,
+            suspended_at: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Named {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Repositories {
+            total_count: usize,
+            repositories: Vec<Listed>,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            full_name: String,
+            private: bool,
+        }
+        let get = |path: String| {
+            let request = self.api(Method::GET, &path);
+            request.map(|request| request.bearer_auth(access.reveal()))
+        };
+        let all: Installations = read(get(format!("user/installations?per_page={PAGE}"))?).await?;
+        let mut reach = Reach::default();
+        let works = |one: &Installation| one.suspended_at.is_none();
+        for one in all
+            .installations
+            .into_iter()
+            .filter(works)
+            .take(MOST_ACCOUNTS)
+        {
+            let mut count = 0;
+            for page in 1..=MOST_PAGES {
+                let path = format!(
+                    "user/installations/{}/repositories?per_page={PAGE}&page={page}",
+                    one.id
+                );
+                let found: Repositories = read(get(path)?).await?;
+                let last = found.repositories.len() < PAGE;
+                count += found.repositories.len();
+                reach
+                    .repositories
+                    .extend(found.repositories.into_iter().map(|one| Repository {
+                        address: format!("https://{HOST}/{}", one.full_name),
+                        name: one.full_name,
+                        private: one.private,
+                    }));
+                if last || page == MOST_PAGES {
+                    reach.more += found.total_count.saturating_sub(count);
+                    break;
+                }
+            }
+            reach.accounts.push(Installed {
+                name: one.account.map(|one| one.login).unwrap_or_default(),
+                all: one.repository_selection == "all",
+                workflows: one.permissions["workflows"] == "write",
+            });
+        }
+        reach
+            .repositories
+            .sort_by_key(|one| one.name.to_lowercase());
+        Ok(reach)
+    }
+
+    fn api(&self, method: Method, path: &str) -> Answer<RequestBuilder> {
+        let address = self.api.join(path).map_err(|_| Failure::Unclear)?;
+        let request = self.client.request(method, address);
+        Ok(request
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28"))
+    }
+}
+
+/// What a page needs to send someone to GitHub.
+#[derive(Serialize)]
+pub struct Form {
+    address: String,
+    manifest: String,
+}
+
+/// Tests have their own GitHub.
+#[cfg(debug_assertions)]
+fn stand_in() -> Option<String> {
+    std::env::var("SWARM_TEST_GITHUB").ok()
+}
+
+#[cfg(not(debug_assertions))]
+fn stand_in() -> Option<String> {
+    None
+}
+
+async fn send(request: RequestBuilder) -> Answer<Vec<u8>> {
+    // Without the address, because that of a new app has a secret code in it.
+    let unclear = |error: reqwest::Error| {
+        tracing::warn!(error = %error.without_url(), "GitHub isn't answering");
+        Failure::Unclear
+    };
+    let mut answer = request.send().await.map_err(unclear)?;
+    match answer.status() {
+        status if status.is_success() => {}
+        // What it doesn't accept, or doesn't know.
+        StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => {
+            return Err(Failure::Refused);
+        }
+        status => {
+            tracing::warn!(%status, "GitHub has a problem");
+            return Err(Failure::Unclear);
+        }
+    }
+    let mut body = Vec::new();
+    while let Some(part) = answer.chunk().await.map_err(unclear)? {
+        body.extend(part);
+        if body.len() > LONGEST_ANSWER {
+            return Err(Failure::Unclear);
+        }
+    }
+    Ok(body)
+}
+
+async fn read<T: DeserializeOwned>(request: RequestBuilder) -> Answer<T> {
+    // An error of the parser could quote a secret.
+    serde_json::from_slice(&send(request).await?).map_err(|_| Failure::Unclear)
+}

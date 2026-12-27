@@ -294,6 +294,25 @@ When a daemon ends for any reason, the worker ends every Claude Code it left. To
 server first stops the work that uses the plan. Then the daemon runs `claude auth logout` and
 deletes the folder, and only after that the server forgets the plan.
 
+## How `git` gets a login
+
+```mermaid
+flowchart LR
+  subgraph sandbox["Riley's sandbox"]
+    git["git, gh"] -->|asks each time| helper["Sandbox helper"]
+  end
+  helper --> worker["Host worker"] --> server["Central server"]
+  server -->|renews| github["GitHub"]
+  git -->|through the proxy| github
+```
+
+1. Riley connects GitHub once on the web page, and chooses which sandboxes get it.
+2. When `git` or `gh` needs a login for `github.com`, the helper asks the worker, which adds the
+   sandbox's ID. The server checks that this host has the sandbox and that Riley chose it.
+3. The answer is a login that ends by itself. No program of ours writes it to a file.
+4. If Riley takes it away, the server gets a new login for the others. That ends the old one,
+   also where someone copied it.
+
 ## How an approval travels
 
 1. OpenCode asks before it runs a command. The daemon tells the server exactly what would
@@ -418,6 +437,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
+- [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
 
 ## First version
 

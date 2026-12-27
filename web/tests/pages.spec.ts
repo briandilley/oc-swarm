@@ -722,7 +722,7 @@ test("Riley starts from a Git repository", async () => {
     const { machines } = await (await fetch(`/api/hosts/${host.id}`)).json()
     const machine = machines.find(({ name }: { name: string }) => name === "Linux containers")
     const change = {
-      sandboxes: { backend: "docker", image: "swarm-test-git", cpuMillis: 1000, memoryMb: 256 },
+      sandboxes: { backend: "docker", image: "swarm-test-git-hosts", cpuMillis: 1000, memoryMb: 256 },
       network: { publicInternet: false, destinations: ["git.test"] },
     }
     const headers = { "content-type": "application/json" }

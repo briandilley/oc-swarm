@@ -29,6 +29,7 @@ use tokio::{
 use crate::{
     agents::Agents,
     claude::ClaudePlans,
+    git::GitConnections,
     hosts::{Admission, Hosts},
     repositories::Clones,
     sandboxes::Sandboxes,
@@ -45,13 +46,14 @@ pub async fn connect(
     State(agents): State<Agents>,
     State(claude): State<ClaudePlans>,
     State(clones): State<Clones>,
+    State(git): State<GitConnections>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, sandboxes, agents, claude, clones).await {
+            if let Err(error) = serve(socket, hosts, sandboxes, agents, claude, clones, git).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -64,6 +66,7 @@ async fn serve(
     agents: Agents,
     claude: ClaudePlans,
     clones: Clones,
+    git: GitConnections,
 ) -> anyhow::Result<()> {
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce)?;
@@ -94,7 +97,8 @@ async fn serve(
     let (opener, requests) = streams::connect(
         io,
         End::Near(HOST_REQUESTS, HOST_QUESTIONS),
-        streams::refuse,
+        // The only thing that a host asks this way.
+        move |stream| git.clone().answer(id, stream),
     );
     let (presence, mut changed) = hosts.connect(id, opener);
     let removed_host_ids = hosts.removed_among(&hello.earlier_host_ids).await?;
