@@ -733,7 +733,7 @@ async fn an_update_asks_to_approve_devices_again() {
 
     // As if the server had been older until now.
     database
-        .run("DELETE FROM _sqlx_migrations WHERE version = 20")
+        .run("DELETE FROM _sqlx_migrations WHERE version = 38")
         .await;
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;

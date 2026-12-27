@@ -121,6 +121,9 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
           <Title order={3} size="h5">
             It will be able to
           </Title>
+          <Title order={4} fz="sm" fw={600} mt="xs">
+            Work with your agents
+          </Title>
           <List size="sm" mt={4}>
             <List.Item>See the machines you can use, and whether they're online</List.Item>
             <List.Item>Read all your sessions, including what agents did and wrote</List.Item>
@@ -129,7 +132,28 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
               Allow what those agents ask before they do it, such as running a command in their sandbox
             </List.Item>
             <List.Item>Stop agents, and see every file they changed</List.Item>
-            <List.Item>Choose which of your AI connections they use, which can cost you money</List.Item>
+          </List>
+          <Title order={4} fz="sm" fw={600} mt="sm">
+            Give them things from this device
+          </Title>
+          <List size="sm" mt={4}>
+            <List.Item>
+              Put files from this device in your sessions' sandboxes, where agents and your AI services can read them
+            </List.Item>
+            <List.Item>
+              Share MCP servers that you choose on this device, such as a browser, with your agents, which can then act
+              outside their sandbox
+            </List.Item>
+          </List>
+          <Title order={4} fz="sm" fw={600} mt="sm">
+            Use your AI connections and plans
+          </Title>
+          <List size="sm" mt={4}>
+            <List.Item>Choose which of your AI connections agents use, which can cost you money</List.Item>
+            <List.Item>
+              Add an AI connection with a key from this device. It stays when you sign the device out
+            </List.Item>
+            <List.Item>Sign in to your own AI plans on a machine's host, and sign out of them</List.Item>
           </List>
         </div>
         <div>
@@ -137,9 +161,9 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             It won't be able to
           </Title>
           <List size="sm" mt={4}>
-            <List.Item>See your AI keys, or change your AI connections</List.Item>
+            <List.Item>See your AI keys, or rename or disconnect the connections that use them</List.Item>
             <List.Item>Use administrator pages, even if you can</List.Item>
-            <List.Item>Change your password, or see where you're signed in</List.Item>
+            <List.Item>Change your password, or see where you're signed in to the swarm</List.Item>
             <List.Item>Connect other devices</List.Item>
           </List>
         </div>
