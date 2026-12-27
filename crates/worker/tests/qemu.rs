@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use support::{Helper, IMAGE, TestQemu, layers, prepare, spec};
+use support::{Helper, IMAGE, PROXY, TestQemu, layers, prepare, spec};
 use swarm_protocol::archive;
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Spec},
@@ -105,7 +105,7 @@ async fn virtual_machines_are_isolated() {
     inside("echo kept > /workspace/file; sleep 1000 >/dev/null 2>&1 &").await;
     qemu.backend.stop(&sandbox.id).await.unwrap();
     assert_eq!(process_of(&sandbox), None);
-    qemu.backend.start(&sandbox.id).await.unwrap();
+    qemu.backend.start(&sandbox.id, PROXY).await.unwrap();
     assert_eq!(inside("cat /workspace/file").await, "kept");
     assert_eq!(inside("pgrep sleep").await, "");
 }
@@ -161,7 +161,7 @@ async fn a_slow_disk_loses_nothing() {
     let found = async || qemu.backend.list().await.unwrap().remove(0);
     assert_eq!(found().await.condition, Condition::Stopped);
     assert_eq!(found().await.problem, None);
-    qemu.backend.start(id).await.unwrap();
+    qemu.backend.start(id, PROXY).await.unwrap();
     assert_eq!(qemu.inside(id, "sha256sum -c sum").await, "large: OK");
 
     // Nobody waits for files that are about to be deleted.
@@ -217,12 +217,12 @@ async fn a_virtual_machine_that_hangs_ends_and_says_so() {
     assert!(problem.contains("may be missing"), "{problem}");
 
     // Whoever comes back to it while it runs hears that too.
-    qemu.backend.start(id).await.unwrap();
+    qemu.backend.start(id, PROXY).await.unwrap();
     assert_eq!(qemu.inside(id, "echo works").await, "works");
     assert_eq!(found().await.problem, Some(problem));
     qemu.backend.stop(id).await.unwrap();
     assert_eq!(found().await.problem, None);
-    qemu.backend.start(id).await.unwrap();
+    qemu.backend.start(id, PROXY).await.unwrap();
     assert_eq!(found().await.problem, None);
 }
 
@@ -280,7 +280,7 @@ async fn what_was_saved_survives_a_crash() {
             sleep(Duration::from_millis(20)).await;
         }
         assert!(found().await.problem.is_some());
-        qemu.backend.start(id).await.unwrap();
+        qemu.backend.start(id, PROXY).await.unwrap();
         assert_eq!(qemu.inside(id, "cat saved").await, round.to_string());
         assert_eq!(qemu.inside(id, "echo ok > new; cat new").await, "ok");
         assert!(found().await.problem.is_some());
@@ -456,7 +456,7 @@ async fn a_full_disk_only_ends_who_still_fills_it() {
     }
     // It was turned off in order.
     assert_eq!(found(&busy).await.problem, None);
-    let Err(Failure::Explained(problem)) = qemu.backend.start(&busy.id).await else {
+    let Err(Failure::Explained(problem)) = qemu.backend.start(&busy.id, PROXY).await else {
         panic!("there is no space");
     };
     assert!(problem.contains("almost full"), "{problem}");
@@ -467,7 +467,7 @@ async fn a_full_disk_only_ends_who_still_fills_it() {
     assert_eq!(qemu.inside(&idle.id, check).await, "large: OK");
 
     space.set(100_000 * MB);
-    qemu.backend.start(&busy.id).await.unwrap();
+    qemu.backend.start(&busy.id, PROXY).await.unwrap();
     assert_eq!(qemu.inside(&busy.id, check).await, "large: OK");
 }
 
@@ -495,7 +495,7 @@ async fn saving_waits_for_space() {
     };
     let (stopped, ()) = tokio::join!(qemu.backend.stop(id), shortage);
     stopped.unwrap();
-    qemu.backend.start(id).await.unwrap();
+    qemu.backend.start(id, PROXY).await.unwrap();
     assert_eq!(qemu.inside(id, "sha256sum -c sum").await, "large: OK");
 }
 
@@ -547,7 +547,7 @@ async fn whoever_takes_over_a_virtual_machine_keeps_to_its_limits_to_the_end() {
     let space = FreeSpace::of(&mut qemu);
     qemu.backend.for_tests.disk_speed = Some(50 * MB);
     qemu.backend.for_tests.save_timeout = Some(Duration::from_secs(12));
-    qemu.backend.start(id).await.unwrap();
+    qemu.backend.start(id, PROXY).await.unwrap();
 
     let process = process_of(&sandbox).unwrap();
     let cpu_time = || {

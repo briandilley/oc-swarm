@@ -1,0 +1,262 @@
+//! Containers with the normal network: what they reach, and what stays apart.
+
+mod support;
+
+use std::{process::Stdio, time::Duration};
+
+use support::{Helper, IMAGE, PROXY, TestDocker, spec, tools};
+use swarm_protocol::v1::NetworkKind;
+use swarm_worker::backend::{Backend, Spec};
+use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command, task::JoinSet, time::sleep};
+
+const NORMAL: NetworkKind = NetworkKind::Normal;
+
+fn normal() -> Spec {
+    Spec {
+        network: NORMAL,
+        ..spec(IMAGE)
+    }
+}
+
+async fn docker(arguments: &[&str]) -> String {
+    let mut docker = Command::new("docker");
+    let output = docker
+        .args(arguments)
+        .stderr(Stdio::inherit())
+        .output()
+        .await
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+async fn address_of(id: &str) -> String {
+    let format = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+    docker(&["inspect", "-f", format, &format!("swarm-{id}")]).await
+}
+
+async fn network_of(docker: &TestDocker, id: &str) -> NetworkKind {
+    let all = docker.backend.list().await.unwrap();
+    all.iter().find(|one| one.id == id).unwrap().network
+}
+
+/// Answers on TCP and UDP until the sandbox stops.
+async fn listen(docker: &TestDocker, id: &str) {
+    let serve = "(while true; do echo tcp | nc -l -p 4000; done) >/dev/null 2>&1 & \
+         (while true; do echo udp | nc -u -l -p 4000 -w 1; done) >/dev/null 2>&1 &";
+    docker.inside(id, serve).await;
+}
+
+#[tokio::test]
+async fn containers_with_the_normal_network_stay_apart() {
+    let docker = TestDocker::new();
+    let (first, second, closed) = (normal(), normal(), spec(IMAGE));
+    for sandbox in [&first, &second, &closed] {
+        docker.backend.create(sandbox).await.unwrap();
+    }
+    assert_eq!(network_of(&docker, &first.id).await, NORMAL);
+    assert_eq!(network_of(&docker, &closed.id).await, PROXY);
+    listen(&docker, &first.id).await;
+    let address = address_of(&first.id).await;
+    let ask = format!(
+        "echo hello | nc -w 2 {address} 4000; echo hello | nc -u -w 2 {address} 4000; \
+         ping -c 1 -W 2 {address} 2>&1 | grep -c ' 0% packet loss'"
+    );
+    // It does answer, so silence towards the others means something.
+    let itself = docker.inside(&first.id, &ask).await;
+    assert!(
+        itself.contains("tcp") && itself.contains("udp") && itself.ends_with('1'),
+        "{itself}"
+    );
+    for other in [&second, &closed] {
+        let answer = docker.inside(&other.id, &ask).await;
+        assert!(
+            !answer.contains("tcp") && !answer.contains("udp") && answer.ends_with('0'),
+            "{answer}"
+        );
+    }
+    listen(&docker, &second.id).await;
+    let back = ask.replace(&address, &address_of(&second.id).await);
+    let answer = docker.inside(&first.id, &back).await;
+    assert!(
+        !answer.contains("tcp") && !answer.contains("udp"),
+        "{answer}"
+    );
+    // Docker's rules only cover the older addresses.
+    let newer = "grep -v ' lo$' /proc/net/if_inet6";
+    assert_eq!(docker.inside(&first.id, newer).await, "");
+}
+
+/// Raw packets would let one pretend to be the way out for the others.
+#[tokio::test]
+async fn not_even_root_can_disturb_the_shared_network() {
+    let docker = TestDocker::new();
+    let sandbox = normal();
+    docker.backend.create(&sandbox).await.unwrap();
+    let name = format!("swarm-{}", sandbox.id);
+    let rights = "grep -E 'Cap(Prm|Eff|Bnd|Amb)' /proc/self/status | cut -f2 | sort -u";
+    for user in ["1000", "0"] {
+        let inside = async |script: &str| {
+            let run = ["exec", "-u", user, &name, "sh", "-c", script];
+            self::docker(&run).await
+        };
+        // Neither NET_RAW nor NET_ADMIN, nor any other.
+        assert_eq!(inside(rights).await, "0000000000000000", "user {user}");
+        let raw = "arping -c 1 -w 1 -I eth0 10.0.0.1 2>&1; ip link set eth0 down 2>&1; \
+             ip addr add 10.9.9.9/32 dev eth0 2>&1";
+        let refused = inside(raw).await;
+        assert_eq!(refused.matches("not permitted").count(), 3, "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn every_start_sets_the_network_and_keeps_files() {
+    let docker = TestDocker::new();
+    let (backend, sandbox) = (&docker.backend, spec(IMAGE));
+    let id = &sandbox.id;
+    backend.create(&sandbox).await.unwrap();
+    docker.inside(id, "echo kept > file").await;
+    let look = "env | grep -ic _proxy; netstat -ln | grep -c :3128; \
+         ls /sys/class/net | tr '\\n' ' '; cat file";
+    let seen = async || {
+        let helper = Helper::connect(backend, id).await;
+        // The helper needs a moment until its proxy listens.
+        sleep(Duration::from_millis(500)).await;
+        helper.shell(look).await.0
+    };
+    assert_eq!(seen().await, "6\n1\nlo kept\n");
+    for (network, expected) in [
+        (NORMAL, "0\n0\neth0 lo kept\n"),
+        (NORMAL, "0\n0\neth0 lo kept\n"),
+        (PROXY, "6\n1\nlo kept\n"),
+        (NORMAL, "0\n0\neth0 lo kept\n"),
+    ] {
+        backend.stop(id).await.unwrap();
+        assert_eq!(network_of(&docker, id).await, NetworkKind::Unspecified);
+        assert_eq!(address_of(id).await, "");
+        backend.start(id, network).await.unwrap();
+        assert_eq!(network_of(&docker, id).await, network);
+        assert_eq!(seen().await, expected);
+    }
+    // Someone removed it meanwhile, such as with `docker network prune`.
+    backend.stop(id).await.unwrap();
+    let name = format!("swarm-{}", docker.host);
+    self::docker(&["network", "rm", &name]).await;
+    backend.start(id, NORMAL).await.unwrap();
+    assert_eq!(network_of(&docker, id).await, NORMAL);
+    // Nothing of it is left once nobody needs it.
+    backend.delete(id).await.unwrap();
+    let left = self::docker(&["network", "ls", "-q", "--filter", &format!("name={name}")]).await;
+    assert_eq!(left, "");
+}
+
+/// Containers from before have the proxy's variables built in.
+#[tokio::test]
+async fn an_older_container_can_get_the_normal_network() {
+    let docker = TestDocker::new();
+    let sandbox = spec(IMAGE);
+    let label = |key: &str, value: &str| format!("--label=swarm.{key}={value}");
+    self::docker(&[
+        "create",
+        "--name",
+        &format!("swarm-{}", sandbox.id),
+        "--network=none",
+        "--user=1000",
+        "--env=HTTP_PROXY=http://127.0.0.1:3128",
+        "--env=https_proxy=http://127.0.0.1:3128",
+        &label("host", &docker.host),
+        &label("sandbox", &sandbox.id),
+        &label("owner", "riley"),
+        &label("machine", "linux"),
+        IMAGE,
+        "sleep",
+        "1000",
+    ])
+    .await;
+    let name = format!("swarm-{}", sandbox.id);
+    self::docker(&["start", &name]).await;
+    docker.backend.stop(&sandbox.id).await.unwrap();
+    docker.backend.start(&sandbox.id, NORMAL).await.unwrap();
+    self::docker(&["exec", "-u", "0", &name, "mkdir", "-p", "/workspace"]).await;
+    let helper = Helper::connect(&docker.backend, &sandbox.id).await;
+    let (count, _, _) = helper.shell("env | grep -ic _proxy").await;
+    assert_eq!(count, "0\n");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn containers_reach_the_host_but_not_what_only_it_should_reach() {
+    let docker = TestDocker::new();
+    let sandbox = normal();
+    docker.backend.create(&sandbox).await.unwrap();
+    let format = "{{range .IPAM.Config}}{{.Gateway}}{{end}}";
+    let name = format!("swarm-{}", docker.host);
+    let gateway = self::docker(&["network", "inspect", "-f", format, &name]).await;
+    let mut services = JoinSet::new();
+    let mut open = async |address: &str| {
+        let listener = TcpListener::bind((address, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        services.spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.write_all(b"reached\n").await;
+            }
+        });
+        port
+    };
+    let (shared, own) = (open(&gateway).await, open("127.0.0.1").await);
+    let ask = |port: u16| format!("nc -w 2 {gateway} {port} < /dev/null");
+    assert_eq!(docker.inside(&sandbox.id, &ask(shared)).await, "reached");
+    assert_eq!(docker.inside(&sandbox.id, &ask(own)).await, "");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn everyday_tools_need_no_settings_in_containers() {
+    tools::make_image();
+    let docker = TestDocker::new();
+    let sandbox = Spec {
+        network: NORMAL,
+        cpu_millis: 2000,
+        memory_mb: 512,
+        ..spec(tools::IMAGE)
+    };
+    docker.backend.create(&sandbox).await.unwrap();
+    let format = "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}";
+    let name = format!("swarm-{}", sandbox.id);
+    let host = self::docker(&["inspect", "-f", format, &name]).await;
+    let _services = tools::Services::start(host.parse().unwrap()).await;
+    let known = format!(
+        "printf '2001:db8::1 {0}\\n{host} {0}\\n' >> /etc/hosts",
+        tools::NAME
+    );
+    self::docker(&["exec", "-u", "0", &name, "sh", "-c", &known]).await;
+    tools::work(&Helper::connect(&docker.backend, &sandbox.id).await).await;
+}
+
+#[tokio::test]
+async fn the_worker_finds_out_what_docker_can_do() {
+    let docker = TestDocker::new();
+    let mut found = docker.backend.readiness().await;
+    assert_eq!(found.problem, None);
+    // Nobody waits for it.
+    let checking = found.normal_network.problem.clone().unwrap();
+    assert!(checking.contains("still checking"), "{checking}");
+    for _ in 0..200 {
+        found = docker.backend.readiness().await;
+        if found.normal_network.problem.as_ref() != Some(&checking) {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(found.normal_network.problem, None);
+    if cfg!(target_os = "linux") {
+        assert_eq!(found.normal_network.warning, None);
+    }
+    // It leaves nothing behind that nobody asked for.
+    let of = format!("label=swarm.host={}", docker.host);
+    for kind in ["container", "network"] {
+        let left = ["ls", "-q", "--filter", &of];
+        assert_eq!(self::docker(&[&[kind], &left[..]].concat()).await, "");
+    }
+    let image = format!("swarm-check:{}", docker.host);
+    assert_eq!(self::docker(&["images", "-q", &image]).await, "");
+}

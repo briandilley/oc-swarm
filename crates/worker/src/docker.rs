@@ -1,7 +1,9 @@
-//! Makes sandboxes with Docker. Each one is a container without a network, any
-//! privileges or any of the host's files.
+//! Makes sandboxes with Docker. Each one is a container without any privileges or any of
+//! the host's files. It has no network, unless its machine has the normal one.
 
-use std::{collections::HashMap, io, path::PathBuf, time::Duration};
+mod network;
+
+use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, anyhow};
 use async_trait::async_trait;
@@ -15,12 +17,13 @@ use bollard::{
         HostConfigLogConfig,
     },
     query_parameters::{
-        CreateContainerOptions, CreateImageOptions, InspectImageOptions, ListContainersOptions,
-        RemoveContainerOptions, StatsOptions, StopContainerOptions, UploadToContainerOptions,
+        CreateContainerOptions, CreateImageOptions, InspectContainerOptions, InspectImageOptions,
+        ListContainersOptions, RemoveContainerOptions, StatsOptions, StopContainerOptions,
+        UploadToContainerOptions,
     },
 };
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
-use swarm_protocol::GIT_SETTINGS;
+use swarm_protocol::{GIT_SETTINGS, NO_PROXY, v1::NetworkKind};
 use tokio::{
     sync::OnceCell,
     time::{Instant, sleep, timeout},
@@ -28,7 +31,8 @@ use tokio::{
 use tokio_util::io::StreamReader;
 
 use crate::backend::{
-    About, Activity, Backend, Condition, Failure, Found, Io, Programs, Readiness, Spec, environment,
+    About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Programs,
+    Readiness, Spec, proxy_variables,
 };
 
 const HOST: &str = "swarm.host";
@@ -52,16 +56,25 @@ pub struct Docker {
     api: OnceCell<Api>,
     host: String,
     programs: Programs,
+    network: Arc<network::Network>,
 }
 
 impl Docker {
     /// Only ever touches containers it made for this host.
     pub fn new(host: &str, helpers: Vec<PathBuf>) -> Self {
+        let programs = Programs(helpers);
         Self {
             api: OnceCell::new(),
             host: host.into(),
-            programs: Programs(helpers),
+            network: network::Network::new(host, programs.clone()),
+            programs,
         }
+    }
+
+    /// Uses a certain Docker, instead of the one that the environment names.
+    pub fn at(mut self, api: Api) -> Self {
+        self.api = OnceCell::new_with(Some(api));
+        self
     }
 
     async fn api(&self) -> Result<&Api, Failure> {
@@ -191,36 +204,23 @@ impl Docker {
 
     /// Puts the helper in a container, and in a new one also the sandbox's folders.
     async fn fill(&self, container: &str, new: bool) -> Result<(), Failure> {
-        let version = self.api().await?.version().await.map_err(explain)?;
-        let arch = match version.arch.as_deref() {
-            Some("amd64") => "x86_64",
-            Some("arm64") => "aarch64",
-            other => return Err(anyhow!("unsupported processor {other:?}").into()),
-        };
-        let [helper, search] = self.programs.read(arch)?;
+        let processor = processor(self.api().await?).await?;
+        let [helper, search] = self.programs.read(processor)?;
 
         let mut archive = tar::Builder::new(Vec::new());
-        let mut add = |path: &str, owner: u64, contents: Option<&[u8]>| {
-            let mut header = tar::Header::new_gnu();
-            header.set_mode(0o755);
-            header.set_uid(owner);
-            header.set_gid(owner);
-            header.set_entry_type(match contents {
-                Some(_) => tar::EntryType::Regular,
-                None => tar::EntryType::Directory,
-            });
-            let contents = contents.unwrap_or_default();
-            header.set_size(contents.len() as u64);
-            archive.append_data(&mut header, path, contents)
-        };
-        add(".swarm/", 0, None)?;
-        add(".swarm/helper", 0, Some(&helper))?;
-        add(".swarm/rg", 0, Some(&search))?;
-        add(".swarm/gitconfig", 0, Some(GIT_SETTINGS.as_bytes()))?;
-        add(".swarm/bin/", 0, None)?;
+        add(&mut archive, ".swarm/", 0, None)?;
+        add(&mut archive, &HELPER[1..], 0, Some(&helper))?;
+        add(&mut archive, ".swarm/rg", 0, Some(&search))?;
+        add(
+            &mut archive,
+            ".swarm/gitconfig",
+            0,
+            Some(GIT_SETTINGS.as_bytes()),
+        )?;
+        add(&mut archive, ".swarm/bin/", 0, None)?;
         if new {
-            add("workspace/", USER, None)?;
-            add("home/agent/", USER, None)?;
+            add(&mut archive, "workspace/", USER, None)?;
+            add(&mut archive, "home/agent/", USER, None)?;
         }
         let mut link = tar::Header::new_gnu();
         link.set_entry_type(tar::EntryType::Symlink);
@@ -234,6 +234,17 @@ impl Docker {
         let api = self.api().await?;
         let uploaded = api.upload_to_container(container, Some(into), archive);
         uploaded.await.map_err(explain)
+    }
+
+    /// Sets the network of a container that doesn't run.
+    async fn set_network(&self, container: &str, network: NetworkKind) -> Result<(), Failure> {
+        let api = self.api().await?;
+        let normal = network == NetworkKind::Normal;
+        network::disconnect(api, container, normal).await?;
+        if normal {
+            self.network.connect(api, container).await?;
+        }
+        Ok(())
     }
 }
 
@@ -250,15 +261,25 @@ impl Backend for Docker {
 
     async fn readiness(&self) -> Readiness {
         let problem = self.containers(None).await.err();
+        let normal_network = match self.api().await {
+            Ok(api) if problem.is_none() => self.network.latest(api),
+            _ => NormalNetwork::default(),
+        };
         Readiness {
             problem: problem.as_ref().map(Failure::describe),
+            normal_network,
             ..Default::default()
         }
+    }
+
+    fn refuses_normal_network(&self) -> Option<String> {
+        self.network.refusal()
     }
 
     async fn list(&self) -> Result<Vec<Found>, Failure> {
         let containers = self.containers(None).await?;
         let describe = |container: ContainerSummary| {
+            let network = network_of(&container);
             let mut labels = container.labels?;
             Some(Found {
                 id: labels.remove(SANDBOX)?,
@@ -269,6 +290,7 @@ impl Backend for Docker {
                     State::RUNNING | State::PAUSED | State::RESTARTING => Condition::Running,
                     _ => Condition::Stopped,
                 },
+                network,
                 // Its files are the host's, so they don't have to be saved.
                 problem: None,
             })
@@ -280,24 +302,14 @@ impl Backend for Docker {
         let image = with_tag(&sandbox.image);
         self.pull_if_missing(&image).await?;
         self.refuse_volumes(&image).await?;
-        let memory = i64::from(sandbox.memory_mb) * 1024 * 1024;
         let user = format!("{USER}:{USER}");
-        let limits = HostConfig {
-            network_mode: Some("none".into()),
-            cap_drop: Some(vec!["ALL".into()]),
-            security_opt: Some(vec!["no-new-privileges".into()]),
-            nano_cpus: Some(i64::from(sandbox.cpu_millis) * 1_000_000),
-            memory: Some(memory),
-            // The same as memory means no swap.
-            memory_swap: Some(memory),
-            pids_limit: Some(MOST_PROCESSES),
-            // Commands send their output through the helper. This would fill the disk.
-            log_config: Some(HostConfigLogConfig {
-                typ: Some("none".into()),
-                config: None,
-            }),
-            ..Default::default()
-        };
+        // Those for the proxy come with each connection too. This is for whoever runs something
+        // by hand, such as signing in to Claude Code.
+        let mut environment = vec![format!("{}={}", HOME.0, HOME.1)];
+        if sandbox.network == NetworkKind::Proxy {
+            let variables = proxy_variables().into_iter();
+            environment.extend(variables.map(|(name, value)| format!("{name}={value}")));
+        }
         let labels = [
             (HOST, &self.host),
             (SANDBOX, &sandbox.id),
@@ -309,12 +321,7 @@ impl Backend for Docker {
             hostname: Some("sandbox".into()),
             user: Some(user),
             working_dir: Some("/workspace".into()),
-            env: Some(
-                environment()
-                    .into_iter()
-                    .map(|(name, value)| format!("{name}={value}"))
-                    .collect(),
-            ),
+            env: Some(environment),
             entrypoint: Some(vec![HELPER.into()]),
             cmd: Some(vec!["init".into()]),
             stop_signal: Some("SIGTERM".into()),
@@ -323,7 +330,7 @@ impl Backend for Docker {
                     .map(|(key, value)| (key.into(), value.clone()))
                     .into(),
             ),
-            host_config: Some(limits),
+            host_config: Some(confined(sandbox.cpu_millis, sandbox.memory_mb)),
             ..Default::default()
         };
         let options = CreateContainerOptions {
@@ -351,14 +358,22 @@ impl Backend for Docker {
             }
         };
         self.fill(&created.id, true).await?;
+        self.set_network(&created.id, sandbox.network).await?;
         api.start_container(&created.id, None)
             .await
             .map_err(explain)?;
         Ok(())
     }
 
-    async fn start(&self, id: &str) -> Result<(), Failure> {
+    async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure> {
         let container = self.existing(id).await?;
+        let api = self.api().await?;
+        let found = api.inspect_container(&container, None::<InspectContainerOptions>);
+        let state = found.await.map_err(explain)?.state;
+        if state.and_then(|state| state.running) == Some(true) {
+            return Ok(());
+        }
+        self.set_network(&container, network).await?;
         let started = self.api().await?.start_container(&container, None).await;
         started.map(drop).map_err(explain)
     }
@@ -370,8 +385,17 @@ impl Backend for Docker {
             ..Default::default()
         };
         let api = self.api().await?;
+        // Its programs have a few seconds left, but not to connect to anything.
+        let closed = network::disconnect(api, &container, false).await;
         let stopped = api.stop_container(&container, Some(options)).await;
-        stopped.map(drop).map_err(explain)
+        stopped.map_err(explain)?;
+        // Docker's list may only say so a moment later.
+        let give_up = Instant::now() + LEFTOVER_TIMEOUT;
+        let still_runs = |found: &Found| found.id == id && found.condition == Condition::Running;
+        while self.list().await?.iter().any(still_runs) && Instant::now() < give_up {
+            sleep(LEFTOVER_PAUSE).await;
+        }
+        closed
     }
 
     async fn delete(&self, id: &str) -> Result<(), Failure> {
@@ -390,7 +414,7 @@ impl Backend for Docker {
                 Ok(())
                 | Err(Error::DockerResponseServerError {
                     status_code: 404, ..
-                }) => return Ok(()),
+                }) => break,
                 // It is being removed already.
                 Err(error) if is_conflict(&error) && Instant::now() < give_up => {
                     sleep(LEFTOVER_PAUSE).await;
@@ -398,17 +422,34 @@ impl Backend for Docker {
                 Err(error) => return Err(explain(error)),
             }
         }
+        if self.containers(None).await?.is_empty() {
+            self.network.remove(api).await;
+        }
+        Ok(())
     }
 
     async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure> {
+        let found = self.containers(Some(format!("{SANDBOX}={id}"))).await?;
+        let normal = found.first().map(network_of) == Some(NetworkKind::Normal);
         let container = self.existing(id).await?;
         // The sandbox may be older than this worker, and its helper with it.
         self.fill(&container, false).await?;
+        let variables = proxy_variables().into_iter().map(|(name, value)| {
+            if normal {
+                // Without a value, Docker takes it away. Sandboxes made for the proxy have these.
+                name.into()
+            } else {
+                format!("{name}={value}")
+            }
+        });
+        let mut command = vec![HELPER.to_owned(), "serve".into()];
+        command.extend(normal.then(|| NO_PROXY.into()));
         let serve = CreateExecOptions {
             attach_stdin: Some(true),
             attach_stdout: Some(true),
             attach_stderr: Some(true),
-            cmd: Some(vec![HELPER, "serve"]),
+            cmd: Some(command),
+            env: Some(variables.collect()),
             ..Default::default()
         };
         let api = self.api().await?;
@@ -458,6 +499,75 @@ impl Backend for Docker {
         };
         Ok(containers.into_iter().filter_map(size).collect())
     }
+}
+
+/// What a container can use now. Any network but Docker's empty one counts, whoever connected
+/// it.
+fn network_of(container: &ContainerSummary) -> NetworkKind {
+    if !matches!(
+        container.state,
+        Some(State::RUNNING | State::PAUSED | State::RESTARTING)
+    ) {
+        return NetworkKind::Unspecified;
+    }
+    let settings = container.network_settings.as_ref();
+    let networks = settings.and_then(|settings| settings.networks.as_ref());
+    if networks.is_some_and(|networks| networks.keys().any(|name| name != network::EMPTY)) {
+        NetworkKind::Normal
+    } else {
+        NetworkKind::Proxy
+    }
+}
+
+/// No rights that others on the host or on its networks could notice, not even for root.
+fn confined(cpu_millis: u32, memory_mb: u32) -> HostConfig {
+    let memory = i64::from(memory_mb) * 1024 * 1024;
+    HostConfig {
+        network_mode: Some(network::EMPTY.into()),
+        cap_drop: Some(vec!["ALL".into()]),
+        security_opt: Some(vec!["no-new-privileges".into()]),
+        nano_cpus: Some(i64::from(cpu_millis) * 1_000_000),
+        memory: Some(memory),
+        // The same as memory means no swap.
+        memory_swap: Some(memory),
+        pids_limit: Some(MOST_PROCESSES),
+        // Commands send their output through the helper. This would fill the disk.
+        log_config: Some(HostConfigLogConfig {
+            typ: Some("none".into()),
+            config: None,
+        }),
+        ..Default::default()
+    }
+}
+
+/// The host's processor, as in the names of our programs.
+async fn processor(api: &Api) -> Result<&'static str, Failure> {
+    let version = api.version().await.map_err(explain)?;
+    match version.arch.as_deref() {
+        Some("amd64") => Ok("x86_64"),
+        Some("arm64") => Ok("aarch64"),
+        other => Err(anyhow!("unsupported processor {other:?}").into()),
+    }
+}
+
+/// Adds a file, or a folder if there are no contents.
+fn add(
+    archive: &mut tar::Builder<Vec<u8>>,
+    path: &str,
+    owner: u64,
+    contents: Option<&[u8]>,
+) -> io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o755);
+    header.set_uid(owner);
+    header.set_gid(owner);
+    header.set_entry_type(match contents {
+        Some(_) => tar::EntryType::Regular,
+        None => tar::EntryType::Directory,
+    });
+    let contents = contents.unwrap_or_default();
+    header.set_size(contents.len() as u64);
+    archive.append_data(&mut header, path, contents)
 }
 
 fn is_conflict(error: &Error) -> bool {

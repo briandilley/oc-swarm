@@ -620,10 +620,11 @@ impl Work {
                         },
                         cpu_millis: sandbox.cpu_millis,
                         memory_mb: sandbox.memory_mb,
+                        network: NetworkKind::Proxy,
                     };
                     backend.create(&spec).await
                 }
-                Step::Start => backend.start(&id).await,
+                Step::Start => backend.start(&id, NetworkKind::Proxy).await,
                 Step::Stop => backend.stop(&id).await,
                 Step::Delete => backend.delete(&id).await,
                 Step::None(_) | Step::Running(_) | Step::Fail(_) => Ok(()),

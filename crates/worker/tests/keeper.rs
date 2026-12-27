@@ -7,7 +7,8 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use support::{Helper, TestDocker, TestSandboxes, helpers, no_agents, spec};
 use swarm_protocol::v1::{
-    Agent, Machine, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
+    Agent, Machine, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
+    sandbox_report::Status,
 };
 use swarm_worker::{
     backend::{About, Activity, Backend, Condition, Failure, Found, Io, Readiness, Spec},
@@ -217,7 +218,7 @@ impl Backend for Stuck {
         std::future::pending().await
     }
 
-    async fn start(&self, _: &str) -> Result<(), Failure> {
+    async fn start(&self, _: &str, _: NetworkKind) -> Result<(), Failure> {
         unreachable!()
     }
 

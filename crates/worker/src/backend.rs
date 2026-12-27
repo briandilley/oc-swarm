@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::Context;
 use async_trait::async_trait;
-use swarm_protocol::PROXY_PORT;
+use swarm_protocol::{PROXY_PORT, v1::NetworkKind};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[async_trait]
@@ -31,12 +31,12 @@ pub trait Backend: Send + Sync {
     /// if the worker or the whole computer ends at any moment.
     async fn create(&self, sandbox: &Spec) -> Result<(), Failure>;
 
-    /// Starts a stopped sandbox with its files as they were. Does nothing if it is
-    /// already running.
-    async fn start(&self, id: &str) -> Result<(), Failure>;
+    /// Starts a stopped sandbox with its files as they were, and with this network
+    /// whatever it had before. Does nothing if it is already running.
+    async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure>;
 
-    /// Ends everything running in a sandbox and keeps its files. Does nothing if it
-    /// is already stopped. Can take minutes if there is much left to save.
+    /// Ends everything running in a sandbox and keeps its files. Closes its network first.
+    /// Does nothing if it is already stopped. Can take minutes if there is much left to save.
     async fn stop(&self, id: &str) -> Result<(), Failure>;
 
     /// Removes a sandbox and its files. Does nothing if there isn't one.
@@ -51,6 +51,12 @@ pub trait Backend: Send + Sync {
 
     /// How many bytes each sandbox takes on disk besides its image. Can be slow.
     async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure>;
+
+    /// Why sandboxes that have the normal network now have to lose it, if so. Only says
+    /// what it knows already.
+    fn refuses_normal_network(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What administrators choose from.
@@ -73,6 +79,25 @@ pub struct Readiness {
     pub warning: Option<String>,
     /// The images to choose from. Empty if it downloads whatever it is asked for.
     pub images: Vec<String>,
+    pub normal_network: NormalNetwork,
+}
+
+/// Whether sandboxes can have the normal network on this host.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NormalNetwork {
+    /// Why they can't, and what to do about that.
+    pub problem: Option<String>,
+    /// What it opens here that it usually doesn't.
+    pub warning: Option<String>,
+}
+
+impl NormalNetwork {
+    pub fn problem(problem: &str) -> Self {
+        Self {
+            problem: Some(problem.into()),
+            warning: None,
+        }
+    }
 }
 
 /// The programs that every sandbox gets, one of each for each kind of processor.
@@ -108,13 +133,15 @@ pub struct Activity {
     pub memory_bytes: u64,
 }
 
-/// What programs in every sandbox find in their environment. Most use the proxy
-/// without being told to.
-pub fn environment() -> Vec<(&'static str, String)> {
+/// Where programs in every sandbox keep their settings.
+pub const HOME: (&str, &str) = ("HOME", "/home/agent");
+
+/// What programs in a sandbox without a network of its own find in their environment.
+/// Most use the proxy then, without being told to.
+pub fn proxy_variables() -> [(&'static str, String); 6] {
     let proxy = format!("http://127.0.0.1:{PROXY_PORT}");
     let local = "localhost,127.0.0.1,::1".to_owned();
-    vec![
-        ("HOME", "/home/agent".into()),
+    [
         ("HTTP_PROXY", proxy.clone()),
         ("http_proxy", proxy.clone()),
         ("HTTPS_PROXY", proxy.clone()),
@@ -124,8 +151,8 @@ pub fn environment() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// A sandbox to create. Inside, programs run as an ordinary user without any way
-/// to reach the host or a network, and can't use more than this.
+/// A sandbox to create. Inside, programs run as an ordinary user, apart from other
+/// sandboxes, and can't use more than this.
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub id: String,
@@ -135,6 +162,7 @@ pub struct Spec {
     /// 1000 is one processor.
     pub cpu_millis: u32,
     pub memory_mb: u32,
+    pub network: NetworkKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +171,8 @@ pub struct Found {
     pub owner: String,
     pub machine: String,
     pub condition: Condition,
+    /// What it has now, whatever it should have. Unspecified once it has stopped.
+    pub network: NetworkKind,
     /// What its owner should know, although it can be used, such as that files are missing.
     pub problem: Option<&'static str>,
 }

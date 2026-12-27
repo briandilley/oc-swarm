@@ -22,14 +22,15 @@ use rustix::process::getuid;
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
     streams::{self, CantOpen},
-    v1::Run,
+    v1::{NetworkKind, Run},
 };
 use tokio::process::Command;
 use virtual_machine::{BOOT, Disk, Space, UNSAVED, VirtualMachine, is_in_use, wait_until_ended};
 pub use virtual_machine::{ForTests, Setup, check, enter, keep};
 
 use crate::backend::{
-    About, Activity, Backend, Condition, Failure, Found, Io, Programs, Readiness, Spec, environment,
+    About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Programs,
+    Readiness, Spec, proxy_variables,
 };
 
 const KVM: &str = "/dev/kvm";
@@ -253,6 +254,9 @@ impl Backend for Qemu {
             problem: problem.or(missing),
             warning,
             images,
+            normal_network: NormalNetwork::problem(
+                "Virtual machines can't have the normal network yet.",
+            ),
         }
     }
 
@@ -288,6 +292,10 @@ impl Backend for Qemu {
                 id,
                 owner: made.owner,
                 machine: made.machine,
+                network: match condition {
+                    Condition::Running => NetworkKind::Proxy,
+                    _ => NetworkKind::Unspecified,
+                },
                 condition,
                 problem: lost.then_some(MAY_BE_LOST),
             });
@@ -347,7 +355,7 @@ impl Backend for Qemu {
         Ok(())
     }
 
-    async fn start(&self, id: &str) -> Result<(), Failure> {
+    async fn start(&self, id: &str, _: NetworkKind) -> Result<(), Failure> {
         let folder = self.existing(id)?;
         if self.virtual_machine(id).is_some() {
             return Ok(());
@@ -400,7 +408,9 @@ impl Backend for Qemu {
         })?;
         // Its helper came with the virtual machine, so it is always this worker's version.
         let path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-        let environment = environment().into_iter().chain([("PATH", path.into())]);
+        let environment = proxy_variables()
+            .into_iter()
+            .chain([(HOME.0, HOME.1.into()), ("PATH", path.into())]);
         let serve = Run {
             command: ["/.swarm/helper", "serve"].map(String::from).into(),
             folder: "/workspace".into(),

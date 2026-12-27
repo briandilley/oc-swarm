@@ -11,6 +11,7 @@ mod files;
 mod kept;
 #[cfg(target_os = "linux")]
 mod logins;
+mod reach;
 #[cfg(target_os = "linux")]
 mod terminals;
 
@@ -18,7 +19,7 @@ use std::{ffi::OsString, io, net::Ipv4Addr, process::ExitCode, time::Duration};
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
+    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
     streams::{self, End, Opener, Stream},
     v1::{Connect, Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
@@ -52,11 +53,22 @@ async fn main() -> ExitCode {
         Some("serve") => {
             let end = End::Far(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
             let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
+            let alone = arguments.next().is_some_and(|how| how == NO_PROXY);
             tokio::select! {
                 () = work => {}
-                () = proxy(opener.clone()) => {}
+                () = proxy(opener.clone()), if !alone => {}
                 () = logins(opener) => {}
             }
+            Ok(())
+        }
+        Some("answer") => {
+            let (port, secret) = (next(&mut arguments), next(&mut arguments));
+            reach::answer(&port, &secret).await
+        }
+        Some("reach") => {
+            let secret = next(&mut arguments);
+            let places = arguments.map(|place| place.to_string_lossy().into_owned());
+            reach::reach(secret, places.collect()).await;
             Ok(())
         }
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
@@ -91,6 +103,11 @@ fn environment() -> Vec<(OsString, OsString)> {
     return logins::environment();
     #[cfg(not(target_os = "linux"))]
     Vec::new()
+}
+
+fn next(arguments: &mut impl Iterator<Item = OsString>) -> String {
+    let next = arguments.next().unwrap_or_default();
+    next.to_string_lossy().into_owned()
 }
 
 /// Keeps the sandbox running until it is asked to stop. As its first process, it

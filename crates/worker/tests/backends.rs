@@ -5,7 +5,7 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
+use support::{Helper, IMAGE, PROXY, TestDocker, TestQemu, reply, spec};
 use swarm_protocol::{GIT_SETTINGS, v1::helper_reply::Body};
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Found},
@@ -31,10 +31,11 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         owner: "riley".into(),
         machine: "linux".into(),
         condition: Condition::Running,
+        network: PROXY,
         problem: None,
     };
     assert_eq!(backend.list().await.unwrap(), [found]);
-    backend.start(id).await.unwrap();
+    backend.start(id, PROXY).await.unwrap();
 
     let helper = Helper::connect(backend, id).await;
     let greeting = helper.shell("echo hello; echo problem >&2; exit 3").await;
@@ -96,7 +97,7 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     assert!(backend.disk_use().await.unwrap().contains_key(id));
     let unaffected = condition(backend, &second.id).await;
     assert_eq!(unaffected, Some(Condition::Running));
-    backend.start(id).await.unwrap();
+    backend.start(id, PROXY).await.unwrap();
     assert_eq!(condition(backend, id).await, Some(Condition::Running));
 
     // Another host sharing the same system can't see or remove it.
@@ -110,7 +111,7 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         backend.delete(id).await.unwrap();
         assert_eq!(condition(backend, id).await, None);
     }
-    assert!(backend.start(id).await.is_err());
+    assert!(backend.start(id, PROXY).await.is_err());
 
     let missing = spec("127.0.0.1:1/swarm-no-such-image:1");
     let problem = backend.create(&missing).await.unwrap_err().describe();
@@ -191,7 +192,7 @@ async fn docker_isolates_sandboxes() {
     // Files outlive a stop, and programs don't.
     inside("echo kept > /workspace/file; sleep 1000 >/dev/null 2>&1 &").await;
     docker.backend.stop(&sandbox.id).await.unwrap();
-    docker.backend.start(&sandbox.id).await.unwrap();
+    docker.backend.start(&sandbox.id, PROXY).await.unwrap();
     assert_eq!(inside("cat /workspace/file").await, "kept");
     assert_eq!(inside("pgrep sleep").await, "");
 }

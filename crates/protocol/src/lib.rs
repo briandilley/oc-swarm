@@ -60,6 +60,9 @@ pub const LOGINS: &str = "logins.swarm";
 pub const GIT_SETTINGS: &str = "[include]\n\tpath = /etc/gitconfig\n\tpath = ~/.swarm-git\n";
 pub const GIT_AUTHOR: &str = "/home/agent/.swarm-git";
 
+/// Tells the helper to leave that out, because the sandbox has the normal network.
+pub const NO_PROXY: &str = "no-proxy";
+
 /// Where agent daemons listen, inside their own containers only.
 pub const AGENT_PORT: u16 = 4096;
 

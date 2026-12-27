@@ -13,15 +13,15 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use support::{TestDocker, spec};
-use swarm_protocol::v1::{Agent, Machine, Sandbox, Sandboxes, sandbox::Wanted};
+use support::{PROXY, TestDocker, spec};
+use swarm_protocol::v1::{Agent, Machine, Network, Sandbox, Sandboxes, sandbox::Wanted};
 use swarm_worker::{
     agents::Program,
     backend::Backend,
     claude::{Claude, Source},
     docker::Docker,
     keeper::Keeper,
-    network::Network,
+    network,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -72,7 +72,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
         folders: vec![folder.path().into()],
         claude: support::no_claude(),
     };
-    let keeper = Keeper::start(backends, Network::new(100), unlocked, program);
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
 
     let sandbox = |owner: &str, agent: Option<Agent>| {
         let spec = spec(support::IMAGE);
@@ -103,7 +103,11 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
         sandboxes: all.into_iter().cloned().collect(),
         machines: vec![Machine {
             id: "linux".into(),
-            ..Default::default()
+            network: Some(Network {
+                kind: PROXY.into(),
+                ..Default::default()
+            }),
+            limits: None,
         }],
         ..Default::default()
     });
@@ -249,7 +253,7 @@ async fn claude_code_comes_once_someone_needs_it_and_nothing_of_it_stays_behind(
         folders: vec![folder.path().into()],
         claude: Claude::new(files, source(&sum)),
     };
-    let keeper = Keeper::start(backends, Network::new(100), unlocked, program);
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
     keeper.want(list(false));
     let get = async |path: &str| {
         let deadline = Instant::now() + Duration::from_secs(60);

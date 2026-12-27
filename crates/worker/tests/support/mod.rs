@@ -1,6 +1,8 @@
 //! What the tests of backends and of the helper have in common.
 #![allow(dead_code, reason = "each test program uses only a part")]
 
+pub mod tools;
+
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -13,7 +15,7 @@ use std::{
 use swarm_protocol::{
     SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
     streams::{self, End, Opener, Stream},
-    v1::{HelperReply, HelperRequest, Run, helper_reply::Body, helper_request},
+    v1::{HelperReply, HelperRequest, NetworkKind, Run, helper_reply::Body, helper_request},
 };
 use swarm_worker::{
     agents::Program,
@@ -26,6 +28,7 @@ use tokio::{process::Command, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
 pub const IMAGE: &str = "alpine:3.20";
+pub const PROXY: NetworkKind = NetworkKind::Proxy;
 
 pub fn spec(image: &str) -> Spec {
     Spec {
@@ -35,6 +38,7 @@ pub fn spec(image: &str) -> Spec {
         image: image.into(),
         cpu_millis: 500,
         memory_mb: 128,
+        network: PROXY,
     }
 }
 
@@ -86,7 +90,13 @@ impl Drop for TestDocker {
     fn drop(&mut self) {
         let list = format!("docker ps -aq --filter label=swarm.host={}", self.host);
         std::process::Command::new("sh")
-            .args(["-c", &format!("{list} | xargs docker rm -f")])
+            .args([
+                "-c",
+                &format!(
+                    "{list} | xargs docker rm -f; docker network rm swarm-{}",
+                    self.host
+                ),
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()

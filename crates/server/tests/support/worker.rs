@@ -50,6 +50,8 @@ impl TestHost {
         command
             .env_clear()
             .env("SWARM_STATE_DIR", self.state.path().join("worker"))
+            // Docker only has room for some networks. Tests that need one turn this on.
+            .env("SWARM_TEST_NETWORK_CHECK", "off")
             .kill_on_drop(true);
         // Where to find Docker.
         for name in ["HOME", "DOCKER_HOST"] {
