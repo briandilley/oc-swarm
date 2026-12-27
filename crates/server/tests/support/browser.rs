@@ -69,6 +69,15 @@ impl Browser {
 
     /// Reloads something until it is as expected.
     pub async fn wait_for(&self, path: &str, expected: impl Fn(&Value) -> bool) -> Value {
+        self.wait_within(30, path, expected).await
+    }
+
+    pub async fn wait_within(
+        &self,
+        seconds: u64,
+        path: &str,
+        expected: impl Fn(&Value) -> bool,
+    ) -> Value {
         let mut last = Value::Null;
         let wait = async {
             loop {
@@ -79,7 +88,7 @@ impl Browser {
                 sleep(Duration::from_millis(50)).await;
             }
         };
-        let waited = timeout(Duration::from_secs(30), wait).await;
+        let waited = timeout(Duration::from_secs(seconds), wait).await;
         assert!(waited.is_ok(), "{path} stayed {last}");
         last
     }

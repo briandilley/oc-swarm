@@ -2,7 +2,7 @@
 
 import type { OpenCode } from "@opencode/sdk/effect"
 import { AbsolutePath, Location, Session, SessionMessage, Workspace } from "@opencode/sdk/effect"
-import { Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
+import { DateTime, Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -142,14 +142,27 @@ export class Sessions {
       }),
     )
 
-  /** A prompt that arrives before interrupted work has ended would end with it. */
+  /**
+   * A new prompt lets the agent work again, so interrupted work has to end first, or it would
+   * go on along with it. OpenCode comes to that work some time after this daemon starts, and
+   * until then nothing can end it. If this takes too long, the server sends the prompt again.
+   */
   private waitForEnd = (sessionID: Session.ID) =>
     Effect.gen({ self: this }, function* () {
-      const isEnding = this.opencode.sessions
-        .active()
-        .pipe(Effect.map((active) => sessionID in active && !this.interrupted.hasBegun(sessionID)))
+      const isEnding = Effect.gen({ self: this }, function* () {
+        if (this.interrupted.hasBegun(sessionID)) return false
+        const active = yield* this.opencode.sessions.active()
+        return sessionID in active || this.wasWorking(yield* this.find(sessionID))
+      })
       while (yield* isEnding) yield* Effect.sleep("100 millis")
-    }).pipe(Effect.timeoutOption(LONGEST_END))
+    }).pipe(Effect.timeout(LONGEST_END))
+
+  /** Whether an agent was at work when the last daemon ended, and that hasn't ended since. */
+  private wasWorking = (found: Session.Info | undefined) => {
+    if (!found?.time.busy) return false
+    const { busy, idle } = found.time
+    return !idle || DateTime.toEpochMillis(busy) > DateTime.toEpochMillis(idle)
+  }
 
   /** Has to run all the time, or nobody hears what agents ask. */
   watch = () =>
@@ -261,10 +274,6 @@ export class Sessions {
         const location = Location.Ref.make({ directory: FOLDER, workspaceID: attached })
         yield* sessions.create({ id: session, location, model: chosen })
       } else {
-        // OpenCode may not have come to what was interrupted here yet.
-        const { busy, idle } = found.time
-        const wasWorking = busy !== undefined && Number(busy) > Number(idle ?? -1)
-        if (wasWorking && !this.interrupted.hasBegun(session)) yield* this.end(session)
         if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID)
           yield* sessions.switchModel({ sessionID: session, model: chosen })
       }

@@ -1366,7 +1366,9 @@ async fn nothing_is_missing_or_repeated_after_losing_the_connection() {
     let (numbers, texts) = history(&all, &["text"]);
     let expected: Vec<i64> = (1..=numbers.len() as i64).collect();
     assert_eq!(numbers, expected);
-    let texts: Vec<_> = texts.iter().map(|text| &text["text"]).collect();
+    // OpenCode may still have saved how the unfinished reply began.
+    let texts = texts.iter().map(|text| &text["text"]);
+    let texts: Vec<_> = texts.filter(|text| **text != "It met ").collect();
     assert_eq!(texts, replies);
     assert_eq!(history(&all, &["prompt"]).1.len(), 4);
 }
@@ -1400,7 +1402,11 @@ async fn what_an_agent_did_in_a_long_outage_still_arrives() {
     let is_idle = |session: &Value| {
         session["state"] == "idle" && session["stopping"] == false && session["behind"] == false
     };
-    let shown = place.home.riley.wait_for(&session, is_idle).await;
+    let shown = place
+        .home
+        .riley
+        .wait_within(RESTART, &session, is_idle)
+        .await;
     let reason = shown["stoppedBecause"].as_str().unwrap();
     assert!(reason.contains("lost contact"), "{reason}");
     let all = turn(&place, &session, 0).await;
@@ -1435,6 +1441,10 @@ async fn allow(place: &Place, session: &str, question: &Value) {
     done(place.home.riley.post(&path, answer).await).await;
 }
 
+/// How long interrupted work may take to end after its agent daemon did, in seconds. OpenCode
+/// needs several seconds of one core to start again, which took up to 28 on a busy computer.
+const RESTART: u64 = 90;
+
 /// What a session says once its agent has stopped.
 async fn stopped_because(place: &Place, session: &str) -> String {
     let has_stopped = |session: &Value| {
@@ -1442,7 +1452,8 @@ async fn stopped_because(place: &Place, session: &str) -> String {
             && session["stopping"] == false
             && session["stoppedBecause"].is_string()
     };
-    let shown = place.home.riley.wait_for(session, has_stopped).await;
+    let riley = &place.home.riley;
+    let shown = riley.wait_within(RESTART, session, has_stopped).await;
     shown["stoppedBecause"].as_str().unwrap().into()
 }
 
@@ -1487,7 +1498,11 @@ async fn interrupted_work_never_goes_on_by_itself() {
     let stop = format!("{session}/stop");
     done(place.home.riley.post(&stop, json!({})).await).await;
     let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
-    place.home.riley.wait_for(&session, is_idle).await;
+    place
+        .home
+        .riley
+        .wait_within(RESTART, &session, is_idle)
+        .await;
     assert_eq!(sleeping(&container).await, "0");
     assert_eq!(place.asked.all().len(), asked);
 
@@ -1563,12 +1578,14 @@ async fn interrupted_work_never_goes_on_by_itself() {
     let after = latest_entry(&place).await;
     place.prompt(&session, &work.join("\n")).await;
     begin_work(&place, &session, &container, after).await;
+    let asked = place.asked.all().len();
     docker(&["kill", &place.daemon().await]).await;
     place.prompt(&session, "say: Straight on").await;
     let is_said = |entries: &[Value]| !of(entries, "text").is_empty();
     let entries = until(&place, &session, after, is_said).await;
     assert_eq!(of(&entries, "text")[0]["text"], "Straight on");
     place.wait_for_state(&session, "idle").await;
+    assert_eq!(place.asked.all().len(), asked + 1);
     assert_eq!(sleeping(&container).await, "0");
 
     // The agent knows what happened, and only does what it is asked next.
