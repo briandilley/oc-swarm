@@ -8,7 +8,7 @@ as inputs to that discussion.
 
 ### Issue tracker
 
-Keep specs and tickets in local Markdown. See `docs/agents/issue-tracker.md`.
+Keep specs and tickets in GitHub Issues. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

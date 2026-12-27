@@ -11,8 +11,8 @@ flowchart TB
   subgraph central["Central server"]
     server["Server<br/>Rust"] --- db[("PostgreSQL")]
   end
-  subgraph machine["Machine"]
-    worker["Machine worker<br/>Rust, privileged"]
+  subgraph host["Host"]
+    worker["Host worker<br/>Rust, privileged"]
     alex["Alex's agent daemon<br/>TypeScript + OpenCode SDK"]
     riley["Riley's agent daemon"]
     subgraph s1["Alex's sandbox"]
@@ -33,21 +33,27 @@ flowchart TB
 | Part | Runs | Responsible for | Never does |
 | --- | --- | --- | --- |
 | Plugin | In the user's OpenCode | Showing remote work and sending prompts and approvals | Decide access |
-| Central server | Once per installation | Sign-in, access rules, credentials, task queue, relay, copied history | Run project code |
-| Machine worker | Once per machine | Sandboxes, agent daemons, local limits | Call AI models |
-| Agent daemon | Once per user per machine | OpenCode sessions, model calls, tools | Control sandboxes directly |
+| Central server | Once per installation | Sign-in, web settings, access rules, credentials, task queue, relay, copied history | Run project code |
+| Host worker | Once per host | Sandboxes, agent daemons, local limits | Call AI models |
+| Agent daemon | Once per user per host | OpenCode sessions, model calls, tools | Control sandboxes directly |
 | Sandbox helper | Once per sandbox | Commands, files, process cleanup | Enforce security rules |
+
+A host is a computer running our worker. It can offer several machines for people
+to pick from, such as "Linux containers" and "Windows VMs". Each sandbox belongs
+to one of them.
 
 ## Decisions
 
 - [OpenCode runs every managed agent](adr/0002-opencode-agent-runtime.md).
   Embedding it through the SDK is a working assumption.
-- [One agent daemon per user on each machine](adr/0003-one-agent-daemon-per-user.md)
+- [One agent daemon per user on each host](adr/0003-one-agent-daemon-per-user.md)
+- [One host can offer several machines](adr/0011-hosts-offer-machines.md)
 - [Traffic goes through the central server](adr/0004-central-server-relays-traffic.md)
 - [Session history is copied to the server](adr/0005-copy-session-history-to-the-server.md)
 - [The server and worker are written in Rust](adr/0006-rust-server-and-worker.md)
 - [Every sandbox type uses one backend interface](adr/0007-generic-sandbox-backends.md)
 - [The server stores data in PostgreSQL](adr/0008-postgresql-for-the-server.md)
+- [Administrators manage the swarm in web settings](adr/0010-manage-the-swarm-in-web-settings.md)
 - [AI credentials go to the agent daemon](adr/0009-send-ai-credentials-to-the-agent-daemon.md)
 
 ## First version
@@ -56,8 +62,8 @@ The first version covers sign-in and access, machines and sandboxes, and a full
 remote session. Proposed order, where each stage works and is tested before the
 next starts:
 
-1. **Sign in and register a machine.** Alex creates an account, an
-   administrator registers a machine, and the server shows it online. Access
+1. **Sign in and join a host.** Alex creates an account, joins a host and defines
+   the machines it offers, and the server shows them online. Access
    checks and audit events exist from the start.
 2. **Run a command in a Docker sandbox.** The server asks the worker to create a
    sandbox, run a command through the helper and delete it.

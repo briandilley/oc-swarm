@@ -50,7 +50,7 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Queued tasks using vault credentials can start while the user's device is
   offline. At launch, recheck the user's access, approved task grants, and
   connection validity. Release only the credentials needed for that task
-  to the authorized machine worker. The server and that worker must be trusted
+  to the authorized host worker. The server and that worker must be trusted
   to handle those credentials.
 - Keep vault secrets out of Git, templates, exported settings, logs, and
   transcripts. Administrative access to the application grants no ability
@@ -64,7 +64,7 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 ### Sandbox network access
 
-- **Machine policy:** Administrators configure each machine in Git. Default
+- **Machine policy:** Administrators configure each machine in web settings. Default
   to **Public internet**. Choose **Approved destinations** to restrict every
   sandbox on that machine to the administrator's list.
 - **Environment policy:** Default to **Approved destinations**. Let the owner
@@ -82,10 +82,12 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 ### Machine administration and capacity
 
-- At launch, administrators define the swarm's machines centrally in Git.
-  For each machine, configure the sandbox backend policy, CPU, memory and storage
+- At launch, administrators add the swarm's hosts in web settings and define the
+  machines each one offers, such as Linux containers and Windows VMs.
+  For each machine, configure the operating system, sandbox backend, CPU, memory and storage
   available to the swarm, the maximum running sandboxes, and the maximum
-  active agents. Reserve capacity for other services on the host.
+  active agents. Set each host's total capacity for the swarm and reserve the
+  rest for its other services. Machines on a host share that total.
 - Administrators manage groups and membership, grant or revoke the Runner
   role per machine for users or groups, and drain or take machines offline.
   New members inherit the group's grants.
@@ -145,11 +147,11 @@ using OpenCode on personal computers and a shared pool of machines. See the
   from another device. Keep the sandbox running through idle periods and
   completed tasks until explicitly stopped, subject to operator limits,
   revocation, or machine failure. Count idle sandboxes against capacity.
-- If a machine worker loses contact with the platform, block new launches
-  immediately. Stop work locally once the machine's outage limit has passed
-  since the last successful authorization check, even if the machine still has
+- If a host worker loses contact with the platform, block new launches
+  immediately. Stop work locally once the host's outage limit has passed
+  since the last successful authorization check, even if the host still has
   internet access. The default limit is 60 seconds. An administrator can set a
-  longer limit per machine so restarts and upgrades don't interrupt work. Show
+  longer limit per host so restarts and upgrades don't interrupt work. Show
   that revoked access can take that long to apply during an outage. Preserve
   persistent files and recheck access before allowing work to resume.
 - After a forced stop due to lost contact, release compute and retain the
@@ -198,8 +200,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
   hidden from users until an administrator publishes them and grants access.
 - Grant access per published model to everyone in the installation, specific
   users, or groups. Enforce usage limits per user. Model grants and the Runner
-  role are independent. A model server can run on a host that never joins
-  the swarm as a machine.
+  role are independent. A model server can run on a computer that never
+  joins the swarm as a host.
 - Automatically show granted models under “Shared local models” beside the
   user's personal AI connections. Require no personal credentials or endpoint
   setup. New grants leave existing environments unchanged. The owner chooses
@@ -316,7 +318,7 @@ for tested behavior, remaining risks and proposed validation steps.
   present local and remote sessions through one endpoint. Keep local work
   on the user's device. Remote tasks must continue when the client or
   companion disconnects. Running the companion does not enroll the device
-  as a swarm machine.
+  as a swarm host.
 - Start setup in OpenCode. Its machine picker and setup commands open
   self-hosted web settings for sign-in, accounts, permissions, and environment
   editing. Return to OpenCode to launch work.
@@ -429,13 +431,12 @@ and the [setup walkthrough](concepts.html#setup).
   Target ordinary Docker containers, containers using gVisor, and VMs through
   QEMU, VirtualBox and VMware Fusion. These can
   overlap: Docker can use gVisor, and a VM backend can use QEMU. A long-lived
-  VM or container registered as a machine can itself host sandboxes when
+  VM or container registered as a host can itself host sandboxes when
   it meets the isolation and resource requirements.
-- Check each candidate backend against machine capabilities, the approved
-  environment, and mandatory security rules. Reject an incompatible launch
-  if no permitted backend can run it. Never relax a required protection to
+- Check the machine's backend against the approved environment and mandatory
+  security rules. Reject an incompatible launch. Never relax a required protection to
   work around a missing or failed backend.
-- At launch, one Linux machine must be able to run the client, platform
+- At launch, one Linux host must be able to run the client, platform
   services, storage, and isolated agents for multiple users. After installation,
   an external AI provider may be the only required online service. This setup
   must work without a second host, VPN, hosted identity service, or cloud relay.
@@ -443,8 +444,9 @@ and the [setup walkthrough](concepts.html#setup).
   first deployment.
 - Support self-hosted inference at launch. Aim for fully disconnected operation
   as well, including local access to dependencies needed by offline workflows.
-- Keep machine definitions, users, access rules, and environment templates in
-  Git as declarative configuration wherever possible.
+- Manage machines, users, access rules, and environment templates in web settings,
+  stored in the database. Record each change in the audit log. Document and test
+  backup and restore.
 - Support concurrent agents up to each machine's available capacity.
 
 ## Candidate infrastructure for the first deployment
@@ -459,7 +461,7 @@ a site-to-site VPN.
 
 ## Deferred: user-contributed hardware
 
-Only administrator-managed machines join the swarm at launch. Local work
+Only administrator-managed hosts join the swarm at launch. Local work
 on a user's own computer does not enroll it in the swarm. If contributions
 return to scope, revisit owner grants, administrator approval, explicit
 user trust, aggregate-only owner visibility, and trust after ownership changes.

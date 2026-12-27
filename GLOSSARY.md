@@ -34,21 +34,25 @@ _Avoid_: Account (unqualified)
 
 ### Execution
 
-**Swarm**: The pool of **Machines** registered with one installation.
+**Swarm**: The **Hosts** that joined one installation, and the **Machines** they offer.
 
-**Machine**: An administrator-configured physical computer, virtual machine, or container a **User** can select to run **Agents**.
+**Host**: A computer that joins the **Swarm** by running one **Host worker**. It can be physical or virtual and offers one or more **Machines**.
+_Avoid_: Machine, server
+
+**Machine**: Something a **Host** offers that a **User** can select to run **Agents**, such as Linux containers or Windows virtual machines.
+_Avoid_: Host
 
 **Machine budget**: The CPU, memory, storage, and separate limits on running **Sandboxes** and active **Agents** that an **Administrator** allocates to the **Swarm** on one **Machine**.
 
 **Machine capability**: A property of a **Machine** that determines which **Environments** it can run.
 
-**Machine worker**: The service responsible for managing **Sandboxes** and enforcing local limits on one **Machine**.
+**Host worker**: The service responsible for managing **Sandboxes** and enforcing local limits on one **Host**.
 
-**Agent daemon**: The process that runs one **User**'s **Agents** on one **Machine** and holds their **Sessions** there. Project code runs in **Sandboxes**, not in the daemon.
+**Agent daemon**: The process that runs one **User**'s **Agents** on one **Host** and holds their **Sessions** there. Project code runs in **Sandboxes**, not in the daemon.
 
-**Sandbox backend**: An operator-configured way for a **Machine worker** to create, run, and stop **Sandboxes**.
+**Sandbox backend**: An operator-configured way for a **Host worker** to create, run, and stop **Sandboxes**.
 
-**Draining**: A **Machine** state that blocks new **Tasks** while allowing running **Tasks** to finish.
+**Draining**: A **Machine** or **Host** state that blocks new **Tasks** while allowing running **Tasks** to finish.
 
 **Environment**: A **User**'s portable configuration for running **Agents** on compatible **Machines**, including permissions and the choice of disposable or persistent **Sandboxes**.
 
@@ -56,7 +60,7 @@ _Avoid_: Account (unqualified)
 
 **Sandbox**: An isolated execution space on a **Machine** created from an **Environment**.
 
-**Sandbox helper**: The program inside each **Sandbox** that runs commands and handles files for the **Machine worker**. The worker treats its replies as untrusted.
+**Sandbox helper**: The program inside each **Sandbox** that runs commands and handles files for the **Host worker**. The worker treats its replies as untrusted.
 
 **Effective network policy**: The outbound destinations a **Sandbox** may reach after applying both the **Machine** and **Environment** restrictions and mandatory platform isolation.
 
@@ -115,8 +119,9 @@ _Avoid_: Account (unqualified)
 - One **Git connection** can serve multiple **Environments**. Each has its own **Checkout list**, but the Git host controls **Git connection scope**.
 - A **Machine** can run multiple **Agents** concurrently.
 - A **Model grant** and the **Runner** role are independent. A **Model server** can run on a host outside the **Swarm**.
-- A **Machine worker** manages one **Agent daemon** for each **User** active on its **Machine**.
-- A **Machine** can offer several **Sandbox backends**. The **User** selects the **Machine** based on its **Machine capabilities**.
+- A **Host** can offer several **Machines**, which share its capacity and go offline together. A **Machine** belongs to one **Host**.
+- A **Host worker** manages one **Agent daemon** for each **User** active on its **Host**.
+- A **Machine** has one operating system and uses one **Sandbox backend**. The **User** selects the **Machine** based on its **Machine capabilities**.
 - One **Environment** can create many **Sandboxes**. Each **Sandbox** belongs to one **Machine**.
 - Each **Sandbox** belongs to one **User**. Sharing determines who sees live edits; persistence determines what survives a stop.
 - A running **Sandbox** can have zero or more active **Agents**. A **Session** reconnect does not create another **Sandbox** or **Agent**.

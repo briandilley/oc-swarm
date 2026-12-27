@@ -1,6 +1,6 @@
-# Write the central server and machine worker in Rust
+# Write the central server and host worker in Rust
 
-The central server and machine worker are Rust programs. The agent daemon and
+The central server and host worker are Rust programs. The agent daemon and
 the OpenCode plugin are TypeScript because the OpenCode SDK and plugin API are.
 Rust gives the privileged worker memory safety and lets both ship as small
 standalone programs. TypeScript throughout would have been faster to build and
