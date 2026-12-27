@@ -28,6 +28,7 @@ mod sessions;
 mod settings;
 mod stops;
 mod token;
+mod totals;
 mod usage;
 mod vault;
 mod web;

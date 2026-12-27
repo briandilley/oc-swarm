@@ -1,5 +1,5 @@
-//! People's own connections to AI services. Only the owner may learn that one
-//! exists, so nothing here goes to the audit log, which administrators read.
+//! People's own connections to AI services. Administrators only learn which services someone
+//! used, and never of a connection itself. So nothing here goes to the audit log.
 
 use std::sync::Arc;
 

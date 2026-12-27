@@ -13,6 +13,7 @@ mod problem;
 mod request;
 mod sandboxes;
 mod sessions;
+mod usage;
 
 use axum::{
     Router,
@@ -113,6 +114,7 @@ pub fn router(
         .merge(people::router())
         .merge(sandboxes::router())
         .merge(sessions::router())
+        .merge(usage::router())
         .fallback(async || Problem::NOT_FOUND)
         .method_not_allowed_fallback(async || Problem::NOT_FOUND);
     Router::new()

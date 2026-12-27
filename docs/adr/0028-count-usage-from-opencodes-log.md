@@ -43,3 +43,5 @@ again, and it also works for sessions from before this.
   repositories, machines, commands, times of day, or the names of AI connections. A service under
   someone's own address is only "Other service". Everyone sees on their own page exactly what
   administrators see about them.
+- What administrators see ends with yesterday. If they could watch today's numbers grow, they
+  would learn when someone works.
