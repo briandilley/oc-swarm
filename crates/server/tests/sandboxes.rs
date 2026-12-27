@@ -895,6 +895,42 @@ async fn riley_keeps_files_that_take_long_to_save() {
 }
 
 #[tokio::test]
+#[ignore = "only virtual machines have to save files. ./check runs it with them"]
+async fn a_reset_does_not_wait_until_the_old_files_are_saved() {
+    let home = Home::with(&[("SWARM_TEST_DISK_SPEED", "4000000")]).await;
+    home.use_image(IMAGE).await;
+    let mut settings = sandboxes(IMAGE).await;
+    settings["memoryMb"] = 1024.into();
+    // The new one only has room once the old one is gone.
+    let change = json!({ "sandboxes": settings, "limits": { "maxRunning": 1 } });
+    done(home.alex.patch(&home.settings, change).await).await;
+    let set_up = format!("{}/set-up", home.machine);
+    let made = done(home.riley.post(&set_up, Value::Null).await).await;
+    let old = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    home.wait_until(&old, "running").await;
+    // Takes half a minute to save.
+    let write = "head -c 120000000 /dev/urandom > large; echo written";
+    assert_eq!(home.inside(&old, write).await, "written");
+    done(home.riley.patch(&old, json!({ "running": false })).await).await;
+    let is_saving = |sandbox: &Value| {
+        let problem = sandbox["problem"].as_str().unwrap();
+        problem.contains("still saving its files")
+    };
+    home.riley.wait_for(&old, is_saving).await;
+    assert_eq!(home.virtual_machines(&old).len(), 1);
+
+    let started = Instant::now();
+    let shown = json!({ "sessions": [] });
+    let made = done(home.riley.post(&format!("{old}/reset"), shown).await).await;
+    let new = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    home.wait_until_removed(&old).await;
+    home.wait_until(&new, "running").await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(12), "{took:?}");
+    assert_eq!(home.inside(&new, "ls | wc -l").await, "0");
+}
+
+#[tokio::test]
 async fn removed_hosts_delete_their_sandboxes() {
     let home = Home::new().await;
     home.use_image(IMAGE).await;

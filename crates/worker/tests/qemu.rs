@@ -151,6 +151,24 @@ async fn a_slow_disk_loses_nothing() {
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn deleting_ends_a_virtual_machine_that_still_saves() {
+    let mut qemu = TestQemu::new();
+    let id = unsaved(&mut qemu).await.id;
+    let stop = tokio::time::timeout(Duration::from_secs(1), qemu.backend.stop(&id));
+    assert!(stop.await.is_err());
+    // The worker may have been started again since.
+    let again = TestQemu::for_host(&qemu.host);
+    let found = again.backend.list().await.unwrap().remove(0);
+    assert_eq!(found.condition, Condition::Stopping);
+    let started = Instant::now();
+    again.backend.delete(&id).await.unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert_eq!(again.backend.list().await.unwrap(), []);
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn a_virtual_machine_that_hangs_ends_and_says_so() {
     let mut qemu = TestQemu::new();
     let sandbox = unsaved(&mut qemu).await;

@@ -367,6 +367,11 @@ impl Backend for Qemu {
         if let Some(running) = self.virtual_machine(id) {
             running.kill();
         }
+        // Ends one that still saves its files.
+        match fs::remove_file(folder.join(UNSAVED)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
         self.stop(id).await?;
         // At once, because half of it couldn't be listed any more.
         let old = unlisted(&folder);

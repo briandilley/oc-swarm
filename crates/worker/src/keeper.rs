@@ -372,12 +372,19 @@ impl Work {
 
     /// Creating can take long, because of downloads. So don't finish it for a sandbox
     /// that isn't wanted any more. Whatever it left behind is cleaned up like the rest.
+    /// Nor does anyone wait for files to be saved that are about to be deleted.
     fn cancel_unwanted(&mut self, list: &Sandboxes) {
         let wanted = list.sandboxes.iter();
-        let wanted = wanted.filter(|sandbox| sandbox.wanted() == Wanted::Running);
-        let wanted: HashSet<_> = wanted.map(|sandbox| sandbox.id.as_str()).collect();
+        let wanted: HashMap<_, _> = wanted
+            .map(|sandbox| (sandbox.id.as_str(), sandbox.wanted()))
+            .collect();
         self.busy.retain(|id, job| {
-            let keep = job.kind != Kind::Creates || wanted.contains(id.as_str());
+            let wanted = wanted.get(id.as_str());
+            let keep = match job.kind {
+                Kind::Creates => wanted == Some(&Wanted::Running),
+                Kind::Saves => wanted != Some(&Wanted::Deleted),
+                Kind::Other => true,
+            };
             if !keep {
                 job.handle.abort();
             }

@@ -25,7 +25,7 @@ use std::{
 use anyhow::{Context, anyhow, bail};
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    fs::{AtFlags, Dir, Mode, OFlags, fstatvfs, openat, unlinkat},
+    fs::{AtFlags, Dir, Mode, OFlags, fstatvfs, openat, statat, unlinkat},
     io::{Errno, FdFlags, fcntl_setfd},
     param::clock_ticks_per_second,
     process::{Pid, Resource, Rlimit, Signal, getuid, kill_process, setrlimit},
@@ -431,6 +431,7 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
     let qemu = enter.spawn().context("can't start QEMU")?;
     drop(passed);
     let status = Status {
+        folder,
         process: qemu.id(),
         processes,
         saved,
@@ -440,7 +441,7 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
     dup2_stdin(File::open("/dev/null")?)?;
     watch(qemu, &status, &setup)?;
     // It only turns itself off after it has saved everything.
-    match unlinkat(&folder, UNSAVED, AtFlags::empty()) {
+    match unlinkat(&status.folder, UNSAVED, AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => Ok(()),
         Err(error) => Err(error.into()),
     }
@@ -448,6 +449,8 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
 
 /// What the process beside QEMU can see and do, because it has no other files left.
 struct Status {
+    /// The sandbox's own, with the mark that not everything is saved.
+    folder: File,
     process: u32,
     /// The folder where Linux says how each process does.
     processes: File,
@@ -459,6 +462,13 @@ struct Status {
 }
 
 impl Status {
+    /// Whether the worker took the mark away, because it's about to delete the files. It may
+    /// not be the one that started this.
+    fn is_unwanted(&self) -> bool {
+        let mark = statat(&self.folder, UNSAVED, AtFlags::empty());
+        mark.is_err_and(|error| error == Errno::NOENT)
+    }
+
     fn read(&self, path: &str) -> io::Result<String> {
         let flags = OFlags::RDONLY | OFlags::CLOEXEC;
         let path = format!("{}/{path}", self.process);
@@ -740,6 +750,11 @@ fn watch(mut qemu: Child, status: &Status, setup: &Setup) -> anyhow::Result<()> 
 
         let mut waits = false;
         if let Some(leaving) = &mut leaving {
+            if status.is_unwanted() {
+                qemu.kill()?;
+                qemu.wait()?;
+                return Ok(());
+            }
             waits = leaving.has_to_wait(status, setup)?;
             if leaving.is_overdue(status, waits, save_timeout) {
                 qemu.kill()?;
