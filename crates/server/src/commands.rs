@@ -73,7 +73,11 @@ impl Sandboxes {
     }
 
     /// The host of a sandbox that this person may run things in right now.
-    async fn host_of_running(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Result<Uuid, Denied>> {
+    pub async fn host_of_running(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+    ) -> sqlx::Result<Result<Uuid, Denied>> {
         let Some(sandbox) = self.get(by, id).await? else {
             return Ok(Err(Denied::Missing));
         };

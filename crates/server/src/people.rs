@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     audit::{Action, Entry, listed, sentences},
     hosts::{Hosts, Saved, deleted_sandboxes},
-    identity::{SignedIn, lock_administrators},
+    identity::{Identity, SignedIn, lock_administrators},
     name::{Name, name_taken},
     stops::stop_without_access,
     token::Token,
@@ -17,6 +17,7 @@ use crate::{
 pub struct People {
     pool: PgPool,
     hosts: Hosts,
+    identity: Identity,
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -63,8 +64,12 @@ const GROUP: &str = "SELECT g.id, g.name,
         LEFT JOIN users u ON u.id = m.user_id";
 
 impl People {
-    pub fn new(pool: PgPool, hosts: Hosts) -> Self {
-        Self { pool, hosts }
+    pub fn new(pool: PgPool, hosts: Hosts, identity: Identity) -> Self {
+        Self {
+            pool,
+            hosts,
+            identity,
+        }
     }
 
     pub async fn list(&self) -> sqlx::Result<Vec<Person>> {
@@ -239,6 +244,7 @@ impl People {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.identity.check_sign_ins();
         self.hosts.sync_all();
         Ok(Changed::Done)
     }

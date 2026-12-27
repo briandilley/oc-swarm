@@ -15,7 +15,7 @@ use swarm_protocol::{
     v1::{self, HostUsage, SandboxReport, SandboxReports, WorkerHello, rejected::Reason},
 };
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::{
@@ -38,6 +38,7 @@ const MOST_EARLIER_HOSTS: usize = 100;
 pub struct Hosts {
     pool: PgPool,
     connected: Connected,
+    changed: watch::Sender<()>,
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -420,6 +421,7 @@ impl Hosts {
         Self {
             pool,
             connected: Connected::default(),
+            changed: watch::Sender::new(()),
         }
     }
 
@@ -837,11 +839,18 @@ impl Hosts {
     /// Sends a host its list of sandboxes, because it changed.
     pub fn sync(&self, host: Uuid) {
         self.connected.sync(host);
+        self.changed.send_replace(());
     }
 
     /// Sends every host its list again.
     pub fn sync_all(&self) {
         self.connected.sync_all();
+        self.changed.send_replace(());
+    }
+
+    /// Says whenever a sandbox or the access to one may have changed.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     /// Decides whether a worker may connect, and registers its key if it has a

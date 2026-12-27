@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{Stream, StreamExt, stream::unfold};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use super::{
@@ -24,6 +24,7 @@ use crate::{
     access::Access,
     commands::{Event, LOST},
     identity::SignedIn,
+    lasting::Lasting,
     name::Name,
     resets::Affected,
     sandboxes::{Denied, Sandbox, Sandboxes},
@@ -32,6 +33,8 @@ use crate::{
 
 /// Shorter than proxies usually wait for more of an answer.
 const STILL_RUNNING: Duration = Duration::from_secs(15);
+/// A sandbox that stops can be quicker than [`while_allowed`], which knows the reason.
+pub const FIND_OUT_WHY: Duration = Duration::from_secs(1);
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -160,9 +163,10 @@ struct NewCommand {
 }
 
 /// Answers with one line of JSON for each event, as they happen. The command stops
-/// if the browser leaves before the last one.
+/// if the browser leaves before the last one, or if its person may not use the sandbox any more.
 async fn run(
     State(sandboxes): State<Sandboxes>,
+    State(lasting): State<Lasting>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Body(new): Body<NewCommand>,
@@ -180,12 +184,16 @@ async fn run(
             Event::Stderr(bytes) => (json!({ "stderr": STANDARD.encode(bytes) }), false),
             Event::Exit(code) => (json!({ "exit": code }), true),
             Event::Problem(problem) => (json!({ "problem": problem }), true),
-            Event::Lost => (json!({ "problem": LOST }), true),
+            Event::Lost => {
+                sleep(FIND_OUT_WHY).await;
+                (json!({ "problem": LOST }), true)
+            }
         };
         let line = format!("{line}\n");
         Some((line, (!last).then_some(command)))
     });
-    Ok(as_they_happen(lines))
+    let lost = lasting.sandbox_lost(by, id);
+    Ok(as_they_happen(while_allowed(lines, lost)))
 }
 
 /// An answer that grows with each line.
@@ -197,6 +205,24 @@ pub fn as_they_happen(lines: impl Stream<Item = String> + Send + 'static) -> Res
     ];
     let lines = while_running(lines, STILL_RUNNING).map(Ok::<_, Infallible>);
     (headers, axum::body::Body::from_stream(lines)).into_response()
+}
+
+/// Ends an answer at once when its person may not see the rest, even in the middle of it. The last
+/// line then is the problem that `lost` returns, if any.
+pub fn while_allowed(
+    lines: impl Stream<Item = String> + Send,
+    lost: impl Future<Output = Option<String>> + Send,
+) -> impl Stream<Item = String> + Send {
+    let start = Some((Box::pin(lines), Box::pin(lost)));
+    unfold(start, async |state| {
+        let (mut lines, mut lost) = state?;
+        tokio::select! {
+            // Looked at first, because there may always be another line.
+            biased;
+            why = &mut lost => Some((format!("{}\n", json!({ "problem": why? })), None)),
+            line = lines.next() => Some((line?, Some((lines, lost)))),
+        }
+    })
 }
 
 /// Adds a line whenever there was none for this long. That shows whether the browser
@@ -216,10 +242,22 @@ fn while_running(
 
 #[cfg(test)]
 mod tests {
-    use futures_util::stream::iter;
-    use tokio::time::sleep;
-
     use super::*;
+    use futures_util::stream::iter;
+
+    #[tokio::test]
+    async fn answers_end_in_the_middle_and_say_why() {
+        let endless = || futures_util::stream::repeat("more\n".to_owned());
+        let short = iter(["one\n".to_owned()]);
+        let never = std::future::pending();
+        let all: Vec<_> = while_allowed(short, never).collect().await;
+        assert_eq!(all, ["one\n"]);
+        let lost = async { Some("It is gone.".into()) };
+        let all: Vec<_> = while_allowed(endless(), lost).collect().await;
+        assert_eq!(all, ["{\"problem\":\"It is gone.\"}\n"]);
+        let signed_out = async { None };
+        assert_eq!(while_allowed(endless(), signed_out).count().await, 0);
+    }
 
     #[tokio::test]
     async fn quiet_commands_say_that_they_still_run() {

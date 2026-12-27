@@ -6,6 +6,7 @@ pub mod browser;
 pub mod commands;
 pub mod git;
 pub mod home;
+pub mod link;
 pub mod worker;
 
 use std::{

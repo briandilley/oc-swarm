@@ -18,7 +18,8 @@ use super::{
 };
 use crate::{
     agents::Changes,
-    identity::{Identity, SignedIn},
+    identity::SignedIn,
+    lasting::Lasting,
     repositories::Repository,
     session::Session,
     sessions::{Answer, Asking, NewSession, Sessions, Shown},
@@ -265,13 +266,14 @@ pub struct Position {
 /// Answers with one line of JSON for each entry, and keeps going as more happens.
 pub async fn follow(
     State(sessions): State<Sessions>,
-    State(identity): State<Identity>,
+    State(lasting): State<Lasting>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Query(position): Query<Position>,
 ) -> Result<Response, Problem> {
     let lines = sessions.follow(&by, id, position.after).await?;
     let lines = lines.ok_or(Problem::NOT_FOUND)?;
-    let ended = async move { identity.ended(by.id).await };
-    Ok(as_they_happen(lines.take_until(Box::pin(ended))))
+    Ok(as_they_happen(
+        lines.take_until(Box::pin(lasting.signed_out(by))),
+    ))
 }

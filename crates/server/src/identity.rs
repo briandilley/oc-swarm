@@ -2,19 +2,18 @@
 
 use sqlx::PgPool;
 use time::OffsetDateTime;
-use tokio::time::{Duration, sleep};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry},
+    lasting::lost,
     password::Password,
     token::Token,
 };
 
 pub const HAS_ADMINISTRATOR: &str =
     "SELECT EXISTS (SELECT 1 FROM users WHERE administrator AND password_hash IS NOT NULL)";
-
-const CHECK_SIGN_IN_EVERY: Duration = Duration::from_secs(10);
 
 /// Returns the username in its stored form, or nothing if it breaks the rules.
 pub fn parse_username(text: &str) -> Option<String> {
@@ -30,6 +29,8 @@ pub fn parse_username(text: &str) -> Option<String> {
 #[derive(Clone)]
 pub struct Identity {
     pool: PgPool,
+    /// Says whenever sign-ins ended. Some also end because of their age, without this.
+    sign_ins_changed: watch::Sender<()>,
 }
 
 /// The person behind a request, and the browser or device they signed in with.
@@ -84,7 +85,10 @@ pub enum Attempt {
 
 impl Identity {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            sign_ins_changed: watch::Sender::new(()),
+        }
     }
 
     pub async fn is_set_up(&self) -> sqlx::Result<bool> {
@@ -175,6 +179,7 @@ impl Identity {
             .await?;
         let token = start_sign_in(&mut change, id, &username, Client::Browser(user_agent)).await?;
         change.commit().await?;
+        self.check_sign_ins();
         Ok(Some(token))
     }
 
@@ -332,19 +337,21 @@ impl Identity {
         Ok(signed_in)
     }
 
-    /// Returns once a sign-in has ended, for answers that go on for long.
+    /// Has everything that depends on a sign-in look again whether it is still there.
+    pub fn check_sign_ins(&self) {
+        self.sign_ins_changed.send_replace(());
+    }
+
+    /// Returns once a sign-in has ended, for answers that go on for long. See [`lost`].
     pub async fn ended(&self, sign_in: Uuid) {
-        loop {
-            sleep(CHECK_SIGN_IN_EVERY).await;
+        lost(self.sign_ins_changed.subscribe(), || async {
             let found = sqlx::query("SELECT 1 FROM current_sign_ins WHERE id = $1")
                 .bind(sign_in)
                 .fetch_optional(&self.pool)
-                .await;
-            // The page connects again if it was only the database.
-            if !matches!(found, Ok(Some(_))) {
-                return;
-            }
-        }
+                .await?;
+            Ok(found.is_none().then_some(()))
+        })
+        .await;
     }
 
     /// Where the person is signed in, most recently used first.
@@ -382,7 +389,9 @@ impl Identity {
                 .record(&mut *change)
                 .await?;
         }
-        change.commit().await
+        change.commit().await?;
+        self.check_sign_ins();
+        Ok(())
     }
 }
 

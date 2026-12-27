@@ -138,12 +138,18 @@ pub async fn setup_path(server: &Server) -> String {
 /// A server where Alex is the administrator and `browser` is signed in.
 pub async fn set_up() -> (TestDatabase, Server, Browser) {
     let database = TestDatabase::new().await;
-    let server = Server::start(&database.url()).await;
+    let (server, browser) = set_up_on(&database.url()).await;
+    (database, server, browser)
+}
+
+/// On a database that the test reaches in its own way.
+pub async fn set_up_on(url: &str) -> (Server, Browser) {
+    let server = Server::start(url).await;
     server.wait_for_ready(200).await;
     let browser = Browser::new(&server, "Alex's laptop");
     let path = setup_path(&server).await;
     done(browser.post(&path, choice("Alex", PASSWORD)).await).await;
-    (database, server, browser)
+    (server, browser)
 }
 
 /// Adds something and returns its path.

@@ -1,43 +1,7 @@
 mod support;
 
-use support::{PATIENCE, Server, TestDatabase, command, postgres};
-use tokio::{
-    io::copy_bidirectional,
-    net::{TcpListener, TcpStream},
-    sync::watch,
-    time::timeout,
-};
-
-/// Forwards connections to PostgreSQL until the test cuts them.
-struct Link {
-    address: String,
-    up: watch::Sender<bool>,
-}
-
-impl Link {
-    async fn new(up: bool) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let (up, state) = watch::channel(up);
-        tokio::spawn(async move {
-            loop {
-                let (mut client, _) = listener.accept().await.unwrap();
-                let mut state = state.clone();
-                tokio::spawn(async move {
-                    if !*state.borrow() {
-                        return;
-                    }
-                    let mut server = TcpStream::connect(postgres()).await.unwrap();
-                    tokio::select! {
-                        _ = copy_bidirectional(&mut client, &mut server) => {}
-                        _ = state.wait_for(|up| !up) => {}
-                    }
-                });
-            }
-        });
-        Self { address, up }
-    }
-}
+use support::{PATIENCE, Server, TestDatabase, command, link::Link};
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn keeps_its_data_after_a_restart() {

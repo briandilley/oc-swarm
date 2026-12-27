@@ -12,6 +12,7 @@ mod follower;
 mod history;
 mod hosts;
 mod identity;
+mod lasting;
 mod limits;
 mod listen;
 mod live;

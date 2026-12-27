@@ -28,8 +28,8 @@ use url::Url;
 
 use crate::{
     access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
-    devices::Devices, hosts::Hosts, identity::Identity, people::People, repositories::Clones,
-    sandboxes::Sandboxes, sessions::Sessions, worker,
+    devices::Devices, hosts::Hosts, identity::Identity, lasting::Lasting, people::People,
+    repositories::Clones, sandboxes::Sandboxes, sessions::Sessions, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -58,6 +58,7 @@ struct App {
     devices: Devices,
     hosts: Hosts,
     identity: Identity,
+    lasting: Lasting,
     people: People,
     sandboxes: Sandboxes,
     sessions: Sessions,
@@ -89,12 +90,13 @@ pub fn router(
             clones.clone(),
         ),
         clones,
+        lasting: Lasting::new(identity.clone(), sandboxes.clone()),
         sandboxes,
         agents,
         access,
         ai,
         devices: Devices::new(database.pool.clone()),
-        people: People::new(database.pool.clone(), hosts.clone()),
+        people: People::new(database.pool.clone(), hosts.clone(), identity.clone()),
         cookies: Cookies {
             secure: address.url.scheme() == "https",
         },
