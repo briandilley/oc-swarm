@@ -72,7 +72,9 @@ const STARTED = Date.now()
 
 export class Usage {
   private readonly cursors = new Map<string, Cursor>()
-  /** Logs with something new since the server asked. */
+  /** The last event of each log, when this last looked. */
+  private readonly ends = new Map<string, number>()
+  /** Logs with something new since then. */
   private readonly changed = new Set<string>()
   /** The models that were asked last for something other than an answer. */
   private readonly asked = new Map<string, Model.Ref>()
@@ -111,14 +113,19 @@ export class Usage {
       // The session itself comes last. So once all of its log is counted, everything is.
       for (const id of root ? [...subagents, root] : []) {
         const after = counted[id] ?? 0
-        const known = this.cursors.get(id)
-        if (known?.number === after && !this.changed.has(id)) continue
+        if (this.ends.get(id) === after && !this.changed.has(id)) continue
         if (!(id in counted) && id !== root && room-- <= 1) continue
         if (isFull() || Object.keys(portion.counted).length >= MOST_LOGS) {
           portion.more = true
           break
         }
         this.changed.delete(id)
+        // Most have nothing new after a restart. Reading all of those again would take long.
+        if (!(yield* hasMore(opencode, id, after))) {
+          this.ends.set(id, after)
+          continue
+        }
+        const known = this.cursors.get(id)
         // Or the server didn't get what this read before, so it starts over.
         const cursor = known && known.number <= after ? known : { number: 0, last: 0 }
         this.cursors.set(id, cursor)
@@ -136,6 +143,7 @@ export class Usage {
           portion.more = true
           break
         }
+        this.ends.set(id, cursor.number)
       }
       return portion
     })
@@ -143,6 +151,7 @@ export class Usage {
   forget = (sessions: string[]) => {
     for (const id of sessions) {
       this.cursors.delete(id)
+      this.ends.delete(id)
       this.changed.delete(id)
       for (const source of ["title", "compaction"]) this.asked.delete(`${source} ${id}`)
     }
@@ -243,6 +252,14 @@ export class Usage {
       }),
   }
 }
+
+const hasMore = (opencode: OpenCode.Interface, sessionID: Session.ID, after: number) =>
+  opencode.experimental.session.log({ sessionID, after: after as never, follow: false }).pipe(
+    Stream.filter((event) => "durable" in event),
+    Stream.take(1),
+    Stream.runCount,
+    Effect.map((count) => count > 0),
+  )
 
 type Tokens = {
   tokens?: { input: number; output: number; reasoning: number; cache: { read: number; write: number } } | undefined
