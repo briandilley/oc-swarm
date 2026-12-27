@@ -57,6 +57,8 @@ pub struct Docker {
     host: String,
     programs: Programs,
     network: Arc<network::Network>,
+    /// Called whenever there is a sandbox with the normal network.
+    guard: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Docker {
@@ -68,7 +70,15 @@ impl Docker {
             host: host.into(),
             network: network::Network::new(host, programs.clone()),
             programs,
+            guard: Box::new(|| {}),
         }
+    }
+
+    /// `guard` has to make sure that sandboxes with the normal network don't outlive the
+    /// worker for too long. Called often.
+    pub fn guarded_by(mut self, guard: impl Fn() + Send + Sync + 'static) -> Self {
+        self.guard = Box::new(guard);
+        self
     }
 
     /// Uses a certain Docker, instead of the one that the environment names.
@@ -242,6 +252,7 @@ impl Docker {
         let normal = network == NetworkKind::Normal;
         network::disconnect(api, container, normal).await?;
         if normal {
+            (self.guard)();
             self.network.connect(api, container).await?;
         }
         Ok(())
@@ -432,6 +443,9 @@ impl Backend for Docker {
         let found = self.containers(Some(format!("{SANDBOX}={id}"))).await?;
         let normal = found.first().map(network_of) == Some(NetworkKind::Normal);
         let container = self.existing(id).await?;
+        if normal {
+            (self.guard)();
+        }
         // The sandbox may be older than this worker, and its helper with it.
         self.fill(&container, false).await?;
         let variables = proxy_variables().into_iter().map(|(name, value)| {

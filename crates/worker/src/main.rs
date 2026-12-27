@@ -1,4 +1,5 @@
 mod connection;
+mod guard;
 mod lock;
 mod open_files;
 mod pinned;
@@ -17,6 +18,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use connection::Failure;
+use guard::Guard;
 use lock::{Lock, Record};
 use state::{Joining, State};
 use swarm_protocol::{address, fingerprint, v1};
@@ -106,6 +108,10 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Stops containers that have the normal network once their worker is gone for too long.
+    /// The worker runs this by itself
+    #[command(hide = true)]
+    StopWithoutWorker { host: String },
     /// Says how well this computer can confine QEMU
     #[command(hide = true)]
     CheckVm { qemu: PathBuf },
@@ -152,6 +158,11 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 let files = files.as_deref();
                 image::prepare(&folder, &worker, &programs, &name, files, disk_gb).await?;
                 println!("Ready. Choose {name} as the image on a machine's settings page.");
+                Ok(())
+            }
+            Command::StopWithoutWorker { host } => {
+                let record = Record::new(settings.state_dir.join("last-answer"));
+                guard::run(record, Docker::new(&host, folders())).await;
                 Ok(())
             }
             Command::RunVm { .. } | Command::EnterVm { .. } | Command::CheckVm { .. } => {
@@ -377,7 +388,9 @@ fn virtual_machines(folder: &Path) -> PathBuf {
 }
 
 fn backends(host: &str, folder: &Path) -> anyhow::Result<Backends> {
-    let docker: Arc<dyn Backend> = Arc::new(Docker::new(host, folders()));
+    let guard = Guard::new(folder.into(), host);
+    let docker = Docker::new(host, folders()).guarded_by(move || guard.keep());
+    let docker: Arc<dyn Backend> = Arc::new(docker);
     // Also where it can't work, because it says why.
     let worker = std::env::current_exe()?;
     let qemu = Arc::new(Qemu::new(virtual_machines(folder), host, worker, folders()));

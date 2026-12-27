@@ -33,13 +33,13 @@ impl Moment {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-struct Authorized {
-    asked_at: Moment,
+pub struct Authorized {
+    pub asked_at: Moment,
     limit: Duration,
 }
 
 impl Authorized {
-    fn has_ended(&self) -> bool {
+    pub fn has_ended(&self) -> bool {
         Moment::now().0.saturating_sub(self.asked_at.0) >= self.limit
     }
 }
@@ -65,7 +65,7 @@ impl Record {
         Some(Self { path, boot })
     }
 
-    fn read(&self) -> Option<Authorized> {
+    pub fn read(&self) -> Option<Authorized> {
         let saved = std::fs::read(&self.path).ok()?;
         let saved: Saved = serde_json::from_slice(&saved).ok()?;
         (saved.boot == self.boot).then_some(saved.last)
