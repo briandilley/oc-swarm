@@ -1,6 +1,6 @@
 //! Everything that sandboxes need: people, a host and a machine.
 
-use std::{process::Stdio, time::Duration};
+use std::{fs, process::Stdio, time::Duration};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -159,10 +159,19 @@ impl Home {
     /// Nothing in a paused sandbox goes on, and nothing in there answers.
     pub async fn pause_sandbox(&self, sandbox: &str, paused: bool) {
         if on_qemu() {
-            let signal = if paused { "-STOP" } else { "-CONT" };
-            for machine in self.machines(sandbox) {
-                let sent = Command::new("kill").args([signal, &machine]).status().await;
-                assert!(sent.unwrap().success());
+            let machines = self.machines(sandbox);
+            assert!(!machines.is_empty(), "{sandbox} has no virtual machine");
+            for qemu in machines {
+                // This also pauses QEMU and lets it go on, for the limit on its processors.
+                // So it has to be quiet first, or it could wake QEMU again.
+                let watcher = watcher_of(&qemu).expect("nothing watches over QEMU");
+                if paused {
+                    pause(&watcher).await;
+                    pause(&qemu).await;
+                } else {
+                    resume(&qemu);
+                    resume(&watcher);
+                }
             }
         } else {
             let action = if paused { "pause" } else { "unpause" };
@@ -190,6 +199,44 @@ impl Home {
     }
 }
 
+/// The worker's process that started this QEMU and enforces its limits.
+fn watcher_of(qemu: &str) -> Option<String> {
+    let (_, parent) = state_of(qemu)?;
+    let command = fs::read_to_string(format!("/proc/{parent}/cmdline")).ok()?;
+    (command.split('\0').nth(1) == Some("run-vm")).then_some(parent)
+}
+
+/// What a process does right now, as a letter, and its parent.
+fn state_of(process: &str) -> Option<(char, String)> {
+    let stat = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+    // The name comes first, in parentheses, and may itself contain anything.
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    Some((fields.next()?.chars().next()?, fields.next()?.to_owned()))
+}
+
+/// Returns once the process does nothing any more, which can be after `kill` has ended.
+async fn pause(process: &str) {
+    assert!(send(process, "-STOP"), "can't pause {process}");
+    let paused = async {
+        while state_of(process).expect("it ended").0 != 'T' {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), paused).await.unwrap();
+}
+
+/// Does nothing if the process has ended.
+fn resume(process: &str) {
+    send(process, "-CONT");
+}
+
+fn send(process: &str, signal: &str) -> bool {
+    let mut kill = std::process::Command::new("kill");
+    let sent = kill.args([signal, process]).stderr(Stdio::null()).status();
+    sent.unwrap().success()
+}
+
 impl Drop for Home {
     fn drop(&mut self) {
         // A failed test says what its worker was doing.
@@ -198,6 +245,13 @@ impl Drop for Home {
         }
         // Stopped first, or it would make them again.
         let _ = self.worker.start_kill();
+        // Paused ones would never notice, and stay after the test.
+        for qemu in self.machines("") {
+            resume(&qemu);
+            if let Some(watcher) = watcher_of(&qemu) {
+                resume(&watcher);
+            }
+        }
         let list = format!("docker ps -aq --filter label=swarm.host={}", id(&self.host));
         std::process::Command::new("sh")
             .args(["-c", &format!("sleep 0.2; {list} | xargs docker rm -f")])
