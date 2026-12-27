@@ -415,8 +415,9 @@ async fn a_daemon_keeps_keys_and_project_code_apart() {
     );
     let history = "SELECT coalesce(string_agg(entry::text, ''), '') FROM session_entries";
     assert!(!place.home.database.text(history).await.contains(KEY));
-    let mut logs = docker(&["logs", &daemon]).await;
-    logs += &place.home.server.output();
-    logs += &place.home.worker_files.log.text();
+    // The daemon's own log is part of the worker's.
+    let worker = place.home.worker_files.log.text();
+    assert!(worker.contains("from an agent daemon"));
+    let logs = worker + &place.home.server.output();
     assert!(!logs.contains(KEY));
 }
