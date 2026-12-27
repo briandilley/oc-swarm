@@ -135,8 +135,8 @@ async fn run(state: State) -> anyhow::Result<()> {
             Ok((connection, welcome)) => {
                 tracing::info!(host = welcome.host_name, "online");
                 wait = FIRST_RETRY;
-                let keeper =
-                    keeper.get_or_insert_with(|| Keeper::start(backends(&welcome.host_id)));
+                let keeper = keeper
+                    .get_or_insert_with(|| Arc::new(Keeper::start(backends(&welcome.host_id))));
                 connection.stay(&lock, &usage, keeper).await
             }
             Err(failure) => failure,

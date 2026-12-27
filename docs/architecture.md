@@ -1,9 +1,8 @@
 # Server architecture
 
-This page summarizes the agreed design. The linked decisions explain why.
-So far you can run
-the server, join hosts, choose who may use each machine and create Docker
-sandboxes. The rest is tracked in
+This page summarizes the agreed design. The linked decisions explain why. So far you
+can run the server, join hosts, choose who may use each machine, create Docker
+sandboxes and run commands in them. The rest is tracked in
 [GitHub Issues](https://github.com/briandilley/oc-swarm/issues).
 
 ```mermaid
@@ -55,6 +54,7 @@ to one of them.
 - [Session history is copied to the server](adr/0005-copy-session-history-to-the-server.md)
 - [The server and worker are written in Rust](adr/0006-rust-server-and-worker.md)
 - [Every sandbox type uses one backend interface](adr/0007-generic-sandbox-backends.md)
+- [Each sandbox request has its own stream](adr/0013-separate-streams-for-sandbox-requests.md)
 - [The server stores data in PostgreSQL](adr/0008-postgresql-for-the-server.md)
 - [Administrators manage the swarm in web settings](adr/0010-manage-the-swarm-in-web-settings.md)
 - [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)

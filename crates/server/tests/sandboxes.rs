@@ -4,6 +4,7 @@ mod support;
 
 use std::{process::Stdio, time::Duration};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -11,7 +12,10 @@ use support::{
     browser::{Browser, add_machine, audit, done, invite, person, refused, set_access, set_up},
     worker::{TestHost, add_host, create_code, running_host},
 };
-use tokio::process::{Child, Command};
+use tokio::{
+    process::{Child, Command},
+    time::timeout,
+};
 
 const IMAGE: &str = "alpine:3.20";
 const MISSING: &str = "127.0.0.1:1/swarm-no-such-image:1";
@@ -219,6 +223,166 @@ async fn usage_is_shown_for_each_sandbox_and_machine() {
     home.alex.wait_until_online(&home.host, false).await;
     assert!(home.riley.json(&idle).await["usage"].is_null());
     assert!(home.alex.json(&home.settings).await["usage"].is_null());
+}
+
+/// Starts a command and returns its events as they arrive.
+struct Running(reqwest::Response, Vec<u8>);
+
+impl Running {
+    async fn start(by: &Browser, sandbox: &str, command: &str) -> Self {
+        let path = format!("{sandbox}/commands");
+        let response = by.post(&path, json!({ "command": command })).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        Self(response, Vec::new())
+    }
+
+    async fn next(&mut self) -> Option<(String, Value)> {
+        let end = loop {
+            if let Some(end) = self.1.iter().position(|&byte| byte == b'\n') {
+                break end;
+            }
+            let more = timeout(Duration::from_secs(20), self.0.chunk());
+            self.1.extend(more.await.unwrap().unwrap()?);
+        };
+        let line: Vec<_> = self.1.drain(..=end).collect();
+        let event: serde_json::Map<String, Value> = serde_json::from_slice(&line).unwrap();
+        let (kind, value) = event.into_iter().next().unwrap();
+        let value = match (kind.as_str(), &value) {
+            ("stdout" | "stderr", Value::String(text)) => {
+                json!(String::from_utf8_lossy(&STANDARD.decode(text).unwrap()))
+            }
+            _ => value,
+        };
+        Some((kind, value))
+    }
+
+    async fn expect(&mut self, kind: &str, value: impl Into<Value>) {
+        assert_eq!(self.next().await, Some((kind.into(), value.into())));
+    }
+
+    /// How many bytes it prints until it ends well.
+    async fn rest(mut self) -> usize {
+        let mut length = 0;
+        loop {
+            match self.next().await {
+                Some((kind, Value::String(text))) if kind == "stdout" => length += text.len(),
+                Some((kind, code)) if kind == "exit" && code == 0 => return length,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn riley_runs_commands() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    let commands = format!("{sandbox}/commands");
+    home.wait_until(&sandbox, "running").await;
+    let container = home.container(&sandbox).await;
+    let count = async |name: &str| {
+        let list = format!("pgrep -x {name} | wc -l");
+        docker(&["exec", &container, "sh", "-c", &list]).await
+    };
+    let wait_until_none = async |name: &str| {
+        for _ in 0..100 {
+            if count(name).await == "0" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{name} is still running");
+    };
+
+    let script = "echo out; sleep 1; echo err >&2; exit 4";
+    let mut command = Running::start(&home.riley, &sandbox, script).await;
+    command.expect("stdout", "out\n").await;
+    command.expect("stderr", "err\n").await;
+    command.expect("exit", 4).await;
+    assert_eq!(command.next().await, None);
+
+    // One that nobody reads doesn't stop others, or the host's own messages.
+    let ignored = Running::start(&home.riley, &sandbox, "yes").await;
+    let large = Running::start(&home.riley, &sandbox, "seq 1 3000000").await;
+    let small = Running::start(&home.riley, &sandbox, "sleep 1; seq 1 10").await;
+    let (large, small) = tokio::join!(large.rest(), small.rest());
+    assert_eq!((large, small), (22_888_896, 21));
+    assert_eq!(home.alex.json(&home.host).await["online"], true);
+    assert_eq!(count("yes").await, "1");
+    drop(ignored);
+    wait_until_none("yes").await;
+
+    // Only Riley, only while it runs, and only with something to run.
+    let body = json!({ "command": "ls" });
+    refused(
+        home.alex.post(&commands, body.clone()).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let empty = home.riley.post(&commands, json!({ "command": " " })).await;
+    refused(empty, StatusCode::UNPROCESSABLE_ENTITY).await;
+
+    // A command with nothing to say still stops when its browser leaves.
+    let quiet = Running::start(&home.riley, &sandbox, "sleep 1000").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(count("sleep").await, "1");
+    drop(quiet);
+    wait_until_none("sleep").await;
+
+    // And when the host disconnects.
+    let mut lost = Running::start(&home.riley, &sandbox, "echo ready; sleep 1000").await;
+    lost.expect("stdout", "ready\n").await;
+    home.worker.kill().await.unwrap();
+    let (kind, reason) = lost.next().await.unwrap();
+    assert_eq!(kind, "problem");
+    assert!(reason.as_str().unwrap().contains("was lost"));
+    wait_until_none("sleep").await;
+    home.alex.wait_until_online(&home.host, false).await;
+    let reason = refused(
+        home.riley.post(&commands, body.clone()).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(reason.contains("offline"), "{reason}");
+    home.worker = home.worker_files.run();
+    home.alex.wait_until_online(&home.host, true).await;
+    for _ in 0..50 {
+        // The worker first has to look at what it has.
+        if home.riley.post(&commands, body.clone()).await.status() == StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut again = Running::start(&home.riley, &sandbox, "echo again").await;
+    again.expect("stdout", "again\n").await;
+
+    // A crashed helper only affects what runs in its own sandbox.
+    let other = home.create("Other").await;
+    home.wait_until(&other, "running").await;
+    let mut unharmed = Running::start(&home.riley, &other, "sleep 2; echo unharmed").await;
+    let mut crashed = Running::start(&home.riley, &sandbox, "echo ready; sleep 1000").await;
+    crashed.expect("stdout", "ready\n").await;
+    let crash = "kill -9 $(pgrep -f '[h]elper serve')";
+    docker(&["exec", &container, "sh", "-c", crash]).await;
+    assert_eq!(crashed.next().await.unwrap().0, "problem");
+    unharmed.expect("stdout", "unharmed\n").await;
+    let mut again = Running::start(&home.riley, &sandbox, "echo recovered").await;
+    again.expect("stdout", "recovered\n").await;
+
+    set_access(
+        &home.alex,
+        &home.settings,
+        &person(&home.alex, "riley").await,
+        false,
+    )
+    .await;
+    let reason = refused(
+        home.riley.post(&commands, body.clone()).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert!(reason.contains("any more"), "{reason}");
 }
 
 #[tokio::test]

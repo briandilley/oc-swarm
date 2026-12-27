@@ -7,8 +7,11 @@ use std::{
     time::Duration,
 };
 
-use swarm_protocol::v1::{
-    Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
+use swarm_protocol::{
+    streams::Stream,
+    v1::{
+        Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
+    },
 };
 use tokio::{
     sync::watch,
@@ -19,6 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     backend::{Backend, Condition, Failure, Found, Spec},
+    links::Links,
     meter::Meter,
 };
 
@@ -31,6 +35,8 @@ pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
 /// Does its work in the background until dropped, whether or not the server is
 /// connected.
 pub struct Keeper {
+    backends: Backends,
+    links: Arc<Links>,
     wanted: watch::Sender<Option<Sandboxes>>,
     reports: watch::Receiver<SandboxReports>,
     _work: JoinSet<()>,
@@ -43,11 +49,14 @@ impl Keeper {
         let (sender, reports) = watch::channel(SandboxReports::default());
         let mut work = JoinSet::new();
         let meter = Meter::default();
+        let links = Arc::new(Links::default());
         for backend in backends.values() {
             work.spawn(meter.clone().measure(backend.clone()));
         }
-        work.spawn(Work::new(backends, meter).keep(list, sender));
+        work.spawn(Work::new(backends.clone(), meter, links.clone()).keep(list, sender));
         Self {
+            backends,
+            links,
             wanted,
             reports,
             _work: work,
@@ -56,6 +65,26 @@ impl Keeper {
 
     pub fn want(&self, list: Sandboxes) {
         self.wanted.send_replace(Some(list));
+    }
+
+    /// Opens a stream to the helper in one person's running sandbox. Otherwise says
+    /// why not, in words to show them.
+    pub async fn open(&self, id: &str, owner: &str) -> Result<Stream, String> {
+        let backend = {
+            let wanted = self.wanted.borrow();
+            let mut sandboxes = wanted.iter().flat_map(|list| &list.sandboxes);
+            let found = sandboxes.find(|sandbox| sandbox.id == id && sandbox.owner_id == owner);
+            let found = found.filter(|sandbox| sandbox.wanted() == Wanted::Running);
+            found.map(|sandbox| sandbox.backend.clone())
+        };
+        // Only reported as running if it really belongs to them.
+        let running =
+            |report: &SandboxReport| report.id == id && report.status() == Status::Running;
+        let running = self.reports.borrow().reports.iter().any(running);
+        match backend.and_then(|backend| self.backends.get(backend.as_str())) {
+            Some(backend) if running => self.links.open(id, &**backend).await,
+            _ => Err("This sandbox isn't running.".into()),
+        }
     }
 
     /// Changes after every look, even if it found nothing new.
@@ -67,6 +96,7 @@ impl Keeper {
 struct Work {
     backends: Backends,
     meter: Meter,
+    links: Arc<Links>,
     running: JoinSet<(String, Result<(), Failure>)>,
     /// Sandboxes that `running` is changing right now.
     busy: HashSet<String>,
@@ -91,10 +121,11 @@ enum Step {
 }
 
 impl Work {
-    fn new(backends: Backends, meter: Meter) -> Self {
+    fn new(backends: Backends, meter: Meter, links: Arc<Links>) -> Self {
         Self {
             backends,
             meter,
+            links,
             running: JoinSet::new(),
             busy: HashSet::new(),
             states: BTreeMap::new(),
@@ -120,6 +151,10 @@ impl Work {
                 continue;
             };
             self.look(wanted.sandboxes).await;
+            let running = self.states.iter();
+            let running = running.filter(|(_, state)| state.status == Status::Running);
+            let running = running.map(|(id, _)| id.clone()).collect();
+            self.links.keep_only(&running);
             reports.send_replace(self.report());
         }
     }
@@ -282,7 +317,7 @@ fn next_step(sandbox: &Sandbox, found: Option<&Found>) -> Step {
     }
 }
 
-fn describe(failure: &Failure) -> String {
+pub fn describe(failure: &Failure) -> String {
     match failure {
         Failure::Explained(problem) => problem.clone(),
         Failure::Unexpected(error) => {

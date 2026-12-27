@@ -1,0 +1,221 @@
+import { Alert, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, Stack, Text, TextInput } from "@mantine/core"
+import { useEffect, useRef, useState } from "react"
+import { useNavigate, useParams } from "react-router"
+
+import { type Machine, request, type Sandbox, useApi, useChange } from "../api"
+import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
+import { bytes, confirm, Facts, Gauge, Loaded, Page, Section, When } from "../parts"
+import { SandboxState } from "./sandboxes"
+
+export function SandboxPage() {
+  const id = useParams().id ?? ""
+  const sandbox = useApi<Sandbox>(`/sandboxes/${id}`, 2)
+  return <Loaded query={sandbox}>{(sandbox) => <Details key={sandbox.id} sandbox={sandbox} />}</Loaded>
+}
+
+function Details({ sandbox }: { sandbox: Sandbox }) {
+  const navigate = useNavigate()
+  // Missing if they lost access to it, which still lets them stop and delete this.
+  const machine = useApi<Machine>(`/machines/${sandbox.machineId}`).data
+  const path = `/sandboxes/${sandbox.id}`
+  const stopped = sandbox.state === "stopped" || sandbox.state === "failed"
+  const run = useChange((running: boolean) => request("PATCH", path, { running }))
+  const remove = useChange(() => request("DELETE", path), {
+    done: () => navigate(machine ? `/machines/${machine.id}` : "/"),
+  })
+  const { usage } = sandbox
+  const running = sandbox.state === "running" && machine?.state !== "offline"
+  return (
+    <Page
+      title={sandbox.name}
+      up={[
+        { to: "/", label: "Your machines" },
+        ...(machine ? [{ to: `/machines/${machine.id}`, label: machine.name }] : []),
+      ]}
+      action={
+        sandbox.state !== "deleting" && (
+          <Group gap="xs">
+            <Button
+              size="xs"
+              variant="default"
+              disabled={stopped && Boolean(machine?.unavailable ?? !machine)}
+              onClick={() => run.mutate(stopped)}
+            >
+              {stopped ? "Start" : "Stop"}
+            </Button>
+            <Button
+              size="xs"
+              color="red"
+              variant="light"
+              onClick={() =>
+                confirm({
+                  title: `Delete ${sandbox.name}?`,
+                  text: "This also deletes all files in it.",
+                  action: "Delete",
+                  run: () => remove.mutate(),
+                })
+              }
+            >
+              Delete
+            </Button>
+          </Group>
+        )
+      }
+    >
+      <Facts
+        facts={[
+          ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
+          ["Image", sandbox.image],
+          ["Created", <When at={sandbox.createdAt} />],
+        ]}
+      />
+      <Terminal sandbox={sandbox} running={running} />
+      {running && usage && (
+        <Section title="Resources" about="What it uses, out of what it may use.">
+          <Stack>
+            <Gauge
+              label="CPU"
+              used={usage.cpuMillis}
+              total={sandbox.cpuMillis}
+              about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${sandbox.cpuMillis / 1000} processors`}
+            />
+            <Gauge label="Memory" used={usage.memoryBytes} total={sandbox.memoryMb * 1024 ** 2} />
+            {usage.diskBytes !== null && (
+              <Group justify="space-between">
+                <Text size="sm" fw={500}>
+                  Disk
+                </Text>
+                <Text size="sm" c="dimmed">
+                  {bytes(usage.diskBytes)} besides its image
+                </Text>
+              </Group>
+            )}
+          </Stack>
+        </Section>
+      )}
+    </Page>
+  )
+}
+
+function Terminal({ sandbox, running }: { sandbox: Sandbox; running: boolean }) {
+  const { commands, run, cancel } = useCommands(sandbox.id)
+  const [text, setText] = useState("")
+  const busy = commands.filter((command) => !command.end).length >= MOST_AT_ONCE
+  return (
+    <Section title="Run a command" about="Commands start in /workspace. They stop if you leave this page.">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!text.trim() || busy) return
+          run(text)
+          setText("")
+        }}
+      >
+        <Group align="start" gap="xs" wrap="nowrap">
+          <TextInput
+            aria-label="Command"
+            placeholder={running ? "ls -la" : "The sandbox isn't running"}
+            value={text}
+            onChange={(event) => setText(event.currentTarget.value)}
+            disabled={!running}
+            description={busy ? `${MOST_AT_ONCE} commands are running. Wait for one or cancel it.` : undefined}
+            inputWrapperOrder={["input", "description"]}
+            styles={{ root: { flex: 1 }, input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
+            autoCapitalize="none"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <Button type="submit" disabled={!running || busy || !text.trim()}>
+            Run
+          </Button>
+        </Group>
+      </form>
+      {commands.length > 0 && (
+        <Stack mt="md" gap="sm">
+          {commands.map((command) => (
+            <Ran key={command.id} command={command} cancel={() => cancel(command.id)} />
+          ))}
+        </Stack>
+      )}
+    </Section>
+  )
+}
+
+function Ran({ command, cancel }: { command: Command; cancel: () => void }) {
+  const { end, output } = command
+  const view = useRef<HTMLDivElement>(null)
+  const atEnd = useRef(true)
+  // Follow the output, unless the person scrolled up to read.
+  useEffect(() => {
+    if (atEnd.current && view.current) view.current.scrollTop = view.current.scrollHeight
+  }, [output])
+  return (
+    <Paper withBorder component="article" aria-label={command.text}>
+      <Group justify="space-between" wrap="nowrap" px="sm" py={8} gap="sm">
+        <Code bg="transparent" p={0} fz="sm" style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+          {command.text}
+        </Code>
+        <Group gap="xs" wrap="nowrap">
+          <End end={end} />
+          {!end && (
+            <Button size="compact-xs" variant="default" onClick={cancel}>
+              Cancel
+            </Button>
+          )}
+        </Group>
+      </Group>
+      {output.length > 0 && (
+        <ScrollArea.Autosize
+          mah={360}
+          viewportRef={view}
+          viewportProps={{ tabIndex: 0, "aria-label": "Output" }}
+          onScrollPositionChange={({ y }) => {
+            const box = view.current
+            if (box) atEnd.current = box.scrollHeight - box.clientHeight - y < 24
+          }}
+          style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
+        >
+          <Box component="pre" ff="monospace" m={0} px="sm" py="xs" fz="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            {command.cut && (
+              <Text span inherit c="dimmed">
+                {"Earlier output isn't shown.\n"}
+              </Text>
+            )}
+            {output.map(({ text, error }, index) => (
+              <Text span inherit key={index} c={error ? "var(--mantine-color-red-text)" : undefined}>
+                {text}
+              </Text>
+            ))}
+          </Box>
+        </ScrollArea.Autosize>
+      )}
+      {typeof end === "object" && "problem" in end && (
+        <Alert color="red" radius={0} role="alert">
+          {end.problem}
+        </Alert>
+      )}
+    </Paper>
+  )
+}
+
+function End({ end }: Pick<Command, "end">) {
+  if (!end) return <Loader size="xs" aria-label="Running" />
+  if (end === "canceled")
+    return (
+      <Badge variant="light" color="gray">
+        Canceled
+      </Badge>
+    )
+  if ("problem" in end)
+    return (
+      <Badge variant="light" color="red">
+        Stopped
+      </Badge>
+    )
+  return (
+    <Badge variant="light" color={end.exit === 0 ? "green" : "red"}>
+      {end.exit === 0 ? "Done" : `Exit code ${end.exit}`}
+    </Badge>
+  )
+}

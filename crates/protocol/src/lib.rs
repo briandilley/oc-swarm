@@ -2,15 +2,20 @@
 //! proves its identity, and which server addresses are safe.
 
 pub mod address;
+pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";
 
 /// The largest message either side accepts.
 pub const LARGEST_MESSAGE: usize = 1024 * 1024;
+
+/// How many requests one host, and one sandbox, can work on at the same time.
+pub const HOST_REQUESTS: usize = 512;
+pub const SANDBOX_REQUESTS: usize = 32;
 
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/swarm.v1.rs"));

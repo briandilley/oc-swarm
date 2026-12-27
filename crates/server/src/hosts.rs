@@ -9,6 +9,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
     PROTOCOL_VERSION, proof,
+    streams::Opener,
     v1::{HostUsage, SandboxReport, SandboxReports, WorkerHello, rejected::Reason},
 };
 use time::OffsetDateTime;
@@ -516,6 +517,11 @@ impl Hosts {
         Some(connected.get(&host)?.sandboxes.clone())
     }
 
+    /// Opens streams to an online host's sandboxes.
+    pub fn opener(&self, host: Uuid) -> Option<Opener> {
+        Some(self.connected.lock().get(&host)?.opener.clone())
+    }
+
     /// Sends a host its list of sandboxes, because it changed.
     pub fn sync(&self, host: Uuid) {
         self.connected.sync(host);
@@ -557,8 +563,8 @@ impl Hosts {
     /// Marks the host online until the returned value is dropped. An earlier
     /// connection from the same host ends. The receiver gets a message whenever the
     /// host's list of sandboxes changes, and closes when it should disconnect.
-    pub fn connect(&self, id: Uuid) -> (Presence, mpsc::Receiver<()>) {
-        self.connected.add(id)
+    pub fn connect(&self, id: Uuid, opener: Opener) -> (Presence, mpsc::Receiver<()>) {
+        self.connected.add(id, opener)
     }
 
     /// Confirms that a connected host still belongs to the swarm, and returns its
@@ -832,6 +838,8 @@ struct Connection {
     sender: mpsc::Sender<()>,
     usage: Option<Usage>,
     sandboxes: HashMap<Uuid, SandboxUsage>,
+    /// Opens streams to its sandboxes.
+    opener: Opener,
 }
 
 impl Connected {
@@ -861,7 +869,7 @@ impl Connected {
         self.lock().remove(&host);
     }
 
-    fn add(&self, host: Uuid) -> (Presence, mpsc::Receiver<()>) {
+    fn add(&self, host: Uuid, opener: Opener) -> (Presence, mpsc::Receiver<()>) {
         let (sender, receiver) = mpsc::channel(1);
         let presence = Presence {
             connected: self.clone(),
@@ -872,6 +880,7 @@ impl Connected {
             sender,
             usage: None,
             sandboxes: HashMap::new(),
+            opener,
         };
         self.lock().insert(host, connection);
         (presence, receiver)

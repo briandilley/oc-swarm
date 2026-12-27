@@ -1,0 +1,333 @@
+//! Carries many streams over one connection. Each has its own flow control, so a
+//! slow or busy one doesn't hold up the others. One side opens streams and the
+//! other accepts them.
+
+use std::{
+    collections::VecDeque,
+    future::poll_fn,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, ready},
+};
+
+use bytes::Bytes;
+use futures_util::{SinkExt, stream};
+use prost::Message;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter, ReadBuf, join},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
+    task::JoinSet,
+};
+use tokio_util::{
+    compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt},
+    io::{CopyToBytes, SinkWriter, StreamReader},
+    sync::PollSender,
+};
+use yamux::{Config, Connection, Mode};
+
+use crate::LARGEST_MESSAGE;
+
+/// How much one stream may receive before anyone reads it.
+const WINDOW: usize = 256 * 1024;
+
+/// Closing it, or dropping it early, tells the other side.
+pub struct Stream {
+    inner: Compat<yamux::Stream>,
+    _place: Option<OwnedSemaphorePermit>,
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Opens streams on a connection. The connection closes once every copy is gone.
+#[derive(Clone)]
+pub struct Opener {
+    requests: mpsc::Sender<oneshot::Sender<yamux::Stream>>,
+    places: Arc<Semaphore>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CantOpen {
+    /// The most streams are open already.
+    Busy,
+    Closed,
+}
+
+impl Opener {
+    /// The connection works for as long as the returned future runs.
+    pub fn new<T: AsyncRead + AsyncWrite + Unpin>(
+        io: T,
+        most: usize,
+    ) -> (Self, impl Future<Output = ()>) {
+        let (requests, receiver) = mpsc::channel(16);
+        let opener = Self {
+            requests,
+            places: Arc::new(Semaphore::new(most)),
+        };
+        (opener, open_streams(io, most, receiver))
+    }
+
+    /// The other side learns of it with the first bytes written.
+    pub async fn open(&self) -> Result<Stream, CantOpen> {
+        let place = self.places.clone().try_acquire_owned();
+        let place = place.map_err(|_| CantOpen::Busy)?;
+        let (sender, opened) = oneshot::channel();
+        let sent = self.requests.send(sender).await;
+        sent.map_err(|_| CantOpen::Closed)?;
+        let inner = opened.await.map_err(|_| CantOpen::Closed)?.compat();
+        Ok(Stream {
+            inner,
+            _place: Some(place),
+        })
+    }
+}
+
+async fn open_streams<T: AsyncRead + AsyncWrite + Unpin>(
+    io: T,
+    most: usize,
+    mut requests: mpsc::Receiver<oneshot::Sender<yamux::Stream>>,
+) {
+    let mut connection = Connection::new(io.compat(), config(most), Mode::Client);
+    let mut waiting = VecDeque::new();
+    poll_fn(|cx| {
+        loop {
+            while let Poll::Ready(request) = requests.poll_recv(cx) {
+                let Some(request) = request else {
+                    return Poll::Ready(());
+                };
+                waiting.push_back(request);
+            }
+            if !waiting.is_empty()
+                && let Poll::Ready(stream) = connection.poll_new_outbound(cx)
+            {
+                let (Ok(stream), Some(request)) = (stream, waiting.pop_front()) else {
+                    return Poll::Ready(());
+                };
+                // Failing means nobody waits for it any more.
+                let _ = request.send(stream);
+                continue;
+            }
+            // The other side shouldn't open any, so this refuses them.
+            let Some(Ok(_)) = ready!(connection.poll_next_inbound(cx)) else {
+                return Poll::Ready(());
+            };
+        }
+    })
+    .await;
+}
+
+/// Handles every stream the other side opens, until the connection ends. That also
+/// ends whatever is still being handled.
+pub async fn accept<T, F>(io: T, most: usize, mut handle: impl FnMut(Stream) -> F)
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut connection = Connection::new(io.compat(), config(most), Mode::Server);
+    let mut work = JoinSet::new();
+    loop {
+        tokio::select! {
+            stream = poll_fn(|cx| connection.poll_next_inbound(cx)) => {
+                let Some(Ok(stream)) = stream else {
+                    return;
+                };
+                let inner = stream.compat();
+                work.spawn(handle(Stream { inner, _place: None }));
+            }
+            Some(_) = work.join_next() => {}
+        }
+    }
+}
+
+fn config(most: usize) -> Config {
+    // Going over this ends the whole connection, and closed streams still count
+    // until both sides are done with them. So leave room above our own limit.
+    let streams = most * 4;
+    let mut config = Config::default();
+    // The library insists on this order.
+    config.set_max_connection_receive_window(None);
+    config.set_max_num_streams(streams);
+    config.set_max_connection_receive_window(Some(streams * WINDOW * 2));
+    config
+}
+
+/// A connection whose bytes travel inside other messages.
+pub struct Tunnel {
+    /// Where to put the bytes that arrive. This never waits, so that the messages
+    /// around them keep flowing. Each stream's own limit keeps it short.
+    pub arrived: mpsc::UnboundedSender<Bytes>,
+    /// The bytes to send.
+    pub leaving: mpsc::Receiver<Bytes>,
+}
+
+impl Tunnel {
+    pub fn new() -> (Self, impl AsyncRead + AsyncWrite + Unpin + Send) {
+        let (arrived, mut incoming) = mpsc::unbounded_channel::<Bytes>();
+        let (outgoing, leaving) = mpsc::channel(4);
+        let incoming = stream::poll_fn(move |cx| {
+            incoming
+                .poll_recv(cx)
+                .map(|next| next.map(Ok::<_, io::Error>))
+        });
+        let reader = StreamReader::new(incoming);
+        let closed = |_| io::Error::from(io::ErrorKind::BrokenPipe);
+        let writer = PollSender::new(outgoing).sink_map_err(closed);
+        let writer = SinkWriter::new(CopyToBytes::new(writer));
+        let io = BufWriter::with_capacity(64 * 1024, join(reader, writer));
+        (Self { arrived, leaving }, io)
+    }
+}
+
+pub async fn write<M: Message>(to: &mut (impl AsyncWrite + Unpin), message: &M) -> io::Result<()> {
+    let length = u32::try_from(message.encoded_len()).map_err(io::Error::other)?;
+    let mut bytes = Vec::with_capacity(4 + message.encoded_len());
+    bytes.extend(length.to_be_bytes());
+    message.encode(&mut bytes).map_err(io::Error::other)?;
+    to.write_all(&bytes).await?;
+    to.flush().await
+}
+
+/// Fails if the stream ends first.
+pub async fn read<M: Message + Default>(from: &mut (impl AsyncRead + Unpin)) -> io::Result<M> {
+    let length = from.read_u32().await? as usize;
+    if length > LARGEST_MESSAGE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = vec![0; length];
+    from.read_exact(&mut bytes).await?;
+    M::decode(bytes.as_slice()).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::{
+        io::{copy, duplex, split},
+        time::timeout,
+    };
+
+    use super::*;
+
+    async fn echo(stream: Stream) {
+        let (mut from, mut to) = split(stream);
+        let _ = copy(&mut from, &mut to).await;
+    }
+
+    #[tokio::test]
+    async fn a_stream_nobody_reads_does_not_block_others() {
+        let (near, far) = duplex(1024);
+        let (opener, work) = Opener::new(near, 3);
+        tokio::spawn(work);
+        tokio::spawn(accept(far, 3, echo));
+
+        let mut stuck = opener.open().await.unwrap();
+        let fill = async { while stuck.write_all(&[1; 4096]).await.is_ok() {} };
+        assert!(timeout(Duration::from_millis(300), fill).await.is_err());
+
+        let mut other = opener.open().await.unwrap();
+        for number in 0..500_u32 {
+            other.write_all(&[7; 3000]).await.unwrap();
+            other.write_u32(number).await.unwrap();
+            other.flush().await.unwrap();
+            let mut back = [0; 3000];
+            other.read_exact(&mut back).await.unwrap();
+            assert_eq!(other.read_u32().await.unwrap(), number);
+        }
+        let _third = opener.open().await.unwrap();
+        assert_eq!(opener.open().await.err(), Some(CantOpen::Busy));
+        drop(stuck);
+        opener.open().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn both_sides_learn_when_the_connection_or_a_stream_ends() {
+        let (near, far) = duplex(1024);
+        let (opener, work) = Opener::new(near, 100);
+        let work = tokio::spawn(work);
+        let (ended, mut endings) = mpsc::unbounded_channel();
+        let accepting = tokio::spawn(accept(far, 100, move |mut stream| {
+            let ended = ended.clone();
+            async move {
+                let _ = stream.read_u8().await;
+                ended.send(stream.read_u8().await.is_err()).unwrap();
+                std::future::pending::<()>().await;
+            }
+        }));
+        let mut first = opener.open().await.unwrap();
+        first.write_u8(1).await.unwrap();
+        drop(first);
+        assert_eq!(endings.recv().await, Some(true));
+
+        let mut second = opener.open().await.unwrap();
+        second.write_u8(1).await.unwrap();
+        accepting.abort();
+        assert!(second.read_u8().await.is_err());
+        work.await.unwrap();
+        assert_eq!(opener.open().await.err(), Some(CantOpen::Closed));
+    }
+
+    #[tokio::test]
+    async fn tunnels_carry_streams_both_ways_at_once() {
+        let ((near, near_io), (far, far_io)) = (Tunnel::new(), Tunnel::new());
+        for (mut from, to) in [(near.leaving, far.arrived), (far.leaving, near.arrived)] {
+            tokio::spawn(async move {
+                while let Some(bytes) = from.recv().await {
+                    to.send(bytes).unwrap();
+                }
+            });
+        }
+        let (opener, work) = Opener::new(near_io, 8);
+        tokio::spawn(work);
+        tokio::spawn(accept(far_io, 8, echo));
+        let mut all = JoinSet::new();
+        for number in 0..8_u8 {
+            let stream = opener.open().await.unwrap();
+            all.spawn(async move {
+                let (mut from, mut to) = split(stream);
+                let sent = vec![number; 3_000_000];
+                let mut back = vec![0; sent.len()];
+                let (wrote, read) = tokio::join!(to.write_all(&sent), from.read_exact(&mut back));
+                wrote.unwrap();
+                read.unwrap();
+                assert!(sent == back);
+            });
+        }
+        timeout(Duration::from_secs(20), all.join_all())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_messages_are_refused() {
+        let mut bytes: &[u8] = &[0xff; 64];
+        let result = read::<crate::v1::HelperReply>(&mut bytes).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+}

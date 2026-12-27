@@ -3,8 +3,8 @@
 Run coding agents on machines you control from one [OpenCode](https://opencode.ai/) client.
 
 **Status: early development.** You can start the central server, invite
-people, join hosts, choose who may use each machine and create Docker sandboxes on
-them. It can't run commands or agents yet, and there is no plugin.
+people, join hosts, choose who may use each machine and run commands
+in Docker sandboxes on them. It can't run agents yet, and there is no plugin.
 
 ## How it would work
 

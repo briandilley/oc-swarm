@@ -1,7 +1,18 @@
 //! Where people manage their own sandboxes. Nobody else's exist here.
 
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use std::convert::Infallible;
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::stream::unfold;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{
@@ -10,6 +21,7 @@ use super::{
 };
 use crate::{
     access::Access,
+    commands::{Event, Started},
     identity::SignedIn,
     name::Name,
     sandboxes::{Created, Sandbox, Sandboxes},
@@ -19,6 +31,7 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/machines/{id}/sandboxes", get(list).post(create))
         .route("/sandboxes/{id}", get(show).patch(change).delete(remove))
+        .route("/sandboxes/{id}/commands", post(run))
 }
 
 async fn list(
@@ -80,7 +93,7 @@ fn or_problem(created: Created) -> Result<Json<Added>, Problem> {
     match created {
         Created::Done(id) => Ok(Json(Added { id })),
         Created::Missing => Err(Problem::NOT_FOUND),
-        Created::Unavailable(reason) => Err(Problem::new(StatusCode::CONFLICT, reason)),
+        Created::Unavailable(reason) => Err(Problem::conflict(reason)),
     }
 }
 
@@ -94,4 +107,46 @@ async fn remove(
     } else {
         Err(Problem::NOT_FOUND)
     }
+}
+
+#[derive(Deserialize)]
+struct NewCommand {
+    command: String,
+}
+
+/// Answers with one line of JSON for each event, as they happen. The command stops
+/// if the browser leaves before the last one.
+async fn run(
+    State(sandboxes): State<Sandboxes>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Body(new): Body<NewCommand>,
+) -> Result<Response, Problem> {
+    if new.command.trim().is_empty() || new.command.contains('\0') {
+        return Err(Problem::mistake("Enter a command."));
+    }
+    let command = match sandboxes.run(&by, id, &new.command).await? {
+        Started::Done(command) => command,
+        Started::Missing => return Err(Problem::NOT_FOUND),
+        Started::Unavailable(reason) => return Err(Problem::conflict(reason)),
+    };
+    let lines = unfold(Some(command), async |command| {
+        let mut command = command?;
+        let event = command.next().await;
+        // Output may not be text, or may be cut inside a character.
+        let (line, last) = match event {
+            Event::Stdout(bytes) => (json!({ "stdout": STANDARD.encode(bytes) }), false),
+            Event::Stderr(bytes) => (json!({ "stderr": STANDARD.encode(bytes) }), false),
+            Event::Exit(code) => (json!({ "exit": code }), true),
+            Event::Problem(problem) => (json!({ "problem": problem }), true),
+        };
+        let line = Ok::<_, Infallible>(format!("{line}\n"));
+        Some((line, (!last).then_some(command)))
+    });
+    let headers = [
+        (header::CONTENT_TYPE, "application/x-ndjson"),
+        // Asks proxies such as nginx to pass each line on at once.
+        (header::HeaderName::from_static("x-accel-buffering"), "no"),
+    ];
+    Ok((headers, axum::body::Body::from_stream(lines)).into_response())
 }

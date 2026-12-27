@@ -1,0 +1,337 @@
+//! The helper inside a real sandbox.
+
+mod support;
+
+use std::time::Duration;
+
+use support::{Helper, IMAGE, TestDocker, reply, spec};
+use swarm_protocol::{
+    streams::{self, Stream},
+    v1::{
+        FilePart, ListFolder, ReadFile, Remove, Run, WriteFile, entry::Kind, helper_reply::Body,
+        helper_request::Body as Request,
+    },
+};
+use swarm_worker::backend::Backend;
+use tokio::time::{Instant, sleep};
+
+struct Sandbox {
+    docker: TestDocker,
+    id: String,
+    helper: Helper,
+}
+
+impl Sandbox {
+    async fn new() -> Self {
+        let docker = TestDocker::new();
+        let sandbox = spec(IMAGE);
+        docker.backend.create(&sandbox).await.unwrap();
+        let helper = Helper::connect(&docker.backend, &sandbox.id).await;
+        Self {
+            docker,
+            id: sandbox.id,
+            helper,
+        }
+    }
+
+    async fn inside(&self, script: &str) -> String {
+        self.docker.inside(&self.id, script).await
+    }
+
+    /// Waits until nothing runs except the helper itself.
+    async fn wait_until_quiet(&self) {
+        let started = Instant::now();
+        loop {
+            let list = "ps -o pid,args | grep -v 'PID\\|helper init\\|helper serve\\|ps -o\\|grep'";
+            let running = self.inside(list).await;
+            if running.is_empty() {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(8), "{running}");
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn problem(&self, request: Request) -> String {
+        match reply(&mut self.helper.ask(request).await).await {
+            Some(Body::Problem(problem)) => problem,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn write(&self, path: &str, parts: &[&[u8]]) -> Option<Body> {
+        let mut stream = self.helper.ask(write(path)).await;
+        for (index, contents) in parts.iter().enumerate() {
+            let last = index + 1 == parts.len();
+            send_part(&mut stream, contents, last).await;
+        }
+        reply(&mut stream).await
+    }
+
+    async fn read(&self, path: &str) -> Vec<u8> {
+        let request = Request::ReadFile(ReadFile { path: path.into() });
+        let mut stream = self.helper.ask(request).await;
+        let mut contents = Vec::new();
+        loop {
+            match reply(&mut stream).await {
+                Some(Body::Contents(bytes)) => contents.extend(bytes),
+                Some(Body::Done(_)) => return contents,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+async fn send_part(stream: &mut Stream, contents: &[u8], last: bool) {
+    let contents = contents.into();
+    let part = FilePart { contents, last };
+    streams::write(stream, &part).await.unwrap();
+}
+
+fn write(path: &str) -> Request {
+    Request::WriteFile(WriteFile { path: path.into() })
+}
+
+fn remove(path: &str, recursive: bool) -> Request {
+    let path = path.into();
+    Request::Remove(Remove { path, recursive })
+}
+
+#[tokio::test]
+async fn commands_run_side_by_side() {
+    let sandbox = Sandbox::new().await;
+    let helper = &sandbox.helper;
+
+    // Nobody reads this one, so it has to wait without holding up the rest.
+    let ignored = helper.start("yes").await;
+    let mut slow = helper.start("echo first; sleep 1; echo second").await;
+    assert_eq!(reply(&mut slow).await, Some(Body::Stdout("first\n".into())));
+
+    let (large, _, code) = helper.shell("seq 1 1000000; exit 7").await;
+    assert_eq!((large.len(), code), (6_888_896, 7));
+    assert!(large.ends_with("999999\n1000000\n"));
+    let (_, errors, _) = helper.shell("seq 1 100000 >&2").await;
+    assert!(errors.ends_with("100000\n"));
+
+    assert_eq!(
+        reply(&mut slow).await,
+        Some(Body::Stdout("second\n".into()))
+    );
+    assert_eq!(reply(&mut slow).await, Some(Body::Exit(0)));
+    drop(ignored);
+    sandbox.wait_until_quiet().await;
+
+    assert_eq!(
+        helper.shell("pwd; id -u; echo $HOME").await.0,
+        "/workspace\n1000\n/home/agent\n"
+    );
+    assert_eq!(helper.shell("kill -9 $$").await.2, 137);
+    // What it leaves in the background keeps running and doesn't delay the end.
+    let started = Instant::now();
+    assert_eq!(helper.shell("sleep 30 & echo started").await.0, "started\n");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(sandbox.inside("pgrep -x sleep | wc -l").await, "1");
+
+    let run = |command: &[&str], folder: &str| {
+        Request::Run(Run {
+            command: command.iter().map(|&part| part.into()).collect(),
+            folder: folder.into(),
+            environment: [("GREETING".to_owned(), "hello there".to_owned())].into(),
+        })
+    };
+    let mut stream = helper.ask(run(&["printenv", "GREETING"], "/tmp")).await;
+    let greeting = Some(Body::Stdout("hello there\n".into()));
+    assert_eq!(reply(&mut stream).await, greeting);
+    let mut stream = helper.ask(run(&["no-such-program"], "")).await;
+    let missing = Some(Body::Stderr("no-such-program: not found\n".into()));
+    assert_eq!(reply(&mut stream).await, missing);
+    assert_eq!(reply(&mut stream).await, Some(Body::Exit(127)));
+    let problem = sandbox.problem(run(&["ls"], "missing")).await;
+    assert_eq!(problem, "/workspace/missing doesn't exist.");
+}
+
+#[tokio::test]
+async fn canceling_ends_everything_a_command_started() {
+    let sandbox = Sandbox::new().await;
+    // These leave their parents, their group and their session, and ignore requests
+    // to stop. The last one keeps starting more.
+    let script = "
+        sleep 1001 &
+        setsid sh -c 'trap \"\" TERM; (sleep 1002 &) ; sleep 1003' &
+        (setsid setsid sleep 1004 &)
+        setsid sh -c 'trap \"\" TERM; while true; do sleep 0.01 & done' &
+        echo ready; sleep 1005";
+    let mut command = sandbox.helper.start(script).await;
+    assert_eq!(
+        reply(&mut command).await,
+        Some(Body::Stdout("ready\n".into()))
+    );
+    let mut other = sandbox.helper.start("sleep 4; echo unharmed").await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        sandbox.inside("ps -o args | grep -c '^sleep 100'").await,
+        "5"
+    );
+    drop(command);
+    assert_eq!(
+        reply(&mut other).await,
+        Some(Body::Stdout("unharmed\n".into()))
+    );
+    assert_eq!(reply(&mut other).await, Some(Body::Exit(0)));
+    sandbox.wait_until_quiet().await;
+
+    // One that cleans up gets the chance.
+    let script = "trap 'echo cleaned > /tmp/result; exit' TERM; echo ready; sleep 100 & wait";
+    let mut command = sandbox.helper.start(script).await;
+    reply(&mut command).await;
+    drop(command);
+    sandbox.wait_until_quiet().await;
+    assert_eq!(sandbox.inside("cat /tmp/result").await, "cleaned");
+}
+
+#[tokio::test]
+async fn losing_the_helper_ends_its_commands_only() {
+    let sandbox = Sandbox::new().await;
+    let mut command = sandbox.helper.start("echo ready; sleep 1000").await;
+    reply(&mut command).await;
+    sandbox.inside("pkill -9 -f '[h]elper serve'").await;
+    assert_eq!(reply(&mut command).await, None);
+    assert!(sandbox.helper.has_ended().await);
+    sandbox.wait_until_quiet().await;
+
+    // The same happens if the worker leaves.
+    let helper = Helper::connect(&sandbox.docker.backend, &sandbox.id).await;
+    let mut command = helper.start("echo again; sleep 1000").await;
+    let again = Some(Body::Stdout("again\n".into()));
+    assert_eq!(reply(&mut command).await, again);
+    drop((command, helper));
+    sandbox.wait_until_quiet().await;
+    let left = sandbox.inside("pgrep -f '[h]elper serve' | wc -l").await;
+    assert_eq!(left, "0");
+}
+
+#[tokio::test]
+async fn files_can_be_changed() {
+    let sandbox = Sandbox::new().await;
+    let done = |reply| matches!(reply, Some(Body::Done(_)));
+
+    let large = vec![b'x'; 300_000];
+    let written = sandbox.write("a/b/large", &[&large, &large, b"end"]).await;
+    assert!(done(written));
+    let back = sandbox.read("/workspace/a/b/large").await;
+    assert!(back == [&large[..], &large, b"end"].concat());
+    assert!(done(sandbox.write("empty", &[b""]).await));
+    assert_eq!(sandbox.read("empty").await, b"");
+
+    // Replacing keeps permissions and links.
+    sandbox
+        .inside("cd /workspace; echo old > run; chmod 750 run; ln -s run link")
+        .await;
+    assert!(done(sandbox.write("link", &[b"new\n"]).await));
+    let state = sandbox
+        .inside("cd /workspace; cat run; stat -c %a run; readlink link")
+        .await;
+    assert_eq!(state, "new\n750\nrun");
+
+    // One that is cut off changes nothing.
+    let mut stream = sandbox.helper.ask(write("run")).await;
+    send_part(&mut stream, b"half", false).await;
+    sleep(Duration::from_millis(200)).await;
+    drop(stream);
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(sandbox.read("run").await, b"new\n");
+
+    let list = async |path: &str| {
+        let request = Request::ListFolder(ListFolder { path: path.into() });
+        let mut stream = sandbox.helper.ask(request).await;
+        let mut all = Vec::new();
+        while let Some(Body::Entries(entries)) = reply(&mut stream).await {
+            all.extend(entries.entries);
+        }
+        all
+    };
+    let entries = list("").await;
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.kind(), entry.bytes))
+        .collect();
+    assert_eq!(entries.len(), 4);
+    assert_eq!((entries[0].0, entries[0].1), ("a", Kind::Folder));
+    assert_eq!(entries[1], ("empty", Kind::File, 0));
+    assert_eq!((entries[2].0, entries[2].1), ("link", Kind::Link));
+    assert_eq!(entries[3], ("run", Kind::File, 4));
+    sandbox
+        .inside("mkdir /workspace/many; cd /workspace/many; seq 1 1234 | xargs touch")
+        .await;
+    assert_eq!(list("many").await.len(), 1234);
+
+    let read = |path: &str| Request::ReadFile(ReadFile { path: path.into() });
+    for (request, problem) in [
+        (read("missing"), "missing doesn't exist."),
+        (read("a"), "a is a folder."),
+        (read("/dev/zero"), "/dev/zero isn't an ordinary file."),
+        (write("a"), "a is a folder."),
+        (
+            write("run/file"),
+            "run/file isn't a folder, or is inside a file.",
+        ),
+        (
+            write("/etc/passwd"),
+            "You don't have permission to use /etc/passwd.",
+        ),
+        (remove("missing", true), "missing doesn't exist."),
+        (remove("a", false), "a isn't empty."),
+        (
+            remove("/etc/passwd", false),
+            "You don't have permission to use /etc/passwd.",
+        ),
+        (
+            Request::ListFolder(ListFolder { path: "run".into() }),
+            "run isn't a folder, or is inside a file.",
+        ),
+    ] {
+        let seen = sandbox.problem(request).await;
+        assert!(seen.starts_with(problem), "{seen}, not {problem}");
+    }
+    for request in [
+        remove("a", true),
+        remove("link", false),
+        remove("many", true),
+    ] {
+        assert!(done(reply(&mut sandbox.helper.ask(request).await).await));
+    }
+    assert_eq!(sandbox.inside("ls -A /workspace").await, "empty\nrun");
+}
+
+#[tokio::test]
+async fn works_in_an_image_with_nothing_in_it() {
+    // The helper is the only program there.
+    let docker = TestDocker::new();
+    let image = format!("swarm-test-empty:{}", docker.host);
+    let made = std::process::Command::new("sh")
+        .args([
+            "-c",
+            &format!("tar cf - -T /dev/null | docker import - {image}"),
+        ])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let sandbox = spec(&image);
+    let created = docker.backend.create(&sandbox).await;
+    let result = async {
+        let helper = Helper::connect(&docker.backend, &sandbox.id).await;
+        let mut stream = helper.ask(write("notes")).await;
+        send_part(&mut stream, b"hello", true).await;
+        let written = reply(&mut stream).await;
+        (written, helper.shell("echo").await)
+    };
+    let (written, (_, errors, code)) = result.await;
+    docker.backend.delete(&sandbox.id).await.unwrap();
+    std::process::Command::new("docker")
+        .args(["rmi", &image])
+        .output()
+        .unwrap();
+    created.unwrap();
+    assert!(matches!(written, Some(Body::Done(_))));
+    assert_eq!((errors.as_str(), code), ("sh: not found\n", 127));
+}

@@ -1,13 +1,15 @@
 //! Makes sandboxes with Docker. Each one is a container without a network, any
 //! privileges or any of the host's files.
 
-use std::{collections::HashMap, fs, path::PathBuf, time::Duration};
+use std::{collections::HashMap, fs, io, path::PathBuf, time::Duration};
 
 use anyhow::{Context, anyhow};
 use async_trait::async_trait;
 use bollard::{
     Docker as Api, body_full,
+    container::LogOutput,
     errors::Error,
+    exec::{CreateExecOptions, StartExecResults},
     models::{
         ContainerCreateBody, ContainerSummary, ContainerSummaryStateEnum as State, HostConfig,
         HostConfigLogConfig,
@@ -17,10 +19,11 @@ use bollard::{
         RemoveContainerOptions, StatsOptions, StopContainerOptions, UploadToContainerOptions,
     },
 };
-use futures_util::{TryStreamExt, future::try_join_all};
+use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
 use tokio::{sync::OnceCell, time::timeout};
+use tokio_util::io::StreamReader;
 
-use crate::backend::{Activity, Backend, Condition, Failure, Found, Spec};
+use crate::backend::{Activity, Backend, Condition, Failure, Found, Io, Spec};
 
 const HOST: &str = "swarm.host";
 const SANDBOX: &str = "swarm.sandbox";
@@ -29,6 +32,7 @@ const MACHINE: &str = "swarm.machine";
 
 /// The user that everything in a sandbox runs as.
 const USER: u64 = 1000;
+const HELPER: &str = "/.swarm/helper";
 const MOST_PROCESSES: i64 = 2048;
 const STOP_SECONDS: i32 = 5;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -150,8 +154,8 @@ impl Docker {
         })
     }
 
-    /// The helper and the sandbox's folders, as an archive to unpack into it.
-    async fn contents(&self) -> Result<Vec<u8>, Failure> {
+    /// Puts the helper in a container, and in a new one also the sandbox's folders.
+    async fn fill(&self, container: &str, new: bool) -> Result<(), Failure> {
         let version = self.api().await?.version().await.map_err(explain)?;
         let arch = match version.arch.as_deref() {
             Some("amd64") => "x86_64",
@@ -181,9 +185,18 @@ impl Docker {
         };
         add(".swarm/", 0, None)?;
         add(".swarm/helper", 0, Some(&helper))?;
-        add("workspace/", USER, None)?;
-        add("home/agent/", USER, None)?;
-        Ok(archive.into_inner()?)
+        if new {
+            add("workspace/", USER, None)?;
+            add("home/agent/", USER, None)?;
+        }
+        let archive = body_full(archive.into_inner()?.into());
+        let into = UploadToContainerOptions {
+            path: "/".into(),
+            ..Default::default()
+        };
+        let api = self.api().await?;
+        let uploaded = api.upload_to_container(container, Some(into), archive);
+        uploaded.await.map_err(explain)
     }
 }
 
@@ -210,7 +223,6 @@ impl Backend for Docker {
     async fn create(&self, sandbox: &Spec) -> Result<(), Failure> {
         let image = with_tag(&sandbox.image);
         self.pull_if_missing(&image).await?;
-        let contents = self.contents().await?;
         let memory = i64::from(sandbox.memory_mb) * 1024 * 1024;
         let user = format!("{USER}:{USER}");
         let limits = HostConfig {
@@ -241,7 +253,7 @@ impl Backend for Docker {
             user: Some(user),
             working_dir: Some("/workspace".into()),
             env: Some(vec!["HOME=/home/agent".into()]),
-            entrypoint: Some(vec!["/.swarm/helper".into()]),
+            entrypoint: Some(vec![HELPER.into()]),
             cmd: Some(vec!["init".into()]),
             stop_signal: Some("SIGTERM".into()),
             labels: Some(
@@ -261,13 +273,7 @@ impl Backend for Docker {
             .create_container(Some(options), container)
             .await
             .map_err(explain)?;
-        let into = UploadToContainerOptions {
-            path: "/".into(),
-            ..Default::default()
-        };
-        api.upload_to_container(&created.id, Some(into), body_full(contents.into()))
-            .await
-            .map_err(explain)?;
+        self.fill(&created.id, true).await?;
         api.start_container(&created.id, None)
             .await
             .map_err(explain)?;
@@ -309,6 +315,38 @@ impl Backend for Docker {
             }) => Ok(()),
             Err(error) => Err(explain(error)),
         }
+    }
+
+    async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure> {
+        let container = self.existing(id).await?;
+        // The sandbox may be older than this worker, and its helper with it.
+        self.fill(&container, false).await?;
+        let serve = CreateExecOptions {
+            attach_stdin: Some(true),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            cmd: Some(vec![HELPER, "serve"]),
+            ..Default::default()
+        };
+        let api = self.api().await?;
+        let serve = api.create_exec(&container, serve).await.map_err(explain)?;
+        let started = api.start_exec(&serve.id, None).await.map_err(explain)?;
+        let StartExecResults::Attached { output, input } = started else {
+            return Err(anyhow!("Docker didn't connect to the helper").into());
+        };
+        let id = id.to_owned();
+        let output = output.filter_map(move |output| {
+            let bytes = match output {
+                Ok(LogOutput::StdOut { message }) => Some(Ok(message)),
+                Ok(other) => {
+                    tracing::debug!(sandbox = id, message = %other, "from the helper");
+                    None
+                }
+                Err(error) => Some(Err(io::Error::other(error))),
+            };
+            std::future::ready(bytes)
+        });
+        Ok(Box::new(tokio::io::join(StreamReader::new(output), input)))
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {

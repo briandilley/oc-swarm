@@ -1,27 +1,13 @@
 //! Every backend has to pass `behaves`. Each also has its own tests for how well
 //! it isolates sandboxes, because that differs too much to share.
 
-use std::{process::Stdio, sync::Arc, time::Duration};
+mod support;
 
-use swarm_worker::{
-    backend::{Backend, Condition, Failure, Found, Spec},
-    docker::Docker,
-};
+use std::{sync::Arc, time::Duration};
+
+use support::{Helper, IMAGE, TestDocker, spec};
+use swarm_worker::backend::{Backend, Condition, Failure, Found};
 use tokio::{process::Command, time::Instant};
-use uuid::Uuid;
-
-const IMAGE: &str = "alpine:3.20";
-
-fn spec(image: &str) -> Spec {
-    Spec {
-        id: Uuid::new_v4().to_string(),
-        owner: "riley".into(),
-        machine: "linux".into(),
-        image: image.into(),
-        cpu_millis: 500,
-        memory_mb: 128,
-    }
-}
 
 async fn condition(backend: &dyn Backend, id: &str) -> Option<Condition> {
     let all = backend.list().await.unwrap();
@@ -45,6 +31,10 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     assert_eq!(backend.list().await.unwrap(), [found]);
     backend.start(id).await.unwrap();
 
+    let helper = Helper::connect(backend, id).await;
+    let greeting = helper.shell("echo hello; echo problem >&2; exit 3").await;
+    assert_eq!(greeting, ("hello\n".into(), "problem\n".into(), 3));
+
     let activity = async |id: &str| *backend.activity().await.unwrap().get(id).unwrap();
     let before = activity(id).await.unwrap();
     assert!(before.memory_bytes > 0 && before.memory_bytes < 128 << 20);
@@ -61,6 +51,8 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     );
     backend.stop(id).await.unwrap();
     assert_eq!(condition(backend, id).await, Some(Condition::Stopped));
+    assert!(helper.has_ended().await);
+    assert!(backend.connect(id).await.is_err());
     assert!(activity(id).await.is_none());
     assert!(backend.disk_use().await.unwrap().contains_key(id));
     let unaffected = condition(backend, &second.id).await;
@@ -90,46 +82,6 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         condition(backend, &missing.id).await,
         Some(Condition::Running)
     );
-}
-
-/// Docker on behalf of a host that only this test uses.
-struct TestDocker {
-    host: String,
-    backend: Docker,
-}
-
-impl TestDocker {
-    fn new() -> Self {
-        let host = format!("test-{}", Uuid::new_v4());
-        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
-        let backend = Docker::new(&host, vec![helpers.into()]);
-        Self { host, backend }
-    }
-
-    /// Runs a command in a sandbox, the way an attacker inside it could.
-    async fn inside(&self, id: &str, script: &str) -> String {
-        let output = Command::new("docker")
-            .args(["exec", &format!("swarm-{id}"), "sh", "-c", script])
-            .output()
-            .await
-            .unwrap();
-        String::from_utf8([output.stdout, output.stderr].concat())
-            .unwrap()
-            .trim()
-            .to_owned()
-    }
-}
-
-impl Drop for TestDocker {
-    fn drop(&mut self) {
-        let list = format!("docker ps -aq --filter label=swarm.host={}", self.host);
-        std::process::Command::new("sh")
-            .args(["-c", &format!("{list} | xargs docker rm -f")])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-    }
 }
 
 #[tokio::test]

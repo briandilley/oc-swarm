@@ -19,15 +19,15 @@ use crate::{
 #[derive(Clone)]
 pub struct Sandboxes {
     pool: PgPool,
-    access: Access,
-    hosts: Hosts,
+    pub(crate) access: Access,
+    pub(crate) hosts: Hosts,
 }
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sandbox {
     id: Uuid,
-    machine_id: Uuid,
+    pub machine_id: Uuid,
     name: String,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
@@ -39,6 +39,12 @@ pub struct Sandbox {
     memory_mb: i32,
     /// Missing while its host is offline, and shortly after it starts.
     usage: Option<SandboxUsage>,
+}
+
+impl Sandbox {
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, State::Running)
+    }
 }
 
 /// What all sandboxes on one machine are using together.

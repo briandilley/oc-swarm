@@ -1,0 +1,101 @@
+syntax = "proto3";
+
+package swarm.v1;
+
+// Each request to a sandbox has its own stream. The server first tells the worker
+// which sandbox it is for. After a good answer, the worker only passes bytes
+// between the server and the helper inside that sandbox.
+//
+// Closing a stream at any time cancels its request. A stream that ends without a
+// final reply was cut off.
+
+message OpenSandbox {
+  string sandbox_id = 1;
+  // The worker checks this too.
+  string owner_id = 2;
+}
+
+message Opened {
+  // Why it can't be reached, in words to show its owner. Empty if it can.
+  string problem = 1;
+}
+
+message HelperRequest {
+  oneof body {
+    Run run = 1;
+    ReadFile read_file = 2;
+    WriteFile write_file = 3;
+    ListFolder list_folder = 4;
+    Remove remove = 5;
+  }
+}
+
+// Paths may be relative to /workspace.
+
+message Run {
+  // The program and its arguments. Nothing is added, such as a shell.
+  repeated string command = 1;
+  string folder = 2;
+  map<string, string> environment = 3;
+}
+
+message ReadFile {
+  string path = 1;
+}
+
+// Followed by the contents in FileParts. The old file stays until the last part has
+// arrived. Missing folders are created.
+message WriteFile {
+  string path = 1;
+}
+
+message FilePart {
+  bytes contents = 1;
+  bool last = 2;
+}
+
+message ListFolder {
+  string path = 1;
+}
+
+message Remove {
+  string path = 1;
+  // Needed for a folder that isn't empty.
+  bool recursive = 2;
+}
+
+message HelperReply {
+  oneof body {
+    // Any number of these, in order.
+    bytes stdout = 1;
+    bytes stderr = 2;
+    bytes contents = 3;
+    Entries entries = 4;
+
+    // One of these comes last.
+    // The exit code, or 128 plus the number of the signal that ended it.
+    int32 exit = 5;
+    Done done = 6;
+    // In words to show the sandbox's owner.
+    string problem = 7;
+  }
+}
+
+message Done {}
+
+message Entries {
+  repeated Entry entries = 1;
+}
+
+message Entry {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_FILE = 1;
+    KIND_FOLDER = 2;
+    KIND_LINK = 3;
+    KIND_OTHER = 4;
+  }
+  string name = 1;
+  Kind kind = 2;
+  uint64 bytes = 3;
+}

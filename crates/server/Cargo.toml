@@ -17,6 +17,7 @@ axum-server = { version = "0.9.2", features = ["tls-rustls"] }
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 ed25519-dalek = "3.0.0"
+futures-util = { version = "0.3.34", features = ["sink"] }
 getrandom = "0.4.4"
 prost = "0.14.6"
 rust-embed = { version = "8.14.0", features = ["mime-guess", "interpolate-folder-path"] }
@@ -33,7 +34,6 @@ url = "2.5.9"
 uuid = { version = "1.30.0", features = ["serde"] }
 
 [dev-dependencies]
-futures-util = "0.3.34"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["cookies", "form", "json"] }
 tempfile = "3.27.0"

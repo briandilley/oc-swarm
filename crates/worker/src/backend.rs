@@ -4,6 +4,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 #[async_trait]
 pub trait Backend: Send + Sync {
@@ -25,12 +26,20 @@ pub trait Backend: Send + Sync {
     /// Removes a sandbox and its files. Does nothing if there isn't one.
     async fn delete(&self, id: &str) -> Result<(), Failure>;
 
+    /// Starts the helper's `serve` mode in a running sandbox and connects to its
+    /// input and output. Dropping the connection ends that helper.
+    async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure>;
+
     /// What each sandbox is doing, or nothing for those that aren't running.
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure>;
 
     /// How many bytes each sandbox takes on disk besides its image. Can be slow.
     async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure>;
 }
+
+pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Activity {

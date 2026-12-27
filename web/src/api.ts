@@ -15,6 +15,7 @@ export type Status = { setUp: boolean; user: { username: string; administrator: 
 export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null }
 export type Sandbox = {
   id: string
+  machineId: string
   name: string
   createdAt: string
   state: "starting" | "running" | "stopping" | "stopped" | "deleting" | "failed"
@@ -94,11 +95,13 @@ export class Problem extends Error {
   }
 }
 
-export async function request<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+/** Sends a request and returns the answer without reading it. */
+export async function open(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   let response: Response
   try {
     response = await fetch(`/api${path}`, {
       method,
+      ...(signal ? { signal } : {}),
       ...(body === undefined
         ? {}
         : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
@@ -106,14 +109,18 @@ export async function request<T = void>(method: string, path: string, body?: unk
   } catch {
     throw new Problem(0, "Can't reach the server. Check your connection and try again.")
   }
-  if (response.status === 204) return undefined as T
-  const answer = await response.json().catch(() => undefined)
   if (!response.ok) {
+    const answer = await response.json().catch(() => undefined)
     // Signed out elsewhere, so show the sign-in page.
     if (response.status === 401 && path !== "/sign-in") client.invalidateQueries({ queryKey: ["/status"] })
     throw new Problem(response.status, answer?.error ?? "The server gave an unexpected answer.")
   }
-  return answer as T
+  return response
+}
+
+export async function request<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await open(method, path, body)
+  return response.status === 204 ? (undefined as T) : response.json()
 }
 
 export const client = new QueryClient({

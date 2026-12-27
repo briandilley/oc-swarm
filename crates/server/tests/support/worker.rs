@@ -162,7 +162,7 @@ impl FakeWorker {
         self.socket.send(frame).await.unwrap();
     }
 
-    /// Skips lists of sandboxes, which can arrive at any time. Returns nothing once
+    /// Skips lists of sandboxes and requests to them, which can arrive at any time. Returns nothing once
     /// the server disconnects.
     pub async fn receive(&mut self) -> Option<server_message::Body> {
         loop {
@@ -171,7 +171,7 @@ impl FakeWorker {
                 return None;
             };
             match ServerMessage::decode(bytes).unwrap().body {
-                Some(server_message::Body::Sandboxes(_)) => {}
+                Some(server_message::Body::Sandboxes(_) | server_message::Body::Tunnel(_)) => {}
                 body => return body,
             }
         }

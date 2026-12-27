@@ -13,6 +13,8 @@ message ServerMessage {
     Rejected rejected = 3;
     Authorized authorized = 4;
     Sandboxes sandboxes = 5;
+    // Part of the connection that carries requests to sandboxes. See sandbox.proto.
+    bytes tunnel = 6;
   }
 }
 
@@ -21,6 +23,7 @@ message WorkerMessage {
     WorkerHello hello = 1;
     Heartbeat heartbeat = 2;
     SandboxReports sandbox_reports = 3;
+    bytes tunnel = 4;
   }
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use axum::{
     body::Bytes,
     extract::{
@@ -11,15 +11,20 @@ use axum::{
     },
     response::Response,
 };
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message;
 use swarm_protocol::{
-    LARGEST_MESSAGE, PROTOCOL_VERSION,
+    HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
+    streams::{Opener, Tunnel},
     v1::{
         Authorized, Challenge, Rejected, ServerMessage, Welcome, WorkerMessage, rejected::Reason,
         server_message, worker_message,
     },
 };
-use tokio::time::{Instant, interval, sleep_until, timeout};
+use tokio::{
+    sync::mpsc,
+    time::{interval, timeout},
+};
 
 use crate::{
     hosts::{Admission, Hosts},
@@ -68,7 +73,16 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
         } => (id, name, outage_limit_seconds),
         Admission::Refused(reason) => return reject(&mut socket, reason).await,
     };
-    let (presence, mut changed) = hosts.connect(id);
+    let (tunnel, io) = Tunnel::new();
+    let Tunnel {
+        arrived,
+        mut leaving,
+    } = tunnel;
+    let (opener, requests) = Opener::new(io, HOST_REQUESTS);
+    // Kept here too, because removing the host drops the other copy, and this
+    // connection should still tell the worker why it ends.
+    let _open = opener.clone();
+    let (presence, mut changed) = hosts.connect(id, opener);
     let welcome = Welcome {
         host_name: host.clone(),
         host_id: id.to_string(),
@@ -80,37 +94,39 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
     send(&mut socket, server_message::Body::Welcome(welcome)).await?;
     tracing::info!(%host, "host online");
 
-    // Repeated in case the host itself changed something.
-    let mut sync = interval(SYNC_EVERY);
-    let mut last_heard = Instant::now();
-    let result = async {
+    let (mut sink, mut frames) = socket.split();
+    let (answer, mut answers) = mpsc::channel(16);
+    // Reading never waits for writing, or both sides could wait for each other.
+    let writing = async {
+        // Repeated in case the host itself changed something.
+        let mut sync = interval(SYNC_EVERY);
         loop {
-            let message = tokio::select! {
+            let body = tokio::select! {
+                biased;
+                Some(authorized) = answers.recv() => server_message::Body::Authorized(authorized),
                 change = changed.recv() => {
                     if change.is_none() {
                         // It connected again, or no longer belongs to the swarm.
-                        if hosts.check_in(id, &hello.public_key).await?.is_none() {
-                            reject(&mut socket, Reason::UnknownHost).await?;
-                        }
-                        return Ok(());
+                        let belongs = hosts.check_in(id, &hello.public_key).await?.is_some();
+                        return Ok(if belongs { End::Closed } else { End::Removed });
                     }
-                    let wanted = sandboxes.wanted_on(id).await?;
-                    send(&mut socket, server_message::Body::Sandboxes(wanted)).await?;
-                    continue;
+                    server_message::Body::Sandboxes(sandboxes.wanted_on(id).await?)
                 }
                 _ = sync.tick() => {
-                    let wanted = sandboxes.wanted_on(id).await?;
-                    send(&mut socket, server_message::Body::Sandboxes(wanted)).await?;
-                    continue;
+                    server_message::Body::Sandboxes(sandboxes.wanted_on(id).await?)
                 }
-                message = receive(&mut socket) => message?,
-                () = sleep_until(last_heard + SILENCE_TIMEOUT) => bail!("no heartbeat"),
+                Some(bytes) = leaving.recv() => server_message::Body::Tunnel(bytes.into()),
             };
-            last_heard = Instant::now();
-            match message {
+            send(&mut sink, body).await?;
+        }
+    };
+    let reading = async {
+        loop {
+            let message = timeout(SILENCE_TIMEOUT, receive(&mut frames)).await;
+            match message.context("no heartbeat")?? {
                 Some(worker_message::Body::Heartbeat(heartbeat)) => {
                     let Some(limit) = hosts.check_in(id, &hello.public_key).await? else {
-                        return reject(&mut socket, Reason::UnknownHost).await;
+                        return Ok(End::Removed);
                     };
                     if let Some(usage) = heartbeat.usage {
                         presence.report(usage);
@@ -119,23 +135,42 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
                         heartbeat_number: heartbeat.number,
                         outage_limit_seconds: limit,
                     };
-                    send(&mut socket, server_message::Body::Authorized(authorized)).await?;
+                    let queued = answer.try_send(authorized);
+                    queued.context("the worker stopped reading")?;
                 }
                 Some(worker_message::Body::SandboxReports(reports)) => {
                     presence.report_sandboxes(&reports);
                     sandboxes.report(id, reports).await?;
                 }
+                // Fails once the connection is ending anyway.
+                Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
-                None => return Ok(()),
+                None => return Ok(End::Closed),
             }
         }
-    }
-    .await;
+    };
+    let end: anyhow::Result<End> = tokio::select! {
+        end = writing => end,
+        end = reading => end,
+        () = requests => Err(anyhow!("the worker sent something damaged")),
+    };
     tracing::info!(%host, "host offline");
-    result
+    match end? {
+        End::Removed => reject(&mut sink, Reason::UnknownHost).await,
+        End::Closed => Ok(()),
+    }
 }
 
-async fn reject(socket: &mut WebSocket, reason: Reason) -> anyhow::Result<()> {
+enum End {
+    Closed,
+    /// The host no longer belongs to the swarm.
+    Removed,
+}
+
+async fn reject(
+    socket: &mut (impl Sink<Frame, Error = axum::Error> + Unpin),
+    reason: Reason,
+) -> anyhow::Result<()> {
     let rejected = Rejected {
         reason: reason.into(),
         protocol_version: PROTOCOL_VERSION,
@@ -143,7 +178,10 @@ async fn reject(socket: &mut WebSocket, reason: Reason) -> anyhow::Result<()> {
     send(socket, server_message::Body::Rejected(rejected)).await
 }
 
-async fn send(socket: &mut WebSocket, body: server_message::Body) -> anyhow::Result<()> {
+async fn send(
+    socket: &mut (impl Sink<Frame, Error = axum::Error> + Unpin),
+    body: server_message::Body,
+) -> anyhow::Result<()> {
     let message = ServerMessage { body: Some(body) };
     let frame = Frame::Binary(Bytes::from(message.encode_to_vec()));
     timeout(SILENCE_TIMEOUT, socket.send(frame))
@@ -153,9 +191,11 @@ async fn send(socket: &mut WebSocket, body: server_message::Body) -> anyhow::Res
 }
 
 /// Returns nothing once the connection closes.
-async fn receive(socket: &mut WebSocket) -> anyhow::Result<Option<worker_message::Body>> {
+async fn receive(
+    frames: &mut (impl Stream<Item = Result<Frame, axum::Error>> + Unpin),
+) -> anyhow::Result<Option<worker_message::Body>> {
     loop {
-        match socket.recv().await {
+        match frames.next().await {
             Some(Ok(Frame::Binary(bytes))) => {
                 // A newer worker may send messages this server doesn't know.
                 if let Some(body) = WorkerMessage::decode(bytes)?.body {

@@ -1,30 +1,36 @@
 //! The worker's end of its connection to the server.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use anyhow::{Context, anyhow, bail};
 use ed25519_dalek::Signer;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message;
 use rustls::{
     ClientConfig, RootCertStore,
     pki_types::{CertificateDer, pem::PemObject},
 };
 use swarm_protocol::{
-    LARGEST_MESSAGE, PROTOCOL_VERSION, WORKER_PATH, proof,
+    HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION, WORKER_PATH, proof,
+    streams::{self, Tunnel, accept},
     v1::{
-        Authorized, Heartbeat, Rejected, ServerMessage, Welcome, WorkerHello, WorkerMessage,
-        rejected::Reason, server_message, worker_message,
+        Authorized, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage, Welcome, WorkerHello,
+        WorkerMessage, rejected::Reason, server_message, worker_message,
     },
 };
 use swarm_worker::keeper::Keeper;
 use tokio::{
+    io::{AsyncWriteExt, copy, split},
     net::TcpStream,
-    time::{Instant, MissedTickBehavior, interval, sleep_until, timeout},
+    time::{Instant, MissedTickBehavior, interval, timeout, timeout_at},
 };
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
-    tungstenite::{Message as Frame, protocol::WebSocketConfig},
+    tungstenite::{self, Message as Frame, protocol::WebSocketConfig},
 };
 
 use crate::{
@@ -49,7 +55,7 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
     }
 }
 
-pub struct Connection(WebSocketStream<MaybeTlsStream<TcpStream>>);
+pub struct Connection(Socket);
 
 /// Connects and proves who this host is. The code is empty unless the host is
 /// joining.
@@ -100,83 +106,141 @@ pub async fn open(
 }
 
 impl Connection {
-    /// Keeps the host online. Returns why the connection ended.
-    pub async fn stay(mut self, lock: &Lock, usage: &Usage, keeper: &Keeper) -> Failure {
-        let mut heartbeat = interval(HEARTBEAT_EVERY);
-        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut last_heard = Instant::now();
-        let mut number = 0;
-        let mut unanswered = VecDeque::new();
-        let mut reports = keeper.reports();
-        loop {
-            let result = tokio::select! {
-                _ = heartbeat.tick() => {
-                    number += 1;
-                    unanswered.push_back((number, Moment::now()));
-                    let usage = usage.latest();
-                    self.send(worker_message::Body::Heartbeat(Heartbeat { number, usage })).await
-                }
-                Ok(()) = reports.changed() => {
-                    let reports = reports.borrow_and_update().clone();
-                    self.send(worker_message::Body::SandboxReports(reports)).await
-                }
-                message = self.next() => match message {
-                    Ok(server_message::Body::Sandboxes(list)) => {
-                        keeper.want(list);
-                        Ok(())
+    /// Keeps the host online. Returns why the connection ended. That also ends
+    /// everything requested through it.
+    pub async fn stay(self, lock: &Lock, usage: &Usage, keeper: &Arc<Keeper>) -> Failure {
+        let (mut sink, mut frames) = self.0.split();
+        let (tunnel, requests) = Tunnel::new();
+        let Tunnel {
+            arrived,
+            mut leaving,
+        } = tunnel;
+        let unanswered = Mutex::new(VecDeque::new());
+        let unanswered = || unanswered.lock().unwrap_or_else(PoisonError::into_inner);
+
+        // Reading never waits for writing, or both sides could wait for each other.
+        let writing = async {
+            let mut heartbeat = interval(HEARTBEAT_EVERY);
+            heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut number = 0;
+            let mut reports = keeper.reports();
+            loop {
+                let body = tokio::select! {
+                    biased;
+                    _ = heartbeat.tick() => {
+                        number += 1;
+                        unanswered().push_back((number, Moment::now()));
+                        let usage = usage.latest();
+                        worker_message::Body::Heartbeat(Heartbeat { number, usage })
                     }
-                    Ok(server_message::Body::Authorized(authorized)) => {
+                    Ok(()) = reports.changed() => {
+                        worker_message::Body::SandboxReports(reports.borrow_and_update().clone())
+                    }
+                    Some(bytes) = leaving.recv() => worker_message::Body::Tunnel(bytes.into()),
+                };
+                if let Err(error) = send(&mut sink, body).await {
+                    return error.into();
+                }
+            }
+        };
+        let reading = async {
+            let mut last_heard = Instant::now();
+            loop {
+                let message =
+                    match timeout_at(last_heard + SILENCE_TIMEOUT, next(&mut frames)).await {
+                        Ok(Ok(message)) => message,
+                        Ok(Err(error)) => return error.into(),
+                        Err(_) => return anyhow!("the server stopped answering").into(),
+                    };
+                match message {
+                    server_message::Body::Sandboxes(list) => keeper.want(list),
+                    // Fails once the connection is ending anyway.
+                    server_message::Body::Tunnel(bytes) => drop(arrived.send(bytes.into())),
+                    server_message::Body::Authorized(authorized) => {
                         last_heard = Instant::now();
+                        let mut unanswered = unanswered();
                         while let Some((number, asked_at)) = unanswered.pop_front() {
                             if number == authorized.heartbeat_number {
                                 lock.authorized(asked_at, limit(&authorized));
                                 break;
                             }
                         }
-                        Ok(())
                     }
-                    Ok(server_message::Body::Rejected(rejected)) => return refused(lock, &rejected),
-                    Ok(_) => Err(anyhow!("unexpected message from the server")),
-                    Err(error) => Err(error),
-                },
-                () = sleep_until(last_heard + SILENCE_TIMEOUT) => {
-                    Err(anyhow!("the server stopped answering"))
+                    server_message::Body::Rejected(rejected) => return refused(lock, &rejected),
+                    _ => return anyhow!("unexpected message from the server").into(),
                 }
-            };
-            if let Err(error) = result {
-                return error.into();
             }
+        };
+        let relaying = accept(requests, HOST_REQUESTS, |stream| {
+            relay(keeper.clone(), stream)
+        });
+        tokio::select! {
+            failure = writing => failure,
+            failure = reading => failure,
+            () = relaying => anyhow!("the server sent something damaged").into(),
         }
     }
 
     async fn send(&mut self, body: worker_message::Body) -> anyhow::Result<()> {
-        let message = WorkerMessage { body: Some(body) };
-        let frame = Frame::Binary(message.encode_to_vec().into());
-        timeout(SILENCE_TIMEOUT, self.0.send(frame))
-            .await
-            .context("the server stopped reading")??;
-        Ok(())
+        send(&mut self.0, body).await
     }
 
     async fn receive(&mut self) -> anyhow::Result<server_message::Body> {
-        timeout(CONNECT_TIMEOUT, self.next())
+        timeout(CONNECT_TIMEOUT, next(&mut self.0))
             .await
             .context("no answer from the server")?
     }
+}
 
-    async fn next(&mut self) -> anyhow::Result<server_message::Body> {
-        loop {
-            let frame = self.0.next().await.context("the server disconnected")??;
-            match frame {
-                // A newer server may send messages this worker doesn't know.
-                Frame::Binary(bytes) => {
-                    if let Some(body) = ServerMessage::decode(bytes)?.body {
-                        return Ok(body);
-                    }
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn send(
+    sink: &mut (impl Sink<Frame, Error = tungstenite::Error> + Unpin),
+    body: worker_message::Body,
+) -> anyhow::Result<()> {
+    let message = WorkerMessage { body: Some(body) };
+    let frame = Frame::Binary(message.encode_to_vec().into());
+    timeout(SILENCE_TIMEOUT, sink.send(frame))
+        .await
+        .context("the server stopped reading")??;
+    Ok(())
+}
+
+async fn next(
+    frames: &mut (impl Stream<Item = Result<Frame, tungstenite::Error>> + Unpin),
+) -> anyhow::Result<server_message::Body> {
+    loop {
+        let frame = frames.next().await.context("the server disconnected")??;
+        match frame {
+            // A newer server may send messages this worker doesn't know.
+            Frame::Binary(bytes) => {
+                if let Some(body) = ServerMessage::decode(bytes)?.body {
+                    return Ok(body);
                 }
-                Frame::Close(_) => bail!("the server disconnected"),
-                _ => {}
             }
+            Frame::Close(_) => bail!("the server disconnected"),
+            _ => {}
+        }
+    }
+}
+
+/// Connects one request to its sandbox. If either end leaves, so does the other.
+async fn relay(keeper: Arc<Keeper>, mut request: streams::Stream) {
+    let Ok(open) = streams::read::<OpenSandbox>(&mut request).await else {
+        return;
+    };
+    let opened = keeper.open(&open.sandbox_id, &open.owner_id).await;
+    let problem = opened.as_ref().err().cloned().unwrap_or_default();
+    let answered = streams::write(&mut request, &Opened { problem }).await;
+    let (Ok(()), Ok(sandbox)) = (answered, opened) else {
+        return;
+    };
+    let (mut from_server, mut to_server) = split(request);
+    let (mut from_sandbox, mut to_sandbox) = split(sandbox);
+    tokio::select! {
+        _ = copy(&mut from_server, &mut to_sandbox) => {}
+        _ = copy(&mut from_sandbox, &mut to_server) => {
+            let _ = to_server.shutdown().await;
         }
     }
 }

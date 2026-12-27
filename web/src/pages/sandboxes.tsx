@@ -1,5 +1,6 @@
-import { Badge, Button, Group, Loader, Table, Text } from "@mantine/core"
+import { Anchor, Badge, Button, Group, Loader, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
+import { Link } from "react-router"
 
 import { client, type Machine, request, type Sandbox, useApi, useChange } from "../api"
 import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, When } from "../parts"
@@ -13,7 +14,7 @@ const STATES: Record<Sandbox["state"], { label: string; color: string; changing?
   failed: { label: "Failed", color: "red" },
 }
 
-function State({ sandbox, offline }: { sandbox: Sandbox; offline: boolean }) {
+export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: boolean }) {
   // What the host last said may no longer be true.
   if (offline)
     return (
@@ -98,13 +99,15 @@ export function Sandboxes({ machine }: { machine: Machine }) {
                 return (
                   <Table.Tr key={sandbox.id}>
                     <Table.Td>
-                      {sandbox.name}
+                      <Anchor component={Link} to={`/sandboxes/${sandbox.id}`}>
+                        {sandbox.name}
+                      </Anchor>
                       <Text size="xs" c="dimmed">
                         {sandbox.image}
                       </Text>
                     </Table.Td>
                     <Table.Td>
-                      <State sandbox={sandbox} offline={machine.state === "offline"} />
+                      <SandboxState sandbox={sandbox} offline={machine.state === "offline"} />
                     </Table.Td>
                     <UsageCells sandbox={sandbox} />
                     <Table.Td>

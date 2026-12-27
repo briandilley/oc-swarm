@@ -1,5 +1,6 @@
 mod access;
 mod audit;
+mod commands;
 mod database;
 mod hosts;
 mod identity;

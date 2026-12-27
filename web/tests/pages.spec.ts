@@ -185,6 +185,35 @@ test("Riley uses a sandbox", async () => {
   await expect(alex.getByRole("row", { name: /Linux containers.*1 of 1 running/ })).toBeVisible()
   await alex.screenshot({ path: "test-results/host.png", fullPage: true })
   await alex.getByRole("link", { name: "Linux containers" }).click()
+
+  await riley.getByRole("link", { name: "Tests" }).click()
+  await heading(riley, "Tests")
+  const run = async (command: string) => {
+    await riley.getByRole("textbox", { name: "Command" }).fill(command)
+    await riley.getByRole("textbox", { name: "Command" }).press("Enter")
+    return riley.getByRole("article", { name: command })
+  }
+  const slow = await run("echo first; sleep 2; echo wrong >&2; exit 3")
+  await expect(slow.getByText("first", { exact: true })).toBeVisible()
+  await expect(slow.getByLabel("Running")).toBeVisible()
+  const endless = await run("yes hello")
+  await expect(endless.getByText("Earlier output isn't shown.")).toHaveCount(1, { timeout: 15_000 })
+  // Neither the page nor other commands wait for it.
+  await expect((await run("uname")).getByText("Linux")).toBeVisible()
+  await expect(slow.getByText("Exit code 3")).toBeVisible()
+  await expect(slow.getByText("wrong", { exact: true })).toBeVisible()
+  await riley.screenshot({ path: "test-results/commands.png", fullPage: true })
+  await endless.getByRole("button", { name: "Cancel" }).click()
+  await expect(endless.getByText("Canceled")).toBeVisible()
+  await expect(async () => {
+    await expect((await run("pgrep -x yes || echo all quiet")).first().getByText("all quiet", { exact: true })).toBeVisible({ timeout: 1000 })
+  }).toPass({ timeout: 10_000 })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.screenshot({ path: "test-results/commands-phone.png", fullPage: true })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+
   await press(riley, "Delete Tests")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
   await expect(riley.getByText("No sandboxes yet.")).toBeVisible({ timeout: 15_000 })

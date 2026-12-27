@@ -18,6 +18,7 @@ import { AuditLog } from "./pages/audit"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
+import { SandboxPage } from "./pages/sandbox"
 import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
 
 export function App() {
@@ -41,6 +42,7 @@ export function App() {
       <Routes>
         <Route path="/" element={<Machines administrator={user.administrator} />} />
         <Route path="/machines/:id" element={<MachinePage />} />
+        <Route path="/sandboxes/:id" element={<SandboxPage />} />
         <Route path="/sign-ins" element={<SignIns />} />
         {user.administrator && (
           <>
@@ -79,7 +81,7 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
   })
   const isHere = (to: string) =>
     to === "/"
-      ? pathname === "/" || pathname.startsWith("/machines/")
+      ? pathname === "/" || pathname.startsWith("/machines/") || pathname.startsWith("/sandboxes/")
       : pathname.startsWith(to) || (to === "/people" && pathname.startsWith("/groups/"))
 
   return (
