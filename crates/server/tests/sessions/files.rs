@@ -97,8 +97,33 @@ async fn an_agent_gets_the_files_of_a_prompt() {
     );
     let status = format!("{status}; true");
     assert_eq!(place.home.inside(&sandbox, &status).await, "made0");
-    let unsaved = riley.json(&format!("{sandbox}/sessions")).await;
-    assert_eq!(unsaved[0]["unsaved"]["files"], 0);
+    let unsaved = async || {
+        let sessions = riley.json(&format!("{sandbox}/sessions")).await;
+        let all = sessions.as_array().unwrap().iter();
+        all.map(|one| one["unsaved"]["files"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unsaved().await, [0]);
+    // But what an agent puts next to them counts, with and without a repository.
+    let own = async |session: &str| {
+        let add = format!(
+            "cd /workspace/{}/.swarm-files; mkdir own; touch own/x msg_x",
+            id(session)
+        );
+        place.home.inside(&sandbox, &add).await;
+    };
+    own(&session).await;
+    assert_eq!(unsaved().await, [2]);
+    let file = sent_file(riley, "plain.txt", "x").await;
+    let more = json!({ "sandboxId": id(&sandbox) });
+    let plain = place.start_with("say: Hello", &[file], more).await;
+    turn(&place, &plain, 0).await;
+    let mut counts = unsaved().await;
+    counts.sort_unstable();
+    assert_eq!(counts, [0, 2]);
+    own(&plain).await;
+    assert_eq!(unsaved().await, [2, 2]);
+    done(riley.delete(&plain).await).await;
 
     // Nobody else learns anything about them, and they go with the session.
     let log = place.home.server.log() + &place.home.worker_files.log.text();
@@ -191,10 +216,36 @@ async fn a_prompt_whose_files_dont_fit_says_so() {
     let problem = "You don't have permission to use photo.png.";
     assert_eq!(of(&entries, "dropped")[0]["problem"], problem);
     assert_eq!(place.home.database.count("prompt_files").await, "0");
-    // The session goes on.
+
+    // Nor does it wait for what can't be read any more.
     place.home.inside(&sandbox, "chmod 755 /workspace").await;
+    let mut after = last_number(&entries);
+    for (damage, problem) in [
+        (
+            "UPDATE prompt_file_parts SET contents = 'x'",
+            "can't read its files any more",
+        ),
+        (
+            "DELETE FROM prompt_file_parts",
+            "photo.png didn't arrive whole",
+        ),
+    ] {
+        let file = sent_file(riley, "photo.png", "x").await;
+        place.home.database.run(damage).await;
+        place
+            .prompt_with(&session, "say: Never said", &[file])
+            .await;
+        let entries = until(&place, &session, after, |entries| {
+            !of(entries, "dropped").is_empty()
+        })
+        .await;
+        let reason = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+        assert!(reason.contains(problem), "{reason}");
+        after = last_number(&entries);
+    }
+    // The session goes on.
     let file = sent_file(riley, "photo.png", "x").await;
     place.prompt_with(&session, "say: Better", &[file]).await;
-    let entries = turn(&place, &session, last_number(&entries)).await;
+    let entries = turn(&place, &session, after).await;
     assert_eq!(of(&entries, "text")[0]["text"], "Better");
 }

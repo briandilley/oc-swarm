@@ -40,8 +40,6 @@ pub const AGENT: Need = Need {
 };
 
 const MOST_LISTED: i64 = 200;
-const FILES_MISSING: &str = "The files of this prompt didn't all arrive, so it wasn't sent. Send it \
-     again.";
 
 #[derive(Clone)]
 pub struct Sessions {
@@ -334,7 +332,7 @@ impl Sessions {
                 let first = self.with_prompt(by, new.prompt.id).await?;
                 return Ok(first.ok_or(Denied::Missing));
             }
-            Added::WithoutFiles => return Ok(Denied::unavailable(FILES_MISSING)),
+            Added::WithoutFiles(denied) => return Ok(Err(denied)),
         }
         change.commit().await?;
         self.sandboxes.hosts.sync(host);
@@ -435,7 +433,7 @@ impl Sessions {
                         .map(drop)
                         .ok_or(Denied::Missing));
                 }
-                Added::WithoutFiles => return Ok(Denied::unavailable(FILES_MISSING)),
+                Added::WithoutFiles(denied) => return Ok(Err(denied)),
             }
         } else if again.rows_affected() == 0 {
             return Ok(Denied::unavailable("This session isn't waiting for that."));
@@ -889,7 +887,7 @@ enum Added {
     New,
     /// One with this ID arrived before.
     Before,
-    WithoutFiles,
+    WithoutFiles(Denied),
 }
 
 async fn add_prompt(
@@ -921,10 +919,11 @@ async fn add_prompt(
         .bind(&new.text)
         .execute(&mut *change)
         .await?;
-    if !prompt_files::claim(change, by.user_id, &message, &new.files).await? {
-        return Ok(Added::WithoutFiles);
-    }
-    Ok(Added::New)
+    let claimed = prompt_files::claim(change, by.user_id, &message, &new.files).await?;
+    Ok(match claimed {
+        Ok(()) => Added::New,
+        Err(denied) => Added::WithoutFiles(denied),
+    })
 }
 
 /// In OpenCode's form, which sorts by time. Choosing it here lets us send a prompt

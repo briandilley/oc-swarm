@@ -25,7 +25,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
-    browser::{Browser, audit, done, person, refused, set_access},
+    browser::{Browser, audit, done, person, refused, sent_file, set_access},
     home::{Home, docker, id},
 };
 use tokio::{
@@ -1082,4 +1082,28 @@ async fn copies_and_logins_are_deleted() {
     let riley_person = person(&place.home.alex, "riley").await;
     set_access(&place.home.alex, &place.home.settings, &riley_person, false).await;
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
+}
+
+#[tokio::test]
+async fn claude_code_hears_of_the_files_of_a_prompt() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let plan = place.sign_in("login").await;
+    place.plan(|plan| plan["signedIn"] == true).await;
+    let mut new = place.new_session(&plan, "Look at this");
+    new["files"] = json!([sent_file(riley, "notes.log", "planted").await]);
+    let added = done(riley.post("/sessions", new).await).await;
+    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+    // The stand-in repeats the last part of what it heard.
+    let said = place.hears(&session, "heard").await;
+    let path = said.split("Attached file: ").nth(1).unwrap_or_default();
+    assert!(
+        path.starts_with("/workspace/.swarm-files/msg_") && path.contains("/notes.log\n"),
+        "{said}"
+    );
+    // Also in a conversation that goes on.
+    let file = sent_file(riley, "later.log", "planted").await;
+    let prompt = json!({ "text": "And this", "files": [file] });
+    done(riley.post(&format!("{session}/prompts"), prompt).await).await;
+    place.hears(&session, "/later.log").await;
 }

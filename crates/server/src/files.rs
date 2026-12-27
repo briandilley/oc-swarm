@@ -245,7 +245,7 @@ fn answered(body: Option<Body>) -> std::result::Result<Body, String> {
     }
 }
 
-const UNEXPECTED: &str = "The sandbox gave an answer that makes no sense.";
+pub const UNEXPECTED: &str = "The sandbox gave an answer that makes no sense.";
 pub const NOT_ALLOWED: &str = "You are signed out, or the server couldn't check that you aren't.";
 const TOO_LARGE: &str = "A download can have up to 10 GB of files, and this folder has more. \
     Download the folders in it one by one.";
@@ -707,7 +707,11 @@ pub async fn fill<E>(
     loop {
         tokio::select! {
             reply = &mut reply => {
-                break reply.ok().and_then(|reply| reply.body).ok_or(LOST_HOST.into());
+                break match reply {
+                    Ok(reply) => reply.body.ok_or(UNEXPECTED.into()),
+                    Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(UNEXPECTED.into()),
+                    Err(_) => Err(LOST_HOST.into()),
+                };
             }
             done = &mut send, if !sent => {
                 done?;

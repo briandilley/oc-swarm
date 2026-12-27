@@ -15,8 +15,17 @@ number=0
 for folder; do
   if cd "$folder" 2>/dev/null; then
     find . -type d -exec test -e {}/.git \; -prune -exec sh -c "$count" count $number {} \;
-    others=$(find . -type d \( -path './.swarm-files*' -o -exec test -e {}/.git \; \) -prune \
-      -o ! -type d -print | wc -l)
+    others=$(find . -type d \( -exec test -e {}/.git \; -o -path './.swarm-files/msg_*' \
+      -o -path './.swarm-files-[0-9]*/msg_*' \) -prune -o ! -type d \
+      ! -path './.swarm-files/.gitignore' ! -path './.swarm-files-[0-9]*/.gitignore' -print | wc -l)
+    # Our .gitignore would hide what an agent puts next to them.
+    for all in ./.swarm-files ./.swarm-files-[0-9]*; do
+      if [ -e .git ] && [ "$(cat "$all/.gitignore" 2>/dev/null)" = "*" ]; then
+        own=$(find "$all" -type d -path "$all/msg_*" -prune -o ! -type d \
+          ! -path "$all/.gitignore" -print | wc -l)
+        others=$((others + own))
+      fi
+    done
     echo "$number $others 0 0"
   fi
   echo "$number done"

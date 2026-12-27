@@ -232,7 +232,7 @@ pub async fn write<M: Message>(to: &mut (impl AsyncWrite + Unpin), message: &M) 
     to.flush().await
 }
 
-/// Fails if the stream ends first.
+/// Fails if the stream ends first, and with `InvalidData` if it has something else.
 pub async fn read<M: Message + Default>(from: &mut (impl AsyncRead + Unpin)) -> io::Result<M> {
     let length = from.read_u32().await? as usize;
     if length > LARGEST_MESSAGE {
@@ -240,7 +240,7 @@ pub async fn read<M: Message + Default>(from: &mut (impl AsyncRead + Unpin)) -> 
     }
     let mut bytes = vec![0; length];
     from.read_exact(&mut bytes).await?;
-    M::decode(bytes.as_slice()).map_err(io::Error::other)
+    M::decode(bytes.as_slice()).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 #[cfg(test)]

@@ -3,10 +3,10 @@
 
 mod support;
 
-use std::io;
+use std::{io, time::Duration};
 
 use axum::body::Bytes;
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use http_body_util::StreamBody;
 use hyper::body::Frame;
 use reqwest::{Body, StatusCode, header};
@@ -18,6 +18,7 @@ use support::{
     home::{Home, id},
 };
 use tempfile::NamedTempFile;
+use tokio::{sync::oneshot, time::sleep};
 use uuid::Uuid;
 
 const KEY: &str = "sk-planted-0123456789";
@@ -143,6 +144,31 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
     assert_eq!(riley.json("/sessions").await.as_array().unwrap().len(), 1);
     assert_eq!(waiting(&home).await, count("2", "3"));
 
+    // Only the last attempt counts, even if one from before still goes on.
+    let (file, (go_on, wait)) = (Uuid::new_v4(), oneshot::channel::<()>());
+    let parts =
+        stream::once(async { Ok(Frame::data(Bytes::from("sl"))) }).chain(stream::once(async {
+            wait.await.unwrap();
+            io::Result::Ok(Frame::data(Bytes::from("ow")))
+        }));
+    let url = format!("{}/api/prompt-files/{file}?name=slow", riley.url);
+    let slow = riley.client.put(url);
+    let slow = slow
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_LENGTH, 4)
+        .body(Body::wrap(StreamBody::new(Box::pin(parts))));
+    let slow = tokio::spawn(slow.send());
+    let begun = "SELECT count(*)::text FROM prompt_files WHERE name = 'slow'";
+    while home.database.text(begun).await == "0" {
+        sleep(Duration::from_millis(10)).await;
+    }
+    done(send_file(riley, file, "fast", "fast").await).await;
+    go_on.send(()).unwrap();
+    let reason = refused(slow.await.unwrap().unwrap(), StatusCode::CONFLICT).await;
+    assert_eq!(reason, "This file was sent again.");
+    let kept = "SELECT name FROM prompt_files WHERE complete AND prompt_id IS NULL";
+    assert_eq!(home.database.text(kept).await, "fast");
+
     // A file belongs to one prompt, and stays as it was sent.
     let session = format!("/sessions/{}/prompts", started.0["id"].as_str().unwrap());
     let again = json!({ "text": "Again", "files": [whole] });
@@ -191,9 +217,10 @@ async fn files_have_limits() {
     for number in 0..11 {
         many.push(sent_file(riley, &number.to_string(), "x").await);
     }
-    for files in [&two[..], &many] {
+    for (files, limit) in [(&two[..], "20 MB together"), (&many, "up to 10 files")] {
         let refusal = riley.post("/sessions", with(&new, files)).await;
-        refused(refusal, StatusCode::CONFLICT).await;
+        let reason = refused(refusal, StatusCode::CONFLICT).await;
+        assert!(reason.contains(limit), "{reason}");
     }
     done(riley.post("/sessions", with(&new, &many[1..])).await).await;
 
