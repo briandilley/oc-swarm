@@ -376,6 +376,16 @@ for tested behavior, remaining risks and proposed validation steps.
   status, resource use, and sanitized failure categories. Keep raw errors,
   prompts, logs, transcripts, and tool output out of MCP responses. Use the
   audited web interface to inspect permitted redacted records.
+- Let users share MCP servers on their own device, such as Playwright and its
+  browser, with their remote agents. The plugin runs the calls and the server
+  relays them, so the device opens no ports and sandboxes stay offline.
+- Nothing is shared by default. The user picks each MCP server to share and
+  approves its first use in each session. They can stop sharing at any time.
+- Only the user's own agents can use or see these tools. When the device is
+  offline, they show as unavailable and the agent can continue without them.
+- Shared tools can reach outside the sandbox, so say so before sharing. Start
+  shared browsers with an empty profile unless the user chooses their own.
+- Treat what these tools return as untrusted.
 
 ### Git connections
 
