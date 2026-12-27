@@ -87,11 +87,14 @@ it five seconds later.
   host is offline, the page says that there may be more if the agent wasn't finished.
 - If the host was away for so long that it locked itself, it stopped its agents. What they did
   until then is still copied when it is back.
+- When a host is back, every agent daemon that ran before has to run until the server has
+  caught up with all its sessions. Something may have happened even in those that seemed idle,
+  because a command in the background can wake an agent.
 - If the daemon no longer has a session, that ends. The server's copy stays readable, and
   says that its end may be missing if the agent was working.
 - The daemon takes out the AI keys it holds. The server does it again with all keys that the
-  owner saved or just disconnected, because it doesn't trust daemons. It holds back the end of an unfinished text
-  while that could be the start of a key.
+  owner saved or just disconnected, because it doesn't trust daemons. It holds back the end
+  of an unfinished text while that could be the start of a key.
 
 ## How work ends early
 

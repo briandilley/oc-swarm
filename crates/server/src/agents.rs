@@ -518,6 +518,10 @@ impl Inner {
             }
             (None, "asks" | "settled" | "asking") => self.question(session, entry).await?,
             (None, "synced") => {
+                sqlx::query("UPDATE sessions SET behind = false WHERE id = $1 AND behind")
+                    .bind(session)
+                    .execute(&self.pool)
+                    .await?;
                 lock(&followed.synced).insert(session);
                 Vec::new()
             }

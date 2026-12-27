@@ -171,6 +171,13 @@ export class Sessions {
       Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)),
     )
 
+  /** Whether the agent has read this prompt, and it isn't just waiting. */
+  private hasRead = (sessionID: Session.ID, prompt: string) =>
+    this.opencode.sessions.message.get({ sessionID, messageID: SessionMessage.ID.make(prompt) }).pipe(
+      Effect.as(true),
+      Effect.catchTag("MessageNotFoundError", () => Effect.succeed(false)),
+    )
+
   private watchHelpers = () =>
     Stream.runForEach(
       this.opencode.events.subscribe({
@@ -236,6 +243,11 @@ export class Sessions {
       const session = sessionID(id)
       const chosen = model(prompt.connection, prompt.model)
       const found = yield* this.find(session)
+      // The agent has read it already. If that was interrupted, this must not start it again.
+      if (found && (yield* this.hasRead(session, prompt.id))) {
+        this.follower?.follow(id)
+        return true
+      }
       if (!found) {
         if (!prompt.first) return false
         yield* Effect.promise(() => this.starts.record(id, prompt.sandbox))
@@ -313,11 +325,7 @@ export class Sessions {
       const waiting = new Set((yield* sessions.inbox.list({ sessionID: root })).map((item) => String(item.id)))
       const missing: string[] = []
       for (const prompt of prompts) {
-        const arrived = sessions.message.get({ sessionID: root, messageID: SessionMessage.ID.make(prompt) }).pipe(
-          Effect.as(true),
-          Effect.catchTag("MessageNotFoundError", () => Effect.succeed(false)),
-        )
-        if (!waiting.has(prompt) && !(yield* arrived)) missing.push(prompt)
+        if (!waiting.has(prompt) && !(yield* this.hasRead(root, prompt))) missing.push(prompt)
       }
       yield* this.end(root, sandbox)
       let last = 0

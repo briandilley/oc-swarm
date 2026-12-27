@@ -1157,6 +1157,17 @@ async fn admit_known(
     if hello.locked {
         stop_all_on(change, id, "outage").await?;
     }
+    // Until the server has caught up, their daemons have to run, and no key is forgotten.
+    sqlx::query(
+        "UPDATE sessions SET behind = true WHERE id IN (
+             SELECT id FROM sessions
+             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)
+                 AND NOT behind AND id IN (SELECT id FROM open_sessions)
+             ORDER BY id FOR UPDATE)",
+    )
+    .bind(id)
+    .execute(&mut *change)
+    .await?;
     let outage_limit: i32 = sqlx::query_scalar(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),

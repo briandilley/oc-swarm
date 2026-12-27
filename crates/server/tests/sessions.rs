@@ -1583,6 +1583,47 @@ async fn interrupted_work_never_goes_on_by_itself() {
     assert_eq!(shown["stoppedBecause"], Value::Null);
 }
 
+#[tokio::test]
+async fn an_answer_that_was_cut_off_is_not_asked_for_again() {
+    let place = Place::new().await;
+    // Without its tools, it is only asked for a title.
+    let asked = || {
+        let all = place.asked.all().into_iter();
+        all.filter(|(_, question)| question["tools"].is_array())
+            .count()
+    };
+    // The daemon ends when some of the very first answer is there, and before any of it is.
+    for prompt in ["say: Partly |written", "say: |Unwritten"] {
+        place.asked.hold(true);
+        let before = asked();
+        let session = place.start(prompt).await;
+        let is_asked = async {
+            while asked() == before {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(60), is_asked).await.unwrap();
+        if prompt.contains("Partly") {
+            being_written(&place, &session, "Partly ").await;
+        }
+        docker(&["kill", &place.daemon().await]).await;
+        place.asked.hold(false);
+        let reason = stopped_because(&place, &session).await;
+        assert!(reason.contains("had to be started again"), "{reason}");
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(asked(), before + 1, "{prompt}");
+        let shown = place.home.riley.json(&session).await;
+        assert_eq!(shown["state"], "idle");
+        let after = last_number(&turn(&place, &session, 0).await);
+        place.prompt(&session, "say: Again").await;
+        let next = turn(&place, &session, after).await;
+        assert_eq!(of(&next, "text")[0]["text"], "Again");
+        assert_eq!(asked(), before + 2, "{prompt}");
+        let shown = place.home.riley.json(&session).await;
+        assert_eq!(shown["stoppedBecause"], Value::Null);
+    }
+}
+
 const NEW_KEY: &str = "sk-another-9876543210";
 
 impl Place {
@@ -1827,6 +1868,65 @@ async fn a_key_is_useless_once_its_host_is_back() {
     assert!(!entries.contains(&KEY[HALF..]), "{entries}");
     let left = "SELECT (SELECT count(*) FROM ended_ai_keys)::text";
     assert_eq!(place.home.database.text(left).await, "0");
+}
+
+/// A command in the background can wake an agent while nobody hears it, so the server
+/// thinks that it is idle. It still has to hear everything before it forgets a key.
+#[tokio::test]
+async fn a_host_that_is_back_tells_what_seemed_idle_agents_did() {
+    for locks in [true, false] {
+        let mut place = Place::new().await;
+        if locks {
+            let limit = json!({ "outageLimitSeconds": 10 });
+            done(place.home.alex.patch(&place.home.host, limit).await).await;
+        }
+        place.asked.hold(true);
+        let session = place.start("say: Before |it <key>").await;
+        being_written(&place, &session, "Before ").await;
+        if locks {
+            // Long enough for a heartbeat to bring the new limit.
+            sleep(Duration::from_secs(6)).await;
+        }
+        place.home.server.process.kill().await.unwrap();
+        let idle = "UPDATE sessions SET working = false, helping = false,
+                active_at = now() - interval '1 hour'";
+        place.home.database.run(idle).await;
+        place.asked.hold(false);
+        if locks {
+            let log = place.home.worker_files.log.clone();
+            log.wait_for_line(" locked").await;
+        } else {
+            sleep(Duration::from_secs(3)).await;
+        }
+        place.home.start_server_again().await;
+        // Nobody asks for this. Without it, the agent daemon would stay as it is.
+        let entries = "SELECT string_agg(entry::text, ' ') FROM session_entries";
+        let has_all = async {
+            while !place
+                .home
+                .database
+                .text(entries)
+                .await
+                .contains("Before it")
+            {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let has_all = timeout(Duration::from_secs(60), has_all).await;
+        assert!(has_all.is_ok(), "locks: {locks}");
+        assert_eq!(place.disconnect(&place.connection).await, json!([]));
+        let new = place.connect("Another").await;
+        let choice = json!({ "aiConnectionId": new, "model": "other-model" });
+        let path = format!("{session}/ai-connection");
+        done(place.home.riley.post(&path, choice).await).await;
+        let after = latest_entry(&place).await;
+        place.prompt(&session, "say: After it").await;
+        turn(&place, &session, after).await;
+        let all = place.home.database.text(entries).await;
+        assert!(!all.contains(&KEY[HALF..]), "{all}");
+        let behind = "SELECT (SELECT count(*) FROM sessions WHERE behind)::text";
+        assert_eq!(place.home.database.text(behind).await, "0");
+    }
 }
 
 #[tokio::test]

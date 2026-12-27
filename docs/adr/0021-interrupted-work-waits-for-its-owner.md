@@ -13,8 +13,10 @@ stopped it, before the agent asks an AI service anything.
 
 - The session says why its agent stopped. What the agent did until then stays, and commands
   without a result are marked as interrupted.
-- After a restart, the agent learns with the next prompt that it was interrupted, and to do only what it is
-  asked then.
+- After a restart, the agent learns with the next prompt that it was interrupted, and to do
+  only what it is asked then.
+- A prompt that waited when its daemon ended, and that the agent hadn't started on, may still
+  run. Nothing of it had happened yet.
 - Nothing chooses another AI connection. The owner picks one and a model, and the same
   conversation goes on in the same sandbox. The new service then gets the whole conversation.
 - A restart of the daemon ends long work that OpenCode could have continued.
