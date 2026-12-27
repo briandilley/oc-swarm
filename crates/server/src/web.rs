@@ -16,9 +16,10 @@ use uuid::Uuid;
 use crate::{
     audit,
     database::Database,
-    identity::{Identity, Session, SetUp, SignIn, parse_username},
+    identity::{Attempt, Identity, SetUp, SignedIn, parse_username},
     pages,
     password::Password,
+    settings::is_this_computer,
     token::Token,
 };
 
@@ -44,12 +45,12 @@ pub fn router(database: Database, identity: Identity, url: &Url) -> Router {
         .route("/setup/{link}", get(setup_form).post(set_up))
         .route("/sign-in", get(sign_in_form).post(sign_in))
         .route("/sign-out", post(sign_out))
-        .route("/sessions", get(sessions))
-        .route("/sessions/{id}/end", post(end_session))
+        .route("/sign-ins", get(sign_ins))
+        .route("/sign-ins/{id}/end", post(end_sign_in))
         .route("/audit", get(audit_log))
         .fallback(async || problem(StatusCode::NOT_FOUND))
         .layer(DefaultBodyLimit::max(LONGEST_FORM))
-        .layer(middleware::from_fn(protect))
+        .layer(middleware::from_fn_with_state(app.clone(), protect))
         .route("/style.css", get(style))
         .route("/live", get(StatusCode::OK))
         .route("/ready", get(ready))
@@ -73,8 +74,10 @@ async fn style() -> impl IntoResponse {
 }
 
 /// Refuses changes sent by other sites and restricts what our pages can do.
-async fn protect(request: Request, next: Next) -> Response {
-    let mut response = if request.method() == Method::POST && !from_our_page(request.headers()) {
+async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -> Response {
+    let mut response = if !cookies.secure && !to_this_computer(request.headers()) {
+        (StatusCode::MISDIRECTED_REQUEST, pages::needs_https()).into_response()
+    } else if request.method() == Method::POST && !from_our_page(request.headers()) {
         problem(StatusCode::FORBIDDEN)
     } else {
         next.run(request).await
@@ -85,7 +88,7 @@ async fn protect(request: Request, next: Next) -> Response {
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         ),
-        (header::REFERRER_POLICY, "no-referrer"),
+        (header::REFERRER_POLICY, "same-origin"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::CACHE_CONTROL, "no-store"),
     ] {
@@ -94,13 +97,22 @@ async fn protect(request: Request, next: Next) -> Response {
     response
 }
 
+/// Without HTTPS, only browsers on this computer may use the server.
+fn to_this_computer(headers: &HeaderMap) -> bool {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    host.and_then(|host| Url::parse(&format!("http://{host}")).ok())
+        .is_some_and(|url| is_this_computer(&url))
+}
+
 /// Browsers always say where a form came from, and pages can't change it.
 fn from_our_page(headers: &HeaderMap) -> bool {
     let text = |name: &str| headers.get(name).map(|value| value.to_str().unwrap_or(""));
     if let Some(site) = text("sec-fetch-site") {
         return site == "same-origin";
     }
-    // Older browsers, and plain HTTP to an address other than localhost.
+    // Older browsers.
     let origin = text("origin").and_then(|origin| origin.split_once("://"));
     origin.is_some_and(|(_, host)| Some(host) == text("host"))
 }
@@ -114,9 +126,9 @@ impl Cookies {
     /// The prefix makes browsers refuse a cookie set by another subdomain.
     fn name(self) -> &'static str {
         if self.secure {
-            "__Host-session"
+            "__Host-sign-in"
         } else {
-            "session"
+            "sign-in"
         }
     }
 
@@ -136,7 +148,7 @@ impl Cookies {
 
     fn signed_in(self, jar: CookieJar, token: &Token) -> Response {
         let mut cookie = self.cookie(token.reveal().to_owned());
-        cookie.make_permanent();
+        cookie.set_max_age(time::Duration::days(30));
         (jar.add(cookie), Redirect::to("/")).into_response()
     }
 
@@ -148,28 +160,28 @@ impl Cookies {
 }
 
 /// Anyone who isn't signed in is sent to the sign-in page.
-impl FromRequestParts<App> for Session {
+impl FromRequestParts<App> for SignedIn {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
         let jar = CookieJar::from_headers(&parts.headers);
-        let session = match app.cookies.token(&jar) {
-            Some(token) => app.identity.session(&token).await.map_err(failed)?,
+        let signed_in = match app.cookies.token(&jar) {
+            Some(token) => app.identity.signed_in(&token).await.map_err(failed)?,
             None => None,
         };
-        session.ok_or_else(|| Redirect::to("/sign-in").into_response())
+        signed_in.ok_or_else(|| Redirect::to("/sign-in").into_response())
     }
 }
 
-struct Administrator(Session);
+struct Administrator(SignedIn);
 
 impl FromRequestParts<App> for Administrator {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        let session = Session::from_request_parts(parts, app).await?;
-        if session.administrator {
-            Ok(Self(session))
+        let signed_in = SignedIn::from_request_parts(parts, app).await?;
+        if signed_in.administrator {
+            Ok(Self(signed_in))
         } else {
             Err(problem(StatusCode::FORBIDDEN))
         }
@@ -195,8 +207,8 @@ fn user_agent(headers: &HeaderMap) -> String {
     text.chars().take(300).collect()
 }
 
-async fn home(session: Session) -> Response {
-    pages::home(&session).into_response()
+async fn home(signed_in: SignedIn) -> Response {
+    pages::home(&signed_in).into_response()
 }
 
 async fn setup_form(State(identity): State<Identity>, Path(link): Path<String>) -> Reply {
@@ -284,15 +296,18 @@ async fn sign_in(
             .sign_in(&username, form.password, &user_agent(&headers))
             .await
             .map_err(failed)?,
-        None => SignIn::Wrong,
+        None => {
+            identity.record_failure("").await.map_err(failed)?;
+            Attempt::Wrong
+        }
     };
     let (status, problem) = match result {
-        SignIn::Done(token) => return Ok(cookies.signed_in(jar, &token)),
-        SignIn::Wrong => (
+        Attempt::Done(token) => return Ok(cookies.signed_in(jar, &token)),
+        Attempt::Wrong => (
             StatusCode::UNAUTHORIZED,
             "That username and password don't match.",
         ),
-        SignIn::TooManyAttempts => (
+        Attempt::TooManyAttempts => (
             StatusCode::TOO_MANY_REQUESTS,
             "Too many attempts. Wait a minute, then try again.",
         ),
@@ -305,27 +320,27 @@ async fn sign_out(
     State(identity): State<Identity>,
     State(cookies): State<Cookies>,
     jar: CookieJar,
-    session: Session,
+    signed_in: SignedIn,
 ) -> Reply {
     identity
-        .end_session(&session, session.id)
+        .end_sign_in(&signed_in, signed_in.id)
         .await
         .map_err(failed)?;
     Ok(cookies.signed_out(jar))
 }
 
-async fn sessions(State(identity): State<Identity>, session: Session) -> Reply {
-    let all = identity.sessions(&session).await.map_err(failed)?;
-    Ok(pages::sessions(&session, &all).into_response())
+async fn sign_ins(State(identity): State<Identity>, signed_in: SignedIn) -> Reply {
+    let all = identity.sign_ins(&signed_in).await.map_err(failed)?;
+    Ok(pages::sign_ins(&signed_in, &all).into_response())
 }
 
-async fn end_session(
+async fn end_sign_in(
     State(identity): State<Identity>,
-    session: Session,
+    signed_in: SignedIn,
     Path(id): Path<Uuid>,
 ) -> Reply {
-    identity.end_session(&session, id).await.map_err(failed)?;
-    Ok(Redirect::to("/sessions").into_response())
+    identity.end_sign_in(&signed_in, id).await.map_err(failed)?;
+    Ok(Redirect::to("/sign-ins").into_response())
 }
 
 #[derive(Deserialize)]
@@ -335,11 +350,11 @@ struct AuditPage {
 
 async fn audit_log(
     State(database): State<Database>,
-    Administrator(session): Administrator,
+    Administrator(signed_in): Administrator,
     Query(page): Query<AuditPage>,
 ) -> Reply {
     let events = audit::list(&database.pool, page.before)
         .await
         .map_err(failed)?;
-    Ok(pages::audit(&session, &events).into_response())
+    Ok(pages::audit(&signed_in, &events).into_response())
 }

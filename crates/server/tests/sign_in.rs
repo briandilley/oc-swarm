@@ -183,15 +183,15 @@ async fn setup_link_expires_and_a_restart_replaces_it() {
 }
 
 #[tokio::test]
-async fn ended_sessions_stop_working_at_once() {
+async fn ended_sign_ins_stop_working_at_once() {
     let (database, server, laptop) = set_up().await;
     let phone = Browser::new(&server, "Safari/1 (iPhone)");
     assert_eq!(redirect(&phone.sign_in(" ALEX ", PASSWORD).await), "/");
 
-    let page = laptop.text("/sessions").await;
+    let page = laptop.text("/sign-ins").await;
     assert!(page.contains("Firefox on macOS") && page.contains("Safari on iPhone"));
-    let (_, end) = page.split_once("action=\"/sessions/").unwrap();
-    let end = format!("/sessions/{}", end.split('"').next().unwrap());
+    let (_, end) = page.split_once("action=\"/sign-ins/").unwrap();
+    let end = format!("/sign-ins/{}", end.split('"').next().unwrap());
 
     // Another person can't end it, even knowing its address.
     database
@@ -204,13 +204,13 @@ async fn ended_sessions_stop_working_at_once() {
     riley.sign_in("riley", PASSWORD).await;
     riley.post(&end, &[]).await;
     assert!(phone.is_signed_in().await);
-    assert!(!riley.text("/sessions").await.contains("iPhone"));
+    assert!(!riley.text("/sign-ins").await.contains("iPhone"));
 
-    assert_eq!(redirect(&laptop.post(&end, &[]).await), "/sessions");
+    assert_eq!(redirect(&laptop.post(&end, &[]).await), "/sign-ins");
     assert!(!phone.is_signed_in().await);
     assert!(laptop.is_signed_in().await);
 
-    // Signing out ends the session itself, not just the browser's copy.
+    // Signing out ends the sign-in itself, not just the browser's copy.
     let copy = Client::builder().redirect(Policy::none()).build().unwrap();
     let signed_in = phone.sign_in("alex", PASSWORD).await;
     let cookie = signed_in.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -222,16 +222,16 @@ async fn ended_sessions_stop_working_at_once() {
 }
 
 #[tokio::test]
-async fn unused_and_old_sessions_expire() {
+async fn unused_and_old_sign_ins_expire() {
     let (database, _server, browser) = set_up().await;
     database
-        .run("UPDATE sessions SET last_used_at = now() - interval '8 days'")
+        .run("UPDATE sign_ins SET last_used_at = now() - interval '8 days'")
         .await;
     assert!(!browser.is_signed_in().await);
 
     browser.sign_in("alex", PASSWORD).await;
     database
-        .run("UPDATE sessions SET created_at = now() - interval '31 days'")
+        .run("UPDATE sign_ins SET created_at = now() - interval '31 days'")
         .await;
     assert!(!browser.is_signed_in().await);
 }
@@ -298,10 +298,16 @@ async fn audit_log_is_complete_and_private() {
     let phone = Browser::new(&server, "");
     phone.sign_in("alex", WRONG).await;
     phone.sign_in("my-secret-typed-here", WRONG).await;
+    phone.sign_in("not@valid", WRONG).await;
+    database
+        .run("UPDATE sign_in_attempts SET retry_at = now() + interval '1 minute'")
+        .await;
+    phone.sign_in("alex", WRONG).await;
+    database.run("DELETE FROM sign_in_attempts").await;
     phone.sign_in("alex", PASSWORD).await;
-    let page = alex.text("/sessions").await;
-    let (_, end) = page.split_once("action=\"/sessions/").unwrap();
-    let end = format!("/sessions/{}", end.split('"').next().unwrap());
+    let page = alex.text("/sign-ins").await;
+    let (_, end) = page.split_once("action=\"/sign-ins/").unwrap();
+    let end = format!("/sign-ins/{}", end.split('"').next().unwrap());
     alex.post(&end, &[]).await;
     alex.post("/sign-out", &[]).await;
     alex.sign_in("alex", PASSWORD).await;
@@ -311,8 +317,10 @@ async fn audit_log_is_complete_and_private() {
         ["alex", "Signed in", ""],
         ["Not signed in", "Failed to sign in", "alex"],
         ["Not signed in", "Failed to sign in", ""],
+        ["Not signed in", "Failed to sign in", ""],
+        ["Not signed in", "Failed to sign in", "alex"],
         ["alex", "Signed in", ""],
-        ["alex", "Ended another session", ""],
+        ["alex", "Signed out another browser", ""],
         ["alex", "Signed out", ""],
         ["alex", "Signed in", ""],
     ];
@@ -384,11 +392,26 @@ async fn refuses_changes_sent_by_other_sites() {
 }
 
 #[tokio::test]
-async fn protects_the_session_cookie() {
+async fn plain_http_works_only_on_this_computer() {
+    let (_database, server, alex) = set_up().await;
+    for (host, status) in [
+        ("192.168.1.20:8080", StatusCode::MISDIRECTED_REQUEST),
+        ("swarm.example", StatusCode::MISDIRECTED_REQUEST),
+        ("localhost.evil.example", StatusCode::MISDIRECTED_REQUEST),
+        ("localhost:8080", StatusCode::OK),
+        ("[::1]:8080", StatusCode::OK),
+    ] {
+        let request = alex.client.get(&server.url).header(header::HOST, host);
+        assert_eq!(request.send().await.unwrap().status(), status, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn protects_the_sign_in_cookie() {
     let database = TestDatabase::new().await;
     for (url, start, secure) in [
-        ("http://localhost:8080", "session=", false),
-        ("https://swarm.example", "__Host-session=", true),
+        ("http://localhost:8080", "sign-in=", false),
+        ("https://swarm.example", "__Host-sign-in=", true),
     ] {
         database.run("DROP SCHEMA public CASCADE").await;
         database.run("CREATE SCHEMA public").await;

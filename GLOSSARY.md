@@ -9,6 +9,9 @@ People use their own AI accounts and share computing capacity.
 **User**: A person with an individual identity on the platform.
 _Avoid_: Account, client
 
+**Sign-in**: One browser or device where a **User** is signed in. They can end it from any other.
+_Avoid_: Session
+
 **Group**: A set of **Users** who can be assigned a **Role** together.
 
 **Role**: A named set of permissions that can be assigned to a **User** or **Group**.

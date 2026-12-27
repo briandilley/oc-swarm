@@ -11,7 +11,7 @@ pub enum Action {
     SignedIn,
     SignInFailed,
     SignedOut,
-    SessionEnded,
+    SignInEnded,
 }
 
 impl Action {
@@ -20,17 +20,17 @@ impl Action {
         Self::SignedIn,
         Self::SignInFailed,
         Self::SignedOut,
-        Self::SessionEnded,
+        Self::SignInEnded,
     ];
 
     /// The stored name. Changing one orphans existing entries.
     fn key(self) -> &'static str {
         match self {
             Self::InstallationSetUp => "installation.set_up",
-            Self::SignedIn => "session.signed_in",
-            Self::SignInFailed => "session.sign_in_failed",
-            Self::SignedOut => "session.signed_out",
-            Self::SessionEnded => "session.ended",
+            Self::SignedIn => "sign_in.started",
+            Self::SignInFailed => "sign_in.failed",
+            Self::SignedOut => "sign_in.signed_out",
+            Self::SignInEnded => "sign_in.ended",
         }
     }
 
@@ -40,7 +40,7 @@ impl Action {
             Self::SignedIn => "Signed in",
             Self::SignInFailed => "Failed to sign in",
             Self::SignedOut => "Signed out",
-            Self::SessionEnded => "Ended another session",
+            Self::SignInEnded => "Signed out another browser",
         }
     }
 }

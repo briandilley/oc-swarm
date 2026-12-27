@@ -6,11 +6,11 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339, macros::form
 
 use crate::{
     audit::{self, Event},
-    identity::{Session, SessionSummary},
+    identity::{SignInSummary, SignedIn},
     password,
 };
 
-fn page(title: &str, session: Option<&Session>, body: Html) -> Html {
+fn page(title: &str, signed_in: Option<&SignedIn>, body: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -24,20 +24,20 @@ fn page(title: &str, session: Option<&Session>, body: Html) -> Html {
             body {
                 header {
                     a.brand href="/" { "OpenCode Swarm" }
-                    @if let Some(session) = session {
+                    @if let Some(signed_in) = signed_in {
                         nav {
-                            a href="/sessions" { "Sessions" }
-                            @if session.administrator {
+                            a href="/sign-ins" { "Sign-ins" }
+                            @if signed_in.administrator {
                                 a href="/audit" { "Audit log" }
                             }
                         }
                         form.account method="post" action="/sign-out" {
-                            span { (session.username) }
+                            span { (signed_in.username) }
                             button.quiet { "Sign out" }
                         }
                     }
                 }
-                main.narrow[session.is_none()] {
+                main.narrow[signed_in.is_none()] {
                     h1 { (title) }
                     (body)
                 }
@@ -79,10 +79,18 @@ pub fn problem(status: StatusCode) -> Html {
     )
 }
 
-pub fn home(session: &Session) -> Html {
+pub fn needs_https() -> Html {
+    let body = html! {
+        p { "Without HTTPS, this server can only be used from the computer it runs on." }
+        p { "To use it from elsewhere, ask its administrator to set up HTTPS." }
+    };
+    page("This address isn't secure", None, body)
+}
+
+pub fn home(signed_in: &SignedIn) -> Html {
     page(
-        &format!("Hello, {}", session.username),
-        Some(session),
+        &format!("Hello, {}", signed_in.username),
+        Some(signed_in),
         html! { p { "This server is running. It can't manage hosts yet." } },
     )
 }
@@ -150,9 +158,9 @@ pub fn sign_in(username: &str, problem: Option<&str>) -> Html {
     page("Sign in", None, body)
 }
 
-pub fn sessions(session: &Session, all: &[SessionSummary]) -> Html {
+pub fn sign_ins(signed_in: &SignedIn, all: &[SignInSummary]) -> Html {
     let body = html! {
-        p { "These browsers are signed in as you. End any you don't recognize." }
+        p { "These browsers are signed in as you. Sign out any you don't recognize." }
         table {
             thead { tr { th { "Browser" } th { "Signed in" } th { "Last used" } th {} } }
             tbody {
@@ -162,11 +170,11 @@ pub fn sessions(session: &Session, all: &[SessionSummary]) -> Html {
                         td { (moment(one.created_at)) }
                         td { (moment(one.last_used_at)) }
                         td.action {
-                            @if one.id == session.id {
-                                "This session"
+                            @if one.id == signed_in.id {
+                                "This browser"
                             } @else {
-                                form method="post" action={ "/sessions/" (one.id) "/end" } {
-                                    button.quiet { "End" }
+                                form method="post" action={ "/sign-ins/" (one.id) "/end" } {
+                                    button.quiet { "Sign out" }
                                 }
                             }
                         }
@@ -175,13 +183,13 @@ pub fn sessions(session: &Session, all: &[SessionSummary]) -> Html {
             }
         }
     };
-    page("Your sessions", Some(session), body)
+    page("Where you're signed in", Some(signed_in), body)
 }
 
-pub fn audit(session: &Session, events: &[Event]) -> Html {
+pub fn audit(signed_in: &SignedIn, events: &[Event]) -> Html {
     let body = html! {
         table {
-            thead { tr { th { "Time" } th { "Who" } th { "What" } th { "Account" } } }
+            thead { tr { th { "Time" } th { "Who" } th { "What" } th { "User" } } }
             tbody {
                 @for event in events {
                     tr {
@@ -197,7 +205,7 @@ pub fn audit(session: &Session, events: &[Event]) -> Html {
             p { a href={ "/audit?before=" (last.id) } { "Older events" } }
         }
     };
-    page("Audit log", Some(session), body)
+    page("Audit log", Some(signed_in), body)
 }
 
 /// Turns a browser's long self-description into something like "Firefox on macOS".

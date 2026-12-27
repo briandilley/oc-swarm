@@ -30,9 +30,9 @@ pub struct Identity {
     pool: PgPool,
 }
 
-/// The signed-in person behind a request.
+/// The person behind a request, and the browser they signed in with.
 #[derive(sqlx::FromRow)]
-pub struct Session {
+pub struct SignedIn {
     pub id: Uuid,
     user_id: Uuid,
     pub username: String,
@@ -40,7 +40,7 @@ pub struct Session {
 }
 
 #[derive(sqlx::FromRow)]
-pub struct SessionSummary {
+pub struct SignInSummary {
     pub id: Uuid,
     pub user_agent: String,
     pub created_at: OffsetDateTime,
@@ -53,7 +53,7 @@ pub enum SetUp {
     UsernameTaken,
 }
 
-pub enum SignIn {
+pub enum Attempt {
     Done(Token),
     Wrong,
     TooManyAttempts,
@@ -144,7 +144,7 @@ impl Identity {
             None,
         )
         .await?;
-        let token = start_session(&mut change, user_id, username, user_agent).await?;
+        let token = start_sign_in(&mut change, user_id, username, user_agent).await?;
         change.commit().await?;
         Ok(SetUp::Done(token))
     }
@@ -154,9 +154,10 @@ impl Identity {
         username: &str,
         password: Password,
         user_agent: &str,
-    ) -> anyhow::Result<SignIn> {
+    ) -> anyhow::Result<Attempt> {
         if !self.may_attempt(username).await? {
-            return Ok(SignIn::TooManyAttempts);
+            self.record_failure(username).await?;
+            return Ok(Attempt::TooManyAttempts);
         }
         let user: Option<(Uuid, Option<String>)> =
             sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
@@ -167,19 +168,27 @@ impl Identity {
         let matches = password.matches(password_hash.flatten()).await?;
 
         let Some(user_id) = user_id.filter(|_| matches) else {
-            // An unknown username may be a mistyped password, so leave it out.
-            let subject = user_id.map(|_| username);
-            audit::record(&self.pool, Action::SignInFailed, None, subject).await?;
-            return Ok(SignIn::Wrong);
+            self.record_failure(username).await?;
+            return Ok(Attempt::Wrong);
         };
         let mut change = self.pool.begin().await?;
         sqlx::query("DELETE FROM sign_in_attempts WHERE username = $1")
             .bind(username)
             .execute(&mut *change)
             .await?;
-        let token = start_session(&mut change, user_id, username, user_agent).await?;
+        let token = start_sign_in(&mut change, user_id, username, user_agent).await?;
         change.commit().await?;
-        Ok(SignIn::Done(token))
+        Ok(Attempt::Done(token))
+    }
+
+    /// An unknown username may be a mistyped password, so it is left out.
+    pub async fn record_failure(&self, username: &str) -> sqlx::Result<()> {
+        let known: Option<String> =
+            sqlx::query_scalar("SELECT username FROM users WHERE username = $1")
+                .bind(username)
+                .fetch_optional(&self.pool)
+                .await?;
+        audit::record(&self.pool, Action::SignInFailed, None, known.as_deref()).await
     }
 
     /// Counts an attempt before checking it, so simultaneous guesses can't slip
@@ -205,38 +214,33 @@ impl Identity {
         Ok(counted.rows_affected() == 1)
     }
 
-    /// Finds the session for a request. Sessions end after a week unused or 30
-    /// days in total.
-    pub async fn session(&self, token: &Token) -> sqlx::Result<Option<Session>> {
-        let session: Option<Session> = sqlx::query_as(
+    /// Finds who sent a request.
+    pub async fn signed_in(&self, token: &Token) -> sqlx::Result<Option<SignedIn>> {
+        let signed_in: Option<SignedIn> = sqlx::query_as(
             "SELECT s.id, s.user_id, u.username, u.administrator
-             FROM sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.token_hash = $1
-                 AND s.created_at > now() - interval '30 days'
-                 AND s.last_used_at > now() - interval '7 days'",
+             FROM current_sign_ins s JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = $1",
         )
         .bind(token.hash())
         .fetch_optional(&self.pool)
         .await?;
-        if let Some(session) = &session {
+        if let Some(signed_in) = &signed_in {
             sqlx::query(
-                "UPDATE sessions SET last_used_at = now()
+                "UPDATE sign_ins SET last_used_at = now()
                  WHERE id = $1 AND last_used_at < now() - interval '1 minute'",
             )
-            .bind(session.id)
+            .bind(signed_in.id)
             .execute(&self.pool)
             .await?;
         }
-        Ok(session)
+        Ok(signed_in)
     }
 
-    /// The person's sessions, most recently used first.
-    pub async fn sessions(&self, of: &Session) -> sqlx::Result<Vec<SessionSummary>> {
+    /// Where the person is signed in, most recently used first.
+    pub async fn sign_ins(&self, of: &SignedIn) -> sqlx::Result<Vec<SignInSummary>> {
         sqlx::query_as(
-            "SELECT id, user_agent, created_at, last_used_at FROM sessions
+            "SELECT id, user_agent, created_at, last_used_at FROM current_sign_ins
              WHERE user_id = $1
-                 AND created_at > now() - interval '30 days'
-                 AND last_used_at > now() - interval '7 days'
              ORDER BY last_used_at DESC, created_at DESC",
         )
         .bind(of.user_id)
@@ -244,10 +248,10 @@ impl Identity {
         .await
     }
 
-    /// Ends one of the person's own sessions. Any other ID does nothing.
-    pub async fn end_session(&self, by: &Session, id: Uuid) -> sqlx::Result<()> {
+    /// Ends one of the person's own sign-ins. Any other ID does nothing.
+    pub async fn end_sign_in(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
-        let ended = sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2")
+        let ended = sqlx::query("DELETE FROM sign_ins WHERE id = $1 AND user_id = $2")
             .bind(id)
             .bind(by.user_id)
             .execute(&mut *change)
@@ -256,7 +260,7 @@ impl Identity {
             let action = if id == by.id {
                 Action::SignedOut
             } else {
-                Action::SessionEnded
+                Action::SignInEnded
             };
             audit::record(&mut *change, action, Some(&by.username), None).await?;
         }
@@ -264,20 +268,17 @@ impl Identity {
     }
 }
 
-async fn start_session(
+async fn start_sign_in(
     change: &mut sqlx::PgConnection,
     user_id: Uuid,
     username: &str,
     user_agent: &str,
 ) -> sqlx::Result<Token> {
-    sqlx::query(
-        "DELETE FROM sessions WHERE created_at <= now() - interval '30 days'
-             OR last_used_at <= now() - interval '7 days'",
-    )
-    .execute(&mut *change)
-    .await?;
+    sqlx::query("DELETE FROM sign_ins WHERE id NOT IN (SELECT id FROM current_sign_ins)")
+        .execute(&mut *change)
+        .await?;
     let token = Token::new();
-    sqlx::query("INSERT INTO sessions (token_hash, user_id, user_agent) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO sign_ins (token_hash, user_id, user_agent) VALUES ($1, $2, $3)")
         .bind(token.hash())
         .bind(user_id)
         .bind(user_agent)

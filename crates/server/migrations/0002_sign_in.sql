@@ -7,14 +7,15 @@ CREATE TABLE users (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Links and sessions store only a hash of their token, so reading the database
+-- Links and sign-ins store only a hash of their token, so reading the database
 -- is not enough to use one.
 CREATE TABLE setup_links (
     token_hash bytea PRIMARY KEY,
     expires_at timestamptz NOT NULL
 );
 
-CREATE TABLE sessions (
+-- One row for each browser where someone is signed in.
+CREATE TABLE sign_ins (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     token_hash bytea NOT NULL UNIQUE,
     user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -23,7 +24,12 @@ CREATE TABLE sessions (
     last_used_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX sessions_user ON sessions (user_id);
+CREATE INDEX sign_ins_user ON sign_ins (user_id);
+
+-- Sign-ins end after a week unused or 30 days in total.
+CREATE VIEW current_sign_ins AS
+SELECT * FROM sign_ins
+WHERE created_at > now() - interval '30 days' AND last_used_at > now() - interval '7 days';
 
 -- Counts recent attempts for each username, whether or not it exists.
 CREATE TABLE sign_in_attempts (

@@ -39,8 +39,13 @@ impl Password {
     }
 
     pub async fn hash(self) -> anyhow::Result<String> {
-        let _slot = SLOTS.acquire().await?;
-        spawn_blocking(move || hash_now(self.0.as_bytes())).await?
+        // The slot moves along, because hashing continues if the browser leaves.
+        let slot = SLOTS.acquire().await?;
+        spawn_blocking(move || {
+            let _slot = slot;
+            hash_now(self.0.as_bytes())
+        })
+        .await?
     }
 
     /// Takes the same time whether or not there is a hash to match.
@@ -48,8 +53,9 @@ impl Password {
         if self.0.len() > MAX_BYTES {
             return Ok(false);
         }
-        let _slot = SLOTS.acquire().await?;
+        let slot = SLOTS.acquire().await?;
         spawn_blocking(move || {
+            let _slot = slot;
             let expected = hash.as_deref().unwrap_or(&NOBODY);
             let expected = PasswordHash::new(expected)
                 .map_err(|error| anyhow!("stored password hash is damaged: {error}"))?;

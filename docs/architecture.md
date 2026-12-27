@@ -1,7 +1,9 @@
 # Server architecture
 
 This page summarizes the agreed design. The linked decisions explain why.
-Nothing here is built yet.
+So far you can start
+the server, set it up and sign in. The rest is tracked in
+[GitHub Issues](https://github.com/briandilley/oc-swarm/issues).
 
 ```mermaid
 flowchart TB

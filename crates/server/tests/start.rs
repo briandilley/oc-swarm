@@ -103,6 +103,11 @@ async fn explains_bad_settings_without_showing_secrets() {
             "postgres://a:SECRET@host:port/db",
             "DATABASE_URL",
         ),
+        (
+            "DATABASE_URL",
+            "postgres://a@host/db?passwrd=SECRET",
+            "parameters",
+        ),
         ("SWARM_LISTEN", "nowhere", "--listen"),
         ("SWARM_URL", "http://swarm.example", "use https://"),
         ("SWARM_URL", "https://swarm.example/path", "leave out"),

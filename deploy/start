@@ -15,16 +15,22 @@ fi
 docker compose -p oc-swarm up -d "$@"
 
 url="http://localhost:${SWARM_PORT:-8080}"
-tries=0
-until curl -fsS -o /dev/null "$url/ready" 2>/dev/null; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 60 ]; then
-    echo "The server isn't ready. See: docker compose -p oc-swarm -f deploy/compose.yaml logs" >&2
-    exit 1
-  fi
-  sleep 1
-done
-echo "OpenCode Swarm is ready at $url"
+wait_until_ready() {
+  tries=0
+  until curl -fsS -o /dev/null "$url/ready" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 60 ]; then
+      echo "The server isn't ready. See: docker compose -p oc-swarm -f deploy/compose.yaml logs" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+}
+wait_until_ready
 if curl -fsS "$url/sign-in" | grep -q "set up yet"; then
+  # An earlier link may have expired, and restarting makes a new one.
+  docker compose -p oc-swarm restart server
+  wait_until_ready
   docker compose -p oc-swarm logs --no-log-prefix server | grep -B3 "/setup/" | tail -n 4
 fi
+echo "OpenCode Swarm is ready at $url"

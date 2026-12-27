@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package swarm.v1;
 
-// A message from a machine worker to the central server.
+// A message from a host worker to the central server.
 message WorkerMessage {
   oneof body {
     WorkerHello hello = 1;

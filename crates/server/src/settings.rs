@@ -34,6 +34,24 @@ impl Settings {
         {
             bail!("DATABASE_URL must start with postgres:// or postgresql://");
         }
+        // The database library logs parameters it doesn't know, with their values.
+        const KNOWN: [&str; 7] = [
+            "sslmode",
+            "sslrootcert",
+            "sslcert",
+            "sslkey",
+            "host",
+            "port",
+            "application_name",
+        ];
+        let url = Url::parse(&self.database_url)
+            .map_err(|_| anyhow::anyhow!("DATABASE_URL is not a valid PostgreSQL URL"))?;
+        if url.query_pairs().any(|(name, _)| !KNOWN.contains(&&*name)) {
+            bail!(
+                "DATABASE_URL may only have these parameters: {}",
+                KNOWN.join(", ")
+            );
+        }
         // The parser's own error can quote the URL, which may hold a password.
         let options = PgConnectOptions::from_str(&self.database_url)
             .map_err(|_| anyhow::anyhow!("DATABASE_URL is not a valid PostgreSQL URL"))?;
@@ -50,17 +68,20 @@ impl Settings {
     }
 }
 
-fn public_url(text: &str) -> Result<Url, String> {
-    let url = Url::parse(text).map_err(|error| error.to_string())?;
-    let this_computer = match url.host() {
+pub fn is_this_computer(url: &Url) -> bool {
+    match url.host() {
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    };
+    }
+}
+
+fn public_url(text: &str) -> Result<Url, String> {
+    let url = Url::parse(text).map_err(|error| error.to_string())?;
     match url.scheme() {
         "https" => {}
-        "http" if this_computer => {}
+        "http" if is_this_computer(&url) => {}
         "http" => return Err("use https:// unless the server is on this computer".into()),
         _ => return Err("use an https:// address".into()),
     }
