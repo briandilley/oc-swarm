@@ -4,8 +4,8 @@ import { IconDots } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 
-import { type AiConnection, client, type Provider, request, useApi, useChange } from "../api"
-import { confirm, Empty, List, Loaded, NameForm, openForm, Page, When } from "../parts"
+import { type AiConnection, type ClaudePlan, client, type Provider, request, useApi, useChange } from "../api"
+import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, When } from "../parts"
 
 const PROVIDERS: { value: Provider; label: string; keys?: string }[] = [
   { value: "anthropic", label: "Anthropic", keys: "platform.claude.com" },
@@ -17,6 +17,7 @@ const find = (provider: Provider) => PROVIDERS.find(({ value }) => value === pro
 
 export function AiConnections() {
   const connections = useApi<AiConnection[]>("/ai-connections", 30)
+  const plans = useApi<ClaudePlan[]>("/claude-plans", 5)
   const [added, setAdded] = useState<string>()
   return (
     <Page
@@ -41,7 +42,72 @@ export function AiConnections() {
           )
         }
       </Loaded>
+      {plans.data && plans.data.length > 0 && (
+        <Section
+          title="Your Claude plan"
+          about="Where you signed in to Claude Code with your own plan. Your login stays on that computer, and only your agents there can use it."
+        >
+          <List head={["Machines", "Status", ""]} minWidth={480}>
+            {plans.data.map((plan) => (
+              <Plan key={plan.id} plan={plan} />
+            ))}
+          </List>
+        </Section>
+      )}
     </Page>
+  )
+}
+
+function Plan({ plan }: { plan: ClaudePlan }) {
+  const where = plan.machines.map(({ name }) => name).join(", ")
+  const signOut = useChange(() => request("DELETE", `/claude-plans/${plan.id}`))
+  const [label, color] = plan.signingOut
+    ? ["Signing out", "gray"]
+    : plan.problem
+      ? ["Can't be used", "yellow"]
+      : plan.limitedUntil
+        ? ["Limit reached", "yellow"]
+        : ["Signed in", "green"]
+  return (
+    <Table.Tr>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>{where || "None that you can use"}</Table.Td>
+      <Table.Td maw={320}>
+        <Badge variant="light" color={color}>
+          {label}
+        </Badge>
+        <Text size="sm" mt={4}>
+          {plan.signingOut ? (
+            "Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that."
+          ) : plan.problem ? (
+            plan.problem
+          ) : plan.limitedUntil ? (
+            <>
+              You can use it again <When at={plan.limitedUntil} />.
+            </>
+          ) : null}
+        </Text>
+      </Table.Td>
+      <Table.Td ta="right">
+        {!plan.signingOut && (
+          <Button
+            size="xs"
+            variant="default"
+            aria-label={`Sign out of Claude on ${where}`}
+            loading={signOut.isPending}
+            onClick={() =>
+              confirm({
+                title: "Sign out of Claude there?",
+                text: "Agents that use your plan there stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This also deletes your login and everything else that Claude Code kept there.",
+                action: "Sign out",
+                run: () => signOut.mutate(),
+              })
+            }
+          >
+            Sign out
+          </Button>
+        )}
+      </Table.Td>
+    </Table.Tr>
   )
 }
 

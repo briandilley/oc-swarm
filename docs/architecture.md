@@ -151,10 +151,11 @@ takes the place of ours, and nobody needs a fingerprint.
    that the daemon still has its part.
 2. When the host is connected, the server starts the daemon if needed. Before the daemon
    gets any keys, it stops the session's work and deletes it from OpenCode's database, with
-   its subagents, long outputs, starting point and guidance.
+   its subagents, long outputs, starting point, guidance and Claude Code's copies.
 3. The server forgets the session once the daemon confirms. If anything fails, it tries
    again, also after a restart.
-4. If the daemon has no other sessions, the worker deletes the whole daemon instead.
+4. If the daemon has no other sessions and certainly no Claude login, the worker deletes the
+   whole daemon instead.
 
 OpenCode's database can keep deleted text in unused parts of its file until it writes over
 them. Only the host's administrator could read that.
@@ -171,6 +172,40 @@ them. Only the host's administrator could read that.
    the agent. Its owner can try again.
 5. The daemon copies the files before the first prompt. From that copy it gives OpenCode
    the `AGENTS.md` and the skills, only as text.
+
+## How an agent uses a Claude plan
+
+```mermaid
+flowchart LR
+  subgraph daemon["Riley's agent daemon"]
+    opencode["OpenCode + our plugin"] <-->|asks and answers| claude["Claude Code, unmodified"]
+    claude --- login[("Riley's login")]
+  end
+  opencode -->|tools| sandbox["Riley's sandbox"]
+  claude -->|through the proxy| anthropic["Anthropic"]
+```
+
+1. An administrator allows plans on the host's page. Its worker then downloads fixed versions of
+   Claude Code and Anthropic's package for it, checks both, and copies them into the daemons
+   of people who use a plan there.
+2. A person's daemon starts so that they can sign in, with `claude auth login` of Claude Code
+   itself. This has no page yet. `node ~/.swarm-daemon.mjs claude auth login` runs it in the
+   daemon's container, with the right folder for the login.
+3. The daemon notices the login and asks Claude Code whether it is a plan and which models it
+   has. It tells the server only that, and the plan then appears next to the AI connections.
+4. A prompt goes to the daemon as with any AI connection. OpenCode starts a Claude Code for
+   the session without any tools of its own. What it wants to do comes back to OpenCode, which
+   asks the owner and works in the sandbox.
+5. The daemon says when a login ended or a limit is reached. The server shows it and holds
+   prompts back while there is no login. Prompts with other AI connections don't wait. While
+   Claude Code doesn't start, nobody can tell whether there is a login. The server then keeps
+   what it knew, and never deletes the daemon for lack of one.
+
+Only daemons of people with a plan can reach `api.anthropic.com`, `platform.claude.com` and
+`claude.ai` for it, and only while the host allows plans. When a daemon ends for any reason, the
+worker ends every Claude Code it left. To sign out, the server first stops the work that uses
+the plan. Then the daemon runs `claude auth logout` and deletes the folder, and only after that
+the server forgets the plan.
 
 ## How an approval travels
 
@@ -285,6 +320,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
+- [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
 
 ## First version
 

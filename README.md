@@ -108,6 +108,18 @@ People can then create sandboxes on it. Each one has none of the host's files an
 can only connect to approved sites, which start with common Git hosts and package
 registries. Change them on the machine's settings page.
 
+### Allow Claude plans
+
+People can use their own Claude plan, such as Pro or Max, instead of an API key. This is off
+until you allow it on the host's page, under **AI services**. Read what it says there first:
+offering this to others may need Anthropic's approval, and everything that an agent reads goes
+to Anthropic.
+
+The host then downloads Claude Code from Anthropic. It takes about 260 MB on the host's disk,
+and as much again for each person who uses a plan there. It isn't part of this project. Each
+person signs in to it themselves, and their login stays in their own container on that host.
+**There is no page for signing in yet.**
+
 ### Use virtual machines
 
 On a Linux host, sandboxes can also be small virtual machines. Each has its own Linux,
@@ -180,6 +192,11 @@ If an agent is interrupted, its session says why and waits for you. That happens
 machine restarts or loses contact with the server for too long, when you lose access to the
 machine, or when you disconnect its AI connection. Nothing goes on or runs again by itself.
 Send a prompt to continue.
+
+If your Claude plan reaches its limit or its login ends, the session says so and waits. It
+never goes on with another connection, or one that costs more, unless you choose that. **AI
+connections** shows where you are signed in, and lets you sign out. This stops your agents that
+use the plan there, and deletes your login with everything that Claude Code kept.
 
 Disconnecting an AI connection stops every agent that uses it. In each of those sessions you
 can choose another connection and a model, and the conversation goes on in the same sandbox.

@@ -1,4 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type Server } from "node:http"
@@ -11,6 +12,8 @@ const programs = new URL("../../target/debug/", import.meta.url).pathname
 /** Has the images of virtual machines, which all tests share. Sandboxes have links to
  * them, so their host's folder is on the same disk. */
 const shared = new URL("../../target/qemu-sessions/", import.meta.url).pathname
+/** Stands in for Claude Code. The worker downloads it like the real one. */
+const claude = readFileSync(new URL("../../agent/tests/claude.mjs", import.meta.url))
 /** Whether virtual machines run the sandboxes, instead of containers. */
 export const onQemu = process.env.SWARM_TEST_BACKEND === "qemu"
 
@@ -83,6 +86,7 @@ export class Swarm {
     const env: Record<string, string> = { SWARM_STATE_DIR: join(this.folder, "worker") }
     const [model, git] = [await this.startService(), await this.startGitHost()]
     env.SWARM_TEST_SERVICE = `model.test=127.0.0.1:${model},git.test=127.0.0.1:${git}`
+    env.SWARM_TEST_CLAUDE = `http://127.0.0.1:${model}/claude ${createHash("sha256").update(claude).digest("hex")}`
     // Where to find Docker.
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
     if (onQemu) {
@@ -141,6 +145,7 @@ export class Swarm {
    * another agent to do, or a reply. Commands have ⏎ where they go on in another line. */
   private async startService() {
     this.service = createWebServer(async (request, response) => {
+      if (request.url === "/claude") return void response.end(claude)
       let body = ""
       for await (const part of request) body += part
       const { messages, tools } = JSON.parse(body)
@@ -177,6 +182,23 @@ export class Swarm {
     })
     await new Promise<void>((ready) => this.service?.listen(0, "127.0.0.1", ready))
     return (this.service.address() as AddressInfo).port
+  }
+
+  /** Signs in or out in someone's agent daemon with Claude Code itself, which has no page yet. */
+  async claude(owner: string, command: string) {
+    const filters = [`label=swarm.host=${this.host}`, `label=swarm.owner=${owner}`, "ancestor=node:24-alpine"]
+    const list = ["ps", "-q", ...filters.flatMap((filter) => ["--filter", filter])]
+    const run = `node ~/.swarm-daemon.mjs claude auth ${command}`
+    for (let tries = 0; ; tries += 1) {
+      try {
+        const [daemon] = execFileSync("docker", list, { encoding: "utf8" }).split("\n")
+        execFileSync("docker", ["exec", daemon!, "sh", "-c", run], { stdio: "ignore" })
+        return
+      } catch (error) {
+        if (tries === 60) throw error
+        await new Promise((wake) => setTimeout(wake, 1000))
+      }
+    }
   }
 
   /** Has one public repository, for `git.test/shop`. Waits before each answer about it. */

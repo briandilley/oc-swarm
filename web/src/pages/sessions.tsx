@@ -21,6 +21,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 
 import {
   type AiConnection,
+  type ClaudePlan,
   client,
   type Machine,
   type Model,
@@ -130,6 +131,7 @@ export function Sessions() {
 export function NewSession() {
   const machines = useApi<Machine[]>("/machines")
   const connections = useApi<AiConnection[]>("/ai-connections", 30)
+  const plans = useApi<ClaudePlan[]>("/claude-plans", 30)
   const sessions = useApi<Session[]>("/sessions", 30)
   return (
     <Page title="Start a session" about="The agent gets a new sandbox on the machine, and works there until it is done.">
@@ -137,8 +139,14 @@ export function NewSession() {
         {(machines) => (
           <Loaded query={connections}>
             {(connections) => (
-              <Loaded query={sessions}>
-                {(earlier) => <StartForm machines={machines} connections={connections} earlier={earlier} />}
+              <Loaded query={plans}>
+                {(plans) => (
+                  <Loaded query={sessions}>
+                    {(earlier) => (
+                      <StartForm machines={machines} connections={connections} plans={plans} earlier={earlier} />
+                    )}
+                  </Loaded>
+                )}
               </Loaded>
             )}
           </Loaded>
@@ -148,12 +156,25 @@ export function NewSession() {
   )
 }
 
+/** What a session on a machine can use. A Claude plan only works where the person is signed in. */
+const choicesOn = (machine: string | null | undefined, connections: AiConnection[], plans: ClaudePlan[]) => [
+  ...plans
+    .filter(({ usable, machines }) => usable && machines.some(({ id }) => id === machine))
+    .map(({ id }) => ({ id, name: "Your Claude plan" })),
+  ...connections,
+]
+
 /** From a session that couldn't start, to change something and try another one. */
 type Again = { machine: string | null; connection: string | null; model: string; repository: string; branch: string; text: string }
 
 /** Starts with what the person chose last time. */
-function StartForm(props: { machines: Machine[]; connections: AiConnection[]; earlier: Session[] }) {
-  const { machines, connections, earlier } = props
+function StartForm(props: {
+  machines: Machine[]
+  connections: AiConnection[]
+  plans: ClaudePlan[]
+  earlier: Session[]
+}) {
+  const { machines, plans, earlier } = props
   const navigate = useNavigate()
   const [asked] = useSearchParams()
   const again = useLocation().state as Again | null
@@ -169,6 +190,9 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
   const pick = <T extends { id: string }>(from: T[], ...wanted: (string | null | undefined)[]) =>
     wanted.map((id) => from.find((one) => one.id === id)).find(Boolean) ?? from[0]
   const machine = pick(usable, chosenMachine, earlier[0]?.machineId)?.id
+  const connections = choicesOn(machine, props.connections, plans)
+  // Why the one on this machine is missing.
+  const noPlan = plans.find(({ machines }) => machines.some(({ id }) => id === machine))?.problem
   const connection = pick(connections, chosenConnection, earlier[0]?.aiConnectionId)?.id
   const model = chosenModel ?? lastModel(earlier, connection)
 
@@ -187,7 +211,7 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
   const ready = Boolean(machine && connection && model.trim() && text.trim())
   const send = () => ready && !start.isPending && start.mutate()
 
-  if (connections.length === 0)
+  if (props.connections.length === 0 && plans.length === 0)
     return (
       <Missing to="/ai" action="Add an AI connection">
         Agents need an AI service to work with. Connect one with your own API key first.
@@ -227,6 +251,8 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
           allowDeselect={false}
         />
         <ConnectionFields
+          description={noPlan && `Your Claude plan: ${noPlan}`}
+          placeholder="None that works on this machine"
           connections={connections}
           connection={connection}
           model={model}
@@ -297,8 +323,9 @@ const lastModel = (sessions: Session[] | undefined, connection: string | undefin
 
 /** An AI connection and a model for it. Another connection starts without a chosen model. */
 function ConnectionFields(props: {
-  description?: string
-  connections: AiConnection[]
+  description?: string | null
+  placeholder?: string
+  connections: { id: string; name: string }[]
   connection: string | undefined
   model: string
   change: (connection: string, model?: string) => void
@@ -309,7 +336,7 @@ function ConnectionFields(props: {
       <Select
         label="AI connection"
         description={props.description}
-        placeholder="Choose one"
+        placeholder={props.placeholder ?? "Choose one"}
         data={connections.map(({ id, name }) => ({ value: id, label: name }))}
         value={connection ?? null}
         onChange={(id) => id && change(id)}
@@ -470,7 +497,7 @@ function Talk({ session }: { session: OpenSession }) {
             {session.stoppedBecause}
           </Alert>
         )}
-        {!session.endedBecause && !session.aiConnectionId && <Reconnect session={session} />}
+        {session.needsConnection && <Reconnect session={session} />}
         <div ref={end} />
       </Stack>
       <Box pos="sticky" bottom={0} pb="md" bg="var(--mantine-color-body)" style={{ zIndex: 1 }}>
@@ -584,17 +611,21 @@ function Ended({ session }: { session: Session }) {
 
 /** Has the person choose another AI connection. Nothing else may, because it can cost money. */
 function Reconnect({ session }: { session: Session }) {
-  const connections = useApi<AiConnection[]>("/ai-connections", 30)
+  const all = useApi<AiConnection[]>("/ai-connections", 30)
+  const plans = useApi<ClaudePlan[]>("/claude-plans", 30)
+  const connections = choicesOn(session.machineId, all.data ?? [], plans.data ?? []).filter(
+    ({ id }) => id !== session.aiConnectionId,
+  )
   const sessions = useApi<Session[]>("/sessions", 30)
   const [chosen, setChosen] = useState<string | null>(null)
   const [typed, setModel] = useState<string>()
-  const connection = connections.data?.find(({ id }) => id === chosen)?.id
+  const connection = connections.find(({ id }) => id === chosen)?.id
   const model = typed ?? lastModel(sessions.data, connection)
   const save = useChange(
     () => request("POST", `/sessions/${session.id}/ai-connection`, { aiConnectionId: connection, model }),
     { quiet: true },
   )
-  if (connections.data?.length === 0)
+  if (all.data && plans.data && connections.length === 0)
     return (
       <Missing to="/ai" action="Add an AI connection">
         You have no other AI connection yet.
@@ -619,7 +650,7 @@ function Reconnect({ session }: { session: Session }) {
         )}
         <ConnectionFields
           description="It gets the whole conversation with your next prompt."
-          connections={connections.data ?? []}
+          connections={connections}
           connection={connection}
           model={model}
           change={(connection, model) => {

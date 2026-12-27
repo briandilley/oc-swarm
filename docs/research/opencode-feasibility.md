@@ -408,19 +408,17 @@ replace it; cross-client session resumption remains unverified.
   Verify vault ownership: [OpenAI §3.3(g)](https://openai.com/policies/services-agreement/)
   prohibits third-party key transfers; [individual keys must stay private](https://help.openai.com/en/articles/5112595).
 
-### Claude Max on a remote machine
+### Claude plans on a remote machine
 
 **Conditional.** [Anthropic's hosting rules](https://code.claude.com/docs/en/legal-and-compliance)
 require Commercial Terms unless otherwise agreed, an unmodified CLI with all
 login choices intact, and direct user authentication and billing. The platform
 may neither handle Claude.ai tokens nor route requests on users' plans.
-The [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview#get-started)
-is outside the launch scope. For managed Anthropic API tasks, use OpenCode
-with the user's explicitly selected API connection.
 [OpenCode Claude Agent](https://opencode.ai/docs/claude-agent/) uses OpenCode
 tools and subagents, excludes remote workspaces and can [rotate subscription
 profiles at limits when configured](https://opencode.ai/docs/claude-agent/#rotate-between-accounts).
-It does not satisfy the [private terminal requirement](../requirements.md#claude-max-on-a-remote-machine).
+We build on its parts in our own plugin instead, see
+[ADR 0023](../adr/0023-claude-plans-stay-in-the-agent-daemon.md).
 
 [Claude Code](https://code.claude.com/docs/en/authentication) supports browser
 URL/code login, separate `CLAUDE_CONFIG_DIR` profiles and [auth status](https://code.claude.com/docs/en/cli-reference).

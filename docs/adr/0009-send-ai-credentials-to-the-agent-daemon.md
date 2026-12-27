@@ -21,4 +21,7 @@ provider's API and carry all model traffic.
   encrypted copy until that has arrived, only to take the key out of it. No daemon gets it.
   While a host is offline or disconnected by an administrator, that lasts until it is back,
   or until it, the session or the person is removed.
+- Logins that the platform may not store never come to the server. People sign in to their
+  [Claude plan](0023-claude-plans-stay-in-the-agent-daemon.md) in the daemon itself, which
+  keeps that login on disk. It has to survive restarts, and only Claude Code can renew it.
 - Shared local models still need a path that hides their endpoints and secrets.

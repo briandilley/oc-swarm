@@ -35,7 +35,10 @@ _Avoid_: Account (unqualified)
 
 **AI connection**: A **User**'s named, private way to access AI services through a **Provider account** using a particular subscription or API credential.
 
-**CLI profile**: The private settings and sign-in state an official command-line client maintains for one **User** and one **AI connection** on one **Machine**.
+**Claude plan**: A **User**'s own subscription at Anthropic, used as an **AI connection** on the one **Host** where they signed in to Claude Code. An **Administrator** has to allow this for each **Host**.
+_Avoid_: Claude Max (one of several plans)
+
+**CLI profile**: The private settings and sign-in state an official command-line client maintains for one **User** on one **Host**. Only that **User**'s **Agent daemon** can read it.
 
 **Git connection**: A **User**'s private, reusable link to an identity on a Git host, such as a GitHub account or an SSH identity.
 
@@ -144,7 +147,7 @@ _Avoid_: Sub-agent, helper
 - A **User** can link several **Provider accounts** from the same provider.
 - One **Provider account** can have multiple **AI connections**. A subscription and a metered API key are separate choices even when they access the same model.
 - An **Environment** can allow several **AI connections** and **Shared local models** and designate one default across both. A **Task** receives access only to its selection.
-- A subscription **AI connection** can have a separate **CLI profile** on each **Machine**. Its name travels with the **User** even when the sign-in stays on one **Machine**.
+- A **Claude plan** has one **CLI profile** on each **Host** where its **User** signed in, and works on all **Machines** of that **Host** that they can use.
 - One **Git connection** can serve multiple **Environments**. Each has its own **Checkout list**, but the Git host controls **Git connection scope**.
 - A **Machine** can run multiple **Agents** concurrently.
 - A **Model grant** and the **Runner** role are independent. A **Model server** can run on a host outside the **Swarm**.

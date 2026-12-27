@@ -48,7 +48,7 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 - Keep user-managed Git credentials and AI API keys encrypted in a
   server-managed credential vault. Leave provider-managed CLI sign-ins in
-  their private machine-local profiles, including Claude Max.
+  their private folders on each host, such as those for Claude plans.
 - Queued tasks using vault credentials can start while the user's device is
   offline. At launch, recheck the user's access, approved task grants, and
   connection validity. Release only the credentials needed for that task
@@ -242,8 +242,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
   subscriptions and API keys, even on the same account.
 - Support OpenCode access to Codex models with a ChatGPT plan where permitted
   or an OpenAI API key, Claude models with an Anthropic API key, OpenRouter
-  API keys, and additional API providers. Keep interactive Claude plan access
-  separate. Show the connection name, provider, billing method and whether
+  API keys, Claude models with their own Claude plan, and additional API
+  providers. Show the connection name, provider, billing method and whether
   the connection is eligible for delegation.
 - Show the owner's saved connections automatically in OpenCode on authorized
   machines. Reuse configuration without per-machine setup. Show when an
@@ -257,32 +257,29 @@ using OpenCode on personal computers and a shared pool of machines. See the
   the user to switch to API billing. Let the user initiate a swap to another
   compatible, allowed AI connection or shared local model. Replace the task's
   previous grant. Never switch automatically.
-- Honor each provider's client restrictions. For a subscription restricted to
-  Claude Code, run the official CLI on the selected machine. Never use that
-  subscription for OpenCode's own model calls.
+- Honor each provider's client restrictions. A subscription restricted to
+  Claude Code is only used through the official, unmodified program.
 
-#### Claude Max on a remote machine
+#### Claude plans
 
-- OpenCode launches a private terminal for the unmodified Claude Code CLI
-  on the selected machine. The user interacts directly with Claude Code.
-  Preserve its built-in authentication choices. Each user authenticates and
-  pays the provider directly.
-- Keep a separate CLI profile for each user, AI connection, and machine.
-  Show sign-in status per machine. On first use or expiry, the user opens
-  the CLI's login URL in their own browser, authenticates with Anthropic, and
-  enters any one-time code directly in the CLI. Reuse a valid profile on
-  later visits to that machine.
-- Leave subscription credentials under Claude Code's control. Never collect,
-  copy, synchronize, or proxy its tokens. Exclude the private terminal from
-  platform recording, session transcripts, logs, and agent context. Isolate
-  profiles from unrelated tasks and untrusted project code. A profile path
-  alone does not enforce this isolation.
-- Keep Claude Max interactive only. Exclude it from delegation plans. Managed
-  tasks using Anthropic's API run in OpenCode with an explicitly selected API
-  connection. Never fall back to API billing when a subscription expires or
-  hits a limit.
-- Treat terminal launch and profile isolation as integration work to verify.
-  If the platform cannot uphold those boundaries, block launch and explain why.
+- Let people use their own Claude plan, such as Pro or Max, for agents in the swarm. They
+  sign in to the unmodified Claude Code on each host themselves, and pay Anthropic directly.
+  Preserve its built-in authentication choices.
+- Claude Code runs only in the person's agent daemon on that host, and only answers. OpenCode
+  runs the agent, its tools and its approvals.
+- Keep a login for each person and host, that only their agent daemon there can read. Show
+  whether they are signed in. When a login ends, they sign in again.
+- Leave the login under Claude Code's control. Never collect, copy, synchronize or proxy it.
+  Keep it out of sandboxes, the server, history, logs and agent context. Whatever shows
+  Claude Code's sign-in must not record it.
+- Keep plans off until an administrator allows them on a host. Before that, explain that
+  offering them to others may need Anthropic's approval, and that what agents read goes
+  to Anthropic.
+- Never fall back to API billing or another account when a login ends or a plan hits its
+  limit. The session says so and waits for its owner.
+- Delete a login when its owner signs out or loses access to the host's machines.
+
+See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md).
 
 Provider references: [hosted Claude Code and credential rules](https://code.claude.com/docs/en/legal-and-compliance),
 [remote login and multiple accounts](https://code.claude.com/docs/en/authentication),
@@ -481,8 +478,8 @@ user trust, aggregate-only owner visibility, and trust after ownership changes.
 
 ## Open questions
 
-- How can OpenCode launch a private terminal without exposing sign-in material
-  to the platform, and how can the CLI profile stay isolated from project code?
+- How do people see Claude Code's sign-in in their agent daemon without the platform
+  recording it?
 - How should shared sandboxes handle concurrent Git changes, cancellation
   of one task, and cleanup after the last agent stops?
 - How should an approved plan respond if a Git host expands an attached

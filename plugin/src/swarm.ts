@@ -175,7 +175,7 @@ export class Swarm {
       const looking = this.lookHere()
       const earlier = await this.patiently(this.ask(sessions))
       const machine = await this.chooseMachine(earlier)
-      const connection = machine && (await this.chooseConnection(earlier))
+      const connection = machine && (await this.chooseConnection(earlier, machine.id))
       const model = connection && (await this.chooseModel(connection, earlier))
       if (!machine || !connection || !model) return
       const local = await this.patiently(looking, LOOKING)
@@ -195,11 +195,12 @@ export class Swarm {
       if (repository && draft) this.setDraft({ ...draft, local, repository: repository.address ? repository : undefined })
     })
 
-  /** Has the person choose another AI connection for a session that lost its own. */
+  /** Has the person choose another AI connection for a session that can't use its own. */
   reconnect = (id: string) =>
     this.signedInFirst(async () => {
       const earlier = await this.patiently(this.ask(sessions))
-      const connection = await this.chooseConnection(earlier)
+      const before = await this.patiently(this.ask((access) => session(access, id)))
+      const connection = await this.chooseConnection(earlier, before.machineId, before.aiConnectionId)
       const model = connection && (await this.chooseModel(connection, earlier))
       if (!model) return
       try {
@@ -207,7 +208,10 @@ export class Swarm {
         const now = await this.once(
           choiceIn(id),
           async (access) => (await reconnect(access, id, connection.id, model), connection.id),
-          async (access) => (await session(access, id)).aiConnectionId ?? undefined,
+          async (access) => {
+            const { aiConnectionId } = await session(access, id)
+            return aiConnectionId && aiConnectionId !== before.aiConnectionId ? aiConnectionId : undefined
+          },
           "The connection was lost before your choice arrived, so nothing changed.",
         )
         if (now !== connection.id) throw new Problem("Another one was chosen for this session meanwhile.", NEVER_ARRIVED)
@@ -550,8 +554,10 @@ export class Swarm {
     }
   }
 
-  private async chooseConnection(earlier: Session[]) {
-    const all = await this.patiently(this.ask(aiConnections))
+  private async chooseConnection(earlier: Session[], machine: string | null, except?: string | null) {
+    const all = (await this.patiently(this.ask(aiConnections))).filter(
+      ({ id, machines }) => id !== except && (!machines || (machine && machines.includes(machine))),
+    )
     if (!all.length) {
       await this.tell("No AI connections yet", `Agents need an AI service. Add one with your own key at ${this.server}/ai, then try again.`)
       return

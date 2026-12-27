@@ -44,7 +44,12 @@ export type Machine = {
   unavailable: string | null
 }
 /** One of the person's AI connections or models to choose from. */
-export type Choice = { id: string; name: string }
+export type Choice = {
+  id: string
+  name: string
+  /** The only machines where it works. Missing if that is everywhere. */
+  machines?: string[]
+}
 export type Session = {
   id: string
   /** Empty until the agent chose one. */
@@ -62,6 +67,8 @@ export type Session = {
   problem: string | null
   /** Why the agent stopped or can't work, unless the person stopped it, and how to go on. */
   stoppedBecause: string | null
+  /** Whether the person can choose another AI connection to go on. Older servers don't say. */
+  needsConnection?: boolean
   /** Why it can never continue, if so. */
   endedBecause: string | null
   /** Its machine is, so nothing new arrives. */
@@ -172,7 +179,7 @@ export const arrived = (access: Access, prompt: string) =>
     },
   )
 
-/** Replaces an AI connection that was disconnected. */
+/** Replaces an AI connection that was disconnected or can't be used. */
 export const reconnect = (access: Access, id: string, aiConnectionId: string, model: string) =>
   ask<void>(access, "POST", `${at(id)}/ai-connection`, { body: { aiConnectionId, model } })
 

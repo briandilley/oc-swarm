@@ -352,7 +352,7 @@ test("Riley works with an agent", async () => {
   await fill(riley, "API key", "sk-secret", "Add and check", "textbox")
   await expect(riley.getByRole("cell", { name: "Work", exact: true })).toBeVisible()
   // The stand-in has no certificate.
-  swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1'")
+  swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1' WHERE address IS NOT NULL")
 
   await go(riley, "Machines")
   await riley.getByRole("link", { name: "Linux containers" }).click()
@@ -662,7 +662,7 @@ test("Riley disconnects an AI connection while agents use it", async () => {
     await dialog(riley).getByRole("textbox", { name: "Name" }).fill(name)
     await fill(riley, "API key", `sk-secret-${name}`, "Add and check", "textbox")
     await expect(riley.getByRole("cell", { name, exact: true })).toBeVisible()
-    swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1'")
+    swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1' WHERE address IS NOT NULL")
   }
   const start = async (connection: string, prompt: string) => {
     await go(riley, "Sessions")
@@ -732,6 +732,106 @@ test("Riley disconnects an AI connection while agents use it", async () => {
   await riley.screenshot({ path: "test-results/disconnected-offline.png" })
   await riley.keyboard.press("Escape")
   swarm.startWorker()
+})
+
+test("Riley uses their own Claude plan", async () => {
+  test.setTimeout(240_000)
+  const settings = alex.getByRole("region", { name: "AI services" })
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "Home server" }).click()
+  await expect(alex.getByText("Online")).toBeVisible({ timeout: 60_000 })
+  await expect(settings).toContainText("Claude plans are off")
+  await choose(settings, "Allow")
+  await expect(dialog(alex)).toContainText("you may need Anthropic's approval first")
+  await expect(dialog(alex)).toContainText("Everything that an agent reads for its work goes to Anthropic")
+  await alex.waitForTimeout(300)
+  await alex.screenshot({ path: "test-results/claude-plans-allow.png" })
+  await dialog(alex).getByRole("button", { name: "Allow" }).click()
+  await expect(settings).toContainText("Claude plans are allowed")
+  await expect(settings.getByRole("alert")).toHaveCount(0, { timeout: 60_000 })
+  await settings.scrollIntoViewIfNeeded()
+  await alex.waitForTimeout(300)
+  await alex.screenshot({ path: "test-results/claude-plans-host.png" })
+
+  const ask = async (method: "get" | "post" | "delete", path: string, data?: object) => {
+    const answer = await riley.request[method](`/api${path}`, { data, headers: { "sec-fetch-site": "same-origin" } })
+    const text = await answer.text()
+    expect(answer.ok(), text).toBe(true)
+    return text && JSON.parse(text)
+  }
+  // The machine has no room for another one.
+  for (const { id } of (await ask("get", "/sessions")) as { id: string }[]) await ask("delete", `/sessions/${id}`)
+
+  // Signing in has no page yet.
+  const machines: { id: string; name: string }[] = await ask("get", "/machines")
+  const machineId = machines.find(({ name }) => name === "Linux containers")?.id
+  await ask("post", "/claude-plans", { machineId })
+  const people: { id: string; username: string }[] = await (await alex.request.get("/api/people")).json()
+  await swarm.claude(people.find(({ username }) => username === "riley")!.id, "login")
+  await riley.goto("/ai")
+  const plan = riley.getByRole("region", { name: "Your Claude plan" })
+  await expect(plan.getByText("Signed in", { exact: true })).toBeVisible({ timeout: 60_000 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-plan.png" })
+
+  const start = async (prompt: string) => {
+    await riley.goto(`/sessions/new?machine=${machineId}`)
+    await riley.getByRole("combobox", { name: "AI connection" }).click()
+    await riley.getByRole("option", { name: "Your Claude plan" }).click()
+    await riley.getByRole("combobox", { name: "Model" }).click()
+    await riley.getByRole("option", { name: "Opus" }).click()
+    await riley.getByRole("textbox", { name: "Prompt" }).fill(prompt)
+    await riley.waitForTimeout(300)
+    await riley.screenshot({ path: "test-results/claude-plan-new-session.png" })
+    await press(riley, "Start")
+  }
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  const replies = talk.getByRole("article", { name: "Reply" })
+  const alert = talk.getByRole("alert")
+  const prompt = riley.getByRole("textbox", { name: "Prompt" })
+  const another = riley.getByRole("form", { name: "Choose another AI connection" })
+  await start("Hello penguins")
+  await expect(replies).toHaveText("Claude opus heard: Hello penguins", { timeout: 60_000 })
+  await expect(another).toBeHidden()
+
+  // At its limit, Riley waits or chooses something else. Nothing else decides that.
+  await prompt.fill("claude: LIMIT 3600")
+  await press(riley, "Send")
+  await expect(alert.last()).toContainText("Your Claude plan has reached its limit until", { timeout: 30_000 })
+  await expect(another).toBeVisible()
+  await expect(prompt).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-plan-limit.png" })
+  await prompt.fill("claude: REFUSE")
+  await press(riley, "Send")
+  await expect(alert.last()).toContainText("Your Claude login on this machine has ended", { timeout: 30_000 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-plan-ended.png" })
+
+  await press(alex, "Turn off")
+  await expect(dialog(alex)).toContainText("Agents that use one stop")
+  await dialog(alex).getByRole("button", { name: "Turn off" }).click()
+  await expect(alert.last()).toContainText("Claude plans are turned off on this machine", { timeout: 30_000 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-plan-off.png" })
+  await another.getByRole("combobox", { name: "AI connection" }).click()
+  await expect(riley.getByRole("option", { name: "Your Claude plan" })).toHaveCount(0)
+  await riley.getByRole("option", { name: "Work" }).click()
+  await another.getByRole("combobox", { name: "Model" }).fill("test-model")
+  await another.getByRole("button", { name: "Use this one" }).click()
+  await prompt.fill("Now with Work")
+  await press(riley, "Send")
+  await expect(replies.last()).toHaveText("Now with Work", { timeout: 60_000 })
+
+  await riley.goto("/ai")
+  await expect(plan).toContainText("Claude plans are turned off on this machine")
+  await choose(plan, "Sign out of Claude on Linux containers")
+  await expect(dialog(riley)).toContainText("This also deletes your login")
+  await dialog(riley).getByRole("button", { name: "Sign out" }).click()
+  await expect(plan).toBeHidden({ timeout: 60_000 })
+  // Where the next tests go on.
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+  await heading(alex, "Linux containers")
 })
 
 /** What OpenCode with our plugin sends. */

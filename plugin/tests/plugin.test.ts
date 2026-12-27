@@ -68,7 +68,7 @@ async function allow(session: string) {
 async function connectAi(person: typeof alex, name: string) {
   const service = { provider: "compatible", address: "https://model.test/v1", key: "sk-secret" }
   const { id } = await person("POST", "/ai-connections", { name, ...service })
-  swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1'")
+  swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1' WHERE address IS NOT NULL")
   return id as string
 }
 
@@ -755,6 +755,54 @@ test("Alex goes on with another AI connection", async () => {
   await terminal.shows(/Going on .*Going on .*● Ready|● Ready .*Going on .*Going on/)
   const { aiConnectionId, model } = await look(session)
   assert.deepEqual([aiConnectionId, model], [spare, "other-model"])
+  await terminal.close()
+})
+
+test("Alex uses their own Claude plan", async () => {
+  const [{ id: host }] = (await alex("GET", "/hosts")).filter((one: { name: string }) => one.name === "Home server")
+  const allow = (claudePlans: boolean) => alex("PATCH", `/hosts/${host}`, { aiServices: { claudePlans } })
+  await connectAi(alex, "Instead")
+  await allow(true)
+  while (!(await alex("GET", `/hosts/${host}`)).claudeCode.ready) await sleep(200)
+  const person = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "alex")
+  await alex("POST", "/claude-plans", { machineId: machine })
+  await swarm.claude(person.id, "login")
+  while (!(await alex("GET", "/claude-plans"))[0].signedIn) await sleep(200)
+
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  await terminal.command("/swarm-new")
+  await terminal.shows(/Linux containers Linux Online/)
+  await terminal.enter()
+  await terminal.shows("Which AI connection should it use?")
+  await terminal.command("Your Claude plan")
+  await terminal.shows("Model for Your Claude plan")
+  await terminal.shows("Sonnet")
+  await terminal.capture("claude-plan-models")
+  await terminal.command("Opus")
+  await terminal.shows("New remote session")
+  await terminal.command("Hello penguins")
+  await terminal.shows("Claude opus heard: Hello penguins", 90_000)
+
+  // It says what is wrong. Alex can wait, or choose something else.
+  await terminal.command("claude: LIMIT 3600")
+  await terminal.shows("Your Claude plan has reached its limit until")
+  await terminal.shows(/enter send .*ctrl\+o choose AI connection/)
+  await terminal.capture("claude-plan-limit")
+  await terminal.command("Hello seals")
+  await terminal.shows("Claude opus heard: Hello seals")
+  await allow(false)
+  await terminal.shows("Claude plans are turned off on this machine.")
+  await terminal.control("o")
+  await terminal.shows("Which AI connection should it use?")
+  assert.doesNotMatch(terminal.line(), /Your Claude plan$/)
+  await terminal.command("Instead")
+  await terminal.shows("Model for Instead")
+  await terminal.command("other-model")
+  await terminal.shows(/● Ready .* other-model/)
+  await terminal.command("Going on")
+  await terminal.shows(/Going on .*Going on/)
   await terminal.close()
 })
 

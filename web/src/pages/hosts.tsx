@@ -261,7 +261,7 @@ function MachineForm(props: {
 function HostDetails({ host }: { host: HostWithMachines }) {
   const path = `/hosts/${host.id}`
   const navigate = useNavigate()
-  const change = useChange((body: { draining?: boolean }) => request("PATCH", path, body))
+  const change = useChange((body: { draining?: boolean; aiServices?: Partial<Host["aiServices"]> }) => request("PATCH", path, body))
   const revoke = useChange(() => request("POST", `${path}/revoke`))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate("/hosts") })
   const createCode = useChange(() => request<{ code: string; command: string }>("POST", `${path}/code`), {
@@ -353,6 +353,8 @@ function HostDetails({ host }: { host: HostWithMachines }) {
           </List>
         )}
       </Section>
+
+      <AiServices host={host} change={(aiServices) => change.mutate({ aiServices })} />
 
       <Section title="Settings">
         <Setting title="Name" about={host.name}>
@@ -449,6 +451,58 @@ function HostDetails({ host }: { host: HostWithMachines }) {
         </Setting>
       </Section>
     </Page>
+  )
+}
+
+/** What an administrator has to know before they allow it. */
+const PLAN_FACTS = [
+  "Anthropic lets people sign in to an unmodified Claude Code themselves. If you offer this to other people, for example in a company or as a service, you may need Anthropic's approval first.",
+  "Everything that an agent reads for its work goes to Anthropic, also code and the output of commands. Each person's own agreement with Anthropic says what happens with it.",
+]
+
+function AiServices({ host, change }: { host: Host; change: (services: Partial<Host["aiServices"]>) => void }) {
+  const { aiServices, claudeCode } = host
+  const allow = () =>
+    confirm({
+      title: `Allow Claude plans on ${host.name}?`,
+      text: (
+        <>
+          People can then sign in to Claude Code here with their own Claude plan, and their agents use it. The host downloads
+          Claude Code from Anthropic, unchanged.
+          {PLAN_FACTS.map((fact) => (
+            <Text key={fact} size="sm" mt="sm">
+              {fact}
+            </Text>
+          ))}
+        </>
+      ),
+      action: "Allow",
+      color: "blue",
+      run: () => change({ claudePlans: true }),
+    })
+  const turnOff = () =>
+    confirm({
+      title: `Turn off Claude plans on ${host.name}?`,
+      text: "Agents that use one stop, and what they were doing isn't finished. People can choose another AI connection for their sessions. Their logins stay on the host until they sign out, so that they can go on if you allow this again.",
+      action: "Turn off",
+      run: () => change({ claudePlans: false }),
+    })
+  return (
+    <Section title="AI services" about="How people may use AI services on this host, besides their own API keys.">
+      <Setting
+        title={aiServices.claudePlans ? "Claude plans are allowed" : "Claude plans are off"}
+        about="People sign in with their own Claude plan, such as Pro or Max. Each login stays on this host, where only that person's agents can use it."
+      >
+        <Button size="xs" variant="default" onClick={aiServices.claudePlans ? turnOff : allow}>
+          {aiServices.claudePlans ? "Turn off" : "Allow"}
+        </Button>
+      </Setting>
+      {aiServices.claudePlans && host.online && !claudeCode.ready && (
+        <Alert color="yellow" title={claudeCode.problem ? "Claude Code can't be used yet" : undefined}>
+          {claudeCode.problem || "The host is downloading Claude Code. This takes a few minutes."}
+        </Alert>
+      )}
+    </Section>
   )
 }
 

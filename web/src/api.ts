@@ -93,6 +93,9 @@ export type Host = {
   outageLimitSeconds: number
   /** Empty until its worker first connects. */
   backends: Backend[]
+  aiServices: { claudePlans: boolean }
+  /** Which it only downloads if Claude plans are allowed there. */
+  claudeCode: { ready: boolean; problem: string }
   online: boolean
   usage: Usage | null
 } & Limits
@@ -125,6 +128,19 @@ export type SignIn = {
 export type Provider = "anthropic" | "openai" | "openrouter" | "compatible"
 /** The person's own. The server never sends the key back. */
 export type AiConnection = { id: string; name: string; provider: Provider; address: string | null; createdAt: string }
+/** The person's own Claude login on one host. It can be used like an AI connection. */
+export type ClaudePlan = {
+  id: string
+  /** The person's machines where it works. */
+  machines: { id: string; name: string }[]
+  signedIn: boolean
+  signingOut: boolean
+  /** Whether sessions can start with it. */
+  usable: boolean
+  /** Why it can't be used right now, and what to do. */
+  problem: string | null
+  limitedUntil: string | null
+}
 /** One that an agent could use. */
 export type Model = { id: string; name: string }
 /** The person's own conversation with an agent. */
@@ -149,6 +165,8 @@ export type Session = {
   problem: string | null
   /** Why the agent stopped or can't work, unless its owner stopped it, and how to go on. */
   stoppedBecause: string | null
+  /** Whether its owner can choose another AI connection to go on. */
+  needsConnection: boolean
   /** Why it can never continue, if so. */
   endedBecause: string | null
   /** Its machine is, so nothing new arrives. */

@@ -185,7 +185,9 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   // Subagents may work longer than the agent itself.
   const stopped = () => current.value?.endedBecause ?? current.value?.stoppedBecause
   const busy = () => (talk.working || current.value?.state === "working") && !stopped()
-  const needsConnection = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
+  const disconnected = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
+  // Someone whose Claude plan can't be used right now may also wait until it can.
+  const needsConnection = () => disconnected() || Boolean(current.value?.needsConnection)
   const choosing = () => swarm.unsure().has(choiceIn(id))
   const notCloned = () => current.value?.state === "notCloned" && !current.value.endedBecause
   /** Without an AI connection, the person chooses another one first. */
@@ -392,8 +394,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
           </text>
         </Show>
         <Show
-          when={!current.value?.endedBecause && !needsConnection()}
-          fallback={<Unsent swarm={swarm} id={id} back={needsConnection()} />}
+          when={!current.value?.endedBecause && !disconnected()}
+          fallback={<Unsent swarm={swarm} id={id} back={disconnected()} />}
         >
           <Composer
             placeholder={busy() ? "Correct the agent while it works" : "Ask for something else"}
@@ -411,7 +413,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
         <Keys
           keys={[
             ...(questions().length ? [["ctrl+y", "answer"] as [string, string]] : []),
-            ...(choosing() ? [] : [(needsConnection() ? ["ctrl+o", "choose AI connection"] : ["enter", "send"]) as [string, string]]),
+            ...(choosing() || disconnected() ? [] : [["enter", "send"] as [string, string]]),
+            ...(needsConnection() && !choosing() ? [["ctrl+o", "choose AI connection"] as [string, string]] : []),
             ...(canStop() ? [["ctrl+s", "stop"] as [string, string]] : []),
             ...(canClone() ? [["ctrl+r", "try again"] as [string, string]] : []),
             ...(hasFiles() ? [["ctrl+g", "changes"] as [string, string]] : []),

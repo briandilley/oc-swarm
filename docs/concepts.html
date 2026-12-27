@@ -223,10 +223,10 @@
           </div>
         </div>
         <div class="box green" id="maxFlow">
-          <small>Claude Max · First use on this machine</small>
-          <h3>OpenCode → Private terminal → Official Claude Code CLI</h3>
-          <p>Riley opens the CLI’s login URL on the laptop, signs in with Anthropic, and returns any one-time code directly to the CLI. Claude Code keeps the login in Riley’s private profile on this machine.</p>
-          <p>Later sessions can reuse that profile until sign-in expires. The platform never records this terminal or copies the login. Claude Max is for interactive use only.</p>
+          <small>Claude plan · First use on this host</small>
+          <h3>OpenCode → Agent daemon → Unmodified Claude Code</h3>
+          <p>Riley opens the CLI’s login URL on the laptop, signs in with Anthropic, and returns any one-time code directly to the CLI. Claude Code keeps the login in Riley’s agent daemon on this host.</p>
+          <p>Later sessions reuse the login until it expires. The platform never records the sign-in or copies the login. OpenCode runs the agent and its tools, and Claude Code only answers.</p>
         </div>
       </div>
       <div class="stage" hidden>
@@ -383,7 +383,7 @@
   connection.onchange = changeConnection;
   changeConnection();
   const aiOptions = [
-    ['max', 'Claude Max · Interactive only', 'Sign-in required on the Linux blade. Open the official Claude Code CLI in a private terminal. Unavailable for delegation.'],
+    ['max', 'Claude · Personal plan', 'Riley signed in to Claude Code on the Linux blade. OpenCode uses Riley’s own plan there through it. An administrator has to allow this for each host.'],
     ['codex', 'Codex · Personal plan', 'OpenCode uses Riley’s ChatGPT plan where permitted. Eligibility on shared machines still needs verification.'],
     ['openai', 'OpenAI · Work API', 'OpenCode uses the selected OpenAI API key. Usage is billed to the selected API account.'],
     ['anthropic', 'Anthropic · Work API', 'OpenCode uses Riley’s Anthropic API key. Console billing applies, including any eligible credits.'],
