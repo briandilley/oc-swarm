@@ -119,7 +119,8 @@ async fn answer(
             "id": "x", "created": 1, "model": "test", "object": "chat.completion.chunk",
             "choices": [choice]
         });
-        format!("data: {chunk}\n\n")
+        // Half a character that takes two, which JSON allows and Rust doesn't.
+        format!("data: {chunk}\n\n").replace("<half>", "\\ud83d")
     };
     let deltas = deltas.into_iter();
     let deltas = deltas.map(|(waits, delta)| (waits, chunk(delta, Value::Null)));
@@ -1943,6 +1944,73 @@ async fn disconnecting_waits_for_a_removal() {
         let left = "SELECT (SELECT count(*) FROM ai_connections)::text";
         assert_eq!(place.home.database.text(left).await, "0", "{table}");
     }
+}
+
+#[tokio::test]
+async fn an_answer_from_before_a_stop_starts_nothing() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let prompt = "shell: touch ran\nsay: Never said";
+    let session = place.start(prompt).await;
+    let question = asks(&place, &session, 0).await;
+    let sandbox = place.sandbox(&session).await;
+    // Riley allows it and then changes their mind, while the host can't hear either.
+    signal(&place.home.worker, "-STOP").await;
+    let host = &place.home.host;
+    place.home.alex.wait_until_online(host, false).await;
+    allow(&place, &session, &question).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["stopping"], true);
+    signal(&place.home.worker, "-CONT").await;
+
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    riley.wait_within(RESTART, &session, is_idle).await;
+    let stopped = turn(&place, &session, 0).await;
+    assert_eq!(place.home.inside(&sandbox, "ls").await, "");
+    assert!(of(&stopped, "text").is_empty(), "{stopped:?}");
+    // Nobody waits for that answer any more.
+    let settled = until(&place, &session, 0, |all| !of(all, "settled").is_empty()).await;
+    assert_eq!(of(&settled, "settled")[0]["answer"], "none");
+    assert_eq!(riley.json(&session).await["answered"], json!([]));
+
+    // Nor does one count that comes while the agent stops.
+    let after = last_number(&settled);
+    place.prompt(&session, prompt).await;
+    let question = asks(&place, &session, after).await;
+    let daemon = place.daemon().await;
+    docker(&["pause", &daemon]).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let answer = json!({ "answer": "once" });
+    let late = riley.post(&path(&session, &question), answer).await;
+    docker(&["unpause", &daemon]).await;
+    refused(late, StatusCode::CONFLICT).await;
+    riley.wait_for(&session, is_idle).await;
+    assert_eq!(place.home.inside(&sandbox, "ls").await, "");
+}
+
+#[tokio::test]
+async fn an_answer_that_never_arrives_holds_up_no_other_session() {
+    let place = Place::new().await;
+    let session = place.start("shell: ls\nsay: Never said").await;
+    asks(&place, &session, 0).await;
+    let other = place.start("say: Hello").await;
+    let first = turn(&place, &other, 0).await;
+    // Longer than its daemon accepts.
+    let add = format!(
+        "INSERT INTO session_questions (session_id, id, answer, reason)
+         VALUES ('{}', 'odd', 'refuse', repeat('x', 17 * 1024 * 1024))",
+        id(&session)
+    );
+    place.home.database.run(&add).await;
+    place.prompt(&other, "say: Not held up").await;
+    let after = last_number(&first);
+    until(&place, &other, after, |all| !of(all, "prompt").is_empty()).await;
+    // Sending that much again and again takes long on a busy computer.
+    let enough = "DELETE FROM session_questions WHERE id = 'odd'";
+    place.home.database.run(enough).await;
+    let next = turn(&place, &other, after).await;
+    assert_eq!(of(&next, "text")[0]["text"], "Not held up");
 }
 
 #[tokio::test]

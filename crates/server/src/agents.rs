@@ -800,8 +800,11 @@ impl Inner {
     }
 
     /// Sends answers again until the daemon says that the question is settled. It ignores
-    /// those that it had before.
-    async fn deliver_answers(&self, agent: &Agent) -> anyhow::Result<()> {
+    /// those that it had before. One that fails stays for the next time, and holds up no other.
+    ///
+    /// An agent that has to stop gets none, or a command could still start before the stop
+    /// arrives. Stopping settles its questions, which takes their answers away.
+    async fn deliver_answers(&self, agent: &Agent) -> sqlx::Result<()> {
         let answers: Vec<(Uuid, String, String, String)> = sqlx::query_as(
             "SELECT session_id, q.id, answer, reason
              FROM session_questions q JOIN sessions s ON s.id = session_id
@@ -811,12 +814,22 @@ impl Inner {
         .fetch_all(&self.pool)
         .await?;
         for (session, id, answer, reason) in answers {
+            // Its owner may have just stopped it. Or they lost the machine.
+            let goes_on = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND NOT stopping")
+                .bind(session)
+                .fetch_optional(&self.pool)
+                .await?;
+            if goes_on.is_none() {
+                continue;
+            }
             let body = json!({ "id": id, "answer": answer, "reason": reason });
             let path = format!("sessions/{session}/answers");
-            let status = self.ask(agent, &path, &body).await?.status();
-            if !status.is_success() {
-                bail!("it took an answer with {status}");
-            }
+            let problem = match self.ask(agent, &path, &body).await {
+                Ok(taken) if taken.status().is_success() => continue,
+                Ok(refused) => format!("it answered with {}", refused.status()),
+                Err(error) => format!("{error:#}"),
+            };
+            tracing::warn!(%session, problem, "an agent daemon can't take an answer yet");
         }
         Ok(())
     }

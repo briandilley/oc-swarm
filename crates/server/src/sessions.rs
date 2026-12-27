@@ -621,7 +621,8 @@ impl Sessions {
         let answered = sqlx::query(
             "UPDATE session_questions SET answer = $3, reason = $4
              WHERE session_id = $1 AND id = $2 AND answer IS NULL
-                 AND EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND owner_id = $5)",
+                 AND EXISTS (
+                     SELECT 1 FROM sessions WHERE id = $1 AND owner_id = $5 AND NOT stopping)",
         )
         .bind(id)
         .bind(question)
