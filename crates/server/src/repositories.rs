@@ -109,7 +109,7 @@ fn parse_address(text: &str) -> Result<Url, &'static str> {
         None => return Err(EXAMPLE),
     };
     if !public {
-        return Err("Sandboxes can't reach private networks, so the repository can't be on one.");
+        return Err("The repository can't be on a private network.");
     }
     if url.path() == "/" {
         return Err(EXAMPLE);

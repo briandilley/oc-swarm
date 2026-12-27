@@ -176,7 +176,7 @@ function OtherSandboxes({ machine, sandboxes }: { machine: Machine; sandboxes: S
       title="Other sandboxes"
       about={
         machine.unavailable ??
-        "A sandbox is a private place to run code. It can only connect to what this machine allows, and never reaches the machine itself, its network or anyone else's work."
+        "A sandbox is a private place to run code. It is kept apart from everyone else's work, and only connects as this machine allows."
       }
       action={
         <Button size="xs" onClick={create} disabled={Boolean(machine.unavailable)}>
