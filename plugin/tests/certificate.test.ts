@@ -11,9 +11,8 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import { lookAt } from "../src/certificate.ts"
 import { sessions } from "../src/server.ts"
 
-let folder: string
-before(async () => {
-  folder = await mkdtemp(join(tmpdir(), "certificate-"))
+const folder = await mkdtemp(join(tmpdir(), "certificate-"))
+before(() => {
   for (const name of ["ours", "other"]) {
     const files = ["-keyout", join(folder, `${name}-key`), "-out", join(folder, name)]
     const names = ["-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]
