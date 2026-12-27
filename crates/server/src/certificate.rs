@@ -95,12 +95,8 @@ impl OwnCertificate {
         names.sort();
         names.dedup();
         // Firefox refuses two different certificates with one number and lets nobody go on.
-        let about = [
-            &[self.fingerprint(), from.date().to_string()],
-            &*names_of(&names),
-        ]
-        .concat();
-        let mut number = Sha256::digest(about.join(","))[..16].to_vec();
+        let about = format!("{},{},{}", self.fingerprint(), from.date(), names.join(","));
+        let mut number = Sha256::digest(about)[..16].to_vec();
         number[0] = number[0] & 0x7f | 0x40;
 
         let mut params = CertificateParams::default();
@@ -139,10 +135,6 @@ fn valid(now: OffsetDateTime) -> (OffsetDateTime, OffsetDateTime) {
     (at(first - EARLIER_DAYS), at(last))
 }
 
-fn names_of(names: &[impl AsRef<str>]) -> Vec<String> {
-    names.iter().map(|name| name.as_ref().to_owned()).collect()
-}
-
 /// Clients only say which name they look for, not which address. The certificate for names
 /// leaves the addresses out, so it stays the same when the network gives the computer another
 /// one, and browsers that trust it don't warn again.
@@ -154,15 +146,8 @@ struct Certificates {
 
 impl ResolvesServerCert for Certificates {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let by_name = hello.server_name().is_some();
-        Some(
-            if by_name {
-                &self.for_names
-            } else {
-                &self.for_all
-            }
-            .clone(),
-        )
+        let name = hello.server_name();
+        Some(name.map_or(&self.for_all, |_| &self.for_names).clone())
     }
 }
 
