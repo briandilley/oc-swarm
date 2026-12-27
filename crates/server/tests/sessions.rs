@@ -13,6 +13,7 @@ use futures_util::{StreamExt, stream::iter};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
+    backend::on_qemu,
     browser::{Browser, PASSWORD, add_machine, audit, done, person, refused, set_access},
     git::{self, GitHost},
     home::{Home, docker, id},
@@ -2157,6 +2158,79 @@ async fn agents_stop_when_their_machine_is_lost() {
         }
     };
     timeout(Duration::from_secs(20), stops).await.unwrap();
+}
+
+/// Riley works on two machines of one host, each with another kind of sandbox.
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn containers_and_virtual_machines_share_a_hosts_limits() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    assert!(on_qemu(), "run this with SWARM_TEST_BACKEND=qemu");
+    let settings = add_machine(alex, &place.home.host, "Containers", "linux").await;
+    set_access(alex, &settings, &person(alex, "riley").await, true).await;
+    let containers =
+        json!({ "backend": "docker", "image": IMAGE, "cpuMillis": 500, "memoryMb": 128 });
+    done(
+        alex.patch(&settings, json!({ "sandboxes": containers }))
+            .await,
+    )
+    .await;
+    let on_containers = |prompt: &str| {
+        let mut new = place.new_session(prompt);
+        new["machineId"] = id(&settings).into();
+        riley.post("/sessions", new)
+    };
+    let limit = async |memory: i32| {
+        let limits = json!({ "limits": { "maxMemoryMb": memory } });
+        done(alex.patch(&place.home.host, limits).await).await;
+    };
+    // The virtual machine, the container, and the agent daemon that both use.
+    let all = 192 + 128 + 1024;
+    limit(all - 1).await;
+    let work = "shell: echo mine > mine.txt; uname -r; sleep 4\nsay: Done";
+    let first = place.start(work).await;
+    let reason = refused(on_containers(work).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("memory limit"), "{reason}");
+    limit(all).await;
+    let second = done(on_containers(work).await).await;
+    let second = format!("/sessions/{}", second["id"].as_str().unwrap());
+
+    // Both work at the same time, each with its own Linux and files.
+    for session in [&first, &second] {
+        let question = asks(&place, session, 0).await;
+        allow(&place, session, &question).await;
+    }
+    for session in [&first, &second] {
+        assert_eq!(riley.json(session).await["state"], "working");
+    }
+    let mut systems = Vec::new();
+    for session in [&first, &second] {
+        let entries = turn(&place, session, 0).await;
+        assert_eq!(of(&entries, "text")[0]["text"], "Done");
+        let result = of(&entries, "result")[0]["text"].as_str().unwrap();
+        systems.push(result.lines().next().unwrap().to_owned());
+    }
+    assert_ne!(systems[0], systems[1]);
+    let [first_sandbox, second_sandbox] =
+        [place.sandbox(&first).await, place.sandbox(&second).await];
+    assert_eq!(place.home.machines(&first_sandbox).len(), 1);
+    assert!(!place.home.container(&second_sandbox).await.is_empty());
+
+    // Neither kind has room left, until one of them ends.
+    let more = place.new_session("say: Hello");
+    let reason = refused(riley.post("/sessions", more).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("memory limit"), "{reason}");
+    refused(on_containers("say: Hello").await, StatusCode::CONFLICT).await;
+    done(riley.delete(&first_sandbox).await).await;
+    place.home.wait_until_gone(&first_sandbox).await;
+    let third = done(on_containers("say: Hello").await).await;
+    turn(
+        &place,
+        &format!("/sessions/{}", third["id"].as_str().unwrap()),
+        0,
+    )
+    .await;
 }
 
 #[tokio::test]
