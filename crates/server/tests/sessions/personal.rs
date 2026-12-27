@@ -721,9 +721,13 @@ async fn interruptions_end_all_work_in_a_shared_sandbox_and_nothing_else() {
         match ends {
             "daemon" => drop(docker(&["kill", &daemon]).await),
             "host" => {
-                place.home.kill_worker().await;
+                // Only what has reached the disk outlives this.
+                place.home.inside(&sandbox, "sync").await;
+                // So that it can't react, because all of this ends at once.
+                signal(&place.home.worker, "-STOP").await;
                 docker(&["kill", &daemon]).await;
                 place.home.kill_sandbox(&sandbox).await;
+                place.home.kill_worker().await;
                 place.home.start_worker_again().await;
             }
             // Its owner can do that too. Then the agents see that their commands ended.
