@@ -1,8 +1,9 @@
-import { Alert, Badge, Button, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { IconDots } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { Link } from "react-router"
 
 import { type AiConnection, type ClaudePlan, client, type Provider, request, useApi, useChange } from "../api"
 import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, When } from "../parts"
@@ -22,7 +23,17 @@ export function AiConnections() {
   return (
     <Page
       title="AI connections"
-      about="Agents use these to run AI models for you. Only you can see or use them, and administrators can't tell that you have any."
+      about={
+        <>
+          Agents use these to run AI models for you. Only you can see or use them. Once you use one, administrators see
+          its AI service and model for each day, with tokens and an estimated cost, but never its name, address or key.
+          If the service has an address of its own, they see neither the model nor which service it is. Your{" "}
+          <Anchor component={Link} to="/usage" inherit>
+            usage page
+          </Anchor>{" "}
+          shows exactly what they see.
+        </>
+      }
       action={
         <Button size="xs" onClick={() => openForm("Add an AI connection", <AddForm added={setAdded} />)}>
           Add connection

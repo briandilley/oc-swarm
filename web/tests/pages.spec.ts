@@ -1031,7 +1031,12 @@ test("Riley sees exactly what administrators see about their usage", async () =>
          ('compatible', 'a-model-of-their-own', NULL)) AS one (provider, model, cost)
      WHERE username = 'riley'`,
   )
-  await go(riley, "Usage")
+  // Where people add their connections, they already read what that tells administrators.
+  await press(riley, "Account: riley")
+  await riley.getByRole("menuitem", { name: "AI connections" }).click()
+  await expect(riley.getByText("administrators see its AI service and model for each day")).toBeVisible()
+  await riley.screenshot({ path: "test-results/usage-ai-connections.png" })
+  await riley.getByRole("link", { name: "usage page" }).click()
   await heading(riley, "Usage")
   const own = riley.getByRole("region", { name: "What administrators see about you" })
   await go(alex, "People")
