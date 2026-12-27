@@ -17,6 +17,7 @@ mod repositories;
 mod sandboxes;
 mod sessions;
 mod settings;
+mod stops;
 mod token;
 mod vault;
 mod web;

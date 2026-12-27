@@ -9,6 +9,7 @@ use crate::{
     audit::{Action, Entry},
     hosts::{Hosts, MACHINE, Machine},
     identity::SignedIn,
+    stops::stop_without_access,
 };
 
 #[derive(Clone)]
@@ -74,50 +75,6 @@ pub async fn holders(change: &mut PgConnection, machine: Uuid) -> sqlx::Result<V
     .bind(machine)
     .fetch_all(change)
     .await
-}
-
-/// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
-/// agents that lost their machine or sandbox. Without this, an agent would go on asking its
-/// AI service while its daemon runs for another session.
-/// Call this with every change that takes access away, then [`Hosts::sync_all`].
-/// It also runs before a host gets its list, in case two changes just missed each other.
-pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> {
-    let stopped: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE sandboxes SET wanted = 'stopped', stopped_because = 'access',
-             reported = NULL, problem = ''
-         WHERE id IN (
-             SELECT id FROM sandboxes s WHERE wanted = 'running' AND NOT EXISTS (
-                 SELECT 1 FROM runners r
-                 WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
-             ORDER BY id FOR UPDATE)
-         RETURNING id",
-    )
-    .fetch_all(&mut *change)
-    .await?;
-    sqlx::query(
-        "UPDATE sessions s SET working = false, helping = false, stopping = true,
-             stopped_because = CASE WHEN unfinished THEN coalesce(stopped_because, 'access')
-                 ELSE stopped_because END
-         FROM (
-             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished
-             FROM sessions one
-             WHERE NOT stopping AND NOT lost AND agent_id IS NOT NULL
-                 AND (sandbox_id = ANY($1) AND id IN (SELECT id FROM open_sessions)
-                     OR id IN (SELECT id FROM working_sessions)
-                         AND (NOT EXISTS (
-                                 SELECT 1 FROM runners r
-                                 WHERE r.machine_id = one.machine_id AND r.user_id = one.owner_id)
-                             OR NOT EXISTS (
-                                 SELECT 1 FROM sandboxes b
-                                 WHERE b.id = one.sandbox_id AND wanted <> 'deleted')))
-             ORDER BY id FOR UPDATE
-         ) found
-         WHERE found.id = s.id",
-    )
-    .bind(stopped)
-    .execute(change)
-    .await?;
-    Ok(())
 }
 
 /// Finds a machine, if this person may use it. During a change, ask on its own

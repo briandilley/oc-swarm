@@ -5,11 +5,11 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    access::stop_without_access,
     audit::{Action, Entry, listed, sentences},
     hosts::{Hosts, Saved, deleted_sandboxes},
     identity::{SignedIn, lock_administrators},
     name::{Name, name_taken},
+    stops::stop_without_access,
     token::Token,
 };
 

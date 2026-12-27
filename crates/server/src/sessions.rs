@@ -20,6 +20,7 @@ use crate::{
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes, delete_in},
+    stops::{Because, stop_one},
 };
 
 /// What an agent daemon may use.
@@ -116,7 +117,7 @@ struct Row {
     helping: bool,
     lost: bool,
     stopping: bool,
-    stopped_because: Option<String>,
+    stopped_because: Option<Because>,
     usable: bool,
     waiting: bool,
     sent: bool,
@@ -173,21 +174,21 @@ impl Row {
         if self.ai_connection_id.is_none() {
             return Some(NO_CONNECTION.into());
         }
-        let (why, next) = match self.stopped_because.as_deref()? {
-            "access" => (
+        let (why, next) = match self.stopped_because? {
+            Because::Access => (
                 "The agent stopped because you lost access to its machine.",
                 "You have it again, so send a prompt to continue.",
             ),
-            "revoked" => (
+            Because::Revoked => (
                 "The agent stopped because an administrator disconnected its machine.",
                 "It is connected again, so send a prompt to continue.",
             ),
-            "restart" => (
+            Because::Restart => (
                 "The agent was interrupted and had to be started again. Nothing it was doing goes \
                  on by itself.",
                 "Send a prompt to continue.",
             ),
-            _ => (
+            Because::Outage => (
                 "The agent stopped because its machine lost contact with the server or restarted.",
                 "Send a prompt to continue.",
             ),
@@ -1103,16 +1104,7 @@ async fn stop_in(
     .bind(not_cloned)
     .execute(&mut *change)
     .await?;
-    // Unless its agent daemon can't be doing anything, such as before the first prompt.
-    sqlx::query(
-        "UPDATE sessions s SET stopping = stopping OR working OR helping
-             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
-             OR id IN (SELECT id FROM open_sessions)
-         WHERE id = $1",
-    )
-    .bind(id)
-    .execute(&mut *change)
-    .await?;
+    stop_one(change, id).await?;
     Ok(dropped)
 }
 

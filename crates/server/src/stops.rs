@@ -1,0 +1,166 @@
+//! Every change that has agents stop, and the sandboxes that the swarm stops with them.
+//!
+//! A session keeps `stopping` until its agent daemon confirms it. If there is more than one
+//! reason, its owner reads the one that says most about what they can do next:
+//!
+//! - A host that ended everything itself knows best, so its reason replaces any other.
+//! - Losing access doesn't replace a reason that is there already.
+//! - A daemon that started again only counts if nothing else stopped the agent.
+//! - Owners know that they stopped it themselves, so that adds no reason and keeps an old one.
+//! - A session without its machine has ended, which says more than any of these.
+//!
+//! A new prompt takes the reason away, because the agent goes on.
+
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+/// Why the swarm stopped an agent or a sandbox, if its owner didn't.
+#[derive(Clone, Copy, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum Because {
+    /// The owner may not use the machine any more.
+    Access,
+    /// An administrator disconnected the host.
+    Revoked,
+    /// The host was without the server for too long, or restarted.
+    Outage,
+    /// The agent daemon started again. Doesn't happen to sandboxes.
+    Restart,
+}
+
+/// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
+/// agents that lost their machine or sandbox. Without this, an agent would go on asking its
+/// AI service while its daemon runs for another session.
+/// Call this with every change that takes access away, then [`crate::hosts::Hosts::sync_all`].
+/// It also runs before a host gets its list, in case two changes just missed each other.
+pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> {
+    let stopped: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $1,
+             reported = NULL, problem = ''
+         WHERE id IN (
+             SELECT id FROM sandboxes s WHERE wanted = 'running' AND NOT EXISTS (
+                 SELECT 1 FROM runners r
+                 WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+             ORDER BY id FOR UPDATE)
+         RETURNING id",
+    )
+    .bind(Because::Access)
+    .fetch_all(&mut *change)
+    .await?;
+    sqlx::query(
+        "UPDATE sessions s SET working = false, helping = false, stopping = true,
+             stopped_because = CASE WHEN unfinished THEN coalesce(stopped_because, $2)
+                 ELSE stopped_because END
+         FROM (
+             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished
+             FROM sessions one
+             WHERE NOT stopping AND NOT lost AND agent_id IS NOT NULL
+                 AND (sandbox_id = ANY($1) AND id IN (SELECT id FROM open_sessions)
+                     OR id IN (SELECT id FROM working_sessions)
+                         AND (NOT EXISTS (
+                                 SELECT 1 FROM runners r
+                                 WHERE r.machine_id = one.machine_id AND r.user_id = one.owner_id)
+                             OR NOT EXISTS (
+                                 SELECT 1 FROM sandboxes b
+                                 WHERE b.id = one.sandbox_id AND wanted <> 'deleted')))
+             ORDER BY id FOR UPDATE
+         ) found
+         WHERE found.id = s.id",
+    )
+    .bind(stopped)
+    .bind(Because::Access)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// For a host that has stopped everything itself, or is about to.
+pub async fn stop_all_on(
+    change: &mut PgConnection,
+    host: Uuid,
+    because: Because,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $2,
+             reported = NULL, problem = ''
+         WHERE id IN (
+             SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
+             WHERE host_id = $1 AND wanted = 'running' ORDER BY s.id FOR UPDATE OF s)",
+    )
+    .bind(host)
+    .bind(because)
+    .execute(&mut *change)
+    .await?;
+    // Their agents wait for another prompt too, instead of starting again. Those that were
+    // working have to hear that, and still have to say what they did in the meantime.
+    sqlx::query(
+        "UPDATE sessions s SET working = false, helping = false,
+             stopping = stopping OR unfinished,
+             stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
+             active_at = least(active_at, now() - interval '1 day')
+         FROM (
+             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions
+             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost
+             ORDER BY id FOR UPDATE
+         ) found
+         WHERE found.id = s.id",
+    )
+    .bind(host)
+    .bind(because)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// For a machine that is about to be removed, whose sandboxes go with it. Also stops agents
+/// that seem idle, because a command in the background may wake them.
+pub async fn stop_on_machine(change: &mut PgConnection, machine: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions SET stopping = true WHERE id IN (
+             SELECT id FROM sessions
+             WHERE machine_id = $1 AND id IN (SELECT id FROM open_sessions)
+             ORDER BY id FOR UPDATE)",
+    )
+    .bind(machine)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// For the owner of a session, which is locked. Does nothing if its agent daemon can't be
+/// doing anything, such as before the first prompt.
+pub async fn stop_one(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions s SET stopping = stopping OR working OR helping
+             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
+             OR id IN (SELECT id FROM open_sessions)
+         WHERE id = $1",
+    )
+    .bind(session)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
+/// For a session that an agent daemon ended by itself when it started again. So there is
+/// nothing left to stop.
+pub async fn stopped_by_restart(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions SET working = false, helping = false, stopped_because = $2
+         WHERE id = $1 AND NOT stopping AND stopped_because IS NULL",
+    )
+    .bind(session)
+    .bind(Because::Restart)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// An agent daemon has confirmed it, and the server has everything that happened before.
+pub async fn has_stopped(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sessions SET stopping = false WHERE id = $1")
+        .bind(session)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

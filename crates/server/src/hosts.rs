@@ -24,6 +24,7 @@ use crate::{
     identity::SignedIn,
     limits::Limits,
     name::{Name, name_taken},
+    stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
 };
 
@@ -787,16 +788,7 @@ impl Hosts {
         };
         let users = access::holders(&mut change, id).await?;
         let sandboxes = deleted_sandboxes(&mut change, id).await?;
-        // Also those that seem idle, because a command in the background may wake them.
-        sqlx::query(
-            "UPDATE sessions SET stopping = true WHERE id IN (
-                 SELECT id FROM sessions
-                 WHERE machine_id = $1 AND id IN (SELECT id FROM open_sessions)
-                 ORDER BY id FOR UPDATE)",
-        )
-        .bind(id)
-        .execute(&mut *change)
-        .await?;
+        stop_on_machine(&mut change, id).await?;
         sqlx::query("DELETE FROM machines WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -807,7 +799,7 @@ impl Hosts {
             .detail(&sentences([listed("Used by", &users), sandboxes]))
             .record(&mut *change)
             .await?;
-        access::stop_without_access(&mut change).await?;
+        stop_without_access(&mut change).await?;
         change.commit().await?;
         self.sync(machine.host_id);
         Ok(())
@@ -933,7 +925,7 @@ impl Hosts {
         .bind(id)
         .execute(&mut *change)
         .await?;
-        stop_all_on(&mut change, id, "revoked").await?;
+        stop_all_on(&mut change, id, Because::Revoked).await?;
         Entry::new(Action::HostRevoked)
             .by(&by.username)
             .about(&name)
@@ -1012,44 +1004,6 @@ impl Hosts {
         entry.record(&mut *change).await?;
         change.commit().await
     }
-}
-
-/// For a host that has stopped them itself, or is about to.
-async fn stop_all_on(
-    change: &mut PgConnection,
-    host: Uuid,
-    because: &'static str,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $2,
-             reported = NULL, problem = ''
-         WHERE id IN (
-             SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
-             WHERE host_id = $1 AND wanted = 'running' ORDER BY s.id FOR UPDATE OF s)",
-    )
-    .bind(host)
-    .bind(because)
-    .execute(&mut *change)
-    .await?;
-    // Their agents wait for another prompt too, instead of starting again. Those that were
-    // working have to hear that, and still have to say what they did in the meantime.
-    sqlx::query(
-        "UPDATE sessions s SET working = false, helping = false,
-             stopping = stopping OR unfinished,
-             stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
-             active_at = least(active_at, now() - interval '1 day')
-         FROM (
-             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions
-             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost
-             ORDER BY id FOR UPDATE
-         ) found
-         WHERE found.id = s.id",
-    )
-    .bind(host)
-    .bind(because)
-    .execute(change)
-    .await?;
-    Ok(())
 }
 
 async fn save_limits(
@@ -1188,7 +1142,7 @@ async fn admit_known(
         },
     };
     if hello.locked {
-        stop_all_on(change, id, "outage").await?;
+        stop_all_on(change, id, Because::Outage).await?;
     }
     // Until the server has caught up, their daemons have to run, and no key is forgotten.
     sqlx::query(

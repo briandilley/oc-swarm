@@ -23,7 +23,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{ai::AiConnections, hosts::Hosts, providers::Service, redact::Keys};
+use crate::{ai::AiConnections, hosts::Hosts, providers::Service, redact::Keys, stops};
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Daemons say something every 5 seconds.
@@ -534,13 +534,7 @@ impl Inner {
             (None, "restarted") => {
                 // It takes new prompts from now on.
                 followed.more.notify_one();
-                sqlx::query(
-                    "UPDATE sessions SET working = false, helping = false, stopped_because = 'restart'
-                     WHERE id = $1 AND NOT stopping AND stopped_because IS NULL",
-                )
-                .bind(session)
-                .execute(&self.pool)
-                .await?;
+                stops::stopped_by_restart(&self.pool, session).await?;
                 Vec::new()
             }
             (None, "lost") => {
@@ -798,10 +792,7 @@ impl Inner {
         if last > one.last {
             return Ok(false);
         }
-        sqlx::query("UPDATE sessions SET stopping = false WHERE id = $1")
-            .bind(one.id)
-            .execute(&self.pool)
-            .await?;
+        stops::has_stopped(&self.pool, one.id).await?;
         lock(&followed.stopped).remove(&one.id);
         Ok(true)
     }

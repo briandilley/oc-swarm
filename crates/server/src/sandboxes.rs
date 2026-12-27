@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    access::{Access, stop_without_access, usable_machine},
+    access::{Access, usable_machine},
     agents,
     audit::{Action, Entry},
     hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host_of_machine},
@@ -20,6 +20,7 @@ use crate::{
     limits::{Capacity, Limits},
     name::Name,
     people::lock_owner,
+    stops::{Because, stop_without_access},
 };
 
 #[derive(Clone)]
@@ -95,7 +96,7 @@ struct Row {
     reported: Option<String>,
     problem: String,
     has_run: bool,
-    stopped_because: Option<String>,
+    stopped_because: Option<Because>,
 }
 
 const SANDBOX: &str = "SELECT s.*, host_id FROM sandboxes s JOIN machines m ON m.id = machine_id";
@@ -112,10 +113,12 @@ impl Row {
             (_, Some("stopped")) => State::Stopped,
             _ => State::Stopping,
         };
-        let stopped_because = row.stopped_because.map(|reason| match reason.as_str() {
-            "access" => "It was stopped because you lost access to its machine.",
-            "revoked" => "It was stopped because an administrator disconnected its machine.",
-            _ => "It was stopped because its machine lost contact with the server or restarted.",
+        let stopped_because = row.stopped_because.map(|reason| match reason {
+            Because::Access => "It was stopped because you lost access to its machine.",
+            Because::Revoked => "It was stopped because an administrator disconnected its machine.",
+            Because::Outage | Because::Restart => {
+                "It was stopped because its machine lost contact with the server or restarted."
+            }
         });
         let reported = hosts.reported(row.host_id);
         let reported = reported.and_then(|mut all| all.remove(&row.id));
