@@ -17,6 +17,8 @@ _Avoid_: Session
 **Device code**: A short code that a **Device** shows and its **User** enters in a browser to approve it. It works once, for ten minutes.
 _Avoid_: Host code
 
+**Fingerprint**: What **Hosts** and **Devices** recognize a server by if it made its certificate itself. It belongs to the certificate's key, so it stays the same when the certificate or the address changes.
+
 **Sign-in link**: A private, one-time link where a **User** chooses a password. An **Administrator** creates it to invite someone or replace a forgotten password. The server prints the first one, which sets up the installation.
 _Avoid_: Invitation
 

@@ -67,6 +67,26 @@ Agents work the same way with containers and virtual machines, and so do the pag
 OpenCode. The agent daemon itself always runs in a container next to them. Both kinds of
 sandboxes and the daemons count toward the same limits of their host.
 
+## How others reach the server
+
+After `deploy/start`, the server is open to the local network with HTTPS, on one port. It is the
+only part that others can connect to. The database stays on a network of its own inside Docker,
+and hosts open no ports.
+
+1. `deploy/start` makes the certificate's key once, and tells the server the computer's names and
+   addresses. The server makes a certificate for them, and a new one every two years.
+2. Browsers warn once. The first administrator still needs the setup link from the terminal.
+3. A host gets the server's fingerprint in its join command, and a person compares it once in
+   OpenCode. It belongs to the key, so it stays the same when the certificate or the address
+   changes. Before a host or OpenCode sends anything, the server has to prove that it has the key.
+4. Plain HTTP only leads to HTTPS. None of it reaches the rest of the server.
+5. Wrong passwords have to wait longer each time, up to a minute, whoever tries. Links, codes for
+   hosts and tokens are too long to guess. Codes for devices only work for someone signed in.
+
+`SWARM_OPEN_TO=computer` limits all this to the server's own computer, which is also how it
+starts on a computer with a public address. With `SWARM_URL`, a proxy or your own certificate
+takes the place of ours, and nobody needs a fingerprint.
+
 ## How a prompt travels
 
 1. The server saves the prompt, and tells the worker which sandbox and agent daemon it
@@ -264,6 +284,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
+- [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
 
 ## First version
 

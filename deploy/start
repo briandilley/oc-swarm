@@ -1,10 +1,24 @@
 #!/bin/sh
 # Starts the server and its database, then waits until they are ready.
-# Pass --build after updating the source.
+# Pass --build after updating the source. Settings are in the environment or in .env here.
 set -eu
 cd "$(dirname "$0")"
 
-for secret in database-password encryption-key; do
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Compose reads .env by itself, and this script needs some of it too.
+setting() {
+  eval "value=\${$1-}"
+  if [ -z "$value" ] && [ -f .env ]; then
+    value=$(sed -n "s/^$1=//p" .env | tail -n 1 | tr -d "\"'\r")
+  fi
+  echo "$value"
+}
+
+for secret in database-password encryption-key certificate-key; do
   file=secrets/$secret
   if [ ! -s "$file" ]; then
     mkdir -p -m 700 secrets
@@ -14,25 +28,145 @@ for secret in database-password encryption-key; do
   fi
 done
 
-docker compose -p oc-swarm up -d "$@"
+# The names that other computers may know this one by. The server can't see them from inside
+# its container.
+names() {
+  name=$(scutil --get LocalHostName 2>/dev/null || hostname)
+  echo localhost
+  echo "${name%%.*}"
+  echo "${name%%.*}.local"
+  echo "$name"
+}
 
-url="http://localhost:${SWARM_PORT:-8080}"
+# Its IPv4 addresses on networks, the usual one first. The server isn't reachable over IPv6,
+# where most computers have a public address.
+addresses() {
+  if command -v ip >/dev/null; then
+    ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+    # Without the networks of containers and virtual machines.
+    ip -4 -o addr show scope global | awk '$2 !~ /^(docker|br-|veth|virbr|podman|cni|lxc)/ { print $4 }'
+  else
+    usual=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')
+    [ -z "$usual" ] || ifconfig "$usual" | awk '$1 == "inet" { print $2 }'
+    ifconfig | awk '/^[a-z]/ { name = $1 } $1 == "inet" && name !~ /^(lo|bridge|vmenet)/ { print $2 }'
+  fi | sed 's|/.*||' | grep -v '^169\.254\.' | awk '!seen[$0]++'
+}
+
+# Home networks, providers' shared addresses and VPNs use these.
+is_private() {
+  case $1 in
+    10.* | 192.168.*) ;;
+    172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) ;;
+    100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) ;;
+    *) return 1 ;;
+  esac
+}
+
+port=$(setting SWARM_PORT)
+port=${port:-8080}
+url=$(setting SWARM_URL)
+open_to=$(setting SWARM_OPEN_TO)
+certificate=$(setting SWARM_TLS_CERT)
+key=$(setting SWARM_TLS_KEY)
+files="-f compose.yaml"
+note=
+
+case $open_to in
+  "" | network | computer) ;;
+  *) fail "Set SWARM_OPEN_TO to network or computer." ;;
+esac
+
+all=$(addresses)
+for address in $all; do
+  if [ -z "$open_to" ] && ! is_private "$address"; then
+    open_to=computer
+    note="This computer has a public address, $address. So that nobody on the internet reaches the
+server by accident, only this computer can open it. Docker can bypass the computer's
+firewall. To open it anyway, put SWARM_OPEN_TO=network in deploy/.env and start again."
+  fi
+done
+if [ -z "$open_to" ] && [ -z "$all" ]; then
+  open_to=computer
+  note="This computer isn't in a network. Start again once it is, to open the server to others."
+fi
+
+if [ -n "$certificate$key" ]; then
+  [ -n "$certificate" ] && [ -n "$key" ] || fail "Set both SWARM_TLS_CERT and SWARM_TLS_KEY."
+  case $url in
+    https://*) ;;
+    *) fail "Set SWARM_URL to the https:// address that your certificate is for." ;;
+  esac
+  # Into the same files, so that a running server notices a renewed certificate.
+  cat "$certificate" > secrets/tls-certificate
+  cat "$key" > secrets/tls-key
+  chmod 644 secrets/tls-certificate secrets/tls-key
+  files="$files -f own-certificate.yaml"
+  local=https://localhost:$port
+elif [ -n "$url" ]; then
+  [ "$open_to" != network ] || fail \
+    "With SWARM_URL, a proxy on this computer has to offer HTTPS. To open the server itself to the
+network, remove SWARM_URL or set SWARM_TLS_CERT and SWARM_TLS_KEY too."
+  open_to=computer note=
+  local=http://localhost:$port
+else
+  SWARM_CERTIFICATE_NAMES=$({ names; echo 127.0.0.1; echo "$all"; } | tr '[:upper:]' '[:lower:]' |
+    grep -E '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' | awk '!seen[$0]++' | paste -sd, -)
+  export SWARM_CERTIFICATE_NAMES
+  if [ "$open_to" = computer ]; then
+    url=http://localhost:$port
+  else
+    [ -n "$all" ] || fail "This computer isn't in a network, so nobody else can reach it."
+    url=https://$(echo "$all" | head -n 1):$port
+  fi
+  local=https://localhost:$port
+fi
+SWARM_PUBLISH=127.0.0.1
+[ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0
+export SWARM_PUBLISH SWARM_URL="$url"
+
+compose() {
+  # shellcheck disable=SC2086 # Several words on purpose.
+  docker compose -p oc-swarm $files "$@"
+}
+
+# Only asks this computer, and sends nothing that is secret.
+ask() {
+  curl -fsSk --noproxy localhost "$local$1" 2>/dev/null
+}
+
 wait_until_ready() {
   tries=0
-  until curl -fsS -o /dev/null "$url/ready" 2>/dev/null; do
+  until ask /ready >/dev/null; do
     tries=$((tries + 1))
-    if [ "$tries" -ge 60 ]; then
-      echo "The server isn't ready. See: docker compose -p oc-swarm -f deploy/compose.yaml logs" >&2
-      exit 1
-    fi
+    [ "$tries" -lt 60 ] ||
+      fail "The server isn't ready. See: docker compose -p oc-swarm -f deploy/compose.yaml logs"
     sleep 1
   done
 }
+
+compose up -d "$@"
 wait_until_ready
-if curl -fsS "$url/sign-in" | grep -q "set up yet"; then
-  # An earlier link may have expired, and restarting makes a new one.
-  docker compose -p oc-swarm restart server
-  wait_until_ready
-  docker compose -p oc-swarm logs --no-log-prefix server | grep -B3 "/setup/" | tail -n 4
+status=$(ask /api/status)
+case $status in
+  *'"setUp":false'*)
+    # An earlier link may have expired, and restarting makes a new one.
+    compose restart server
+    wait_until_ready
+    compose logs --no-log-prefix server | grep -B3 "/setup/" | tail -n 4
+    ;;
+esac
+
+echo "OpenCode Swarm is ready at ${url%/}"
+fingerprint=$(echo "$status" | sed -n 's/.*"fingerprint":"\([0-9a-f]*\)".*/\1/p')
+if [ -n "$fingerprint" ] && [ "$open_to" != computer ]; then
+  echo
+  echo "Open it on any device in the same network. Browsers warn once that they don't know its"
+  echo "certificate, because the server made it itself. OpenCode shows this fingerprint when you"
+  echo "connect it. Compare them:"
+  echo
+  echo "  $fingerprint" | sed 's/[0-9a-f]\{4\}/& /g'
 fi
-echo "OpenCode Swarm is ready at $url"
+if [ -n "$note" ]; then
+  echo
+  echo "$note"
+fi

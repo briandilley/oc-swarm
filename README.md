@@ -30,11 +30,44 @@ and waits until both are ready:
 ```
 
 The first time, it also prints a link for creating the administrator. The link
-works once, for one hour.
+works once, for one hour. Open it on any device in the same network, such as your phone.
 
-The server is at `http://localhost:8080`, and only this computer can reach it.
-Set `SWARM_PORT` to use another port. After updating the source, run
-`./deploy/start --build`.
+Browsers warn that they don't know the server's certificate, because the server made it
+itself. Go on if this is your own network. Some browsers ask again from time to time.
+Connections are encrypted, and `http://` addresses only lead to the `https://` one.
+
+After updating the source, run `./deploy/start --build`. Run `./deploy/start` again when the
+computer has another address or name. Better, give it a fixed address in your router's
+settings, so that hosts and people still find it. The computer's name with `.local`, such as
+`https://home-server.local:8080`, also works on many networks.
+
+### Settings
+
+Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
+
+| Setting | What it does |
+| --- | --- |
+| `SWARM_OPEN_TO=computer` | Only this computer can open the server, at `http://localhost:8080` |
+| `SWARM_OPEN_TO=network` | Opens it to the network even if the computer has a public address |
+| `SWARM_PORT=9000` | Uses another port |
+| `SWARM_URL=https://swarm.example` | The address people use, if you have a domain of your own |
+| `SWARM_TLS_CERT=/path/to/cert.pem` | Your own certificate for that domain, with all certificates it needs |
+| `SWARM_TLS_KEY=/path/to/key.pem` | The key of your certificate |
+
+If the computer has a public address, `./deploy/start` says so and only this computer can
+open the server until you choose. Docker's open ports can bypass the computer's firewall. A
+rented server often has a public address that it can't see itself. Set `SWARM_OPEN_TO=computer`
+there, unless everyone on the internet may reach the sign-in page.
+
+**With a domain, browsers don't warn.** Set `SWARM_URL` and your certificate as above, and run
+`./deploy/start` after each renewal. The server uses the new one within an hour. Or put an HTTPS
+proxy on the same computer and set only `SWARM_URL`. The server then stays at
+`http://localhost:8080` for the proxy. If you change to a domain later, join hosts again with a
+new code from their page, and connect OpenCode again.
+
+If you run `swarm-server` without Compose, `swarm-server --help` lists its settings.
+
+### Keys to keep
 
 **Back up `deploy/secrets/encryption-key`, and keep it apart from database backups.** It
 protects the AI keys people save. Without it they can't be read, not even by you,
@@ -45,10 +78,9 @@ saved AI connections so the server can use a new one:
 docker compose -p oc-swarm -f deploy/compose.yaml run --rm server --replace-encryption-key
 ```
 
-To let other computers connect, put an HTTPS proxy in front and set `SWARM_URL` to
-the address people will use, such as `https://swarm.example`. If you run
-`swarm-server` without Compose, it can serve HTTPS itself. Set `SWARM_TLS_CERT` and
-`SWARM_TLS_KEY` to the certificate files.
+Hosts and OpenCode recognize the server by `deploy/secrets/certificate-key`, so keep a backup
+of that too. Whoever has it can pretend to be your server. Without it, they all have to join
+again.
 
 ## Add a host
 
@@ -61,12 +93,14 @@ join:
 ./crates/helper/build
 (cd agent && npm ci && npm run build)
 cargo build --release -p swarm-worker
-sudo ./target/release/swarm-worker join https://swarm.example
+sudo ./target/release/swarm-worker join https://192.168.1.20:8080 --fingerprint 3f9a…
 sudo ./target/release/swarm-worker run
 ```
 
-It asks for the code. `run` keeps the host connected and opens no ports. If the
-server's certificate comes from your own authority, add `--ca-file` to `join`.
+The page shows the whole `join` command for your server. It asks for the code. The fingerprint
+says how to recognize the server, and the host never connects to another one. `run` keeps the
+host connected and opens no ports. If you use a certificate from your own authority, add
+`--ca-file` to `join` instead.
 
 The host also needs Docker for running sandboxes. Add a machine to the host, choose
 who can use it, and set up its sandboxes with an image such as `debian:stable`.
@@ -184,9 +218,13 @@ Nothing has to be built. Add the full path of its `plugin` folder to
 }
 ```
 
-Run `opencode` as usual, then `/swarm`. Enter the server's address, open the page it
-shows in your browser and type in the code. `/swarm` then lists your remote sessions with
-their state, next to the local session you have open.
+Run `opencode` as usual, then `/swarm`. Enter the server's address. If the server made its own
+certificate, OpenCode shows a fingerprint. Compare it with the one that `./deploy/start` printed,
+or the one on the server's page in a browser where you're signed in, and type `yes` if they're
+the same. From then on, OpenCode sends nothing to any other server at that address.
+
+Then open the page it shows in your browser and type in the code. `/swarm` lists your remote
+sessions with their state, next to the local session you have open.
 
 `/swarm-new` starts a remote session. Choose a machine, an AI connection and a model, then
 type what the agent should do. Its reply and the tools it uses appear as they happen. Press
@@ -254,7 +292,7 @@ and tests. Tests of virtual machines only run on Linux with QEMU and `/dev/kvm`.
 twice there. To run one of them with virtual machines yourself, set `SWARM_TEST_BACKEND=qemu`.
 
 The web pages are in `web/`. To see changes as you make them, start the server
-with `./deploy/start`, then run `npm install` and `npm run dev` there.
+with `./deploy/start`, then run `npm install` and `npm run dev` there, and use Chrome or Firefox.
 
 ## Explore the design
 

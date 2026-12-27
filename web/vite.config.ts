@@ -13,6 +13,7 @@ export default defineConfig({
     // The plugin has the parts that both use.
     fs: { allow: [".", "../plugin/src"] },
     // `npm run dev` uses a server started with ./deploy/start.
-    proxy: { "/api": "http://localhost:8080" },
+    // That made its certificate itself, and is on this computer.
+    proxy: { "/api": { target: "https://localhost:8080", secure: false } },
   },
 })

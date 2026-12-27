@@ -1,0 +1,13 @@
+# Added by ./start if you have a certificate of your own.
+services:
+  server:
+    environment:
+      SWARM_TLS_CERT: /run/secrets/tls-certificate
+      SWARM_TLS_KEY: /run/secrets/tls-key
+    secrets: [tls-certificate, tls-key]
+
+secrets:
+  tls-certificate:
+    file: ./secrets/tls-certificate
+  tls-key:
+    file: ./secrets/tls-key
