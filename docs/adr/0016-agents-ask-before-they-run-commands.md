@@ -1,13 +1,13 @@
 # Agents ask before they run commands
 
-Agents read and change files in their sandbox without asking, because the sandbox keeps
+Agents read and change files in their session's folder without asking, because the sandbox keeps
 that apart and the owner can review it later. Commands ask first, because they can also
 send files elsewhere or use what the sandbox may reach. Everything else is refused.
 
 OpenCode's own permission system does the asking. "Allow for this session" adds the rules
 that OpenCode suggests to that session. We don't use OpenCode's "always", which is saved
-for a project: all sandboxes use the folder `/workspace`, so OpenCode sees one project, and
-an answer in one session would count in all others.
+for a project: all sessions with a sandbox of their own use the folder `/workspace`, so
+OpenCode sees one project, and an answer in one session would count in all others.
 
 ## Consequences
 

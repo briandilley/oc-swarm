@@ -90,7 +90,12 @@ _Avoid_: Host
 
 **Persistent sandbox**: A **Sandbox** whose local state is retained for later use across stops and starts.
 
-**Shared sandbox**: A **Sandbox** that one **User** explicitly makes available to multiple **Agents** of their own, with common files, processes, and permissions.
+**Personal sandbox**: The long-lived **Sandbox** that a **User** has on a **Machine** after they set it up. Their **Sessions** there share its files, tools and sign-ins, and each works in its own **Session folder**.
+_Avoid_: Shared sandbox, home
+
+**Set up**: What a **User** does once with a **Machine** to get their **Personal sandbox** there. OpenCode only offers **Machines** that are set up.
+
+**Reset**: Replacing a **Personal sandbox** with a new, empty one. **Sessions** that used the old one stay readable, but can't go on.
 
 **Private preview**: An authenticated browser view of a web service in a **Sandbox**, accessible only to its owner.
 
@@ -110,11 +115,13 @@ _Avoid_: Host
 
 **Approval**: The answer of a **Session**'s owner to something its **Agent** asks before it acts. It counts once or for the rest of the **Session**.
 
-**Repository**: The Git repository that a **Session** can start from. Its **Sandbox** clones it before the **Agent** begins.
+**Repository**: The Git repository that a **Session** can start from. The **Sandbox** clones it into the **Session folder** before the **Agent** begins.
 
 **Repository guidance**: The `AGENTS.md` and skills in a **Session**'s **Starting point**. They tell its **Agent** how to work, but can't run anything or change its permissions.
 
 **Starting point**: How the files in a **Session**'s workspace were before its **Agent** did anything, such as a fresh clone of a **Repository** or an empty folder. The changes that a person reviews are the differences from it.
+
+**Session folder**: The folder in a **Personal sandbox** where one **Session** works, with its own copy of the code. It keeps work apart, but doesn't protect it from other **Sessions** there.
 
 **Session transcript**: The record of prompts, replies, and tool output in a **Session**. The **Host** has the original and the server a copy, which only the **Session**'s owner can read or delete.
 
@@ -155,7 +162,8 @@ _Avoid_: Sub-agent, helper
 - A **Host worker** manages one **Agent daemon** for each **User** active on its **Host**.
 - A **Machine** has one operating system and uses one **Sandbox backend**. The **User** selects the **Machine** based on its **Machine capabilities**.
 - One **Environment** can create many **Sandboxes**. Each **Sandbox** belongs to one **Machine**.
-- Each **Sandbox** belongs to one **User**. Sharing determines who sees live edits; persistence determines what survives a stop.
+- Each **Sandbox** belongs to one **User**. Persistence determines what survives a stop.
+- A **User** has one **Personal sandbox** on each **Machine** that they set up, and may have more later. A **Session** works in one of them, or in a new **Sandbox** of its own for code that the **User** doesn't trust.
 - A running **Sandbox** can have zero or more active **Agents**. A **Session** reconnect does not create another **Sandbox** or **Agent**.
 - A **Task grant** applies to one **Task**, even when the initiating **User** is an **Administrator**.
 - Each **Sub-agent**'s **Task grants** must fit within the approved **Delegation plan**.

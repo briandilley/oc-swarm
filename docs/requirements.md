@@ -164,10 +164,20 @@ using OpenCode on personal computers and a shared pool of machines. See the
   Show the effective window before launch and the deletion deadline after
   stopping. After access is rechecked, the owner can recover files or explicitly
   restart. Delete unrecovered workspaces when the window expires.
-- Give concurrent agents separate sandboxes by default. Let a user explicitly
-  share a sandbox among their own agents with the same permissions. They
-  share files and processes and can see unfinished edits. Sharing a machine
-  or selecting the same environment does not share a sandbox.
+- Give each user one long-lived personal sandbox on each machine that they set
+  up. All of their sessions there use it, so they sign in to tools and install
+  them only once. Each session gets a folder of its own with its own copy of the
+  code. See [ADR 0024](adr/0024-one-personal-sandbox-per-machine.md).
+- Folders in a sandbox keep work apart, but don't protect it. Say so where
+  people start a session. File tools ask before they leave the session's folder.
+- Let the user start a session in a new sandbox of its own, for code that they
+  don't trust.
+- Users set up a machine once on the web page. OpenCode only offers machines
+  that are set up, and opens the web page if there are none or a new one.
+- Before a user resets their personal sandbox, show the sessions that use it and
+  their uncommitted and unpushed work. Those sessions stay readable.
+- The machine sets the size of its sandboxes. Users of different machines, and
+  different users, never share a sandbox.
 
 ### Sandbox files
 
@@ -480,8 +490,6 @@ user trust, aggregate-only owner visibility, and trust after ownership changes.
 
 - How do people see Claude Code's sign-in in their agent daemon without the platform
   recording it?
-- How should shared sandboxes handle concurrent Git changes, cancellation
-  of one task, and cleanup after the last agent stops?
 - How should an approved plan respond if a Git host expands an attached
   credential's scope after approval?
 - Which workflows must work without internet access?

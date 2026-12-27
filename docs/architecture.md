@@ -17,10 +17,10 @@ flowchart TB
     worker["Host worker<br/>Rust, privileged"]
     alex["Alex's agent daemon<br/>TypeScript + OpenCode SDK"]
     riley["Riley's agent daemon"]
-    subgraph s1["Alex's sandbox"]
-      h1["Sandbox helper<br/>Rust"] --- code["Project code"]
+    subgraph s1["Alex's personal sandbox"]
+      h1["Sandbox helper<br/>Rust"] --- code["One folder for each session"]
     end
-    s2["Riley's sandbox"]
+    s2["Riley's personal sandbox"]
   end
   provider["AI provider"]
   plugin -->|outbound| server
@@ -87,6 +87,38 @@ and hosts open no ports.
 starts on a computer with a public address. With `SWARM_URL`, a proxy or your own certificate
 takes the place of ours, and nobody needs a fingerprint.
 
+## Where sessions work
+
+```mermaid
+flowchart TB
+  subgraph machine["Machine"]
+    subgraph personal["Alex's personal sandbox"]
+      home["Home folder: sign-ins, tools, caches"]
+      one["/workspace/ID of session 1"]
+      two["/workspace/ID of session 2"]
+    end
+    own["New sandbox of session 3,<br/>for code that Alex doesn't trust"]
+  end
+  daemon["Alex's agent daemon:<br/>AI keys, conversations"] --> one
+  daemon --> two
+  daemon --> own
+```
+
+- Alex sets up a machine once on its page, which creates the personal sandbox. Two requests at
+  once get the same one, because both wait for the lock on the host.
+- The server saves the sandbox and the folder of each session, and tells the daemon both with
+  everything it asks. The daemon finds a session's commands by the session's ID, so it never
+  ends those of another.
+- Folders don't protect anything. Everything in a sandbox runs as the same user.
+- To OpenCode, a sandbox is a workspace and each folder in it a project. Its file tools ask
+  before they leave the folder. The daemon first asks the sandbox helper where a path really
+  leads, because OpenCode doesn't look at links.
+- Starting a session or a prompt starts a stopped sandbox. If two do that at once, the second
+  finds it starting.
+- To reset, the server ends the work of all sessions in the sandbox, has the worker delete it
+  and creates a new one, all in one change. A session that started since the page showed the
+  list makes the server refuse, so that nobody loses work they weren't shown.
+
 ## How a prompt travels
 
 1. The server saves the prompt, and tells the worker which sandbox and agent daemon it
@@ -147,15 +179,18 @@ takes the place of ours, and nobody needs a fingerprint.
 
 ## How a session is deleted
 
-1. The server deletes its copy at once, has the worker delete the sandbox, and remembers
-   that the daemon still has its part.
+1. The server deletes its copy at once and remembers that the daemon still has its part. If the
+   session had a sandbox of its own, the worker deletes that. In a personal sandbox, the server
+   remembers the folder instead.
 2. When the host is connected, the server starts the daemon if needed. Before the daemon
    gets any keys, it stops the session's work and deletes it from OpenCode's database, with
    its subagents, long outputs, starting point, guidance and Claude Code's copies.
 3. The server forgets the session once the daemon confirms. If anything fails, it tries
    again, also after a restart.
-4. If the daemon has no other sessions and certainly no Claude login, the worker deletes the
-   whole daemon instead.
+4. Then the server deletes the folder through the sandbox helper, as soon as the sandbox runs.
+   Nothing of the session can write there any more.
+5. If the daemon has no other sessions and certainly no Claude login, the worker deletes the
+   whole daemon. In a personal sandbox that runs, the daemon first ends the session's commands.
 
 OpenCode's database can keep deleted text in unused parts of its file until it writes over
 them. Only the host's administrator could read that.
@@ -167,7 +202,8 @@ them. Only the host's administrator could read that.
 2. Once the sandbox runs, the server runs Git in there, through the same proxy and network
    rules as everything else. Prompts wait meanwhile.
 3. Only the server decides whether it is done. If the connection to the host or the server
-   itself is lost, the next try empties the workspace and starts over, up to five times.
+   itself is lost, the next try empties the session's folder and starts over, up to five times.
+   It only ends what the last try for the same session left.
 4. If Git fails or takes more than ten minutes, the session says why and no prompt reaches
    the agent. Its owner can try again.
 5. The daemon copies the files before the first prompt. From that copy it gives OpenCode
@@ -298,6 +334,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 
 ## Decisions
 
+- [One personal sandbox per person on each machine](adr/0024-one-personal-sandbox-per-machine.md)
 - [OpenCode runs every managed agent](adr/0002-opencode-agent-runtime.md).
   Embedding it through the SDK is a working assumption.
 - [One agent daemon per user on each host](adr/0003-one-agent-daemon-per-user.md)
