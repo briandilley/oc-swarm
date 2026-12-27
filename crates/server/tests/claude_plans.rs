@@ -696,7 +696,8 @@ async fn a_daemon_only_reaches_what_its_owner_connected() {
 async fn agents_work_on_a_machine_without_internet_access() {
     let (place, plan) = Place::signed_in().await;
     let Home { alex, riley, .. } = &place.home;
-    let network = json!({ "network": { "publicInternet": false, "destinations": [] } });
+    let network = json!({ "network": "proxy", "publicInternet": false, "destinations": [] });
+    let network = json!({ "network": network });
     done(alex.patch(&place.home.settings, network).await).await;
     let work = place.connect().await;
     for (connection, answer) in [(&plan, "Claude opus heard: Hello"), (&work, "Not Claude")] {
