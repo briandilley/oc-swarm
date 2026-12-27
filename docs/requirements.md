@@ -1,0 +1,486 @@
+# OpenCode Swarm requirements
+
+This is an open-source, multi-user platform. The first deployment is for a family
+using OpenCode on personal computers and a shared pool of machines. See the
+[glossary](../GLOSSARY.md) for terminology.
+
+## Requirements
+
+### Security and access
+
+- Give each user a separate identity. Keep personal information and configuration
+  private from other ordinary users, including in search results, error messages,
+  logs, usage reports, and agent discovery.
+- Prevent ordinary users from reading, changing, or using anyone else's files,
+  sessions, agents, credentials, AI connections, or Git connections.
+- Limit an administrator's view of another user's work to operational details,
+  logs, and session transcripts. Audit these reads and redact known secrets.
+  Transcripts can contain source snippets. Provide no separate access to the
+  user's files or private settings.
+- Administrators cannot start, resume, or retry work as another user, use another
+  user's AI or Git connections, or reveal stored credentials through the application.
+  The deployment trusts host administrators with root access.
+- Administrators may cancel a running task and suspend a user's ability to
+  start new tasks. Audit both actions and show the reason to the affected user.
+  Lifting a suspension never restarts work. Only the owner can restart it.
+- Limit agents to the workspace, connections, and tools explicitly granted
+  for each task. Even an administrator's agent cannot exercise administrative
+  permissions, switch connections without authorization, or access unrelated work.
+- The user selects an environment whose configuration determines task access,
+  including whether shell commands, tests, and install scripts can use the
+  task's Git or AI connection. A prompt such as "only run tests" does
+  not change those permissions.
+- Treat code from the internet as untrusted. Sandbox execution to prevent
+  access to the underlying host, other users' environments, and home LAN services.
+- Limit each user's CPU and memory consumption across concurrent agents on a
+  shared host. Preserve capacity for other workloads, including media and game servers.
+- Reject an environment before execution if it violates user isolation,
+  requests host filesystem or direct home LAN access, or exceeds the user's
+  resource quota. Explain the violation. Apply these checks even to
+  administrators and to previously approved plans.
+
+### Credential storage and delivery
+
+- Keep user-managed Git credentials and AI API keys encrypted in a
+  server-managed credential vault. Leave provider-managed CLI sign-ins in
+  their private machine-local profiles, including Claude Max.
+- Queued tasks using vault credentials can start while the user's device is
+  offline. At launch, recheck the user's access, approved task grants, and
+  connection validity. Release only the credentials needed for that task
+  to the authorized machine worker. The server and that worker must be trusted
+  to handle those credentials.
+- Keep vault secrets out of Git, templates, exported settings, logs, and
+  transcripts. Administrative access to the application grants no ability
+  to read them.
+- When a user disconnects a vault-managed Git or AI connection, immediately
+  block new and queued tasks that depend on it and stop running tasks with
+  access to its credential. Stop the whole sandbox if its processes share
+  that access. Preserve persistent files. Only the user can select a
+  replacement connection and restart work. Explain how to revoke the credential
+  at the provider, since vault removal cannot invalidate copies already issued.
+
+### Sandbox network access
+
+- **Machine policy:** Administrators configure each machine in Git. Default
+  to **Public internet**. Choose **Approved destinations** to restrict every
+  sandbox on that machine to the administrator's list.
+- **Environment policy:** Default to **Approved destinations**. Let the owner
+  select services such as Git hosts and package registries from the approved
+  catalog or switch to **Public internet** in the environment editor.
+- Allow outbound traffic only when **both** policies permit the destination.
+  If both use lists, allow only their intersection. Disjoint lists allow no
+  outbound destinations. A machine restriction never edits the saved environment.
+- Always isolate the host, private networks, and other sandboxes. Even when
+  both policies allow the public internet, those protections still apply.
+  Warn that unrestricted public access could let project code upload files
+  to any public server.
+- Show the effective network policy for the selected machine before launch
+  and when reviewing a delegation plan. [Compare example policies](concepts.html#network).
+
+### Machine administration and capacity
+
+- At launch, administrators define the swarm's machines centrally in Git.
+  For each machine, configure the sandbox backend policy, CPU, memory and storage
+  available to the swarm, the maximum running sandboxes, and the maximum
+  active agents. Reserve capacity for other services on the host.
+- Administrators manage groups and membership, grant or revoke the Runner
+  role per machine for users or groups, and drain or take machines offline.
+  New members inherit the group's grants.
+- Enforce the machine budget across all users and backends on the machine,
+  alongside per-user quotas. Check and reserve capacity together so concurrent
+  launches cannot take the last slot twice. Count delegated agents too.
+- Administrators set a machine storage budget and per-user storage caps on
+  each machine. Count running, stopped, locked, and recoverable workspaces
+  against both limits. Warn before either fills and block further growth at
+  the cap. Preserve existing files until normal expiry or explicit deletion.
+- Three active agents sharing a sandbox use three agent slots and one sandbox
+  slot. When the last agent finishes, an idle running sandbox still occupies
+  its slot and resource allocation. Stopping it releases compute and its slot.
+  Retained files in a stopped persistent sandbox still use storage.
+  [Try the capacity example](concepts.html#capacity).
+- When the selected machine lacks capacity, show the limiting resource in
+  OpenCode. Offer to queue the task on that machine or let the user select
+  another compatible machine. Recheck access and capacity before starting
+  queued work. Keep queued tasks on the machine the user chose.
+- Draining blocks new tasks and lets current tasks finish. Removing a grant
+  requires checking remaining direct and group grants. When a user loses the
+  last Runner grant, immediately stop their work on that machine, revoke
+  active access, and block new launches. Lock persistent sandboxes for an
+  administrator-configured period on that machine, defaulting to 30 days
+  from loss of access. Notify the user of the deadline and warn again before
+  deletion. Restoring access before expiry unlocks the files without restarting
+  work. Delete still-locked sandboxes at expiry.
+- Owners may delete their own locked workspaces without reopening them.
+  Administrators may delete a locked workspace early after explicit confirmation.
+  Audit the administrator's action and notify the owner. Deletion authority
+  grants no access to the contents.
+
+### Choosing a machine and environment
+
+- Each environment belongs to one user. The owner edits its settings.
+  Runner access to a machine grants no access to another user's environments.
+- After sign-in, show the user the machines available to them. Let the user
+  save an environment once and select any authorized, compatible machine at
+  launch. Each sandbox and its files stay on the machine where it was created.
+- List “This computer” first, then all authorized machines. Show platform,
+  capabilities, available capacity, operator, and readiness. Explain busy,
+  offline, draining, or incompatible states. Omit unauthorized machines.
+- Show each machine once. Keep sandbox backend selection in operator
+  policy. Users see capabilities and compatibility in OpenCode and web
+  settings. They do not need to select a runtime or hypervisor.
+- From the chosen machine, open “New environment” in web settings. Start with
+  a compatible template. Set a name, resources, persistence, tools, and
+  permissions, then attach connections and choose repositories to check out.
+- Users choose whether an environment creates disposable or persistent
+  sandboxes. Persistent sandboxes retain local state across stops and starts.
+- Before a user voluntarily stops a disposable sandbox, warn that teardown
+  deletes local files. Show detected uncommitted changes, untracked files,
+  and unpushed commits. Flag any inconclusive Git checks. Let the owner cancel
+  or explicitly discard the workspace. Never push automatically. This prompt
+  must not delay a security-related stop.
+- A client disconnect only detaches the client. Allow the user to reconnect
+  from another device. Keep the sandbox running through idle periods and
+  completed tasks until explicitly stopped, subject to operator limits,
+  revocation, or machine failure. Count idle sandboxes against capacity.
+- If a machine worker loses contact with the platform, block new launches
+  immediately. Stop work locally within 60 seconds of the last successful
+  authorization check, even if the machine still has internet access. This
+  bounds the delay for enforcing revocations during an outage. Preserve
+  persistent files and recheck access before allowing work to resume.
+- After a forced stop due to lost contact, release compute and retain the
+  disposable sandbox's locked workspace for a recovery window starting at
+  the stop. The environment owner chooses the duration (default 24 hours,
+  zero for immediate deletion). Apply the administrator's per-machine maximum.
+  Show the effective window before launch and the deletion deadline after
+  stopping. After access is rechecked, the owner can recover files or explicitly
+  restart. Delete unrecovered workspaces when the window expires.
+- Give concurrent agents separate sandboxes by default. Let a user explicitly
+  share a sandbox among their own agents with the same permissions. They
+  share files and processes and can see unfinished edits. Sharing a machine
+  or selecting the same environment does not share a sandbox.
+
+### Sandbox files
+
+- At launch, use Git for file exchange between the user's computer and a
+  remote sandbox. Defer direct uploads, downloads, and user-managed storage
+  volumes. A fixture that must stay out of Git needs a separately approved
+  service or must be created inside the sandbox.
+
+### Development servers and port forwarding
+
+- List detected listening ports privately for the sandbox owner in OpenCode.
+  Allow manual port entry. Detection alone never exposes a service. The
+  owner selects one port and explicitly opens a preview or starts a forward.
+- At launch, let the sandbox owner open a private browser preview from
+  OpenCode or web settings. Require platform authentication and isolate
+  preview content from the platform's settings and administrative pages.
+- Also support explicit TCP forwarding from a sandbox service to a loopback
+  port on the owner's device. Keep sandbox services off the LAN.
+- Bind approval to the original listener. When it exits, close the preview
+  or forward. Require the owner to reopen it for any replacement listener,
+  even on the same port. Hot reloads that preserve the listener can continue.
+
+### Shared local models
+
+- At launch, administrators register existing self-hosted model servers
+  using their endpoints and any required credentials. Administrators choose
+  which models to publish. The model server handles downloads, loading,
+  unloading, and hardware management.
+- Support OpenAI-compatible endpoints, Anthropic Messages-compatible
+  endpoints, and the native Ollama API at launch.
+- Refresh the list of available models for administrators. Allow manual
+  model IDs for servers without discovery. Keep newly discovered models
+  hidden from users until an administrator publishes them and grants access.
+- Grant access per published model to everyone in the installation, specific
+  users, or groups. Enforce usage limits per user. Model grants and the Runner
+  role are independent. A model server can run on a host that never joins
+  the swarm as a machine.
+- Automatically show granted models under “Shared local models” beside the
+  user's personal AI connections. Require no personal credentials or endpoint
+  setup. New grants leave existing environments unchanged. The owner chooses
+  allowed models per environment and can set one as the default.
+  [Try the model picker and simulate an outage](concepts.html#ai).
+- Show eligible shared models in OpenCode's native `/models` picker.
+  Selecting a model changes inference for the session. It leaves the agent,
+  workspace, and execution machine in place. Use the agent panel to open
+  remote sessions and the machine picker to place new work.
+- Allow the agent to use its selected shared local model through the platform
+  even when sandbox internet access is blocked. Keep the model server address
+  and credentials private. Give the sandbox no direct LAN access. Require
+  separate environment permission for shell commands, tests, or other project
+  code to make inference requests. Apply the same model grant and usage limits.
+- Administrators set a concurrent request limit per model server and may
+  set a lower limit per published model. A request needs capacity under both
+  limits. These limits count inference requests independently of agent slots.
+- At launch, allow optional per-user limits on concurrent requests and
+  requests per minute for each shared local model. Leave daily and monthly
+  token budgets out of scope.
+- Allocate free inference slots in turn among users with eligible queued requests.
+  Group all of a user's agents and scripts together. A lone user may fill
+  available slots within their limits. When another user joins the queue,
+  let active requests finish and give the newcomer the next eligible turn
+  ahead of the first user's backlog.
+- If the selected model goes offline, pause the task and preserve its
+  session and sandbox. Let the user retry or explicitly choose another
+  permitted model or connection. Never forward the prompt to a fallback
+  automatically or suggest switching to a paid API.
+
+### AI connections
+
+- Let users add and name private AI connections in personal web settings.
+  Support multiple accounts per provider and separate connections for
+  subscriptions and API keys, even on the same account.
+- Support OpenCode access to Codex models with a ChatGPT plan where permitted
+  or an OpenAI API key, Claude models with an Anthropic API key, OpenRouter
+  API keys, and additional API providers. Keep interactive Claude plan access
+  separate. Show the connection name, provider, billing method and whether
+  the connection is eligible for delegation.
+- Show the owner's saved connections automatically in OpenCode on authorized
+  machines. Reuse configuration without per-machine setup. Show when an
+  official client requires a sign-in on the selected machine.
+- Let users attach AI connections to each environment by reference. Allow
+  one optional default across personal AI connections and shared local models.
+  In OpenCode, choose one compatible, allowed connection or model per task.
+  Grant the task access only to that choice. Keep credentials out of
+  templates and exported settings.
+- When a connection reaches its limit, show the status without prompting
+  the user to switch to API billing. Let the user initiate a swap to another
+  compatible, allowed AI connection or shared local model. Replace the task's
+  previous grant. Never switch automatically.
+- Honor each provider's client restrictions. For a subscription restricted to
+  Claude Code, run the official CLI on the selected machine. Never use that
+  subscription for OpenCode's own model calls.
+
+#### Claude Max on a remote machine
+
+- OpenCode launches a private terminal for the unmodified Claude Code CLI
+  on the selected machine. The user interacts directly with Claude Code.
+  Preserve its built-in authentication choices. Each user authenticates and
+  pays the provider directly.
+- Keep a separate CLI profile for each user, AI connection, and machine.
+  Show sign-in status per machine. On first use or expiry, the user opens
+  the CLI's login URL in their own browser, authenticates with Anthropic, and
+  enters any one-time code directly in the CLI. Reuse a valid profile on
+  later visits to that machine.
+- Leave subscription credentials under Claude Code's control. Never collect,
+  copy, synchronize, or proxy its tokens. Exclude the private terminal from
+  platform recording, admin transcripts, logs, and agent context. Isolate
+  profiles from unrelated tasks and untrusted project code. A profile path
+  alone does not enforce this isolation.
+- Keep Claude Max interactive only. Exclude it from delegation plans. Managed
+  tasks using Anthropic's API run in OpenCode with an explicitly selected API
+  connection. Never fall back to API billing when a subscription expires or
+  hits a limit.
+- Treat terminal launch and profile isolation as integration work to verify.
+  If the platform cannot uphold those boundaries, block launch and explain why.
+
+Provider references: [hosted Claude Code and credential rules](https://code.claude.com/docs/en/legal-and-compliance),
+[remote login and multiple accounts](https://code.claude.com/docs/en/authentication),
+[Agent SDK restrictions](https://code.claude.com/docs/en/agent-sdk/overview#get-started),
+and [Max monthly API credits and overages](https://support.claude.com/en/articles/17154008).
+
+### OpenCode agent runtime
+
+- At launch, OpenCode runs all managed agents, including local orchestrators,
+  interactive remote agents and delegated sub-agents. Reuse OpenCode's model
+  calls, tools, session history and permission prompts. The platform enforces
+  task grants, isolation, budgets and plan approval across all entry points.
+- For cross-machine delegation, start a separate OpenCode session for the
+  sub-agent on the selected machine and link it to the originating session.
+  Apply the same rules to work requested through MCP.
+  See [ADR 0002](adr/0002-opencode-agent-runtime.md).
+
+### OpenCode client
+
+See the [OpenCode integration feasibility review](research/opencode-feasibility.md)
+for tested behavior, remaining risks and proposed validation steps.
+
+- Use OpenCode as the primary client. Let the user select a machine per task
+  inside the OpenCode CLI and other OpenCode apps. One client must support
+  both local and remote agents. Custom plugins are acceptable.
+- Target two installs on the user's device: standard OpenCode and our plugin.
+  After connecting to the self-hosted platform and completing setup, the
+  user should launch OpenCode normally. Bundle and manage any required
+  companion with the plugin. Require no separate service installation,
+  manual process startup, port configuration or `--server` flag from the user.
+- Prefer a standard, unmodified OpenCode installation. Use supported
+  configuration, plugins and public APIs wherever possible. If a required
+  workflow appears to need a fork or custom build, document the gap and
+  discuss alternatives with the user before committing to that approach.
+- A plugin or launcher may start a local companion service on demand to
+  present local and remote sessions through one endpoint. Keep local work
+  on the user's device. Remote tasks must continue when the client or
+  companion disconnects. Running the companion does not enroll the device
+  as a swarm machine.
+- Start setup in OpenCode. Its machine picker and setup commands open
+  self-hosted web settings for sign-in, accounts, permissions, and environment
+  editing. Return to OpenCode to launch work.
+- Launch with both interactive remote sessions and delegation. Users must be
+  able to switch between local and remote sessions in one running OpenCode
+  client. Opening a second client in another terminal tab or window does
+  not satisfy this requirement. A remote session stays on
+  its selected machine and supports chat, approvals, diffs, and follow-ups.
+  A delegated task reports progress and results to the originating conversation.
+- In the originating session, show a live panel with each sub-agent's task,
+  machine, status, and latest update. Let the user open the sub-agent's session
+  for details. Surface blockers, approval requests, and final results in the
+  main chat.
+- Let the user correct a sub-agent directly in its session while the other
+  agents continue. Send the orchestrator a short task update and keep the
+  rest of the side conversation private from it. Changes outside the approved
+  scope still require approval.
+
+### Agent communication
+
+- At launch, limit agent discovery, messaging, and task handoff across machines
+  to agents belonging to the same user. Neither role assignments nor group
+  membership reveal another user's agents.
+- By default, the orchestrator and sub-agents in an approved delegation plan
+  can discover and message one another directly across machines. Agents
+  outside the plan remain invisible unless the owner explicitly connects
+  them. Sharing a user, repository, or environment alone grants no visibility.
+- Agents can act on peer messages within their own approved task and limits.
+  For example, a tester may rerun its assigned suite after a peer reports a
+  fix. A message cannot grant tools or credentials, expand the recipient's
+  task, or authorize a new task.
+- At handoff, give the sub-agent only the task brief: objective, constraints,
+  acceptance criteria, and Git references. Show the brief and selected
+  AI connection or shared local model during plan approval. Keep the
+  originating conversation, tool output, and attachments out of the handoff.
+
+### Model Context Protocol (MCP)
+
+- Let users manage their own work from MCP-capable assistants outside
+  OpenCode. Enforce the same user isolation, machine access, environment
+  restrictions, and task limits as in OpenCode.
+- Before an assistant starts work through MCP, require the user to approve
+  a delegation plan in trusted web settings. Show the task briefs, machines,
+  pinned environments, connections, and limits. Only the approved tasks
+  can launch. Queued tasks can start while the user is offline after the
+  usual access and capacity checks. Expanding the plan requires new approval.
+- Offer administrative tools only in a separate management context explicitly
+  authorized by an administrator. Ordinary coding agents remain limited to
+  task grants even when their user is an administrator.
+- Require a separate human confirmation for every administrative change
+  requested over MCP. Show the exact action, target, and consequences in
+  trusted web settings. Only the administrator can approve that specific
+  change there. Neither the assistant nor content it reads can approve it.
+- Limit administrative MCP reads of other users' work to operational data:
+  status, resource use, and sanitized failure categories. Keep raw errors,
+  prompts, logs, transcripts, and tool output out of MCP responses. Use the
+  audited web interface to inspect permitted redacted records.
+
+### Git connections
+
+See [ADR 0001: Git hosts enforce repository access](adr/0001-git-host-authorization.md)
+and the [setup walkthrough](concepts.html#setup).
+
+- At launch support tokens, SSH keys, and browser-based OAuth for GitHub
+  and GitLab. Support plain Git over SSH. SSH alone provides no provider
+  API authorization for issues or pull requests.
+- Store named, private Git connections under the user. Users can add a
+  connection while editing an environment or select one from personal settings.
+  Reuse it by reference across environments. Rotation and revocation apply
+  everywhere it is used. Keep credentials out of templates and exported settings.
+- The Git host enforces repository, branch, and API permissions. Users configure
+  those permissions at GitHub, GitLab, or their Git server. Use a separate
+  connection for a different permission scope.
+- Show verified connection scope where available and “Scope unknown” otherwise.
+  Warn before enabling a broad or unverifiable credential. Anything allowed
+  to use the connection may exercise its full provider-authorized scope.
+- Start each environment with an empty checkout list. Search connected hosts
+  and select individual repositories, or enter an exact remote URL for plain
+  Git. Selection controls which repositories to fetch. Omitting a repository
+  does not restrict access to it.
+- Distinguish Git read/write access from provider API access for issues,
+  comments, and pull or merge requests. Offer guidance on provider settings
+  where available. Do not present local workflow preferences as security controls.
+
+### Delegating work through Git
+
+- A local agent can act as the orchestrator. The user commits and pushes
+  the branch containing the work they want the remote sub-agent to see.
+- Let the user approve a delegation plan once, including permitted machines,
+  repository, AI connection or shared local model, tools, and limits. The
+  orchestrator may launch the approved tasks without repeated prompts.
+  Enforce the plan across all sub-agents and require user approval to expand
+  its scope.
+- Show the exact environment configuration and its permissions for each task
+  when approving the plan. Pin that version. Edits to the environment do not
+  change an approved plan. If a pinned version is unavailable, pause for
+  approval before substituting another version.
+- The sub-agent fetches that branch from the Git remote. Local uncommitted
+  changes and unpushed commits stay local. The platform does not synchronize
+  working directories or automatically commit or push the user's work.
+- Direct each code-changing task to push to its own task branch. Report
+  the commit and test results to the orchestrator. Leave merging to the user.
+  Enforcing branch restrictions requires rules on the Git host. When read-only
+  access is required, use a connection the provider restricts to reads.
+
+### Operations
+
+- Support multiple sandbox backends. Target ordinary Docker containers,
+  containers using gVisor, and VM-backed execution including QEMU. These can
+  overlap: Docker can use gVisor, and a VM backend can use QEMU. A long-lived
+  VM or container registered as a machine can itself host sandboxes when
+  it meets the isolation and resource requirements.
+- Check each candidate backend against machine capabilities, the approved
+  environment, and mandatory security rules. Reject an incompatible launch
+  if no permitted backend can run it. Never relax a required protection to
+  work around a missing or failed backend.
+- At launch, one Linux machine must be able to run the client, platform
+  services, storage, and isolated agents for multiple users. After installation,
+  an external AI provider may be the only required online service. This setup
+  must work without a second host, VPN, hosted identity service, or cloud relay.
+- Self-host the control plane. Use the existing VPN for remote access in the
+  first deployment.
+- Support self-hosted inference at launch. Aim for fully disconnected operation
+  as well, including local access to dependencies needed by offline workflows.
+- Keep machine definitions, users, access rules, and environment templates in
+  Git as declarative configuration wherever possible.
+- Support concurrent agents up to each machine's available capacity.
+
+## Candidate infrastructure for the first deployment
+
+The pool can use a subset of these hosts. The home and office networks share
+a site-to-site VPN.
+
+| Site | Available hosts |
+| --- | --- |
+| Home | Linux server (64 cores, 125 GB RAM, media and game servers, container and Windows VM hosting), Linux blade, Mac Studio, two Mac minis, Windows gaming PC |
+| Office | Linux machine, Mac Pro |
+
+## Deferred: user-contributed hardware
+
+Only administrator-managed machines join the swarm at launch. Local work
+on a user's own computer does not enroll it in the swarm. If contributions
+return to scope, revisit owner grants, administrator approval, explicit
+user trust, aggregate-only owner visibility, and trust after ownership changes.
+
+## Open questions
+
+- How can OpenCode launch a private terminal without exposing sign-in material
+  to the platform, and how can the CLI profile stay isolated from project code?
+- On a user-initiated connection swap, which clients can resume the session,
+  and which require a fresh session in the existing workspace?
+- How should shared sandboxes handle concurrent Git changes, cancellation
+  of one task, and cleanup after the last agent stops?
+- How should an approved plan respond if a Git host expands an attached
+  credential's scope after approval?
+- Which workflows must work without internet access?
+- How should the public project, private deployment configuration, and individual user settings be separated?
+- Which machines, clients, and agents must be trusted with which data?
+- How should sandboxing apply to local work?
+- Which hosts have suitable GPUs, and what capacity can they spare?
+- Should the platform embed OpenCode with its SDK or control standalone
+  OpenCode servers through the client API?
+- Can a [plugin view alongside the existing service](research/opencode-feasibility.md#working-alongside-the-local-service)
+  provide the full remote workflow inside plain `opencode`, or do we need
+  native remote tabs? The [relay test](research/opencode-feasibility.md#independent-server-test)
+  supported native tabs but [plugin setup ran too late](research/opencode-feasibility.md#plugin-only-startup)
+  to select the relay at startup.
+- Can Desktop and web clients match the [terminal's independent server test](research/opencode-feasibility.md#independent-server-test)?
+  How should a companion securely discover new sessions and recover from
+  interrupted VPN connections?
+- Can we enforce sandbox placement and agent budgets for delegated work, and
+  which provider sign-in methods are permitted on shared remote workers?

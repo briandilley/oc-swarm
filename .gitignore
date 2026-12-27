@@ -1,0 +1,7 @@
+# Local installations are recorded in skills-lock.json.
+/.agents/skills/
+
+.DS_Store
+.env
+.env.*
+!.env.example

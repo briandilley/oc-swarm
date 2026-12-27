@@ -1,0 +1,129 @@
+# Shared coding agents
+
+People use their own AI accounts and share computing capacity.
+
+## Language
+
+### Identity and access
+
+**User**: A person with an individual identity on the platform.
+_Avoid_: Account, client
+
+**Group**: A set of **Users** who can be assigned a **Role** together.
+
+**Role**: A named set of permissions that can be assigned to a **User** or **Group**.
+
+**Runner**: The **Role** that grants permission to run **Tasks** on a specific **Machine**.
+
+**Administrator**: A **User** who manages **Machines**, capacity, and access rules and can inspect other **Users**' operational details, logs, and session transcripts.
+
+**Provider account**: A **User**'s identity with an AI provider.
+_Avoid_: Account (unqualified)
+
+**AI connection**: A **User**'s named, private way to access AI services through a **Provider account** using a particular subscription or API credential.
+
+**CLI profile**: The private settings and sign-in state an official command-line client maintains for one **User** and one **AI connection** on one **Machine**.
+
+**Git connection**: A **User**'s private, reusable link to an identity on a Git host, such as a GitHub account or an SSH identity.
+
+**Credential vault**: The installation's encrypted store for private **AI connection** and **Git connection** credentials that providers permit the platform to manage.
+
+**Git connection scope**: The repositories and actions the Git host authorizes for a **Git connection**.
+
+**Checkout list**: The repositories an **Environment** should fetch when preparing a **Sandbox**.
+
+### Execution
+
+**Swarm**: The pool of **Machines** registered with one installation.
+
+**Machine**: An administrator-configured physical computer, virtual machine, or container a **User** can select to run **Agents**.
+
+**Machine budget**: The CPU, memory, storage, and separate limits on running **Sandboxes** and active **Agents** that an **Administrator** allocates to the **Swarm** on one **Machine**.
+
+**Machine capability**: A property of a **Machine** that determines which **Environments** it can run.
+
+**Machine worker**: The service responsible for managing **Sandboxes** and enforcing local limits on one **Machine**.
+
+**Sandbox backend**: An operator-configured way for a **Machine worker** to create, run, and stop **Sandboxes**.
+
+**Draining**: A **Machine** state that blocks new **Tasks** while allowing running **Tasks** to finish.
+
+**Environment**: A **User**'s portable configuration for running **Agents** on compatible **Machines**, including permissions and the choice of disposable or persistent **Sandboxes**.
+
+**Environment template**: A starting configuration a **User** can customize to create an **Environment**.
+
+**Sandbox**: An isolated execution space on a **Machine** created from an **Environment**.
+
+**Effective network policy**: The outbound destinations a **Sandbox** may reach after applying both the **Machine** and **Environment** restrictions and mandatory platform isolation.
+
+**Disposable sandbox**: A **Sandbox** whose local state is discarded when it is torn down.
+
+**Recovery window**: The time a stopped **Disposable sandbox**'s workspace remains available for recovery after a forced stop.
+
+**Persistent sandbox**: A **Sandbox** whose local state is retained for later use across stops and starts.
+
+**Shared sandbox**: A **Sandbox** that one **User** explicitly makes available to multiple **Agents** of their own, with common files, processes, and permissions.
+
+**Private preview**: An authenticated browser view of a web service in a **Sandbox**, accessible only to its owner.
+
+**Port forward**: A connection from a loopback port on a **User**'s device to a selected TCP service in their **Sandbox**.
+
+**Agent**: A coding assistant that performs work on behalf of a **User**.
+
+### Work and delegation
+
+**Task**: A unit of work assigned to an **Agent** with a specific scope of access.
+
+**Task brief**: The objective, constraints, acceptance criteria, and Git references provided to a **Sub-agent** for a delegated **Task**.
+
+**Task grant**: A permission an **Environment** gives a **Task** to use a particular workspace, tool, **AI connection**, **Shared local model**, or **Git connection**.
+
+**Session**: A conversation with an **Agent** that includes prompts, responses, and approvals.
+
+**Session transcript**: The record of prompts, replies, and tool output in a **Session**.
+
+**Remote session**: A **Session** with an **Agent** on a selected remote **Machine**.
+
+**Delegation**: Assignment of a **Task** from an existing conversation to another **Agent**, with progress and results returned to that conversation.
+
+**Orchestrator**: An **Agent** that coordinates delegated **Tasks** from the originating conversation.
+
+**Sub-agent**: An **Agent** assigned a **Task** by an **Orchestrator**.
+
+**Delegation plan**: A **User**-approved set of **Tasks**, permitted resources, and limits for an **Orchestrator**.
+
+**Task branch**: A dedicated Git branch for changes made by a single **Task**.
+
+### Models
+
+**Model server**: A self-hosted service that loads models and runs inference.
+
+**Shared local model**: A model an **Administrator** publishes from a registered **Model server** for authorized **Users**.
+
+**Model grant**: Permission for a **User**, a **Group**, or everyone in the installation to use a particular **Shared local model**.
+
+## Relationships
+
+- A **User** can link several **Provider accounts** from the same provider.
+- One **Provider account** can have multiple **AI connections**. A subscription and a metered API key are separate choices even when they access the same model.
+- An **Environment** can allow several **AI connections** and **Shared local models** and designate one default across both. A **Task** receives access only to its selection.
+- A subscription **AI connection** can have a separate **CLI profile** on each **Machine**. Its name travels with the **User** even when the sign-in stays on one **Machine**.
+- One **Git connection** can serve multiple **Environments**. Each has its own **Checkout list**, but the Git host controls **Git connection scope**.
+- A **Machine** can run multiple **Agents** concurrently.
+- A **Model grant** and the **Runner** role are independent. A **Model server** can run on a host outside the **Swarm**.
+- A **Machine** can offer several **Sandbox backends**. The **User** selects the **Machine** based on its **Machine capabilities**.
+- One **Environment** can create many **Sandboxes**. Each **Sandbox** belongs to one **Machine**.
+- Each **Sandbox** belongs to one **User**. Sharing determines who sees live edits; persistence determines what survives a stop.
+- A running **Sandbox** can have zero or more active **Agents**. A **Session** reconnect does not create another **Sandbox** or **Agent**.
+- A **Task grant** applies to one **Task**, even when the initiating **User** is an **Administrator**.
+- Each **Sub-agent**'s **Task grants** must fit within the approved **Delegation plan**.
+
+## Example dialogue
+
+> **Developer:** If I link a second Claude subscription, do I need a second **User**?
+>
+> **User:** No. Both **Provider accounts** belong to me.
+>
+> **Developer:** If I save a “Linux / Node” **Environment**, is an **Agent** running?
+>
+> **User:** No. I've saved the settings. The **Agent** does the work, and its project code runs in a **Sandbox**.

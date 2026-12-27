@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sharing machines and running agents · OpenCode Swarm</title>
+<style>
+  * {box-sizing:border-box}
+  :root {--ink:#182f33;--green:#076651;--line:#c7d6d3;--muted:#496265;--mint:#e0f5eb;--blue:#e9efff}
+  body {margin:0;background:#f5f7f4;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+  main {max-width:1080px;margin:auto;padding:36px 24px 64px}
+  h1,h2,h3,p {margin:0}
+  h1 {font-size:clamp(28px,4vw,44px);line-height:1.15;letter-spacing:-.045em;margin:10px 0}
+  h2 {font-size:24px;line-height:1.25;letter-spacing:-.03em}
+  h3 {font-size:18px;letter-spacing:-.015em}
+  small,.tag {font:700 12px/1.5 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--green)}
+  p {color:var(--muted);max-width:80ch;margin-top:6px}
+  nav {display:flex;gap:24px;margin:26px 0;border-bottom:1px solid var(--line)}
+  button {cursor:pointer;color:var(--muted);border:0;background:none;font:inherit;font-weight:650}
+  nav button {padding:0 0 12px;border-bottom:3px solid transparent}
+  nav [aria-pressed=true] {color:var(--green);border-color:var(--green)}
+  .options {display:flex;gap:4px;flex-wrap:wrap;margin:20px 0;background:#dfe8e4;padding:4px;border-radius:10px;width:fit-content}
+  .options button {padding:8px 16px;border-radius:7px;font-size:15px}
+  .options [aria-pressed=true] {background:white;color:var(--ink);box-shadow:0 1px 4px #27413724}
+  .actions {display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+  .actions button {background:var(--green);color:white;padding:8px 12px;border-radius:7px}
+  .actions button:disabled {background:#e5ebe8;color:var(--muted);cursor:default}
+  .actions button:last-child {margin-left:auto;background:var(--blue);color:var(--ink)}
+  label {cursor:pointer}
+  input {accent-color:var(--green);width:17px;height:17px;vertical-align:-3px}
+  button:focus-visible {outline:3px solid #a04b04;outline-offset:1px}
+  .paper {background:white;border:1px solid var(--line);border-radius:16px;padding:clamp(16px,3vw,32px)}
+  .flow {display:grid;grid-template-columns:1fr 58px 1fr 58px 1fr;align-items:stretch}
+  .arrow {display:grid;place-items:center;color:var(--muted);font:28px system-ui}
+  .box {border:1px solid var(--line);padding:16px;border-radius:10px;overflow-wrap:anywhere}
+  .box p,.note {font-size:15px}
+  .box h3 {margin-top:4px}
+  .green {background:var(--mint);border-color:#a1d2bb}
+  .blue {background:var(--blue);border-color:#bfceef}
+  .blue small {color:#3456a1}
+  .result {padding-top:20px;margin-top:22px;border-top:1px solid var(--line)}
+  .result h3 {color:var(--green)}
+  aside {margin-top:20px;border-left:4px solid #bf802b;padding:12px 18px;background:#fff4dc;border-radius:0 10px 10px 0}
+  aside p {color:#66491e;max-width:none}
+  .pair {display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .machine {margin-top:18px;background:#f6f9f8}
+  .machine > .pair {margin-top:12px}
+  .machine.shared .pair {padding:14px;border:2px dashed #76b7a6;border-radius:12px;background:var(--mint)}
+  .steps {display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}
+  .steps button,.next {font-size:14px;border-radius:7px;padding:9px 12px;background:#e5ebe8}
+  .steps [aria-pressed=true],.next {color:white;background:var(--green)}
+  .next {margin-top:18px}
+  .stage h2 {margin:6px 0 12px}
+  .stage .box {margin-top:12px}
+  .stage label {display:block;margin-top:9px}
+  .stage .box p {max-width:none}
+  select {border:1px solid var(--line);padding:9px;border-radius:6px;font:inherit;color:inherit;background:white;max-width:100%}
+  .stage summary {cursor:pointer;color:var(--green);font-weight:650;margin-top:16px}
+  a {color:var(--green)}
+  nav {flex-wrap:wrap;gap:8px 22px}
+  code {font:14px ui-monospace,monospace;color:var(--ink)}
+  @media(max-width:720px) {
+    main {padding:20px 14px}
+    .flow,.pair {grid-template-columns:1fr}
+    .arrow {transform:rotate(90deg);height:36px}
+    .options button {flex:auto;padding:8px}
+  }
+</style>
+<main>
+  <div class="tag">OpenCode Swarm · Interactive example</div>
+  <h1>Sharing machines and running agents</h1>
+  <p>Alex administers the swarm. Riley wants to run a coding task on the Linux blade from OpenCode.</p>
+  <nav aria-label="Diagram">
+    <button aria-pressed="true" aria-controls="access">01 &nbsp; Machine access</button>
+    <button aria-pressed="false" aria-controls="sandboxes">02 &nbsp; Two agents, one machine</button>
+    <button aria-pressed="false" aria-controls="setup">03 &nbsp; Setup walkthrough</button>
+    <button aria-pressed="false" aria-controls="capacity">04 &nbsp; Machine budget</button>
+    <button aria-pressed="false" aria-controls="network">05 &nbsp; Network access</button>
+  </nav>
+  <section id="access">
+    <h2>Who can run work on the Linux blade?</h2>
+    <p>Alex added Riley to the Family group. Try changing who receives the Runner role for this machine.</p>
+    <div class="options" role="group" aria-label="Runner role granted to">
+      <button aria-pressed="false">No grant</button>
+      <button aria-pressed="true">Family group</button>
+      <button aria-pressed="false">Riley directly</button>
+    </div>
+    <div class="paper" aria-live="polite">
+      <div class="flow">
+        <div class="box blue"><small>User</small><h3>Riley</h3><p>Signed in through OpenCode</p></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="box"><small>Role assignment</small><h3 id="role"></h3><p id="reason"></p></div>
+        <div class="arrow" id="gate" aria-hidden="true">→</div>
+        <div class="box green" id="target"><small>Machine</small><h3>Linux blade</h3><p>Managed by Alex</p></div>
+      </div>
+      <div class="result">
+        <h3 id="permission"></h3>
+        <p id="scope"></p>
+      </div>
+    </div>
+    <aside>
+      <strong>What happens when access is revoked?</strong>
+      <p>If Riley loses the last direct or group grant, the platform stops Riley’s tasks on the machine and locks persistent sandboxes. Draining a machine lets existing tasks finish.</p>
+    </aside>
+  </section>
+  <section id="setup" hidden>
+    <div class="steps" role="group" aria-label="Setup step">
+      <button aria-pressed="true">1 · Sign in</button>
+      <button aria-pressed="false">2 · Machine</button>
+      <button aria-pressed="false">3 · Environment</button>
+      <button aria-pressed="false">4 · Git</button>
+      <button aria-pressed="false">5 · Checkout</button>
+      <button aria-pressed="false">6 · AI access</button>
+      <button aria-pressed="false">7 · Review</button>
+    </div>
+    <div class="paper">
+      <div class="stage">
+        <small>OpenCode → Self-hosted web settings → OpenCode</small>
+        <h2>Connect to the swarm</h2>
+        <p>Riley starts setup from OpenCode. A browser opens the installation’s sign-in page. After signing in, Riley returns to the machine picker.</p>
+        <div class="flow" style="margin-top:20px">
+          <div class="box blue"><small>Client</small><h3>OpenCode</h3><p>Connect to an installation</p></div>
+          <div class="arrow">→</div>
+          <div class="box"><small>Web settings</small><h3>Sign in as Riley</h3><p>Use a platform identity</p></div>
+          <div class="arrow">→</div>
+          <div class="box green"><small>Client</small><h3>Pick a machine</h3><p>See authorized machines</p></div>
+        </div>
+      </div>
+      <div class="stage" hidden>
+        <small>OpenCode · Machine picker</small>
+        <h2>Choose where to run</h2>
+        <p>Riley can use the Linux blade through the Family group. The picker shows authorized machines and their capabilities. Alex configures the sandbox backend.</p>
+        <div class="box"><small>Local · Ready</small><h3>This computer</h3><p>Riley · macOS · ARM64 · 4 CPUs / 8 GB available</p></div>
+        <div class="box green"><small>Selected · Ready</small><h3>Linux blade</h3><p>Alex · Linux · x86-64 · 8 CPUs / 16 GB available</p></div>
+        <div class="box"><small>Unavailable · Offline</small><h3>Office workstation</h3><p>Riley · Linux · x86-64 · Capacity unavailable</p></div>
+      </div>
+      <div class="stage" hidden>
+        <small>Web settings · New environment</small>
+        <h2>Start from a compatible template</h2>
+        <p>Riley chooses Node 24 and saves a portable configuration called “Parser work”. This example uses two CPUs, 4 GB of memory, Git, and a shell.</p>
+        <div class="pair">
+          <div class="box blue"><h3>Sandbox lifetime</h3>
+            <label><input type="radio" name="life" value="Persistent" checked> Persistent · resume later</label>
+            <label><input type="radio" name="life" value="Disposable"> Disposable · discard on teardown</label>
+          </div>
+          <div class="box"><h3>Project code</h3>
+            <label><input id="shellGit" type="checkbox"> Let shell commands use the Git connection</label>
+            <p>This includes tests and install scripts. Choose carefully when running unfamiliar code.</p>
+          </div>
+        </div>
+      </div>
+      <div class="stage" hidden>
+        <small>Web settings · Personal connections</small>
+        <h2>Attach a Git identity</h2>
+        <p>Choose an existing private connection or add one. To change actual access, adjust permissions at the Git host or create a narrower credential there.</p>
+        <details>
+          <summary>Add a connection · Example steps</summary>
+          <p>Choose a host and name this private connection. For GitHub and GitLab, choose one of the three methods below. For a plain SSH remote, use a key.</p>
+          <div class="options" role="group" aria-label="Authentication method">
+            <button aria-pressed="true">OAuth</button>
+            <button aria-pressed="false">Token</button>
+            <button aria-pressed="false">SSH key</button>
+          </div>
+          <p id="method" aria-live="polite"></p>
+          <p>Review the reported permissions and save the connection to Riley’s account. The examples below simulate saved connections.</p>
+        </details>
+        <div class="box">
+          <label for="connection">Example connection</label>
+          <select id="connection">
+            <option>GitHub · Parser only</option>
+            <option>GitHub · Personal</option>
+            <option>GitLab · Office</option>
+            <option>SSH · Home server</option>
+          </select>
+          <p id="scopeHint" aria-live="polite"></p>
+        </div>
+        <details><summary>How would Riley narrow access at the provider?</summary>
+          <p><b>GitHub:</b> choose selected repositories and needed permissions for a <a href="https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens" target="_blank" rel="noopener">fine-grained token</a> where supported. Review Contents, Issues and Pull requests separately.</p>
+          <p><b>GitLab:</b> for clone-only use, consider a project <a href="https://docs.gitlab.com/user/project/deploy_tokens/" target="_blank" rel="noopener">deploy token</a> with <code>read_repository</code>. Review tier, role and internal visibility before using a <a href="https://docs.gitlab.com/user/project/settings/project_access_tokens/" target="_blank" rel="noopener">project access token</a>.</p>
+          <p><b>SSH:</b> register a dedicated key with the Git server and restrict it there. A remote URL alone says nothing about what else the key can reach.</p>
+        </details>
+      </div>
+      <div class="stage" hidden>
+        <small>Web settings · Parser work</small>
+        <h2>Choose what to fetch</h2>
+        <p>The checkout list starts empty. Select a repository and compare it with the connection scope below.</p>
+        <div class="box">
+          <label><input type="checkbox" id="repoA"> <span id="nameA"></span></label>
+          <label id="extraRepo"><input type="checkbox" id="repoB"> riley/library</label>
+        </div>
+        <div class="box blue"><small>Provider permissions</small><p id="scopeCheckout"></p></div>
+      </div>
+      <div class="stage" hidden>
+        <small>Web settings · Parser work</small>
+        <h2>Choose how the agent gets AI access</h2>
+        <p>Riley can allow personal AI connections and shared local models for this environment. Try enabling Local Coder, then select it for the task.</p>
+        <div class="pair">
+          <div class="box">
+            <h3>Personal AI connections</h3>
+            <div id="allowedAI"></div>
+            <p>Riley adds API keys and names provider connections in private settings.</p>
+            <h3>Shared local models</h3>
+            <div id="allowedLocal"></div>
+            <p>Alex granted the Family group access. Riley needs no personal key or access to run agents on the model host.</p>
+            <label for="defaultAI">Optional default</label>
+            <select id="defaultAI"></select>
+          </div>
+          <div class="box blue">
+            <small>OpenCode · Linux blade</small>
+            <label for="taskAI">Connection or model for this task</label>
+            <select id="taskAI"></select>
+            <p id="aiHint" aria-live="polite"></p>
+            <p>Only the selected option is available to the task. Riley can change it manually. The platform never prompts for an API switch or switches automatically.</p>
+            <div id="localFlow" hidden>
+              <label for="modelStatus">Simulate a model server</label>
+              <select id="modelStatus">
+                <option value="ready">Available</option>
+                <option value="busy">At capacity</option>
+                <option value="offline">Offline during task</option>
+              </select>
+              <label><input id="shellModel" type="checkbox"> Let project code call Local Coder</label>
+              <p>Requests go through the platform even when public internet is blocked. The sandbox has no direct access to the LAN.</p>
+            </div>
+          </div>
+        </div>
+        <div class="box green" id="maxFlow">
+          <small>Claude Max · First use on this machine</small>
+          <h3>OpenCode → Private terminal → Official Claude Code CLI</h3>
+          <p>Riley opens the CLI’s login URL on the laptop, signs in with Anthropic, and returns any one-time code directly to the CLI. Claude Code keeps the login in Riley’s private profile on this machine.</p>
+          <p>Later sessions can reuse that profile until sign-in expires. The platform never records this terminal or copies the login. Claude Max is for interactive use only.</p>
+        </div>
+      </div>
+      <div class="stage" hidden>
+        <small>Web settings → OpenCode · Launch preview</small>
+        <h2>Review what the task can reach</h2>
+        <div class="pair">
+          <div class="box"><small>Execution</small><h3>Linux blade · Alex</h3><p id="runtime"></p><p id="checkouts"></p></div>
+          <div class="box blue"><small>Git connection</small><h3 id="identity"></h3><p id="reach"></p><p id="commands"></p></div>
+        </div>
+        <aside id="warning"><strong>Review before enabling</strong><p id="risk"></p></aside>
+        <div class="box green"><small>Selected connection or model</small><h3 id="aiName"></h3><p id="aiRoute"></p></div>
+        <div class="box"><small>Effective network policy · Linux blade</small><p id="reviewNetwork"></p></div>
+        <p>After saving, Riley returns to OpenCode. The example ends before launch.</p>
+      </div>
+      <button class="next" id="nextStep">Next</button>
+    </div>
+    <p class="note">Illustration only. All identities, permissions and capacity figures are examples. No credentials are collected, no settings are saved, and no task runs.</p>
+  </section>
+  <section id="sandboxes" hidden>
+    <h2>Which files does the second agent see?</h2>
+    <p>Riley runs two tasks from the same saved environment. Each agent gets a separate sandbox by default. Riley can explicitly share one sandbox between agents with the same permissions.</p>
+    <div class="options" role="group" aria-label="Sandbox arrangement">
+      <button aria-pressed="true">Separate sandboxes</button>
+      <button aria-pressed="false">Shared sandbox</button>
+    </div>
+    <div class="paper" aria-live="polite">
+      <div class="box blue"><small>Riley’s portable environment</small><h3>Node 24 · Persistent · Git write</h3>
+        <p>These settings can be reused on any compatible machine Riley can access.</p>
+      </div>
+      <div class="box machine" id="machine">
+        <small id="layout"></small>
+        <div class="pair">
+          <div class="box green"><small id="agentA"></small><h3>Fix the parser</h3><p>Edits <code>parser.ts</code> without committing.</p></div>
+          <div class="box green"><small id="agentB"></small><h3>Run tests</h3><p id="test"></p></div>
+        </div>
+      </div>
+      <div class="result"><h3 id="outcome"></h3><p id="detail"></p></div>
+    </div>
+    <p class="note"><b>Persistence</b> controls what survives a stop. <b>Sharing</b> controls who sees live changes. Different users always have separate sandboxes.</p>
+  </section>
+  <section id="capacity" hidden>
+    <h2>One machine, two concurrency limits</h2>
+    <p>Alex gives the Linux blade 8 CPUs, 16 GB, four running sandboxes and six active agents. These example sandboxes each reserve 2 CPUs and 4 GB. Riley is the only user in this example.</p>
+    <div class="paper machine">
+      <div class="flow">
+        <div class="box blue"><small>OpenCode</small><h3>Riley’s session</h3><p>Reconnecting keeps the same sandbox.</p></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="box"><small>Server</small><h3>Check launch</h3><p>Access, environment, quotas and capacity</p></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="box green"><small>Machine worker</small><h3>Linux blade</h3><p>Start sandboxes and enforce limits.</p></div>
+      </div>
+      <div class="result" aria-live="polite">
+        <h3 id="counts"></h3>
+        <p id="allocation"></p>
+        <p id="occupancy"></p>
+      </div>
+      <div class="actions">
+        <button id="create">New sandbox + agent</button>
+        <button id="share">Add agent to first sandbox</button>
+        <button id="finish">Finish one agent</button>
+        <button id="stop">Stop one idle sandbox</button>
+        <button id="reset">Reset</button>
+      </div>
+    </div>
+    <p class="note">Try filling the sandbox slots, then explicitly sharing the first sandbox. Finishing an agent frees an agent slot. Even an empty sandbox reserves its resources until stopped.</p>
+  </section>
+  <section id="network" hidden>
+    <h2>Which destinations can the sandbox reach?</h2>
+    <p>Try changing the Linux blade’s policy while keeping Riley’s saved environment the same. Each destination needs permission from both.</p>
+    <div class="paper machine">
+      <div class="pair">
+        <div class="box">
+          <small>Administrator · Alex</small>
+          <h3><label for="machinePolicy">Machine · Linux blade</label></h3>
+          <select id="machinePolicy">
+            <option value="*">Public internet (default)</option>
+            <option value="GitHub">GitHub only</option>
+            <option value="npm">npm only</option>
+            <option value="GitHub,npm">GitHub and npm</option>
+          </select>
+        </div>
+        <div class="box blue">
+          <small>Environment owner · Riley</small>
+          <h3><label for="environmentPolicy">Environment · Parser work</label></h3>
+          <select id="environmentPolicy">
+            <option value="GitHub">GitHub only</option>
+            <option value="npm">npm only</option>
+            <option value="GitHub,npm">GitHub and npm</option>
+            <option value="*">Public internet</option>
+          </select>
+          <p>New environments default to approved destinations. Riley selected GitHub.</p>
+        </div>
+      </div>
+      <div class="result" aria-live="polite">
+        <h3 id="networkResult"></h3>
+        <p id="networkDetail"></p>
+        <p>The host, private networks, and other sandboxes stay blocked.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const text = (id, value) => byId(id).textContent = value;
+  function previewNetwork() {
+    const machine = byId('machinePolicy').value;
+    const environment = byId('environmentPolicy').value;
+    const open = machine === '*' && environment === '*';
+    const allowed = ['GitHub','npm'].filter(service =>
+      [machine, environment].every(rule => rule === '*' || rule.split(',').includes(service))
+    );
+    const result = open ? 'Public internet' : allowed.length ? `Only ${allowed.join(' and ')}` : 'No outbound destinations';
+    const detail = open ? 'Warning: project code could upload files to any public server.'
+      : allowed.length ? 'All other public destinations are blocked.' : 'The approved lists have no destinations in common.';
+    text('networkResult', result);
+    text('networkDetail', detail);
+    text('reviewNetwork', `${result}. ${detail}`);
+  }
+  byId('machinePolicy').onchange = byId('environmentPolicy').onchange = previewNetwork;
+  previewNetwork();
+  function choices(selector, show) {
+    const buttons = [...document.querySelectorAll(selector + ' button')];
+    buttons.forEach((button, i) => button.onclick = () => {
+      buttons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+      show(i);
+    });
+    buttons.find(b => b.getAttribute('aria-pressed') === 'true').click();
+  }
+  choices('nav', i => {
+    document.querySelectorAll('nav button').forEach((button,n) => {
+      byId(button.getAttribute('aria-controls')).hidden = n !== i;
+    });
+  });
+  const connection = byId('connection');
+  choices('#setup .options', i => text('method', [
+    'Continue to GitHub or GitLab. Check the requested permissions, authorize the installation’s app, and return to web settings.',
+    'Create a limited token at the provider, set its permissions and expiry, then enter it in the installation’s private connection form.',
+    'Register a dedicated public key at the Git host and confirm its repository access. SSH supports Git operations. Issue and pull request APIs need a separate authorization.'
+  ][i]));
+  const scopes = [
+    'One repository: riley/parser. Contents: read. Issues and pull requests: no access.',
+    '80 repositories. Contents: read and write. Issues: read. Pull requests: write.',
+    'One project: office/parser. Git read access only. No API access.',
+    'Scope unknown. Verify the key’s permissions on the SSH server.'
+  ];
+  function changeConnection() {
+    const i = connection.selectedIndex;
+    text('scopeHint', scopes[i]);
+    text('scopeCheckout', scopes[i]);
+    text('nameA', ['riley/parser','riley/parser','office/parser','ssh://git@home.example/parser.git'][i]);
+    byId('extraRepo').hidden = i !== 1;
+    byId('repoA').checked = byId('repoB').checked = false;
+  }
+  connection.onchange = changeConnection;
+  changeConnection();
+  const aiOptions = [
+    ['max', 'Claude Max · Interactive only', 'Sign-in required on the Linux blade. Open the official Claude Code CLI in a private terminal. Unavailable for delegation.'],
+    ['codex', 'Codex · Personal plan', 'OpenCode uses Riley’s ChatGPT plan where permitted. Eligibility on shared machines still needs verification.'],
+    ['openai', 'OpenAI · Work API', 'OpenCode uses the selected OpenAI API key. Usage is billed to the selected API account.'],
+    ['anthropic', 'Anthropic · Work API', 'OpenCode uses Riley’s Anthropic API key. Console billing applies, including any eligible credits.'],
+    ['router', 'OpenRouter · Personal API', 'OpenCode uses Riley’s OpenRouter API key. Usage is billed to the selected OpenRouter account.'],
+    ['local', 'Local Coder · Shared model']
+  ];
+  const defaultAI = byId('defaultAI');
+  const taskAI = byId('taskAI');
+  function updateAI() {
+    const selected = aiOptions.find(([id]) => id === taskAI.value);
+    text('aiName', selected?.[1] ?? 'No selection');
+    const local = taskAI.value === 'local';
+    byId('localFlow').hidden = !local;
+    let message = selected?.[2] ?? 'Select an allowed connection or model to launch this task.';
+    if (local) {
+      message = {
+        ready: 'Ready. OpenCode can use Local Coder through the platform.',
+        busy: 'Queued. Users take turns as inference slots open. All of Riley’s agents and scripts share one turn.',
+        offline: 'Task paused. The session and sandbox are preserved. Riley can retry or select another allowed option. No prompt is forwarded.'
+      }[byId('modelStatus').value];
+      message += byId('shellModel').checked
+        ? ' Project code shares Riley’s model permissions and limits.'
+        : ' Project code has no permission to call the model.';
+    }
+    text('aiHint', message);
+    text('aiRoute', message);
+    byId('maxFlow').hidden = taskAI.value !== 'max';
+  }
+  function setAllowed() {
+    const allowed = aiOptions.filter(([id]) => byId('allow-'+id).checked);
+    for (const select of [defaultAI, taskAI]) {
+      const prior = select.value;
+      select.replaceChildren(new Option(select === defaultAI ? 'None' : 'Choose a model or connection', ''));
+      for (const [id, name] of allowed) select.add(new Option(name, id));
+      if (allowed.some(([id]) => id === prior)) select.value = prior;
+    }
+    updateAI();
+  }
+  for (const [id, name] of aiOptions) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.id = 'allow-'+id;
+    input.checked = ['max','codex'].includes(id);
+    input.onchange = setAllowed;
+    label.append(input, ' '+name);
+    byId(id === 'local' ? 'allowedLocal' : 'allowedAI').append(label);
+  }
+  setAllowed();
+  defaultAI.onchange = () => { taskAI.value = defaultAI.value; updateAI(); };
+  taskAI.onchange = updateAI;
+  byId('modelStatus').onchange = byId('shellModel').onchange = updateAI;
+  defaultAI.value = 'max';
+  defaultAI.onchange();
+  const steps = [...document.querySelectorAll('.steps button')];
+  choices('.steps', i => {
+    document.querySelectorAll('.stage').forEach((stage, n) => stage.hidden = n !== i);
+    text('nextStep', ['View machine picker →','New environment →','Attach Git connection →','Choose checkouts →','Choose AI access →','Preview access →','Back to AI access'][i]);
+    byId('nextStep').onclick = () => steps[i === steps.length-1 ? i-1 : i+1].click();
+    if (i !== steps.length-1) return;
+    const index = connection.selectedIndex;
+    const repos = [byId('repoA').checked && byId('nameA').textContent, byId('repoB').checked && 'riley/library'].filter(Boolean);
+    text('runtime', 'Parser work · ' + document.querySelector('[name=life]:checked').value + ' · Node 24 · 2 CPUs · 4 GB');
+    text('checkouts', 'Checkouts: ' + (repos.join(', ') || 'None selected'));
+    text('identity', connection.value);
+    text('reach', scopes[index]);
+    text('commands', byId('shellGit').checked ? 'Project scripts can use this connection.' : 'Project scripts have no direct access to this connection.');
+    byId('warning').hidden = index !== 1 && index !== 3;
+    text('risk', index === 1 ? `You selected ${repos.length} of 80 repositories for checkout. The credential still reaches all 80.` : 'The platform cannot verify which repositories or actions the key permits.');
+  });
+  function showLinkedDiagram() {
+    const id = location.hash.slice(1);
+    const button = [...document.querySelectorAll('nav button')].find(b => b.getAttribute('aria-controls') === id);
+    if (id === 'ai') {
+      document.querySelector('[aria-controls="setup"]').click();
+      steps[5].click();
+    } else if (button) button.click();
+  }
+  window.addEventListener('hashchange', showLinkedDiagram);
+  showLinkedDiagram();
+  function access() {
+    const i = [...document.querySelectorAll('#access .options button')].findIndex(b => b.getAttribute('aria-pressed') === 'true');
+    const allowed = i !== 0;
+    text('role', ['No role for Riley', 'Family → Runner', 'Riley → Runner'][i]);
+    text('reason', ['No direct or group grant.', 'Riley inherits access through the group.', 'Only Riley receives this grant.'][i]);
+    text('gate', allowed ? '→' : '×');
+    byId('target').classList.toggle('green', !!allowed);
+    text('permission', allowed ? 'Riley has permission to run tasks here.' : 'Riley cannot run tasks here.');
+    text('scope', allowed ? 'Riley uses a personal environment and AI connection. The Runner role grants compute capacity and gives no access to another user’s sessions or accounts.' : 'OpenCode omits this machine from Riley’s picker. Direct and delegated work are both blocked.');
+  }
+  choices('#access .options', access);
+  let sandboxes = [1];
+  function capacity() {
+    const running = sandboxes.length;
+    const agents = sandboxes.reduce((sum, count) => sum + count, 0);
+    text('counts', `${running} / 4 running sandboxes · ${agents} / 6 active agents`);
+    text('allocation', `Reserved: ${running*2} / 8 CPUs · ${running*4} / 16 GB`);
+    text('occupancy', sandboxes.map((count,i) => `Sandbox ${i+1}: ${count ? count + (count===1?' agent':' agents') : 'idle'}`).join(' · ') || 'No running sandboxes');
+    byId('create').disabled = running >= 4 || agents >= 6;
+    byId('share').disabled = !running || agents >= 6;
+    byId('finish').disabled = !agents;
+    byId('stop').disabled = !sandboxes.includes(0);
+  }
+  byId('create').onclick = () => { sandboxes.push(1); capacity(); };
+  byId('share').onclick = () => { sandboxes[0]++; capacity(); };
+  byId('finish').onclick = () => { sandboxes[sandboxes.findLastIndex(n => n > 0)]--; capacity(); };
+  byId('stop').onclick = () => { sandboxes.splice(sandboxes.lastIndexOf(0),1); capacity(); };
+  byId('reset').onclick = () => { sandboxes = [1]; capacity(); };
+  capacity();
+  choices('#sandboxes .options', shared => {
+    byId('machine').classList.toggle('shared', !!shared);
+    text('layout', shared ? 'Linux blade · One shared sandbox' : 'Linux blade · Two separate sandboxes');
+    text('agentA', shared ? 'Agent A' : 'Sandbox 1 · Agent A');
+    text('agentB', shared ? 'Agent B' : 'Sandbox 2 · Agent B');
+    text('test', shared ? 'Reads the same working copy as Agent A.' : 'Fetches the branch Riley pushed.');
+    text('outcome', shared ? 'The tests can see unfinished edits.' : 'The tests see only the pushed revision.');
+    text('detail', shared ? 'Both agents can change the same files while tests run. The result depends on timing.' : 'Agent A can keep editing. To test its changes, push a task branch and have Agent B fetch that revision.');
+  });
+</script>
+</html>
