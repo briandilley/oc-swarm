@@ -94,6 +94,8 @@ struct State {
     size: (u16, u16),
     /// The page that shows it, or did last.
     page: String,
+    /// How many bytes that page typed.
+    taken: u64,
     sign_in: String,
     view: Option<View>,
     /// Counts views, so that an old one can't be taken for the one now.
@@ -267,6 +269,7 @@ impl Terminal {
                 typed: VecDeque::new(),
                 size,
                 page: String::new(),
+                taken: 0,
                 sign_in: start.sign_in,
                 view: None,
                 views: 0,
@@ -393,7 +396,10 @@ impl Terminal {
         if !show.again {
             state.used = now;
         }
-        state.page.clone_from(&show.page);
+        if state.page != show.page {
+            state.page.clone_from(&show.page);
+            state.taken = 0;
+        }
         state.sign_in.clone_from(&show.sign_in);
         let (start, end) = (state.kept.start(), state.kept.end());
         let have = show.have.filter(|have| (start..=end).contains(have));
@@ -415,6 +421,8 @@ impl Terminal {
                 Vec::new()
             },
             old_until: end,
+            // Nothing more of it arrives through an earlier connection from here on.
+            taken: state.taken,
         };
         let redraw = fresh && start > 0 && same_size && state.kept.on_second_screen();
         let looking = Looking {
@@ -568,6 +576,7 @@ impl Looking<'_> {
                 let problem = "The program in this terminal doesn't read what you type.";
                 return Stop::Problem(problem.into());
             }
+            state.taken += input.typed.len() as u64;
             state.typed.extend(input.typed);
             self.terminal.resize(&mut state, input.size);
             drop(state);
@@ -696,6 +705,7 @@ mod tests {
             typed: VecDeque::new(),
             size: (80, 24),
             page: String::new(),
+            taken: 0,
             sign_in: String::new(),
             view: None,
             views: 0,

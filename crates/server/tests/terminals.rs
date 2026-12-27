@@ -210,6 +210,47 @@ async fn a_terminal_goes_on_without_its_page_or_the_server() {
     assert!(other.run(riley, "echo here").await.starts_with("here\n"));
 }
 
+#[tokio::test]
+async fn nothing_is_typed_twice_or_lost_while_connections_break() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let (terminal, mut page) = Page::new(riley, &sandbox).await;
+    page.type_in(riley, "stty -echo; echo Go; cat > typed\r")
+        .await;
+    page.until(riley, "Go\r\n").await;
+    let start = page.at;
+    let all: String = (0..3000).fold(String::new(), |all, n| all + &format!("line {n}\r"));
+    let all_of_it = start + all.len() as u64;
+    let show = json!({ "size": size(), "page": "page", "again": true, "have": page.place });
+    let mut breaks = 0;
+    while page.at < all_of_it {
+        let from = usize::try_from(page.at - start).unwrap();
+        let part = &all[from..(from + 500).min(all.len())];
+        // The request, or the answer that shows the terminal, breaks before anyone knows whether
+        // this arrived.
+        let patience = Duration::from_micros(breaks * 37 % 4000);
+        let sent = timeout(patience, page.send(riley, page.at, part)).await;
+        if let Ok(taken) = sent {
+            page.at = taken.as_u64().unwrap();
+        }
+        breaks += 1;
+        if breaks % 2 == 0 {
+            // Says how much arrived.
+            page = Page::open(riley, &terminal, show.clone()).await;
+        }
+    }
+    assert!(breaks > 40, "{breaks}");
+    // Another page starts from the beginning.
+    let mut page = Page::open(riley, &terminal, self::show("other")).await;
+    assert_eq!(page.at, 0);
+    page.type_in(riley, "\u{4}").await;
+    page.until(riley, "$ ").await;
+    assert_eq!(
+        home.inside(&sandbox, "cat typed").await,
+        all.replace('\r', "\n").trim()
+    );
+}
+
 /// Opens a terminal that prints without end, and one where little happens.
 async fn busy_terminals(by: &Browser, sandbox: &str) -> Vec<Page> {
     let (_, mut endless) = Page::new(by, sandbox).await;

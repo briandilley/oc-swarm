@@ -344,7 +344,7 @@ flowchart LR
    shows it. It starts with what the page doesn't have yet.
 3. Each request with typed text says how many bytes that page typed before. The server passes on
    only what is new and tells the page how far it got, so nothing arrives twice or in the wrong
-   order.
+   order. If the answer from step 2 breaks, the next one starts with how much the helper got.
 4. The page also says how much it has shown. The helper stops reading from a program that is too
    far ahead, which then waits, as in any slow terminal. If the page is gone, programs go on.
 5. As soon as Riley signs out or loses the sandbox, the answer ends in the middle of whatever it

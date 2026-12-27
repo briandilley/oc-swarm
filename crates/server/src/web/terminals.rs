@@ -158,11 +158,12 @@ async fn event(shown: &mut Shown) -> Option<(Value, bool)> {
     Some(match shown.next().await? {
         helper_reply::Body::TerminalShown(start) => {
             let start = json!({
-                "view": shown.view,
+                "view": shown.id,
                 "from": start.from,
                 "fresh": start.fresh,
                 "before": STANDARD.encode(start.before),
                 "oldUntil": start.old_until,
+                "taken": start.taken,
             });
             (json!({ "start": start }), false)
         }

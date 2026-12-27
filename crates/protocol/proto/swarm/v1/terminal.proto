@@ -46,6 +46,8 @@ message TerminalShown {
   bytes before = 3;
   // Output up to here is old, so programs don't wait for answers to it any more.
   uint64 old_until = 4;
+  // How many typed bytes arrived from this page so far, also through earlier connections.
+  uint64 taken = 5;
 }
 
 // Any of these at once. Typing counts first.

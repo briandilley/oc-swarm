@@ -244,6 +244,7 @@ in_both! {
     programs_find_a_real_terminal
     closing_ends_only_what_was_started_there
     a_terminal_goes_on_while_nobody_looks
+    a_page_hears_how_much_it_typed
     endless_output_waits_for_its_page
     only_so_many_and_only_for_their_sign_in
     everything_ends_with_the_helper
@@ -263,9 +264,9 @@ async fn programs_find_a_real_terminal(sandbox: Sandbox) {
     let seen = page.run("echo $PATH; echo $HOME; which git sh").await;
     assert!(seen.starts_with(&path), "{seen}, not {path}");
     // Nothing of its supervisor's, such as the socket to the helper.
-    let seen = page
-        .run("ls -l /proc/$$/fd | grep -c 'socket\\|pipe\\|anon'")
-        .await;
+    // Without a pipe, because the shell would briefly have that open too.
+    page.run("ls -l /proc/$$/fd > /tmp/open").await;
+    let seen = page.run("grep -c 'socket\\|pipe\\|anon' /tmp/open").await;
     assert!(seen.starts_with("0\n"), "{seen}");
     // Ends quietly, as in any shell.
     let seen = page.run("yes | head -n 1").await;
@@ -442,6 +443,36 @@ async fn a_terminal_goes_on_while_nobody_looks(sandbox: Sandbox) {
         ..show("one", "page")
     };
     assert!(sandbox.show(wrong).await.unwrap().shown.fresh);
+}
+
+async fn a_page_hears_how_much_it_typed(sandbox: Sandbox) {
+    let mut page = sandbox.start("one").await;
+    assert_eq!(page.shown.taken, 0);
+    page.run("echo 12345").await;
+    // It leaves while this is on its way, and more comes through the old connection.
+    page.type_in("echo 67890").await;
+    let again = |page: &str| ShowTerminal {
+        again: true,
+        have: Some(0),
+        ..show("one", page)
+    };
+    let second = sandbox.show(again("page")).await.unwrap();
+    let late = TerminalInput {
+        typed: "late".into(),
+        ..Default::default()
+    };
+    let _ = streams::write(&mut page.stream, &late).await;
+    let taken = second.shown.taken;
+    assert!([11, 21].contains(&taken), "{taken}");
+    let third = sandbox.show(again("page")).await.unwrap();
+    assert_eq!(third.shown.taken, taken);
+    // Another page starts to count for itself, and so does the first when it comes back.
+    let mut other = sandbox.show(show("one", "other")).await.unwrap();
+    assert_eq!(other.shown.taken, 0);
+    other.type_in("x").await;
+    other.until("x").await;
+    let back = sandbox.show(show("one", "page")).await.unwrap();
+    assert_eq!(back.shown.taken, 0);
 }
 
 async fn endless_output_waits_for_its_page(sandbox: Sandbox) {

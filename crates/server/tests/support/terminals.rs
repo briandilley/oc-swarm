@@ -72,6 +72,7 @@ impl Page {
         if let Some(view) = page.start["view"].as_str() {
             page.input = format!("/terminal-input/{view}");
             page.place = page.start["from"].as_u64().unwrap();
+            page.at = page.start["taken"].as_u64().unwrap();
         } else {
             page.start = first;
         }

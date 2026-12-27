@@ -41,8 +41,10 @@ because they all run as the same user. The page says both before someone types a
 - A sandbox has at most eight terminals, and a person sees at most 16 at once. Those that print a
   lot share 1 MB per second, so that they don't hold up anything else. Each only waits for its own
   output.
-- Bytes that are typed have a number, so that a request that is sent again after a lost connection
-  types nothing twice.
+- Nothing is typed twice, and nothing is lost without a word. Each page numbers the bytes it
+  sends. The helper counts how many arrived, for as long as that page shows the terminal, and says
+  so whenever the page connects again. The page then sends only the rest. If it can't, because the
+  terminal ended or another page took it over, it says that the rest was lost.
 - A program can write anything to a terminal. The page answers only a few harmless questions of
   programs, never while it shows old output. It ignores changes of the title and the clipboard,
   and shows the whole address before it opens a link.
