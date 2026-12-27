@@ -8,12 +8,15 @@ use support::{Helper, IMAGE, TestDocker, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        FilePart, ListFolder, ReadFile, Remove, Run, WriteFile, entry::Kind, helper_reply::Body,
-        helper_request::Body as Request,
+        Connect, FilePart, ListFolder, ReadFile, Remove, Run, WriteFile, entry::Kind,
+        helper_reply::Body, helper_request::Body as Request,
     },
 };
 use swarm_worker::backend::Backend;
-use tokio::time::{Instant, sleep};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::{Instant, sleep},
+};
 
 struct Sandbox {
     docker: TestDocker,
@@ -137,6 +140,7 @@ async fn commands_run_side_by_side() {
             command: command.iter().map(|&part| part.into()).collect(),
             folder: folder.into(),
             environment: [("GREETING".to_owned(), "hello there".to_owned())].into(),
+            ..Default::default()
         })
     };
     let greeting = helper.ask(run(&["printenv", "GREETING"], "/tmp")).await;
@@ -335,4 +339,72 @@ async fn works_in_an_image_with_nothing_in_it() {
     created.unwrap();
     assert!(matches!(written, Some(Body::Done(_))));
     assert_eq!((errors.as_str(), code), ("sh: not found\n", 127));
+}
+
+fn with_input(script: &str) -> Request {
+    Request::Run(Run {
+        command: ["sh", "-c", script].map(String::from).into(),
+        input: true,
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn commands_can_read_input() {
+    let sandbox = Sandbox::new().await;
+    let ask = async |script: &str| sandbox.helper.ask(with_input(script)).await;
+
+    let mut stream = ask("read first; echo \"got $first\"; wc -c; echo end").await;
+    send_part(&mut stream, b"one\n", false).await;
+    // The command sees each part as it arrives.
+    let first = reply(&mut stream).await;
+    assert_eq!(first, Some(Body::Stdout("got one\n".into())));
+    for _ in 0..50 {
+        send_part(&mut stream, &[0; 200_000], false).await;
+    }
+    send_part(&mut stream, b"", true).await;
+    let (output, _, code) = Helper::rest(stream).await;
+    assert_eq!((output.trim(), code), ("10000000\nend", 0));
+
+    // It may end without reading everything.
+    let mut stream = ask("exit 4").await;
+    send_part(&mut stream, &[0; 200_000], false).await;
+    assert_eq!(Helper::rest(stream).await.2, 4);
+
+    // Leaving cancels it, whether or not it reads and was sent everything.
+    for (script, last) in [("cat", false), ("sleep 1000", false), ("sleep 1000", true)] {
+        let mut stream = ask(script).await;
+        send_part(&mut stream, &[0; 200_000], last).await;
+        drop(stream);
+    }
+    sandbox.wait_until_quiet().await;
+}
+
+#[tokio::test]
+async fn connects_to_programs_in_the_sandbox() {
+    let sandbox = Sandbox::new().await;
+    let connect = |port: u32| Request::Connect(Connect { port });
+    let problem = sandbox.problem(connect(8000)).await;
+    assert!(problem.contains("8000"), "{problem}");
+    assert!(
+        sandbox
+            .problem(connect(90_000))
+            .await
+            .contains("port 90000")
+    );
+
+    let listen = "nc -lp 8000 -s 127.0.0.1 -e sh -c 'read line; echo \"hello $line\"'";
+    let _program = sandbox.helper.start(listen).await;
+    let mut stream = loop {
+        let mut stream = sandbox.helper.ask(connect(8000)).await;
+        if let Some(Body::Done(_)) = reply(&mut stream).await {
+            break stream;
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+    stream.write_all(b"riley\n").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert_eq!(answer, "hello riley\n");
 }

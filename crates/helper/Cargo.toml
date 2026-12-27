@@ -11,4 +11,4 @@ workspace = true
 [dependencies]
 rustix = { version = "1.1.7", features = ["process"] }
 swarm-protocol = { version = "0.1.0", path = "../protocol" }
-tokio = { version = "1.55.0", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "signal", "time"] }
+tokio = { version = "1.55.0", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }

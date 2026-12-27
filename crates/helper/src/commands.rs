@@ -4,23 +4,28 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    fs,
+    fs::{self, File},
     io::{self, ErrorKind, Write},
-    os::unix::process::{CommandExt, ExitStatusExt},
+    os::{
+        fd::AsRawFd,
+        unix::process::{CommandExt, ExitStatusExt},
+    },
     path::Path,
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
 use rustix::process::{Pid, Signal, WaitOptions, getpid, kill_process, wait};
 use swarm_protocol::{
-    streams::Stream,
-    v1::{Run, helper_reply::Body},
+    streams::{self, Stream},
+    v1::{FilePart, Run, helper_reply::Body},
 };
 use tokio::{
-    io::{AsyncReadExt, ReadHalf, stdin},
-    net::unix::pipe::{Receiver, pipe},
+    io::{AsyncReadExt, AsyncWriteExt, ReadHalf, stdin},
+    net::unix::pipe::{Receiver, Sender, pipe},
     signal::unix::{SignalKind, signal},
+    sync::{Semaphore, mpsc},
     time::{Instant, sleep},
 };
 
@@ -30,6 +35,10 @@ use crate::{Replies, Stop, WORKSPACE, files::explain};
 const GRACE: Duration = Duration::from_secs(2);
 /// More than a pipe holds.
 const MOST_LEFT: usize = 2 * 1024 * 1024;
+/// How much input may wait for a command that doesn't read it.
+const MOST_WAITING: usize = 4 * 1024 * 1024;
+/// In place of a path, for a command without input.
+const NO_INPUT: &str = "-";
 
 pub async fn run(
     run: Run,
@@ -48,8 +57,15 @@ pub async fn run(
     let cant_start = |error: io::Error| Stop::Problem(format!("The command can't start: {error}."));
     let (stdout, mut output) = pipe().map_err(cant_start)?;
     let (stderr, mut errors) = pipe().map_err(cant_start)?;
+    // The supervisor opens this through /proc, so it doesn't have to inherit it.
+    let input = run.input.then(pipe).transpose().map_err(cant_start)?;
+    let (input, reader) = input.unzip();
+    let input_path = reader.as_ref().map_or(NO_INPUT.into(), |reader| {
+        format!("/proc/{}/fd/{}", std::process::id(), reader.as_raw_fd())
+    });
     let mut supervisor = tokio::process::Command::new("/proc/self/exe")
         .arg("supervise")
+        .arg(input_path)
         .args(&run.command)
         .current_dir(folder)
         .envs(&run.environment)
@@ -92,9 +108,52 @@ pub async fn run(
     };
     tokio::select! {
         result = work => result,
-        // Nothing more is sent to a command, so this is the end of the stream.
-        _ = from.read_u8() => Err(Stop::Canceled),
+        stop = pass_input(from, input) => Err(stop),
     }
+}
+
+/// Gives a command its input, and returns once whoever asked has left. Reads ahead to
+/// notice that, even if the command isn't reading.
+async fn pass_input(from: &mut ReadHalf<Stream>, input: Option<Sender>) -> Stop {
+    let Some(mut input) = input else {
+        // Nothing more is sent to this command, so this is the end of the stream.
+        let _ = from.read_u8().await;
+        return Stop::Canceled;
+    };
+    let (parts, mut waiting) = mpsc::unbounded_channel::<Vec<u8>>();
+    let room = Arc::new(Semaphore::new(MOST_WAITING));
+    let read = async {
+        let mut parts = Some(parts);
+        while let Ok(FilePart { contents, last }) = streams::read(from).await {
+            let size = contents
+                .len()
+                .min(MOST_WAITING)
+                .try_into()
+                .unwrap_or(u32::MAX);
+            if let (Ok(place), Some(parts)) = (room.acquire_many(size).await, &parts) {
+                place.forget();
+                let _ = parts.send(contents);
+            }
+            if last {
+                parts = None;
+            }
+        }
+    };
+    let write = async {
+        while let Some(part) = waiting.recv().await {
+            // Fails once the command has closed its input, which is up to the command.
+            let _ = input.write_all(&part).await;
+            room.add_permits(part.len().min(MOST_WAITING));
+        }
+        // Tells the command that this is all.
+        drop(input);
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = read => {}
+        () = write => {}
+    }
+    Stop::Canceled
 }
 
 async fn send_rest(
@@ -121,10 +180,15 @@ pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     rustix::process::set_child_subreaper(Some(getpid()))?;
     let mut child_ended = signal(SignalKind::child())?;
+    let (input, command) = command.split_first().ok_or(ErrorKind::InvalidInput)?;
     let (program, arguments) = command.split_first().ok_or(ErrorKind::InvalidInput)?;
+    let input = match input.to_str() {
+        Some(NO_INPUT) => Stdio::null(),
+        _ => File::open(input)?.into(),
+    };
     let started = std::process::Command::new(program)
         .args(arguments)
-        .stdin(Stdio::null())
+        .stdin(input)
         .process_group(0)
         .spawn();
     let main = match started {

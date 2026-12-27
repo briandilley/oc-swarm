@@ -10,11 +10,11 @@ use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
     PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
     streams::{self, End, Opener, Stream},
-    v1::{Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
+    v1::{Connect, Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
 use tokio::{
     io::{AsyncWriteExt, WriteHalf, copy_bidirectional, join, split, stdin, stdout},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
@@ -94,6 +94,9 @@ async fn handle(mut stream: Stream) {
     let Ok(request) = streams::read::<HelperRequest>(&mut stream).await else {
         return;
     };
+    if let Some(Body::Connect(connect)) = request.body {
+        return pass_on(stream, connect).await;
+    }
     let (mut from, to) = split(stream);
     let mut replies = Replies(to);
     let result = match request.body {
@@ -102,7 +105,9 @@ async fn handle(mut stream: Stream) {
         Some(Body::WriteFile(write)) => files::write(&write.path, &mut from).await,
         Some(Body::ListFolder(list)) => files::list(&list.path, &mut replies).await,
         Some(Body::Remove(remove)) => files::remove(&remove.path, remove.recursive).await,
-        None => Err(Stop::Problem("This sandbox is too old for that.".into())),
+        Some(Body::Connect(_)) | None => {
+            Err(Stop::Problem("This sandbox is too old for that.".into()))
+        }
     };
     let last = match result {
         Ok(last) => last,
@@ -111,6 +116,24 @@ async fn handle(mut stream: Stream) {
     };
     if replies.send(last).await.is_ok() {
         let _ = replies.0.shutdown().await;
+    }
+}
+
+/// Connects whoever asked to a program in the sandbox.
+async fn pass_on(mut stream: Stream, to: Connect) {
+    let port = u16::try_from(to.port).unwrap_or_default();
+    let program = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await;
+    let body = match &program {
+        Ok(_) => DONE,
+        Err(_) => helper_reply::Body::Problem(format!("Nothing answers on port {}.", to.port)),
+    };
+    let reply = HelperReply { body: Some(body) };
+    if streams::write(&mut stream, &reply).await.is_err() {
+        return;
+    }
+    match program {
+        Ok(mut program) => drop(copy_bidirectional(&mut stream, &mut program).await),
+        Err(_) => drop(stream.shutdown().await),
     }
 }
 

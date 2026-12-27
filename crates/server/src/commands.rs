@@ -76,6 +76,7 @@ impl Sandboxes {
             command: vec!["sh".into(), "-c".into(), command.into()],
             folder: String::new(),
             environment: HashMap::new(),
+            input: false,
         };
         let request = HelperRequest {
             body: Some(helper_request::Body::Run(run)),

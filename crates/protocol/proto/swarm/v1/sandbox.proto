@@ -30,6 +30,7 @@ message HelperRequest {
     WriteFile write_file = 3;
     ListFolder list_folder = 4;
     Remove remove = 5;
+    Connect connect = 6;
   }
 }
 
@@ -40,6 +41,14 @@ message Run {
   repeated string command = 1;
   string folder = 2;
   map<string, string> environment = 3;
+  // Followed by the command's standard input in FileParts. Otherwise it has none.
+  bool input = 4;
+}
+
+// Connects to a program that listens on 127.0.0.1 in the sandbox. After Done, the
+// stream carries only the bytes of that connection.
+message Connect {
+  uint32 port = 1;
 }
 
 message ReadFile {
