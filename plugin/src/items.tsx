@@ -1,0 +1,194 @@
+import { type MarkdownInlineHook, SyntaxStyle } from "@opentui/core"
+import { usePlugin } from "@opencode/plugin/tui"
+import { createSignal, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
+
+import type { Item, Settled, Tool } from "./conversation.ts"
+import { Notice, type Tone, useTone } from "./parts.tsx"
+
+const FEW_LINES = 8
+/** Drawing more would slow OpenCode down. */
+const MANY_LINES = 400
+const LONGEST_LINE = 1_000
+
+/** Something in a conversation. */
+export function ItemView(props: { item: Item; style: SyntaxStyle }) {
+  const context = usePlugin()
+  const is = <Kind extends Item["kind"]>(kind: Kind) =>
+    props.item.kind === kind ? (props.item as Item & { kind: Kind }) : undefined
+  return (
+    <Switch>
+      <Match when={is("prompt")}>
+        {(item) => (
+          <Prompt text={item().text} note={item().dropped && "The agent didn't read this, because you stopped it"} />
+        )}
+      </Match>
+      <Match when={is("text")}>
+        {(item) => (
+          <markdown
+            content={item().text}
+            streaming={item().writing}
+            syntaxStyle={props.style}
+            fg={context.theme.text.base}
+            inlineHook={onlyWebLinks}
+            flexShrink={0}
+          />
+        )}
+      </Match>
+      <Match when={is("thinking")}>
+        {(item) => (
+          <Foldable text={item().text} few={0}>
+            <text fg={context.theme.text.muted}>{item().writing ? "Thinking…" : "Thought"}</text>
+          </Foldable>
+        )}
+      </Match>
+      <Match when={is("tool")}>{(item) => <ToolView tool={item()} />}</Match>
+      <Match when={is("retry")}>
+        {(item) => (
+          <Notice tone="warning">
+            <text fg={context.theme.text.base}>The AI service had a problem. Trying again.</text>
+            <text fg={context.theme.text.muted}>{item().problem}</text>
+          </Notice>
+        )}
+      </Match>
+      <Match when={is("ended")}>
+        {(item) => (
+          <Show when={item().problem} fallback={<text fg={context.theme.text.muted}>Stopped</text>}>
+            {(problem) => (
+              <Notice tone="error">
+                <text fg={context.theme.text.base}>The agent couldn't continue</text>
+                <text fg={context.theme.text.muted}>{problem()}</text>
+              </Notice>
+            )}
+          </Show>
+        )}
+      </Match>
+    </Switch>
+  )
+}
+
+/** What the person asked for. */
+export function Prompt(props: { text: string; note?: string | undefined }) {
+  const context = usePlugin()
+  return (
+    <box
+      border={["left"]}
+      borderColor={context.theme.text.feedback.info.base}
+      backgroundColor={context.theme.background.raised.base}
+      paddingX={1}
+      flexDirection="column"
+      flexShrink={0}
+    >
+      <text fg={context.theme.text.base}>{props.text}</text>
+      <Show when={props.note}>
+        <text fg={context.theme.text.muted}>{props.note}</text>
+      </Show>
+    </box>
+  )
+}
+
+/** What each tool does, and which part of its input says the most. */
+const TOOLS: Record<string, { label: string; about: string }> = {
+  edit: { label: "Edit", about: "path" },
+  glob: { label: "Find files", about: "pattern" },
+  grep: { label: "Search", about: "pattern" },
+  read: { label: "Read", about: "path" },
+  shell: { label: "Run", about: "command" },
+  subagent: { label: "Ask another agent", about: "description" },
+  write: { label: "Write", about: "path" },
+}
+
+function ToolView(props: { tool: Tool }) {
+  const context = usePlugin()
+  const tone = useTone()
+  // Not a plain lookup, because the agent chooses the name.
+  const known = () => (Object.hasOwn(TOOLS, props.tool.name) ? TOOLS[props.tool.name] : undefined)
+  const subject = () => {
+    const about = known()?.about
+    const { input } = props.tool
+    const value = about && input && typeof input === "object" ? (input as Record<string, unknown>)[about] : undefined
+    return typeof value === "string" ? value : ""
+  }
+  const state = (): { label: string; tone: Tone } | undefined => {
+    const { asked, result, left } = props.tool
+    if (asked === "waiting") return { label: "Asks first", tone: "warning" }
+    if (asked?.answer === "refuse") return { label: "Refused", tone: "muted" }
+    if (result?.failed) return { label: "Failed", tone: "error" }
+    if (left) return { label: "Interrupted", tone: "muted" }
+    if (!result) return { label: "Running…", tone: "info" }
+  }
+  const reason = () => (props.tool.asked as Settled | undefined)?.reason
+  return (
+    <Foldable text={props.tool.result?.text ?? ""} few={FEW_LINES}>
+      <text fg={context.theme.text.base}>
+        <b>{known()?.label ?? props.tool.name}</b> {short(subject())}
+        <Show when={state()}>{(state) => <span style={{ fg: tone(state().tone) }}> {state().label}</span>}</Show>
+      </text>
+      <Show when={reason()}>
+        <text fg={context.theme.text.muted}>You refused this: {reason()}</text>
+      </Show>
+    </Foldable>
+  )
+}
+
+/** Shows the first lines of a text, and more after a click. */
+function Foldable(props: { text: string; few: number; children: JSX.Element }) {
+  const context = usePlugin()
+  const [open, setOpen] = createSignal(false)
+  const lines = () => props.text.trimEnd().split("\n")
+  const shown = () => (props.text.trim() ? lines().slice(0, open() ? MANY_LINES : props.few) : [])
+  const more = () => (props.text.trim() ? lines().length - shown().length : 0)
+  return (
+    <box flexDirection="column" flexShrink={0} onMouseUp={() => setOpen(!open())}>
+      {props.children}
+      <Show when={shown().length}>
+        <text fg={context.theme.text.muted} paddingLeft={2}>
+          {shown().map((line) => short(line)).join("\n")}
+        </text>
+      </Show>
+      <Show when={more() > 0}>
+        <text fg={context.theme.text.faint} paddingLeft={2}>
+          {open() ? `${more()} more lines are in the server's web pages` : `${more()} more ${more() === 1 ? "line" : "lines"}, click to show`}
+        </text>
+      </Show>
+    </box>
+  )
+}
+
+const short = (text: string) => (text.length > LONGEST_LINE ? `${text.slice(0, LONGEST_LINE)}…` : text)
+
+/** The model wrote them, so a click may open a web page and nothing else. */
+const onlyWebLinks: MarkdownInlineHook = (spans) =>
+  spans.map((span) => (span.link && !/^https?:\/\//i.test(span.link.url) ? { ...span, link: undefined } : span))
+
+/** Colors for replies, in the person's own theme. */
+export function useReplyStyle() {
+  const { renderer, theme } = usePlugin()
+  const { markdown, syntax } = theme
+  const style = SyntaxStyle.fromStyles(
+    {
+      default: { fg: theme.text.base },
+      comment: { fg: syntax.comment, italic: true },
+      string: { fg: syntax.string },
+      number: { fg: syntax.number },
+      keyword: { fg: syntax.keyword },
+      function: { fg: syntax.function },
+      type: { fg: syntax.type },
+      variable: { fg: syntax.variable },
+      operator: { fg: syntax.operator },
+      punctuation: { fg: syntax.punctuation },
+      "markup.heading": { fg: markdown.heading, bold: true },
+      "markup.strong": { fg: markdown.strong, bold: true },
+      "markup.italic": { fg: markdown.emphasis, italic: true },
+      "markup.list": { fg: markdown.listItem },
+      "markup.quote": { fg: markdown.blockQuote, italic: true },
+      "markup.raw": { fg: markdown.code },
+      "markup.link": { fg: markdown.link, underline: true },
+      "markup.link.label": { fg: markdown.linkText, underline: true },
+      "markup.link.url": { fg: markdown.link, underline: true },
+    },
+    renderer.nativeScene,
+  )
+  // Not before the last frame that uses it.
+  onCleanup(() => void renderer.idle().then(() => style.destroy()))
+  return style
+}

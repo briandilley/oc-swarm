@@ -6,7 +6,7 @@
     "node": ">=24"
   },
   "exports": {
-    "./tui": "./src/tui.ts"
+    "./tui": "./src/tui.tsx"
   },
   "scripts": {
     "check": "tsc",

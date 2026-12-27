@@ -1,9 +1,9 @@
 import { Badge, Box, Button, Code, Group, Loader, Paper, Stack, Text, Textarea, Title } from "@mantine/core"
 import { useState } from "react"
 
+import { visible } from "../../../plugin/src/text"
 import { type Answer, request, type Session, useChange } from "../api"
 import type { Question } from "../conversation"
-import { visible } from "../parts"
 import { Output, Inputs } from "./session-items"
 
 const LONGEST_REASON = 2_000

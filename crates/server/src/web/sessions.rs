@@ -26,7 +26,7 @@ const LONGEST_MODEL: usize = 200;
 const LONGEST_PROMPT: usize = 100_000;
 const LONGEST_REASON: usize = 2_000;
 /// Leaves room for characters that take more than one byte.
-const LONGEST_BODY: usize = 8 * LONGEST_PROMPT;
+pub const LONGEST_BODY: usize = 8 * LONGEST_PROMPT;
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -40,14 +40,14 @@ pub fn router() -> Router<App> {
         .layer(DefaultBodyLimit::max(LONGEST_BODY))
 }
 
-async fn list(
+pub async fn list(
     State(sessions): State<Sessions>,
     by: SignedIn,
 ) -> Result<Json<Vec<Session>>, Problem> {
     Ok(Json(sessions.list(&by).await?))
 }
 
-async fn show(
+pub async fn show(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -59,7 +59,7 @@ async fn show(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct New {
+pub struct New {
     machine_id: Uuid,
     ai_connection_id: Uuid,
     model: String,
@@ -67,11 +67,11 @@ struct New {
 }
 
 #[derive(Serialize)]
-struct Added {
+pub struct Added {
     id: Uuid,
 }
 
-async fn create(
+pub async fn create(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Body(new): Body<New>,
@@ -94,11 +94,11 @@ async fn create(
 }
 
 #[derive(Deserialize)]
-struct Prompt {
+pub struct Prompt {
     text: String,
 }
 
-async fn prompt(
+pub async fn prompt(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -166,14 +166,14 @@ async fn changes(
 }
 
 #[derive(Deserialize)]
-struct Position {
+pub struct Position {
     /// The number of the last entry that the page has.
     #[serde(default)]
     after: i64,
 }
 
 /// Answers with one line of JSON for each entry, and keeps going as more happens.
-async fn follow(
+pub async fn follow(
     State(sessions): State<Sessions>,
     State(identity): State<Identity>,
     by: SignedIn,

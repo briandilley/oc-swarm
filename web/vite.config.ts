@@ -10,6 +10,8 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
   },
   server: {
+    // The plugin has the parts that both use.
+    fs: { allow: [".", "../plugin/src"] },
     // `npm run dev` uses a server started with ./deploy/start.
     proxy: { "/api": "http://localhost:8080" },
   },

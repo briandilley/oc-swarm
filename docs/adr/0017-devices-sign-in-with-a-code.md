@@ -14,12 +14,19 @@ So a device can only use what the server lists for devices, at addresses of thei
 under `/api/device/`. Those never read cookies, and all others never read device tokens.
 Anything new stays closed to devices until someone adds it to that list.
 
+The list has what remote sessions need: Alex's machines, the names of Alex's AI connections
+and their models, and starting, reading and continuing Alex's own sessions. So a program that
+reads the token can read everything in those sessions, and can start agents that spend Alex's
+money. It can't take the AI keys, and an agent it starts still works in a sandbox and asks
+Alex before it runs a command. A device can't answer that yet.
+
 ## Consequences
 
 - Administrators manage the swarm in a browser. Their devices can't, whatever they run.
-- A device can't see or end sign-ins, change a password or approve another device.
+- A device can't see or end sign-ins, change a password, change AI connections or approve another device.
 - The approval page says what a device can do. When a later version adds something, that
   text changes too, and devices approved before must be approved again.
+  A migration ends them, as it did when sessions were added.
 - Codes last ten minutes and work once. A person can enter ten wrong ones in ten minutes.
   The server keeps only hashes of codes and tokens.
 - A new password ends all of a person's devices. Otherwise they stay signed in until they

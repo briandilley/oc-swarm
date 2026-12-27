@@ -56,7 +56,15 @@ export async function prepare() {
   await chmod(folder, 0o700)
 }
 
-/** Forgets this account, unless another OpenCode has signed in again since. */
+/** Forgets this account, unless another OpenCode has signed in again since. Says whether it
+ * was still there, which is so only once. */
 export async function forget(account: Account) {
-  if ((await load())?.token === account.token) await rm(file, { force: true })
+  if ((await load())?.token !== account.token) return false
+  try {
+    await rm(file)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    throw error
+  }
 }

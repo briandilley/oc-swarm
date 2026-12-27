@@ -26,14 +26,6 @@ import { Link } from "react-router"
 
 import { Problem } from "./api"
 
-// Characters that nobody sees, or that change the order of others.
-const HIDDEN =
-  /[\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu
-
-/** Text from an agent can hide what it says, so this shows such characters by their number. */
-export const visible = (text: string) =>
-  text.replace(HIDDEN, (one) => `⟨U+${one.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}⟩`)
-
 export function Page(props: {
   title: string
   about?: ReactNode

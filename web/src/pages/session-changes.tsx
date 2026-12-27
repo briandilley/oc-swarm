@@ -4,8 +4,8 @@ import { IconFileDiff, IconFileMinus, IconFilePlus } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
 import { useState } from "react"
 
+import { visible } from "../../../plugin/src/text"
 import { type ChangedFile, type Changes, request, type Session } from "../api"
-import { visible } from "../parts"
 import { Expandable } from "./session-items"
 
 const LINES_AT_ONCE = 1_000

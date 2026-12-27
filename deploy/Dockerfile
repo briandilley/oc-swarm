@@ -3,6 +3,8 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web ./
+# The parts that both use.
+COPY plugin/src ../plugin/src
 RUN npm run build
 
 FROM rust:1.95-alpine AS build

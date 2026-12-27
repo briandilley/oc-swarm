@@ -1,0 +1,216 @@
+// What happened in a remote session, turned into something to show. The server's web pages
+// use this file too, so it only needs what every browser has.
+
+/** What the person decided about something the agent asked. */
+export type Answer = "once" | "session" | "refuse"
+
+/** What happened in a session, in order. The server keeps those with a number. */
+export type Entry = { number?: number } & (
+  | { type: "prompt"; id: string; text: string }
+  | { type: "title"; title: string }
+  | { type: "started" }
+  | { type: "ended"; problem?: string; stopped?: true }
+  | { type: "retry"; problem: string }
+  | { type: "text" | "thinking"; id: string; text: string }
+  | { type: "tool"; id: string; name: string }
+  | { type: "input"; id: string; input: unknown }
+  | { type: "result"; id: string; failed: boolean; text: string }
+  /** The agent never read this prompt, because its owner stopped it. */
+  | { type: "dropped"; id: string }
+  | ({ type: "asks"; tool: string } & Asked)
+  /** Answered, or the agent doesn't wait for it any more. */
+  | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
+  /** The next part of a text that is still being written. */
+  | { type: "more"; id: string; text: string }
+  /** Everything from before has arrived. */
+  | { type: "ready" }
+)
+/** Quiet sessions say from time to time that the connection still works. */
+export type Line = Entry | { running: true }
+
+/** Something the agent only does once its owner allows it. */
+type Asked = {
+  id: string
+  name: string
+  /** Exactly what it will do. */
+  input: Record<string, unknown>
+  /** What it may do without asking if this is allowed for the session. */
+  similar: string[]
+  subagent: boolean
+}
+export type Question = Asked & {
+  kind: "question"
+  /** The tool that waits, if it isn't a subagent's. */
+  tool: string
+  settled?: Settled
+}
+export type Settled = { answer: Answer | "none"; reason?: string }
+
+export type Tool = {
+  kind: "tool"
+  id: string
+  name: string
+  input?: unknown
+  result?: { failed: boolean; text: string }
+  /** The turn ended before it did. */
+  left?: true
+  /** Whether it waits for its owner to allow it, or what they answered. */
+  asked?: "waiting" | Settled | undefined
+}
+export type Item =
+  | { kind: "prompt"; id: string; text: string; dropped?: true }
+  | { kind: "text" | "thinking"; id: string; text: string; writing: boolean }
+  | Tool
+  | Question
+  | { kind: "retry"; id: string; problem: string }
+  | { kind: "ended"; id: string; problem?: string }
+
+export type Conversation = {
+  items: Item[]
+  working: boolean
+  /** Everything from before is here. */
+  ready: boolean
+  connected: boolean
+}
+
+export const EMPTY: Conversation = { items: [], working: false, ready: false, connected: true }
+/** The server says something at least every 15 seconds. */
+const SILENCE = 40_000
+const LONGEST_WAIT = 10_000
+
+/**
+ * Follows a session until the person leaves it, and continues where it was after losing the
+ * connection. `open` asks the server for everything after an entry.
+ */
+export async function follow(
+  open: (after: number, signal: AbortSignal) => Promise<AsyncIterable<Line[]>>,
+  left: AbortSignal,
+  change: (update: (conversation: Conversation) => Conversation) => void,
+) {
+  let after = 0
+  let wait = 0
+  while (!left.aborted) {
+    const quiet = new AbortController()
+    let timer = setTimeout(() => quiet.abort(), SILENCE)
+    try {
+      const signal = AbortSignal.any([left, quiet.signal])
+      const batches = await open(after, signal)
+      // What was being written may have a gap now. All of it comes when it is finished.
+      change((all) => ({ ...all, connected: true, items: all.items.filter((item) => !("writing" in item && item.writing)) }))
+      for await (const lines of batches) {
+        clearTimeout(timer)
+        timer = setTimeout(() => quiet.abort(), SILENCE)
+        wait = 0
+        const entries = lines.filter((line): line is Entry => "type" in line)
+        after = entries.reduce((last, { number }) => Math.max(last, number ?? 0), after)
+        if (entries.length) change((all) => add(all, entries))
+      }
+    } catch (error) {
+      // Trying again won't help. The rest of the page explains what is wrong.
+      const status = (error as { status?: number }).status ?? 0
+      if (status >= 400 && status < 500) return
+    } finally {
+      clearTimeout(timer)
+    }
+    if (left.aborted) return
+    // Ending once is normal, such as when the server restarts.
+    if (wait) change((all) => ({ ...all, connected: false }))
+    await new Promise((resolve) => setTimeout(resolve, wait))
+    wait = Math.min(Math.max(wait * 2, 500), LONGEST_WAIT)
+  }
+}
+
+export function add(before: Conversation, entries: Entry[]): Conversation {
+  const items = [...before.items]
+  let { working, ready } = before
+  const find = (id: string) => items.findLastIndex((item) => item.id === id)
+  const changeTool = (id: string, more: Partial<Tool>) => {
+    const index = find(id)
+    const tool = items[index]
+    if (tool?.kind === "tool") items[index] = { ...tool, ...more }
+  }
+  // It may arrive before the tool that it is about.
+  const askedFor = (tool: string) => {
+    const question = items.findLast((item) => item.kind === "question" && item.tool === tool)
+    return question?.kind === "question" ? (question.settled ?? "waiting") : undefined
+  }
+  for (const entry of entries) {
+    if (entry.type === "ready") {
+      ready = true
+      continue
+    }
+    // It is over once anything else happens.
+    if (items.at(-1)?.kind === "retry") items.pop()
+    switch (entry.type) {
+      case "prompt":
+        items.push({ kind: "prompt", id: entry.id, text: entry.text })
+        break
+      case "started":
+        working = true
+        break
+      case "ended": {
+        working = false
+        // Nothing comes after this, such as the rest of a text or a result.
+        for (const [index, item] of items.entries()) {
+          if ("writing" in item && item.writing) items[index] = { ...item, writing: false }
+          if (item.kind === "tool" && !item.result) items[index] = { ...item, left: true }
+        }
+        const id = `ended-${entry.number}`
+        if (entry.problem) items.push({ kind: "ended", id, problem: entry.problem })
+        else if (entry.stopped) items.push({ kind: "ended", id })
+        break
+      }
+      case "retry":
+        items.push({ kind: "retry", id: `retry-${entry.number}`, problem: entry.problem })
+        break
+      case "text":
+      case "thinking": {
+        const item: Item = { kind: entry.type, id: entry.id, text: entry.text, writing: false }
+        const index = find(entry.id)
+        if (index < 0) items.push(item)
+        else items[index] = item
+        break
+      }
+      case "more": {
+        const index = find(entry.id)
+        const item = items[index]
+        const kind = entry.id.startsWith("thinking") ? "thinking" : "text"
+        if (!item) items.push({ kind, id: entry.id, text: entry.text, writing: true })
+        else if ("writing" in item && item.writing) items[index] = { ...item, text: item.text + entry.text }
+        break
+      }
+      case "tool":
+        items.push({ kind: "tool", id: entry.id, name: entry.name, asked: askedFor(entry.id) })
+        break
+      case "dropped": {
+        const index = find(entry.id)
+        const prompt = items[index]
+        if (prompt?.kind === "prompt") items[index] = { ...prompt, dropped: true }
+        break
+      }
+      case "asks": {
+        const { type: _, ...question } = entry
+        items.push({ ...question, kind: "question" })
+        changeTool(entry.tool, { asked: "waiting" })
+        break
+      }
+      case "settled": {
+        const index = find(entry.id)
+        const question = items[index]
+        if (question?.kind !== "question") break
+        const { answer, reason } = entry
+        const settled = reason ? { answer, reason } : { answer }
+        items[index] = { ...question, settled }
+        changeTool(question.tool, { asked: settled })
+        break
+      }
+      case "input":
+        changeTool(entry.id, { input: entry.input })
+        break
+      case "result":
+        changeTool(entry.id, { result: { failed: entry.failed, text: entry.text } })
+        break
+    }
+  }
+  return { ...before, items, working, ready }
+}

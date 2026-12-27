@@ -28,8 +28,8 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
+import { visible } from "../../../plugin/src/text"
 import type { Item, Settled, Tool } from "../conversation"
-import { visible } from "../parts"
 
 /** Something in a conversation. */
 export const ItemView = memo(function ItemView({ item }: { item: Item }) {

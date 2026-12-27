@@ -12,7 +12,7 @@ _Avoid_: Account, client
 **Sign-in**: One browser or device where a **User** is signed in. They can end it from any browser.
 _Avoid_: Session
 
-**Device**: A computer where a **User** connected OpenCode with our plugin. It can do less than a browser, and never anything that needs an **Administrator**.
+**Device**: A computer where a **User** connected OpenCode with our plugin. It can work with its **User**'s **Remote sessions**, but do less than a browser, and never anything that needs an **Administrator**.
 
 **Device code**: A short code that a **Device** shows and its **User** enters in a browser to approve it. It works once, for ten minutes.
 _Avoid_: Host code

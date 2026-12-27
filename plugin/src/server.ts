@@ -1,7 +1,22 @@
 // Requests to the swarm's server. They carry a token, so they only go to the exact
-// address that the person entered, and never unencrypted to another computer.
+// address that the person entered, and never unencrypted to another computer. Answers are
+// only ever shown, and are made safe for that as soon as they arrive.
+
+import { setTimeout as sleep } from "node:timers/promises"
+
+import type { Line } from "./conversation.ts"
+import { safe } from "./text.ts"
 
 const PATIENCE = 10_000
+/** The server asks the AI service first. */
+const PATIENCE_FOR_MODELS = 40_000
+/** Far more than anything in a session. */
+const LONGEST_LINE = 4_000_000
+/** Leaves OpenCode time to draw and to read keys, however fast entries arrive. */
+const PAUSE = 16
+
+/** Where this device is signed in, and as whom. */
+export type Access = { server: string; token: string }
 
 export type Machine = {
   id: string
@@ -11,6 +26,26 @@ export type Machine = {
   /** Why nothing new can run there, if so. */
   unavailable: string | null
 }
+/** One of the person's AI connections or models to choose from. */
+export type Choice = { id: string; name: string }
+export type Session = {
+  id: string
+  /** Empty until the agent chose one. */
+  title: string
+  machineId: string | null
+  machineName: string
+  aiConnectionId: string | null
+  model: string
+  state: "starting" | "working" | "asking" | "idle"
+  stopping: boolean
+  /** What keeps the agent from working right now. */
+  problem: string | null
+  /** Why it can never continue, if so. */
+  endedBecause: string | null
+}
+/** With the prompts that haven't reached the agent yet. */
+export type OpenSession = Session & { waiting: { id: string; text: string }[] }
+export type NewSession = { machineId: string; aiConnectionId: string; model: string; text: string }
 export type Started = { code: string; secret: string; expiresInSeconds: number; askEverySeconds: number }
 export type Progress =
   | { state: "waiting" | "refused" | "gone" }
@@ -49,32 +84,94 @@ function isThisComputer(address: string) {
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname)
 }
 
-export const start = (server: string, name: string) => ask<Started>(server, "POST", "/start", { body: { name } })
-export const progress = (server: string, secret: string) => ask<Progress>(server, "POST", "/token", { body: { secret } })
-export const machines = (server: string, token: string) => ask<Machine[]>(server, "GET", "/machines", { token })
-export const signOut = (server: string, token: string) => ask<void>(server, "POST", "/sign-out", { token })
+export const start = (server: string, name: string) => ask<Started>({ server }, "POST", "/start", { body: { name } })
+export const progress = (server: string, secret: string) =>
+  ask<Progress>({ server }, "POST", "/token", { body: { secret } })
+export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out")
 
-async function ask<T>(server: string, method: string, path: string, options: { token?: string; body?: object }) {
+export const machines = (access: Access) => ask<Machine[]>(access, "GET", "/machines")
+export const aiConnections = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections")
+export const models = (access: Access, connection: string) =>
+  ask<Choice[]>(access, "GET", `/ai-connections/${encodeURIComponent(connection)}/models`, {
+    patience: PATIENCE_FOR_MODELS,
+  })
+
+export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sessions")
+export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
+export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })
+export const prompt = (access: Access, id: string, text: string) =>
+  ask<void>(access, "POST", `${at(id)}/prompts`, { body: { text } })
+
+/** Everything in a session after an entry, and then whatever happens. */
+export async function entries(access: Access, id: string, after: number, signal: AbortSignal) {
+  const response = await send(access, "GET", `${at(id)}/entries?after=${after}`, { signal })
+  if (!response.ok) throw refusal(response, await read(access, response))
+  return lines(response)
+}
+
+const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
+
+type To = { server: string; token?: string }
+type Options = { body?: object; signal?: AbortSignal }
+
+async function ask<T>(to: To, method: string, path: string, options: { body?: object; patience?: number } = {}) {
+  const signal = AbortSignal.timeout(options.patience ?? PATIENCE)
+  const response = await send(to, method, path, { ...options, signal })
+  const answer = await read(to, response)
+  if (!response.ok) throw refusal(response, answer)
+  return answer as T
+}
+
+async function send({ server, token }: To, method: string, path: string, { body, signal }: Options) {
   const headers: Record<string, string> = {}
-  if (options.token) headers.authorization = `Bearer ${options.token}`
-  if (options.body) headers["content-type"] = "application/json"
-  let response: Response
-  let answer: unknown
+  if (token) headers.authorization = `Bearer ${token}`
+  if (body) headers["content-type"] = "application/json"
   try {
-    response = await fetch(`${server}/api/device${path}`, {
+    return await fetch(`${server}/api/device${path}`, {
       method,
       headers,
-      body: options.body && JSON.stringify(options.body),
+      body: body && JSON.stringify(body),
       // Following one could send the token somewhere else.
       redirect: "error",
-      signal: AbortSignal.timeout(PATIENCE),
+      signal,
     })
-    answer = response.status === 204 ? undefined : JSON.parse(await response.text())
+  } catch {
+    throw unreachable(server)
+  }
+}
+
+async function read({ server }: To, response: Response): Promise<unknown> {
+  try {
+    return response.status === 204 ? undefined : safe(JSON.parse(await response.text()))
   } catch (error) {
     if (error instanceof SyntaxError) throw new Problem(`${server} doesn't answer like a swarm server. Check the address.`)
-    throw new Problem(`Can't reach ${server}. Your local work isn't affected.`)
+    throw unreachable(server)
   }
-  if (response.ok) return answer as T
-  const reason = (answer as { error?: unknown } | null)?.error
-  throw new Problem(typeof reason === "string" ? reason : "The server gave an unexpected answer.", response.status)
+}
+
+const unreachable = (server: string) => new Problem(`Can't reach ${server}. Your local work isn't affected.`)
+
+function refusal(response: Response, answer: unknown) {
+  const reason = (answer as { error?: unknown } | null | undefined)?.error
+  return new Problem(typeof reason === "string" ? reason : "The server gave an unexpected answer.", response.status)
+}
+
+/** Reads lines of JSON as they arrive, some at a time. */
+async function* lines(response: Response): AsyncGenerator<Line[]> {
+  const reader = response.body?.getReader()
+  if (!reader) return
+  const decoder = new TextDecoder()
+  let rest = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return
+    const whole = (rest + decoder.decode(value, { stream: true })).split("\n")
+    rest = whole.pop() ?? ""
+    if (rest.length > LONGEST_LINE) {
+      await reader.cancel()
+      throw new Problem("The server gave an unexpected answer.")
+    }
+    if (whole.length) yield whole.map((line) => safe(JSON.parse(line)) as Line)
+    await sleep(PAUSE)
+  }
 }

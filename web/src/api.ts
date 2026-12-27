@@ -1,6 +1,10 @@
 import { notifications } from "@mantine/notifications"
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 
+import type { Answer } from "../../plugin/src/conversation"
+
+export type { Answer }
+
 export type System = "linux" | "windows" | "macos"
 
 export const SYSTEMS: { value: System; label: string }[] = [
@@ -142,7 +146,6 @@ export type OpenSession = Session & {
   waiting: { id: string; text: string }[]
   answered: { id: string; answer: Answer }[]
 }
-export type Answer = "once" | "session" | "refuse"
 /** What is different in a sandbox since its session started. */
 export type Changes = {
   files: ChangedFile[]

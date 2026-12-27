@@ -1,13 +1,37 @@
-import type { Context } from "@opencode/plugin/tui/context"
+import type { Context, Destination } from "@opencode/plugin/tui/context"
 import { hostname } from "node:os"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { type Account, forget, load, prepare, save } from "./account.ts"
-import { type Machine, machines, parseAddress, Problem, progress, signOut, start, type Started } from "./server.ts"
+import {
+  type Access,
+  aiConnections,
+  type Choice,
+  create,
+  type Machine,
+  machines,
+  models,
+  type NewSession,
+  parseAddress,
+  Problem,
+  progress,
+  type Session,
+  sessions,
+  signOut,
+  start,
+  type Started,
+} from "./server.ts"
+
+export const ID = "oc-swarm"
+/** The list of remote sessions, both as a page and as a panel. */
+export const SESSIONS = "oc-swarm.sessions"
 
 const SYSTEMS = { linux: "Linux", windows: "Windows", macos: "macOS" }
 const STATES = { online: "Online", draining: "Draining, no new work", offline: "Offline" }
 const SLOW = 1_000
+
+/** What the person chose for a session that has no prompt yet. */
+export type Draft = { machine: Machine; connection: Choice; model: string }
 
 /** A code that waits for the person to approve it in their browser. */
 type Waiting = Started & {
@@ -20,6 +44,17 @@ export class Swarm {
   private readonly context: Context
   private readonly stopped = new AbortController()
   private waiting?: Waiting
+  /** Where the person was before one of our pages. */
+  private before: Destination = { type: "home" }
+  /** The sessions as they were last, to have something to show at once. */
+  known: Session[] = []
+  /** The remote session that was opened last. */
+  latest = ""
+  /** Where the person is signed in. */
+  server = ""
+  draft?: Draft
+  /** What the person typed but didn't send, by session. */
+  readonly unsent = new Map<string, string>()
 
   constructor(context: Context) {
     this.context = context
@@ -27,13 +62,61 @@ export class Swarm {
 
   stop = () => this.stopped.abort()
 
-  /** Shows the machines, or signs in first. */
-  open = () =>
-    this.explain(async () => {
-      if (this.waiting) return this.showCode(this.waiting)
-      const account = await load()
-      await (account ? this.showMachines(account) : this.signIn())
+  /** Shows the remote sessions, or signs in first. */
+  open = () => this.signedInFirst(() => this.showSessions())
+
+  /** Asks what a new session needs. Its page then waits for the prompt. */
+  start = () =>
+    this.signedInFirst(async () => {
+      const earlier = await this.patiently(this.ask(sessions))
+      const machine = await this.chooseMachine(earlier)
+      const connection = machine && (await this.chooseConnection(earlier))
+      const model = connection && (await this.chooseModel(connection, earlier))
+      if (!machine || !connection || !model) return
+      this.draft = { machine, connection, model }
+      this.show("new")
     })
+
+  /** Starts the session that was prepared, and shows it. */
+  async begin({ machine, connection, model }: Draft, text: string) {
+    const asked: NewSession = { machineId: machine.id, aiConnectionId: connection.id, model, text }
+    try {
+      const { id } = await this.ask((access) => create(access, asked))
+      if (this.here()) return this.openSession(id)
+      // The person went back to local work meanwhile, so leave them there.
+      this.latest = id
+      this.context.ui.toast.show({ message: "The remote session started. Run /swarm to see it.", variant: "success" })
+    } catch (error) {
+      if (!(error instanceof Problem) || error.status !== 0) throw error
+      // Sending it twice would start two agents.
+      throw new Problem(`${error.message} It may have started anyway, so look at your remote sessions first.`)
+    }
+  }
+
+  openSession(id: string) {
+    this.latest = id
+    this.show("session", { id })
+  }
+
+  /** Goes back to the local work from before. */
+  leave = () => {
+    const { router, panel } = this.context.ui
+    panel.close()
+    if (this.here()) router.navigate(this.before)
+  }
+
+  /** Asks the server something as this person. */
+  async ask<T>(request: (access: Access) => Promise<T>): Promise<T> {
+    const account = await load()
+    if (!account) throw new Problem("This device isn't signed in to a swarm. Run /swarm to sign in.", 401)
+    this.server = account.server
+    try {
+      return await request(account)
+    } catch (error) {
+      if (isSignedOut(error)) void this.explain(() => this.signedOut(account))
+      throw error
+    }
+  }
 
   signOut = () =>
     this.explain(async () => {
@@ -47,12 +130,14 @@ export class Swarm {
       if (!confirmed) return
       let left = false
       try {
-        await signOut(account.server, account.token)
+        await signOut(account)
       } catch (error) {
         // It may have been signed out from somewhere else already.
-        left = !(error instanceof Problem && error.status === 401)
+        left = !isSignedOut(error)
       }
       await forget(account)
+      this.leave()
+      this.forgetAll()
       if (!left) return this.context.ui.toast.show({ message: "Signed out of the swarm.", variant: "success" })
       await this.tell(
         "Signed out here only",
@@ -60,39 +145,126 @@ export class Swarm {
       )
     })
 
-  private async showMachines(account: Account) {
-    let all: Machine[]
-    try {
-      all = await this.patiently(machines(account.server, account.token))
-    } catch (error) {
-      if (!(error instanceof Problem && error.status === 401)) throw error
-      await forget(account)
-      const again = await this.context.ui.dialog.confirm({
-        title: "This device was signed out",
-        message: "Someone signed it out, your password changed, or it wasn't used for 30 days. Sign in again?",
-        label: { confirm: "Sign in", cancel: "Not now" },
+  /** Whether one of our pages is open. */
+  private here() {
+    const now = this.context.ui.router.current()
+    return now.type === "plugin" && now.id === ID
+  }
+
+  private show(name: string, data?: Record<string, string>) {
+    // A copy, because OpenCode changes what it returned when it goes elsewhere.
+    if (!this.here()) this.before = { ...this.context.ui.router.current() }
+    this.context.ui.router.navigate({ type: "plugin", name, ...(data ? { data } : {}) })
+  }
+
+  private async showSessions() {
+    // Before anything opens, so that a problem doesn't leave an empty page.
+    this.known = await this.patiently(this.ask(sessions))
+    // Next to a local session if there is one.
+    const { router, panel } = this.context.ui
+    if (router.current().type !== "session" || !panel.open(SESSIONS)) this.show(SESSIONS)
+  }
+
+  private async chooseMachine(earlier: Session[]) {
+    for (;;) {
+      const all = await this.patiently(this.ask(machines))
+      if (!all.length) {
+        await this.tell("No machines yet", "You can't use any machine yet. Ask an administrator to add you to one.")
+        return
+      }
+      const usable = all.filter(({ unavailable }) => !unavailable)
+      const chosen = await this.context.ui.dialog.select({
+        title: "Where should the agent work?",
+        placeholder: "Search machines",
+        current: usable.find(({ id }) => id === earlier[0]?.machineId) ?? usable[0],
+        options: all.map((machine) => ({
+          title: machine.name,
+          value: machine,
+          description: SYSTEMS[machine.system] ?? machine.system,
+          footer: machine.unavailable && machine.state === "online" ? "Can't be used" : (STATES[machine.state] ?? machine.state),
+        })),
       })
-      if (again) await this.signIn(account.server)
+      if (!chosen?.unavailable) return chosen
+      await this.tell(`${chosen.name} can't be used`, chosen.unavailable)
+    }
+  }
+
+  private async chooseConnection(earlier: Session[]) {
+    const all = await this.patiently(this.ask(aiConnections))
+    if (!all.length) {
+      await this.tell("No AI connections yet", `Agents need an AI service. Add one with your own key at ${this.server}/ai, then try again.`)
       return
     }
-    if (!all.length)
-      return this.tell("No machines yet", `You're signed in as ${account.username}. Ask an administrator to add you to a machine.`)
-    const chosen = await this.context.ui.dialog.select({
-      title: `Machines for ${account.username}`,
-      placeholder: "Search machines",
-      options: all.map((machine) => ({
-        title: machine.name,
-        value: machine,
-        description: SYSTEMS[machine.system] ?? machine.system,
-        footer: STATES[machine.state] ?? machine.state,
-      })),
+    return this.context.ui.dialog.select({
+      title: "Which AI connection should it use?",
+      placeholder: "Search AI connections",
+      current: all.find(({ id }) => id === earlier[0]?.aiConnectionId),
+      options: all.map((connection) => ({ title: connection.name, value: connection })),
+    })
+  }
+
+  private async chooseModel(connection: Choice, earlier: Session[]) {
+    const { dialog } = this.context.ui
+    const last = earlier.find(({ aiConnectionId }) => aiConnectionId === connection.id)?.model
+    const type = async (description: string) =>
+      (await dialog.prompt({ title: `Model for ${connection.name}`, description, value: last }))?.trim()
+    let all: Choice[]
+    try {
+      all = await this.patiently(this.ask((access) => models(access, connection.id)))
+    } catch (error) {
+      if (!(error instanceof Problem) || isSignedOut(error)) throw error
+      return type(`${error.message} You can still type a model's name.`)
+    }
+    if (!all.length) return type("The service doesn't list any. You can still type a model's name.")
+    let typing = false
+    const chosen = await dialog.select({
+      title: `Model for ${connection.name}`,
+      placeholder: "Search models",
+      current: last,
+      options: all.map(({ id, name }) => ({ title: name, value: id, description: name === id ? undefined : id })),
       actions: [
-        { bind: "ctrl+r", title: "Refresh", selection: "none", onTrigger: this.open },
-        { bind: "ctrl+o", title: "Sign out", selection: "none", onTrigger: this.signOut },
+        {
+          bind: "ctrl+t",
+          title: "Type another name",
+          selection: "none",
+          onTrigger: () => {
+            typing = true
+            dialog.clear()
+          },
+        },
       ],
     })
-    if (!chosen) return
-    await this.tell(chosen.name, chosen.unavailable ?? `${STATES[chosen.state] ?? chosen.state}. New work can start here.`)
+    return typing ? type("Enter the name that the service uses.") : chosen
+  }
+
+  /** Offers to sign in again, once for all requests that failed because of it. */
+  private async signedOut(account: Account) {
+    if (!(await forget(account))) return
+    this.leave()
+    this.forgetAll()
+    const again = await this.context.ui.dialog.confirm({
+      title: "This device was signed out",
+      message:
+        "Someone signed it out, your password changed, it wasn't used for 30 days, or the server was " +
+        "updated and lets devices do more, which you have to allow again. Sign in again?",
+      label: { confirm: "Sign in", cancel: "Not now" },
+    })
+    if (again) await this.signIn(account.server)
+  }
+
+  /** Someone else may sign in next. */
+  private forgetAll() {
+    this.known = []
+    this.latest = ""
+    this.draft = undefined
+    this.unsent.clear()
+  }
+
+  private signedInFirst(run: () => Promise<void>) {
+    return this.explain(async () => {
+      if (this.waiting) return this.showCode(this.waiting)
+      await ((await load()) ? run() : this.signIn())
+    })
   }
 
   private async signIn(server = "") {
@@ -160,13 +332,16 @@ export class Swarm {
     try {
       await save(account)
     } catch (error) {
-      await signOut(server, token).catch(() => {})
+      await signOut(account).catch(() => {})
       throw error
     }
-    if (shown) return this.showMachines(account)
+    if (shown) {
+      this.context.ui.dialog.clear()
+      return this.showSessions()
+    }
     // Don't get in the way of what the person does now.
     this.context.ui.toast.show({
-      message: `Signed in to the swarm as ${username}. Run /swarm to see your machines.`,
+      message: `Signed in to the swarm as ${username}. Run /swarm to start.`,
       variant: "success",
     })
   }
@@ -195,9 +370,12 @@ export class Swarm {
     try {
       await run()
     } catch (error) {
-      if (this.stopped.signal.aborted) return
+      // The person already sees the question whether to sign in again.
+      if (this.stopped.signal.aborted || isSignedOut(error)) return
       const reason = error instanceof Error ? error.message : String(error)
       await this.tell("The swarm isn't available", reason)
     }
   }
 }
+
+const isSignedOut = (error: unknown) => error instanceof Problem && error.status === 401

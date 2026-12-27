@@ -1,0 +1,29 @@
+// The server's web pages use this file too.
+
+// Characters that nobody sees, or that change the order of others.
+const HIDDEN =
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu
+
+/** Text from an agent can hide what it says, so this shows such characters by their number. */
+export const visible = (text: string) =>
+  text.replace(HIDDEN, (one) => `⟨U+${one.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}⟩`)
+
+// What makes a terminal do something instead of showing it, and what reorders text.
+const COMMANDS = /\u001b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)|[ -/]*[0-~])/g
+const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g
+
+/** Leaves only text that is safe to show in a terminal, with its line breaks. */
+export const plain = (text: string) => text.replace(/\r\n?/g, "\n").replace(COMMANDS, "").replace(CONTROLS, "")
+
+/**
+ * Makes everything in an answer safe to show, so that nothing later has to remember it.
+ * What an agent does stays exact, because someone may decide by it: hidden characters
+ * become visible there.
+ */
+export function safe(value: unknown, exact = false): unknown {
+  if (typeof value === "string") return exact ? visible(value) : plain(value)
+  if (Array.isArray(value)) return value.map((one) => safe(one, exact))
+  if (value === null || typeof value !== "object") return value
+  const parts = Object.entries(value).map(([name, part]) => [visible(name), safe(part, exact || name === "input")])
+  return Object.fromEntries(parts)
+}

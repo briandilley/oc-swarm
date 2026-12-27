@@ -2,17 +2,20 @@
 
 use axum::{
     Extension, Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::{
-    App, Problem, machines,
+    App, Problem, ai, machines,
     request::{Body, FromDevice},
+    sessions,
 };
 use crate::{
+    ai::AiConnections,
     devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
     identity::{Identity, SignedIn},
     token::Token,
@@ -23,13 +26,24 @@ const ASK_EVERY_SECONDS: u32 = 3;
 
 /// Everything a device can use. A device keeps its token in a file, where other
 /// programs of the same person can read it, so leave out anything that manages the
-/// swarm, sign-ins, passwords or other devices. These requests never use cookies.
+/// swarm, AI keys, sign-ins, passwords or other devices. These requests never use
+/// cookies. When a device can do more, the page where people approve it has to say so,
+/// and those from before must be approved again.
 pub fn device_router() -> Router<App> {
+    let sessions = Router::new()
+        .route("/sessions", get(sessions::list).post(sessions::create))
+        .route("/sessions/{id}", get(sessions::show))
+        .route("/sessions/{id}/prompts", post(sessions::prompt))
+        .route("/sessions/{id}/entries", get(sessions::follow))
+        .layer(DefaultBodyLimit::max(sessions::LONGEST_BODY));
     Router::new()
         .route("/start", post(start))
         .route("/token", post(token))
         .route("/sign-out", post(sign_out))
         .route("/machines", get(machines::list))
+        .route("/ai-connections", get(ai_connections))
+        .route("/ai-connections/{id}/models", get(ai::models))
+        .merge(sessions)
         .layer(Extension(FromDevice))
 }
 
@@ -102,6 +116,25 @@ async fn token(
 async fn sign_out(State(identity): State<Identity>, by: SignedIn) -> Result<StatusCode, Problem> {
     identity.end_sign_in(&by, by.id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// An AI connection to choose from. Leaves out where it leads and what it uses.
+#[derive(Serialize)]
+struct Choice {
+    id: Uuid,
+    name: String,
+}
+
+async fn ai_connections(
+    State(connections): State<AiConnections>,
+    by: SignedIn,
+) -> Result<Json<Vec<Choice>>, Problem> {
+    let all = connections.list(&by).await?.into_iter();
+    let choices = all.map(|one| Choice {
+        id: one.id,
+        name: one.name,
+    });
+    Ok(Json(choices.collect()))
 }
 
 #[derive(Deserialize)]

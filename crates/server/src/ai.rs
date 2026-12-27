@@ -25,8 +25,8 @@ pub struct AiConnections {
 #[derive(sqlx::FromRow, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiConnection {
-    id: Uuid,
-    name: String,
+    pub id: Uuid,
+    pub name: String,
     #[sqlx(try_from = "String")]
     provider: Provider,
     address: Option<String>,

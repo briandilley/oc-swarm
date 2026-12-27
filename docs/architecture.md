@@ -34,7 +34,7 @@ flowchart TB
 
 | Part | Runs | Responsible for | Never does |
 | --- | --- | --- | --- |
-| Plugin | In the user's OpenCode | Showing machines now, and later remote work, prompts and approvals | Decide access |
+| Plugin | In the user's OpenCode | Starting remote sessions and showing them, and later approvals | Decide access |
 | Central server | Once per installation | Sign-in, web settings, access rules, credentials, task queue, relay, copied history | Run project code |
 | Host worker | Once per host | Sandboxes, agent daemons, local limits | Call AI models |
 | Agent daemon | Once per user per host | OpenCode sessions, model calls, tools | Control sandboxes directly |
@@ -103,6 +103,15 @@ a server that is offline can't slow OpenCode down.
 
 Devices use `/api/device/` and send their token with each request. The server only
 answers what is listed there. Web pages use the rest of `/api/` with a cookie.
+
+Remote sessions have pages of their own in OpenCode, because its native sessions belong to
+the local server. The list of them also opens as a panel next to a local session. While a
+page or the panel is open, the plugin asks the server for what is new. Closing it ends that,
+and the agent goes on.
+
+The plugin only shows what it receives. It takes control sequences out of every answer, and
+never runs or opens anything because of one. How entries become a conversation is the same
+code in the plugin and the web pages, in `plugin/src/conversation.ts`.
 
 ## Decisions
 

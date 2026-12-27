@@ -8,8 +8,10 @@ use support::{
         Browser, PASSWORD, add_machine, audit, choice, create_link, done, invite, person, refused,
         set_access, set_up,
     },
+    home::{Home, id},
     worker::add_host,
 };
+use tokio::time::{Duration, timeout};
 
 /// OpenCode with our plugin on someone's computer. It sends no cookies, and nothing
 /// that says where a request came from.
@@ -56,9 +58,13 @@ impl Device {
         request.bearer_auth(&self.token).send().await.unwrap()
     }
 
-    async fn machines(&self) -> Response {
-        let request = self.client.get(format!("{}/machines", self.url));
+    async fn get(&self, path: &str) -> Response {
+        let request = self.client.get(format!("{}{path}", self.url));
         request.bearer_auth(&self.token).send().await.unwrap()
+    }
+
+    async fn machines(&self) -> Response {
+        self.get("/machines").await
     }
 
     async fn works(&self) -> bool {
@@ -348,6 +354,7 @@ async fn a_device_token_works_nowhere_else() {
         (Method::GET, "/people"),
         (Method::GET, "/hosts"),
         (Method::POST, "/people"),
+        (Method::POST, "/ai-connections"),
         (Method::POST, "/sign-out"),
         (Method::POST, "/device-requests/find"),
         (Method::POST, "/device-requests/answer"),
@@ -366,8 +373,14 @@ async fn a_device_token_works_nowhere_else() {
             let status = request.send().await.unwrap().status();
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
         }
-        // Where devices send their requests, these don't exist.
-        if path != "/machines" && path != "/sign-out" {
+        // Where devices send their requests, most of these don't exist.
+        let listed = [
+            (Method::GET, "/machines"),
+            (Method::GET, "/sessions"),
+            (Method::GET, "/ai-connections"),
+            (Method::POST, "/sign-out"),
+        ];
+        if !listed.contains(&(method.clone(), path)) {
             let request = laptop
                 .client
                 .request(method.clone(), format!("{api}/device{path}"));
@@ -376,6 +389,121 @@ async fn a_device_token_works_nowhere_else() {
         }
     }
     assert!(laptop.works().await);
+}
+
+const KEY: &str = "sk-planted-0123456789";
+
+async fn connect_ai(by: &Browser, name: &str) -> String {
+    let new = json!({
+        "name": name, "provider": "compatible", "address": "https://model.test/v1", "key": KEY
+    });
+    let added = done(by.post("/ai-connections", new).await).await;
+    added["id"].as_str().unwrap().to_owned()
+}
+
+/// Everything else about sessions is the same as in the web pages.
+#[tokio::test]
+async fn a_device_works_only_with_its_owners_sessions() {
+    let home = Home::new().await;
+    home.use_image("alpine:3.20").await;
+    // Alex manages the machine, but may not use it.
+    let theirs = connect_ai(&home.alex, "Alex's").await;
+    let connection = connect_ai(&home.riley, "Work").await;
+    let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
+    let other = Device::signed_in(&home.server, &home.alex, "Alex's laptop").await;
+
+    // Enough to choose one, and nothing about how it works.
+    let choices = done(laptop.get("/ai-connections").await).await;
+    assert_eq!(choices, json!([{ "id": connection, "name": "Work" }]));
+    let models = |id: &str| format!("/ai-connections/{id}/models");
+    let status = laptop.get(&models(&theirs)).await.status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let status = other.get(&models(&connection)).await.status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let new = |machine: &str, connection: &str| {
+        json!({
+            "machineId": id(machine), "aiConnectionId": connection,
+            "model": "test-model", "text": "Look around"
+        })
+    };
+    for (device, connection) in [(&laptop, &theirs), (&other, &connection), (&other, &theirs)] {
+        let sent = device.post("/sessions", new(&home.machine, connection));
+        assert_eq!(sent.await.status(), StatusCode::NOT_FOUND);
+    }
+    let added = done(
+        laptop
+            .post("/sessions", new(&home.machine, &connection))
+            .await,
+    )
+    .await;
+    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+
+    // The browser and the device see the same one.
+    for shown in [
+        home.riley.json(&session).await,
+        done(laptop.get(&session).await).await,
+    ] {
+        assert_eq!(shown["machineName"], "Linux containers");
+        assert_eq!(shown["waiting"][0]["text"], "Look around");
+    }
+    let listed = done(laptop.get("/sessions").await).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(done(other.get("/sessions").await).await, json!([]));
+    let prompts = format!("{session}/prompts");
+    let entries = format!("{session}/entries");
+    for sent in [
+        other.get(&session).await,
+        other.get(&entries).await,
+        other.post(&prompts, json!({ "text": "Mine now" })).await,
+    ] {
+        assert_eq!(sent.status(), StatusCode::NOT_FOUND);
+    }
+    done(laptop.post(&prompts, json!({ "text": "And there" })).await).await;
+    let shown = home.riley.json(&session).await;
+    assert_eq!(shown["waiting"].as_array().unwrap().len(), 2);
+
+    // Following one ends soon after the device was signed out.
+    let mut following = laptop.get(&entries).await;
+    assert_eq!(following.status(), StatusCode::OK);
+    done(laptop.post("/sign-out", Value::Null).await).await;
+    let ended = async { while let Ok(Some(_)) = following.chunk().await {} };
+    timeout(Duration::from_secs(20), ended).await.unwrap();
+}
+
+/// Devices from before sessions were added can do more now than their owner agreed to.
+#[tokio::test]
+async fn an_update_asks_to_approve_devices_again() {
+    let (database, server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+    let mut approved = Device::start(&server, "just approved").await;
+    done(answer(&alex, &approved.code, true).await).await;
+    server.stop().await;
+
+    // As if the server had been older until now.
+    database
+        .run("DELETE FROM _sqlx_migrations WHERE version = 18")
+        .await;
+    let server = Server::start(&database.url()).await;
+    server.wait_for_ready(200).await;
+    let moved = |device: Device| Device {
+        url: format!("{}/api/device", server.url),
+        ..device
+    };
+    assert!(!moved(laptop).works().await);
+    approved.device = moved(approved.device);
+    assert_eq!(approved.ask().await["state"], "gone");
+    let alex = Browser {
+        url: server.url.clone(),
+        ..alex
+    };
+    assert!(alex.is_signed_in().await);
+    assert!(
+        Device::signed_in(&server, &alex, "laptop")
+            .await
+            .works()
+            .await
+    );
 }
 
 #[tokio::test]

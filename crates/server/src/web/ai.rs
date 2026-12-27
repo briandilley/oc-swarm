@@ -105,7 +105,7 @@ async fn check(
     Ok(Json(checked.ok_or(Problem::NOT_FOUND)?))
 }
 
-async fn models(
+pub async fn models(
     State(connections): State<AiConnections>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,

@@ -108,6 +108,9 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
           </Title>
           <List size="sm" mt={4}>
             <List.Item>See the machines you can use, and whether they're online</List.Item>
+            <List.Item>Read all your sessions, including what agents did and wrote</List.Item>
+            <List.Item>Start agents on those machines and tell them what to do</List.Item>
+            <List.Item>Choose which of your AI connections they use, which can cost you money</List.Item>
           </List>
         </div>
         <div>
@@ -115,6 +118,8 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             It won't be able to
           </Title>
           <List size="sm" mt={4}>
+            <List.Item>Allow what an agent asks before it does it</List.Item>
+            <List.Item>See your AI keys, or change your AI connections</List.Item>
             <List.Item>Use administrator pages, even if you can</List.Item>
             <List.Item>Change your password, or see where you're signed in</List.Item>
             <List.Item>Connect other devices</List.Item>

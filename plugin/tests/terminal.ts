@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 const plugin = new URL("..", import.meta.url).pathname
 const opencode = join(plugin, "node_modules/.bin/opencode")
+const captures = join(plugin, "../web/test-results")
 const [COLUMNS, ROWS] = [110, 34]
 const PATIENCE = 30_000
 /** OpenCode wants a provider before it does anything. No test sends it a prompt. */
@@ -90,11 +91,16 @@ export class Terminal {
   private readonly screen = new xterm.Terminal({ cols: COLUMNS, rows: ROWS, allowProposedApi: true })
   private readonly program: IPty
   private readonly exited: Promise<void>
+  /** Everything that OpenCode sent to the terminal, with its control sequences. */
+  raw = ""
 
   constructor(program: IPty) {
     this.program = program
     this.exited = new Promise((resolve) => program.onExit(() => resolve()))
-    program.onData((data) => this.screen.write(data))
+    program.onData((data) => {
+      this.raw += data
+      this.screen.write(data)
+    })
     // Answers what OpenCode asks the terminal.
     this.screen.onData((data) => program.write(data))
   }
@@ -125,6 +131,12 @@ export class Terminal {
     }
   }
 
+  /** Saves the screen for people to look at. */
+  async capture(name: string) {
+    await mkdir(captures, { recursive: true })
+    await writeFile(join(captures, `opencode-${name}.txt`), `${this.text()}\n`)
+  }
+
   async type(text: string) {
     this.program.write(text)
     // OpenCode treats keys that arrive together as pasted.
@@ -133,6 +145,7 @@ export class Terminal {
 
   enter = () => this.type("\r")
   escape = () => this.type("\x1b")
+  tab = () => this.type("\t")
 
   async command(name: string) {
     await this.type(name)
