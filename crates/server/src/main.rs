@@ -48,7 +48,7 @@ use std::{
 
 use ai::AiConnections;
 use anyhow::{Context, bail};
-use axum_server::{Handle, tls_rustls::RustlsConfig};
+use axum_server::{Handle, accept::NoDelayAcceptor, tls_rustls::RustlsConfig};
 use certificate::OwnCertificate;
 use clap::Parser;
 use database::Database;
@@ -126,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
             handle.graceful_shutdown(Some(STOP_TIMEOUT));
         }
     });
+    // Both send small messages at once instead of waiting to fill a packet.
     let serve = async {
         match tls {
             Some(tls) => {
@@ -133,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
                 server.handle(handle).serve(app).await
             }
             None => {
-                let server = axum_server::from_tcp(listener)?;
+                let server = axum_server::from_tcp(listener)?.acceptor(NoDelayAcceptor);
                 server.handle(handle).serve(app).await
             }
         }

@@ -2,7 +2,11 @@
 
 mod support;
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use reqwest::{Client, redirect::Policy, tls::TlsInfo};
@@ -11,6 +15,8 @@ use support::{
     Server, TestDatabase,
     browser::{Browser, PASSWORD, choice, done, setup_path},
     command,
+    commands::Running,
+    home::Home,
     worker::{TestHost, add_host, create_code},
 };
 use tempfile::TempDir;
@@ -18,6 +24,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     process::Command,
+    time::sleep,
 };
 
 const NAMES: &str = "localhost,home-server.local,127.0.0.1,192.168.1.20";
@@ -364,6 +371,48 @@ async fn limited_to_this_computer_it_takes_both() {
             answer,
             "{origin}"
         );
+    }
+}
+
+/// If the server or the worker waits to fill its packets, each command takes 40 ms longer.
+#[tokio::test]
+async fn short_messages_go_out_at_once() {
+    for with_certificate in [false, true] {
+        let installation = Installation::new().await;
+        let mut command = command(&installation.database.url());
+        if with_certificate {
+            command = installation.command(NAMES, "127.0.0.1:0");
+            command.env("SWARM_URL", "http://localhost:8080");
+        }
+        let server = Server::run(command).await;
+        server.wait_for_line("database is ready").await;
+        let alex = set_up(&server).await;
+        let home = Home::on((installation.database, server, alex), &[]).await;
+        home.use_image("alpine:3.20").await;
+        let sandbox = home.create("Tests").await;
+        home.wait_until(&sandbox, "running").await;
+        home.inside(&sandbox, "echo ready").await;
+
+        let mut browsers = vec![("HTTP", browser(&home.server))];
+        if with_certificate {
+            let mut secure = browser(&home.server);
+            secure.url = secure.url.replace("http://127.0.0.1", "https://localhost");
+            browsers.push(("HTTPS", secure));
+        }
+        for (name, riley) in browsers {
+            done(riley.sign_in("riley", PASSWORD).await).await;
+            let mut times = Vec::new();
+            for _ in 0..40 {
+                let start = Instant::now();
+                let command = Running::start(&riley, &sandbox, "echo").await;
+                command.ended().await;
+                times.push(start.elapsed());
+                sleep(Duration::from_millis(30)).await;
+            }
+            times.sort();
+            // Other programs can slow down some of them, but not all.
+            assert!(times[4] < Duration::from_millis(35), "{name}: {times:?}");
+        }
     }
 }
 

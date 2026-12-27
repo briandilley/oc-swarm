@@ -89,6 +89,7 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Listener {
     fn accept(&self, mut stream: TcpStream, service: S) -> Self::Future {
         let this = self.clone();
         Box::pin(async move {
+            stream.set_nodelay(true)?;
             let mut first = [0];
             timeout(PATIENCE, stream.peek(&mut first)).await??;
             if first[0] == HANDSHAKE {

@@ -39,7 +39,14 @@ impl Home {
 
     /// With more settings for the worker.
     pub async fn with(settings: &[(&str, &str)]) -> Self {
-        let (database, server, alex) = set_up().await;
+        Self::on(set_up().await, settings).await
+    }
+
+    /// On a server that Alex has set up.
+    pub async fn on(
+        (database, server, alex): (TestDatabase, Server, Browser),
+        settings: &[(&str, &str)],
+    ) -> Self {
         let (riley_path, riley) = invite(&server, &alex, "riley").await;
         let (host, worker_files, worker) = running_host(&server, &alex, "Tower", settings).await;
         let settings = add_machine(&alex, &host, "Linux containers", "linux").await;

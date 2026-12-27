@@ -102,7 +102,9 @@ pub async fn open(
         .max_message_size(Some(LARGEST_FROM_SERVER))
         .max_frame_size(Some(LARGEST_FROM_SERVER));
     let tls = Connector::Rustls(Arc::new(tls(&state.settings)?));
-    let connect = connect_async_tls_with_config(url.as_str(), Some(limits), false, Some(tls));
+    // Sends small messages at once instead of waiting to fill a packet.
+    let no_delay = true;
+    let connect = connect_async_tls_with_config(url.as_str(), Some(limits), no_delay, Some(tls));
     let (socket, _) = timeout(CONNECT_TIMEOUT, connect)
         .await
         .context("no answer")??;
