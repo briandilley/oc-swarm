@@ -15,22 +15,23 @@ const STATES: Record<Sandbox["state"], { label: string; color: string; changing?
 }
 
 export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: boolean }) {
-  // What the host last said may no longer be true.
-  if (offline)
-    return (
-      <Badge variant="light" color="gray">
-        {sandbox.state === "deleting" ? "Deleted once the machine is back" : "Machine offline"}
-      </Badge>
-    )
   const { label, color, changing } = STATES[sandbox.state]
+  const why = offline ? sandbox.stoppedBecause : sandbox.problem || sandbox.stoppedBecause
   return (
     <>
-      <Badge variant="light" color={color} leftSection={changing && <Loader size={10} color={color} />}>
-        {label}
-      </Badge>
-      {sandbox.problem && (
+      {offline ? (
+        // What the host last said may no longer be true.
+        <Badge variant="light" color="gray">
+          {sandbox.state === "deleting" ? "Deleted once the machine is back" : "Machine offline"}
+        </Badge>
+      ) : (
+        <Badge variant="light" color={color} leftSection={changing && <Loader size={10} color={color} />}>
+          {label}
+        </Badge>
+      )}
+      {why && (
         <Text size="sm" mt={4} maw={360}>
-          {sandbox.problem}
+          {why}
         </Text>
       )}
     </>
@@ -54,6 +55,60 @@ function UsageCells({ sandbox }: { sandbox: Sandbox }) {
   )
 }
 
+/** The person's own sandboxes on machines they can't use any more. They can only delete these. */
+export function LeftSandboxes({ machines }: { machines: Machine[] }) {
+  const sandboxes = useApi<Sandbox[]>("/sandboxes")
+  const left = (sandboxes.data ?? []).filter(({ machineId }) => !machines.some(({ id }) => id === machineId))
+  if (left.length === 0) return null
+  return (
+    <Section
+      title="Sandboxes you can't use now"
+      about="You lost access to their machines. Their files are kept until you delete them."
+    >
+      <List head={["Name", "Status", "Created", ""]}>
+        {left.map((sandbox) => (
+          <Table.Tr key={sandbox.id}>
+            <Table.Td>
+              <Anchor component={Link} to={`/sandboxes/${sandbox.id}`}>
+                {sandbox.name}
+              </Anchor>
+            </Table.Td>
+            <Table.Td>
+              <SandboxState sandbox={sandbox} offline={false} />
+            </Table.Td>
+            <Table.Td>
+              <When at={sandbox.createdAt} />
+            </Table.Td>
+            <Table.Td>{sandbox.state !== "deleting" && <DeleteSandbox sandbox={sandbox} />}</Table.Td>
+          </Table.Tr>
+        ))}
+      </List>
+    </Section>
+  )
+}
+
+function DeleteSandbox({ sandbox }: { sandbox: Sandbox }) {
+  const remove = useChange(() => request("DELETE", `/sandboxes/${sandbox.id}`))
+  return (
+    <Button
+      size="xs"
+      color="red"
+      variant="light"
+      aria-label={`Delete ${sandbox.name}`}
+      onClick={() =>
+        confirm({
+          title: `Delete ${sandbox.name}?`,
+          text: "This also deletes all files in it.",
+          action: "Delete",
+          run: () => remove.mutate(),
+        })
+      }
+    >
+      Delete
+    </Button>
+  )
+}
+
 /** The person's own sandboxes on a machine. */
 export function Sandboxes({ machine }: { machine: Machine }) {
   const path = `/machines/${machine.id}/sandboxes`
@@ -61,7 +116,6 @@ export function Sandboxes({ machine }: { machine: Machine }) {
   const run = useChange(({ id, running }: { id: string; running: boolean }) =>
     request("PATCH", `/sandboxes/${id}`, { running }),
   )
-  const remove = useChange((id: string) => request("DELETE", `/sandboxes/${id}`))
   const create = () =>
     openForm(
       "Create a sandbox",
@@ -125,22 +179,7 @@ export function Sandboxes({ machine }: { machine: Machine }) {
                           >
                             {stopped ? "Start" : "Stop"}
                           </Button>
-                          <Button
-                            size="xs"
-                            color="red"
-                            variant="light"
-                            aria-label={`Delete ${sandbox.name}`}
-                            onClick={() =>
-                              confirm({
-                                title: `Delete ${sandbox.name}?`,
-                                text: "This also deletes all files in it.",
-                                action: "Delete",
-                                run: () => remove.mutate(sandbox.id),
-                              })
-                            }
-                          >
-                            Delete
-                          </Button>
+                          <DeleteSandbox sandbox={sandbox} />
                         </Group>
                       )}
                     </Table.Td>

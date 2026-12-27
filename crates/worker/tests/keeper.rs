@@ -1,0 +1,114 @@
+//! What happens to sandboxes when the server can't confirm the host.
+
+mod support;
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use support::{Helper, IMAGE, TestDocker, spec};
+use swarm_protocol::v1::{
+    Machine, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
+};
+use swarm_worker::{
+    backend::{Backend, Condition, Spec},
+    docker::Docker,
+    keeper::Keeper,
+    network::Network,
+};
+use tokio::{
+    sync::watch,
+    time::{sleep, timeout},
+};
+
+fn list(all: &[(&Spec, Wanted)]) -> Sandboxes {
+    let describe = |(spec, wanted): &(&Spec, Wanted)| Sandbox {
+        id: spec.id.clone(),
+        owner_id: spec.owner.clone(),
+        machine_id: spec.machine.clone(),
+        wanted: (*wanted).into(),
+        has_run: false,
+        backend: "docker".into(),
+        image: spec.image.clone(),
+        cpu_millis: spec.cpu_millis,
+        memory_mb: spec.memory_mb,
+    };
+    Sandboxes {
+        sandboxes: all.iter().map(describe).collect(),
+        machines: vec![Machine {
+            id: "linux".into(),
+            ..Default::default()
+        }],
+        limits: None,
+    }
+}
+
+async fn wait_for(keeper: &Keeper, id: &str, status: Status) {
+    let is = |reports: &SandboxReports| {
+        let mut all = reports.reports.iter();
+        all.any(|report| report.id == id && report.status() == status)
+    };
+    let mut reports = keeper.reports();
+    let waited = timeout(Duration::from_secs(30), reports.wait_for(is)).await;
+    assert!(waited.is_ok(), "never {status:?}");
+}
+
+#[tokio::test]
+async fn a_locked_host_stops_everything_until_the_server_answers() {
+    let docker = TestDocker::new();
+    let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
+    let backend = Arc::new(Docker::new(&docker.host, vec![helpers.into()]));
+    let backends = HashMap::from([("docker", backend.clone() as Arc<dyn Backend>)]);
+    let conditions = async || {
+        let all = backend.list().await.unwrap().into_iter();
+        all.map(|found| (found.id, found.condition))
+            .collect::<HashMap<_, _>>()
+    };
+    let wait_until_stopped = async |id: &str| {
+        for _ in 0..100 {
+            if conditions().await.get(id) == Some(&Condition::Stopped) {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("still running");
+    };
+    let (first, second) = (spec(IMAGE), spec(IMAGE));
+    let (lock, locked) = watch::channel(false);
+    let keeper = Keeper::start(backends.clone(), Network::new(), locked.clone());
+    keeper.want(list(&[(&first, Wanted::Running)]));
+    wait_for(&keeper, &first.id, Status::Running).await;
+    let stream = keeper.open(&first.id, &first.owner).await.unwrap();
+    let (_, _, code) = Helper::finish(stream, "echo kept > /workspace/file").await;
+    assert_eq!(code, 0);
+
+    lock.send_replace(true);
+    wait_until_stopped(&first.id).await;
+    assert!(keeper.open(&first.id, &first.owner).await.is_err());
+    // Even if the server asks before it has confirmed this host.
+    keeper.want(list(&[
+        (&first, Wanted::Running),
+        (&second, Wanted::Running),
+    ]));
+    sleep(Duration::from_secs(1)).await;
+    // Unlocking isn't a reason to start anything either.
+    lock.send_replace(false);
+    sleep(Duration::from_secs(1)).await;
+    let found = conditions().await;
+    assert_eq!(
+        found,
+        HashMap::from([(first.id.clone(), Condition::Stopped)])
+    );
+
+    keeper.want(list(&[(&first, Wanted::Stopped)]));
+    wait_for(&keeper, &first.id, Status::Stopped).await;
+    keeper.want(list(&[(&first, Wanted::Running)]));
+    wait_for(&keeper, &first.id, Status::Running).await;
+    let stream = keeper.open(&first.id, &first.owner).await.unwrap();
+    let (contents, _, _) = Helper::finish(stream, "cat /workspace/file").await;
+    assert_eq!(contents, "kept\n");
+
+    // A worker that starts out locked doesn't need to hear from the server first.
+    drop(keeper);
+    lock.send_replace(true);
+    let _keeper = Keeper::start(backends, Network::new(), locked);
+    wait_until_stopped(&first.id).await;
+}

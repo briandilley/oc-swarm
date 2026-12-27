@@ -14,7 +14,7 @@ use support::{
 };
 use tokio::{
     process::{Child, Command},
-    time::timeout,
+    time::{Instant, timeout},
 };
 
 const IMAGE: &str = "alpine:3.20";
@@ -23,7 +23,7 @@ const MISSING: &str = "127.0.0.1:1/swarm-no-such-image:1";
 /// Alex's host with a machine that Riley may use.
 struct Home {
     database: TestDatabase,
-    _server: Server,
+    server: Server,
     alex: Browser,
     riley: Browser,
     host: String,
@@ -44,7 +44,7 @@ impl Home {
         let machine = format!("/machines/{}", id(&settings));
         Self {
             database,
-            _server: server,
+            server,
             alex,
             riley,
             host,
@@ -614,6 +614,211 @@ async fn sandboxes_stay_within_limits() {
     assert_eq!(changes[0], "2 running. Was No limits");
     assert_eq!(changes[1], "1.499 CPU. Was 2 running");
     assert_eq!(changes.last(), Some(&"No limits. Was 1 running"));
+}
+
+#[tokio::test]
+async fn sandboxes_stop_when_access_ends() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let riley = person(&home.alex, "riley").await;
+    let access = async |granted: bool| {
+        set_access(&home.alex, &home.settings, &riley, granted).await;
+    };
+    let groups = json!({ "name": "Family" });
+    let group = support::browser::add(&home.alex, "/groups", groups).await;
+    let member = format!("{group}/members/{}", id(&riley));
+    let join = async || done(home.alex.put(&member).await).await;
+    set_access(&home.alex, &home.settings, &group, true).await;
+    join().await;
+
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    let command = "echo kept > /workspace/file; echo ready; sleep 1000";
+    let mut command = Running::start(&home.riley, &sandbox, command).await;
+    command.expect("stdout", "ready\n").await;
+    let is_running = async || {
+        let filter = format!("label=swarm.sandbox={}", id(&sandbox));
+        !docker(&["ps", "-q", "--filter", &filter]).await.is_empty()
+    };
+
+    // The group still gives access, and draining only concerns new work.
+    access(false).await;
+    let drain = async |draining: bool| {
+        let change = json!({ "draining": draining });
+        done(home.alex.patch(&home.settings, change).await).await;
+    };
+    drain(true).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(is_running().await);
+    assert_eq!(home.riley.json(&sandbox).await["state"], "running");
+    drain(false).await;
+
+    let stopped_by = async |reason: &str| {
+        let seen = home.wait_until(&sandbox, "stopped").await;
+        let because = seen["stoppedBecause"].as_str().unwrap();
+        assert!(because.contains(reason), "{because}");
+        assert!(!is_running().await);
+    };
+    let start = json!({ "running": true });
+    let start_again = async || {
+        assert_eq!(home.riley.json(&sandbox).await["state"], "stopped");
+        done(home.riley.patch(&sandbox, start.clone()).await).await;
+        let seen = home.wait_until(&sandbox, "running").await;
+        assert!(seen["stoppedBecause"].is_null());
+    };
+
+    // Leaving the group takes away the last of it, and what runs there ends at once.
+    let left = Instant::now();
+    done(home.alex.delete(&member).await).await;
+    assert_eq!(command.next().await.unwrap().0, "problem");
+    assert!(
+        left.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        left.elapsed()
+    );
+    stopped_by("you lost access").await;
+    refused(
+        home.riley.patch(&sandbox, start.clone()).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    // Riley can still find it.
+    let all = home.riley.json("/sandboxes").await;
+    assert_eq!(all[0]["id"], id(&sandbox));
+    assert_eq!(home.alex.json("/sandboxes").await, json!([]));
+
+    // Having access again doesn't start it.
+    join().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    start_again().await;
+    let mut kept = Running::start(&home.riley, &sandbox, "cat /workspace/file").await;
+    kept.expect("stdout", "kept\n").await;
+
+    // So does removing the group, or a direct grant.
+    done(home.alex.delete(&group).await).await;
+    stopped_by("you lost access").await;
+    access(true).await;
+    start_again().await;
+    access(false).await;
+    stopped_by("you lost access").await;
+
+    // Removing Riley also removes what was theirs.
+    access(true).await;
+    start_again().await;
+    let removed = Instant::now();
+    done(home.alex.delete(&riley).await).await;
+    while !home.container(&sandbox).await.is_empty() {
+        assert!(removed.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn sandboxes_stop_when_their_host_is_cut_off() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    let container = {
+        home.wait_until(&sandbox, "running").await;
+        home.container(&sandbox).await
+    };
+    let is_running = async || {
+        let state = docker(&["inspect", "-f", "{{.State.Running}}", &container]).await;
+        state == "true"
+    };
+    let wait_until_ended = async || {
+        for _ in 0..100 {
+            if !is_running().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("still running");
+    };
+    let start = json!({ "running": true });
+
+    // A new worker takes over what still runs.
+    home.worker.kill().await.unwrap();
+    home.alex.wait_until_online(&home.host, false).await;
+    home.worker = home.worker_files.run();
+    home.alex.wait_until_online(&home.host, true).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(is_running().await);
+    assert_eq!(home.riley.json(&sandbox).await["state"], "running");
+
+    // Unless it was away for too long.
+    let limit = json!({ "outageLimitSeconds": 10 });
+    done(home.alex.patch(&home.host, limit).await).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    home.worker.kill().await.unwrap();
+    home.alex.wait_until_online(&home.host, false).await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(is_running().await);
+    home.worker = home.worker_files.run();
+    wait_until_ended().await;
+    home.alex.wait_until_online(&home.host, true).await;
+    let seen = home.wait_until(&sandbox, "stopped").await;
+    assert!(
+        seen["stoppedBecause"]
+            .as_str()
+            .unwrap()
+            .contains("lost contact")
+    );
+    assert!(!is_running().await);
+    done(home.riley.patch(&sandbox, start.clone()).await).await;
+    home.wait_until(&sandbox, "running").await;
+
+    // A running worker does the same by itself.
+    support::worker::signal(&home.server.process, "-STOP").await;
+    wait_until_ended().await;
+    support::worker::signal(&home.server.process, "-CONT").await;
+    let seen = home.wait_until(&sandbox, "stopped").await;
+    assert!(
+        seen["stoppedBecause"]
+            .as_str()
+            .unwrap()
+            .contains("lost contact")
+    );
+    home.alex.wait_until_online(&home.host, true).await;
+    done(home.riley.patch(&sandbox, start.clone()).await).await;
+    home.wait_until(&sandbox, "running").await;
+
+    done(
+        home.alex
+            .post(&format!("{}/revoke", home.host), Value::Null)
+            .await,
+    )
+    .await;
+    wait_until_ended().await;
+    let seen = home.riley.json(&sandbox).await;
+    assert!(
+        seen["stoppedBecause"]
+            .as_str()
+            .unwrap()
+            .contains("disconnected")
+    );
+    home.worker.kill().await.unwrap();
+    let code = create_code(&home.alex, &home.host).await;
+    let url = home.server.url.clone();
+    assert!(
+        home.worker_files
+            .join(&url, &code, &[])
+            .await
+            .status
+            .success()
+    );
+    home.worker = home.worker_files.run();
+    home.alex.wait_until_online(&home.host, true).await;
+    let seen = home.wait_until(&sandbox, "stopped").await;
+    assert!(
+        seen["stoppedBecause"]
+            .as_str()
+            .unwrap()
+            .contains("disconnected")
+    );
+    done(home.riley.patch(&sandbox, start).await).await;
+    home.wait_until(&sandbox, "running").await;
+    assert_eq!(home.container(&sandbox).await, container);
 }
 
 #[tokio::test]

@@ -699,7 +699,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         about="How much sandboxes on this machine may take. Running ones count with everything they may use."
       />
 
-      <Section title="Who can use it" about="Being an administrator doesn't give access by itself.">
+      <Section title="Who can use it" about="Being an administrator doesn't give access by itself. When someone loses access, their sandboxes here stop.">
         {machine.access.length === 0 ? (
           <Empty>Nobody yet.</Empty>
         ) : (

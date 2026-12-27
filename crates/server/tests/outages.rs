@@ -165,7 +165,7 @@ async fn host_locks_after_its_outage_limit_until_authorized_again() {
     let short_host = joined(&server, &alex, &short).await;
     let long_host = joined(&server, &alex, &long).await;
     let (mut short_worker, short_log) = short_host.run_logged();
-    let (_long_worker, long_log) = long_host.run_logged();
+    let (mut long_worker, long_log) = long_host.run_logged();
     short_log.wait_for_line("unlocked").await;
     long_log.wait_for_line("unlocked").await;
 
@@ -176,6 +176,11 @@ async fn host_locks_after_its_outage_limit_until_authorized_again() {
     // The last check was up to one heartbeat before the server stopped.
     let locked_after = stopped.elapsed().as_secs_f64();
     assert!((4.0..11.0).contains(&locked_after), "{locked_after}");
+
+    // Starting again within the limit changes nothing.
+    long_worker.kill().await.unwrap();
+    let (_long_worker, long_log) = long_host.run_logged();
+    long_log.wait_for_line("unlocked").await;
 
     // Starting again doesn't unlock it. Only the server can.
     short_worker.kill().await.unwrap();

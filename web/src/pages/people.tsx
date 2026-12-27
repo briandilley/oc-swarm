@@ -221,7 +221,7 @@ function PersonDetails({ person }: { person: Person }) {
             onClick={() =>
               confirm({
                 title: `Remove ${person.username}?`,
-                text: "This can't be undone. You can invite them again, but they start from nothing.",
+                text: "This also deletes their sandboxes and all files in them, and can't be undone. If you invite them again, they start from nothing.",
                 action: "Remove",
                 run: remove.mutate,
               })

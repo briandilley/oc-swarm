@@ -250,6 +250,22 @@ test("Riley uses a sandbox", async () => {
   await riley.setViewportSize({ width: 1280, height: 720 })
   await riley.getByRole("link", { name: "Linux containers" }).click()
 
+  // Riley's access ends, and comes back.
+  await press(alex, "Remove Family")
+  await expect(riley.getByText("Page not found")).toBeVisible({ timeout: 10_000 })
+  await go(riley, "Machines")
+  const left = riley.getByRole("region", { name: "Sandboxes you can't use now" })
+  await expect(left.getByText("because you lost access")).toBeVisible({ timeout: 10_000 })
+  await expect(left.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 10_000 })
+  await riley.screenshot({ path: "test-results/lost-access.png" })
+  await alex.getByRole("combobox", { name: "Person or group" }).click()
+  await alex.getByRole("option", { name: "Family" }).click()
+  await press(alex, "Give access")
+  await expect(left).toBeHidden({ timeout: 10_000 })
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await expect(riley.getByText("because you lost access")).toBeVisible()
+  await riley.screenshot({ path: "test-results/stopped.png" })
+
   await press(riley, "Delete Tests")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
   await expect(riley.getByText("No sandboxes yet.")).toBeVisible({ timeout: 15_000 })

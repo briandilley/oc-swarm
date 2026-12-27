@@ -43,6 +43,9 @@ message WorkerHello {
   bytes signature = 5;
   // Registers the key. Empty once the host has joined.
   string code = 6;
+  // The outage limit passed, or the computer restarted, so the worker has stopped
+  // every sandbox. Only their owners start them again.
+  bool locked = 7;
 }
 
 message Welcome {

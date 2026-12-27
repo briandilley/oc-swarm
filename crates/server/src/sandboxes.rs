@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    access::Access,
+    access::{Access, stop_without_access},
     audit::{Action, Entry},
     hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host},
     identity::SignedIn,
@@ -38,6 +38,8 @@ pub struct Sandbox {
     state: State,
     /// Why it failed.
     problem: String,
+    /// Why the swarm stopped it, if its owner didn't.
+    stopped_because: Option<&'static str>,
     image: String,
     cpu_millis: i32,
     memory_mb: i32,
@@ -91,6 +93,7 @@ struct Row {
     reported: Option<String>,
     problem: String,
     has_run: bool,
+    stopped_because: Option<String>,
 }
 
 const SANDBOX: &str = "SELECT s.*, host_id FROM sandboxes s JOIN machines m ON m.id = machine_id";
@@ -106,6 +109,11 @@ impl Row {
             (_, Some("stopped")) => State::Stopped,
             _ => State::Stopping,
         };
+        let stopped_because = row.stopped_because.map(|reason| match reason.as_str() {
+            "access" => "It was stopped because you lost access to its machine.",
+            "revoked" => "It was stopped because an administrator disconnected its machine.",
+            _ => "It was stopped because its machine lost contact with the server or restarted.",
+        });
         let reported = hosts.reported(row.host_id);
         let reported = reported.and_then(|mut all| all.remove(&row.id));
         let Reported { usage, refused } = reported.unwrap_or_default();
@@ -118,6 +126,7 @@ impl Row {
             created_at: row.created_at,
             state,
             problem: row.problem,
+            stopped_because,
             image: row.image,
             cpu_millis: row.cpu_millis,
             memory_mb: row.memory_mb,
@@ -142,10 +151,13 @@ impl Sandboxes {
         }
     }
 
-    /// The person's own sandboxes on one machine, newest first.
-    pub async fn list(&self, of: &SignedIn, machine: Uuid) -> sqlx::Result<Vec<Sandbox>> {
-        let query =
-            format!("{SANDBOX} WHERE owner_id = $1 AND machine_id = $2 ORDER BY s.created_at DESC");
+    /// The person's own sandboxes, on one machine or all of them, newest first. That
+    /// includes machines they can't use any more.
+    pub async fn list(&self, of: &SignedIn, machine: Option<Uuid>) -> sqlx::Result<Vec<Sandbox>> {
+        let query = format!(
+            "{SANDBOX} WHERE owner_id = $1 AND machine_id = coalesce($2, machine_id)
+             ORDER BY s.created_at DESC"
+        );
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(of.user_id)
             .bind(machine)
@@ -342,6 +354,7 @@ impl Sandboxes {
 
     /// Everything that should exist on a host. Its worker removes the rest.
     pub async fn wanted_on(&self, host: Uuid) -> sqlx::Result<v1::Sandboxes> {
+        stop_without_access(&self.pool).await?;
         let query = format!("{SANDBOX} WHERE host_id = $1 ORDER BY s.created_at");
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(host)
@@ -478,10 +491,13 @@ async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Resul
 }
 
 async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE sandboxes SET wanted = $2, reported = NULL, problem = '' WHERE id = $1")
-        .bind(id)
-        .bind(wanted)
-        .execute(change)
-        .await?;
+    sqlx::query(
+        "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = ''
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(wanted)
+    .execute(change)
+    .await?;
     Ok(())
 }

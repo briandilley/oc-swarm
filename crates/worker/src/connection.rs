@@ -43,6 +43,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The server finds out from the next hello.
+const LOCKED: &str = "this host locked before the server answered";
+
 pub enum Failure {
     /// The server answered, and won't let this host in.
     Rejected(&'static str),
@@ -83,6 +86,7 @@ pub async fn open(
     };
     let public_key = state.key.verifying_key().to_bytes();
     let signature = state.key.sign(&proof(&challenge.nonce, &public_key));
+    let locked = lock.is_locked();
     let hello = WorkerHello {
         protocol_version: PROTOCOL_VERSION,
         worker_version: env!("CARGO_PKG_VERSION").into(),
@@ -90,6 +94,7 @@ pub async fn open(
         public_key: public_key.into(),
         signature: signature.to_bytes().into(),
         code: code.into(),
+        locked,
     };
     let asked_at = Moment::now();
     connection.send(worker_message::Body::Hello(hello)).await?;
@@ -97,7 +102,9 @@ pub async fn open(
         server_message::Body::Welcome(welcome) => {
             let authorized = welcome.authorized.as_ref();
             let authorized = authorized.context("incomplete welcome")?;
-            lock.authorized(asked_at, limit(authorized));
+            if !lock.authorized(asked_at, limit(authorized), locked) {
+                return Err(anyhow!(LOCKED).into());
+            }
             Ok((connection, welcome))
         }
         server_message::Body::Rejected(rejected) => Err(refused(lock, &rejected)),
@@ -161,7 +168,9 @@ impl Connection {
                         let mut unanswered = unanswered();
                         while let Some((number, asked_at)) = unanswered.pop_front() {
                             if number == authorized.heartbeat_number {
-                                lock.authorized(asked_at, limit(&authorized));
+                                if !lock.authorized(asked_at, limit(&authorized), false) {
+                                    return anyhow!(LOCKED).into();
+                                }
                                 break;
                             }
                         }

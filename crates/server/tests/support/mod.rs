@@ -137,7 +137,7 @@ impl Output {
 }
 
 pub struct Server {
-    process: Child,
+    pub process: Child,
     output: Output,
     pub url: String,
 }

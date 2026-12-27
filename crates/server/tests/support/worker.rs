@@ -153,6 +153,7 @@ impl FakeWorker {
             public_key: public_key.into(),
             signature: key.sign(&proof(&self.nonce, &public_key)).to_bytes().into(),
             code: code.into(),
+            locked: false,
         }
     }
 

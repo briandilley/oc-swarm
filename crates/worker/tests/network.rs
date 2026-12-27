@@ -19,6 +19,7 @@ use swarm_worker::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::watch,
     task::JoinSet,
 };
 
@@ -45,6 +46,8 @@ async fn mirror() -> (u16, JoinSet<()>) {
 struct Home {
     docker: TestDocker,
     keeper: Keeper,
+    /// Never locked.
+    _lock: watch::Sender<bool>,
     sandbox: Spec,
 }
 
@@ -54,11 +57,13 @@ impl Home {
         let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
         let backend = Docker::new(&docker.host, vec![helpers.into()]);
         let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
-        let keeper = Keeper::start(backends, Network::with_rule(may_reach));
+        let (lock, unlocked) = watch::channel(false);
+        let keeper = Keeper::start(backends, Network::with_rule(may_reach), unlocked);
         let sandbox = spec(IMAGE);
         Self {
             docker,
             keeper,
+            _lock: lock,
             sandbox,
         }
     }

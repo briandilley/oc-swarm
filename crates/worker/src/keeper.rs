@@ -46,7 +46,8 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    pub fn start(backends: Backends, network: Network) -> Self {
+    /// While `locked`, it stops everything and forgets what the server wanted.
+    pub fn start(backends: Backends, network: Network, locked: watch::Receiver<bool>) -> Self {
         // Until the server's first list, nothing here is known to be unwanted.
         let (wanted, list) = watch::channel(None);
         let (sender, reports) = watch::channel(SandboxReports::default());
@@ -57,9 +58,8 @@ impl Keeper {
         for backend in backends.values() {
             work.spawn(meter.clone().measure(backend.clone()));
         }
-        work.spawn(
-            Work::new(backends.clone(), meter, network.clone(), links.clone()).keep(list, sender),
-        );
+        let keep = Work::new(backends.clone(), meter, network.clone(), links.clone());
+        work.spawn(keep.keep(wanted.clone(), list, locked, sender));
         Self {
             backends,
             network,
@@ -147,11 +147,17 @@ impl Work {
 
     async fn keep(
         mut self,
+        forget: watch::Sender<Option<Sandboxes>>,
         mut list: watch::Receiver<Option<Sandboxes>>,
+        mut locked: watch::Receiver<bool>,
         reports: watch::Sender<SandboxReports>,
     ) {
+        let mut stopping = false;
+        locked.mark_changed();
         loop {
             tokio::select! {
+                biased;
+                changed = locked.changed() => if changed.is_err() { return },
                 changed = list.changed() => if changed.is_err() { return },
                 Some(done) = self.running.join_next() => {
                     if let Ok((id, result)) = done {
@@ -160,6 +166,18 @@ impl Work {
                 }
                 () = sleep(LOOK_EVERY) => {}
             }
+            if *locked.borrow_and_update() {
+                // It is out of date by the time the host unlocks.
+                forget.send_if_modified(|wanted| wanted.take().is_some());
+                if !stopping {
+                    self.interrupt().await;
+                }
+                stopping = true;
+                self.stop_all().await;
+                reports.send_replace(SandboxReports::default());
+                continue;
+            }
+            stopping = false;
             let Some(mut wanted) = list.borrow_and_update().clone() else {
                 continue;
             };
@@ -172,6 +190,39 @@ impl Work {
             self.look(wanted).await;
             self.connect_running(&backends);
             reports.send_replace(self.report());
+        }
+    }
+
+    /// Drops everything it was doing, such as downloading an image.
+    async fn interrupt(&mut self) {
+        self.links.keep_only(&HashSet::new());
+        self.connecting.shutdown().await;
+        self.running.shutdown().await;
+        self.busy.clear();
+    }
+
+    /// Keeps their files. Tries again at the next look if something goes wrong.
+    async fn stop_all(&mut self) {
+        self.states.clear();
+        for backend in self.backends.clone().into_values() {
+            let found = match backend.list().await {
+                Ok(found) => found,
+                Err(failure) => {
+                    let problem = describe(&failure);
+                    tracing::error!(problem, "can't stop sandboxes while locked");
+                    continue;
+                }
+            };
+            for Found { id, condition, .. } in found {
+                if condition == Condition::Running && self.busy.insert(id.clone()) {
+                    tracing::info!(sandbox = id, "stopping a sandbox while locked");
+                    let backend = backend.clone();
+                    self.running.spawn(async move {
+                        let result = backend.stop(&id).await;
+                        (id, result)
+                    });
+                }
+            }
         }
     }
 

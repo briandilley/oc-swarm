@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use connection::Failure;
-use lock::Lock;
+use lock::{Lock, Record};
 use state::{Joining, State};
 use swarm_protocol::address;
 use swarm_worker::{
@@ -78,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
             Command::Run => {
                 let state = State::load(&settings.state_dir)?;
                 let _only = state::claim(&settings.state_dir)?;
-                run(state).await
+                run(state, &settings.state_dir).await
             }
         }
     };
@@ -102,9 +102,9 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
     if code.is_empty() {
         bail!("enter the code from the host's page in web settings");
     }
-    match connection::open(joining.state(), code, &Lock::new()).await {
+    match connection::open(joining.state(), code, &Lock::new(None)).await {
         Ok((_, welcome)) => {
-            joining.finish()?;
+            joining.finish(welcome.host_id)?;
             println!("This host joined the swarm as {}.", welcome.host_name);
             Ok(())
         }
@@ -126,20 +126,21 @@ async fn read_line() -> anyhow::Result<String> {
     Ok(line.await??)
 }
 
-async fn run(state: State) -> anyhow::Result<()> {
-    let lock = Lock::new();
+async fn run(state: State, folder: &Path) -> anyhow::Result<()> {
+    let host = state.settings.host_id.as_deref();
+    let host = host.context("settings.json is incomplete. Join again with a new code")?;
+    let lock = Lock::new(Record::new(folder.join("last-answer")));
     let usage = Usage::measure();
-    let mut keeper = None;
+    // Before connecting, because it stops everything if the host is locked.
+    let keeper = Keeper::start(backends(host), Network::new(), lock.watch());
+    let keeper = Arc::new(keeper);
     let mut wait = FIRST_RETRY;
     loop {
         let failure = match connection::open(&state, "", &lock).await {
             Ok((connection, welcome)) => {
                 tracing::info!(host = welcome.host_name, "online");
                 wait = FIRST_RETRY;
-                let keeper = keeper.get_or_insert_with(|| {
-                    Arc::new(Keeper::start(backends(&welcome.host_id), Network::new()))
-                });
-                connection.stay(&lock, &usage, keeper).await
+                connection.stay(&lock, &usage, &keeper).await
             }
             Err(failure) => failure,
         };

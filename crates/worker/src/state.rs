@@ -27,6 +27,8 @@ pub struct Settings {
     pub server: Url,
     /// Certificates to trust besides the public authorities, as PEM text.
     pub trusted: Option<String>,
+    /// The server's ID for this host. Missing until it has joined.
+    pub host_id: Option<String>,
 }
 
 impl State {
@@ -64,7 +66,11 @@ impl Joining {
                 fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))
             })
             .transpose()?;
-        let settings = Settings { server, trusted };
+        let settings = Settings {
+            server,
+            trusted,
+            host_id: None,
+        };
         create_private(folder)?;
         let pending = folder.join(JOINING);
         create_private(&pending)?;
@@ -90,7 +96,8 @@ impl Joining {
         &self.state
     }
 
-    pub fn finish(self) -> anyhow::Result<()> {
+    pub fn finish(mut self, host_id: String) -> anyhow::Result<()> {
+        self.state.settings.host_id = Some(host_id);
         self.state.save(&self.folder)?;
         self.abandon()
     }
@@ -123,8 +130,40 @@ fn create_private(folder: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// Replaces the file in one step, so a crash can't leave half of it.
+/// Different each time this computer starts.
+pub fn boot_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let id = {
+        let mut ask = std::process::Command::new("/usr/sbin/sysctl");
+        let answer = ask.args(["-n", "kern.bootsessionuuid"]).output().ok()?;
+        String::from_utf8(answer.stdout).ok()?
+    };
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// For something that is worthless after a power cut, so it needn't reach the disk.
+pub fn replace(path: &Path, contents: &impl Serialize) -> anyhow::Result<()> {
+    write(path, &serde_json::to_vec(contents)?, false)
+}
+
+pub fn remove(path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("can't remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    write(path, contents, true)
+}
+
+/// Replaces the file in one step, so a crash can't leave half of it.
+fn write(path: &Path, contents: &[u8], keep: bool) -> anyhow::Result<()> {
     let new = path.with_extension("new");
     let write = || {
         if new.exists() {
@@ -136,7 +175,9 @@ fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
             .mode(0o600)
             .open(&new)?;
         file.write_all(contents)?;
-        file.sync_all()?;
+        if keep {
+            file.sync_all()?;
+        }
         fs::rename(&new, path)
     };
     write().with_context(|| format!("can't write {}", path.display()))

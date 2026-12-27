@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router"
 
 import { type Machine, systemLabel, useApi } from "../api"
 import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
-import { Sandboxes } from "./sandboxes"
+import { LeftSandboxes, Sandboxes } from "./sandboxes"
 
 const State = ({ state }: Pick<Machine, "state">) =>
   state === "draining" ? (
@@ -19,8 +19,9 @@ export function Machines({ administrator }: { administrator: boolean }) {
   return (
     <Page title="Your machines">
       <Loaded query={machines}>
-        {(all) =>
-          all.length === 0 ? (
+        {(all) => (
+          <>
+          {all.length === 0 ? (
             <Empty>
               You don't have access to any machines yet.{" "}
               {administrator ? (
@@ -51,8 +52,10 @@ export function Machines({ administrator }: { administrator: boolean }) {
                 </Table.Tr>
               ))}
             </List>
-          )
-        }
+          )}
+          <LeftSandboxes machines={all} />
+          </>
+        )}
       </Loaded>
     </Page>
   )

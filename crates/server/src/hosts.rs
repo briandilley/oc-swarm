@@ -706,6 +706,11 @@ impl Hosts {
 
     /// Decides whether a worker may connect, and registers its key if it has a
     /// code. `nonce` is the one this worker was just sent.
+    /// Sends every host its list again.
+    pub fn sync_all(&self) {
+        self.connected.sync_all();
+    }
+
     pub async fn admit(&self, hello: &WorkerHello, nonce: &[u8]) -> sqlx::Result<Admission> {
         let mut host = None;
         let refused = if signature_matches(hello, nonce) {
@@ -775,6 +780,7 @@ impl Hosts {
         .bind(id)
         .execute(&mut *change)
         .await?;
+        stop_all_on(&mut change, id, "revoked").await?;
         Entry::new(Action::HostRevoked)
             .by(&by.username)
             .about(&name)
@@ -862,6 +868,26 @@ impl Hosts {
 }
 
 /// Holds the row so that simultaneous changes to it wait their turn.
+/// For a host that has stopped them itself, or is about to.
+async fn stop_all_on(
+    change: &mut PgConnection,
+    host: Uuid,
+    because: &'static str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sandboxes SET wanted = 'stopped', stopped_because = $2,
+             reported = NULL, problem = ''
+         WHERE id IN (
+             SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
+             WHERE host_id = $1 AND wanted = 'running' ORDER BY s.id FOR UPDATE OF s)",
+    )
+    .bind(host)
+    .bind(because)
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
 async fn save_limits(
     change: &mut PgConnection,
     table: &'static str,
@@ -937,6 +963,9 @@ async fn admit_known(
             Err(reason) => return Ok(Err(reason)),
         },
     };
+    if hello.locked {
+        stop_all_on(change, id, "outage").await?;
+    }
     let outage_limit: i32 = sqlx::query_scalar(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
@@ -1122,6 +1151,12 @@ impl Connected {
     fn sync(&self, host: Uuid) {
         if let Some(connection) = self.lock().get(&host) {
             // Full means it is about to send the list anyway.
+            let _ = connection.sender.try_send(());
+        }
+    }
+
+    fn sync_all(&self) {
+        for connection in self.lock().values() {
             let _ = connection.sender.try_send(());
         }
     }

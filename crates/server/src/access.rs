@@ -2,18 +2,19 @@
 
 use std::str::FromStr;
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry},
-    hosts::{MACHINE, Machine},
+    hosts::{Hosts, MACHINE, Machine},
     identity::SignedIn,
 };
 
 #[derive(Clone)]
 pub struct Access {
     pool: PgPool,
+    hosts: Hosts,
 }
 
 /// Someone who can be given the Runner role.
@@ -75,9 +76,27 @@ pub async fn holders(change: &mut PgConnection, machine: Uuid) -> sqlx::Result<V
     .await
 }
 
+/// Stops the sandboxes of everyone who may no longer use the machine they are on.
+/// Call this with every change that takes access away, then [`Hosts::sync_all`].
+/// It also runs before a host gets its list, in case two changes just missed each other.
+pub async fn stop_without_access(change: impl PgExecutor<'_>) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sandboxes SET wanted = 'stopped', stopped_because = 'access',
+             reported = NULL, problem = ''
+         WHERE id IN (
+             SELECT id FROM sandboxes s WHERE wanted = 'running' AND NOT EXISTS (
+                 SELECT 1 FROM runners r
+                 WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+             ORDER BY id FOR UPDATE)",
+    )
+    .execute(change)
+    .await?;
+    Ok(())
+}
+
 impl Access {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool, hosts: Hosts) -> Self {
+        Self { pool, hosts }
     }
 
     /// The machines this person may use. They shouldn't learn of any others.
@@ -173,6 +192,9 @@ impl Access {
                 .record(&mut *change)
                 .await?;
         }
-        change.commit().await
+        stop_without_access(&mut *change).await?;
+        change.commit().await?;
+        self.hosts.sync_all();
+        Ok(())
     }
 }

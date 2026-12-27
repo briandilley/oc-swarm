@@ -6,7 +6,7 @@ pub mod capacity;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";

@@ -43,11 +43,11 @@ struct App {
 }
 
 pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) -> Router {
-    let access = Access::new(database.pool.clone());
+    let access = Access::new(database.pool.clone(), hosts.clone());
     let app = App {
         sandboxes: Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone()),
         access,
-        people: People::new(database.pool.clone()),
+        people: People::new(database.pool.clone(), hosts.clone()),
         cookies: Cookies {
             secure: url.scheme() == "https",
         },

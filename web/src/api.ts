@@ -20,6 +20,8 @@ export type Sandbox = {
   createdAt: string
   state: "starting" | "running" | "stopping" | "stopped" | "deleting" | "failed"
   problem: string
+  /** Why the swarm stopped it, if its owner didn't. */
+  stoppedBecause: string | null
   image: string
   cpuMillis: number
   memoryMb: number

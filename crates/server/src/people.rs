@@ -5,8 +5,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
+    access::stop_without_access,
     audit::{Action, Entry, listed},
-    hosts::Saved,
+    hosts::{Hosts, Saved},
     identity::{SignedIn, lock_administrators},
     name::{Name, name_taken},
     token::Token,
@@ -15,6 +16,7 @@ use crate::{
 #[derive(Clone)]
 pub struct People {
     pool: PgPool,
+    hosts: Hosts,
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -61,8 +63,8 @@ const GROUP: &str = "SELECT g.id, g.name,
         LEFT JOIN users u ON u.id = m.user_id";
 
 impl People {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool, hosts: Hosts) -> Self {
+        Self { pool, hosts }
     }
 
     pub async fn list(&self) -> sqlx::Result<Vec<Person>> {
@@ -184,7 +186,7 @@ impl People {
         Ok(Changed::Done)
     }
 
-    /// Removes a person along with their sign-ins and access.
+    /// Removes a person along with their sign-ins, access and sandboxes.
     pub async fn remove(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Changed> {
         let mut change = self.pool.begin().await?;
         lock_administrators(&mut change).await?;
@@ -224,6 +226,7 @@ impl People {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.hosts.sync_all();
         Ok(Changed::Done)
     }
 
@@ -318,7 +321,10 @@ impl People {
             ]))
             .record(&mut *change)
             .await?;
-        change.commit().await
+        stop_without_access(&mut *change).await?;
+        change.commit().await?;
+        self.hosts.sync_all();
+        Ok(())
     }
 
     pub async fn set_member(
@@ -358,7 +364,10 @@ impl People {
                 .record(&mut *change)
                 .await?;
         }
-        change.commit().await
+        stop_without_access(&mut *change).await?;
+        change.commit().await?;
+        self.hosts.sync_all();
+        Ok(())
     }
 }
 

@@ -29,6 +29,7 @@ use crate::{
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route("/sandboxes", get(list_all))
         .route("/machines/{id}/sandboxes", get(list).post(create))
         .route("/sandboxes/{id}", get(show).patch(change).delete(remove))
         .route("/sandboxes/{id}/commands", post(run))
@@ -43,7 +44,14 @@ async fn list(
     if access.machine(by.user_id, machine).await?.is_none() {
         return Err(Problem::NOT_FOUND);
     }
-    Ok(Json(sandboxes.list(&by, machine).await?))
+    Ok(Json(sandboxes.list(&by, Some(machine)).await?))
+}
+
+async fn list_all(
+    State(sandboxes): State<Sandboxes>,
+    by: SignedIn,
+) -> Result<Json<Vec<Sandbox>>, Problem> {
+    Ok(Json(sandboxes.list(&by, None).await?))
 }
 
 async fn show(
