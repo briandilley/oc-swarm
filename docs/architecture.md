@@ -67,6 +67,11 @@ Agents work the same way with containers and virtual machines, and so do the pag
 OpenCode. The agent daemon itself always runs in a container next to them. Both kinds of
 sandboxes and the daemons count toward the same limits of their host.
 
+The server sends each host the whole list of what should be there. A worker stops anything else that
+it made, keeps it and reports it. It deletes that only if the server says that it was removed. So a
+server that was restored from a backup doesn't lose what is newer. See
+[ADR 0030](adr/0030-back-up-restore-and-upgrade.md).
+
 ## How others reach the server
 
 After `deploy/start`, the server is open to the local network with HTTPS, on one port. It is the

@@ -140,9 +140,14 @@ impl Capacity {
         };
         for HostRow { id, limits } in limits {
             let from_host = connected.reported(id);
+            let kept = connected.kept(id).into_iter();
+            let kept = kept.filter_map(|kept| kept.disk_bytes);
             let host = OnHost {
                 limits: limits.into(),
-                taken: Taken::default(),
+                taken: Taken {
+                    storage_bytes: kept.fold(0, u64::saturating_add),
+                    ..Default::default()
+                },
                 online: from_host.is_some(),
             };
             all.hosts.insert(id, host);

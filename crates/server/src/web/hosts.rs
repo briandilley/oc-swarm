@@ -20,7 +20,7 @@ use crate::{
     hosts::{Host, Hosts, Machine, NetworkSettings, SandboxSettings, System},
     limits::{Limits, TakenView},
     name::Name,
-    sandboxes::{MachineUsage, Sandboxes},
+    sandboxes::{MachineUsage, Sandboxes, Unowned},
 };
 
 /// In seconds. The database enforces the same range.
@@ -34,6 +34,7 @@ pub fn router() -> Router<App> {
         .route("/hosts/{id}", get(show).patch(change).delete(remove))
         .route("/hosts/{id}/code", post(create_code))
         .route("/hosts/{id}/revoke", post(revoke))
+        .route("/hosts/{id}/delete-unowned", post(delete_unowned))
         .route("/hosts/{id}/machines", post(add_machine))
         .route(
             "/hosts/{id}/machines/{machine}",
@@ -53,6 +54,13 @@ struct HostView {
     host: Host,
     machines: Vec<MachineView>,
     taken: TakenView,
+}
+
+#[derive(Serialize)]
+struct HostDetails {
+    #[serde(flatten)]
+    host: HostView,
+    unowned: Unowned,
 }
 
 #[derive(Serialize)]
@@ -116,17 +124,19 @@ async fn show(
     State(sandboxes): State<Sandboxes>,
     Administrator(_): Administrator,
     Ids(id): Ids<Uuid>,
-) -> Result<Json<HostView>, Problem> {
+) -> Result<Json<HostDetails>, Problem> {
     let host = hosts.get(id).await?.ok_or(Problem::NOT_FOUND)?;
     let mut machines = hosts.machines().await?;
     machines.retain(|machine| machine.host_id == id);
     let machines = with_usage(machines, &sandboxes).await?;
     let taken = sandboxes.capacity_of(&[id]).await?.host_view(id);
-    Ok(Json(HostView {
+    let host = HostView {
         host,
         machines,
         taken,
-    }))
+    };
+    let unowned = sandboxes.unowned(id).await?;
+    Ok(Json(HostDetails { host, unowned }))
 }
 
 async fn add(
@@ -198,6 +208,22 @@ async fn revoke(
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
     hosts.revoke(&by, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What the administrator saw before they decided.
+#[derive(Deserialize)]
+struct Seen {
+    count: usize,
+}
+
+async fn delete_unowned(
+    State(sandboxes): State<Sandboxes>,
+    Administrator(by): Administrator,
+    Ids(id): Ids<Uuid>,
+    Body(seen): Body<Seen>,
+) -> Result<StatusCode, Problem> {
+    sandboxes.delete_unowned(&by, id, seen.count).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 

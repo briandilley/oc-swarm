@@ -45,6 +45,29 @@ and version. Ctrl+C is ignored from there on, but it can still end one of Docker
 An upgrade that goes back writes that down in the same way. An upgrade that goes on doesn't need
 it, because the new version can use the old database too, and brings it up to date itself.
 
+## Work that is newer than the backup
+
+Hosts used to delete every sandbox that the server didn't name. After a restore, that would be
+everything since the backup. Now they delete only what the server says was removed. They stop
+anything else that they don't know from the list, keep it and report it.
+
+The server remembers the IDs of removed sandboxes and agent daemons for good, like those of removed
+hosts. That is little, and a host can come back after a long time.
+
+People get back what a host kept for them, if its machine and the person still exist here. A host
+can only do that for its own machines, and for people who had a sandbox there, because it can't
+guess their ID. The sandbox is stopped, and has a general name, because hosts don't know its real
+one. It is never the personal sandbox, even if it was before. They may have a new one by then, and
+there can be only one. The rest belongs to nobody. Administrators see how many those are and how
+much space they take, and can delete them. They don't learn whose they were.
+
+A daemon from before a restore may have sessions that the server doesn't know. So it stays, even
+without any that the server does know, until its host or its owner is removed. If its owner already
+has another daemon on that host, the old one belongs to nobody. Showing such sessions again is a
+ticket of its own.
+
+Older workers would still delete what isn't on the list, so `OLDEST_WORKER` starts with this.
+
 ## Workers that are older than the server
 
 The server accepts workers from `OLDEST_WORKER` to `PROTOCOL_VERSION`, so hosts can be updated

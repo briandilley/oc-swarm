@@ -227,7 +227,21 @@ impl Home {
         }
     }
 
-    /// Leaves a sandbox on the host that the server doesn't know, and returns its path.
+    /// Has the server forget something, as if it was newer than a backup that was restored.
+    pub async fn forget(&self, table: &str, which: &str) {
+        let tables = ["sandboxes", "agents"];
+        let triggers = |what: &str| {
+            tables
+                .map(|table| format!("ALTER TABLE {table} {what} TRIGGER USER;"))
+                .concat()
+        };
+        let (off, on) = (triggers("DISABLE"), triggers("ENABLE"));
+        let forget = format!("{off} DELETE FROM {table} WHERE {which}; {on}");
+        self.database.run(&forget).await;
+    }
+
+    /// Leaves a sandbox on the host that never ran and that the server doesn't know. Returns
+    /// its path.
     pub async fn add_unknown_sandbox(&self) -> String {
         let unknown = "/sandboxes/00000000-0000-4000-8000-000000000001";
         if on_qemu() {

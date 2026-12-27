@@ -90,7 +90,7 @@ impl Home {
                 network: Some(policy),
                 limits: None,
             }],
-            limits: None,
+            ..Default::default()
         });
     }
 

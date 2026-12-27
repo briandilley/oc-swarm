@@ -2881,3 +2881,33 @@ async fn keys_never_reach_the_history() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_daemon_from_before_a_restore_is_never_deleted() {
+    let place = Place::new().await;
+    let first = place.start("say: Before the backup").await;
+    turn(&place, &first, 0).await;
+    let daemon = place.daemon().await;
+    // As `deploy/restore` does. The daemon may have sessions now that the server doesn't know.
+    let restored = "UPDATE agents SET outlived_restore = true";
+    place.home.database.run(restored).await;
+    done(place.home.riley.delete(&first).await).await;
+    place.host_deleted_all().await;
+    assert_eq!(place.home.database.count("agents").await, "1");
+
+    // It is newer than the backup itself.
+    place.home.forget("agents", "true").await;
+    let known = async {
+        while place.home.database.count("agents").await == "0" {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), known).await.unwrap();
+    let second = place.start("say: After the restore").await;
+    turn(&place, &second, 0).await;
+    assert_eq!(place.daemon().await, daemon);
+    done(place.home.riley.delete(&second).await).await;
+    place.host_deleted_all().await;
+    assert_eq!(place.home.database.count("agents").await, "1");
+    assert_eq!(place.daemon().await, daemon);
+}

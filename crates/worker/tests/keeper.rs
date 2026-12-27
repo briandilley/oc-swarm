@@ -40,7 +40,7 @@ fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
             id: "linux".into(),
             ..Default::default()
         }],
-        limits: None,
+        ..Default::default()
     }
 }
 
@@ -119,6 +119,76 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     lock.send_replace(true);
     let _keeper = Keeper::start(backends, Network::new(100), locked, no_agents());
     wait_until_stopped(&first.id).await;
+}
+
+#[tokio::test]
+async fn what_the_server_does_not_name_is_kept_until_it_says_so() {
+    let sandboxes = TestSandboxes::new();
+    let (_lock, unlocked) = watch::channel(false);
+    let network = Network::new(100);
+    let keeper = Keeper::start(sandboxes.all(), network, unlocked, no_agents());
+    let (known, kept) = (sandboxes.spec(), sandboxes.spec());
+    let mut wanted = list(
+        sandboxes.name,
+        &[(&known, Wanted::Running), (&kept, Wanted::Running)],
+    );
+    keeper.want(wanted.clone());
+    for sandbox in [&known, &kept] {
+        wait_for(&keeper, &sandbox.id, Status::Running).await;
+    }
+    let stream = keeper.open(&kept.id, &kept.owner).await.unwrap();
+    let (_, _, code) = Helper::finish(stream, "echo kept > /workspace/file; sync").await;
+    assert_eq!(code, 0);
+
+    // As after restoring a backup. Another one that was removed makes no difference.
+    let all = std::mem::take(&mut wanted.sandboxes);
+    wanted.sandboxes = vec![all[0].clone()];
+    wanted.removed_ids = vec!["00000000-0000-4000-8000-000000000001".into()];
+    keeper.want(wanted.clone());
+    let mut reports = keeper.reports();
+    let is_kept = |reports: &SandboxReports| {
+        let all = &reports.kept;
+        all.len() == 1 && all[0].id == kept.id && all[0].disk_bytes.is_some()
+    };
+    let waited = timeout(Duration::from_secs(30), reports.wait_for(is_kept)).await;
+    let told = waited.unwrap().unwrap().kept[0].clone();
+    assert_eq!(
+        (&told.owner_id, &told.machine_id),
+        (&kept.owner, &kept.machine)
+    );
+    assert_eq!(told.backend, sandboxes.name);
+    let condition = async || {
+        let all = sandboxes.backend.list().await.unwrap();
+        let found = all.into_iter().find(|found| found.id == kept.id);
+        found.map(|found| found.condition)
+    };
+    let becomes = async |expected: Option<Condition>| {
+        for _ in 0..300 {
+            if condition().await == expected {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("never {expected:?}");
+    };
+    becomes(Some(Condition::Stopped)).await;
+    assert!(keeper.open(&kept.id, &kept.owner).await.is_err());
+
+    // The server knows it again.
+    wanted.sandboxes = all;
+    keeper.want(wanted.clone());
+    wait_for(&keeper, &kept.id, Status::Running).await;
+    let stream = keeper.open(&kept.id, &kept.owner).await.unwrap();
+    let (contents, _, _) = Helper::finish(stream, "cat /workspace/file").await;
+    assert_eq!(contents, "kept\n");
+    assert!(keeper.reports().borrow().kept.is_empty());
+
+    // Somebody deleted both, but only one is off the list. The list counts.
+    wanted.sandboxes.truncate(1);
+    wanted.removed_ids = vec![known.id.clone(), kept.id.clone()];
+    keeper.want(wanted);
+    becomes(None).await;
+    wait_for(&keeper, &known.id, Status::Running).await;
 }
 
 /// Never finishes a download.

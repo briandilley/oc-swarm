@@ -181,6 +181,7 @@ async fn serve(
                     Err(error) => Err(error.into()),
                 },
                 News::Reports(reports) => sandboxes.report(id, reports).await.map_err(Into::into),
+                News::Kept => sandboxes.give_back(id).await.map_err(Into::into),
                 News::Look => async {
                     clones.look(id).await?;
                     agents.look(id).await
@@ -207,8 +208,11 @@ async fn serve(
                     unsaved.add(News::Heartbeat(heartbeat.number));
                 }
                 Some(worker_message::Body::SandboxReports(reports)) => {
-                    presence.report_sandboxes(&reports);
+                    let keeps_more = presence.report_sandboxes(&reports);
                     unsaved.add(News::Reports(reports));
+                    if keeps_more {
+                        unsaved.add(News::Kept);
+                    }
                 }
                 Some(worker_message::Body::Backends(all)) => unsaved.add(News::Backends(all)),
                 Some(worker_message::Body::ClaudeCode(told)) => unsaved.add(News::Claude(told)),
@@ -241,7 +245,9 @@ async fn serve(
 enum News {
     Heartbeat(u64),
     Reports(SandboxReports),
-    /// Whether something can go on after a report.
+    /// It kept something that it didn't have before, which may belong to someone.
+    Kept,
+    /// Whether something can go on after one of these two.
     Look,
     Backends(Backends),
     Claude(ClaudeCode),
@@ -251,12 +257,12 @@ enum News {
 /// the database is away.
 #[derive(Default)]
 struct Unsaved {
-    news: Mutex<[Option<News>; 5]>,
+    news: Mutex<[Option<News>; 6]>,
     more: Notify,
 }
 
 impl Unsaved {
-    fn all(&self) -> MutexGuard<'_, [Option<News>; 5]> {
+    fn all(&self) -> MutexGuard<'_, [Option<News>; 6]> {
         self.news.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -275,7 +281,7 @@ impl Unsaved {
     /// Heartbeats first, because the host locks itself without an answer.
     fn next(&self) -> Option<News> {
         let next = self.all().iter_mut().find_map(Option::take);
-        if let Some(News::Reports(_)) = next {
+        if let Some(News::Reports(_) | News::Kept) = next {
             self.add(News::Look);
         }
         next
@@ -290,8 +296,9 @@ impl News {
             // that they have to stop.
             Self::Look => 1,
             Self::Reports(_) => 2,
-            Self::Backends(_) => 3,
-            Self::Claude(_) => 4,
+            Self::Kept => 3,
+            Self::Backends(_) => 4,
+            Self::Claude(_) => 5,
         }
     }
 }

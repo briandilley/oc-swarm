@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type Server } from "node:http"
@@ -356,6 +356,13 @@ export class Swarm {
     })
     await new Promise<void>((ready) => this.gitHub?.listen(0, "127.0.0.1", ready))
     return `http://127.0.0.1:${(this.gitHub.address() as AddressInfo).port}/`
+  }
+
+  /** Leaves a sandbox on the host whose owner the server doesn't know. */
+  addUnownedSandbox() {
+    const labels = Object.entries({ host: this.host, sandbox: randomUUID(), owner: randomUUID(), machine: randomUUID() })
+    const all = labels.map(([name, value]) => `--label=swarm.${name}=${value}`)
+    execFileSync("docker", ["run", "-d", "--init", ...all, "alpine:3.20", "sh", "-c", "echo kept > file; sleep 1000"])
   }
 
   /** Changes something in the database that nobody can change on the pages, or reads it. */

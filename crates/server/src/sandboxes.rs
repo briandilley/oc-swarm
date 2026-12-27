@@ -1,7 +1,7 @@
 //! The sandboxes people have on each machine. The database says what should
 //! exist. Each connected worker gets that list, makes it so and reports back.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
@@ -16,16 +16,22 @@ use crate::{
     agents,
     audit::{Action, Entry},
     git,
-    hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host_of_machine},
+    hosts::{
+        Hosts, Kept, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host,
+        lock_host_of_machine,
+    },
     identity::SignedIn,
     limits::{Capacity, Limits},
     name::Name,
     people::lock_owner,
+    sessions::AGENT,
     stops::{Because, stop_without_access},
 };
 
 /// What personal sandboxes are called.
 const PERSONAL: &str = "Personal sandbox";
+/// And those that only their host still knew. Names aren't stored there.
+const GIVEN_BACK: &str = "From before the restore";
 
 #[derive(Clone)]
 pub struct Sandboxes {
@@ -550,7 +556,7 @@ impl Sandboxes {
         Ok(Ok(found.host_id))
     }
 
-    /// Everything that should exist on a host. Its worker removes the rest.
+    /// Everything that the server knows on a host, and what is gone of the rest.
     pub async fn wanted_on(&self, host: Uuid) -> anyhow::Result<v1::Sandboxes> {
         let mut change = self.pool.begin().await?;
         stop_without_access(&mut change).await?;
@@ -597,11 +603,143 @@ impl Sandboxes {
             }),
             limits: Some(machine.limits.into()),
         };
+        let kept: Vec<Uuid> = self.hosts.kept(host).iter().map(|kept| kept.id).collect();
+        let removed_ids =
+            sqlx::query_scalar("SELECT id::text FROM removed_sandboxes WHERE id = ANY($1)")
+                .bind(kept)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(v1::Sandboxes {
+            removed_ids,
             sandboxes: rows.into_iter().map(describe).chain(agents).collect(),
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
         })
+    }
+
+    /// Gives people what a host kept for them, for example because it is newer than the backup
+    /// that this server was restored from. A host can only do that for its own machines, and
+    /// for people whose ID it knows, because they had a sandbox there.
+    pub async fn give_back(&self, host: Uuid) -> sqlx::Result<()> {
+        for kept in self.hosts.kept(host) {
+            let Some(owner) = kept.owner else { continue };
+            let mut change = self.pool.begin().await?;
+            lock_owner(&mut change, owner).await?;
+            lock_host(&mut change, host).await?;
+            let Some(machine) = kept.machine else {
+                sqlx::query(
+                    "INSERT INTO agents (id, host_id, owner_id, backend, cpu_millis, memory_mb,
+                         outlived_restore)
+                     SELECT $1, $2, id, $4, $5, $6, true FROM users
+                     WHERE id = $3 AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)
+                     -- They may have a newer one here, and can only use one.
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(kept.id)
+                .bind(host)
+                .bind(owner)
+                .bind(kept.backend)
+                .bind(AGENT.cpu_millis.cast_signed())
+                .bind(AGENT.memory_mb.cast_signed())
+                .execute(&mut *change)
+                .await?;
+                change.commit().await?;
+                continue;
+            };
+            // Never as the personal one, because they may have that by now. It has run, so its
+            // files are lost if it is missing later. What it may use is what its machine gives.
+            let given: Option<(String, String)> = sqlx::query_as(
+                "INSERT INTO sandboxes (id, machine_id, owner_id, name, backend, image, cpu_millis,
+                     memory_mb, wanted, has_run)
+                 SELECT $1, m.id, u.id, $5, $6, image, cpu_millis, memory_mb, 'stopped', true
+                 FROM machines m, users u
+                 WHERE m.id::text = $2 AND host_id = $3 AND u.id = $4
+                     AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)
+                 ON CONFLICT DO NOTHING
+                 RETURNING (SELECT name FROM machines WHERE id = machine_id),
+                     (SELECT username FROM users WHERE id = owner_id)",
+            )
+            .bind(kept.id)
+            .bind(machine)
+            .bind(host)
+            .bind(owner)
+            .bind(GIVEN_BACK)
+            .bind(kept.backend)
+            .fetch_optional(&mut *change)
+            .await?;
+            if let Some((machine, owner)) = given {
+                Entry::new(Action::SandboxGivenBack)
+                    .about(&owner)
+                    .detail(&format!("Machine {machine}"))
+                    .record(&mut *change)
+                    .await?;
+            }
+            change.commit().await?;
+        }
+        self.hosts.sync(host);
+        Ok(())
+    }
+
+    /// What a host keeps although nobody here owns it.
+    pub async fn unowned(&self, host: Uuid) -> sqlx::Result<Unowned> {
+        let mut connection = self.pool.acquire().await?;
+        let kept = self.unowned_in(&mut connection, host).await?;
+        let sizes = kept.iter().filter_map(|kept| kept.disk_bytes);
+        Ok(Unowned {
+            count: kept.len(),
+            disk_bytes: sizes.fold(0, u64::saturating_add),
+        })
+    }
+
+    async fn unowned_in(&self, change: &mut PgConnection, host: Uuid) -> sqlx::Result<Vec<Kept>> {
+        let mut kept = self.hosts.kept(host);
+        let ids: Vec<Uuid> = kept.iter().map(|kept| kept.id).collect();
+        let known: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM removed_sandboxes WHERE id = ANY($1)
+             UNION SELECT id FROM sandboxes WHERE id = ANY($1)
+             UNION SELECT id FROM agents WHERE id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(change)
+        .await?;
+        let known: HashSet<Uuid> = known.into_iter().collect();
+        kept.retain(|kept| !known.contains(&kept.id));
+        Ok(kept)
+    }
+
+    /// Deletes what nobody owns on a host, if it is still as many as the administrator saw.
+    pub async fn delete_unowned(
+        &self,
+        by: &SignedIn,
+        host: Uuid,
+        count: usize,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, host).await? else {
+            return Ok(Err(Denied::Missing));
+        };
+        let kept = self.unowned_in(&mut change, host).await?;
+        if kept.len() != count {
+            return Ok(Denied::unavailable(
+                "What this host keeps has changed in the meantime. Look at it again.",
+            ));
+        }
+        let ids: Vec<Uuid> = kept.iter().map(|kept| kept.id).collect();
+        sqlx::query(
+            "INSERT INTO removed_sandboxes (id) SELECT unnest($1::uuid[]) ON CONFLICT DO NOTHING",
+        )
+        .bind(ids)
+        .execute(&mut *change)
+        .await?;
+        Entry::new(Action::KeptDeleted)
+            .by(&by.username)
+            .about(&name)
+            .detail(&count.to_string())
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.hosts.sync(host);
+        Ok(Ok(()))
     }
 
     /// Records what a host found. It can only speak for its own machines.
@@ -612,7 +750,7 @@ impl Sandboxes {
         let mut gone = Vec::new();
         // All at once, or people would see some sandboxes as they were before this report.
         let mut change = self.pool.begin().await?;
-        crate::hosts::lock_host(&mut change, host).await?;
+        lock_host(&mut change, host).await?;
         for report in reports {
             let Ok(id) = Uuid::parse_str(&report.id) else {
                 continue;
@@ -669,6 +807,15 @@ impl Sandboxes {
         }
         Ok(())
     }
+}
+
+/// Says nothing about whose they were.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unowned {
+    count: usize,
+    /// Of those that were measured.
+    disk_bytes: u64,
 }
 
 #[derive(sqlx::FromRow)]

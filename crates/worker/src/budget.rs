@@ -78,12 +78,16 @@ impl Budget {
                 }
             }
         }
-        // Not on the list, so about to be deleted.
+        // Not on the list, so about to be stopped. Their files stay.
         let known: HashSet<_> = list.sandboxes.iter().map(|one| one.id.as_str()).collect();
-        let unknown = found
-            .iter()
-            .filter(|(id, condition)| **condition == Condition::Running && !known.contains(*id));
-        budget.host.taken.running += unknown.count() as u64;
+        for (id, condition) in found.iter().filter(|(id, _)| !known.contains(*id)) {
+            let share = &mut budget.host;
+            share.taken.running += u64::from(*condition == Condition::Running);
+            let bytes = meter.disk_bytes(id).unwrap_or_default();
+            for taken in [&mut share.taken, &mut share.staying] {
+                taken.storage_bytes = taken.storage_bytes.saturating_add(bytes);
+            }
+        }
         budget
     }
 
@@ -165,6 +169,7 @@ mod tests {
                 sandboxes: others.into_iter().chain([new.clone()]).collect(),
                 machines: machines.clone(),
                 limits,
+                ..Default::default()
             };
             let old = [("old", Condition::Running)];
             let found = if busy { HashMap::new() } else { old.into() };

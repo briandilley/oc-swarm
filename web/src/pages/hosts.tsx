@@ -22,6 +22,7 @@ import {
   client,
   type Group as PeopleGroup,
   type Host,
+  type HostDetails as HostWithDetails,
   type HostWithMachines,
   type MachineSettings,
   type MachineUsage,
@@ -234,7 +235,7 @@ function Resources({ usage }: { usage: Usage }) {
 
 export function HostPage() {
   const { id } = useParams()
-  const host = useApi<HostWithMachines>(`/hosts/${id}`, 3)
+  const host = useApi<HostWithDetails>(`/hosts/${id}`, 3)
   return <Loaded query={host}>{(host) => <HostDetails host={host} />}</Loaded>
 }
 
@@ -263,7 +264,38 @@ function MachineForm(props: {
   )
 }
 
-function HostDetails({ host }: { host: HostWithMachines }) {
+/** Without anything about whose they were. */
+function Unowned({ host }: { host: HostWithDetails }) {
+  const { count, diskBytes } = host.unowned
+  const remove = useChange(() => request("POST", `/hosts/${host.id}/delete-unowned`, { count }))
+  const what = count === 1 ? "1 sandbox" : `${count} sandboxes`
+  return (
+    <Section
+      title="Sandboxes without an owner"
+      about="This host has them, but the server doesn't know whose they are. That can happen after you restore a backup. They are stopped, and nobody can use them."
+    >
+      <Setting title={what} about={diskBytes ? `${bytes(diskBytes)} on this host` : "Not measured yet"}>
+        <Button
+          size="xs"
+          color="red"
+          variant="light"
+          onClick={() =>
+            confirm({
+              title: `Delete ${what} without an owner?`,
+              text: "They can have work that isn't anywhere else, so ask the people who used this host first. You can't undo this.",
+              action: "Delete",
+              run: remove.mutate,
+            })
+          }
+        >
+          Delete
+        </Button>
+      </Setting>
+    </Section>
+  )
+}
+
+function HostDetails({ host }: { host: HostWithDetails }) {
   const path = `/hosts/${host.id}`
   const navigate = useNavigate()
   const change = useChange((body: { draining: boolean }) => request("PATCH", path, body))
@@ -358,6 +390,8 @@ function HostDetails({ host }: { host: HostWithMachines }) {
           </List>
         )}
       </Section>
+
+      {host.unowned.count > 0 && <Unowned host={host} />}
 
       <Section title="Settings">
         <Setting title="Name" about={host.name}>

@@ -125,6 +125,8 @@ export type Usage = {
   disks: { path: string; bytes: number; usedBytes: number }[]
 }
 export type HostWithMachines = Host & { machines: MachineSetup[]; taken: Taken }
+/** Also what it keeps although nobody here owns it. */
+export type HostDetails = HostWithMachines & { unowned: { count: number; diskBytes: number } }
 export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[] }
 export type Person = {
   id: string

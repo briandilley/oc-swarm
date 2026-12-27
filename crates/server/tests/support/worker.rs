@@ -253,5 +253,6 @@ fn reports(all: &[Sandbox]) -> worker_message::Body {
     };
     worker_message::Body::SandboxReports(SandboxReports {
         reports: all.iter().map(report).collect(),
+        ..Default::default()
     })
 }

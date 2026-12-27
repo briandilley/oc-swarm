@@ -1,7 +1,7 @@
 //! The swarm's hosts, the machines they offer and which hosts are connected.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -833,6 +833,14 @@ impl Hosts {
         Some(connected.get(&host)?.sandboxes.clone())
     }
 
+    /// What a host has that the server didn't name.
+    pub fn kept(&self, host: Uuid) -> Vec<Kept> {
+        let connected = self.connected.lock();
+        connected
+            .get(&host)
+            .map_or(Vec::new(), |host| host.kept.clone())
+    }
+
     /// Opens streams to an online host's sandboxes.
     pub fn opener(&self, host: Uuid) -> Option<Opener> {
         Some(self.connected.lock().get(&host)?.opener.clone())
@@ -1361,6 +1369,32 @@ impl Reported {
     }
 }
 
+/// A sandbox that a host has, although the server didn't name it.
+#[derive(Clone)]
+pub struct Kept {
+    pub id: Uuid,
+    pub owner: Option<Uuid>,
+    /// Missing if it holds its owner's agent daemon.
+    pub machine: Option<String>,
+    pub backend: String,
+    pub disk_bytes: Option<u64>,
+}
+
+const MOST_KEPT: usize = 1000;
+
+impl Kept {
+    fn new(told: &v1::Kept) -> Option<Self> {
+        let machine = Some(&told.machine_id).filter(|id| !id.is_empty());
+        Some(Self {
+            id: Uuid::parse_str(&told.id).ok()?,
+            owner: Uuid::parse_str(&told.owner_id).ok(),
+            machine: machine.map(|id| shorten(id)),
+            backend: shorten(&told.backend),
+            disk_bytes: told.disk_bytes,
+        })
+    }
+}
+
 /// What a host says one sandbox is using.
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1375,6 +1409,7 @@ struct Connection {
     sender: mpsc::Sender<()>,
     usage: Option<Usage>,
     sandboxes: HashMap<Uuid, Reported>,
+    kept: Vec<Kept>,
     /// Opens streams to its sandboxes.
     opener: Opener,
 }
@@ -1426,6 +1461,7 @@ impl Connected {
             sender,
             usage: None,
             sandboxes: HashMap::new(),
+            kept: Vec::new(),
             opener,
         };
         self.lock().insert(host, connection);
@@ -1450,7 +1486,8 @@ impl Presence {
         }
     }
 
-    pub fn report_sandboxes(&self, reports: &SandboxReports) {
+    /// Returns whether it kept something that it didn't have before.
+    pub fn report_sandboxes(&self, reports: &SandboxReports) -> bool {
         let reported = |report: &SandboxReport| {
             Some((Uuid::parse_str(&report.id).ok()?, Reported::new(report)))
         };
@@ -1459,7 +1496,12 @@ impl Presence {
             && self.is(current)
         {
             current.sandboxes = reports.reports.iter().filter_map(reported).collect();
+            let kept = reports.kept.iter().take(MOST_KEPT).filter_map(Kept::new);
+            let before = std::mem::replace(&mut current.kept, kept.collect());
+            let before: HashSet<_> = before.iter().map(|kept| kept.id).collect();
+            return current.kept.iter().any(|kept| !before.contains(&kept.id));
         }
+        false
     }
 
     fn is(&self, current: &Connection) -> bool {

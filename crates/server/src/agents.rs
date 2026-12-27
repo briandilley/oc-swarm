@@ -1345,6 +1345,8 @@ pub async fn delete_unneeded(change: &mut PgConnection, agent: Uuid) -> sqlx::Re
         "DELETE FROM agents WHERE id = $1
              AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
              AND NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE agent_id = $1 AND uncounted)
+             -- It may have sessions that only its host knows.
+             AND NOT outlived_restore
              -- One in a sandbox that goes on may still have commands there to end.
              AND NOT EXISTS (
                  SELECT 1 FROM deleted_sessions d JOIN sandboxes b ON b.id = sandbox_id

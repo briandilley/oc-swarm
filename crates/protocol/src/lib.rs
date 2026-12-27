@@ -11,7 +11,7 @@ pub mod streams;
 /// Raise it with every change to the messages between the server and workers, or to what the
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
 /// one number says what all of them know.
-pub const PROTOCOL_VERSION: u32 = 26;
+pub const PROTOCOL_VERSION: u32 = 27;
 
 /// Workers from this version on are let in, so that hosts can be updated after their server.
 ///
@@ -20,7 +20,7 @@ pub const PROTOCOL_VERSION: u32 = 26;
 /// field restricts something, such as what a sandbox may reach. It is also needed when a daemon
 /// can't read a request any more. Leave it when older workers only lack something new that they
 /// refuse or that nobody can ask them for.
-pub const OLDEST_WORKER: u32 = 26;
+pub const OLDEST_WORKER: u32 = 27;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";

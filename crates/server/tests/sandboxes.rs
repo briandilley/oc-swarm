@@ -17,7 +17,9 @@ use support::{
     home::{Home, docker, id},
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
-use swarm_protocol::v1::{SandboxReport, SandboxReports, sandbox_report::Status, worker_message};
+use swarm_protocol::v1::{
+    Kept, SandboxReport, SandboxReports, sandbox_report::Status, worker_message,
+};
 use tokio::time::Instant;
 
 const IMAGE: &str = "alpine:3.20";
@@ -569,7 +571,10 @@ async fn a_strange_report_does_not_hold_up_the_others() {
         report(&sandboxes[1], Status::Running, ""),
         report(&sandboxes[0], Status::Failed, "No\0 room"),
     ];
-    let reports = worker_message::Body::SandboxReports(SandboxReports { reports });
+    let reports = worker_message::Body::SandboxReports(SandboxReports {
+        reports,
+        ..Default::default()
+    });
     worker.send(reports).await;
     let [failed, running] = sandboxes.map(|id| format!("/sandboxes/{id}"));
     let failed = alex.wait_for(&failed, |one| one["state"] == "failed").await;
@@ -1063,4 +1068,137 @@ async fn a_host_that_joined_again_cleans_up_after_itself() {
     done(home.alex.delete(&home.host).await).await;
     home.worker = home.worker_files.run();
     home.wait_until_removed(&sandbox).await;
+}
+
+#[tokio::test]
+async fn riley_gets_back_what_is_newer_than_a_restored_backup() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let path = format!("{}/set-up", home.machine);
+    let made = done(home.riley.post(&path, Value::Null).await).await;
+    let old = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    home.wait_until(&old, "running").await;
+    home.inside(&old, "echo kept > file; sync").await;
+
+    home.forget("sandboxes", "true").await;
+    // Until then, the server doesn't know it at all.
+    let is_back = |all: &Value| {
+        let mut all = all.as_array().unwrap().iter();
+        all.any(|one| one["id"] == id(&old) && one["state"] == "stopped")
+    };
+    home.riley.wait_for("/sandboxes", is_back).await;
+    let seen = home.riley.json(&old).await;
+    assert_eq!(seen["name"], "From before the restore");
+    let events = audit(&home.alex).await;
+    let label = "Got back a sandbox that is newer than the backup";
+    let event = ["", label, "riley", "Machine Linux containers"];
+    assert_eq!(events.last().unwrap(), &event);
+    // It never takes the place of the personal one, which Riley may have again by then.
+    assert_eq!(seen["personal"], false);
+    let made = done(home.riley.post(&path, Value::Null).await).await;
+    let new = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    assert_ne!(new, old);
+    home.wait_until(&new, "running").await;
+    done(home.riley.patch(&old, json!({ "running": true })).await).await;
+    home.wait_until(&old, "running").await;
+    assert_eq!(home.inside(&old, "cat file").await, "kept");
+
+    // Also without access to the machine. Riley can delete it, but not use it.
+    home.forget("sandboxes", "NOT personal").await;
+    let riley = person(&home.alex, "riley").await;
+    set_access(&home.alex, &home.settings, &riley, false).await;
+    home.riley.wait_for("/sandboxes", is_back).await;
+    let start = home.riley.patch(&old, json!({ "running": true })).await;
+    refused(start, StatusCode::NOT_FOUND).await;
+    done(home.riley.delete(&old).await).await;
+    home.wait_until_removed(&old).await;
+}
+
+#[tokio::test]
+async fn alex_deletes_what_nobody_owns() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Private").await;
+    home.wait_until(&sandbox, "running").await;
+    let unowned = async || home.alex.json(&home.host).await["unowned"].clone();
+    assert_eq!(unowned().await, json!({ "count": 0, "diskBytes": 0 }));
+
+    // Riley was invited after the backup.
+    home.forget("users", "username = 'riley'").await;
+    let measured = |host: &Value| host["unowned"]["diskBytes"].as_u64() > Some(0);
+    let host = home.alex.wait_for(&home.host, measured).await;
+    assert_eq!(host["unowned"]["count"], 1);
+    home.wait_until_ended(&sandbox).await;
+    assert!(home.exists(&sandbox).await);
+    // Alex learns nothing else about it.
+    let known = format!("{host}{:?}{}", audit(&home.alex).await, home.server.log());
+    assert!(!known.contains(id(&sandbox)), "{known}");
+
+    let path = format!("{}/delete-unowned", home.host);
+    let other = home.alex.post(&path, json!({ "count": 2 })).await;
+    refused(other, StatusCode::CONFLICT).await;
+    assert!(home.exists(&sandbox).await);
+    done(home.alex.post(&path, json!({ "count": 1 })).await).await;
+    assert_eq!(unowned().await["count"], 0);
+    home.wait_until_removed(&sandbox).await;
+    let events = audit(&home.alex).await;
+    let event = ["alex", "Deleted sandboxes that nobody owned", "Tower", "1"];
+    assert_eq!(events.last().unwrap(), &event);
+}
+
+#[tokio::test]
+async fn an_offline_host_deletes_later_what_was_removed() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    home.kill_worker().await;
+    done(home.alex.delete(&home.settings).await).await;
+    home.start_worker_again().await;
+    home.wait_until_removed(&sandbox).await;
+    let host = home.alex.json(&home.host).await;
+    assert_eq!(host["unowned"]["count"], 0);
+}
+
+#[tokio::test]
+async fn a_host_gives_nobody_a_sandbox_elsewhere() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Private").await;
+    home.wait_until(&sandbox, "running").await;
+    let riley = "SELECT id::text FROM users WHERE username = 'riley'";
+    let riley = home.database.text(riley).await;
+
+    let other = add_host(&home.alex, "Other").await;
+    let code = create_code(&home.alex, &other).await;
+    let mut worker = FakeWorker::connect(&home.server).await;
+    let hello = worker.hello(&SigningKey::from_bytes(&[5; 32]), &code);
+    worker.introduce(hello).await.unwrap();
+    let kept = |id: &str, machine: &str, owner: &str| Kept {
+        id: id.into(),
+        owner_id: owner.into(),
+        machine_id: machine.into(),
+        backend: "docker".into(),
+        disk_bytes: Some(1),
+    };
+    let new = "00000000-0000-4000-8000-000000000002";
+    let kept = vec![
+        kept(id(&sandbox), id(&home.machine), &riley),
+        kept(new, id(&home.machine), &riley),
+        kept("nonsense", "nonsense", "nonsense"),
+        kept("00000000-0000-4000-8000-000000000003", "", "nonsense"),
+    ];
+    let reports = SandboxReports {
+        kept,
+        ..Default::default()
+    };
+    worker
+        .send(worker_message::Body::SandboxReports(reports))
+        .await;
+    let counted = |host: &Value| host["unowned"]["count"] == 2;
+    home.alex.wait_for(&other, counted).await;
+    let theirs = home.riley.json("/sandboxes").await;
+    assert_eq!(theirs.as_array().unwrap().len(), 1);
+    assert_eq!(home.riley.json(&sandbox).await["state"], "running");
+    assert_eq!(home.database.count("agents").await, "0");
 }

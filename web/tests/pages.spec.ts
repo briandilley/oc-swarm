@@ -1804,6 +1804,24 @@ test("Riley sees exactly what administrators see about their usage", async () =>
   await alex.getByRole("link", { name: "Linux containers" }).click()
 })
 
+test("Alex deletes sandboxes without an owner", async () => {
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "Home server" }).click()
+  const unowned = alex.getByRole("region", { name: "Sandboxes without an owner" })
+  await expect(alex.getByRole("region", { name: "Settings" })).toBeVisible()
+  await expect(unowned).toBeHidden()
+  swarm.addUnownedSandbox()
+  await expect(unowned.getByText("1 sandbox", { exact: true })).toBeVisible({ timeout: 20_000 })
+  await expect(unowned.getByText(/on this host$/)).toBeVisible({ timeout: 20_000 })
+  await alex.screenshot({ path: "test-results/unowned.png", fullPage: true })
+  await unowned.getByRole("button", { name: "Delete" }).click()
+  await expect(dialog(alex)).toContainText("ask the people who used this host first")
+  await alex.screenshot({ path: "test-results/unowned-delete.png" })
+  await dialog(alex).getByRole("button", { name: "Delete" }).click()
+  await expect(unowned).toBeHidden({ timeout: 20_000 })
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+})
+
 test("draining shows to users, and removing asks first", async () => {
   await riley.goto("/")
   await press(alex, "Start draining")

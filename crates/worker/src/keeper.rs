@@ -13,7 +13,7 @@ use swarm_protocol::{
     LARGEST_MESSAGE,
     streams::{Opener, Stream},
     v1::{
-        ClaudeCode, Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted,
+        ClaudeCode, Kept, Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted,
         sandbox_report::Status,
     },
 };
@@ -164,6 +164,8 @@ struct Work {
     next_job: u64,
     running: watch::Sender<HashMap<String, Running>>,
     states: BTreeMap<String, State>,
+    /// Those that the server didn't name.
+    kept: Vec<Kept>,
     problems: Problems,
 }
 
@@ -231,6 +233,7 @@ impl Work {
             next_job: 0,
             running,
             states: BTreeMap::new(),
+            kept: Vec::new(),
             problems: Problems::default(),
         }
     }
@@ -381,6 +384,7 @@ impl Work {
     /// that isn't wanted any more. Whatever it left behind is cleaned up like the rest.
     /// Nor does anyone wait for files to be saved that are about to be deleted.
     fn cancel_unwanted(&mut self, list: &Sandboxes) {
+        let removed = &list.removed_ids;
         let wanted = list.sandboxes.iter();
         let wanted: HashMap<_, _> = wanted
             .map(|sandbox| (sandbox.id.as_str(), sandbox.wanted()))
@@ -389,7 +393,7 @@ impl Work {
             let wanted = wanted.get(id.as_str());
             let keep = match job.kind {
                 Kind::Creates => wanted == Some(&Wanted::Running),
-                Kind::Saves => wanted != Some(&Wanted::Deleted),
+                Kind::Saves => wanted != Some(&Wanted::Deleted) && !removed.contains(id),
                 Kind::Other => true,
             };
             if !keep {
@@ -492,21 +496,56 @@ impl Work {
             self.take(step, sandbox, found, backend, &mut budget);
         }
         self.running.send_replace(running);
+        let before = std::mem::take(&mut self.kept);
         for (name, (found, backend)) in lists {
             let Ok(found) = found else {
+                // They are still there, but it may be busy.
+                let same = before.iter().filter(|one| one.backend == name);
+                self.kept.extend(same.cloned());
                 continue;
             };
             for left in found {
-                if !known.contains(&left.id) && !self.busy.contains_key(&left.id) {
-                    tracing::info!(sandbox = left.id, name, "removing an unknown sandbox");
-                    let (backend, id) = (backend.clone(), left.id.clone());
-                    self.start(
-                        left.id,
-                        Kind::Other,
-                        async move { backend.delete(&id).await },
-                    );
+                if !known.contains(&left.id) {
+                    self.keep_or_delete(left, name, &backend, &wanted.removed_ids);
                 }
             }
+        }
+    }
+
+    /// The server doesn't know everything after it was restored from a backup. So a sandbox that
+    /// it doesn't name only goes if the server says so, or if it never ran.
+    fn keep_or_delete(
+        &mut self,
+        found: Found,
+        name: &'static str,
+        backend: &Arc<dyn Backend>,
+        removed: &[String],
+    ) {
+        let never_ran = found.condition == Condition::Incomplete;
+        let (id, backend) = (found.id, backend.clone());
+        if !never_ran {
+            self.kept.push(Kept {
+                id: id.clone(),
+                owner_id: found.owner,
+                machine_id: found.machine,
+                backend: name.into(),
+                disk_bytes: self.meter.disk_bytes(&id),
+            });
+        }
+        if self.busy.contains_key(&id) {
+            return;
+        }
+        let of = id.clone();
+        if never_ran || removed.contains(&id) {
+            tracing::info!(sandbox = id, name, "deleting a removed sandbox");
+            self.start(id, Kind::Other, async move { backend.delete(&of).await });
+        } else if found.condition == Condition::Running {
+            tracing::warn!(
+                sandbox = id,
+                name,
+                "stopping a sandbox that the server doesn't know"
+            );
+            self.start(id, Kind::Saves, async move { backend.stop(&of).await });
         }
     }
 
@@ -610,6 +649,7 @@ impl Work {
         };
         SandboxReports {
             reports: self.states.iter().map(describe).collect(),
+            kept: self.kept.clone(),
         }
     }
 }

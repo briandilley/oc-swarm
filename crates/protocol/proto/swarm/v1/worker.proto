@@ -136,14 +136,19 @@ message Authorized {
   uint32 outage_limit_seconds = 2;
 }
 
-// Every sandbox that should exist on this host. The worker removes any others it
-// made. Sent after a Welcome, after each change and every few seconds.
+// Every sandbox that the server knows on this host. Sent after a Welcome, after each
+// change and every few seconds.
+//
+// The worker only stops others that it made, and reports them as kept. A server that was
+// restored from a backup doesn't know what is newer than that.
 message Sandboxes {
   repeated Sandbox sandboxes = 1;
   repeated Machine machines = 2;
   // For all machines together.
   Limits limits = 3;
   reserved 4;
+  // Those of the kept ones that somebody deleted. The worker deletes them too.
+  repeated string removed_ids = 5;
 }
 
 message Machine {
@@ -224,6 +229,19 @@ message ClaudeCode {
 // in answer to each list.
 message SandboxReports {
   repeated SandboxReport reports = 1;
+  // Those that aren't on the list, for as long as they exist.
+  repeated Kept kept = 2;
+}
+
+// A sandbox that the server didn't name.
+message Kept {
+  string id = 1;
+  string owner_id = 2;
+  // Empty if it holds its owner's agent daemon.
+  string machine_id = 3;
+  string backend = 4;
+  // Missing until the worker has measured it.
+  optional uint64 disk_bytes = 5;
 }
 
 message SandboxReport {

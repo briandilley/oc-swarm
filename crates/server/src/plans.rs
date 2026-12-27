@@ -411,7 +411,7 @@ pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid, confirmed: bool) -> 
         .execute(&mut *change)
         .await?;
     sqlx::query(
-        "DELETE FROM agents WHERE id = $1
+        "DELETE FROM agents WHERE id = $1 AND NOT outlived_restore
              AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
              -- It may have the logins of other plans.
              AND NOT EXISTS (
