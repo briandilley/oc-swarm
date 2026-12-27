@@ -4,7 +4,8 @@
 mod support;
 
 use std::{
-    fs,
+    fs::{self, File},
+    io::Read,
     os::unix::fs::{FileExt, MetadataExt},
     path::Path,
     process::Command,
@@ -319,6 +320,51 @@ async fn machines_cannot_fill_the_hosts_disk() {
         sleep(Duration::from_millis(100)).await;
     }
     assert!(now < 100 * MB, "{now}");
+}
+
+/// Makes an image from 40 MB of files on a disk that saves this much in a second. Doing
+/// nothing for six seconds is too long.
+async fn prepare_slowly(speed: u64) -> std::process::Output {
+    let folder = tempfile::tempdir().unwrap();
+    let large = folder.path().join("large");
+    let mut random = File::open("/dev/urandom").unwrap().take(40 * MB);
+    std::io::copy(&mut random, &mut File::create(large).unwrap()).unwrap();
+    let archive = folder.path().join("files.tar");
+    let pack = |command: &mut Command| assert!(command.status().unwrap().success());
+    pack(
+        Command::new("tar")
+            .arg("-cf")
+            .arg(&archive)
+            .args(["-C", "/etc", "hostname"]),
+    );
+    pack(
+        Command::new("tar")
+            .arg("-rf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(folder.path())
+            .arg("large"),
+    );
+    let mut prepare = tokio::process::Command::new(env!("CARGO_BIN_EXE_swarm-worker"));
+    prepare.arg("--state-dir").arg(folder.path());
+    prepare
+        .args(["prepare-image", "--name", "large", "--files"])
+        .arg(&archive);
+    prepare.env("SWARM_TEST_DISK_SPEED", speed.to_string());
+    prepare.env("SWARM_TEST_START_SECONDS", "6");
+    prepare.output().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn an_image_gets_the_time_it_needs() {
+    let started = Instant::now();
+    let (slow, stuck) = tokio::join!(prepare_slowly(3 * MB), prepare_slowly(1));
+    assert!(slow.status.success(), "{slow:?}");
+    assert!(started.elapsed() > Duration::from_secs(12));
+    assert!(!stuck.status.success());
+    let problem = String::from_utf8_lossy(&stuck.stderr);
+    assert!(problem.contains("doesn't answer"), "{problem}");
 }
 
 /// How much space the host seems to have.

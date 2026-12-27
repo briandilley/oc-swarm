@@ -41,13 +41,17 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     net::UnixStream,
     task::JoinSet,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use super::confine::{self, Visible};
 use crate::backend::Activity;
 
+/// How long a machine that starts may go without an answer and without writing anything.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a sandbox may take to start, even if it still writes. Only our own programs run
+/// until then, but they repair a disk that wasn't saved. Images may take any time.
+const SANDBOX_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long a machine that turns itself off may go without saving anything.
 const QUIET_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long it may take to save its files, even if it still makes progress.
@@ -108,15 +112,18 @@ pub struct ForTests {
     pub free_space: Option<PathBuf>,
     /// How long a machine may take to save its files.
     pub save_timeout: Option<Duration>,
+    /// How long one that starts may do nothing.
+    pub start_timeout: Option<Duration>,
 }
 
 impl ForTests {
     pub fn from_environment() -> Self {
         let setting = |name: &str| std::env::var(name).ok().filter(|_| cfg!(debug_assertions));
+        let number = |name: &str| setting(name)?.parse().ok();
         Self {
-            disk_speed: setting("SWARM_TEST_DISK_SPEED").and_then(|speed| speed.parse().ok()),
-            free_space: setting("SWARM_TEST_FREE_SPACE").map(Into::into),
-            save_timeout: None,
+            disk_speed: number("SWARM_TEST_DISK_SPEED"),
+            start_timeout: number("SWARM_TEST_START_SECONDS").map(Duration::from_secs),
+            ..Self::default()
         }
     }
 }
@@ -206,9 +213,9 @@ impl Machine {
             output.read_line(&mut process).await?;
             read_line(&mut ours).await
         };
-        let answer = match timeout(START_TIMEOUT, answer).await {
-            Ok(answer) => answer?,
-            Err(_) => bail!("the virtual machine doesn't answer"),
+        let answer = tokio::select! {
+            answer = answer => answer?,
+            () = hangs(setup) => bail!("the virtual machine doesn't answer"),
         };
         if answer.is_empty() {
             let said = timeout(LAST_WORDS_TIMEOUT, said).await;
@@ -252,6 +259,28 @@ impl Machine {
         let mut activity = activity_of(self.process).filter(|_| !self.has_ended())?;
         activity.memory_bytes = activity.memory_bytes.min(self.memory_bytes);
         Some(activity)
+    }
+}
+
+/// Returns once a machine that starts takes too long.
+async fn hangs(setup: &Setup) {
+    let quiet = setup.for_tests.start_timeout.unwrap_or(START_TIMEOUT);
+    let writable = setup.disks.iter().filter(|disk| disk.writable);
+    let paths: Vec<_> = writable.map(|disk| &disk.path).collect();
+    let last_written = || {
+        let times = paths.iter().map(|path| fs::metadata(path)?.modified());
+        times.filter_map(io::Result::ok).max()
+    };
+    let started = Instant::now();
+    let (mut before, mut last_progress) = (last_written(), started);
+    while last_progress.elapsed() < quiet
+        && (setup.work != BOOT || started.elapsed() < SANDBOX_START_TIMEOUT)
+    {
+        sleep(Duration::from_millis(500)).await;
+        let now = last_written();
+        if now != before {
+            (before, last_progress) = (now, Instant::now());
+        }
     }
 }
 
