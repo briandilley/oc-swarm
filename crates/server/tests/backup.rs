@@ -370,6 +370,9 @@ async fn backed_up() -> (Installation, String) {
     add_host(&alex, "Tower").await;
     let new = json!({ "name": "Work", "provider": "anthropic", "address": "", "key": KEY });
     add(&alex, "/ai-connections", new).await;
+    let daemon = "INSERT INTO agents (host_id, owner_id, backend)
+        SELECT h.id, u.id, 'docker' FROM hosts h, users u";
+    home.sql("swarm", daemon).await;
     let made = home.run("backup", &["backups"]).await;
     assert!(made.worked, "{}", made.text);
     let backup = home.backups()[0].to_str().unwrap().to_owned();
@@ -418,6 +421,10 @@ async fn a_backup_restores_on_an_empty_computer() {
     let list = alex.json("/ai-connections").await;
     assert_eq!(list[0]["name"], "Work");
     assert_eq!(new.sql("swarm", "SELECT count(*) FROM sign_ins").await, "1");
+    // They may have sessions from after the backup.
+    let daemons = "SELECT string_agg(outlived_restore::text, ' ') FROM agents";
+    assert_eq!(home.sql("swarm", daemons).await, "false");
+    assert_eq!(new.sql("swarm", daemons).await, "true");
     // Hosts recognize it.
     for name in ["encryption-key", "certificate-key"] {
         let secret = format!("deploy/secrets/{name}");

@@ -161,6 +161,7 @@ pub async fn finish(pool: &PgPool, made: &str) -> sqlx::Result<()> {
         "DELETE FROM sign_ins",
         "DELETE FROM setup_links",
         "DELETE FROM host_codes",
+        "UPDATE agents SET outlived_restore = true",
     ] {
         sqlx::query(query).execute(&mut *change).await?;
     }

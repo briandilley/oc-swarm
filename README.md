@@ -130,6 +130,10 @@ first.
 Everyone signs in again, and connects OpenCode again. What was removed after the backup is back,
 such as people, hosts and access, and so are passwords that changed. Look through them first.
 
+Sandboxes that are newer than the backup stay on their hosts. Once a host is connected, people find
+theirs again, stopped and with the name "From before the restore". The page of the host says if it
+has some without an owner, for example of someone who was invited after the backup.
+
 If something ends this, such as a power cut, run the same command again.
 
 If you lost the encryption key, `./deploy/restore --without-key /path/to/file.backup` brings back
