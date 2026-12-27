@@ -19,7 +19,7 @@ use sqlx::{PgConnection, PgPool};
 use swarm_protocol::v1::{self, sandbox::Wanted};
 use tokio::{
     sync::Notify,
-    time::{Instant, interval, sleep, timeout},
+    time::{Instant, interval, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
 
@@ -49,6 +49,11 @@ const LARGEST_CHANGES: usize = 32 * 1024 * 1024;
 const LARGEST_USAGE: usize = 512 * 1024;
 /// One portion of one session at a time, so that no daemon can keep the server busy.
 const COUNT_EVERY: Duration = Duration::from_millis(250);
+/// A daemon that needs long to answer gets four times as long for everything else, up to this.
+const LONGEST_COUNT_PAUSE: Duration = Duration::from_secs(5);
+/// When to try again if counting failed. Each time takes twice as long as the last one.
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const SLOWEST_RETRY: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
@@ -337,18 +342,46 @@ impl Inner {
 
     /// Asks for the usage of sessions, one after the other. Nothing else waits for that.
     async fn count(&self, agent: &Agent, followed: &Followed) {
+        // Those that failed, with the time of the next try and the pause before it.
+        let mut failed: HashMap<Uuid, (Instant, Duration)> = HashMap::new();
         loop {
-            let session = followed.next_uncounted().await;
+            let next = failed.iter().min_by_key(|(_, (at, _))| *at);
+            let next = next.map(|(session, (at, _))| (*session, *at));
+            let session = tokio::select! {
+                () = sleep_until(next.map_or_else(Instant::now, |(_, at)| at)), if next.is_some() => {
+                    next.expect("there is one").0
+                }
+                session = followed.next_uncounted() => session,
+            };
+            // The next try counts everything that it used until then.
+            if failed
+                .get(&session)
+                .is_some_and(|(at, _)| *at > Instant::now())
+            {
+                continue;
+            }
+            let began = Instant::now();
             match self.count_one(agent, session).await {
-                Ok(false) => {}
-                Ok(true) => lock(&followed.uncounted).push_back(session),
-                // The next time that it uses something, or that the daemon connects.
+                Ok(more) => {
+                    failed.remove(&session);
+                    if more {
+                        lock(&followed.uncounted).push_back(session);
+                    }
+                }
                 Err(error) => {
-                    let error = format!("{error:#}");
-                    tracing::warn!(%session, error, "can't count what a session used");
+                    let pause = match failed.get(&session) {
+                        Some((_, pause)) => (*pause * 2).min(SLOWEST_RETRY),
+                        None => {
+                            let error = format!("{error:#}");
+                            tracing::warn!(%session, error, "can't count what a session used, trying again");
+                            FIRST_RETRY
+                        }
+                    };
+                    failed.insert(session, (Instant::now() + pause, pause));
                 }
             }
-            sleep(COUNT_EVERY).await;
+            let pause = (began.elapsed() * 4).clamp(COUNT_EVERY, LONGEST_COUNT_PAUSE);
+            sleep(pause).await;
         }
     }
 

@@ -26,6 +26,8 @@ const LONGEST_MODEL: usize = 200;
 /// Of one answer. Real ones are far below that.
 const MOST_TOKENS: i64 = 1_000_000_000;
 const MOST_COST: f64 = 10_000.0;
+/// Where a day of a session stops counting. Pages can show numbers up to this exactly.
+const LARGEST: i64 = (1 << 53) - 1;
 /// Agents say something more often than that.
 const LONGEST_WORK: Duration = Duration::days(2);
 const PLAN: &str = "claude-plan";
@@ -325,13 +327,13 @@ async fn add_used(
                  cache_write, cost, unpriced)
          GROUP BY day, connection, service, name ORDER BY day, connection, service, name
          ON CONFLICT (user_id, day, session_id, connection_id, provider, model) DO UPDATE SET
-             answers = u.answers + excluded.answers,
-             unfinished = u.unfinished + excluded.unfinished,
-             input = u.input + excluded.input,
-             output = u.output + excluded.output,
-             reasoning = u.reasoning + excluded.reasoning,
-             cache_read = u.cache_read + excluded.cache_read,
-             cache_write = u.cache_write + excluded.cache_write,
+             answers = least(u.answers + excluded.answers, $15),
+             unfinished = least(u.unfinished + excluded.unfinished, $15),
+             input = least(u.input + excluded.input, $15),
+             output = least(u.output + excluded.output, $15),
+             reasoning = least(u.reasoning + excluded.reasoning, $15),
+             cache_read = least(u.cache_read + excluded.cache_read, $15),
+             cache_write = least(u.cache_write + excluded.cache_write, $15),
              cost = CASE WHEN u.cost IS NULL THEN excluded.cost
                  ELSE u.cost + coalesce(excluded.cost, 0) END,
              unpriced = u.unpriced OR excluded.unpriced",
@@ -350,6 +352,7 @@ async fn add_used(
     .bind(cache_write)
     .bind(costs)
     .bind(unpriced)
+    .bind(LARGEST)
     .execute(change)
     .await?;
     Ok(())

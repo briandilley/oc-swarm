@@ -282,8 +282,22 @@ async fn restarts_count_nothing_twice() {
         assert_eq!(place.unfinished().await, (round + 1).to_string());
     }
 
-    // As if all of this was from before the server counted.
+    // The database has a problem right after the last answer, and nothing happens after that.
     let database = &place.home.database;
+    database.run("ALTER TABLE usage RENAME TO usage_away").await;
+    place.prompt(&session, "say: The end").await;
+    turn(&place, &session, after).await;
+    sleep(Duration::from_secs(8)).await;
+    database.run("ALTER TABLE usage_away RENAME TO usage").await;
+    place.all_is_counted().await;
+    let log = place.home.server.log();
+    assert_eq!(
+        log.matches("can't count what a session used").count(),
+        1,
+        "{log}"
+    );
+
+    // As if all of this was from before the server counted.
     let ran = place.number("sum(worked)").await;
     database.run("DELETE FROM usage").await;
     database.run("DELETE FROM usage_activity").await;
@@ -351,27 +365,30 @@ impl Place {
         );
         docker(&["exec", &self.daemon().await, "node", "-e", &script]).await;
     }
+
+    /// Has the daemon say this when the session used something more. The server connects again
+    /// first, or it could still wait because of the lie before.
+    async fn says(&mut self, session: &str, lie: &str) {
+        self.lie(lie).await;
+        self.home.restart_server().await;
+        let after = latest_entry(self).await;
+        self.prompt(session, "say: More").await;
+        turn(self, session, after).await;
+        sleep(Duration::from_secs(1)).await;
+    }
 }
 
 #[tokio::test]
 async fn a_lying_daemon_harms_nobody() {
     let daemon = changed_daemon(LIAR);
     let folder = daemon.path().to_str().unwrap();
-    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
-    let database = &place.home.database;
+    let mut place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
     let session = place.start("say: Hello").await;
-    let mut after = last_number(&turn(&place, &session, 0).await);
+    turn(&place, &session, 0).await;
     place.all_is_counted().await;
     let all = "SELECT coalesce(json_agg(u ORDER BY day, model), '[]')::text FROM usage u";
-    let honest = database.text(all).await;
+    let honest = place.home.database.text(all).await;
 
-    // It says each of these when the session used something more.
-    let mut say = async |lie: &str| {
-        place.lie(lie).await;
-        place.prompt(&session, "say: More").await;
-        after = last_number(&turn(&place, &session, after).await);
-        sleep(Duration::from_secs(1)).await;
-    };
     let nonsense = [
         "return 'nonsense'",
         "return '[]'",
@@ -384,45 +401,56 @@ async fn a_lying_daemon_harms_nobody() {
         "return portion({ used: [used()], counted: Object.fromEntries(Array.from({ length: 101 }, (_, n) => ['ses_' + n, 1])) })",
     ];
     for lie in nonsense {
-        say(lie).await;
-        assert_eq!(database.text(all).await, honest, "{lie}");
+        place.says(&session, lie).await;
+        assert_eq!(place.home.database.text(all).await, honest, "{lie}");
     }
     // These are left out, and the rest counts.
     let theirs = "SELECT id::text FROM users WHERE username = 'alex'";
-    let alex = database.text(theirs).await;
+    let alex = place.home.database.text(theirs).await;
     let lie = format!(
         "return portion({{ used: [used({{ input: -1 }}), used({{ output: 2e9 }}), used({{ cost: 1e9 }}),
              used({{ cost: -1 }}), used({{ model: 'part', connection: '{alex}' }})] }})"
     );
-    say(&lie).await;
+    place.says(&session, &lie).await;
     let part = "SELECT string_agg(concat_ws(' ', model, connection_id, provider), ',')
         FROM usage WHERE model <> 'test-model'";
-    assert_eq!(database.text(part).await, "part");
-    // Days are from the time of the session, and models don't fill the database.
-    say(
+    assert_eq!(place.home.database.text(part).await, "part");
+    // Days are from the time of the session, and models don't fill the place.home.database.
+    place.says(
+        &session,
         "return portion({ used: Array.from({ length: 900 }, (_, n) => used({ model: 'm' + n, at: n * 1e11 * (n % 2 ? -1 : 1) })),
              worked: [{ from: -1e15, to: 1e15 }], tools: [{ at: 9e15, result: 'ran' }] })",
     )
     .await;
-    say(
+    place.says(
+        &session,
         "return portion({ used: Array.from({ length: 900 }, (_, n) => used({ model: 'm' + n, at: n * 1e11 * (n % 2 ? -1 : 1) })),
              worked: [{ from: -1e15, to: 1e15 }], tools: [{ at: 9e15, result: 'ran' }] })",
     )
     .await;
-    let rows: usize = database.count("usage").await.parse().unwrap();
+    let rows: usize = place.home.database.count("usage").await.parse().unwrap();
     assert!((50..=52).contains(&rows), "{rows}");
     let days =
         "SELECT count(*)::text FROM usage WHERE day NOT BETWEEN now()::date - 1 AND now()::date";
-    assert_eq!(database.text(days).await, "0");
+    assert_eq!(place.home.database.text(days).await, "0");
     assert!(place.number("sum(worked)").await < 600_000);
     let owners = "SELECT count(DISTINCT user_id)::text FROM usage";
-    assert_eq!(database.text(owners).await, "1");
+    assert_eq!(place.home.database.text(owners).await, "1");
     // One that always has more doesn't get to say it all the time, and holds nothing up.
     place
         .lie("return portion({ used: [used({ model: null })], more: true })")
         .await;
     let answers = "SELECT sum(answers)::text FROM usage";
-    let count = async || database.text(answers).await.parse::<i64>().unwrap();
+    let count = async || {
+        place
+            .home
+            .database
+            .text(answers)
+            .await
+            .parse::<i64>()
+            .unwrap()
+    };
+    let after = latest_entry(&place).await;
     place.prompt(&session, "say: More").await;
     turn(&place, &session, after).await;
     let before = count().await;
