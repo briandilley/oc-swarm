@@ -174,8 +174,10 @@ that you don't trust, choose **A new sandbox** when you start the session. Nobod
 your sandboxes.
 
 **Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
-work in it and what they haven't committed or pushed. You can still read those sessions, but
-they can't go on. To use a changed image or size of the machine, reset your sandbox.
+work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,
+such as `.env`, but those go too, with your sign-ins, installed tools and settings there. You
+can still read those sessions, but they can't go on. To use a changed image or size of the
+machine, reset your sandbox.
 
 To work on existing code, enter the address of a public Git repository, and a branch if
 you don't want its usual one. The sandbox clones it before the agent starts, so the

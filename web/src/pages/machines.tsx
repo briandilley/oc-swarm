@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router"
 
 import { type Machine, request, systemLabel, useApi, useChange } from "../api"
 import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
-import { LeftSandboxes, PersonalSandbox, Sandboxes } from "./sandboxes"
+import { LeftSandboxes, Sandboxes } from "./sandboxes"
 
 /** Whether a session could start there, in either kind of sandbox. */
 const takesSessions = ({ unavailable, noAgents, personal }: Machine) =>
@@ -109,8 +109,7 @@ export function MachinePage() {
             ]}
           />
           {!machine.unavailable && machine.noAgents && <Text c="dimmed">{machine.noAgents}</Text>}
-          <PersonalSandbox machine={machine} setUp={<SetUp machine={machine} />} />
-          <Sandboxes machine={machine} />
+          <Sandboxes machine={machine} setUp={<SetUp machine={machine} />} />
         </Page>
       )}
     </Loaded>

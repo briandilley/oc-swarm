@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Group, Loader, ScrollArea, Stack, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Code, Group, List as Points, Loader, ScrollArea, Stack, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
@@ -115,38 +115,43 @@ function DeleteSandbox({ sandbox }: { sandbox: Sandbox }) {
   )
 }
 
-const useSandboxes = (machine: Machine) => useApi<Sandbox[]>(`/machines/${machine.id}/sandboxes`, 2)
-const isPersonal = (sandbox: Sandbox) => sandbox.personal
+/** The person's own sandboxes on a machine. */
+export function Sandboxes({ machine, setUp }: { machine: Machine; setUp: ReactNode }) {
+  const sandboxes = useApi<Sandbox[]>(`/machines/${machine.id}/sandboxes`, 2)
+  return (
+    <Loaded query={sandboxes}>
+      {(all) => (
+        <>
+          <PersonalSandbox machine={machine} sandboxes={all.filter(({ personal }) => personal)} setUp={setUp} />
+          <OtherSandboxes machine={machine} sandboxes={all.filter(({ personal }) => !personal)} />
+        </>
+      )}
+    </Loaded>
+  )
+}
 
-/** Where all of the person's sessions on a machine work. */
-export function PersonalSandbox({ machine, setUp }: { machine: Machine; setUp: ReactNode }) {
-  const sandboxes = useSandboxes(machine)
+/** Where all of the person's sessions on a machine can work. */
+function PersonalSandbox({ machine, sandboxes, setUp }: { machine: Machine; sandboxes: Sandbox[]; setUp: ReactNode }) {
   return (
     <Section
       title="Your sandbox"
       about="All your sessions on this machine can work here, each in its own folder. What you install or sign in to stays until you reset it."
     >
-      <Loaded query={sandboxes}>
-        {(all) =>
-          all.some(isPersonal) ? (
-            <SandboxList machine={machine} sandboxes={all.filter(isPersonal)} />
-          ) : (
-            <Group>
-              {setUp}
-              <Text size="sm" c="dimmed">
-                {machine.unavailable ? "This can't be set up right now." : "You only do this once. OpenCode then offers this machine."}
-              </Text>
-            </Group>
-          )
-        }
-      </Loaded>
+      {sandboxes.length > 0 ? (
+        <SandboxList machine={machine} sandboxes={sandboxes} />
+      ) : (
+        <Group>
+          {setUp}
+          <Text size="sm" c="dimmed">
+            {machine.unavailable ? "This can't be set up right now." : "You only do this once. OpenCode then offers this machine."}
+          </Text>
+        </Group>
+      )}
     </Section>
   )
 }
 
-/** The person's other sandboxes on a machine. */
-export function Sandboxes({ machine }: { machine: Machine }) {
-  const sandboxes = useSandboxes(machine)
+function OtherSandboxes({ machine, sandboxes }: { machine: Machine; sandboxes: Sandbox[] }) {
   const create = () =>
     openForm(
       "Create a sandbox",
@@ -173,15 +178,7 @@ export function Sandboxes({ machine }: { machine: Machine }) {
         </Button>
       }
     >
-      <Loaded query={sandboxes}>
-        {(all) =>
-          all.every(isPersonal) ? (
-            <Empty>No other sandboxes.</Empty>
-          ) : (
-            <SandboxList machine={machine} sandboxes={all.filter((one) => !isPersonal(one))} />
-          )
-        }
-      </Loaded>
+      {sandboxes.length > 0 ? <SandboxList machine={machine} sandboxes={sandboxes} /> : <Empty>No other sandboxes.</Empty>}
     </Section>
   )
 }
@@ -286,10 +283,20 @@ export function GoesAway({ sandbox, reset, done }: { sandbox: Sandbox; reset?: b
   )
   return (
     <Stack>
-      <Text size="sm">
-        This deletes all files in it, the tools you installed and everything you signed in to there.
-        {reset && " You get a new, empty one."}
-      </Text>
+      <div>
+        <Text size="sm">This deletes everything in your sandbox:</Text>
+        <Points size="sm" mt={4} withPadding>
+          <Points.Item>
+            All files of its sessions, also those that Git ignores, such as <Code>.env</Code>
+          </Points.Item>
+          <Points.Item>Everything outside the sessions' folders, such as sign-ins, installed tools and settings</Points.Item>
+        </Points>
+        {reset && (
+          <Text size="sm" mt={4}>
+            You get a new, empty one.
+          </Text>
+        )}
+      </div>
       {affected.isPending && (
         <Group gap="xs">
           <Loader size="xs" />
@@ -311,7 +318,7 @@ export function GoesAway({ sandbox, reset, done }: { sandbox: Sandbox; reset?: b
             </List>
           </ScrollArea.Autosize>
           <Text size="xs" c="dimmed">
-            This is what Git in the sandbox says. It can miss something, such as files that Git ignores.
+            This is what Git in the sandbox says. It doesn't count files that Git ignores.
           </Text>
         </>
       )}

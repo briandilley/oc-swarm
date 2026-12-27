@@ -598,10 +598,16 @@ test("Riley sets up a machine, works there and resets it", async () => {
   const inside = riley.getByRole("link", { name: "Open its sandbox" })
   const old = await inside.getAttribute("href")
 
-  // One that isn't trusted gets its own.
+  // One that isn't trusted gets its own. The machine is full, which the shared one survives.
   await go(riley, "Sessions")
   await riley.getByRole("link", { name: "Start session" }).click()
-  await riley.getByRole("radio", { name: "A new sandbox" }).check()
+  const fresh = riley.getByRole("radio", { name: "A new sandbox" })
+  await expect(fresh).toBeDisabled()
+  await expect(riley.getByText("This machine has reached its running sandbox limit.")).toBeVisible()
+  await press(alex, "Change limits")
+  await fill(alex, "Running sandboxes", "6", "Save")
+  await expect(fresh).toBeEnabled({ timeout: 10_000 })
+  await fresh.check()
   await riley.getByRole("textbox", { name: "Prompt" }).fill("On my own.")
   await press(riley, "Start")
   await expect(inside).toBeVisible()
@@ -614,6 +620,8 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(dialog(riley)).toContainText("for all your sessions on this machine")
   await choose(dialog(riley), "Cancel")
   await press(riley, "Reset Personal sandbox")
+  await expect(dialog(riley)).toContainText("also those that Git ignores, such as .env")
+  await expect(dialog(riley)).toContainText("such as sign-ins, installed tools and settings")
   const lost = dialog(riley).getByRole("row")
   await expect(lost).toHaveCount(3, { timeout: 30_000 })
   await expect(lost.nth(1)).toContainText("1 file not committed, 1 commit not pushed")

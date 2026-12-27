@@ -44,8 +44,11 @@ they can still start a session in a new sandbox of its own.
   sign-ins without another question.
 - Resetting deletes the sandbox and makes a new one. The page first shows which sessions use it
   and what isn't committed or pushed there, as far as Git in the sandbox can tell. Code in the
-  sandbox can lie about that. The sessions stay readable, but can't go on, because their files
-  are gone.
+  sandbox can lie about that. Files that Git ignores aren't counted, because folders such as
+  `node_modules` would hide the rest. Some of them, such as `.env`, exist nowhere else, so the
+  page always says that they go too. It says the same of everything outside the sessions'
+  folders, such as sign-ins, installed tools and settings. The sessions stay readable, but can't
+  go on, because their files are gone.
 - A reset ends all work in the sandbox first. A prompt or an answer that arrives at the same
   moment is refused with the reason, or taken back.
 - AI keys and Claude logins stay in the agent daemon, as in
