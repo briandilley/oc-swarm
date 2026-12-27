@@ -251,7 +251,7 @@ impl Sessions {
         let name = Name::fixed("Session sandbox");
         let created = self
             .sandboxes
-            .create_in(&mut change, by, new.machine, &name, agent)
+            .create_in(&mut change, by, new.machine, &name, false, agent)
             .await?;
         let (sandbox, machine) = match created {
             Ok(created) => created,

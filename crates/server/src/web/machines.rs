@@ -1,6 +1,10 @@
 //! What people see of the machines they may use.
 
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -9,13 +13,14 @@ use crate::{
     access::Access,
     hosts::{Hosts, Machine, NetworkSettings, System},
     identity::SignedIn,
-    sandboxes::{Opening, Sandboxes},
+    sandboxes::{Opening, Personal, Sandboxes},
 };
 
 pub fn router() -> Router<App> {
     Router::new()
         .route("/machines", get(list))
         .route("/machines/{id}", get(show))
+        .route("/machines/{id}/set-up", post(set_up))
 }
 
 /// A machine as its users see it. Leaves out which host it is on.
@@ -26,7 +31,9 @@ pub struct MachineView {
     name: String,
     system: System,
     state: MachineState,
-    /// Why nothing new can run there, if so.
+    /// The person's own personal sandboxes there. Empty until they set the machine up.
+    personal: Vec<Personal>,
+    /// Why no new sandbox can run there, if so.
     unavailable: Option<String>,
     /// Why no agent can work there, if so. Sandboxes may still be possible.
     no_agents: Option<String>,
@@ -46,7 +53,7 @@ enum MachineState {
 }
 
 impl MachineView {
-    fn new(machine: Machine, opening: Opening, hosts: &Hosts) -> Self {
+    fn new(machine: Machine, personal: Vec<Personal>, opening: Opening, hosts: &Hosts) -> Self {
         let state = if !hosts.is_online(machine.host_id) {
             MachineState::Offline
         } else if !machine.takes_new_work() {
@@ -60,6 +67,7 @@ impl MachineView {
             name: machine.name,
             system: machine.system,
             state,
+            personal,
             unavailable: opening.unavailable,
             room: opening.room,
             network: machine.network,
@@ -83,7 +91,11 @@ pub async fn list(
 ) -> Result<Json<Vec<MachineView>>, Problem> {
     let machines = access.machines(by.user_id).await?;
     let openings = sandboxes.openings(&machines).await?;
-    let view = |(machine, opening)| MachineView::new(machine, opening, &hosts);
+    let mut personal = sandboxes.personal(&by, &machines).await?;
+    let view = |(machine, opening): (Machine, Opening)| {
+        let personal = personal.remove(&machine.id).unwrap_or_default();
+        MachineView::new(machine, personal, opening, &hosts)
+    };
     let all = machines.into_iter().zip(openings).map(view);
     Ok(Json(all.collect()))
 }
@@ -97,7 +109,25 @@ async fn show(
 ) -> Result<Json<MachineView>, Problem> {
     let machine = access.machine(by.user_id, id).await?;
     let machine = machine.ok_or(Problem::NOT_FOUND)?;
-    let mut openings = sandboxes.openings(std::slice::from_ref(&machine)).await?;
-    let opening = openings.pop().ok_or(Problem::NOT_FOUND)?;
-    Ok(Json(MachineView::new(machine, opening, &hosts)))
+    let one = std::slice::from_ref(&machine);
+    let opening = sandboxes.openings(one).await?.pop();
+    let opening = opening.ok_or(Problem::NOT_FOUND)?;
+    let personal = sandboxes.personal(&by, one).await?.remove(&machine.id);
+    let personal = personal.unwrap_or_default();
+    Ok(Json(MachineView::new(machine, personal, opening, &hosts)))
+}
+
+#[derive(Serialize)]
+struct SetUp {
+    /// Of the personal sandbox, whether or not it was there before.
+    id: Uuid,
+}
+
+async fn set_up(
+    State(sandboxes): State<Sandboxes>,
+    by: SignedIn,
+    Ids(machine): Ids<Uuid>,
+) -> Result<Json<SetUp>, Problem> {
+    let id = sandboxes.set_up(&by, machine).await??;
+    Ok(Json(SetUp { id }))
 }

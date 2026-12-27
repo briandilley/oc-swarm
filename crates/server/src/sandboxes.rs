@@ -23,6 +23,9 @@ use crate::{
     stops::{Because, stop_without_access},
 };
 
+/// What personal sandboxes are called.
+const PERSONAL: &str = "Personal sandbox";
+
 #[derive(Clone)]
 pub struct Sandboxes {
     pool: PgPool,
@@ -36,6 +39,8 @@ pub struct Sandbox {
     id: Uuid,
     pub machine_id: Uuid,
     name: String,
+    /// Whether it is where its owner's sessions on the machine work together.
+    pub personal: bool,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     state: State,
@@ -87,6 +92,7 @@ struct Row {
     host_id: Uuid,
     owner_id: Uuid,
     name: String,
+    personal: bool,
     created_at: OffsetDateTime,
     backend: String,
     image: String,
@@ -129,6 +135,7 @@ impl Row {
             id: row.id,
             machine_id: row.machine_id,
             name: row.name,
+            personal: row.personal,
             created_at: row.created_at,
             state,
             problem: row.problem,
@@ -138,6 +145,14 @@ impl Row {
             memory_mb: row.memory_mb,
         }
     }
+}
+
+/// A personal sandbox where a session could start.
+#[derive(serde::Serialize)]
+pub struct Personal {
+    id: Uuid,
+    /// Why none can right now, if so.
+    unavailable: Option<String>,
 }
 
 /// Why someone can't do something with a sandbox or a machine.
@@ -236,7 +251,9 @@ impl Sandboxes {
         lock_owner(&mut change, by.user_id).await?;
         // So that nobody else can take the same place or change the machine.
         lock_host_of_machine(&mut change, machine).await?;
-        let created = self.create_in(&mut change, by, machine, name, None).await?;
+        let created = self
+            .create_in(&mut change, by, machine, name, false, None)
+            .await?;
         let (id, machine) = match created {
             Ok(created) => created,
             Err(denied) => return Ok(Err(denied)),
@@ -246,14 +263,87 @@ impl Sandboxes {
         Ok(Ok(id))
     }
 
+    /// Gives the person a personal sandbox on a machine, unless they have one. Returns its ID.
+    pub async fn set_up(&self, by: &SignedIn, machine: Uuid) -> sqlx::Result<Result<Uuid, Denied>> {
+        let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
+        // Another request for the same waits here, and then finds what this one made.
+        lock_host_of_machine(&mut change, machine).await?;
+        if usable_machine(&mut *change, by.user_id, machine)
+            .await?
+            .is_none()
+        {
+            return Ok(Err(Denied::Missing));
+        }
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM sandboxes
+             WHERE owner_id = $1 AND machine_id = $2 AND personal AND wanted <> 'deleted'
+             ORDER BY created_at LIMIT 1",
+        )
+        .bind(by.user_id)
+        .bind(machine)
+        .fetch_optional(&mut *change)
+        .await?;
+        if let Some(existing) = existing {
+            return Ok(Ok(existing));
+        }
+        let created = self
+            .create_in(&mut change, by, machine, &Name::fixed(PERSONAL), true, None)
+            .await?;
+        let (id, machine) = match created {
+            Ok(created) => created,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        change.commit().await?;
+        self.hosts.sync(machine.host_id);
+        Ok(Ok(id))
+    }
+
+    /// The person's own personal sandboxes on each of these machines, the oldest first.
+    pub async fn personal(
+        &self,
+        of: &SignedIn,
+        machines: &[Machine],
+    ) -> sqlx::Result<HashMap<Uuid, Vec<Personal>>> {
+        let ids: Vec<Uuid> = machines.iter().map(|machine| machine.id).collect();
+        let query = format!(
+            "{SANDBOX} WHERE owner_id = $1 AND machine_id = ANY($2) AND personal
+                 AND wanted <> 'deleted' ORDER BY s.created_at"
+        );
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(of.user_id)
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await?;
+        let capacity = self.capacity(machines).await?;
+        let mut all: HashMap<Uuid, Vec<Personal>> = HashMap::new();
+        for row in rows {
+            let Some(machine) = machines.iter().find(|one| one.id == row.machine_id) else {
+                continue;
+            };
+            let closed = self.why_closed(machine).map(String::from);
+            // One that runs has its place already.
+            let full = || match row.wanted.as_str() {
+                "running" => None,
+                _ => capacity.refusal(machine, &need(row.cpu_millis, row.memory_mb)),
+            };
+            all.entry(machine.id).or_default().push(Personal {
+                id: row.id,
+                unavailable: closed.or_else(full),
+            });
+        }
+        Ok(all)
+    }
+
     /// As part of a change that has locked the host. `agent` is what an agent daemon
-    /// needs along with it. Tell the host afterward.
+    /// needs along with it. Tell the host afterward. A second personal one fails.
     pub async fn create_in(
         &self,
         change: &mut PgConnection,
         by: &SignedIn,
         machine: Uuid,
         name: &Name,
+        personal: bool,
         agent: Option<Need>,
     ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
@@ -264,14 +354,16 @@ impl Sandboxes {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let id: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO sandboxes (machine_id, owner_id, name, backend, image, cpu_millis, memory_mb)
-             SELECT id, $2, $3, backend, image, cpu_millis, memory_mb FROM machines
+            "INSERT INTO sandboxes (machine_id, owner_id, name, personal, backend, image, cpu_millis,
+                 memory_mb)
+             SELECT id, $2, $3, $4, backend, image, cpu_millis, memory_mb FROM machines
              WHERE id = $1 AND backend IS NOT NULL
              RETURNING id",
         )
         .bind(machine.id)
         .bind(by.user_id)
         .bind(name.as_str())
+        .bind(personal)
         .fetch_optional(&mut *change)
         .await?;
         let Some(id) = id else {
@@ -391,12 +483,7 @@ impl Sandboxes {
             let Some(machine) = machine else {
                 return Ok(Err(Denied::Missing));
             };
-            let need = Need {
-                cpu_millis: found.cpu_millis.unsigned_abs(),
-                memory_mb: found.memory_mb.unsigned_abs(),
-                new: false,
-                agent: false,
-            };
+            let need = need(found.cpu_millis, found.memory_mb);
             if let Some(reason) = self.why_not(change, &machine, &need, agent).await? {
                 return Ok(Err(Denied::Unavailable(reason)));
             }
@@ -537,6 +624,16 @@ struct Found {
     wanted: String,
     cpu_millis: i32,
     memory_mb: i32,
+}
+
+/// What a stopped sandbox takes once it runs.
+fn need(cpu_millis: i32, memory_mb: i32) -> Need {
+    Need {
+        cpu_millis: cpu_millis.unsigned_abs(),
+        memory_mb: memory_mb.unsigned_abs(),
+        new: false,
+        agent: false,
+    }
 }
 
 /// Whether a machine can take a new sandbox.
