@@ -8,14 +8,14 @@ as inputs to that discussion.
 
 ### Issue tracker
 
-Keep specs and tickets in GitHub Issues. See `docs/agents/issue-tracker.md`.
+Specs and tickets live in GitHub Issues, managed with `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Use the five default statuses in `docs/agents/triage-labels.md`.
+The five default labels, each named after its role. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Use one glossary and one set of architecture decisions. See `docs/agents/domain.md`.
+Single-context: one glossary and one set of architecture decisions. See `docs/agents/domain.md`.
 
 Use Alex and Riley for example users in project docs, diagrams, and examples.
