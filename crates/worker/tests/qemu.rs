@@ -181,6 +181,67 @@ async fn a_machine_that_hangs_ends_and_says_so() {
     assert_eq!(found().await.problem, None);
 }
 
+/// The process beside QEMU.
+fn keeper_of(sandbox: &Spec) -> Option<String> {
+    let mut all = fs::read_dir("/proc").unwrap().flatten();
+    let process = all.find(|process| {
+        let command = fs::read(process.path().join("cmdline")).unwrap_or_default();
+        let command = String::from_utf8_lossy(&command);
+        command.contains("\0run-vm\0") && command.contains(&sandbox.id)
+    });
+    Some(process?.path().to_string_lossy().into_owned())
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn what_was_saved_survives_a_crash() {
+    let qemu = TestQemu::new();
+    let sandbox = spec(image::NAME);
+    let id = &sandbox.id;
+    qemu.backend.create(&sandbox).await.unwrap();
+    for (round, find) in [process_of, keeper_of].into_iter().enumerate() {
+        let write = format!(
+            "echo {round} > saved; sync saved .
+             nohup sh -c 'while true; do head -c 5000000 /dev/urandom > new; mv new file; done' \
+                 >/dev/null 2>&1 &
+             sleep 1; echo writes"
+        );
+        assert_eq!(qemu.inside(id, &write).await, "writes");
+        assert!(process_of(&sandbox).is_some() && keeper_of(&sandbox).is_some());
+        let disk = qemu.folder.join("sandboxes").join(&qemu.host).join(id);
+        let disk = disk.join("changes");
+        let changed = || fs::metadata(&disk).unwrap().modified().unwrap();
+        let (before, started) = (changed(), Instant::now());
+        while changed() == before {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "it doesn't write"
+            );
+            sleep(Duration::from_millis(1)).await;
+        }
+        let process = find(&sandbox).unwrap();
+        let process = process.rsplit('/').next().unwrap();
+        let killed = Command::new("kill").args(["-9", process]).status();
+        assert!(killed.unwrap().success());
+
+        // Neither goes on without the other.
+        let found = async || qemu.backend.list().await.unwrap().remove(0);
+        let ended = Instant::now();
+        while process_of(&sandbox).is_some()
+            || keeper_of(&sandbox).is_some()
+            || found().await.condition != Condition::Stopped
+        {
+            assert!(ended.elapsed() < Duration::from_secs(3));
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(found().await.problem.is_some());
+        qemu.backend.start(id).await.unwrap();
+        assert_eq!(qemu.inside(id, "cat saved").await, round.to_string());
+        assert_eq!(qemu.inside(id, "echo ok > new; cat new").await, "ok");
+        assert!(found().await.problem.is_some());
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn machines_stay_within_limits() {

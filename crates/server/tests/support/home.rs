@@ -1,6 +1,6 @@
 //! Everything that sandboxes need: people, a host and a machine.
 
-use std::{fs, process::Stdio, time::Duration};
+use std::{fs, path::PathBuf, process::Stdio, time::Duration};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use tokio::{
 
 use super::{
     Server, TestDatabase,
-    backend::{machines, on_qemu, sandboxes},
+    backend::{machines, on_qemu, sandboxes, watchers},
     browser::{Browser, add_machine, done, invite, set_access, set_up},
     command,
     commands::Running,
@@ -153,9 +153,12 @@ impl Home {
     /// Ends a sandbox the way a power cut does.
     pub async fn kill_sandbox(&self, sandbox: &str) {
         if on_qemu() {
-            for machine in self.machines(sandbox) {
-                let killed = Command::new("kill").args(["-9", &machine]).status().await;
-                assert!(killed.unwrap().success());
+            let machines = self.machines(sandbox);
+            assert!(!machines.is_empty(), "{sandbox} has no virtual machine");
+            for qemu in machines {
+                let watcher = watcher_of(&qemu).expect("nothing watches over QEMU");
+                let killed = Command::new("kill").args(["-9", &qemu, &watcher]).status();
+                assert!(killed.await.unwrap().success());
             }
         } else {
             docker(&["kill", &self.container(sandbox).await]).await;
@@ -187,8 +190,12 @@ impl Home {
 
     /// The virtual machines that run a sandbox, or all of them.
     pub fn machines(&self, sandbox: &str) -> Vec<String> {
+        machines(&self.machine_files(sandbox))
+    }
+
+    fn machine_files(&self, sandbox: &str) -> PathBuf {
         let all = self.worker_files.state.path().join("worker/qemu/sandboxes");
-        machines(&all.join(id(&self.host)).join(id(sandbox)))
+        all.join(id(&self.host)).join(id(sandbox))
     }
 
     /// Waits until this host has no sandbox or agent daemon that runs.
@@ -197,6 +204,7 @@ impl Home {
         let none = async {
             while !docker(&["ps", "-q", "--filter", &running]).await.is_empty()
                 || !self.machines("").is_empty()
+                || !watchers(&self.machine_files("")).is_empty()
             {
                 sleep(Duration::from_millis(100)).await;
             }

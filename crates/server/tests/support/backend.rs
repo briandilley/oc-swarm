@@ -58,6 +58,20 @@ async fn machine_image(image: &str) -> String {
     String::from_utf8(made.stdout).unwrap().trim().to_owned()
 }
 
+/// The processes that watch over the virtual machines in this folder.
+pub fn watchers(folder: &Path) -> Vec<String> {
+    let folder = folder.to_string_lossy();
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let is_one = |process: &fs::DirEntry| {
+        let command = fs::read(process.path().join("cmdline")).unwrap_or_default();
+        let command = String::from_utf8_lossy(&command);
+        command.contains("\0run-vm\0") && command.contains(&*folder)
+    };
+    all.filter(is_one)
+        .map(|process| process.file_name().into_string().unwrap())
+        .collect()
+}
+
 /// The processes of the virtual machines that have a file open in this folder.
 pub fn machines(folder: &Path) -> Vec<String> {
     let all = fs::read_dir("/proc").into_iter().flatten().flatten();

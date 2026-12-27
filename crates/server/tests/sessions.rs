@@ -1545,10 +1545,13 @@ async fn interrupted_work_never_goes_on_by_itself() {
             "daemon" => drop(docker(&["kill", &place.daemon().await]).await),
             "worker" => place.home.kill_worker().await,
             _ => {
-                let daemon = place.daemon().await;
-                place.home.kill_worker().await;
-                docker(&["kill", &daemon]).await;
+                // Only what has reached the disk outlives this.
+                place.home.inside(&sandbox, "sync").await;
+                // So that it can't react, because all of this ends at once.
+                signal(&place.home.worker, "-STOP").await;
+                docker(&["kill", &place.daemon().await]).await;
                 place.home.kill_sandbox(&sandbox).await;
+                place.home.kill_worker().await;
                 // It doesn't count after the computer started again.
                 let answer = place
                     .home
@@ -1595,7 +1598,9 @@ async fn interrupted_work_never_goes_on_by_itself() {
                     .await,
             )
             .await;
-            place.home.wait_until(&sandbox, "running").await;
+            let seen = place.home.wait_until(&sandbox, "running").await;
+            let problem = seen["problem"].as_str().unwrap();
+            assert_eq!(problem.contains("may be missing"), on_qemu(), "{problem}");
         }
         assert_eq!(sleeping(&place, &sandbox).await, "0");
         assert_eq!(place.home.inside(&sandbox, "wc -l < runs.txt").await, "3");
