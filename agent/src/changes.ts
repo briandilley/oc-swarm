@@ -3,7 +3,7 @@
 // workspace started, here, where the agent's commands can't change it.
 
 import { structuredPatch } from "diff"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join, posix } from "node:path"
 
 import { type File, listFiles, readFile as readFromSandbox, Refused } from "./helper"
@@ -59,28 +59,43 @@ const TOO_LARGE = "The changes to this file are too large to show here."
 const NOT_READ = "This file is too large to show here, or can't be read."
 
 export class Starts {
-  private readonly recording = new Map<string, Promise<void>>()
+  private readonly recording = new Map<string, { work: Promise<void>; end: AbortController }>()
 
   constructor(private readonly folder: string) {}
 
-  /** Remembers how the workspace of a session is now, unless that happened before. */
-  record = (session: string, sandbox: string) => {
-    const already = this.recording.get(session)
-    if (already) return already
-    const work = this.copy(session, sandbox).finally(() => this.recording.delete(session))
-    this.recording.set(session, work)
+  /** Whether this knows how the workspace of a session was. */
+  has = (session: string) =>
+    access(join(this.folder, session, "start.json")).then(
+      () => true,
+      () => false,
+    )
+
+  /**
+   * Remembers how the workspace of a session is now, which can take minutes. Returns nothing
+   * if that has begun already. If this daemon ends before it is done, it starts over.
+   */
+  record = (session: string, sandbox: string): Promise<void> | undefined => {
+    if (this.recording.has(session)) return undefined
+    const end = new AbortController()
+    const work = this.copy(session, sandbox, end.signal).finally(() => this.recording.delete(session))
+    this.recording.set(session, { work, end })
     return work
   }
 
-  forget = (session: string) => rm(join(this.folder, session), { recursive: true, force: true })
+  forget = async (session: string) => {
+    const recording = this.recording.get(session)
+    recording?.end.abort()
+    // Or it would write more after this.
+    await recording?.work.catch(() => {})
+    await rm(join(this.folder, session), { recursive: true, force: true })
+  }
 
   private async read(session: string): Promise<Saved | undefined> {
     const text = await readFile(join(this.folder, session, "start.json"), "utf8").catch(() => undefined)
     return text === undefined ? undefined : JSON.parse(text)
   }
 
-  private async copy(session: string, sandbox: string) {
-    if (await this.read(session)) return
+  private async copy(session: string, sandbox: string, signal: AbortSignal) {
     const folder = join(this.folder, session)
     // Left from an earlier attempt.
     await rm(folder, { recursive: true, force: true })
@@ -90,7 +105,8 @@ export class Starts {
     let problem: string | undefined
     let kept = 0
     try {
-      for await (const { path, link, version, contents } of listFiles(sandbox, LARGEST)) {
+      for await (const { path, link, version, contents } of listFiles(sandbox, LARGEST, signal)) {
+        signal.throwIfAborted()
         if (!version) continue
         files.set(path, version)
         if (link) links.set(path, contents?.toString() ?? "")

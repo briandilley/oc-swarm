@@ -119,9 +119,11 @@ sandboxes and the daemons count toward the same limits of their host.
 - The session says why it stopped and waits for a prompt. Without an AI connection, its
   owner chooses another one first. Someone who lost a machine only learns that they can't
   use it.
-- While a daemon still ends what was interrupted in a session, it refuses new prompts for it
-  at once. The server sends them again later, in their order, and goes on with the person's
-  other sessions in the meantime.
+- While a daemon still ends what was interrupted in a session, or copies the files that a new
+  one starts with, it refuses prompts for it at once. The server sends them again later, in
+  their order, and goes on with the person's other sessions in the meantime.
+- Answers and prompts wait while an agent has to stop, so that nothing new starts before the
+  stop arrives.
 
 ## How a session is deleted
 

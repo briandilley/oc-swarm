@@ -2104,6 +2104,76 @@ async fn a_sleeping_daemon_needs_room_but_no_key() {
     assert_eq!(place.asked.all().len(), asked);
 }
 
+/// Holds the copy of a workspace, which the daemon makes before the first prompt, for as
+/// long as the sandbox is paused.
+#[tokio::test]
+async fn copying_a_workspace_holds_up_no_other_session() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let other = place.start("say: Hello").await;
+    let mut after = last_number(&turn(&place, &other, 0).await);
+    let begin = async |prompt: &str| {
+        // The daemon can't begin before the sandbox is paused.
+        let daemon = place.daemon().await;
+        docker(&["pause", &daemon]).await;
+        let session = place.start(prompt).await;
+        let sandbox = place.sandbox(&session).await;
+        place.home.wait_until(&sandbox, "running").await;
+        place.home.pause_sandbox(&sandbox, true).await;
+        docker(&["unpause", &daemon]).await;
+        (session, sandbox)
+    };
+    let mut others_go_on = async |seconds: u64| {
+        place.prompt(&other, "say: Meanwhile").await;
+        let asked = async {
+            let next = turn(&place, &other, after).await;
+            after = last_number(&next);
+            assert_eq!(of(&next, "text")[0]["text"], "Meanwhile");
+        };
+        timeout(Duration::from_secs(seconds), asked).await.unwrap();
+    };
+
+    // Also when the daemon starts again in the middle.
+    let (session, sandbox) = begin("write: a.txt A\nsay: First").await;
+    others_go_on(15).await;
+    assert_eq!(riley.json(&session).await["state"], "starting");
+    docker(&["kill", &place.daemon().await]).await;
+    others_go_on(RESTART).await;
+    place.home.pause_sandbox(&sandbox, false).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "First");
+    assert_eq!(of(&entries, "prompt").len(), 1);
+    let changes = done(riley.post(&format!("{session}/changes"), json!({})).await).await;
+    assert_eq!(changes["files"][0]["kind"], "new");
+
+    // Stopping gets through, and the session goes on later.
+    let (session, sandbox) = begin("say: Never said").await;
+    others_go_on(15).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let is_over = |session: &Value| {
+        session["state"] == "idle"
+            && session["stopping"] == false
+            && session["waiting"] == json!([])
+    };
+    riley.wait_within(10, &session, is_over).await;
+    place.prompt(&session, "say: After stopping").await;
+    place.home.pause_sandbox(&sandbox, false).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "text").len(), 1, "{entries:?}");
+    assert_eq!(of(&entries, "text")[0]["text"], "After stopping");
+
+    // So does deleting, which leaves nothing behind.
+    let (session, _) = begin("say: Never said").await;
+    others_go_on(15).await;
+    done(riley.delete(&session).await).await;
+    place.host_deleted_all().await;
+    sleep(Duration::from_secs(3)).await;
+    let list = "ls ~/.swarm-daemon/starts";
+    let left = docker(&["exec", &place.daemon().await, "sh", "-c", list]).await;
+    assert!(!left.contains(id(&session)), "{left}");
+    assert_eq!(left.lines().count(), 3, "{left}");
+}
+
 #[tokio::test]
 async fn a_clone_that_lost_its_ai_connection_says_so() {
     let (place, host) = Place::with_git().await;

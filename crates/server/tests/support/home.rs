@@ -156,6 +156,20 @@ impl Home {
         }
     }
 
+    /// Nothing in a paused sandbox goes on, and nothing in there answers.
+    pub async fn pause_sandbox(&self, sandbox: &str, paused: bool) {
+        if on_qemu() {
+            let signal = if paused { "-STOP" } else { "-CONT" };
+            for machine in self.machines(sandbox) {
+                let sent = Command::new("kill").args([signal, &machine]).status().await;
+                assert!(sent.unwrap().success());
+            }
+        } else {
+            let action = if paused { "pause" } else { "unpause" };
+            docker(&[action, &self.container(sandbox).await]).await;
+        }
+    }
+
     /// The virtual machines that run a sandbox, or all of them.
     pub fn machines(&self, sandbox: &str) -> Vec<String> {
         let all = self.worker_files.state.path().join("worker/qemu/sandboxes");

@@ -526,6 +526,11 @@ impl Inner {
                 lock(&followed.synced).insert(session);
                 Vec::new()
             }
+            (None, "copied") => {
+                // It takes the first prompt now.
+                followed.more.notify_one();
+                Vec::new()
+            }
             (None, "restarted") => {
                 // It takes new prompts from now on.
                 followed.more.notify_one();
@@ -912,7 +917,8 @@ impl Inner {
                 StatusCode::NO_CONTENT => {}
                 StatusCode::GONE => self.lose(prompt.session_id).await?,
                 status => {
-                    // It says this while it ends what was interrupted before.
+                    // It says this while it ends what was interrupted before, or copies the
+                    // workspace of a new session.
                     if status != StatusCode::TOO_EARLY {
                         let session = prompt.session_id;
                         tracing::warn!(%session, %status, "an agent daemon can't take a prompt");

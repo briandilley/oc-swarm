@@ -63,6 +63,8 @@ export type Line =
   | { session: string; type: "helping"; helping: boolean }
   /** This daemon started again while the agent worked, and ended that. */
   | { session: string; type: "restarted" }
+  /** This daemon knows how the workspace started, so the first prompt can come now. */
+  | { session: string; type: "copied" }
 
 /** What the server already has of each session. */
 export type Positions = Record<string, number>
@@ -280,9 +282,31 @@ export class Sessions {
   prompt = (id: string, prompt: Prompt): Effect.Effect<"taken" | "gone" | "later", unknown> =>
     Effect.gen({ self: this }, function* () {
       if (yield* this.hasToWait(id)) return "later"
+      if (!(yield* this.find(sessionID(id)))) {
+        if (!prompt.first) return "gone"
+        if (!(yield* Effect.promise(() => this.starts.has(id)))) {
+          // Right before, or the copy of a session that was just deleted would stay.
+          if (this.removed.has(id)) return "gone"
+          this.copy(id, prompt.sandbox)
+          return "later"
+        }
+      }
       const take = Effect.suspend(() => (this.removed.has(id) ? Effect.succeed(false) : this.take(id, prompt)))
       return (yield* this.alone(id, take)) ? "taken" : "gone"
     })
+
+  /** Copies the workspace of a new session, and says so once that is done. */
+  private copy(id: string, sandbox: string) {
+    const work = this.starts.record(id, sandbox)
+    if (!work) return
+    // There is nothing of this session here yet, so its owner can already stop it.
+    this.follower?.tell({ session: id, type: "synced" })
+    work.then(
+      () => this.follower?.tell({ session: id, type: "copied" }),
+      // The server sends the prompt again, and then this starts over.
+      (error) => this.removed.has(id) || this.say(`can't copy a workspace: ${error}`),
+    )
+  }
 
   private take = (id: string, prompt: Prompt) =>
     Effect.gen({ self: this }, function* () {
@@ -296,8 +320,6 @@ export class Sessions {
         return true
       }
       if (!found) {
-        if (!prompt.first) return false
-        yield* Effect.promise(() => this.starts.record(id, prompt.sandbox))
         const start = yield* Effect.promise(() => this.starts.at(id))
         yield* Effect.promise(() => this.guidances.record(prompt.sandbox, start))
         const attached = yield* workspace.attach({

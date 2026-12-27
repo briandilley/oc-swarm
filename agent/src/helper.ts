@@ -59,8 +59,8 @@ export type Running = {
 }
 
 /** Sends a request, and returns what is needed to go on with it. */
-async function ask(sandbox: string, request: object) {
-  const { socket, bytes } = await connect(sandbox)
+async function ask(sandbox: string, request: object, signal?: AbortSignal) {
+  const { socket, bytes } = await connect(sandbox, signal)
   const write = (type: protobuf.Type, message: object) => {
     const body = type.encode(type.create(message)).finish()
     const frame = Buffer.alloc(4 + body.length)
@@ -101,8 +101,8 @@ export async function endGroups(sandbox: string, groups: string[]) {
 }
 
 /** Every file in the workspace. Those up to `withContents` bytes come with their contents. */
-export async function* listFiles(sandbox: string, withContents = 0): AsyncGenerator<File> {
-  const { socket, replies } = await ask(sandbox, { listFiles: { path: "", withContents } })
+export async function* listFiles(sandbox: string, withContents = 0, signal?: AbortSignal): AsyncGenerator<File> {
+  const { socket, replies } = await ask(sandbox, { listFiles: { path: "", withContents } }, signal)
   socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
   let count = 0
   let size = 0
@@ -163,9 +163,9 @@ async function* replies(bytes: Bytes): AsyncGenerator<AnyReply> {
 }
 
 /** Opens a connection through the proxy, which knows sandboxes by these names. */
-async function connect(sandbox: string): Promise<{ socket: net.Socket; bytes: Bytes }> {
+async function connect(sandbox: string, signal?: AbortSignal): Promise<{ socket: net.Socket; bytes: Bytes }> {
   const proxy = new URL(process.env.http_proxy ?? "http://127.0.0.1")
-  const socket = net.connect({ host: proxy.hostname, port: Number(proxy.port) })
+  const socket = net.connect({ host: proxy.hostname, port: Number(proxy.port), ...(signal ? { signal } : {}) })
   // Failures also end the reading below, which reports them.
   socket.on("error", () => {})
   const chunks = socket[Symbol.asyncIterator]() as AsyncIterator<Buffer>
