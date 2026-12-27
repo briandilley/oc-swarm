@@ -38,6 +38,9 @@ _Avoid_: Account (unqualified)
 **Claude plan**: A **User**'s own subscription at Anthropic, used as an **AI connection** on the one **Host** where they signed in to Claude Code. It needs no **Administrator**.
 _Avoid_: Claude Max (one of several plans)
 
+**Usage**: What a **User**'s **Agents** used, added up for each day: tokens, an estimated cost, time and tools. The numbers come from their own **Agent daemons**, so nothing may be limited by them.
+_Avoid_: Billing, consumption
+
 **CLI profile**: The private settings and sign-in state an official command-line client maintains for one **User** on one **Host**. Only that **User**'s **Agent daemon** can read it.
 
 **Git connection**: A **User**'s private, reusable link to an identity on a Git host, such as a GitHub account or an SSH identity.

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{live::Update, redact::Keys};
+use crate::{live::Update, redact::Keys, usage};
 
 pub const LONGEST_ID: usize = 200;
 const LONGEST_TITLE: usize = 200;
@@ -61,6 +61,7 @@ pub async fn question(pool: &PgPool, session: Uuid, entry: Value) -> sqlx::Resul
         }
         _ => {}
     }
+    usage::wait(&mut change, session).await?;
     change.commit().await?;
     Ok(added)
 }
@@ -125,6 +126,7 @@ pub async fn lose(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
             .execute(&mut *change)
             .await?;
     }
+    usage::wait(&mut change, session).await?;
     change.commit().await
 }
 

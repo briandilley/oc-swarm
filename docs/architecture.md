@@ -152,6 +152,20 @@ flowchart TB
   owner saved or just disconnected, because it doesn't trust daemons. It holds back the end
   of an unfinished text while that could be the start of a key.
 
+## How usage is counted
+
+1. OpenCode writes down what each answer, title and summary used, in the log of its session.
+   Every subagent has its own. The daemon tells the server when a session has something new.
+2. The server asks for it, one session at a time and at most four times a second for each daemon.
+   It says how far it counted each log, and the daemon answers with the next portion. Nothing else
+   waits for that.
+3. The server checks the portion and adds it to that day's numbers of the session, together with
+   how far it got. If another change came first, it adds nothing and asks again later.
+4. When the daemon connects, the server asks about all of its sessions, because they may have
+   worked without it.
+5. The server itself measures how long an agent waits for its owner, from the question to the
+   answer.
+
 ## How work ends early
 
 - The server saves which sessions have to stop and why, in the same change that takes their
@@ -364,6 +378,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
+- [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 
 ## First version
 

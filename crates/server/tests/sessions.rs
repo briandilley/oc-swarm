@@ -4,6 +4,8 @@
 #[path = "sessions/personal.rs"]
 mod personal;
 mod support;
+#[path = "sessions/usage.rs"]
+mod usage;
 
 use std::{
     convert::Infallible,
@@ -37,7 +39,12 @@ const HALF: usize = 9;
 
 /// What the AI service was asked.
 #[derive(Clone, Default)]
-struct Asked(Arc<Mutex<Vec<(String, Value)>>>, watch::Sender<bool>);
+struct Asked(
+    Arc<Mutex<Vec<(String, Value)>>>,
+    watch::Sender<bool>,
+    /// What it said that each finished answer used.
+    Arc<Mutex<Vec<usage::Spent>>>,
+);
 
 impl Asked {
     fn all(&self) -> Vec<(String, Value)> {
@@ -58,7 +65,12 @@ async fn answer(
     Json(question): Json<Value>,
 ) -> axum::response::Response {
     let key = headers["authorization"].to_str().unwrap().to_owned();
-    asked.0.lock().unwrap().push((key, question.clone()));
+    let (count, repeats) = {
+        let mut all = asked.0.lock().unwrap();
+        let same = all.iter().filter(|(_, one)| *one == question).count();
+        all.push((key, question.clone()));
+        (all.len() as i64, same > 0)
+    };
     let messages = question["messages"].as_array().unwrap();
     let text = |message: &Value| match &message["content"] {
         Value::String(text) => text.clone(),
@@ -75,7 +87,14 @@ async fn answer(
     } else {
         "say: A fitting title"
     };
-    let (kind, rest) = step.split_once(": ").unwrap();
+    let (mut kind, rest) = step.split_once(": ").unwrap();
+    // The first time, it can't.
+    if kind == "flaky" {
+        if !repeats {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        kind = "say";
+    }
     if kind == "refuse" {
         let error = json!({ "error": { "message": format!("{rest} {KEY}") } });
         return (StatusCode::UNAUTHORIZED, Json(error)).into_response();
@@ -129,17 +148,28 @@ async fn answer(
         format!("data: {chunk}\n\n").replace("<half>", "\\ud83d")
     };
     let deltas = deltas.into_iter();
-    let deltas = deltas.map(|(waits, delta)| (waits, chunk(delta, Value::Null)));
-    let end = [chunk(json!({}), finish.into()), "data: [DONE]\n\n".into()];
-    let chunks: Vec<_> = deltas.chain(end.map(|chunk| (false, chunk))).collect();
-    let body = iter(chunks).then(move |(waits, chunk)| {
+    let deltas = deltas.map(|(waits, delta)| (waits, chunk(delta, Value::Null), None));
+    let spent = usage::Spent::new(question["model"].as_str().unwrap(), count);
+    let with_usage = chunk(json!({}), finish.into()).replacen(
+        "data: {",
+        &format!("data: {{\"usage\":{},", spent.reported()),
+        1,
+    );
+    let end = [
+        (false, with_usage, Some(spent)),
+        (false, "data: [DONE]\n\n".into(), None),
+    ];
+    let chunks: Vec<_> = deltas.chain(end).collect();
+    let body = iter(chunks).then(move |(waits, chunk, spent)| {
         let mut held = asked.1.subscribe();
+        let all = asked.2.clone();
         async move {
             if waits {
                 held.wait_for(|held| !held).await.unwrap();
             }
             // Like a real one, it takes time to write.
             sleep(Duration::from_millis(50)).await;
+            all.lock().unwrap().extend(spent);
             Ok::<_, Infallible>(chunk)
         }
     });
@@ -170,17 +200,25 @@ impl Place {
     }
 
     async fn beside(others: &str) -> Self {
+        Self::with(others, &[]).await
+    }
+
+    /// With more settings for the worker.
+    async fn with(others: &str, settings: &[(&str, &str)]) -> Self {
         let asked = Asked::default();
         let app = Router::new()
             .route("/v1/chat/completions", post(answer))
+            // Like OpenRouter.
+            .route("/api/v1/chat/completions", post(answer))
             .with_state(asked.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mut service = JoinSet::new();
         service.spawn(async { axum::serve(listener, app).await.unwrap() });
 
-        let stand_in = format!("model.test={address}{others}");
-        let home = Home::with(&[("SWARM_TEST_SERVICE", &stand_in)]).await;
+        let stand_in = format!("model.test={address},openrouter.ai={address}{others}");
+        let settings = [&[("SWARM_TEST_SERVICE", &*stand_in)], settings].concat();
+        let home = Home::with(&settings).await;
         home.use_image(IMAGE).await;
         let new = json!({
             "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": KEY

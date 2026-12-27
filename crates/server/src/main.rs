@@ -28,6 +28,7 @@ mod sessions;
 mod settings;
 mod stops;
 mod token;
+mod usage;
 mod vault;
 mod web;
 mod worker;
@@ -104,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
         vault,
         identity.clone(),
         settings.url.clone(),
+        settings.time_zone,
     ));
     let hosts = Hosts::new(database.pool.clone());
     let address = web::Address {
@@ -187,6 +189,7 @@ async fn prepare(
     vault: Arc<Vault>,
     identity: Identity,
     url: Url,
+    time_zone: String,
 ) -> anyhow::Result<()> {
     loop {
         let result = async {
@@ -194,6 +197,7 @@ async fn prepare(
             if !vault.fits(&database.pool).await? {
                 return Ok(false);
             }
+            usage::set_time_zone(&database.pool, &time_zone).await?;
             print_setup_link(&identity, &url).await?;
             anyhow::Ok(true)
         };

@@ -2,7 +2,7 @@
 //! everything that happens in its sessions and takes the prompts for them.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -32,7 +32,7 @@ use crate::{
     live::Live,
     providers::Service,
     redact::Keys,
-    stops,
+    stops, usage,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -46,6 +46,9 @@ const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// Comparing a large workspace takes time, and so does starting a daemon for it.
 const CHANGES_TIMEOUT: Duration = Duration::from_secs(90);
 const LARGEST_CHANGES: usize = 32 * 1024 * 1024;
+const LARGEST_USAGE: usize = 512 * 1024;
+/// One portion of one session at a time, so that no daemon can keep the server busy.
+const COUNT_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
@@ -71,11 +74,33 @@ struct Followed {
     /// The sessions that it stopped, and the last entry of each. The stop is over once the
     /// server has that too.
     stopped: Mutex<HashMap<Uuid, i64>>,
+    /// The sessions whose usage may not be counted yet.
+    uncounted: Mutex<VecDeque<Uuid>>,
+    /// There is one more of them.
+    used: Notify,
 }
 
 impl Followed {
     fn is_synced(&self, session: Uuid) -> bool {
         lock(&self.synced).contains(&session)
+    }
+
+    /// Has the usage of a session counted, before that of others.
+    fn has_used(&self, session: Uuid) {
+        let mut uncounted = lock(&self.uncounted);
+        uncounted.retain(|one| *one != session);
+        uncounted.push_front(session);
+        self.used.notify_one();
+    }
+
+    async fn next_uncounted(&self) -> Uuid {
+        loop {
+            let next = lock(&self.uncounted).pop_front();
+            match next {
+                Some(session) => return session,
+                None => self.used.notified().await,
+            }
+        }
     }
 }
 
@@ -306,7 +331,49 @@ impl Inner {
         tokio::select! {
             ended = self.listen(agent, followed) => ended,
             () = deleting => Ok(()),
+            () = self.count(agent, followed) => Ok(()),
         }
+    }
+
+    /// Asks for the usage of sessions, one after the other. Nothing else waits for that.
+    async fn count(&self, agent: &Agent, followed: &Followed) {
+        loop {
+            let session = followed.next_uncounted().await;
+            match self.count_one(agent, session).await {
+                Ok(false) => {}
+                Ok(true) => lock(&followed.uncounted).push_back(session),
+                // The next time that it uses something, or that the daemon connects.
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(%session, error, "can't count what a session used");
+                }
+            }
+            sleep(COUNT_EVERY).await;
+        }
+    }
+
+    /// Returns whether there is more.
+    async fn count_one(&self, agent: &Agent, session: Uuid) -> anyhow::Result<bool> {
+        let before = usage::counted(&self.pool, session).await?;
+        let path = format!("sessions/{session}/usage");
+        let body = json!({ "counted": before });
+        let answer = self.ask(agent, &path, &body).await?;
+        if !answer.status().is_success() {
+            bail!("it answered with {}", answer.status());
+        }
+        let answer = timeout(ANSWER_TIMEOUT, read(answer, LARGEST_USAGE)).await??;
+        let portion: usage::Portion = serde_json::from_slice(&answer)?;
+        let more = portion.more;
+        usage::add(
+            &self.pool,
+            agent.owner_id,
+            agent.id,
+            session,
+            &before,
+            portion,
+        )
+        .await?;
+        Ok(more)
     }
 
     async fn listen(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
@@ -326,6 +393,9 @@ impl Inner {
         let mut known: HashSet<Uuid> = positions.iter().map(|(id, _)| *id).collect();
         let positions: HashMap<Uuid, i64> = positions.into_iter().collect();
         let mut lines = Lines::new(self.ask(agent, "follow", &positions).await?);
+        // It may have worked without the server.
+        lock(&followed.uncounted).extend(&known);
+        followed.used.notify_one();
         let mut heard = Instant::now();
         let mut deliver = interval(DELIVER_EVERY);
         loop {
@@ -477,6 +547,10 @@ impl Inner {
                     .execute(&self.pool)
                     .await?;
                 lock(&followed.synced).insert(session);
+                Vec::new()
+            }
+            (None, "used") => {
+                followed.has_used(session);
                 Vec::new()
             }
             (None, "copied") => {

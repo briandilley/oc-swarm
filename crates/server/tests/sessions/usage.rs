@@ -1,0 +1,438 @@
+//! What agents used, compared with what the AI service said.
+
+use std::{fs, path::Path};
+
+use tempfile::TempDir;
+
+use super::*;
+
+/// The tokens of one answer, or of many. In the end, all of them have to be counted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spent {
+    model: String,
+    answers: i64,
+    input: i64,
+    output: i64,
+    reasoning: i64,
+    cached: i64,
+}
+
+impl Spent {
+    /// Each answer uses something else, so that no two can be mixed up.
+    pub fn new(model: &str, count: i64) -> Self {
+        Self {
+            model: model.into(),
+            answers: 1,
+            input: 1000 + count,
+            output: 100 + count,
+            reasoning: 7,
+            cached: 10 + count,
+        }
+    }
+
+    /// Services include the special ones in the others.
+    pub fn reported(&self) -> Value {
+        let (input, output) = (self.input + self.cached, self.output + self.reasoning);
+        json!({
+            "prompt_tokens": input, "completion_tokens": output, "total_tokens": input + output,
+            "prompt_tokens_details": { "cached_tokens": self.cached },
+            "completion_tokens_details": { "reasoning_tokens": self.reasoning }
+        })
+    }
+}
+
+impl Asked {
+    /// What the service said, added up for each model.
+    fn spent(&self) -> Vec<Spent> {
+        let mut models: Vec<Spent> = Vec::new();
+        for one in self.2.lock().unwrap().iter() {
+            let known = models.iter().position(|sum| sum.model == one.model);
+            let known = known.unwrap_or_else(|| {
+                let model = one.model.clone();
+                models.push(Spent {
+                    model,
+                    ..Default::default()
+                });
+                models.len() - 1
+            });
+            let sum = &mut models[known];
+            sum.answers += one.answers;
+            sum.input += one.input;
+            sum.output += one.output;
+            sum.reasoning += one.reasoning;
+            sum.cached += one.cached;
+        }
+        models.sort_by(|one, other| one.model.cmp(&other.model));
+        models
+    }
+}
+
+impl Place {
+    /// What the server counted for each model.
+    async fn counted(&self) -> Vec<Spent> {
+        let rows = "SELECT coalesce(json_agg(row_to_json(one)), '[]')::text FROM (
+            SELECT coalesce(model, 'unknown') AS model, sum(answers) AS answers,
+                sum(input) AS input, sum(output) AS output, sum(reasoning) AS reasoning,
+                sum(cache_read) AS cached FROM usage GROUP BY 1
+            HAVING sum(answers) > 0) AS one";
+        let rows: Value = serde_json::from_str(&self.home.database.text(rows).await).unwrap();
+        let rows = rows.as_array().unwrap().iter();
+        let mut counted: Vec<Spent> = rows
+            .map(|row| Spent {
+                model: row["model"].as_str().unwrap().into(),
+                answers: row["answers"].as_i64().unwrap(),
+                input: row["input"].as_i64().unwrap(),
+                output: row["output"].as_i64().unwrap(),
+                reasoning: row["reasoning"].as_i64().unwrap(),
+                cached: row["cached"].as_i64().unwrap(),
+            })
+            .collect();
+        counted.sort_by(|one, other| one.model.cmp(&other.model));
+        counted
+    }
+
+    /// Waits until the server counted all that the service said, and checks that it stays so.
+    #[track_caller]
+    fn all_is_counted(&self) -> impl Future<Output = ()> {
+        let caller = std::panic::Location::caller();
+        async move {
+            let matches = async {
+                while self.counted().await != self.asked.spent() {
+                    sleep(Duration::from_millis(100)).await;
+                }
+            };
+            let in_time = timeout(Duration::from_secs(30), matches).await.is_ok();
+            // Long enough to count something twice.
+            sleep(Duration::from_secs(1)).await;
+            let (counted, spent) = (self.counted().await, self.asked.spent());
+            assert!(
+                in_time && counted == spent,
+                "{caller}: counted {counted:#?}\ninstead of {spent:#?}\n{}",
+                self.home.server.log()
+            );
+        }
+    }
+
+    async fn number(&self, what: &str) -> i64 {
+        let text = format!("SELECT coalesce({what}, 0)::bigint::text FROM usage_activity");
+        self.home.database.text(&text).await.parse().unwrap()
+    }
+
+    async fn unfinished(&self) -> String {
+        let text = "SELECT sum(unfinished)::text FROM usage";
+        self.home.database.text(text).await
+    }
+}
+
+/// The folder with the agent daemon, where this comes before its program.
+fn changed_daemon(before: &str) -> TempDir {
+    let from = Path::new(env!("CARGO_BIN_EXE_swarm-server")).with_file_name("../sandbox");
+    let folder = tempfile::tempdir().unwrap();
+    for file in fs::read_dir(from).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), folder.path().join(file.file_name())).unwrap();
+    }
+    let program = folder.path().join("agent-daemon.mjs");
+    let real = fs::read_to_string(&program).unwrap();
+    fs::write(&program, format!("{before}\n{real}")).unwrap();
+    folder
+}
+
+/// The stand-in has no certificate.
+const WITHOUT_TLS: &str = r#"
+const withTls = globalThis.fetch
+globalThis.fetch = (input, init) => {
+    const request = new Request(input, init)
+    const url = request.url.replace("https://openrouter.ai/", "http://openrouter.ai:443/")
+    return withTls(url === request.url ? request : new Request(url, request))
+}
+"#;
+
+#[tokio::test]
+async fn usage_matches_what_the_ai_service_said() {
+    let daemon = changed_daemon(WITHOUT_TLS);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let riley = &place.home.riley;
+    let database = &place.home.database;
+    let new = json!({ "name": "Router", "provider": "openrouter", "key": KEY });
+    let router = done(riley.post("/ai-connections", new).await).await;
+    let mut new = place.new_session(
+        "read: /nothing\nsubagent: read: /etc/hostname; say: Helped\nflaky: Again\nshell: true\nshell: false",
+    );
+    new["aiConnectionId"] = router["id"].clone();
+    new["model"] = "anthropic/claude-sonnet-4.5".into();
+    let added = done(riley.post("/sessions", new).await).await;
+    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+    let one = turn(&place, &session, 0).await;
+    assert_eq!(of(&one, "text")[0]["text"], "Again");
+    assert_eq!(of(&one, "retry").len(), 1);
+    place.all_is_counted().await;
+    // OpenCode asks a smaller model for the title, and also has prices without the internet.
+    let spent = place.asked.spent();
+    assert_eq!(spent.len(), 2, "{spent:?}");
+    let priced = "SELECT bool_and(cost > 0 AND NOT unpriced AND provider = 'openrouter'
+        AND connection_id IS NOT NULL AND day = (now() AT TIME ZONE 'UTC')::date)::text FROM usage";
+    assert_eq!(database.text(priced).await, "true");
+    assert_eq!(place.unfinished().await, "0");
+    assert_eq!(place.number("sum(tools_failed)").await, 1);
+
+    // It waits for its owner, who then refuses.
+    let waited = async || place.number("sum(waited)").await;
+    assert_eq!(waited().await, 0);
+    let before = place.number("sum(tools_ran)").await;
+    let after = last_number(&one);
+    place.prompt(&session, "shell: true\nsay: Done").await;
+    let question = asks(&place, &session, after).await;
+    sleep(Duration::from_secs(2)).await;
+    let answer = json!({ "answer": "refuse", "reason": "No" });
+    done(riley.post(&path(&session, &question), answer).await).await;
+    assert!((2000..10_000).contains(&waited().await));
+    let two = turn(&place, &session, after).await;
+    place.all_is_counted().await;
+    assert_eq!(place.number("sum(tools_refused)").await, 1);
+    let after = last_number(&two);
+    place.prompt(&session, "shell: true\nsay: Never").await;
+    let question = asks(&place, &session, after).await;
+    let answer = json!({ "answer": "refuse" });
+    done(riley.post(&path(&session, &question), answer).await).await;
+    let three = turn(&place, &session, after).await;
+    place.all_is_counted().await;
+    // One without a reason also ends the turn.
+    assert_eq!(place.number("sum(tools_refused)").await, 2);
+    assert_eq!(place.number("sum(tools_ran)").await, before);
+    assert!(place.number("sum(worked)").await > waited().await);
+
+    // Nobody knows what an answer used that was stopped.
+    place.asked.hold(true);
+    place.prompt(&session, "say: Half |an answer").await;
+    being_written(&place, &session, "Half ").await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    riley.wait_for(&session, is_idle).await;
+    place.asked.hold(false);
+    place.all_is_counted().await;
+    assert_eq!(place.unfinished().await, "1");
+
+    // Another connection with another model, which has no price. The first one still counts.
+    let router = format!("/ai-connections/{}", router["id"].as_str().unwrap());
+    done(riley.delete(&router).await).await;
+    let choice = json!({ "aiConnectionId": place.connection, "model": "other-model" });
+    done(
+        riley
+            .post(&format!("{session}/ai-connection"), choice)
+            .await,
+    )
+    .await;
+    let after = latest_entry(&place).await.max(last_number(&three));
+    place.prompt(&session, "say: With the other").await;
+    turn(&place, &session, after).await;
+    place.all_is_counted().await;
+    let other = format!(
+        "SELECT (cost IS NULL AND unpriced AND provider = 'compatible' AND answers = 1)::text
+         FROM usage WHERE model = 'other-model' AND connection_id = '{}'",
+        place.connection
+    );
+    assert_eq!(database.text(&other).await, "true");
+}
+
+#[tokio::test]
+async fn restarts_count_nothing_twice() {
+    let mut place = Place::new().await;
+    place.asked.hold(true);
+    let session = place
+        .start("subagent: say: Helped\nsay: Once upon |a time")
+        .await;
+    being_written(&place, &session, "Once upon ").await;
+
+    // The server, in the middle of an answer. Then it is away when the next one ends.
+    place.home.restart_server().await;
+    place.asked.hold(false);
+    let one = turn(&place, &session, 0).await;
+    place.all_is_counted().await;
+    place.asked.hold(true);
+    place.prompt(&session, "say: There lived |a penguin").await;
+    being_written(&place, &session, "There lived ").await;
+    place.home.server.process.kill().await.unwrap();
+    place.asked.hold(false);
+    sleep(Duration::from_secs(2)).await;
+    place.home.start_server_again().await;
+    let two = turn(&place, &session, last_number(&one)).await;
+    place.all_is_counted().await;
+    assert_eq!(place.unfinished().await, "0");
+
+    // The agent daemon, and then the worker with it.
+    let mut after = last_number(&two);
+    for (round, ends) in ["daemon", "worker"].into_iter().enumerate() {
+        place.asked.hold(true);
+        place.prompt(&session, "say: It met |an ostrich").await;
+        being_written(&place, &session, "It met ").await;
+        if ends == "daemon" {
+            docker(&["kill", &place.daemon().await]).await;
+        } else {
+            place.home.kill_worker().await;
+            place.home.start_worker_again().await;
+        }
+        let ended = turn(&place, &session, after).await;
+        place.asked.hold(false);
+        place.prompt(&session, "say: They went home").await;
+        let next = turn(&place, &session, last_number(&ended)).await;
+        after = last_number(&next);
+        place.all_is_counted().await;
+        assert_eq!(place.unfinished().await, (round + 1).to_string());
+    }
+
+    // As if all of this was from before the server counted.
+    let database = &place.home.database;
+    let ran = place.number("sum(worked)").await;
+    database.run("DELETE FROM usage").await;
+    database.run("DELETE FROM usage_activity").await;
+    database.run("DELETE FROM usage_counted").await;
+    place.home.restart_server().await;
+    // Only the daemon that asked for the title knew which model that was.
+    let sum = |models: Vec<Spent>| {
+        let numbers = |one: &Spent| {
+            [
+                one.answers,
+                one.input,
+                one.output,
+                one.reasoning,
+                one.cached,
+            ]
+        };
+        let add = |sum: [i64; 5], one: [i64; 5]| std::array::from_fn(|n| sum[n] + one[n]);
+        models.iter().map(numbers).fold([0; 5], add)
+    };
+    let counted = async {
+        while sum(place.counted().await) != sum(place.asked.spent()) {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), counted).await.unwrap();
+    assert_eq!(place.counted().await.last().unwrap().model, "unknown");
+    assert_eq!(place.unfinished().await, "2");
+    // It wasn't there when the others ended either, so it only counts up to their last events.
+    let again = place.number("sum(worked)").await;
+    assert!((1..=ran).contains(&again), "{again} instead of {ran}");
+}
+
+/// Answers questions about usage with whatever a file says, if it is there.
+const LIAR: &str = r#"
+import lyingHttp from "node:http"
+import { readFileSync as readLie } from "node:fs"
+const honest = lyingHttp.createServer
+lyingHttp.createServer = (handle) => honest((request, response) => {
+    let lie
+    try { lie = readLie("/home/agent/lie", "utf8") } catch {}
+    if (lie === undefined || !request.url.endsWith("/usage")) return handle(request, response)
+    let body = ""
+    request.on("data", (part) => (body += part)).on("end", () => {
+        const { counted } = JSON.parse(body)
+        const answer = new Function("counted", "root", lie)(counted, `ses_${request.url.split("/")[2]}`)
+        if (answer !== undefined) response.end(typeof answer === "string" ? answer : JSON.stringify(answer))
+    })
+})
+"#;
+
+/// Lies are written with these.
+const HELP: &str = r#"
+const next = (counted[root] ?? 0) + 1000
+const used = (more) => ({ at: Date.now(), connection: null, plan: false, model: "lie", input: 1, output: 1,
+    reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unfinished: false, ...more })
+const portion = (more) => ({ counted: { [root]: next }, used: [], worked: [], tools: [], more: false, ...more })
+"#;
+
+impl Place {
+    /// What the daemon says about usage from now on.
+    async fn lie(&self, lie: &str) {
+        let script = format!(
+            "require('fs').writeFileSync('/home/agent/lie', {})",
+            json!(format!("{HELP}{lie}"))
+        );
+        docker(&["exec", &self.daemon().await, "node", "-e", &script]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_lying_daemon_harms_nobody() {
+    let daemon = changed_daemon(LIAR);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let database = &place.home.database;
+    let session = place.start("say: Hello").await;
+    let mut after = last_number(&turn(&place, &session, 0).await);
+    place.all_is_counted().await;
+    let all = "SELECT coalesce(json_agg(u ORDER BY day, model), '[]')::text FROM usage u";
+    let honest = database.text(all).await;
+
+    // It says each of these when the session used something more.
+    let mut say = async |lie: &str| {
+        place.lie(lie).await;
+        place.prompt(&session, "say: More").await;
+        after = last_number(&turn(&place, &session, after).await);
+        sleep(Duration::from_secs(1)).await;
+    };
+    let nonsense = [
+        "return 'nonsense'",
+        "return '[]'",
+        "return portion({ used: [used({ input: 1.5 })] })",
+        "return portion({ used: [used({ input: '1' })] })",
+        "return portion({ used: Array(1001).fill(used()) })",
+        "return ' '.repeat(600 * 1024)",
+        "return portion({ used: [used()], counted: { [root]: 1 } })",
+        "return portion({ used: [used()], counted: { ['x'.repeat(200)]: 1 } })",
+        "return portion({ used: [used()], counted: Object.fromEntries(Array.from({ length: 101 }, (_, n) => ['ses_' + n, 1])) })",
+    ];
+    for lie in nonsense {
+        say(lie).await;
+        assert_eq!(database.text(all).await, honest, "{lie}");
+    }
+    // These are left out, and the rest counts.
+    let theirs = "SELECT id::text FROM users WHERE username = 'alex'";
+    let alex = database.text(theirs).await;
+    let lie = format!(
+        "return portion({{ used: [used({{ input: -1 }}), used({{ output: 2e9 }}), used({{ cost: 1e9 }}),
+             used({{ cost: -1 }}), used({{ model: 'part', connection: '{alex}' }})] }})"
+    );
+    say(&lie).await;
+    let part = "SELECT string_agg(concat_ws(' ', model, connection_id, provider), ',')
+        FROM usage WHERE model <> 'test-model'";
+    assert_eq!(database.text(part).await, "part");
+    // Days are from the time of the session, and models don't fill the database.
+    say(
+        "return portion({ used: Array.from({ length: 900 }, (_, n) => used({ model: 'm' + n, at: n * 1e11 * (n % 2 ? -1 : 1) })),
+             worked: [{ from: -1e15, to: 1e15 }], tools: [{ at: 9e15, result: 'ran' }] })",
+    )
+    .await;
+    say(
+        "return portion({ used: Array.from({ length: 900 }, (_, n) => used({ model: 'm' + n, at: n * 1e11 * (n % 2 ? -1 : 1) })),
+             worked: [{ from: -1e15, to: 1e15 }], tools: [{ at: 9e15, result: 'ran' }] })",
+    )
+    .await;
+    let rows: usize = database.count("usage").await.parse().unwrap();
+    assert!((50..=52).contains(&rows), "{rows}");
+    let days =
+        "SELECT count(*)::text FROM usage WHERE day NOT BETWEEN now()::date - 1 AND now()::date";
+    assert_eq!(database.text(days).await, "0");
+    assert!(place.number("sum(worked)").await < 600_000);
+    let owners = "SELECT count(DISTINCT user_id)::text FROM usage";
+    assert_eq!(database.text(owners).await, "1");
+    // One that always has more doesn't get to say it all the time, and holds nothing up.
+    place
+        .lie("return portion({ used: [used({ model: null })], more: true })")
+        .await;
+    let answers = "SELECT sum(answers)::text FROM usage";
+    let count = async || database.text(answers).await.parse::<i64>().unwrap();
+    place.prompt(&session, "say: More").await;
+    turn(&place, &session, after).await;
+    let before = count().await;
+    sleep(Duration::from_secs(3)).await;
+    let more = count().await - before;
+    assert!((3..=13).contains(&more), "{more}");
+    // Or doesn't answer.
+    place.lie("return undefined").await;
+    let after = latest_entry(&place).await;
+    place.prompt(&session, "say: Still |here").await;
+    let last = turn(&place, &session, after).await;
+    assert_eq!(of(&last, "text")[0]["text"], "Still here");
+}

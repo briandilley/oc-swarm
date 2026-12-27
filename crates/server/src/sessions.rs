@@ -25,6 +25,7 @@ use crate::{
     sandboxes::{Denied, Sandboxes, delete_in},
     session::{NO_CONNECTION, Row, SESSION, Session},
     stops::stop_one,
+    usage,
 };
 
 /// What an agent daemon may use.
@@ -429,6 +430,8 @@ impl Sessions {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
         };
+        let mut change = self.pool.begin().await?;
+        lock_session(&mut change, id).await?;
         let answered = sqlx::query(
             "UPDATE session_questions SET answer = $3, reason = $4
              WHERE session_id = $1 AND id = $2 AND answer IS NULL
@@ -440,13 +443,15 @@ impl Sessions {
         .bind(answer)
         .bind(reason)
         .bind(by.user_id)
-        .execute(&self.pool)
+        .execute(&mut *change)
         .await?;
         if answered.rows_affected() == 0 {
             return Ok(Denied::unavailable(
                 "This was already answered, or the agent doesn't need an answer any more.",
             ));
         }
+        usage::wait(&mut change, id).await?;
+        change.commit().await?;
         self.look(&row).await?;
         Ok(Ok(()))
     }

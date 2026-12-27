@@ -454,6 +454,23 @@ async fn an_agent_uses_its_owners_claude_plan() {
     let said = place.hears(&session, "Earlier: ").await;
     assert!(said.contains("Remember the penguins"), "{said}");
 
+    // The stand-in says that each reply used 10 tokens and wrote 5. Nobody pays for those.
+    let counted = format!(
+        "SELECT coalesce(sum(answers) >= 6 AND sum(input) = 10 * sum(answers)
+             AND sum(output) >= 5 * sum(answers) AND bool_and(cost IS NULL AND NOT unpriced
+                 AND provider = 'claude-plan' AND connection_id = '{plan}'), false)::text
+         FROM usage"
+    );
+    let is_counted = async {
+        while place.home.database.text(&counted).await != "true" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    if timeout(Duration::from_secs(20), is_counted).await.is_err() {
+        let all = "SELECT json_agg(u)::text FROM usage u";
+        panic!("{}", place.home.database.text(all).await);
+    }
+
     // Only what Claude Code needs.
     let hosts = [
         ("api.anthropic.com", "200"),

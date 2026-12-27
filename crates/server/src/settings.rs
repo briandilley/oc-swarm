@@ -51,6 +51,10 @@ pub struct Settings {
     #[arg(long)]
     pub replace_encryption_key: bool,
 
+    /// Time zone of the days that usage is added up for, such as Europe/Berlin
+    #[arg(long, env = "SWARM_TIME_ZONE", default_value = "UTC")]
+    pub time_zone: String,
+
     /// PostgreSQL connection URL
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     database_url: String,

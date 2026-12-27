@@ -56,6 +56,42 @@ async fn keeps_its_data_after_a_restart() {
 }
 
 #[tokio::test]
+async fn days_begin_in_the_chosen_time_zone() {
+    let database = TestDatabase::new().await;
+    for (chosen, used) in [
+        (Some("America/New_York"), "America/New_York"),
+        // It starts anyway, because only usage needs this.
+        (Some("Mars/Olympus_Mons"), "UTC"),
+        (Some("Asia/Tokyo"), "Asia/Tokyo"),
+        (None, "UTC"),
+    ] {
+        let mut command = command(&database.url());
+        if let Some(chosen) = chosen {
+            command.env("SWARM_TIME_ZONE", chosen);
+        }
+        let server = Server::run(command).await;
+        server.wait_for_ready(200).await;
+        let zone = "SELECT time_zone FROM installation";
+        assert_eq!(database.text(zone).await, used);
+        assert_eq!(
+            server.log().contains("known time zone"),
+            used != chosen.unwrap_or("UTC")
+        );
+        server.stop().await;
+    }
+    // A time is split where a day begins, also when the clocks change.
+    database
+        .run("UPDATE installation SET time_zone = 'America/New_York'")
+        .await;
+    let split = "SELECT string_agg(day || ' ' || milliseconds / 3600000, ', ' ORDER BY day)
+        FROM days_between('2026-03-08 03:00Z', '2026-03-09 05:00Z')";
+    assert_eq!(
+        database.text(split).await,
+        "2026-03-07 2, 2026-03-08 23, 2026-03-09 1"
+    );
+}
+
+#[tokio::test]
 async fn starts_before_its_database_and_recovers_when_it_returns() {
     let database = TestDatabase::new().await;
     let link = Link::new(false).await;
