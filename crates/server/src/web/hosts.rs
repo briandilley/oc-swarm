@@ -1,231 +1,184 @@
-//! The pages where administrators manage hosts and machines.
+//! Where administrators manage hosts and machines.
 
 use std::ops::RangeInclusive;
 
 use axum::{
-    Form, Router,
-    extract::{Path, State},
+    Json, Router,
+    extract::State,
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
-use super::{Administrator, App, Reply, failed, mistake_status, problem};
+use super::{
+    App, Problem,
+    request::{Administrator, Body, Ids},
+};
 use crate::{
     access::{Access, Grant, Holder},
-    hosts::{Hosts, Saved, System},
-    identity::SignedIn,
+    hosts::{Host, Hosts, Machine, System},
     name::Name,
-    pages,
-    people::People,
 };
 
 /// In seconds. The database enforces the same range.
-pub const OUTAGE_LIMITS: RangeInclusive<i32> = 10..=86_400;
+const OUTAGE_LIMITS: RangeInclusive<i32> = 10..=86_400;
 
-pub(super) fn router() -> Router<App> {
+pub fn router() -> Router<App> {
     Router::new()
         .route("/hosts", get(list).post(add))
-        .route("/hosts/{id}", get(show).post(rename))
-        .route("/hosts/{id}/remove", post(remove))
+        .route("/hosts/{id}", get(show).patch(change).delete(remove))
         .route("/hosts/{id}/code", post(create_code))
         .route("/hosts/{id}/revoke", post(revoke))
-        .route("/hosts/{id}/drain", post(drain_host))
-        .route("/hosts/{id}/outage-limit", post(set_outage_limit))
-        .route("/hosts/{id}/machines/{machine}/drain", post(drain_machine))
         .route("/hosts/{id}/machines", post(add_machine))
         .route(
             "/hosts/{id}/machines/{machine}",
-            get(show_machine).post(change_machine),
+            get(show_machine)
+                .patch(change_machine)
+                .delete(remove_machine),
         )
-        .route("/hosts/{id}/machines/{machine}/access", post(set_grant))
         .route(
-            "/hosts/{id}/machines/{machine}/remove",
-            post(remove_machine),
+            "/hosts/{id}/machines/{machine}/access/{holder}",
+            put(give_access).delete(take_access),
         )
 }
 
-async fn list(State(hosts): State<Hosts>, Administrator(by): Administrator) -> Reply {
-    list_page(&hosts, &by, "", None).await
+#[derive(Serialize)]
+struct HostView {
+    #[serde(flatten)]
+    host: Host,
+    machines: Vec<Machine>,
 }
 
-async fn list_page(hosts: &Hosts, by: &SignedIn, name: &str, mistake: Option<&str>) -> Reply {
-    let all = hosts.list().await.map_err(failed)?;
-    let machines = hosts.machines().await.map_err(failed)?;
-    let page = pages::hosts::list(by, &all, &machines, name, mistake);
-    Ok((mistake_status(mistake), page).into_response())
+#[derive(Serialize)]
+struct Added {
+    id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+fn name(text: &str) -> Result<Name, Problem> {
+    Name::parse(text).map_err(Problem::mistake)
+}
+
+async fn list(
+    State(hosts): State<Hosts>,
+    Administrator(_): Administrator,
+) -> Result<Json<Vec<HostView>>, Problem> {
+    let all = hosts.list().await?;
+    let mut machines = hosts.machines().await?;
+    let view = |host: Host| HostView {
+        machines: machines
+            .extract_if(.., |machine| machine.host_id == host.id)
+            .collect(),
+        host,
+    };
+    Ok(Json(all.into_iter().map(view).collect()))
 }
 
 async fn show(
     State(hosts): State<Hosts>,
-    Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-) -> Reply {
-    host_page(&hosts, &by, id, None).await
-}
-
-async fn host_page(hosts: &Hosts, by: &SignedIn, id: Uuid, mistake: Option<&str>) -> Reply {
-    let Some(host) = hosts.get(id).await.map_err(failed)? else {
-        return Ok(problem(StatusCode::NOT_FOUND));
-    };
-    let mut machines = hosts.machines().await.map_err(failed)?;
+    Administrator(_): Administrator,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<HostView>, Problem> {
+    let host = hosts.get(id).await?.ok_or(Problem::NOT_FOUND)?;
+    let mut machines = hosts.machines().await?;
     machines.retain(|machine| machine.host_id == id);
-    let page = pages::hosts::show(by, &host, &machines, mistake);
-    Ok((mistake_status(mistake), page).into_response())
-}
-
-fn to_host(id: Uuid) -> Response {
-    Redirect::to(&format!("/hosts/{id}")).into_response()
-}
-
-#[derive(Deserialize)]
-struct HostForm {
-    name: String,
+    Ok(Json(HostView { host, machines }))
 }
 
 async fn add(
     State(hosts): State<Hosts>,
     Administrator(by): Administrator,
-    Form(form): Form<HostForm>,
-) -> Reply {
-    let name = match Name::parse(&form.name) {
-        Ok(name) => name,
-        Err(mistake) => return list_page(&hosts, &by, &form.name, Some(&mistake)).await,
-    };
-    match hosts.add(&by, &name).await.map_err(failed)? {
-        Some(id) => Ok(to_host(id)),
-        None => {
-            let mistake = format!("There is already a host called {}.", name.as_str());
-            list_page(&hosts, &by, name.as_str(), Some(&mistake)).await
-        }
+    Body(named): Body<Named>,
+) -> Result<Json<Added>, Problem> {
+    let name = name(&named.name)?;
+    match hosts.add(&by, &name).await? {
+        Some(id) => Ok(Json(Added { id })),
+        None => Err(Problem::name_taken("host", name.as_str())),
     }
 }
 
-async fn rename(
+/// Changes only what is present.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HostChange {
+    name: Option<String>,
+    draining: Option<bool>,
+    outage_limit_seconds: Option<i32>,
+}
+
+async fn change(
     State(hosts): State<Hosts>,
     Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-    Form(form): Form<HostForm>,
-) -> Reply {
-    let name = match Name::parse(&form.name) {
-        Ok(name) => name,
-        Err(mistake) => return host_page(&hosts, &by, id, Some(&mistake)).await,
-    };
-    let saved = hosts.rename(&by, id, &name).await.map_err(failed)?;
-    after(saved, &hosts, &by, id, "host", &name).await
-}
-
-/// Shows the host again, with an explanation if the change wasn't saved.
-async fn after(
-    saved: Saved,
-    hosts: &Hosts,
-    by: &SignedIn,
-    host: Uuid,
-    kind: &str,
-    name: &Name,
-) -> Reply {
-    match saved {
-        Saved::Done => Ok(to_host(host)),
-        Saved::Missing => Ok(problem(StatusCode::NOT_FOUND)),
-        Saved::NameTaken => {
-            let mistake = format!("There is already a {kind} called {}.", name.as_str());
-            host_page(hosts, by, host, Some(&mistake)).await
-        }
+    Ids(id): Ids<Uuid>,
+    Body(change): Body<HostChange>,
+) -> Result<StatusCode, Problem> {
+    let limit = change.outage_limit_seconds;
+    if limit.is_some_and(|seconds| !OUTAGE_LIMITS.contains(&seconds)) {
+        return Err(Problem::mistake(
+            "Choose an outage limit between 10 seconds and 86400, which is a day.",
+        ));
     }
+    if let Some(text) = change.name {
+        let name = name(&text)?;
+        let saved = hosts.rename(&by, id, &name).await?;
+        saved.or_problem("host", name.as_str())?;
+    }
+    if let Some(draining) = change.draining {
+        hosts.drain_host(&by, id, draining).await?;
+    }
+    if let Some(seconds) = limit {
+        hosts.set_outage_limit(&by, id, seconds).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove(
     State(hosts): State<Hosts>,
     Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-) -> Reply {
-    hosts.remove(&by, id).await.map_err(failed)?;
-    Ok(Redirect::to("/hosts").into_response())
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    hosts.remove(&by, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn revoke(
     State(hosts): State<Hosts>,
     Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-) -> Reply {
-    hosts.revoke(&by, id).await.map_err(failed)?;
-    Ok(to_host(id))
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    hosts.revoke(&by, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-struct DrainForm {
-    draining: bool,
-}
-
-async fn drain_host(
-    State(hosts): State<Hosts>,
-    Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-    Form(form): Form<DrainForm>,
-) -> Reply {
-    hosts
-        .drain_host(&by, id, form.draining)
-        .await
-        .map_err(failed)?;
-    Ok(to_host(id))
-}
-
-async fn drain_machine(
-    State(hosts): State<Hosts>,
-    Administrator(by): Administrator,
-    Path((id, machine)): Path<(Uuid, Uuid)>,
-    Form(form): Form<DrainForm>,
-) -> Reply {
-    hosts
-        .drain_machine(&by, machine, form.draining)
-        .await
-        .map_err(failed)?;
-    Ok(to_machine(id, machine))
-}
-
-#[derive(Deserialize)]
-struct OutageLimitForm {
-    seconds: String,
-}
-
-async fn set_outage_limit(
-    State(hosts): State<Hosts>,
-    Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-    Form(form): Form<OutageLimitForm>,
-) -> Reply {
-    let seconds = form.seconds.trim().parse().ok();
-    let Some(seconds) = seconds.filter(|seconds| OUTAGE_LIMITS.contains(seconds)) else {
-        let mistake = "Choose an outage limit between 10 seconds and 86400, which is a day.";
-        return host_page(&hosts, &by, id, Some(mistake)).await;
-    };
-    hosts
-        .set_outage_limit(&by, id, seconds)
-        .await
-        .map_err(failed)?;
-    Ok(to_host(id))
+/// What to run on the host. The code can't be shown again.
+#[derive(Serialize)]
+struct JoinCode {
+    code: String,
+    command: String,
 }
 
 async fn create_code(
     State(hosts): State<Hosts>,
     State(url): State<Url>,
     Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-) -> Reply {
-    let Some(host) = hosts.get(id).await.map_err(failed)? else {
-        return Ok(problem(StatusCode::NOT_FOUND));
-    };
-    let Some(code) = hosts.create_code(&by, id).await.map_err(failed)? else {
-        return Ok(problem(StatusCode::NOT_FOUND));
-    };
-    Ok(pages::hosts::code(&by, &host, &code, &url).into_response())
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<JoinCode>, Problem> {
+    let code = hosts.create_code(&by, id).await?;
+    let server = url.as_str().trim_end_matches('/');
+    Ok(Json(JoinCode {
+        code: code.ok_or(Problem::NOT_FOUND)?.reveal().to_owned(),
+        command: format!("swarm-worker join {server}"),
+    }))
 }
 
 #[derive(Deserialize)]
-struct MachineForm {
+struct NewMachine {
     name: String,
     system: System,
 }
@@ -233,112 +186,87 @@ struct MachineForm {
 async fn add_machine(
     State(hosts): State<Hosts>,
     Administrator(by): Administrator,
-    Path(id): Path<Uuid>,
-    Form(form): Form<MachineForm>,
-) -> Reply {
-    let name = match Name::parse(&form.name) {
-        Ok(name) => name,
-        Err(mistake) => return host_page(&hosts, &by, id, Some(&mistake)).await,
-    };
-    let saved = hosts
-        .add_machine(&by, id, &name, form.system)
-        .await
-        .map_err(failed)?;
-    after(saved, &hosts, &by, id, "machine", &name).await
+    Ids(id): Ids<Uuid>,
+    Body(machine): Body<NewMachine>,
+) -> Result<StatusCode, Problem> {
+    let name = name(&machine.name)?;
+    let saved = hosts.add_machine(&by, id, &name, machine.system).await?;
+    saved.or_problem("machine", name.as_str())
+}
+
+#[derive(Serialize)]
+struct MachineSettings {
+    #[serde(flatten)]
+    machine: Machine,
+    host: Host,
+    access: Vec<Grant>,
 }
 
 async fn show_machine(
-    State(app): State<App>,
-    Administrator(by): Administrator,
-    Path((host, machine)): Path<(Uuid, Uuid)>,
-) -> Reply {
-    machine_page(&app, &by, host, machine, None).await
+    State(hosts): State<Hosts>,
+    State(access): State<Access>,
+    Administrator(_): Administrator,
+    Ids((host, id)): Ids<(Uuid, Uuid)>,
+) -> Result<Json<MachineSettings>, Problem> {
+    let machine = hosts.machine(id).await?.ok_or(Problem::NOT_FOUND)?;
+    if machine.host_id != host {
+        return Err(Problem::NOT_FOUND);
+    }
+    Ok(Json(MachineSettings {
+        machine,
+        host: hosts.get(host).await?.ok_or(Problem::NOT_FOUND)?,
+        access: access.grants(id).await?,
+    }))
 }
 
-async fn machine_page(
-    app: &App,
-    by: &SignedIn,
-    host: Uuid,
-    machine: Uuid,
-    mistake: Option<&str>,
-) -> Reply {
-    let host = app.hosts.get(host).await.map_err(failed)?;
-    let machine = app.hosts.machine(machine).await.map_err(failed)?;
-    let (Some(host), Some(machine)) = (host, machine) else {
-        return Ok(problem(StatusCode::NOT_FOUND));
-    };
-    let grants = app.access.grants(machine.id).await.map_err(failed)?;
-    let others = without_access(&app.people, &grants).await.map_err(failed)?;
-    let page = pages::hosts::machine(by, &host, &machine, &grants, &others, mistake);
-    Ok((mistake_status(mistake), page).into_response())
-}
-
-/// The people and groups who could still be given access.
-async fn without_access(people: &People, grants: &[Grant]) -> sqlx::Result<Vec<Grant>> {
-    let everyone = people.list().await?.into_iter().map(|person| Grant {
-        holder: Holder::Person(person.id),
-        name: person.username,
-    });
-    let groups = people.groups().await?.into_iter().map(|group| Grant {
-        holder: Holder::Group(group.id),
-        name: group.name,
-    });
-    let has = |holder| grants.iter().any(|grant| grant.holder == holder);
-    Ok(everyone
-        .chain(groups)
-        .filter(|one| !has(one.holder))
-        .collect())
+/// Changes only what is present. The name and system go together.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MachineChange {
+    description: Option<NewMachine>,
+    draining: Option<bool>,
 }
 
 async fn change_machine(
-    State(app): State<App>,
+    State(hosts): State<Hosts>,
     Administrator(by): Administrator,
-    Path((host, machine)): Path<(Uuid, Uuid)>,
-    Form(form): Form<MachineForm>,
-) -> Reply {
-    let name = match Name::parse(&form.name) {
-        Ok(name) => name,
-        Err(mistake) => return machine_page(&app, &by, host, machine, Some(&mistake)).await,
-    };
-    let changed = app.hosts.change_machine(&by, machine, &name, form.system);
-    match changed.await.map_err(failed)? {
-        Saved::Done => Ok(to_machine(host, machine)),
-        Saved::Missing => Ok(problem(StatusCode::NOT_FOUND)),
-        Saved::NameTaken => {
-            let mistake = format!("There is already a machine called {}.", name.as_str());
-            machine_page(&app, &by, host, machine, Some(&mistake)).await
-        }
+    Ids((_, id)): Ids<(Uuid, Uuid)>,
+    Body(change): Body<MachineChange>,
+) -> Result<StatusCode, Problem> {
+    if let Some(machine) = change.description {
+        let name = name(&machine.name)?;
+        let saved = hosts.change_machine(&by, id, &name, machine.system).await?;
+        saved.or_problem("machine", name.as_str())?;
     }
-}
-
-fn to_machine(host: Uuid, machine: Uuid) -> Response {
-    Redirect::to(&format!("/hosts/{host}/machines/{machine}")).into_response()
-}
-
-#[derive(Deserialize)]
-struct GrantForm {
-    holder: Holder,
-    granted: bool,
-}
-
-async fn set_grant(
-    State(access): State<Access>,
-    Administrator(by): Administrator,
-    Path((host, machine)): Path<(Uuid, Uuid)>,
-    Form(form): Form<GrantForm>,
-) -> Reply {
-    access
-        .set_grant(&by, machine, form.holder, form.granted)
-        .await
-        .map_err(failed)?;
-    Ok(to_machine(host, machine))
+    if let Some(draining) = change.draining {
+        hosts.drain_machine(&by, id, draining).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove_machine(
     State(hosts): State<Hosts>,
     Administrator(by): Administrator,
-    Path((id, machine)): Path<(Uuid, Uuid)>,
-) -> Reply {
-    hosts.remove_machine(&by, machine).await.map_err(failed)?;
-    Ok(to_host(id))
+    Ids((_, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    hosts.remove_machine(&by, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn give_access(
+    State(access): State<Access>,
+    Administrator(by): Administrator,
+    Ids((_, machine, holder)): Ids<(Uuid, Uuid, Holder)>,
+) -> Result<StatusCode, Problem> {
+    access.set_grant(&by, machine, holder, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn take_access(
+    State(access): State<Access>,
+    Administrator(by): Administrator,
+    Ids((_, machine, holder)): Ids<(Uuid, Uuid, Holder)>,
+) -> Result<StatusCode, Problem> {
+    access.set_grant(&by, machine, holder, false).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

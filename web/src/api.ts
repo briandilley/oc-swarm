@@ -1,0 +1,117 @@
+import { notifications } from "@mantine/notifications"
+import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
+
+export type System = "linux" | "windows" | "macos"
+
+export const SYSTEMS: { value: System; label: string }[] = [
+  { value: "linux", label: "Linux" },
+  { value: "windows", label: "Windows" },
+  { value: "macos", label: "macOS" },
+]
+
+export const systemLabel = (system: System) => SYSTEMS.find((one) => one.value === system)?.label ?? system
+
+export type Status = { setUp: boolean; user: { username: string; administrator: boolean } | null }
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline" }
+export type MachineSetup = {
+  id: string
+  hostId: string
+  name: string
+  system: System
+  draining: boolean
+  hostDraining: boolean
+}
+export type Host = {
+  id: string
+  name: string
+  joined: boolean
+  platform: string
+  workerVersion: string
+  lastSeenAt: string | null
+  outdated: boolean
+  draining: boolean
+  revoked: boolean
+  outageLimitSeconds: number
+  online: boolean
+}
+export type HostWithMachines = Host & { machines: MachineSetup[] }
+export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[] }
+export type Person = {
+  id: string
+  username: string
+  administrator: boolean
+  active: boolean
+  linkExpiresAt: string | null
+}
+export type Group = { id: string; name: string; members: { id: string; username: string }[] }
+export type SignIn = { id: string; current: boolean; userAgent: string; createdAt: string; lastUsedAt: string }
+export type AuditEvent = {
+  id: number
+  at: string
+  label: string
+  actor: string | null
+  subject: string | null
+  detail: string
+}
+
+/** A failed request, with the server's explanation. */
+export class Problem extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+export async function request<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    })
+  } catch {
+    throw new Problem(0, "Can't reach the server. Check your connection and try again.")
+  }
+  if (response.status === 204) return undefined as T
+  const answer = await response.json().catch(() => undefined)
+  if (!response.ok) {
+    // Signed out elsewhere, so show the sign-in page.
+    if (response.status === 401 && path !== "/sign-in") client.invalidateQueries({ queryKey: ["/status"] })
+    throw new Problem(response.status, answer?.error ?? "The server gave an unexpected answer.")
+  }
+  return answer as T
+}
+
+export const client = new QueryClient({
+  defaultOptions: {
+    queries: {
+      queryFn: ({ queryKey }) => request("GET", String(queryKey[0])),
+      retry: (failures, error) => failures < 2 && !(error instanceof Problem && error.status >= 400 && error.status < 500),
+    },
+  },
+})
+
+/** Loads something and keeps it current while the page is open. */
+export const useApi = <T>(path: string, refreshSeconds = 5) =>
+  useQuery<T, Error>({ queryKey: [path], refetchInterval: refreshSeconds * 1000 })
+
+/** Makes a change, then refreshes everything on the page. */
+export function useChange<Input = void, Output = void>(
+  change: (input: Input) => Promise<Output>,
+  options: { done?: (output: Output) => void; quiet?: boolean } = {},
+) {
+  return useMutation<Output, Error, Input>({
+    mutationFn: change,
+    onSuccess: async (output) => {
+      options.done?.(output)
+      await client.invalidateQueries()
+    },
+    onError: (error) => {
+      if (!options.quiet) notifications.show({ color: "red", title: "That didn't work", message: error.message })
+    },
+  })
+}

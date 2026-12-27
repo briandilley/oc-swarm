@@ -3,10 +3,11 @@ mod support;
 use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 
 use ed25519_dalek::SigningKey;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
+use serde_json::json;
 use support::{
     Server, TestDatabase,
-    browser::{Browser, audit, redirect, set_up},
+    browser::{Browser, add_machine, audit, done, refused, set_up},
     command,
     worker::{FakeWorker, TestHost, add_host, create_code, running_host, signal},
 };
@@ -21,7 +22,7 @@ fn text(output: &std::process::Output) -> String {
 async fn host_joins_with_a_code_and_shows_its_status() {
     let (database, server, alex) = set_up().await;
     let page = add_host(&alex, "Home server").await;
-    assert!(alex.text(&page).await.contains("Not joined yet"));
+    assert_eq!(alex.json(&page).await["joined"], false);
 
     let expired = create_code(&alex, &page).await;
     database
@@ -42,8 +43,10 @@ async fn host_joins_with_a_code_and_shows_its_status() {
     assert!(text(&output).contains("wrong, used or expired"));
 
     let mut worker = host.run();
-    let shown = alex.wait_for(&page, "Online").await;
-    assert!(shown.contains(std::env::consts::ARCH) && shown.contains("0.1.0"));
+    let shown = alex.wait_until_online(&page, true).await;
+    let platform = shown["platform"].as_str().unwrap();
+    assert!(platform.contains(std::env::consts::ARCH));
+    assert_eq!(shown["workerVersion"], "0.1.0");
     let open = Command::new("lsof")
         .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p"])
         .arg(worker.id().unwrap().to_string())
@@ -53,10 +56,10 @@ async fn host_joins_with_a_code_and_shows_its_status() {
     assert!(open.stdout.is_empty(), "the worker is listening");
 
     worker.kill().await.unwrap();
-    alex.wait_for(&page, "Offline").await;
-    assert!(alex.text("/hosts").await.contains("Offline"));
+    alex.wait_until_online(&page, false).await;
+    assert_eq!(alex.json("/hosts").await[0]["online"], false);
     let _worker = host.run();
-    alex.wait_for(&page, "Online").await;
+    alex.wait_until_online(&page, true).await;
 
     let events = audit(&alex).await;
     let hosts: Vec<_> = events.iter().filter(|e| e[1].contains("ost")).collect();
@@ -66,14 +69,14 @@ async fn host_joins_with_a_code_and_shows_its_status() {
         ["alex", "Created a code for a host", "Home server", ""],
         ["alex", "Created a code for a host", "Home server", ""],
         ["alex", "Created a code for a host", "Home server", ""],
-        ["Not signed in", "Host refused", "", refused],
-        ["Not signed in", "Host refused", "", refused],
-        ["Not signed in", "Host refused", "", refused],
-        ["Not signed in", "Host joined", "Home server", ""],
-        ["Not signed in", "Host refused", "", refused],
+        ["", "Host refused", "", refused],
+        ["", "Host refused", "", refused],
+        ["", "Host refused", "", refused],
+        ["", "Host joined", "Home server", ""],
+        ["", "Host refused", "", refused],
     ];
     assert_eq!(hosts, expected.iter().collect::<Vec<_>>());
-    assert!(!alex.text("/audit").await.contains(&code));
+    assert!(!alex.json("/audit").await.to_string().contains(&code));
     assert!(!server.output().contains(&code));
 }
 
@@ -119,7 +122,7 @@ async fn impostors_are_refused() {
     let mut worker = FakeWorker::connect(&server).await;
     let genuine = worker.hello(&key, &code);
     assert_eq!(worker.introduce(genuine.clone()).await, Ok(()));
-    alex.wait_for(&page, "Online").await;
+    alex.wait_until_online(&page, true).await;
 
     // An unregistered key.
     let mut impostor = FakeWorker::connect(&server).await;
@@ -140,12 +143,12 @@ async fn impostors_are_refused() {
     assert_eq!(impostor.introduce(hello).await, Err(Reason::BadSignature));
 
     // None of that disturbed the real one, which a new connection replaces.
-    assert!(alex.text(&page).await.contains("Online"));
+    assert_eq!(alex.json(&page).await["online"], true);
     let mut again = FakeWorker::connect(&server).await;
     let hello = again.hello(&key, "");
     assert_eq!(again.introduce(hello).await, Ok(()));
     assert!(worker.receive().await.is_none());
-    assert!(alex.text(&page).await.contains("Online"));
+    assert_eq!(alex.json(&page).await["online"], true);
 }
 
 #[tokio::test]
@@ -166,14 +169,14 @@ async fn incompatible_versions_are_explained() {
     let hello = worker.hello(&key, &code);
     assert_eq!(worker.introduce(hello).await, Ok(()));
     drop(worker);
-    alex.wait_for(&page, "Offline").await;
+    alex.wait_until_online(&page, false).await;
 
     let mut worker = FakeWorker::connect(&server).await;
     let mut hello = worker.hello(&key, "");
     hello.protocol_version = 2;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
-    alex.wait_for(&page, "Needs an update").await;
+    alex.wait_for(&page, |host| host["outdated"] == true).await;
 }
 
 #[tokio::test]
@@ -183,10 +186,10 @@ async fn silent_host_goes_offline_and_returns() {
     // Frozen, so the connection stays open without anything arriving.
     signal(&worker, "-STOP").await;
     let frozen = Instant::now();
-    alex.wait_for(&page, "Offline").await;
+    alex.wait_until_online(&page, false).await;
     assert!(frozen.elapsed() < Duration::from_secs(30));
     signal(&worker, "-CONT").await;
-    alex.wait_for(&page, "Online").await;
+    alex.wait_until_online(&page, true).await;
 }
 
 #[tokio::test]
@@ -200,7 +203,7 @@ async fn host_returns_after_the_server_restarts() {
     again.env("SWARM_LISTEN", address);
     let server = Server::run(again).await;
     server.wait_for_ready(200).await;
-    alex.wait_for(&page, "Online").await;
+    alex.wait_until_online(&page, true).await;
 }
 
 #[tokio::test]
@@ -213,27 +216,21 @@ async fn host_can_join_again_after_losing_its_key() {
     let mut worker = new.run();
     // The old worker's key no longer works, so stopping the new one shows.
     tokio::time::sleep(Duration::from_secs(7)).await;
-    alex.wait_for(&page, "Online").await;
+    alex.wait_until_online(&page, true).await;
     worker.kill().await.unwrap();
-    alex.wait_for(&page, "Offline").await;
+    alex.wait_until_online(&page, false).await;
 }
 
 #[tokio::test]
 async fn hosts_and_machines_are_managed_in_web_settings() {
-    let (database, server, alex) = set_up().await;
-    let page = add_host(&alex, "  Home   server ").await;
-    let machines = format!("{page}/machines");
-    let add = async |name: &str, system: &str| {
-        let form = [("name", name), ("system", system)];
-        alex.post(&machines, &form).await
-    };
-    assert_eq!(redirect(&add("Linux containers", "linux").await), page);
-    assert_eq!(redirect(&add("Windows VMs", "windows").await), page);
-    assert!(
-        alex.text("/hosts")
-            .await
-            .contains("Linux containers, Windows VMs")
-    );
+    let (database, _server, alex) = set_up().await;
+    let host = add_host(&alex, "  Home   server ").await;
+    let machines = format!("{host}/machines");
+    add_machine(&alex, &host, "Linux containers", "linux").await;
+    let machine = add_machine(&alex, &host, "Windows VMs", "windows").await;
+    let listed = alex.json("/hosts").await;
+    assert_eq!(listed[0]["name"], "Home server");
+    assert_eq!(listed[0]["machines"][1]["name"], "Windows VMs");
 
     let long = "x".repeat(61);
     for (name, reason) in [
@@ -245,35 +242,44 @@ async fn hosts_and_machines_are_managed_in_web_settings() {
         (long.as_str(), "at most 60"),
         ("a\u{7}b", "control characters"),
     ] {
-        let response = add(name, "linux").await;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(response.text().await.unwrap().contains(reason), "{name}");
+        let body = json!({ "name": name, "system": "linux" });
+        let response = alex.post(&machines, body).await;
+        let given = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(given.contains(reason), "{given}");
     }
-    let unknown = add("Other", "plan9").await;
-    assert_eq!(unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let duplicate = alex.post("/hosts", &[("name", "HOME server")]).await;
-    assert_eq!(duplicate.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = json!({ "name": "Other", "system": "plan9" });
+    refused(
+        alex.post(&machines, body).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let body = json!({ "name": "HOME server" });
+    refused(
+        alex.post("/hosts", body).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
 
-    let id = database
-        .text("SELECT id::text FROM machines WHERE system = 'windows'")
+    let describe =
+        |name: &str, system: &str| json!({ "description": { "name": name, "system": system } });
+    let taken = alex
+        .patch(&machine, describe("linux containers", "windows"))
         .await;
-    let machine = format!("{machines}/{id}");
-    let taken = [("name", "linux containers"), ("system", "windows")];
-    let response = alex.post(&machine, &taken).await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let form = [("name", "Mac VMs"), ("system", "macos")];
-    assert_eq!(redirect(&alex.post(&machine, &form).await), machine);
-    alex.post(&format!("{machine}/remove"), &[]).await;
-    let missing = alex.post(&machine, &form).await;
-    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    refused(taken, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let renamed = describe("Mac VMs", "macos");
+    done(alex.patch(&machine, renamed.clone()).await).await;
+    assert_eq!(alex.json(&machine).await["system"], "macos");
+    done(alex.delete(&machine).await).await;
+    refused(
+        alex.patch(&machine, renamed.clone()).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
 
-    alex.post(&page, &[("name", "Basement")]).await;
-    alex.post(&format!("{page}/remove"), &[]).await;
-    assert_eq!(alex.get(&page).await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        database.text("SELECT count(*)::text FROM machines").await,
-        "0"
-    );
+    done(alex.patch(&host, json!({ "name": "Basement" })).await).await;
+    done(alex.delete(&host).await).await;
+    refused(alex.get(&host).await, StatusCode::NOT_FOUND).await;
+    assert_eq!(database.count("machines").await, "0");
 
     let events = audit(&alex).await;
     let expected = [
@@ -306,25 +312,37 @@ async fn hosts_and_machines_are_managed_in_web_settings() {
         ],
     ];
     assert_eq!(events[2..], expected);
+}
 
-    // Only administrators can do any of this.
+#[tokio::test]
+async fn only_administrators_manage_hosts() {
+    let (database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Home server").await;
+    let machine = add_machine(&alex, &host, "Linux containers", "linux").await;
     let stranger = Browser::new(&server, "");
-    assert_eq!(redirect(&stranger.get("/hosts").await), "/sign-in");
+    let routes = [
+        (Method::GET, "/hosts".to_owned()),
+        (Method::POST, "/hosts".into()),
+        (Method::GET, host.clone()),
+        (Method::PATCH, host.clone()),
+        (Method::DELETE, host.clone()),
+        (Method::POST, format!("{host}/code")),
+        (Method::POST, format!("{host}/revoke")),
+        (Method::POST, format!("{host}/machines")),
+        (Method::GET, machine.clone()),
+        (Method::PATCH, machine.clone()),
+        (Method::DELETE, machine.clone()),
+    ];
     database.run("UPDATE users SET administrator = false").await;
-    assert_eq!(alex.get("/hosts").await.status(), StatusCode::FORBIDDEN);
-    assert_eq!(alex.get(&page).await.status(), StatusCode::FORBIDDEN);
-    for path in [
-        "/hosts",
-        &page,
-        &format!("{page}/remove"),
-        &format!("{page}/code"),
-        &machines,
-        &machine,
-        &format!("{machine}/remove"),
-    ] {
-        let response = alex.post(path, &form).await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    let before = database.count("audit_events").await;
+    for (method, path) in routes {
+        let body = json!({ "name": "Mine", "system": "linux", "draining": true });
+        let response = stranger.send(method.clone(), &path, body.clone()).await;
+        refused(response, StatusCode::UNAUTHORIZED).await;
+        let response = alex.send(method, &path, body).await;
+        refused(response, StatusCode::FORBIDDEN).await;
     }
+    assert_eq!(database.count("audit_events").await, before);
 }
 
 #[tokio::test]
@@ -336,7 +354,7 @@ async fn removed_host_is_disconnected() {
     let mut worker = FakeWorker::connect(&server).await;
     let hello = worker.hello(&key, &code);
     assert_eq!(worker.introduce(hello).await, Ok(()));
-    alex.post(&format!("{page}/remove"), &[]).await;
+    done(alex.delete(&page).await).await;
     let told = worker.receive().await;
     assert!(matches!(told, Some(server_message::Body::Rejected(_))));
     assert!(worker.receive().await.is_none());

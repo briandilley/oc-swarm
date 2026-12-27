@@ -38,11 +38,14 @@ pub struct SignedIn {
     pub administrator: bool,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SignInSummary {
     pub id: Uuid,
     pub user_agent: String,
+    #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
     pub last_used_at: OffsetDateTime,
 }
 

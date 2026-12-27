@@ -17,21 +17,23 @@ pub struct Access {
 }
 
 /// Someone who can be given the Runner role.
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Holder {
     Person(Uuid),
     Group(Uuid),
 }
 
-impl Holder {
-    pub fn key(self) -> String {
-        match self {
-            Self::Person(id) => format!("person-{id}"),
-            Self::Group(id) => format!("group-{id}"),
+impl From<Holder> for String {
+    fn from(holder: Holder) -> Self {
+        match holder {
+            Holder::Person(id) => format!("person-{id}"),
+            Holder::Group(id) => format!("group-{id}"),
         }
     }
+}
 
+impl Holder {
     fn ids(self) -> (Option<Uuid>, Option<Uuid>) {
         match self {
             Self::Person(id) => (Some(id), None),
@@ -54,6 +56,7 @@ impl TryFrom<String> for Holder {
     }
 }
 
+#[derive(serde::Serialize)]
 pub struct Grant {
     pub holder: Holder,
     pub name: String,

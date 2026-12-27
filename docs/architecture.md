@@ -1,8 +1,8 @@
 # Server architecture
 
 This page summarizes the agreed design. The linked decisions explain why.
-So far you can start
-the server, set it up and sign in. The rest is tracked in
+So far you can run
+the server, join hosts and choose who may use each machine. The rest is tracked in
 [GitHub Issues](https://github.com/briandilley/oc-swarm/issues).
 
 ```mermaid
@@ -56,6 +56,7 @@ to one of them.
 - [Every sandbox type uses one backend interface](adr/0007-generic-sandbox-backends.md)
 - [The server stores data in PostgreSQL](adr/0008-postgresql-for-the-server.md)
 - [Administrators manage the swarm in web settings](adr/0010-manage-the-swarm-in-web-settings.md)
+- [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)
 - [AI credentials go to the agent daemon](adr/0009-send-ai-credentials-to-the-agent-daemon.md)
 
 ## First version

@@ -1,0 +1,80 @@
+import { Anchor, Badge, Table } from "@mantine/core"
+import { Link, useParams } from "react-router"
+
+import { type Machine, systemLabel, useApi } from "../api"
+import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
+
+const State = ({ state }: Pick<Machine, "state">) =>
+  state === "draining" ? (
+    <Badge variant="light" color="yellow">
+      Draining, no new work
+    </Badge>
+  ) : (
+    <Online online={state === "online"} />
+  )
+
+export function Machines({ administrator }: { administrator: boolean }) {
+  const machines = useApi<Machine[]>("/machines")
+  return (
+    <Page title="Your machines">
+      <Loaded query={machines}>
+        {(all) =>
+          all.length === 0 ? (
+            <Empty>
+              You don't have access to any machines yet.{" "}
+              {administrator ? (
+                <>
+                  Being an administrator doesn't give you access by itself. Open a machine under{" "}
+                  <Anchor component={Link} to="/hosts">
+                    Hosts
+                  </Anchor>{" "}
+                  and add yourself or a group.
+                </>
+              ) : (
+                "Ask an administrator to add you to one."
+              )}
+            </Empty>
+          ) : (
+            <List head={["Machine", "System", "Status"]}>
+              {all.map((machine) => (
+                <Table.Tr key={machine.id}>
+                  <Table.Td>
+                    <Anchor component={Link} to={`/machines/${machine.id}`}>
+                      {machine.name}
+                    </Anchor>
+                  </Table.Td>
+                  <Table.Td>{systemLabel(machine.system)}</Table.Td>
+                  <Table.Td>
+                    <State state={machine.state} />
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </List>
+          )
+        }
+      </Loaded>
+    </Page>
+  )
+}
+
+export function MachinePage() {
+  const machine = useApi<Machine>(`/machines/${useParams().id}`)
+  return (
+    <Loaded query={machine}>
+      {(machine) => (
+        <Page
+          title={machine.name}
+          up={[{ to: "/", label: "Your machines" }]}
+          about="You can use this machine. Running work on it isn't possible yet."
+        >
+          <Facts
+            facts={[
+              ["Status", <State state={machine.state} />],
+              ["System", systemLabel(machine.system)],
+            ]}
+          />
+        </Page>
+      )}
+    </Loaded>
+  )
+}

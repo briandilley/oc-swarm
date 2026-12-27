@@ -56,7 +56,11 @@ server's certificate comes from your own authority, add `--ca-file` to `join`.
 
 ## Work on the code
 
-You need Rust and Docker. Run `./check` for formatting, linting and tests.
+You need Rust, Node 24 or newer and Docker. Run `./check` for formatting, linting
+and tests.
+
+The web pages are in `web/`. To see changes as you make them, start the server
+with `./deploy/start`, then run `npm install` and `npm run dev` there.
 
 ## Explore the design
 

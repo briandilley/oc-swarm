@@ -17,21 +17,31 @@ pub struct People {
     pool: PgPool,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Person {
     pub id: Uuid,
     pub username: String,
     pub administrator: bool,
     /// Has chosen a password.
     pub active: bool,
+    #[serde(with = "time::serde::rfc3339::option")]
     pub link_expires_at: Option<OffsetDateTime>,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Member {
+    pub id: Uuid,
+    pub username: String,
+}
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Group {
     pub id: Uuid,
     pub name: String,
-    pub members: Vec<String>,
+    #[sqlx(json)]
+    pub members: Vec<Member>,
 }
 
 pub enum Changed {
@@ -45,7 +55,8 @@ const PERSON: &str = "SELECT u.id, username, administrator, password_hash IS NOT
         l.expires_at AS link_expires_at
     FROM users u LEFT JOIN setup_links l ON l.user_id = u.id AND l.expires_at > now()";
 const GROUP: &str = "SELECT g.id, g.name,
-        array_remove(array_agg(u.username ORDER BY u.username), NULL) AS members
+        coalesce(json_agg(json_build_object('id', u.id, 'username', u.username) ORDER BY u.username)
+            FILTER (WHERE u.id IS NOT NULL), '[]') AS members
     FROM groups g LEFT JOIN group_members m ON m.group_id = g.id
         LEFT JOIN users u ON u.id = m.user_id";
 
@@ -276,23 +287,24 @@ impl People {
         &self,
         by: &SignedIn,
         group: Uuid,
-        username: &str,
+        person: Uuid,
         member: bool,
     ) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
+        let Some((username, _)) = lock_person(&mut change, person).await? else {
+            return Ok(());
+        };
         let Some(group_name) = lock_group(&mut change, group).await? else {
             return Ok(());
         };
         let query = if member {
-            "INSERT INTO group_members SELECT $1, id FROM users WHERE username = $2
-             ON CONFLICT DO NOTHING"
+            "INSERT INTO group_members VALUES ($1, $2) ON CONFLICT DO NOTHING"
         } else {
-            "DELETE FROM group_members USING users
-             WHERE group_id = $1 AND user_id = users.id AND username = $2"
+            "DELETE FROM group_members WHERE group_id = $1 AND user_id = $2"
         };
         let changed = sqlx::query(query)
             .bind(group)
-            .bind(username)
+            .bind(person)
             .execute(&mut *change)
             .await?;
         if changed.rows_affected() == 1 {
@@ -303,7 +315,7 @@ impl People {
             };
             Entry::new(action)
                 .by(&by.username)
-                .about(username)
+                .about(&username)
                 .detail(&format!("Group {group_name}"))
                 .record(&mut *change)
                 .await?;

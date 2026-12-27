@@ -3,7 +3,7 @@
 use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 
-pub const PAGE_SIZE: i64 = 100;
+pub const PAGE_SIZE: usize = 100;
 
 macro_rules! actions {
     ($($name:ident $key:literal $label:literal)*) => {
@@ -60,9 +60,11 @@ actions! {
     RunnerTaken "runner.taken" "Removed access to a machine"
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Event {
     pub id: i64,
+    #[serde(with = "time::serde::rfc3339")]
     pub at: OffsetDateTime,
     action: String,
     pub actor: Option<String>,
@@ -128,14 +130,15 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// Newest first, starting before the event with the given ID.
+/// Newest first, starting before the event with the given ID. Returns one more
+/// than a page if there are older ones.
 pub async fn list(pool: &PgPool, before: Option<i64>) -> sqlx::Result<Vec<Event>> {
     sqlx::query_as(
         "SELECT id, at, action, actor, subject, detail FROM audit_events
          WHERE id < $1 ORDER BY id DESC LIMIT $2",
     )
     .bind(before.unwrap_or(i64::MAX))
-    .bind(PAGE_SIZE)
+    .bind(PAGE_SIZE as i64 + 1)
     .fetch_all(pool)
     .await
 }

@@ -1,9 +1,12 @@
 mod support;
 
-use reqwest::{Client, StatusCode, header, redirect::Policy};
+use reqwest::{Client, StatusCode, header};
+use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
-    browser::{Browser, PASSWORD, WRONG, audit, redirect, set_up, setup_form, setup_path},
+    browser::{
+        Browser, PASSWORD, WRONG, audit, choice, cookie, done, invite, refused, set_up, setup_path,
+    },
     command,
 };
 
@@ -14,8 +17,11 @@ async fn setup_link_works_once_and_only_on_a_new_server() {
     server.wait_for_ready(200).await;
     let path = setup_path(&server).await;
     let browser = Browser::new(&server, "");
-    assert_eq!(redirect(&browser.get("/").await), "/sign-in");
-    assert!(browser.text("/sign-in").await.contains("set up yet"));
+    assert_eq!(
+        browser.json("/status").await,
+        json!({ "setUp": false, "user": null })
+    );
+    assert_eq!(browser.json(&path).await["username"], Value::Null);
 
     // Mistakes don't use up the link.
     let long_name = "a".repeat(33);
@@ -26,26 +32,23 @@ async fn setup_link_works_once_and_only_on_a_new_server() {
         (long_name.as_str(), PASSWORD),
         ("alex", "too short"),
     ] {
-        let response = browser.post(&path, &setup_form(username, password)).await;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let response = browser.post(&path, choice(username, password)).await;
+        refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
     }
-    let mut different = setup_form("alex", PASSWORD);
-    different[2].1 = WRONG;
-    let response = browser.post(&path, &different).await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let guess = browser
-        .post("/setup/guess", &setup_form("alex", PASSWORD))
-        .await;
-    assert_eq!(guess.status(), StatusCode::NOT_FOUND);
+    let guess = browser.post("/setup/guess", choice("alex", PASSWORD)).await;
+    refused(guess, StatusCode::NOT_FOUND).await;
 
     // Of several people racing for the link, one wins.
-    let form = setup_form("alex", PASSWORD);
     let other = Browser::new(&server, "");
-    let (one, two) = tokio::join!(browser.post(&path, &form), other.post(&path, &form));
+    let (one, two) = tokio::join!(
+        browser.post(&path, choice("alex", PASSWORD)),
+        other.post(&path, choice("alex", PASSWORD))
+    );
     let mut statuses = [one.status().as_u16(), two.status().as_u16()];
     statuses.sort();
-    assert_eq!(statuses, [303, 404]);
-    assert_eq!(browser.get(&path).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(statuses, [204, 404]);
+    refused(browser.get(&path).await, StatusCode::NOT_FOUND).await;
+    assert_eq!(browser.json("/status").await["setUp"], true);
     server.stop().await;
 
     let server = Server::start(&database.url()).await;
@@ -63,10 +66,9 @@ async fn setup_link_expires_and_a_restart_replaces_it() {
         .run("UPDATE setup_links SET expires_at = expires_at - interval '1 hour'")
         .await;
     let browser = Browser::new(&server, "");
-    let form = setup_form("alex", PASSWORD);
-    assert_eq!(browser.get(&expired).await.status(), StatusCode::NOT_FOUND);
-    let response = browser.post(&expired, &form).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    refused(browser.get(&expired).await, StatusCode::NOT_FOUND).await;
+    let response = browser.post(&expired, choice("alex", PASSWORD)).await;
+    refused(response, StatusCode::NOT_FOUND).await;
     server.stop().await;
 
     let server = Server::start(&database.url()).await;
@@ -77,49 +79,47 @@ async fn setup_link_expires_and_a_restart_replaces_it() {
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;
     let browser = Browser::new(&server, "");
-    let response = browser.post(&replaced, &form).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let response = browser.post(&setup_path(&server).await, &form).await;
-    assert_eq!(redirect(&response), "/");
+    let response = browser.post(&replaced, choice("alex", PASSWORD)).await;
+    refused(response, StatusCode::NOT_FOUND).await;
+    let current = setup_path(&server).await;
+    done(browser.post(&current, choice("alex", PASSWORD)).await).await;
 }
 
 #[tokio::test]
 async fn ended_sign_ins_stop_working_at_once() {
-    let (database, server, laptop) = set_up().await;
-    let phone = Browser::new(&server, "Safari/1 (iPhone)");
-    assert_eq!(redirect(&phone.sign_in(" ALEX ", PASSWORD).await), "/");
+    let (_database, server, laptop) = set_up().await;
+    let phone = Browser::new(&server, "Alex's phone");
+    done(phone.sign_in(" ALEX ", PASSWORD).await).await;
 
-    let page = laptop.text("/sign-ins").await;
-    assert!(page.contains("Firefox on macOS") && page.contains("Safari on iPhone"));
-    let (_, end) = page.split_once("action=\"/sign-ins/").unwrap();
-    let end = format!("/sign-ins/{}", end.split('"').next().unwrap());
+    let sign_ins = laptop.json("/sign-ins").await;
+    let find = |agent: &str| {
+        let mut all = sign_ins.as_array().unwrap().iter();
+        all.find(|one| one["userAgent"] == agent).unwrap().clone()
+    };
+    assert_eq!(find("Alex's laptop")["current"], true);
+    assert_eq!(find("Alex's phone")["current"], false);
+    let phone_path = format!("/sign-ins/{}", find("Alex's phone")["id"].as_str().unwrap());
 
     // Another person can't end it, even knowing its address.
-    database
-        .run(
-            "INSERT INTO users (username, administrator, password_hash)
-             SELECT 'riley', false, password_hash FROM users",
-        )
-        .await;
-    let riley = Browser::new(&server, "");
-    riley.sign_in("riley", PASSWORD).await;
-    riley.post(&end, &[]).await;
+    let (_, riley) = invite(&server, &laptop, "riley").await;
+    done(riley.delete(&phone_path).await).await;
     assert!(phone.is_signed_in().await);
-    assert!(!riley.text("/sign-ins").await.contains("iPhone"));
 
-    assert_eq!(redirect(&laptop.post(&end, &[]).await), "/sign-ins");
+    done(laptop.delete(&phone_path).await).await;
     assert!(!phone.is_signed_in().await);
     assert!(laptop.is_signed_in().await);
 
     // Signing out ends the sign-in itself, not just the browser's copy.
-    let copy = Client::builder().redirect(Policy::none()).build().unwrap();
     let signed_in = phone.sign_in("alex", PASSWORD).await;
-    let cookie = signed_in.headers()[header::SET_COOKIE].to_str().unwrap();
-    let cookie = cookie.split(';').next().unwrap().to_owned();
-    let request = || copy.get(&server.url).header(header::COOKIE, &cookie).send();
+    let cookie = cookie(&signed_in);
+    let cookie = cookie.split(';').next().unwrap();
+    let copy = Client::new();
+    let url = format!("{}/api/sign-ins", server.url);
+    let request = || copy.get(&url).header(header::COOKIE, cookie).send();
     assert_eq!(request().await.unwrap().status(), StatusCode::OK);
-    assert_eq!(redirect(&phone.post("/sign-out", &[]).await), "/sign-in");
-    assert_eq!(request().await.unwrap().status(), StatusCode::SEE_OTHER);
+    done(phone.post("/sign-out", Value::Null).await).await;
+    assert!(!phone.is_signed_in().await);
+    assert_eq!(request().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -145,9 +145,7 @@ async fn wrong_passwords_reveal_nothing_and_are_slowed() {
         let mut answers = Vec::new();
         for username in ["alex", "nobody"] {
             let response = browser.sign_in(username, WRONG).await;
-            let status = response.status();
-            let page = response.text().await.unwrap().replace(username, "");
-            answers.push((status, page));
+            answers.push((response.status(), response.text().await.unwrap()));
         }
         assert_eq!(answers[0], answers[1], "attempt {attempt}");
         let expected = if attempt <= 5 {
@@ -170,12 +168,12 @@ async fn wrong_passwords_reveal_nothing_and_are_slowed() {
         assert_eq!(database.text(wait).await, seconds);
     }
     database.run(wait_over).await;
-    assert_eq!(redirect(&browser.sign_in("alex", PASSWORD).await), "/");
+    done(browser.sign_in("alex", PASSWORD).await).await;
 
     // Signing in clears the count.
     let next = browser.sign_in("alex", WRONG).await;
     assert_eq!(next.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(redirect(&browser.sign_in("alex", PASSWORD).await), "/");
+    done(browser.sign_in("alex", PASSWORD).await).await;
 }
 
 #[tokio::test]
@@ -196,7 +194,7 @@ async fn simultaneous_guesses_are_slowed_too() {
 #[tokio::test]
 async fn audit_log_is_complete_and_private() {
     let (database, server, alex) = set_up().await;
-    let phone = Browser::new(&server, "");
+    let phone = Browser::new(&server, "Alex's phone");
     phone.sign_in("alex", WRONG).await;
     phone.sign_in("my-secret-typed-here", WRONG).await;
     phone.sign_in("not@valid", WRONG).await;
@@ -206,20 +204,21 @@ async fn audit_log_is_complete_and_private() {
     phone.sign_in("alex", WRONG).await;
     database.run("DELETE FROM sign_in_attempts").await;
     phone.sign_in("alex", PASSWORD).await;
-    let page = alex.text("/sign-ins").await;
-    let (_, end) = page.split_once("action=\"/sign-ins/").unwrap();
-    let end = format!("/sign-ins/{}", end.split('"').next().unwrap());
-    alex.post(&end, &[]).await;
-    alex.post("/sign-out", &[]).await;
+    let sign_ins = alex.json("/sign-ins").await;
+    let mut others = sign_ins.as_array().unwrap().iter();
+    let other = others.find(|one| one["current"] == false).unwrap();
+    alex.delete(&format!("/sign-ins/{}", other["id"].as_str().unwrap()))
+        .await;
+    alex.post("/sign-out", Value::Null).await;
     alex.sign_in("alex", PASSWORD).await;
 
     let expected = [
         ["alex", "Set up the server", "", ""],
         ["alex", "Signed in", "", ""],
-        ["Not signed in", "Failed to sign in", "alex", ""],
-        ["Not signed in", "Failed to sign in", "", ""],
-        ["Not signed in", "Failed to sign in", "", ""],
-        ["Not signed in", "Failed to sign in", "alex", ""],
+        ["", "Failed to sign in", "alex", ""],
+        ["", "Failed to sign in", "", ""],
+        ["", "Failed to sign in", "", ""],
+        ["", "Failed to sign in", "alex", ""],
         ["alex", "Signed in", "", ""],
         ["alex", "Signed out another browser", "", ""],
         ["alex", "Signed out", "", ""],
@@ -228,10 +227,9 @@ async fn audit_log_is_complete_and_private() {
     assert_eq!(audit(&alex).await, expected);
 
     let stranger = Browser::new(&server, "");
-    assert_eq!(redirect(&stranger.get("/audit").await), "/sign-in");
+    refused(stranger.get("/audit").await, StatusCode::UNAUTHORIZED).await;
     database.run("UPDATE users SET administrator = false").await;
-    assert_eq!(alex.get("/audit").await.status(), StatusCode::FORBIDDEN);
-    assert!(!alex.text("/").await.contains("/audit"));
+    refused(alex.get("/audit").await, StatusCode::FORBIDDEN).await;
 }
 
 #[tokio::test]
@@ -240,13 +238,22 @@ async fn audit_log_continues_on_older_pages() {
     database
         .run("INSERT INTO audit_events (action) SELECT 'n' || n FROM generate_series(1, 150) n")
         .await;
-    let newest = alex.text("/audit").await;
-    assert!(newest.contains(">n150<") && !newest.contains(">n50<"));
-    let (_, older) = newest.split_once("href=\"/audit?").unwrap();
-    let older = format!("/audit?{}", older.split('"').next().unwrap());
-    let older = alex.text(&older).await;
-    assert!(older.contains(">n50<") && !older.contains(">n51<"));
-    assert!(older.contains("Set up the server") && !older.contains("Older events"));
+    let labels = |page: &Value| -> Vec<String> {
+        let events = page["events"].as_array().unwrap().iter();
+        events
+            .map(|event| event["label"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let newest = alex.json("/audit").await;
+    let shown = labels(&newest);
+    assert_eq!((shown.len(), &*shown[0], &*shown[99]), (100, "n150", "n51"));
+    assert_eq!(newest["more"], true);
+    let older = alex
+        .json(&format!("/audit?before={}", newest["events"][99]["id"]))
+        .await;
+    let shown = labels(&older);
+    assert_eq!((shown.len(), &*shown[0]), (52, "n50"));
+    assert_eq!(older["more"], false);
 }
 
 #[tokio::test]
@@ -277,13 +284,13 @@ async fn refuses_changes_sent_by_other_sites() {
         (vec![], false),
         (vec![("origin", same.as_str())], true),
     ] {
-        let mut request = alex.client.post(format!("{}/sign-out", server.url));
+        let mut request = alex.client.post(format!("{}/api/sign-out", server.url));
         for (name, value) in &headers {
             request = request.header(*name, *value);
         }
         let status = request.send().await.unwrap().status();
         let expected = if allowed {
-            StatusCode::SEE_OTHER
+            StatusCode::NO_CONTENT
         } else {
             StatusCode::FORBIDDEN
         };
@@ -302,8 +309,9 @@ async fn plain_http_works_only_on_this_computer() {
         ("localhost:8080", StatusCode::OK),
         ("[::1]:8080", StatusCode::OK),
     ] {
-        let request = alex.client.get(&server.url).header(header::HOST, host);
-        assert_eq!(request.send().await.unwrap().status(), status, "{host}");
+        let request = alex.client.get(format!("{}/api/status", server.url));
+        let response = request.header(header::HOST, host).send().await.unwrap();
+        assert_eq!(response.status(), status, "{host}");
     }
 }
 
@@ -322,11 +330,40 @@ async fn protects_the_sign_in_cookie() {
         server.wait_for_ready(200).await;
         let path = setup_path(&server).await;
         let browser = Browser::new(&server, "");
-        let done = browser.post(&path, &setup_form("alex", PASSWORD)).await;
-        let cookie = done.headers()[header::SET_COOKIE].to_str().unwrap();
+        let answer = browser.post(&path, choice("alex", PASSWORD)).await;
+        let cookie = cookie(&answer);
         assert!(cookie.starts_with(start), "{cookie}");
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
         assert_eq!(cookie.contains("Secure"), secure, "{cookie}");
         server.stop().await;
     }
+}
+
+#[tokio::test]
+async fn serves_the_web_pages_with_a_strict_policy() {
+    let (_database, server, alex) = set_up().await;
+    let get = async |path: &str| {
+        let request = alex.client.get(format!("{}{path}", server.url));
+        request.send().await.unwrap()
+    };
+    let mut pages = Vec::new();
+    for path in ["/", "/hosts/anything", "/setup/anything"] {
+        let response = get(path).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY].clone();
+        let policy = policy.to_str().unwrap();
+        assert!(policy.contains("script-src 'self';") && policy.contains("frame-ancestors 'none'"));
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+        pages.push(response.text().await.unwrap());
+    }
+    assert!(pages.iter().all(|page| *page == pages[0]));
+
+    let (_, script) = pages[0].split_once("src=\"").unwrap();
+    let script = get(script.split('"').next().unwrap()).await;
+    assert_eq!(script.headers()[header::CONTENT_TYPE], "text/javascript");
+    for missing in ["/assets/missing.js", "/api/missing"] {
+        assert_eq!(get(missing).await.status(), StatusCode::NOT_FOUND);
+    }
+    let private = get("/api/status").await;
+    assert_eq!(private.headers()[header::CACHE_CONTROL], "no-store");
 }

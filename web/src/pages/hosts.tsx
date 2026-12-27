@@ -1,0 +1,530 @@
+import { Anchor, Badge, Button, Divider, Group, NumberInput, Select, Stack, Table, Text } from "@mantine/core"
+import { modals } from "@mantine/modals"
+import { useState } from "react"
+import { Link, useNavigate, useParams } from "react-router"
+
+import {
+  client,
+  type Group as PeopleGroup,
+  type Host,
+  type HostWithMachines,
+  type MachineSettings,
+  type Person,
+  request,
+  type System,
+  SYSTEMS,
+  systemLabel,
+  useApi,
+  useChange,
+} from "../api"
+import {
+  confirm,
+  Empty,
+  Facts,
+  List,
+  Loaded,
+  NameForm,
+  Online,
+  openForm,
+  Page,
+  reveal,
+  Section,
+  Setting,
+  When,
+} from "../parts"
+
+function HostStatus({ host }: { host: Host }) {
+  if (!host.online && host.revoked)
+    return (
+      <Badge variant="light" color="red">
+        Revoked
+      </Badge>
+    )
+  if (!host.online && host.outdated)
+    return (
+      <Badge variant="light" color="yellow">
+        Needs an update
+      </Badge>
+    )
+  if (!host.joined)
+    return (
+      <Badge variant="light" color="gray">
+        Not joined yet
+      </Badge>
+    )
+  return (
+    <Group gap={6}>
+      <Online online={host.online} />
+      {host.draining && <Draining />}
+    </Group>
+  )
+}
+
+const Draining = () => (
+  <Badge variant="light" color="yellow">
+    Draining
+  </Badge>
+)
+
+/** Saves from a dialog, then closes it and refreshes the page behind. */
+async function saveDialog(save: Promise<unknown>) {
+  await save
+  modals.closeAll()
+  await client.invalidateQueries()
+}
+
+export function Hosts() {
+  const hosts = useApi<HostWithMachines[]>("/hosts")
+  const navigate = useNavigate()
+  const add = () =>
+    openForm(
+      "Add a host",
+      <NameForm
+        label="Name"
+        button="Add host"
+        save={async (name) => {
+          const { id } = await request<{ id: string }>("POST", "/hosts", { name })
+          modals.closeAll()
+          navigate(`/hosts/${id}`)
+        }}
+      />,
+    )
+  return (
+    <Page
+      title="Hosts"
+      about="A host is a computer that runs our worker. It offers machines for people to use."
+      action={<Button onClick={add}>Add host</Button>}
+    >
+      <Loaded query={hosts}>
+        {(all) =>
+          all.length === 0 ? (
+            <Empty>No hosts yet. Add the first one to give people somewhere to run work.</Empty>
+          ) : (
+            <List head={["Host", "Status", "Machines"]}>
+              {all.map((host) => (
+                <Table.Tr key={host.id}>
+                  <Table.Td>
+                    <Anchor component={Link} to={`/hosts/${host.id}`}>
+                      {host.name}
+                    </Anchor>
+                  </Table.Td>
+                  <Table.Td>
+                    <HostStatus host={host} />
+                  </Table.Td>
+                  <Table.Td>{host.machines.map((machine) => machine.name).join(", ") || "None yet"}</Table.Td>
+                </Table.Tr>
+              ))}
+            </List>
+          )
+        }
+      </Loaded>
+    </Page>
+  )
+}
+
+export function HostPage() {
+  const { id } = useParams()
+  const host = useApi<HostWithMachines>(`/hosts/${id}`, 3)
+  return <Loaded query={host}>{(host) => <HostDetails host={host} />}</Loaded>
+}
+
+function MachineForm(props: {
+  initial?: { name: string; system: System }
+  button: string
+  save: (machine: { name: string; system: System }) => Promise<unknown>
+}) {
+  const [system, setSystem] = useState<System>(props.initial?.system ?? "linux")
+  return (
+    <NameForm
+      label="Name"
+      description="What people see when they pick a machine, such as “Linux containers”"
+      initial={props.initial?.name}
+      button={props.button}
+      save={(name) => saveDialog(props.save({ name, system }))}
+    >
+      <Select
+        label="System"
+        data={SYSTEMS}
+        value={system}
+        onChange={(value) => setSystem(value as System)}
+        allowDeselect={false}
+      />
+    </NameForm>
+  )
+}
+
+function HostDetails({ host }: { host: HostWithMachines }) {
+  const path = `/hosts/${host.id}`
+  const navigate = useNavigate()
+  const change = useChange((body: { draining?: boolean }) => request("PATCH", path, body))
+  const revoke = useChange(() => request("POST", `${path}/revoke`))
+  const remove = useChange(() => request("DELETE", path), { done: () => navigate("/hosts") })
+  const createCode = useChange(() => request<{ code: string; command: string }>("POST", `${path}/code`), {
+    done: ({ code, command }) =>
+      reveal({
+        title: `Code for ${host.name}`,
+        about: "On the host, run this command and enter the code when it asks. The code works once, for one hour, and won't be shown again.",
+        items: [
+          { label: "Command", value: command },
+          { label: "Code", value: code },
+        ],
+      }),
+  })
+  const stopsAt = host.lastSeenAt && new Date(Date.parse(host.lastSeenAt) + host.outageLimitSeconds * 1000)
+
+  return (
+    <Page
+      title={host.name}
+      up={[{ to: "/hosts", label: "Hosts" }]}
+      action={
+        !host.joined && (
+          <Button onClick={() => createCode.mutate()} loading={createCode.isPending}>
+            Create a code
+          </Button>
+        )
+      }
+      about={!host.joined && "Create a code, then use it on the host to join it to the swarm."}
+    >
+      <Facts
+        facts={[
+          ["Status", <HostStatus host={host} />],
+          ...(host.joined
+            ? ([
+                ["Platform", host.platform],
+                ["Worker version", host.workerVersion],
+              ] as [string, string][])
+            : []),
+          ...(host.joined && !host.online && host.lastSeenAt && stopsAt
+            ? ([
+                ["Last seen", <When at={host.lastSeenAt} />],
+                ["Work stopped by", <When at={stopsAt} />],
+              ] as [string, React.ReactNode][])
+            : []),
+        ]}
+      />
+
+      <Section
+        title="Machines"
+        about="Machines are what people pick to run their work."
+        action={
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() =>
+              openForm(
+                "Add a machine",
+                <MachineForm button="Add machine" save={(machine) => request("POST", `${path}/machines`, machine)} />,
+              )
+            }
+          >
+            Add machine
+          </Button>
+        }
+      >
+        {host.machines.length === 0 ? (
+          <Empty>No machines yet.</Empty>
+        ) : (
+          <List head={["Machine", "System", ""]}>
+            {host.machines.map((machine) => (
+              <Table.Tr key={machine.id}>
+                <Table.Td>
+                  <Anchor component={Link} to={`${path}/machines/${machine.id}`}>
+                    {machine.name}
+                  </Anchor>
+                </Table.Td>
+                <Table.Td>{systemLabel(machine.system)}</Table.Td>
+                <Table.Td ta="right">{machine.draining && <Draining />}</Table.Td>
+              </Table.Tr>
+            ))}
+          </List>
+        )}
+      </Section>
+
+      <Section title="Settings">
+        <Setting title="Name" about={host.name}>
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() =>
+              openForm(
+                "Rename host",
+                <NameForm
+                  label="Name"
+                  button="Rename"
+                  initial={host.name}
+                  save={(name) => saveDialog(request("PATCH", path, { name }))}
+                />,
+              )
+            }
+          >
+            Rename
+          </Button>
+        </Setting>
+        <Divider />
+        <DrainSetting
+          draining={host.draining}
+          about="Prepare for maintenance. Its machines take no new work, and running work can finish."
+          change={(draining) => change.mutate({ draining })}
+        />
+        <Divider />
+        <Setting
+          title={`Outage limit: ${host.outageLimitSeconds} seconds`}
+          about="If this host loses contact with the server, its work keeps running for this long and then stops. A longer limit rides out restarts, but access you remove during an outage can take that long to apply."
+        >
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() => openForm("Outage limit", <OutageLimitForm host={host} />)}
+          >
+            Change
+          </Button>
+        </Setting>
+        {host.joined && (
+          <>
+            <Divider />
+            <Setting
+              title="Join again"
+              about="Use this if the host was reinstalled or lost its key. The current worker stops working once another joins with the new code."
+            >
+              <Button size="xs" variant="default" onClick={() => createCode.mutate()}>
+                Create a new code
+              </Button>
+            </Setting>
+            <Divider />
+            <Setting
+              title="Revoke"
+              about="Use this if the host was lost or stolen. Its machines and their access stay as they are."
+            >
+              <Button
+                size="xs"
+                color="red"
+                variant="light"
+                onClick={() =>
+                  confirm({
+                    title: `Revoke ${host.name}?`,
+                    text: "It is disconnected at once, its work stops, and it can only return with a new code.",
+                    action: "Revoke",
+                    run: revoke.mutate,
+                  })
+                }
+              >
+                Revoke
+              </Button>
+            </Setting>
+          </>
+        )}
+        <Divider />
+        <Setting title="Remove" about="This disconnects the host and removes its machines for everyone.">
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            onClick={() =>
+              confirm({
+                title: `Remove ${host.name}?`,
+                text: host.machines.length
+                  ? `This also removes ${host.machines.map((machine) => machine.name).join(", ")}.`
+                  : "You can add it again later with a new code.",
+                action: "Remove",
+                run: remove.mutate,
+              })
+            }
+          >
+            Remove
+          </Button>
+        </Setting>
+      </Section>
+    </Page>
+  )
+}
+
+function DrainSetting(props: { draining: boolean; about: string; change: (draining: boolean) => void }) {
+  return (
+    <Setting title={props.draining ? "Draining" : "Drain"} about={props.about}>
+      <Button size="xs" variant="default" onClick={() => props.change(!props.draining)}>
+        {props.draining ? "Stop draining" : "Start draining"}
+      </Button>
+    </Setting>
+  )
+}
+
+function OutageLimitForm({ host }: { host: Host }) {
+  const [seconds, setSeconds] = useState<string | number>(host.outageLimitSeconds)
+  const save = useChange(
+    () => request("PATCH", `/hosts/${host.id}`, { outageLimitSeconds: Math.round(Number(seconds)) }),
+    { quiet: true, done: () => modals.closeAll() },
+  )
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack>
+        <NumberInput
+          label="Seconds"
+          value={seconds}
+          onChange={setSeconds}
+          error={save.error?.message}
+          allowDecimal={false}
+          allowNegative={false}
+          data-autofocus
+          required
+        />
+        {Number(seconds) > host.outageLimitSeconds && (
+          <Text size="sm">
+            During an outage, access you remove can take up to {seconds} seconds to apply on this host.
+          </Text>
+        )}
+        <Group justify="flex-end">
+          <Button type="submit" loading={save.isPending}>
+            Save
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
+}
+
+export function MachineSettingsPage() {
+  const { host, id } = useParams()
+  const machine = useApi<MachineSettings>(`/hosts/${host}/machines/${id}`)
+  return <Loaded query={machine}>{(machine) => <MachineDetails machine={machine} />}</Loaded>
+}
+
+function MachineDetails({ machine }: { machine: MachineSettings }) {
+  const { host } = machine
+  const path = `/hosts/${host.id}/machines/${machine.id}`
+  const navigate = useNavigate()
+  const people = useApi<Person[]>("/people")
+  const groups = useApi<PeopleGroup[]>("/groups")
+  const [chosen, setChosen] = useState<string | null>(null)
+  const give = useChange((holder: string) => request("PUT", `${path}/access/${holder}`), {
+    done: () => setChosen(null),
+  })
+  const take = useChange((holder: string) => request("DELETE", `${path}/access/${holder}`))
+  const change = useChange((draining: boolean) => request("PATCH", path, { draining }))
+  const remove = useChange(() => request("DELETE", path), { done: () => navigate(`/hosts/${host.id}`) })
+  const without = (holder: string) => !machine.access.some((grant) => grant.holder === holder)
+  const choices = [
+    {
+      group: "People",
+      items: (people.data ?? [])
+        .map((person) => ({ value: `person-${person.id}`, label: person.username }))
+        .filter((choice) => without(choice.value)),
+    },
+    {
+      group: "Groups",
+      items: (groups.data ?? [])
+        .map((group) => ({ value: `group-${group.id}`, label: group.name }))
+        .filter((choice) => without(choice.value)),
+    },
+  ]
+
+  return (
+    <Page
+      title={machine.name}
+      up={[
+        { to: "/hosts", label: "Hosts" },
+        { to: `/hosts/${host.id}`, label: host.name },
+      ]}
+    >
+      <Facts
+        facts={[
+          ["Host", <HostStatus host={host} />],
+          ["System", systemLabel(machine.system)],
+        ]}
+      />
+
+      <Section title="Who can use it" about="Being an administrator doesn't give access by itself.">
+        {machine.access.length === 0 ? (
+          <Empty>Nobody yet.</Empty>
+        ) : (
+          <List head={["Name", "Type", ""]}>
+            {machine.access.map(({ holder, name }) => (
+              <Table.Tr key={holder}>
+                <Table.Td>{name}</Table.Td>
+                <Table.Td>{holder.startsWith("group") ? "Group" : "Person"}</Table.Td>
+                <Table.Td ta="right">
+                  <Button
+                    size="xs"
+                    variant="default"
+                    aria-label={`Remove ${name}`}
+                    onClick={() => take.mutate(holder)}
+                  >
+                    Remove
+                  </Button>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </List>
+        )}
+        <Group align="end" mt="md">
+          <Select
+            label="Person or group"
+            placeholder="Choose who to add"
+            data={choices}
+            value={chosen}
+            onChange={setChosen}
+            searchable
+            nothingFoundMessage="Nobody else to add"
+            style={{ flex: 1 }}
+          />
+          <Button disabled={!chosen} loading={give.isPending} onClick={() => chosen && give.mutate(chosen)}>
+            Give access
+          </Button>
+        </Group>
+      </Section>
+
+      <Section title="Settings">
+        <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() =>
+              openForm(
+                "Change machine",
+                <MachineForm
+                  initial={machine}
+                  button="Save"
+                  save={(description) => request("PATCH", path, { description })}
+                />,
+              )
+            }
+          >
+            Change
+          </Button>
+        </Setting>
+        <Divider />
+        <DrainSetting
+          draining={machine.draining}
+          about={
+            machine.hostDraining
+              ? "Its whole host is draining, so it already takes no new work."
+              : "Prepare for maintenance. It takes no new work, and running work can finish."
+          }
+          change={(draining) => change.mutate(draining)}
+        />
+        <Divider />
+        <Setting title="Remove" about="Nobody will be able to use this machine.">
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            onClick={() =>
+              confirm({
+                title: `Remove ${machine.name}?`,
+                text: "This removes it for everyone, along with who may use it.",
+                action: "Remove",
+                run: remove.mutate,
+              })
+            }
+          >
+            Remove
+          </Button>
+        </Setting>
+      </Section>
+    </Page>
+  )
+}

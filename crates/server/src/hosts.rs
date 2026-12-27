@@ -28,13 +28,15 @@ pub struct Hosts {
     connected: Connected,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Host {
     pub id: Uuid,
     pub name: String,
     pub joined: bool,
     pub platform: String,
     pub worker_version: String,
+    #[serde(with = "time::serde::rfc3339::option")]
     pub last_seen_at: Option<OffsetDateTime>,
     pub outdated: bool,
     pub draining: bool,
@@ -44,7 +46,8 @@ pub struct Host {
     pub online: bool,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Machine {
     pub id: Uuid,
     pub host_id: Uuid,
@@ -65,7 +68,7 @@ pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining
     FROM machines m JOIN hosts h ON h.id = host_id";
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum System {
     Linux,

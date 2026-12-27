@@ -2,3 +2,7 @@
 !/Cargo.toml
 !/Cargo.lock
 !/crates
+!/web
+/web/node_modules
+/web/dist
+/web/test-results

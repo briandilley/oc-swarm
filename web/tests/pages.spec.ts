@@ -1,0 +1,212 @@
+import { type Browser, expect, type Page, test } from "@playwright/test"
+
+import { Swarm } from "./swarm"
+
+const PASSWORD = "correct horse battery"
+
+// Each test continues where the last one stopped, as two people set up their home.
+test.describe.configure({ mode: "serial" })
+
+let swarm: Swarm
+let alex: Page
+let riley: Page
+const problems: string[] = []
+
+/** Someone's own browser, which reports anything the pages get wrong. */
+async function open(browser: Browser) {
+  const context = await browser.newContext({ baseURL: swarm.url })
+  const page = await context.newPage()
+  page.on("pageerror", (error) => problems.push(error.message))
+  page.on("console", (message) => {
+    // The browser logs every refused request, and some here are meant to be refused.
+    if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) problems.push(message.text())
+  })
+  return page
+}
+
+const dialog = (page: Page) => page.getByRole("dialog")
+/** Presses a button on the page itself, once any dialog has closed. */
+async function press(page: Page, name: string) {
+  await expect(dialog(page)).toHaveCount(0)
+  await page.getByRole("button", { name, exact: true }).click()
+}
+const go = (page: Page, name: string) =>
+  page.getByRole("navigation").getByRole("link", { name, exact: true }).click()
+const heading = (page: Page, name: string) => expect(page.getByRole("heading", { name, level: 1 })).toBeVisible()
+
+/** Fills in and sends the form in the open dialog. */
+async function fill(page: Page, label: string, value: string, button: string) {
+  await dialog(page).getByLabel(label).fill(value)
+  await dialog(page).getByRole("button", { name: button }).click()
+}
+
+async function choosePassword(page: Page, button: string) {
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD)
+  await page.getByLabel("Repeat password").fill(PASSWORD)
+  await press(page, button)
+}
+
+test.beforeAll(async ({ browser }) => {
+  swarm = await Swarm.start()
+  alex = await open(browser)
+  riley = await open(browser)
+})
+
+test.afterAll(() => swarm?.stop())
+
+test.afterEach(() => expect(problems).toEqual([]))
+
+test("Alex sets up the server and signs in", async () => {
+  await alex.goto("/hosts")
+  await heading(alex, "This server isn't set up yet")
+
+  await alex.goto(swarm.setupLink)
+  await alex.getByLabel("Username").fill("alex")
+  await alex.getByLabel("Password", { exact: true }).fill("too short")
+  await alex.getByLabel("Repeat password").fill("too short")
+  await press(alex, "Create administrator")
+  await expect(alex.getByText("Use at least 12 characters.")).toBeVisible()
+  await choosePassword(alex, "Create administrator")
+  await heading(alex, "Your machines")
+
+  await press(alex, "Account: alex")
+  await alex.getByRole("menuitem", { name: "Sign out" }).click()
+  await heading(alex, "Sign in")
+  await alex.getByLabel("Username").fill("alex")
+  await alex.getByLabel("Password", { exact: true }).fill("wrong horse battery")
+  await press(alex, "Sign in")
+  await expect(alex.getByRole("alert")).toHaveText("That username and password don't match.")
+  await alex.getByLabel("Password", { exact: true }).fill(PASSWORD)
+  await press(alex, "Sign in")
+  await heading(alex, "Your machines")
+})
+
+test("Alex joins a host and adds machines", async () => {
+  await go(alex, "Hosts")
+  await press(alex, "Add host")
+  await fill(alex, "Name", "Home server", "Add host")
+  await heading(alex, "Home server")
+  await expect(alex.getByText("Not joined yet")).toBeVisible()
+
+  await press(alex, "Create a code")
+  await expect(dialog(alex).getByText(`swarm-worker join ${swarm.url}`)).toBeVisible()
+  const code = await dialog(alex).locator("pre").last().innerText()
+  await dialog(alex).getByRole("button", { name: "Done" }).click()
+  await swarm.joinHost(code)
+  // Without reloading.
+  await expect(alex.getByText("Online", { exact: true })).toBeVisible({ timeout: 15_000 })
+
+  await press(alex, "Add machine")
+  await fill(alex, "Name", "Linux containers", "Add machine")
+  await expect(alex.getByRole("link", { name: "Linux containers" })).toBeVisible()
+  await press(alex, "Add machine")
+  await fill(alex, "Name", "linux containers", "Add machine")
+  await expect(dialog(alex).getByText("There is already a machine called linux containers.")).toBeVisible()
+  await dialog(alex).getByLabel("Name").fill("Windows VMs")
+  await dialog(alex).getByRole("combobox", { name: "System" }).click()
+  await alex.getByRole("option", { name: "Windows" }).click()
+  await dialog(alex).getByRole("button", { name: "Add machine" }).click()
+  await expect(alex.getByRole("row", { name: "Windows VMs Windows" })).toBeVisible()
+
+  await press(alex, "Change")
+  await fill(alex, "Seconds", "5", "Save")
+  await expect(dialog(alex).getByText("Choose an outage limit between")).toBeVisible()
+  await fill(alex, "Seconds", "300", "Save")
+  await expect(alex.getByText("Outage limit: 300 seconds")).toBeVisible()
+})
+
+test("Alex invites Riley and gives a group access", async () => {
+  await go(alex, "People")
+  await press(alex, "Add person")
+  await fill(alex, "Username", "riley", "Add person")
+  await heading(alex, "riley")
+  await press(alex, "Create a link")
+  const link = await dialog(alex).locator("pre").innerText()
+  await dialog(alex).getByRole("button", { name: "Done" }).click()
+
+  await riley.goto(link)
+  await expect(riley.getByText("You'll sign in as riley.")).toBeVisible()
+  await choosePassword(riley, "Save and sign in")
+  await expect(riley.getByText("Ask an administrator to add you to one.")).toBeVisible()
+  await expect(riley.getByRole("navigation").getByRole("link")).toHaveText(["Machines"])
+
+  await go(alex, "People")
+  await press(alex, "Add group")
+  await fill(alex, "Name", "Family", "Add group")
+  await heading(alex, "Family")
+  await alex.getByRole("combobox", { name: "Person" }).click()
+  await alex.getByRole("option", { name: "riley" }).click()
+  await press(alex, "Add to group")
+  await expect(alex.getByRole("button", { name: "Remove riley" })).toBeVisible()
+
+  await go(alex, "Hosts")
+  await alex.getByRole("link", { name: "Home server" }).click()
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+  await alex.getByRole("combobox", { name: "Person or group" }).click()
+  await alex.getByRole("option", { name: "Family" }).click()
+  await press(alex, "Give access")
+  await expect(alex.getByRole("button", { name: "Remove Family" })).toBeVisible()
+
+  // Riley's open page finds out by itself, and only about this machine.
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await heading(riley, "Linux containers")
+  await riley.goto(new URL(alex.url()).pathname)
+  await heading(riley, "Page not found")
+})
+
+test("draining shows to users, and removing asks first", async () => {
+  await riley.goto("/")
+  await press(alex, "Start draining")
+  await expect(alex.getByRole("button", { name: "Stop draining" })).toBeVisible()
+  await expect(riley.getByText("Draining, no new work")).toBeVisible({ timeout: 10_000 })
+
+  await alex.getByRole("region", { name: "Settings" }).getByRole("button", { name: "Remove" }).click()
+  await dialog(alex).getByRole("button", { name: "Cancel" }).click()
+  await expect(dialog(alex)).toBeHidden()
+  await heading(alex, "Linux containers")
+  await alex.getByRole("region", { name: "Settings" }).getByRole("button", { name: "Remove" }).click()
+  await dialog(alex).getByRole("button", { name: "Remove" }).click()
+  await heading(alex, "Home server")
+  await expect(alex.getByRole("link", { name: "Linux containers" })).toBeHidden()
+  await expect(riley.getByText("You don't have access to any machines yet.")).toBeVisible({ timeout: 10_000 })
+
+  await press(alex, "Revoke")
+  await dialog(alex).getByRole("button", { name: "Revoke" }).click()
+  await expect(alex.getByText("Revoked", { exact: true })).toBeVisible()
+})
+
+test("Alex can't remove the only administrator", async () => {
+  await go(alex, "People")
+  await alex.getByRole("link", { name: "alex", exact: true }).click()
+  await press(alex, "Remove")
+  await dialog(alex).getByRole("button", { name: "Remove" }).click()
+  await expect(alex.getByRole("alert")).toContainText("This is the only administrator who can sign in.")
+  await heading(alex, "alex")
+})
+
+test("every page fits a phone, in light and dark mode", async () => {
+  const pages = ["/", "/hosts", "/people", "/audit", "/sign-ins"]
+  await alex.goto("/hosts")
+  pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
+  await alex.setViewportSize({ width: 375, height: 700 })
+  const backgrounds = new Set<string>()
+  for (const colorScheme of ["light", "dark"] as const) {
+    await alex.emulateMedia({ colorScheme })
+    for (const path of pages) {
+      await alex.goto(path)
+      await expect(alex.getByRole("heading", { level: 1 })).toBeVisible()
+      await expect(alex.getByLabel("Loading")).toHaveCount(0)
+      const overflow = await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      expect(overflow, path).toBeLessThanOrEqual(0)
+      await alex.screenshot({ path: `test-results/${colorScheme}${path.slice(0, 9).replaceAll("/", "-")}.png`, fullPage: true })
+    }
+    backgrounds.add(await alex.evaluate(() => getComputedStyle(document.body).backgroundColor))
+  }
+  expect(backgrounds.size).toBe(2)
+
+  // The menu opens, and closes after choosing a page.
+  await press(alex, "Menu")
+  await go(alex, "People")
+  await heading(alex, "People")
+  await expect(alex.getByRole("navigation").getByRole("link", { name: "Hosts" })).not.toBeInViewport()
+})

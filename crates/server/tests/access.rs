@@ -1,11 +1,12 @@
 mod support;
 
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
     browser::{
-        Browser, PASSWORD, WRONG, audit, create_link, find_link, invite, redirect, set_up,
-        setup_form,
+        Browser, PASSWORD, WRONG, add, add_machine, audit, choice, create_link, done, invite,
+        person, refused, set_access, set_up,
     },
     worker::add_host,
 };
@@ -16,113 +17,81 @@ struct Home {
     server: Server,
     alex: Browser,
     riley: Browser,
-    linux: Machine,
-    windows: Machine,
-}
-
-struct Machine {
-    settings: String,
-    page: String,
-    api: String,
+    riley_path: String,
+    linux: String,
+    windows: String,
 }
 
 impl Home {
     async fn new() -> Self {
         let (database, server, alex) = set_up().await;
-        let riley = invite(&server, &alex, "riley").await;
+        let (riley_path, riley) = invite(&server, &alex, "riley").await;
         let host = add_host(&alex, "Home server").await;
-        let linux = Machine::add(&alex, &host, "Linux containers", "linux").await;
-        let windows = Machine::add(&alex, &host, "Windows VMs", "windows").await;
+        let linux = add_machine(&alex, &host, "Linux containers", "linux").await;
+        let windows = add_machine(&alex, &host, "Windows VMs", "windows").await;
         Self {
             database,
             server,
             alex,
             riley,
+            riley_path,
             linux,
             windows,
         }
     }
-
-    async fn id(&self, table: &str, column: &str, name: &str) -> String {
-        let query = format!("SELECT id::text FROM {table} WHERE {column} = '{name}'");
-        self.database.text(&query).await
-    }
-
-    async fn set_grant(&self, machine: &Machine, holder: &str, granted: bool) {
-        let granted = granted.to_string();
-        let form = [("holder", holder), ("granted", &granted)];
-        let path = format!("{}/access", machine.settings);
-        assert_eq!(
-            redirect(&self.alex.post(&path, &form).await),
-            machine.settings
-        );
-    }
 }
 
-impl Machine {
-    async fn add(alex: &Browser, host: &str, name: &str, system: &str) -> Self {
-        let form = [("name", name), ("system", system)];
-        alex.post(&format!("{host}/machines"), &form).await;
-        let settings = find_link(alex, host, name).await;
-        let id = settings.rsplit('/').next().unwrap();
-        Self {
-            page: format!("/machines/{id}"),
-            api: format!("/api/machines/{id}"),
-            settings,
-        }
-    }
+fn id(path: &str) -> &str {
+    path.rsplit('/').next().unwrap()
 }
 
-async fn sees(browser: &Browser, machine: &Machine) -> bool {
-    let id = machine.page.rsplit('/').next().unwrap();
-    let listed = browser.text("/").await.contains(id);
-    let page = browser.get(&machine.page).await.status();
-    let api = browser.get(&machine.api).await.status();
-    let api_listed = browser.text("/api/machines").await.contains(id);
+/// Whether someone can find and open a machine, given its settings path.
+async fn sees(browser: &Browser, machine: &str) -> bool {
+    let listed = browser
+        .json("/machines")
+        .await
+        .to_string()
+        .contains(id(machine));
+    let opened = browser.get(&format!("/machines/{}", id(machine))).await;
     let expected = if listed {
         StatusCode::OK
     } else {
         StatusCode::NOT_FOUND
     };
-    assert_eq!((page, api, api_listed), (expected, expected, listed));
+    assert_eq!(opened.status(), expected);
     listed
 }
 
 #[tokio::test]
 async fn direct_and_group_access_combine() {
     let home = Home::new().await;
-    let (alex, riley) = (&home.alex, &home.riley);
-    let group = redirect(&alex.post("/groups", &[("name", "Family")]).await).to_owned();
-    let member = async |member: &str| {
-        let form = [("username", "riley"), ("member", member)];
-        alex.post(&format!("{group}/members"), &form).await;
-    };
-    member("true").await;
-    let person = format!("person-{}", home.id("users", "username", "riley").await);
-    let family = format!("group-{}", home.id("groups", "name", "Family").await);
+    let (alex, riley, linux) = (&home.alex, &home.riley, &home.linux);
+    let family = add(alex, "/groups", json!({ "name": "Family" })).await;
+    let membership = format!("{family}/members/{}", id(&home.riley_path));
+    done(alex.put(&membership).await).await;
 
-    assert!(!sees(riley, &home.linux).await);
+    assert!(!sees(riley, linux).await);
     // Alex manages the machine but wasn't given access to it.
-    assert!(!sees(alex, &home.linux).await);
+    assert!(!sees(alex, linux).await);
 
-    home.set_grant(&home.linux, &person, true).await;
-    home.set_grant(&home.linux, &family, true).await;
-    assert!(sees(riley, &home.linux).await);
+    set_access(alex, linux, &home.riley_path, true).await;
+    set_access(alex, linux, &family, true).await;
+    assert!(sees(riley, linux).await);
     assert!(!sees(riley, &home.windows).await);
-    assert!(!sees(alex, &home.linux).await);
+    assert!(!sees(alex, linux).await);
 
     // Either one is enough. Neither needs a new sign-in to take effect.
-    home.set_grant(&home.linux, &person, false).await;
-    assert!(sees(riley, &home.linux).await);
-    member("false").await;
-    assert!(!sees(riley, &home.linux).await);
-    home.set_grant(&home.linux, &person, true).await;
-    assert!(sees(riley, &home.linux).await);
-    member("true").await;
-    home.set_grant(&home.linux, &person, false).await;
-    assert!(sees(riley, &home.linux).await);
-    alex.post(&format!("{group}/remove"), &[]).await;
-    assert!(!sees(riley, &home.linux).await);
+    set_access(alex, linux, &home.riley_path, false).await;
+    assert!(sees(riley, linux).await);
+    done(alex.delete(&membership).await).await;
+    assert!(!sees(riley, linux).await);
+    set_access(alex, linux, &home.riley_path, true).await;
+    assert!(sees(riley, linux).await);
+    done(alex.put(&membership).await).await;
+    set_access(alex, linux, &home.riley_path, false).await;
+    assert!(sees(riley, linux).await);
+    done(alex.delete(&family).await).await;
+    assert!(!sees(riley, linux).await);
 
     let events = audit(alex).await;
     let added = events
@@ -153,40 +122,38 @@ async fn direct_and_group_access_combine() {
 #[tokio::test]
 async fn hidden_machines_look_like_missing_ones() {
     let home = Home::new().await;
-    let missing = "00000000-0000-4000-8000-000000000000";
-    for (real, kind) in [
-        (&home.linux.page, "/machines/"),
-        (&home.linux.api, "/api/machines/"),
+    let mut answers = Vec::new();
+    for id in [
+        id(&home.linux),
+        "00000000-0000-4000-8000-000000000000",
+        "nonsense",
     ] {
-        let mut answers = Vec::new();
-        for path in [real.clone(), format!("{kind}{missing}")] {
-            let response = home.riley.get(&path).await;
-            let mut headers = response.headers().clone();
-            headers.remove("date");
-            answers.push((response.status(), headers, response.text().await.unwrap()));
-        }
-        assert_eq!(answers[0].0, StatusCode::NOT_FOUND);
-        assert_eq!(answers[0], answers[1]);
+        let response = home.riley.get(&format!("/machines/{id}")).await;
+        let mut headers = response.headers().clone();
+        headers.remove("date");
+        answers.push((response.status(), headers, response.text().await.unwrap()));
     }
+    assert_eq!(answers[0].0, StatusCode::NOT_FOUND);
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
+
     let stranger = Browser::new(&home.server, "");
-    let response = stranger.get(&home.linux.api).await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let path = format!("/machines/{}", id(&home.linux));
+    refused(stranger.get(&path).await, StatusCode::UNAUTHORIZED).await;
 }
 
 #[tokio::test]
 async fn sign_in_links_work_once_and_can_be_replaced_or_canceled() {
     let (database, server, alex) = set_up().await;
-    let person = redirect(&alex.post("/people", &[("username", "Riley")]).await).to_owned();
+    let person = add(&alex, "/people", json!({ "username": "Riley" })).await;
     let riley = Browser::new(&server, "");
     // Nobody can sign in before choosing a password.
-    let early = riley.sign_in("riley", "").await;
-    assert_eq!(early.status(), StatusCode::UNAUTHORIZED);
+    refused(riley.sign_in("riley", "").await, StatusCode::UNAUTHORIZED).await;
 
     let works = async |link: &str| riley.get(link).await.status() == StatusCode::OK;
     let replaced = create_link(&alex, &person).await;
     let canceled = create_link(&alex, &person).await;
     assert!(!works(&replaced).await && works(&canceled).await);
-    alex.post(&format!("{person}/link/cancel"), &[]).await;
+    done(alex.delete(&format!("{person}/link")).await).await;
     assert!(!works(&canceled).await);
     let expired = create_link(&alex, &person).await;
     database
@@ -195,152 +162,131 @@ async fn sign_in_links_work_once_and_can_be_replaced_or_canceled() {
     assert!(!works(&expired).await);
 
     let link = create_link(&alex, &person).await;
-    // The username in the form can't redirect the link to someone else.
-    let done = riley.post(&link, &setup_form("alex", PASSWORD)).await;
-    assert_eq!(redirect(&done), "/");
-    assert!(riley.text("/").await.contains("riley"));
+    assert_eq!(riley.json(&link).await["username"], "riley");
+    let short = riley.post(&link, choice("", "too short")).await;
+    refused(short, StatusCode::UNPROCESSABLE_ENTITY).await;
+    // The username that is sent can't redirect the link to someone else.
+    done(riley.post(&link, choice("alex", PASSWORD)).await).await;
+    assert_eq!(riley.json("/status").await["user"]["username"], "riley");
     assert!(!works(&link).await);
-    let again = riley.post(&link, &setup_form("riley", WRONG)).await;
-    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    refused(
+        riley.post(&link, choice("", WRONG)).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
 
     // A new link replaces a forgotten password and ends earlier sign-ins.
     let link = create_link(&alex, &person).await;
     assert!(riley.is_signed_in().await);
     let phone = Browser::new(&server, "");
-    let done = phone.post(&link, &setup_form("riley", WRONG)).await;
-    assert_eq!(redirect(&done), "/");
+    done(phone.post(&link, choice("", WRONG)).await).await;
     assert!(!riley.is_signed_in().await);
-    let old = riley.sign_in("riley", PASSWORD).await;
-    assert_eq!(old.status(), StatusCode::UNAUTHORIZED);
+    refused(
+        riley.sign_in("riley", PASSWORD).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
 
     let events = audit(&alex).await;
     let about_links = events.iter().filter(|event| event[1].contains("link"));
     assert_eq!(about_links.count(), 6);
-    assert!(!server.output().contains(link.rsplit('/').next().unwrap()));
+    assert!(!server.output().contains(id(&link)));
 }
 
 #[tokio::test]
 async fn links_survive_a_server_restart() {
     let (database, server, alex) = set_up().await;
-    let person = redirect(&alex.post("/people", &[("username", "riley")]).await).to_owned();
+    let person = add(&alex, "/people", json!({ "username": "riley" })).await;
     let link = create_link(&alex, &person).await;
     server.stop().await;
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;
     let riley = Browser::new(&server, "");
-    let done = riley.post(&link, &setup_form("riley", PASSWORD)).await;
-    assert_eq!(redirect(&done), "/");
+    done(riley.post(&link, choice("", PASSWORD)).await).await;
 }
 
 #[tokio::test]
 async fn last_administrator_stays() {
     let (database, server, alex) = set_up().await;
-    let page = find_link(&alex, "/people", "alex").await;
-    let role = format!("{page}/administrator");
-    let remove = format!("{page}/remove");
-    let refused = async |response: reqwest::Response| {
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(
-            response
-                .text()
-                .await
-                .unwrap()
-                .contains("only administrator")
-        );
+    let me = person(&alex, "alex").await;
+    let role = |administrator: bool| json!({ "administrator": administrator });
+    let kept = async |response| {
+        let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(reason.contains("only administrator"));
     };
-    refused(alex.post(&role, &[("administrator", "false")]).await).await;
-    refused(alex.post(&remove, &[]).await).await;
+    kept(alex.patch(&me, role(false)).await).await;
+    kept(alex.delete(&me).await).await;
 
     // An administrator who can't sign in yet doesn't count.
-    let invited = redirect(&alex.post("/people", &[("username", "sam")]).await).to_owned();
-    let promote = [("administrator", "true")];
-    alex.post(&format!("{invited}/administrator"), &promote)
-        .await;
-    refused(alex.post(&remove, &[]).await).await;
+    let sam = add(&alex, "/people", json!({ "username": "sam" })).await;
+    done(alex.patch(&sam, role(true)).await).await;
+    kept(alex.delete(&me).await).await;
 
     // Two administrators leaving at once can't both succeed.
-    let riley = invite(&server, &alex, "riley").await;
-    let riley_page = find_link(&alex, "/people", "riley").await;
-    let riley_role = format!("{riley_page}/administrator");
-    alex.post(&riley_role, &promote).await;
-    let demote = [("administrator", "false")];
-    let (one, two) = tokio::join!(alex.post(&role, &demote), riley.post(&riley_role, &demote));
+    let (riley_path, riley) = invite(&server, &alex, "riley").await;
+    done(alex.patch(&riley_path, role(true)).await).await;
+    let (one, two) = tokio::join!(
+        alex.patch(&me, role(false)),
+        riley.patch(&riley_path, role(false))
+    );
     let mut statuses = [one.status().as_u16(), two.status().as_u16()];
     statuses.sort();
-    assert_eq!(statuses, [303, 422]);
-    assert_eq!(
-        database
-            .count("users WHERE administrator AND password_hash IS NOT NULL")
-            .await,
-        "1"
-    );
+    assert_eq!(statuses, [204, 422]);
+    let left = "users WHERE administrator AND password_hash IS NOT NULL";
+    assert_eq!(database.count(left).await, "1");
 }
 
 #[tokio::test]
 async fn removing_someone_ends_their_sign_ins_and_access() {
     let home = Home::new().await;
-    let person = format!("person-{}", home.id("users", "username", "riley").await);
-    home.set_grant(&home.linux, &person, true).await;
-    let page = find_link(&home.alex, "/people", "riley").await;
+    set_access(&home.alex, &home.linux, &home.riley_path, true).await;
     assert!(home.riley.is_signed_in().await);
-    home.alex.post(&format!("{page}/remove"), &[]).await;
+    done(home.alex.delete(&home.riley_path).await).await;
     assert!(!home.riley.is_signed_in().await);
     let back = home.riley.sign_in("riley", PASSWORD).await;
-    assert_eq!(back.status(), StatusCode::UNAUTHORIZED);
+    refused(back, StatusCode::UNAUTHORIZED).await;
     assert_eq!(home.database.count("runner_grants").await, "0");
     // Giving access to someone who no longer exists does nothing.
-    home.set_grant(&home.linux, &person, true).await;
+    set_access(&home.alex, &home.linux, &home.riley_path, true).await;
     assert_eq!(home.database.count("runner_grants").await, "0");
 }
 
 #[tokio::test]
-async fn ordinary_users_cannot_manage_anything() {
+async fn ordinary_users_cannot_manage_anyone() {
     let home = Home::new().await;
-    let host = home.linux.settings.split("/machines").next().unwrap();
-    let alex = find_link(&home.alex, "/people", "alex").await;
-    let riley = find_link(&home.alex, "/people", "riley").await;
-    let group = redirect(&home.alex.post("/groups", &[("name", "Family")]).await).to_owned();
+    let me = person(&home.alex, "alex").await;
+    let group = add(&home.alex, "/groups", json!({ "name": "Family" })).await;
+    let riley = id(&home.riley_path);
     let before = home.database.count("audit_events").await;
-    for path in [
-        "/audit",
-        "/hosts",
-        host,
-        &home.linux.settings,
-        "/people",
-        &alex,
-        &group,
+    for (method, path) in [
+        (Method::GET, "/audit".to_owned()),
+        (Method::GET, "/people".into()),
+        (Method::POST, "/people".into()),
+        (Method::GET, me.clone()),
+        (Method::DELETE, me.clone()),
+        (Method::POST, format!("{me}/link")),
+        (Method::DELETE, format!("{me}/link")),
+        (Method::PATCH, home.riley_path.clone()),
+        (Method::GET, "/groups".into()),
+        (Method::POST, "/groups".into()),
+        (Method::GET, group.clone()),
+        (Method::PATCH, group.clone()),
+        (Method::DELETE, group.clone()),
+        (Method::PUT, format!("{group}/members/{riley}")),
+        (Method::DELETE, format!("{group}/members/{riley}")),
+        (Method::PUT, format!("{}/access/person-{riley}", home.linux)),
+        (
+            Method::DELETE,
+            format!("{}/access/person-{riley}", home.linux),
+        ),
     ] {
-        let status = home.riley.get(path).await.status();
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
-    }
-    let form = [
-        ("name", "Mine"),
-        ("system", "linux"),
-        ("username", "riley"),
-        ("member", "true"),
-        ("administrator", "true"),
-        ("holder", &riley.replace("/people/", "person-")),
-        ("granted", "true"),
-    ];
-    for path in [
-        "/people".into(),
-        format!("{alex}/remove"),
-        format!("{alex}/link"),
-        format!("{alex}/link/cancel"),
-        format!("{riley}/administrator"),
-        "/groups".into(),
-        group.clone(),
-        format!("{group}/members"),
-        format!("{group}/remove"),
-        format!("{host}/code"),
-        home.linux.settings.clone(),
-        format!("{}/access", home.linux.settings),
-        format!("{}/remove", home.linux.settings),
-    ] {
-        let status = home.riley.post(&path, &form).await.status();
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        let body = json!({ "name": "Mine", "username": "mine", "administrator": true });
+        let response = home.riley.send(method, &path, body).await;
+        refused(response, StatusCode::FORBIDDEN).await;
     }
     assert_eq!(home.database.count("audit_events").await, before);
-    let page = home.riley.text("/sign-ins").await;
-    assert!(!page.contains("/hosts") && !page.contains("/people") && !page.contains("Mac OS"));
+    let sign_ins = home.riley.json("/sign-ins").await;
+    assert_eq!(sign_ins.as_array().unwrap().len(), 1);
+    assert!(!sign_ins.to_string().contains("Alex's laptop"));
+    let _: Value = home.riley.json("/status").await;
 }

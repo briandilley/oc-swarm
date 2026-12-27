@@ -34,10 +34,6 @@ impl Password {
         }
     }
 
-    pub fn is_same(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-
     pub async fn hash(self) -> anyhow::Result<String> {
         // The slot moves along, because hashing continues if the browser leaves.
         let slot = SLOTS.acquire().await?;

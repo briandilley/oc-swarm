@@ -1,9 +1,9 @@
-//! A person using the server's pages.
+//! A person using the server the way its web pages do.
 
 use std::time::Duration;
 
-use reqwest::{Client, Response, StatusCode, header, redirect::Policy};
-
+use reqwest::{Client, Method, Response, StatusCode, header, redirect::Policy};
+use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 use super::{Server, TestDatabase};
@@ -11,7 +11,7 @@ use super::{Server, TestDatabase};
 pub const PASSWORD: &str = "correct horse battery";
 pub const WRONG: &str = "wrong horse battery";
 
-/// One person's browser, which keeps its cookies and shows redirects.
+/// One person's browser, which keeps its cookies.
 pub struct Browser {
     pub client: Client,
     pub url: String,
@@ -31,113 +31,90 @@ impl Browser {
         }
     }
 
-    pub async fn get(&self, path: &str) -> Response {
-        let request = self.client.get(format!("{}{path}", self.url));
+    pub async fn send(&self, method: Method, path: &str, body: Value) -> Response {
+        let request = self
+            .client
+            .request(method, format!("{}/api{path}", self.url))
+            .header("sec-fetch-site", "same-origin")
+            .json(&body);
         request.send().await.unwrap()
     }
 
-    pub async fn text(&self, path: &str) -> String {
-        let response = self.get(path).await;
-        assert_eq!(response.status(), StatusCode::OK, "{path}");
-        response.text().await.unwrap()
+    pub async fn get(&self, path: &str) -> Response {
+        let request = self.client.get(format!("{}/api{path}", self.url));
+        request.send().await.unwrap()
     }
 
-    /// Reloads a page until it contains the text.
-    pub async fn wait_for(&self, path: &str, text: &str) -> String {
-        timeout(Duration::from_secs(30), async {
+    pub async fn json(&self, path: &str) -> Value {
+        let response = self.get(path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response.json().await.unwrap()
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> Response {
+        self.send(Method::POST, path, body).await
+    }
+
+    pub async fn patch(&self, path: &str, body: Value) -> Response {
+        self.send(Method::PATCH, path, body).await
+    }
+
+    pub async fn put(&self, path: &str) -> Response {
+        self.send(Method::PUT, path, Value::Null).await
+    }
+
+    pub async fn delete(&self, path: &str) -> Response {
+        self.send(Method::DELETE, path, Value::Null).await
+    }
+
+    /// Reloads something until it is as expected.
+    pub async fn wait_for(&self, path: &str, expected: impl Fn(&Value) -> bool) -> Value {
+        let mut last = Value::Null;
+        let wait = async {
             loop {
-                let page = self.text(path).await;
-                if page.contains(text) {
-                    return page;
+                last = self.json(path).await;
+                if expected(&last) {
+                    return;
                 }
                 sleep(Duration::from_millis(50)).await;
             }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{path} never showed {text:?}"))
+        };
+        let waited = timeout(Duration::from_secs(30), wait).await;
+        assert!(waited.is_ok(), "{path} stayed {last}");
+        last
     }
 
-    pub async fn post(&self, path: &str, form: &[(&str, &str)]) -> Response {
-        let request = self
-            .client
-            .post(format!("{}{path}", self.url))
-            .header("sec-fetch-site", "same-origin")
-            .form(form);
-        request.send().await.unwrap()
+    pub async fn wait_until_online(&self, host: &str, online: bool) -> Value {
+        self.wait_for(host, |host| host["online"] == online).await
     }
 
     pub async fn sign_in(&self, username: &str, password: &str) -> Response {
-        let form = [("username", username), ("password", password)];
-        self.post("/sign-in", &form).await
+        let body = json!({ "username": username, "password": password });
+        self.post("/sign-in", body).await
     }
 
     pub async fn is_signed_in(&self) -> bool {
-        self.get("/").await.status() == StatusCode::OK
+        !self.json("/status").await["user"].is_null()
     }
 }
 
-pub fn setup_form<'a>(username: &'a str, password: &'a str) -> [(&'a str, &'a str); 3] {
-    [
-        ("username", username),
-        ("password", password),
-        ("repeated", password),
-    ]
+/// Checks that a change worked and returns the answer, if any.
+pub async fn done(response: Response) -> Value {
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert!(status.is_success(), "{status}: {text}");
+    serde_json::from_str(&text).unwrap_or_default()
 }
 
-/// Has `administrator` invite someone and returns that person's own browser.
-pub async fn invite(server: &Server, administrator: &Browser, username: &str) -> Browser {
-    let page = redirect(
-        &administrator
-            .post("/people", &[("username", username)])
-            .await,
-    )
-    .to_owned();
-    let link = create_link(administrator, &page).await;
-    let browser = Browser::new(server, "");
-    let done = browser.post(&link, &setup_form(username, PASSWORD)).await;
-    assert_eq!(redirect(&done), "/");
-    browser
+/// Checks that a change was refused and returns the reason.
+pub async fn refused(response: Response, status: StatusCode) -> String {
+    assert_eq!(response.status(), status);
+    let answer: Value = response.json().await.unwrap();
+    answer["error"].as_str().unwrap().to_owned()
 }
 
-/// Adds a machine to a host and returns its settings page's path.
-pub async fn add_machine(administrator: &Browser, host: &str, name: &str, system: &str) -> String {
-    let form = [("name", name), ("system", system)];
-    administrator.post(&format!("{host}/machines"), &form).await;
-    find_link(administrator, host, name).await
-}
-
-/// Gives a person access to a machine, or takes it away.
-pub async fn set_access(administrator: &Browser, machine: &str, username: &str, granted: bool) {
-    let person = find_link(administrator, "/people", username).await;
-    let holder = person.replace("/people/", "person-");
-    let granted = granted.to_string();
-    let form = [("holder", holder.as_str()), ("granted", &granted)];
-    let done = administrator
-        .post(&format!("{machine}/access"), &form)
-        .await;
-    assert_eq!(redirect(&done), machine);
-}
-
-/// Creates a sign-in link and returns its path.
-pub async fn create_link(administrator: &Browser, person: &str) -> String {
-    let page = administrator.post(&format!("{person}/link"), &[]).await;
-    let page = page.text().await.unwrap();
-    let link = &page[page.find("/setup/").expect("no link shown")..];
-    link.split('<').next().unwrap().to_owned()
-}
-
-/// The address of an item listed on a page, found by its name.
-pub async fn find_link(browser: &Browser, page: &str, name: &str) -> String {
-    let text = browser.text(page).await;
-    let (_, text) = text.split_once("<main").unwrap();
-    let before = text.split(&format!("\">{name}</a>")).next().unwrap();
-    assert_ne!(before.len(), text.len(), "{page} doesn't list {name}");
-    before.rsplit("href=\"").next().unwrap().to_owned()
-}
-
-pub fn redirect(response: &Response) -> &str {
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    response.headers()[header::LOCATION].to_str().unwrap()
+pub fn choice(username: &str, password: &str) -> Value {
+    json!({ "username": username, "password": password })
 }
 
 pub async fn setup_path(server: &Server) -> String {
@@ -150,29 +127,87 @@ pub async fn set_up() -> (TestDatabase, Server, Browser) {
     let database = TestDatabase::new().await;
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;
-    let browser = Browser::new(&server, "Firefox/1 (Mac OS X)");
+    let browser = Browser::new(&server, "Alex's laptop");
     let path = setup_path(&server).await;
-    let done = browser.post(&path, &setup_form("Alex", PASSWORD)).await;
-    assert_eq!(redirect(&done), "/");
+    done(browser.post(&path, choice("Alex", PASSWORD)).await).await;
     (database, server, browser)
+}
+
+/// Adds something and returns its path.
+pub async fn add(administrator: &Browser, to: &str, body: Value) -> String {
+    let added = done(administrator.post(to, body).await).await;
+    format!("{to}/{}", added["id"].as_str().unwrap())
+}
+
+/// Invites someone. Returns that person's path and their own browser.
+pub async fn invite(server: &Server, administrator: &Browser, username: &str) -> (String, Browser) {
+    let person = add(administrator, "/people", json!({ "username": username })).await;
+    let link = create_link(administrator, &person).await;
+    let browser = Browser::new(server, username);
+    done(browser.post(&link, choice("", PASSWORD)).await).await;
+    (person, browser)
+}
+
+/// Creates a sign-in link and returns its path.
+pub async fn create_link(administrator: &Browser, person: &str) -> String {
+    let answer = done(
+        administrator
+            .post(&format!("{person}/link"), Value::Null)
+            .await,
+    )
+    .await;
+    let link = answer["link"].as_str().unwrap();
+    link[link.find("/setup/").unwrap()..].to_owned()
+}
+
+/// Adds a machine to a host and returns its settings path.
+pub async fn add_machine(administrator: &Browser, host: &str, name: &str, system: &str) -> String {
+    let body = json!({ "name": name, "system": system });
+    done(administrator.post(&format!("{host}/machines"), body).await).await;
+    let host_now = administrator.json(host).await;
+    let machines = host_now["machines"].as_array().unwrap();
+    let machine = machines.iter().find(|machine| machine["name"] == name);
+    format!(
+        "{host}/machines/{}",
+        machine.unwrap()["id"].as_str().unwrap()
+    )
+}
+
+/// Gives a person or group access to a machine, or takes it away.
+pub async fn set_access(administrator: &Browser, machine: &str, holder: &str, granted: bool) {
+    let holder = holder
+        .replace("/people/", "person-")
+        .replace("/groups/", "group-");
+    let path = format!("{machine}/access/{holder}");
+    let method = if granted { Method::PUT } else { Method::DELETE };
+    done(administrator.send(method, &path, Value::Null).await).await;
+}
+
+/// The path of someone in the list of people.
+pub async fn person(administrator: &Browser, username: &str) -> String {
+    let people = administrator.json("/people").await;
+    let mut people = people.as_array().unwrap().iter();
+    let person = people.find(|person| person["username"] == username);
+    format!("/people/{}", person.unwrap()["id"].as_str().unwrap())
 }
 
 /// The parts of each audit entry that a person reads, oldest first.
 pub async fn audit(browser: &Browser) -> Vec<[String; 4]> {
-    let page = browser.text("/audit").await;
-    let (_, body) = page.split_once("<tbody>").unwrap();
-    let mut entries: Vec<_> = body
-        .split("<tr>")
-        .skip(1)
-        .map(|row| {
-            let cells: Vec<_> = row
-                .split("<td>")
-                .skip(2)
-                .map(|cell| cell.split("</td>").next().unwrap().to_owned())
-                .collect();
-            cells.try_into().unwrap()
+    let page = browser.json("/audit").await;
+    let mut events: Vec<_> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            ["actor", "label", "subject", "detail"]
+                .map(|field| event[field].as_str().unwrap_or_default().to_owned())
         })
         .collect();
-    entries.reverse();
-    entries
+    events.reverse();
+    events
+}
+
+pub fn cookie(response: &Response) -> String {
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    cookie.to_owned()
 }

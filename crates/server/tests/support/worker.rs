@@ -5,6 +5,7 @@ use std::{path::PathBuf, process::Stdio};
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use prost::Message;
+use serde_json::{Value, json};
 use swarm_protocol::{
     PROTOCOL_VERSION, WORKER_PATH, proof,
     v1::{
@@ -89,17 +90,15 @@ pub async fn signal(process: &Child, name: &str) {
     assert!(sent.unwrap().success());
 }
 
-/// Adds a host in web settings and returns its page's path.
+/// Adds a host and returns its path.
 pub async fn add_host(browser: &Browser, name: &str) -> String {
-    let response = browser.post("/hosts", &[("name", name)]).await;
-    super::browser::redirect(&response).to_owned()
+    super::browser::add(browser, "/hosts", json!({ "name": name })).await
 }
 
 pub async fn create_code(browser: &Browser, host: &str) -> String {
-    let page = browser.post(&format!("{host}/code"), &[]).await;
-    let page = page.text().await.unwrap();
-    let code = page.rsplit("<pre>").next().unwrap();
-    code.split("</pre>").next().unwrap().to_owned()
+    let response = browser.post(&format!("{host}/code"), Value::Null).await;
+    let answer = super::browser::done(response).await;
+    answer["code"].as_str().unwrap().to_owned()
 }
 
 /// Adds a host, joins it and starts its worker.
@@ -108,14 +107,14 @@ pub async fn running_host(
     browser: &Browser,
     name: &str,
 ) -> (String, TestHost, Child) {
-    let page = add_host(browser, name).await;
-    let code = create_code(browser, &page).await;
+    let path = add_host(browser, name).await;
+    let code = create_code(browser, &path).await;
     let host = TestHost::new();
     let joined = host.join(&server.url, &code, &[]).await;
     assert!(joined.status.success(), "{joined:?}");
     let worker = host.run();
-    browser.wait_for(&page, "Online").await;
-    (page, host, worker)
+    browser.wait_until_online(&path, true).await;
+    (path, host, worker)
 }
 
 /// Speaks the worker's protocol without following its rules.

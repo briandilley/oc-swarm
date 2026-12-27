@@ -62,7 +62,7 @@ async fn starts_before_its_database_and_recovers_when_it_returns() {
 
     let server = Server::start(&database.url_through(&link.address)).await;
     server.wait_for_ready(503).await;
-    assert_eq!(server.status("/sign-in").await, 503);
+    assert_eq!(server.status("/api/status").await, 503);
     link.up.send(true).unwrap();
     server.wait_for_ready(200).await;
 

@@ -1,0 +1,78 @@
+use std::borrow::Cow;
+
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+
+use crate::hosts::Saved;
+
+/// Why a request failed, in words to show the person who made it.
+pub struct Problem {
+    status: StatusCode,
+    text: Cow<'static, str>,
+}
+
+impl Problem {
+    /// Also used for things the person may not know about.
+    pub const NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "This doesn't exist.");
+    pub const SIGN_IN: Self = Self::new(StatusCode::UNAUTHORIZED, "Sign in first.");
+    pub const NOT_ALLOWED: Self =
+        Self::new(StatusCode::FORBIDDEN, "Only administrators can do this.");
+    pub const OTHER_SITE: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "This request came from another site.",
+    );
+    pub const NEEDS_HTTPS: Self = Self::new(
+        StatusCode::MISDIRECTED_REQUEST,
+        "Without HTTPS, this server can only be used from the computer it runs on.",
+    );
+
+    pub const fn new(status: StatusCode, text: &'static str) -> Self {
+        Self {
+            status,
+            text: Cow::Borrowed(text),
+        }
+    }
+
+    /// Something the person can fix in what they entered.
+    pub fn mistake(text: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            text: text.into(),
+        }
+    }
+
+    pub fn name_taken(kind: &str, name: &str) -> Self {
+        Self::mistake(format!("There is already a {kind} called {name}."))
+    }
+}
+
+impl IntoResponse for Problem {
+    fn into_response(self) -> Response {
+        let body = Json(serde_json::json!({ "error": self.text }));
+        (self.status, body).into_response()
+    }
+}
+
+/// Anything unexpected. The details go to the log and not to the person.
+impl<E: Into<anyhow::Error>> From<E> for Problem {
+    fn from(error: E) -> Self {
+        tracing::error!(error = format!("{:#}", error.into()), "request failed");
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The server can't do that right now. Try again shortly.",
+        )
+    }
+}
+
+impl Saved {
+    pub fn or_problem(self, kind: &str, name: &str) -> Result<StatusCode, Problem> {
+        match self {
+            Self::Done => Ok(StatusCode::NO_CONTENT),
+            Self::Missing => Err(Problem::NOT_FOUND),
+            Self::NameTaken => Err(Problem::name_taken(kind, name)),
+        }
+    }
+}

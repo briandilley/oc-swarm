@@ -1,7 +1,15 @@
 #!/bin/sh
-# Runs every check: formatting, linting and tests. Needs Rust and Docker.
+# Runs every check: formatting, linting and tests. Needs Rust, Node and Docker.
 set -eu
 cd "$(dirname "$0")"
+
+# The server includes the built pages, so they come first.
+(
+  cd web
+  npm ci --no-audit --no-fund --loglevel=error
+  npm run build
+  npx playwright install chromium
+)
 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -22,3 +30,7 @@ done
 # The tests run the programs themselves.
 cargo build --workspace --locked
 cargo test --workspace --locked
+
+docker exec "$postgres" createdb -U postgres pages
+export TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/pages"
+(cd web && npm test)

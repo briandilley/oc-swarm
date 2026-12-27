@@ -1,0 +1,339 @@
+import { Anchor, Badge, Button, Divider, Group, Select, Table } from "@mantine/core"
+import { modals } from "@mantine/modals"
+import { useState } from "react"
+import { Link, useNavigate, useParams } from "react-router"
+
+import { client, type Group as PeopleGroup, type Person, request, useApi, useChange } from "../api"
+import {
+  confirm,
+  Empty,
+  Facts,
+  List,
+  Loaded,
+  NameForm,
+  openForm,
+  Page,
+  reveal,
+  Section,
+  Setting,
+  When,
+} from "../parts"
+
+function PersonStatus({ person }: { person: Person }) {
+  if (person.active)
+    return (
+      <Badge variant="light" color="green">
+        Can sign in
+      </Badge>
+    )
+  return (
+    <Badge variant="light" color="gray">
+      {person.linkExpiresAt ? "Hasn't used their link yet" : "Needs a link"}
+    </Badge>
+  )
+}
+
+export function People() {
+  const people = useApi<Person[]>("/people")
+  const groups = useApi<PeopleGroup[]>("/groups")
+  const navigate = useNavigate()
+  const add = (title: string, label: string, button: string, path: string, body: (name: string) => object) =>
+    openForm(
+      title,
+      <NameForm
+        label={label}
+        button={button}
+        save={async (name) => {
+          const { id } = await request<{ id: string }>("POST", path, body(name))
+          modals.closeAll()
+          navigate(`${path}/${id}`)
+        }}
+      />,
+    )
+  return (
+    <Page
+      title="People"
+      action={
+        <Button onClick={() => add("Add a person", "Username", "Add person", "/people", (username) => ({ username }))}>
+          Add person
+        </Button>
+      }
+    >
+      <Loaded query={people}>
+        {(everyone) => (
+          <List head={["Username", "Status", "Role"]}>
+            {everyone.map((person) => (
+              <Table.Tr key={person.id}>
+                <Table.Td>
+                  <Anchor component={Link} to={`/people/${person.id}`}>
+                    {person.username}
+                  </Anchor>
+                </Table.Td>
+                <Table.Td>
+                  <PersonStatus person={person} />
+                </Table.Td>
+                <Table.Td>{person.administrator && "Administrator"}</Table.Td>
+              </Table.Tr>
+            ))}
+          </List>
+        )}
+      </Loaded>
+      <Section
+        title="Groups"
+        about="Give a group access to a machine, and everyone in it can use it."
+        action={
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() => add("Add a group", "Name", "Add group", "/groups", (name) => ({ name }))}
+          >
+            Add group
+          </Button>
+        }
+      >
+        <Loaded query={groups}>
+          {(all) =>
+            all.length === 0 ? (
+              <Empty>No groups yet.</Empty>
+            ) : (
+              <List head={["Group", "Members"]}>
+                {all.map((group) => (
+                  <Table.Tr key={group.id}>
+                    <Table.Td>
+                      <Anchor component={Link} to={`/groups/${group.id}`}>
+                        {group.name}
+                      </Anchor>
+                    </Table.Td>
+                    <Table.Td>{group.members.map((member) => member.username).join(", ") || "Nobody yet"}</Table.Td>
+                  </Table.Tr>
+                ))}
+              </List>
+            )
+          }
+        </Loaded>
+      </Section>
+    </Page>
+  )
+}
+
+export function PersonPage() {
+  const person = useApi<Person>(`/people/${useParams().id}`)
+  return <Loaded query={person}>{(person) => <PersonDetails person={person} />}</Loaded>
+}
+
+function PersonDetails({ person }: { person: Person }) {
+  const path = `/people/${person.id}`
+  const navigate = useNavigate()
+  const groups = useApi<PeopleGroup[]>("/groups")
+  const theirs = (groups.data ?? []).filter((group) => group.members.some((member) => member.id === person.id))
+  const createLink = useChange(() => request<{ link: string }>("POST", `${path}/link`), {
+    done: ({ link }) =>
+      reveal({
+        title: `Link for ${person.username}`,
+        about: `Send this link to ${person.username} privately. Anyone who has it can sign in as them. It works once, for three days, and won't be shown again.`,
+        items: [{ label: "Link", value: link }],
+      }),
+  })
+  const cancelLink = useChange(() => request("DELETE", `${path}/link`))
+  const setAdministrator = useChange((administrator: boolean) => request("PATCH", path, { administrator }))
+  const remove = useChange(() => request("DELETE", path), { done: () => navigate("/people") })
+
+  let aboutLink
+  if (person.linkExpiresAt)
+    aboutLink = (
+      <>
+        A link is waiting to be used. It expires <When at={person.linkExpiresAt} />.
+      </>
+    )
+  else if (person.active)
+    aboutLink = "Create one if they forgot their password. The current password works until they use it."
+  else aboutLink = "They need a link to choose a password and sign in."
+
+  return (
+    <Page title={person.username} up={[{ to: "/people", label: "People" }]}>
+      <Facts
+        facts={[
+          ["Status", <PersonStatus person={person} />],
+          ["Role", person.administrator ? "Administrator" : "User"],
+          [
+            "Groups",
+            theirs.length === 0
+              ? "None"
+              : theirs.map((group, n) => (
+                  <span key={group.id}>
+                    {n > 0 && ", "}
+                    <Anchor component={Link} to={`/groups/${group.id}`} size="sm">
+                      {group.name}
+                    </Anchor>
+                  </span>
+                )),
+          ],
+        ]}
+      />
+      <Section title="Settings">
+        <Setting title="Sign-in link" about={aboutLink}>
+          <Group gap="xs">
+            {person.linkExpiresAt && (
+              <Button size="xs" variant="default" onClick={() => cancelLink.mutate()}>
+                Cancel link
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant={person.active || person.linkExpiresAt ? "default" : "filled"}
+              loading={createLink.isPending}
+              onClick={() => createLink.mutate()}
+            >
+              {person.linkExpiresAt ? "Replace link" : "Create a link"}
+            </Button>
+          </Group>
+        </Setting>
+        <Divider />
+        <Setting
+          title="Administrator role"
+          about="Administrators manage people, hosts and machines, and can read the audit log. The role doesn't let them use a machine."
+        >
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() =>
+              confirm({
+                title: person.administrator
+                  ? `Take the administrator role from ${person.username}?`
+                  : `Make ${person.username} an administrator?`,
+                text: person.administrator
+                  ? "They keep their account and their access to machines."
+                  : "They will be able to manage everyone, including you.",
+                action: person.administrator ? "Take the role away" : "Make administrator",
+                run: () => setAdministrator.mutate(!person.administrator),
+              })
+            }
+          >
+            {person.administrator ? "Take away" : "Make administrator"}
+          </Button>
+        </Setting>
+        <Divider />
+        <Setting title="Remove" about="This signs them out everywhere and removes their access.">
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            onClick={() =>
+              confirm({
+                title: `Remove ${person.username}?`,
+                text: "This can't be undone. You can invite them again, but their access starts from nothing.",
+                action: "Remove",
+                run: remove.mutate,
+              })
+            }
+          >
+            Remove
+          </Button>
+        </Setting>
+      </Section>
+    </Page>
+  )
+}
+
+export function GroupPage() {
+  const group = useApi<PeopleGroup>(`/groups/${useParams().id}`)
+  return <Loaded query={group}>{(group) => <GroupDetails group={group} />}</Loaded>
+}
+
+function GroupDetails({ group }: { group: PeopleGroup }) {
+  const path = `/groups/${group.id}`
+  const navigate = useNavigate()
+  const people = useApi<Person[]>("/people")
+  const [chosen, setChosen] = useState<string | null>(null)
+  const add = useChange((id: string) => request("PUT", `${path}/members/${id}`), { done: () => setChosen(null) })
+  const take = useChange((id: string) => request("DELETE", `${path}/members/${id}`))
+  const remove = useChange(() => request("DELETE", path), { done: () => navigate("/people") })
+  const others = (people.data ?? [])
+    .filter((person) => !group.members.some((member) => member.id === person.id))
+    .map((person) => ({ value: person.id, label: person.username }))
+  return (
+    <Page title={group.name} up={[{ to: "/people", label: "People" }]}>
+      <Section title="Members">
+        {group.members.length === 0 ? (
+          <Empty>Nobody yet.</Empty>
+        ) : (
+          <List head={["Username", ""]}>
+            {group.members.map((member) => (
+              <Table.Tr key={member.id}>
+                <Table.Td>{member.username}</Table.Td>
+                <Table.Td ta="right">
+                  <Button
+                    size="xs"
+                    variant="default"
+                    aria-label={`Remove ${member.username}`}
+                    onClick={() => take.mutate(member.id)}
+                  >
+                    Remove
+                  </Button>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </List>
+        )}
+        <Group align="end" mt="md">
+          <Select
+            label="Person"
+            placeholder="Choose who to add"
+            data={others}
+            value={chosen}
+            onChange={setChosen}
+            searchable
+            nothingFoundMessage="Nobody else to add"
+            style={{ flex: 1 }}
+          />
+          <Button disabled={!chosen} loading={add.isPending} onClick={() => chosen && add.mutate(chosen)}>
+            Add to group
+          </Button>
+        </Group>
+      </Section>
+      <Section title="Settings">
+        <Setting title="Name" about={group.name}>
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() =>
+              openForm(
+                "Rename group",
+                <NameForm
+                  label="Name"
+                  button="Rename"
+                  initial={group.name}
+                  save={async (name) => {
+                    await request("PATCH", path, { name })
+                    modals.closeAll()
+                    await client.invalidateQueries()
+                  }}
+                />,
+              )
+            }
+          >
+            Rename
+          </Button>
+        </Setting>
+        <Divider />
+        <Setting title="Remove" about="Members lose any access they only have through this group.">
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            onClick={() =>
+              confirm({
+                title: `Remove ${group.name}?`,
+                text: "Members lose any access they only have through this group.",
+                action: "Remove",
+                run: remove.mutate,
+              })
+            }
+          >
+            Remove
+          </Button>
+        </Setting>
+      </Section>
+    </Page>
+  )
+}

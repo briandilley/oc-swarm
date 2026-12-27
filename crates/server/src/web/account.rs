@@ -1,0 +1,251 @@
+//! Signing in, and what people can see of their own account.
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::IntoResponse,
+    routing::{delete, get, post},
+};
+use axum_extra::extract::cookie::CookieJar;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{
+    App, Cookies, Problem,
+    request::{Administrator, Body, Ids},
+};
+use crate::{
+    audit::{self, Event},
+    database::Database,
+    identity::{Attempt, Identity, Invited, SetUp, SignInSummary, SignedIn, parse_username},
+    password::Password,
+    token::Token,
+};
+
+pub const USERNAME_RULES: &str =
+    "Start the username with a letter, and use only letters, numbers and hyphens, up to 32.";
+const LINK_INVALID: Problem = Problem::new(
+    StatusCode::NOT_FOUND,
+    "This link is wrong, already used or too old. If you've used it, sign in. Otherwise, ask an \
+     administrator for a new one. If the server isn't set up yet, restart it to print another.",
+);
+
+pub fn router() -> Router<App> {
+    Router::new()
+        .route("/status", get(status))
+        .route("/setup/{link}", get(invited).post(set_up))
+        .route("/sign-in", post(sign_in))
+        .route("/sign-out", post(sign_out))
+        .route("/sign-ins", get(sign_ins))
+        .route("/sign-ins/{id}", delete(end_sign_in))
+        .route("/audit", get(audit_log))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    /// Whether an administrator exists yet.
+    set_up: bool,
+    user: Option<User>,
+}
+
+#[derive(Serialize)]
+struct User {
+    username: String,
+    administrator: bool,
+}
+
+async fn status(
+    State(identity): State<Identity>,
+    signed_in: Result<SignedIn, Problem>,
+) -> Result<Json<Status>, Problem> {
+    Ok(Json(Status {
+        set_up: identity.is_set_up().await?,
+        user: signed_in.ok().map(|signed_in| User {
+            username: signed_in.username,
+            administrator: signed_in.administrator,
+        }),
+    }))
+}
+
+#[derive(Serialize)]
+struct Invitation {
+    /// Missing for the first administrator, who chooses one.
+    username: Option<String>,
+}
+
+async fn invited(
+    State(identity): State<Identity>,
+    Path(link): Path<String>,
+) -> Result<Json<Invitation>, Problem> {
+    let invited = identity.invited(&Token::received(&link)).await?;
+    let username = match invited.ok_or(LINK_INVALID)? {
+        Invited::FirstAdministrator => None,
+        Invited::Person(username) => Some(username),
+    };
+    Ok(Json(Invitation { username }))
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+    /// Only the first administrator chooses one.
+    #[serde(default)]
+    username: String,
+    password: Password,
+}
+
+async fn set_up(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    Path(link): Path<String>,
+    headers: HeaderMap,
+    Body(chosen): Body<Chosen>,
+) -> Result<(CookieJar, StatusCode), Problem> {
+    let link = Token::received(&link);
+    // Checked again later. This keeps strangers from making us hash passwords.
+    let invited = identity.invited(&link).await?.ok_or(LINK_INVALID)?;
+    if let Some(mistake) = chosen.password.problem() {
+        return Err(Problem::mistake(mistake));
+    }
+    let user_agent = user_agent(&headers);
+    let token = match invited {
+        Invited::Person(_) => identity
+            .choose_password(&link, chosen.password, &user_agent)
+            .await?
+            .ok_or(LINK_INVALID)?,
+        Invited::FirstAdministrator => {
+            let username =
+                parse_username(&chosen.username).ok_or(Problem::mistake(USERNAME_RULES))?;
+            match identity
+                .set_up(&link, &username, chosen.password, &user_agent)
+                .await?
+            {
+                SetUp::Done(token) => token,
+                SetUp::LinkInvalid => return Err(LINK_INVALID),
+                SetUp::UsernameTaken => {
+                    return Err(Problem::mistake("That username is taken."));
+                }
+            }
+        }
+    };
+    Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT))
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    username: String,
+    password: Password,
+}
+
+async fn sign_in(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    headers: HeaderMap,
+    Body(credentials): Body<Credentials>,
+) -> Result<(CookieJar, StatusCode), Problem> {
+    let attempt = match parse_username(&credentials.username) {
+        Some(username) => {
+            identity
+                .sign_in(&username, credentials.password, &user_agent(&headers))
+                .await?
+        }
+        None => {
+            identity.record_failure("").await?;
+            Attempt::Wrong
+        }
+    };
+    match attempt {
+        Attempt::Done(token) => Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT)),
+        Attempt::Wrong => Err(Problem::new(
+            StatusCode::UNAUTHORIZED,
+            "That username and password don't match.",
+        )),
+        Attempt::TooManyAttempts => Err(Problem::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many attempts. Wait a minute, then try again.",
+        )),
+    }
+}
+
+fn user_agent(headers: &HeaderMap) -> String {
+    let text = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    text.chars().take(300).collect()
+}
+
+async fn sign_out(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    by: SignedIn,
+) -> Result<impl IntoResponse, Problem> {
+    identity.end_sign_in(&by, by.id).await?;
+    Ok((cookies.signed_out(), StatusCode::NO_CONTENT))
+}
+
+#[derive(Serialize)]
+struct SignInView {
+    /// The browser asking.
+    current: bool,
+    #[serde(flatten)]
+    summary: SignInSummary,
+}
+
+async fn sign_ins(
+    State(identity): State<Identity>,
+    by: SignedIn,
+) -> Result<Json<Vec<SignInView>>, Problem> {
+    let all = identity.sign_ins(&by).await?;
+    let view = |summary: SignInSummary| SignInView {
+        current: summary.id == by.id,
+        summary,
+    };
+    Ok(Json(all.into_iter().map(view).collect()))
+}
+
+async fn end_sign_in(
+    State(identity): State<Identity>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    identity.end_sign_in(&by, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Older {
+    before: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct AuditPage {
+    events: Vec<EventView>,
+    more: bool,
+}
+
+#[derive(Serialize)]
+struct EventView {
+    label: String,
+    #[serde(flatten)]
+    event: Event,
+}
+
+async fn audit_log(
+    State(database): State<Database>,
+    Administrator(_): Administrator,
+    Query(older): Query<Older>,
+) -> Result<Json<AuditPage>, Problem> {
+    let mut events = audit::list(&database.pool, older.before).await?;
+    let more = events.len() > audit::PAGE_SIZE;
+    events.truncate(audit::PAGE_SIZE);
+    let view = |event: Event| EventView {
+        label: event.label().to_owned(),
+        event,
+    };
+    Ok(Json(AuditPage {
+        events: events.into_iter().map(view).collect(),
+        more,
+    }))
+}
