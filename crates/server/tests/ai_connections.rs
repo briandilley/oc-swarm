@@ -137,6 +137,15 @@ async fn the_server_needs_its_own_encryption_key() {
              SELECT gen_random_uuid(), id, 'Work', 'openai', '' FROM riley",
         )
         .await;
+    // One that ended while an agent used it.
+    database
+        .run(
+            "WITH host AS (INSERT INTO hosts (name) VALUES ('Tower') RETURNING id),
+             agent AS (INSERT INTO agents (host_id, owner_id, backend)
+                 SELECT host.id, users.id, 'docker' FROM host, users RETURNING id, owner_id)
+             INSERT INTO ended_ai_keys SELECT gen_random_uuid(), id, owner_id, '' FROM agent",
+        )
+        .await;
 
     fails(with_key(&other), "--replace-encryption-key").await;
     assert_eq!(database.count("ai_connections").await, "1");
@@ -153,6 +162,7 @@ async fn the_server_needs_its_own_encryption_key() {
         .unwrap();
     assert!(replaced.status.success(), "{replaced:?}");
     assert_eq!(database.count("ai_connections").await, "0");
+    assert_eq!(database.count("ended_ai_keys").await, "0");
     let server = Server::run(with_key(&other)).await;
     server.wait_for_ready(200).await;
     server.stop().await;

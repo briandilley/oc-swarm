@@ -100,9 +100,13 @@ impl Vault {
             .bind(self.encrypt(&Secret::new(CHECK), CHECK)?)
             .execute(&mut *change)
             .await?;
-        sqlx::query("DELETE FROM ai_connections WHERE api_key IS NOT NULL")
-            .execute(&mut *change)
-            .await?;
+        // Reading any that stayed would fail, and with it all of that person's agents.
+        for query in [
+            "DELETE FROM ai_connections WHERE api_key IS NOT NULL",
+            "DELETE FROM ended_ai_keys",
+        ] {
+            sqlx::query(query).execute(&mut *change).await?;
+        }
         Entry::new(Action::EncryptionKeyReplaced)
             .detail("All saved AI connections were deleted")
             .record(&mut *change)
