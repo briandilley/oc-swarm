@@ -7,7 +7,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -67,6 +67,18 @@ struct Inner {
     /// Whoever uses or changes the login of a connection takes a turn. Each of them can get a
     /// new one, which ends the one before.
     turns: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    /// What the server clones right now in sandboxes that have no connection, by the secret
+    /// that this one attempt has.
+    cloning: Mutex<HashMap<String, Cloning>>,
+}
+
+#[derive(Clone)]
+struct Cloning {
+    /// Of the login that only this attempt gets.
+    id: Uuid,
+    sandbox: Uuid,
+    /// Whose it is at GitHub, and what it is called there.
+    repository: (String, String),
 }
 
 /// A connection as its owner sees it.
@@ -178,6 +190,7 @@ impl GitConnections {
             github: GitHub::new()?,
             addresses,
             turns: Mutex::default(),
+            cloning: Mutex::default(),
         })))
     }
 
@@ -515,14 +528,28 @@ impl GitConnections {
         .bind(GITHUB)
         .fetch_optional(&self.0.pool)
         .await?;
-        let Some(connection) = connection else {
+        let current = if let Some(connection) = connection {
+            self.0.clone().current(connection, Some(sandbox)).await?
+        } else if self.0.what_clones(sandbox, &request.clone).is_some() {
+            let connection: Option<Uuid> = sqlx::query_scalar(FOR_CLONE)
+                .bind(sandbox)
+                .bind(host)
+                .bind(GITHUB)
+                .fetch_optional(&self.0.pool)
+                .await?;
+            let Some(connection) = connection else {
+                return Ok(nothing);
+            };
+            let attempt = request.clone.clone();
+            let login = self.0.clone().clone_login(connection, sandbox, attempt);
+            login.await?
+        } else {
             return Ok(nothing);
         };
         let problem = |problem: &str| v1::Login {
             problem: problem.into(),
             ..Default::default()
         };
-        let current = self.0.clone().current(connection, Some(sandbox)).await?;
         Ok(match current {
             Some(Current::Login(login, ends_at)) => v1::Login {
                 username: github::USERNAME.into(),
@@ -533,6 +560,64 @@ impl GitConnections {
             Some(Current::SignedOut) => problem(SIGN_IN_AGAIN),
             Some(Current::Unclear) => problem(NOT_ANSWERING),
             None => nothing,
+        })
+    }
+
+    /// Lets a sandbox that has no connection get a login for one attempt to clone a repository,
+    /// for as long as the result lives. It is only for that, and can only read. Nothing from the
+    /// repository may run there meanwhile. Nothing if the address can't be one at GitHub.
+    pub fn for_clone(&self, attempt: &str, sandbox: Uuid, address: &Url) -> Option<CloneLogin> {
+        let mut parts = address.path().trim_matches('/').split('/');
+        let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+            return None;
+        };
+        let name = name.strip_suffix(".git").unwrap_or(name);
+        let id = Uuid::new_v4();
+        let cloning = Cloning {
+            id,
+            sandbox,
+            repository: (owner.into(), name.into()),
+        };
+        self.0.cloning().insert(attempt.into(), cloning);
+        Some(CloneLogin {
+            git: self.0.clone(),
+            attempt: attempt.into(),
+            id,
+        })
+    }
+
+    /// What to tell someone if GitHub didn't let their sandbox clone a repository.
+    pub async fn why_refused(&self, owner: Uuid, sandbox: Uuid) -> sqlx::Result<&'static str> {
+        let found: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT s.personal, coalesce((SELECT allowed FROM git_choices
+                     WHERE connection_id = c.id AND sandbox_id = s.id), NOT s.personal OR c.personal)
+             FROM git_connections c JOIN sandboxes s ON s.owner_id = c.owner_id
+             WHERE c.owner_id = $1 AND s.id = $2 AND provider = $3 AND account IS NOT NULL",
+        )
+        .bind(owner)
+        .bind(sandbox)
+        .bind(GITHUB)
+        .fetch_optional(&self.0.pool)
+        .await?;
+        Ok(match found {
+            Some((_, true)) => {
+                "Your GitHub connection doesn't reach a repository at this address. Check the \
+                 address, or let the connection reach it on the page \"Git connections\". Then try \
+                 again."
+            }
+            Some((false, false)) => {
+                "There is no public repository at this address, and you turned off GitHub for this \
+                 sandbox. If the repository is private, turn it on again on the page \"Git \
+                 connections\". Then try again."
+            }
+            Some((true, false)) => {
+                "There is no public repository at this address. If it is private, turn on GitHub \
+                 for this sandbox on the page \"Git connections\". Then try again."
+            }
+            None => {
+                "There is no public repository at this address. If it is private, connect GitHub on \
+                 the page \"Git connections\". Then try again."
+            }
         })
     }
 
@@ -587,7 +672,148 @@ enum Step {
     Allow { connection: Uuid, verifier: Token },
 }
 
+/// Ends what [`GitConnections::for_clone`] allowed.
+pub struct CloneLogin {
+    git: Arc<Inner>,
+    attempt: String,
+    id: Uuid,
+}
+
+impl Drop for CloneLogin {
+    fn drop(&mut self) {
+        // The server soon notices that the login is still there.
+        self.git.cloning().remove(&self.attempt);
+    }
+}
+
+impl CloneLogin {
+    /// Also ends the login itself, unless GitHub isn't answering, before anything from the
+    /// repository runs. Nobody else has it, so this disturbs nobody.
+    pub async fn end(self) -> anyhow::Result<()> {
+        let (git, id) = (self.git.clone(), self.id);
+        drop(self);
+        git.end_clone_login(id).await?;
+        Ok(())
+    }
+}
+
 impl Inner {
+    fn cloning(&self) -> MutexGuard<'_, HashMap<String, Cloning>> {
+        self.cloning.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn what_clones(&self, sandbox: Uuid, attempt: &str) -> Option<Cloning> {
+        let cloning = self.cloning().get(attempt).cloned();
+        cloning.filter(|one| one.sandbox == sandbox)
+    }
+
+    /// The login for one attempt to clone a repository. Nothing if the connection doesn't reach
+    /// it, or if the attempt is over.
+    async fn clone_login(
+        self: Arc<Self>,
+        connection: Uuid,
+        sandbox: Uuid,
+        attempt: String,
+    ) -> anyhow::Result<Option<Current>> {
+        // Goes on if whoever asked leaves, or the server couldn't end a new login.
+        let work = async move {
+            let _turn = self.turn(connection).await;
+            let Some(cloning) = self.what_clones(sandbox, &attempt) else {
+                return Ok(None);
+            };
+            let given: Option<(Vec<u8>, OffsetDateTime)> =
+                sqlx::query_as("SELECT access_token, ends_at FROM git_clone_logins WHERE id = $1")
+                    .bind(cloning.id)
+                    .fetch_optional(&self.pool)
+                    .await?;
+            if let Some((login, ends_at)) = given {
+                let login = self.vault.decrypt(&login, &clone_login(cloning.id))?;
+                return Ok(Some(Current::Login(login, ends_at)));
+            }
+            let whole = match self.refresh(connection, false).await? {
+                Current::Login(login, _) => login,
+                other => return Ok(Some(other)),
+            };
+            let credentials = self.credentials_of(connection).await?;
+            let Some(credentials) = credentials else {
+                return Ok(None);
+            };
+            let (owner, name) = &cloning.repository;
+            let narrowed = self.github.narrow(&credentials, &whole, owner, name);
+            let login = match narrowed.await {
+                Ok(login) => login,
+                Err(Failure::Refused) => return Ok(None),
+                Err(Failure::Unclear) => return Ok(Some(Current::Unclear)),
+            };
+            let save = async {
+                let secret = self.vault.encrypt(&login, &clone_login(cloning.id))?;
+                let ends_at: OffsetDateTime = sqlx::query_scalar(
+                    "INSERT INTO git_clone_logins (id, connection_id, access_token)
+                     VALUES ($1, $2, $3) RETURNING ends_at",
+                )
+                .bind(cloning.id)
+                .bind(connection)
+                .bind(secret)
+                .fetch_one(&self.pool)
+                .await?;
+                anyhow::Ok(ends_at)
+            };
+            let ends_at = match save.await {
+                Ok(ends_at) => ends_at,
+                Err(error) => {
+                    // Such as when its owner just disconnected. Nobody would end it later.
+                    let _ = self.github.end_one(&credentials, &login).await;
+                    return Err(error);
+                }
+            };
+            // Otherwise the server soon notices.
+            let still = self.what_clones(sandbox, &attempt).is_some();
+            Ok(still.then_some(Current::Login(login, ends_at)))
+        };
+        tokio::spawn(work).await?
+    }
+
+    /// Returns whether it has ended at GitHub.
+    async fn end_clone_login(&self, id: Uuid) -> anyhow::Result<bool> {
+        let found: Option<(Uuid, Vec<u8>)> = sqlx::query_as(
+            "SELECT connection_id, access_token FROM git_clone_logins WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((connection, login)) = found else {
+            return Ok(true);
+        };
+        let Some(credentials) = self.credentials_of(connection).await? else {
+            return Ok(true);
+        };
+        let login = self.vault.decrypt(&login, &clone_login(id))?;
+        if let Err(Failure::Unclear) = self.github.end_one(&credentials, &login).await {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM git_clone_logins WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(true)
+    }
+
+    async fn credentials_of(&self, connection: Uuid) -> anyhow::Result<Option<Credentials>> {
+        let found: Option<(Uuid, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT owner_id, client_id, client_secret FROM git_connections WHERE id = $1",
+        )
+        .bind(connection)
+        .fetch_optional(&self.pool)
+        .await?;
+        let read = |(owner, id, secret): (Uuid, String, Vec<u8>)| {
+            let secret = self
+                .vault
+                .decrypt(&secret, &client_secret(connection, owner))?;
+            Ok(Credentials { id, secret })
+        };
+        found.map(read).transpose()
+    }
+
     async fn turn(&self, id: Uuid) -> OwnedMutexGuard<()> {
         let turn = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
@@ -796,8 +1022,8 @@ impl Inner {
     }
 
     /// The login of a connection, with a new one if it is too old. It is for the owner
-    /// themselves, or for a sandbox, if that may still have it. Nothing if it may not, or if
-    /// there is no such connection any more.
+    /// themselves, or for a sandbox, if that may still have it. Nothing if it may not, or if there
+    /// is no such connection any more.
     async fn current(
         self: Arc<Self>,
         id: Uuid,
@@ -817,8 +1043,9 @@ impl Inner {
                 .await?;
             let given = sqlx::query(
                 "INSERT INTO git_given (connection_id, sandbox_id)
-                 SELECT connection_id, sandbox_id FROM git_access
-                 WHERE connection_id = $1 AND sandbox_id = $2
+                 SELECT c.id, $2 FROM git_connections c
+                 WHERE id = $1 AND EXISTS (SELECT 1 FROM git_access
+                     WHERE connection_id = $1 AND sandbox_id = $2)
                  ON CONFLICT (connection_id, sandbox_id)
                      DO UPDATE SET sandbox_id = excluded.sandbox_id",
             )
@@ -991,6 +1218,15 @@ impl Inner {
         let due: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
             .fetch_all(&self.pool)
             .await?;
+        // From clones that are over, maybe since before the server started.
+        let cloning: Vec<Uuid> = self.cloning().values().map(|one| one.id).collect();
+        let cloned: Vec<Uuid> = sqlx::query_scalar(
+            "WITH old AS (DELETE FROM git_clone_logins WHERE ends_at < now())
+             SELECT id FROM git_clone_logins WHERE ends_at >= now() AND id <> ALL ($1)",
+        )
+        .bind(cloning)
+        .fetch_all(&self.pool)
+        .await?;
         let ended: Vec<Uuid> =
             sqlx::query_scalar("SELECT id FROM ended_git_connections WHERE try_at <= now()")
                 .fetch_all(&self.pool)
@@ -1000,7 +1236,8 @@ impl Inner {
         let old: Vec<_> = old.map(|id| (id, Task::Renew)).collect();
         let due = due.into_iter().map(|id| (id, Task::TakeBack));
         let ended = ended.into_iter().map(|id| (id, Task::End));
-        for (id, task) in due.chain(old).chain(ended) {
+        let cloned = cloned.into_iter().map(|id| (id, Task::EndClone));
+        for (id, task) in due.chain(old).chain(ended).chain(cloned) {
             if later.contains_key(&id) {
                 continue;
             }
@@ -1029,6 +1266,7 @@ impl Inner {
                 Ok(!matches!(self.refresh(id, true).await?, Current::Unclear))
             }
             Task::End => self.end(id).await,
+            Task::EndClone => self.end_clone_login(id).await,
         }
     }
 
@@ -1092,7 +1330,15 @@ enum Task {
     TakeBack,
     Renew,
     End,
+    EndClone,
 }
+
+/// The connection for a sandbox that has none, unless its owner turned it off there.
+const FOR_CLONE: &str = "SELECT c.id FROM sandboxes s JOIN machines m ON m.id = machine_id
+        JOIN git_connections c ON c.owner_id = s.owner_id
+    WHERE s.id = $1 AND host_id = $2 AND provider = $3 AND account IS NOT NULL
+        AND NOT s.personal AND NOT EXISTS (SELECT 1 FROM git_choices
+            WHERE connection_id = c.id AND sandbox_id = s.id AND NOT allowed)";
 
 /// Whether a sandbox got the login of connection `c` that may not have it now.
 const TOO_MANY: &str = "access_token IS NOT NULL AND EXISTS (
@@ -1163,6 +1409,10 @@ fn access(id: Uuid, owner: Uuid) -> String {
 
 fn renewal(id: Uuid, owner: Uuid) -> String {
     format!("renewal of Git connection {id} of {owner}")
+}
+
+fn clone_login(id: Uuid) -> String {
+    format!("login of clone {id}")
 }
 
 fn step_of(connection: Uuid, sign_in: Uuid) -> String {

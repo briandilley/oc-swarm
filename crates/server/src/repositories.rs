@@ -18,6 +18,8 @@ use uuid::Uuid;
 use crate::{
     agents::Agents,
     commands::{Command, Event},
+    git::GitConnections,
+    github,
     hosts::Hosts,
 };
 
@@ -91,7 +93,7 @@ fn parse_address(text: &str) -> Result<Url, &'static str> {
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(
-            "Leave the username and password out of the address. Only public repositories work so far.",
+            "Leave the username and password out of the address. For private repositories at GitHub, use the page \"Git connections\" instead.",
         );
     }
     if url.query().is_some() || url.fragment().is_some() {
@@ -137,6 +139,7 @@ struct Inner {
     pool: PgPool,
     hosts: Hosts,
     agents: Agents,
+    git: GitConnections,
     /// By session. Ending one also ends its command in the sandbox.
     running: Mutex<HashMap<Uuid, AbortHandle>>,
 }
@@ -149,6 +152,7 @@ struct Job {
     address: String,
     branch: Option<String>,
     folder: Option<String>,
+    personal: bool,
 }
 
 enum End {
@@ -168,11 +172,12 @@ impl Drop for Place {
 }
 
 impl Clones {
-    pub fn new(pool: PgPool, hosts: Hosts, agents: Agents) -> Self {
+    pub fn new(pool: PgPool, hosts: Hosts, agents: Agents, git: GitConnections) -> Self {
         Self(Arc::new(Inner {
             pool,
             hosts,
             agents,
+            git,
             running: Mutex::default(),
         }))
     }
@@ -181,7 +186,7 @@ impl Clones {
     pub async fn look(&self, host: Uuid) -> sqlx::Result<()> {
         let jobs: Vec<Job> = sqlx::query_as(
             "SELECT s.id AS session, b.id AS sandbox, s.owner_id AS owner,
-                 repository AS address, branch, folder
+                 repository AS address, branch, folder, personal
              FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
                  JOIN machines m ON m.id = b.machine_id
              WHERE host_id = $1 AND clone = 'waiting' AND wanted = 'running'
@@ -251,11 +256,28 @@ impl Inner {
             // For deleting the session.
             group: job.session.to_string(),
         };
+        let at_github = Url::parse(&job.address)
+            .ok()
+            .filter(|url| url.host_str() == Some(github::HOST) && url.port().is_none());
+        // Whoever wants this repository in a sandbox of its own may not trust it with their
+        // login. So there is only one for this repository, while Git gets the files.
+        let login = at_github
+            .as_ref()
+            .filter(|_| !job.personal)
+            .and_then(|address| self.git.for_clone(&attempt, job.sandbox, address));
+        let refused = if at_github.is_some() {
+            self.git.why_refused(job.owner, job.sandbox).await?
+        } else {
+            NOT_PUBLIC
+        };
         let Ok(command) = self.hosts.run(host, job.sandbox, job.owner, run).await else {
             // The next look tries again.
             return Ok(());
         };
-        let end = timeout(TIME_LIMIT, follow(command, &job.address)).await;
+        let end = timeout(TIME_LIMIT, follow(command, &job.address, refused)).await;
+        if let Some(login) = login {
+            login.end().await?;
+        }
         let (clone, problem) = match end.unwrap_or_else(|_| End::Failed(TOO_SLOW.into())) {
             End::Cloned => ("done", String::new()),
             End::Failed(problem) => ("failed", problem),
@@ -289,6 +311,11 @@ impl Inner {
     }
 }
 
+const NOT_PUBLIC: &str = "There is no public repository at this address. The address may have a \
+     mistake. Private repositories only work at GitHub so far.";
+const NO_LOGIN: &str = "GitHub isn't giving the server a login right now. Try again later.";
+const SIGN_IN_AGAIN: &str = "You have to sign in to GitHub again, on the page \"Git \
+     connections\". Then try again.";
 const LOST_OFTEN: &str =
     "The connection to the sandbox was lost again and again while cloning. Try again later.";
 const TOO_LARGE: &str = "The repository is too large for this machine's sandboxes, which don't have enough space or \
@@ -296,7 +323,7 @@ const TOO_LARGE: &str = "The repository is too large for this machine's sandboxe
 const TOO_SLOW: &str = "Cloning took too long, so it was stopped. The repository may be very \
      large, or the connection slow. Try again later.";
 
-async fn follow(mut command: Command, address: &str) -> End {
+async fn follow(mut command: Command, address: &str, refused: &str) -> End {
     let mut said = Vec::new();
     loop {
         match command.next().await {
@@ -308,7 +335,7 @@ async fn follow(mut command: Command, address: &str) -> End {
             Event::Exit(0) => return End::Cloned,
             Event::Exit(code) => {
                 let said = String::from_utf8_lossy(&said);
-                return End::Failed(explain(code, &said, address));
+                return End::Failed(explain(code, &said, address, refused));
             }
             Event::Problem(problem) => return End::Failed(problem),
             Event::Lost => return End::Lost,
@@ -318,7 +345,8 @@ async fn follow(mut command: Command, address: &str) -> End {
 
 /// Why a clone failed, in words to show the session's owner. What Git said comes from the
 /// sandbox and the Git host, so it only picks one of these, or is quoted shortly.
-fn explain(code: i32, said: &str, address: &str) -> String {
+/// `refused` is for a host that didn't let the sandbox in.
+fn explain(code: i32, said: &str, address: &str, refused: &str) -> String {
     let url = Url::parse(address).ok();
     let host = url.as_ref().and_then(Url::host_str).unwrap_or("The host");
     let has = |parts: &[&str]| parts.iter().any(|part| said.contains(part));
@@ -344,6 +372,11 @@ fn explain(code: i32, said: &str, address: &str) -> String {
         )
     } else if has(&["CONNECT tunnel failed", "from proxy after CONNECT"]) {
         format!("{host} can't be found, or isn't answering. Check the address, or try again later.")
+    // What our own helper says, before Git says that it got nothing.
+    } else if has(&["didn't give the server a new login"]) {
+        NO_LOGIN.into()
+    } else if has(&["sign in to GitHub again"]) {
+        SIGN_IN_AGAIN.into()
     } else if has(&["Remote branch"]) {
         "The repository has no such branch.".into()
     } else if has(&[
@@ -354,9 +387,7 @@ fn explain(code: i32, said: &str, address: &str) -> String {
         "returned error: 403",
         "returned error: 404",
     ]) {
-        "There is no public repository at this address. It may be private, which isn't \
-         supported yet, or the address may have a mistake."
-            .into()
+        refused.into()
     } else if has(&["certificate"]) {
         format!(
             "The certificate of {host} couldn't be checked. Either something is wrong with it, \
@@ -519,6 +550,11 @@ mod tests {
             ),
             (
                 128,
+                "OpenCode Swarm: You have to sign in to GitHub again.\nfatal: could not read Username",
+                "sign in to GitHub again",
+            ),
+            (
+                128,
                 "fatal: Remote branch x not found in upstream origin",
                 "no such branch",
             ),
@@ -554,10 +590,10 @@ mod tests {
                 "It said: fatal: something [31mnew",
             ),
         ] {
-            let explained = explain(code, said, address);
+            let explained = explain(code, said, address, NOT_PUBLIC);
             assert!(explained.contains(reason), "{said}: {explained}");
         }
         let long = format!("fatal: {}", "x".repeat(10_000));
-        assert!(explain(128, &long, address).len() < 300);
+        assert!(explain(128, &long, address, NOT_PUBLIC).len() < 300);
     }
 }

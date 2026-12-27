@@ -58,6 +58,15 @@ CREATE TABLE git_given (
     PRIMARY KEY (connection_id, sandbox_id)
 );
 
+-- Logins that can only read one repository, each for one clone in a sandbox that has no
+-- connection. The server ends them right after it. By themselves they end after 8 hours.
+CREATE TABLE git_clone_logins (
+    id uuid PRIMARY KEY,
+    connection_id uuid NOT NULL REFERENCES git_connections ON DELETE CASCADE,
+    access_token bytea NOT NULL,
+    ends_at timestamptz NOT NULL DEFAULT now() + interval '8 hours'
+);
+
 -- Someone who is at the Git host right now, and will come back with what this expects. Only a
 -- hash, like for sign-ins, and only for the browser that it began in.
 CREATE TABLE git_steps (

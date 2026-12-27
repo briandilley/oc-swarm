@@ -37,8 +37,10 @@ fi
 
 # No file may be larger than 2 GB, in blocks of 512 bytes.
 ulimit -f 4194304 2>/dev/null
-# Nothing here may run programs, ask for passwords or get anything from elsewhere.
-git -c credential.helper= -c core.hooksPath=/dev/null -c submodule.recurse=false \
+# Nothing here may run programs, ask for passwords or get anything from elsewhere. Only our own
+# helper may answer, and the server decides whether there is a login for this.
+git -c credential.helper= -c "credential.https://github.com.helper=/.swarm/helper git-login" \
+  -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false \
   -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false \
   -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -c advice.detachedHead=false \
   clone --quiet --template= --no-recurse-submodules --depth 50 ${2:+"--branch=$2"} -- "$1" .

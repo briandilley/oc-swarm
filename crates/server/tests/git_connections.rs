@@ -50,17 +50,6 @@ impl Place {
         done(self.home.alex.patch(machine, change).await).await;
     }
 
-    /// Everything that someone does in their browser. Returns the connection's path.
-    async fn connect(&self, browser: &Browser, personal: bool) -> String {
-        let new = json!({ "personal": personal });
-        let form = done(browser.post(LIST, new).await).await;
-        let next = browser.open(&self.github.create(&form)).await;
-        let next = browser.open(&self.github.allow(&next)).await;
-        assert!(next.ends_with("/installations/new"), "{next}");
-        let all = browser.json(LIST).await;
-        format!("{LIST}/{}", all[0]["id"].as_str().unwrap())
-    }
-
     /// Riley's personal sandbox on a machine.
     async fn personal(&self, machine: &str) -> String {
         let path = format!("/machines/{}/set-up", id(machine));
@@ -137,7 +126,7 @@ async fn one_connection_serves_all_personal_sandboxes() {
     assert!(!said.contains("Swarm"), "{said}");
 
     let audited = audit(alex).await;
-    let connection = place.connect(riley, true).await;
+    let connection = place.github.connect(riley, true).await;
     assert_eq!(audit(alex).await, audited);
     let more = add_machine(alex, &place.home.host, "More containers", "linux").await;
     place.prepare(&more).await;
@@ -474,8 +463,8 @@ async fn a_broken_connection_stops_no_other() {
         database,
         ..
     } = &place.home;
-    place.connect(alex, true).await;
-    place.connect(riley, true).await;
+    place.github.connect(alex, true).await;
+    place.github.connect(riley, true).await;
     let sandbox = place.personal(&place.home.machine).await;
     let login = place.login(&sandbox).await.unwrap();
     // Nobody can read Alex's any more, and the server looks at those first.
@@ -504,7 +493,7 @@ async fn a_broken_connection_stops_no_other() {
 async fn logins_are_renewed_until_github_refuses() {
     let place = Place::new().await;
     let riley = &place.home.riley;
-    let connection = place.connect(riley, true).await;
+    let connection = place.github.connect(riley, true).await;
     let sandbox = place.personal(&place.home.machine).await;
     let first = place.login(&sandbox).await.unwrap();
     assert_eq!(place.login(&sandbox).await.unwrap(), first);
@@ -560,7 +549,7 @@ async fn logins_are_renewed_until_github_refuses() {
 #[tokio::test]
 async fn a_login_ends_with_the_access_of_a_sandbox() {
     let mut place = Place::new().await;
-    let connection = place.connect(&place.home.riley, true).await;
+    let connection = place.github.connect(&place.home.riley, true).await;
     let two = place.personal(&place.home.machine).await;
     let one = place.separate().await;
     let of = |sandbox: &str| format!("{connection}/sandboxes/{}", id(sandbox));
@@ -629,7 +618,7 @@ async fn a_login_ends_with_the_access_of_a_sandbox() {
 async fn disconnecting_ends_everything() {
     let place = Place::new().await;
     let Home { alex, riley, .. } = &place.home;
-    let connection = place.connect(riley, true).await;
+    let connection = place.github.connect(riley, true).await;
     let sandbox = place.personal(&place.home.machine).await;
     let login = place.login(&sandbox).await.unwrap();
     let ended = done(riley.delete(&connection).await).await;
@@ -643,7 +632,7 @@ async fn disconnecting_ends_everything() {
 
     // While GitHub is away, it ends here at once and there later, also if the login has to be
     // renewed for that.
-    let connection = place.connect(riley, true).await;
+    let connection = place.github.connect(riley, true).await;
     let login = place.login(&sandbox).await.unwrap();
     place.github.set_down(true);
     let ended = done(riley.delete(&connection).await).await;
@@ -664,7 +653,7 @@ async fn disconnecting_ends_everything() {
     assert_eq!(place.github.working(), 0);
 
     // Removing someone ends theirs too.
-    place.connect(riley, true).await;
+    place.github.connect(riley, true).await;
     let login = place.login(&sandbox).await.unwrap();
     let riley = person(alex, "riley").await;
     done(alex.delete(&riley).await).await;

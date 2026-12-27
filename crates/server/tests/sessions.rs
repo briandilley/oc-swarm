@@ -3,6 +3,8 @@
 
 #[path = "sessions/personal.rs"]
 mod personal;
+#[path = "sessions/private.rs"]
+mod private;
 mod support;
 #[path = "sessions/usage.rs"]
 mod usage;
@@ -232,6 +234,11 @@ impl Place {
 
     /// With more settings for the worker.
     async fn with(others: &str, settings: &[(&str, &str)]) -> Self {
+        Self::with_both(others, settings, &[]).await
+    }
+
+    /// With more settings for the worker, and for the server.
+    async fn with_both(others: &str, settings: &[(&str, &str)], server: &[(&str, &str)]) -> Self {
         let asked = Asked::default();
         let app = Router::new()
             .route("/v1/chat/completions", post(answer))
@@ -245,7 +252,7 @@ impl Place {
 
         let stand_in = format!("model.test={address},openrouter.ai={address}{others}");
         let settings = [&[("SWARM_TEST_SERVICE", &*stand_in)], settings].concat();
-        let home = Home::with(&settings).await;
+        let home = Home::with_both(&settings, server).await;
         home.use_image(IMAGE).await;
         let new = json!({
             "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": KEY

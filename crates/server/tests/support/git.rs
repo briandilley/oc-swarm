@@ -25,8 +25,8 @@ pub const NAME: &str = "git.test";
 /// Has Git, unlike the usual test image. `./check` downloads what it is made from.
 pub const IMAGE: &str = "swarm-test-git-hosts";
 
-/// Whether a password gets someone in.
-type Accepts = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Whether a password gets someone into a repository, maybe to change it.
+type Accepts = Arc<dyn Fn(&str, &str, bool) -> bool + Send + Sync>;
 
 pub struct GitHost {
     /// Where the worker finds it.
@@ -45,6 +45,8 @@ struct Shared {
     received: Arc<Mutex<Vec<String>>>,
     /// Whether to leave everyone waiting.
     held: watch::Sender<bool>,
+    /// Repositories where those have to wait who sent a password that works.
+    held_inside: watch::Sender<Vec<String>>,
 }
 
 impl GitHost {
@@ -68,6 +70,7 @@ impl GitHost {
             accepts,
             received: Arc::default(),
             held: watch::Sender::new(false),
+            held_inside: watch::Sender::default(),
         };
         let app = Router::new().fallback(answer).with_state(shared.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -108,6 +111,12 @@ impl GitHost {
     /// Lets nobody finish until this is undone.
     pub fn hold(&self, held: bool) {
         self.shared.held.send_replace(held);
+    }
+
+    /// Lets nobody finish who is already in one of these repositories, only in others.
+    pub fn hold_inside(&self, repositories: &[&str]) {
+        let held = repositories.iter().map(|one| (*one).to_owned()).collect();
+        self.shared.held_inside.send_replace(held);
     }
 
     /// The repositories that someone asked for, once for each clone.
@@ -154,12 +163,25 @@ async fn answer(
     let given = password(&headers);
     shared.received.lock().unwrap().extend(given.clone());
     let refused = match &shared.accepts {
-        Some(accepts) => !given.is_some_and(|given| accepts(&given)),
+        Some(accepts) => {
+            let push = "git-receive-pack";
+            let change = action == push || query.get("service").is_some_and(|one| one == push);
+            !given.is_some_and(|given| accepts(&given, repository, change))
+        }
         None => repository == "private",
     };
     if refused {
         let ask = [("www-authenticate", "Basic realm=\"Git\"")];
         return (StatusCode::UNAUTHORIZED, ask).into_response();
+    }
+    let mut held = shared.held_inside.subscribe();
+    let go_on = |held: &Vec<String>| held.iter().all(|one| one != repository);
+    held.wait_for(go_on).await.unwrap();
+    // To another host, where nobody should send the same password.
+    if let Some(repository) = repository.strip_prefix("moved/") {
+        let query = uri.query().unwrap_or_default();
+        let to = format!("https://{NAME}/{repository}/{action}?{query}");
+        return (StatusCode::FOUND, [("location", to)]).into_response();
     }
     if !folder.exists() {
         return StatusCode::NOT_FOUND.into_response();

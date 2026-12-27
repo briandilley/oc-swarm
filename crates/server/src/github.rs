@@ -4,7 +4,7 @@
 use std::{fmt::Write, time::Duration};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
-use reqwest::{Client, Method, RequestBuilder, StatusCode, redirect};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, redirect};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -272,15 +272,68 @@ impl GitHub {
         })
     }
 
+    /// Makes another login that can only read one repository. It ends by itself after 8 hours,
+    /// whatever happens to `access`. Refused if that doesn't reach the repository.
+    pub async fn narrow(
+        &self,
+        app: &Credentials,
+        access: &Secret,
+        owner: &str,
+        repository: &str,
+    ) -> Answer<Secret> {
+        #[derive(Deserialize)]
+        struct Narrowed {
+            token: Secret,
+        }
+        let ask = json!({
+            "access_token": access.reveal(),
+            "target": owner,
+            "repositories": [repository],
+            "permissions": { "contents": "read", "metadata": "read" },
+        });
+        let request = self.for_app(Method::POST, app, "token/scoped", &ask)?;
+        let mut answer = request.send().await.map_err(unclear)?;
+        // For an account or a repository that it doesn't reach.
+        let limited = answer.headers().contains_key("retry-after")
+            || answer
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|left| left == "0");
+        if answer.status() == StatusCode::FORBIDDEN && !limited {
+            return Err(Failure::Refused);
+        }
+        let narrowed: Narrowed = parse(&body(&mut answer).await?)?;
+        Ok(narrowed.token)
+    }
+
+    /// Ends only this login. Refused if it has ended already.
+    pub async fn end_one(&self, app: &Credentials, access: &Secret) -> Answer<()> {
+        let ask = json!({ "access_token": access.reveal() });
+        send(self.for_app(Method::DELETE, app, "token", &ask)?)
+            .await
+            .map(drop)
+    }
+
     /// Ends a login, along with every other one that the app has for this person.
     pub async fn end(&self, app: &Credentials, access: &Secret) -> Answer<()> {
-        let path = format!("applications/{}/grant", app.id);
-        let request = self
-            .api(Method::DELETE, &path)?
+        let ask = json!({ "access_token": access.reveal() });
+        send(self.for_app(Method::DELETE, app, "grant", &ask)?)
+            .await
+            .map(drop)
+    }
+
+    fn for_app(
+        &self,
+        method: Method,
+        app: &Credentials,
+        what: &str,
+        ask: &Value,
+    ) -> Answer<RequestBuilder> {
+        let request = self.api(method, &format!("applications/{}/{what}", app.id))?;
+        Ok(request
             .basic_auth(&app.id, Some(app.secret.reveal()))
             .header("content-type", "application/json")
-            .body(json!({ "access_token": access.reveal() }).to_string());
-        send(request).await.map(drop)
+            .body(ask.to_string()))
     }
 
     pub async fn account(&self, access: &Secret) -> Answer<Account> {
@@ -388,13 +441,17 @@ fn stand_in() -> Option<String> {
     None
 }
 
-async fn send(request: RequestBuilder) -> Answer<Vec<u8>> {
+fn unclear(error: reqwest::Error) -> Failure {
     // Without the address, because that of a new app has a secret code in it.
-    let unclear = |error: reqwest::Error| {
-        tracing::warn!(error = %error.without_url(), "GitHub isn't answering");
-        Failure::Unclear
-    };
-    let mut answer = request.send().await.map_err(unclear)?;
+    tracing::warn!(error = %error.without_url(), "GitHub isn't answering");
+    Failure::Unclear
+}
+
+async fn send(request: RequestBuilder) -> Answer<Vec<u8>> {
+    body(&mut request.send().await.map_err(unclear)?).await
+}
+
+async fn body(answer: &mut Response) -> Answer<Vec<u8>> {
     match answer.status() {
         status if status.is_success() => {}
         // What it doesn't accept, or doesn't know.
@@ -417,6 +474,10 @@ async fn send(request: RequestBuilder) -> Answer<Vec<u8>> {
 }
 
 async fn read<T: DeserializeOwned>(request: RequestBuilder) -> Answer<T> {
+    parse(&send(request).await?)
+}
+
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Answer<T> {
     // An error of the parser could quote a secret.
-    serde_json::from_slice(&send(request).await?).map_err(|_| Failure::Unclear)
+    serde_json::from_slice(body).map_err(|_| Failure::Unclear)
 }

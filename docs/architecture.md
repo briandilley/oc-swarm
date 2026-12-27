@@ -243,7 +243,9 @@ them. Only the host's administrator could read that.
 ## How a session starts from a repository
 
 1. The server checks the address and branch and saves them with the session. Only `https://`
-   addresses without a password work, and not those of private networks.
+   addresses without a password work, and not those of private networks. For a private repository
+   at GitHub, the sandbox [asks for a login](#how-git-gets-a-login). One without the connection
+   gets a login that can only read this repository, which ends once Git has.
 2. Once the sandbox runs, the server runs Git in there, through the same proxy and network
    rules as everything else. Prompts wait meanwhile.
 3. Only the server decides whether it is done. If the connection to the host or the server

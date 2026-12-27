@@ -858,7 +858,8 @@ async fn deleting_a_personal_sandbox_needs_what_its_owner_saw() {
 /// Undoes the migration that added personal sandboxes, and the later one that needs them, for a
 /// server that wasn't updated yet.
 const BEFORE: &str = "
-    DROP TABLE git_connections, git_choices, git_given, git_steps, ended_git_connections CASCADE;
+    DROP TABLE git_connections, git_choices, git_given, git_steps, git_clone_logins,
+        ended_git_connections CASCADE;
     DROP TABLE left_folders;
     DROP INDEX sessions_sandbox;
     ALTER TABLE deleted_sessions DROP COLUMN folder;

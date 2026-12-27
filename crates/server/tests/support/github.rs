@@ -23,7 +23,10 @@ use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use url::Url;
 
-use super::git::GitHost;
+use super::{
+    browser::{Browser, done},
+    git::GitHost,
+};
 
 /// What sandboxes call it.
 pub const NAME: &str = "github.com";
@@ -74,6 +77,8 @@ struct Login {
     access: String,
     renewal: String,
     works: bool,
+    /// The only repository that it can read, and it can't do anything else.
+    only: Option<String>,
 }
 
 impl Shared {
@@ -94,6 +99,22 @@ impl Known {
         logins.any(|one| one.works && one.access == access)
     }
 
+    fn lets_in(&self, access: &str, repository: &str, change: bool) -> bool {
+        let fits = |one: &Login| match &one.only {
+            Some(only) => only == repository && !change,
+            None => true,
+        };
+        let mut logins = self.logins.iter();
+        logins.any(|one| one.works && one.access == access && fits(one))
+    }
+
+    /// Only the app itself can say this.
+    fn check_app(&self, client: &str, headers: &HeaderMap) {
+        let secret = &self.apps[client].secret;
+        let expected = BASE64_STANDARD.encode(format!("{client}:{secret}"));
+        assert_eq!(headers["authorization"], format!("Basic {expected}"));
+    }
+
     fn give(&mut self, client: &str) -> Value {
         let (access, renewal) = (self.secret("ghu_SECRET"), self.secret("ghr_SECRET"));
         self.logins.push(Login {
@@ -101,6 +122,7 @@ impl Known {
             access: access.clone(),
             renewal: renewal.clone(),
             works: true,
+            only: None,
         });
         json!({
             "access_token": access, "expires_in": HOURS_8, "refresh_token": renewal,
@@ -113,11 +135,15 @@ impl GitHub {
     pub async fn new() -> Self {
         let shared = Shared::default();
         let known = shared.clone();
-        let accepts = move |password: &str| known.lock().accepts(password);
+        let accepts = move |password: &str, repository: &str, change: bool| {
+            known.lock().lets_in(password, repository, change)
+        };
         let git = GitHost::private(NAME, Arc::new(accepts)).await;
         let app = Router::new()
             .route("/api/app-manifests/{code}/conversions", post(make_app))
             .route("/api/applications/{client}/grant", delete(end))
+            .route("/api/applications/{client}/token", delete(end_one))
+            .route("/api/applications/{client}/token/scoped", post(narrow))
             .route("/api/user", get(user))
             .route("/api/user/installations", get(installations))
             .route("/api/user/installations/7/repositories", get(repositories))
@@ -133,6 +159,17 @@ impl GitHub {
             shared,
             _service: service,
         }
+    }
+
+    /// Everything that someone does in their browser to connect. Returns the connection's path.
+    pub async fn connect(&self, browser: &Browser, personal: bool) -> String {
+        let list = "/git-connections";
+        let form = done(browser.post(list, json!({ "personal": personal })).await).await;
+        let next = browser.open(&self.create(&form)).await;
+        let next = browser.open(&self.allow(&next)).await;
+        assert!(next.ends_with("/installations/new"), "{next}");
+        let all = browser.json(list).await;
+        format!("{list}/{}", all[0]["id"].as_str().unwrap())
     }
 
     /// Someone sends our form and makes the app. Returns where that leads them.
@@ -316,14 +353,72 @@ async fn end(
     if known.down {
         return DOWN.into_response();
     }
-    let app = &known.apps[&client];
-    let expected = BASE64_STANDARD.encode(format!("{client}:{}", app.secret));
-    assert_eq!(headers["authorization"], format!("Basic {expected}"));
+    known.check_app(&client, &headers);
     if !known.accepts(ask["access_token"].as_str().unwrap()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     known.logins.retain(|one| one.client != client);
     answer(&mut known, StatusCode::NO_CONTENT, &Value::Null)
+}
+
+/// Ends only one login.
+async fn end_one(
+    State(shared): State<Shared>,
+    Path(client): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ask: Value = serde_json::from_slice(&body).unwrap();
+    let mut known = shared.lock();
+    if known.down {
+        return DOWN.into_response();
+    }
+    known.check_app(&client, &headers);
+    let access = ask["access_token"].as_str().unwrap();
+    if !known.accepts(access) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    known.logins.retain(|one| one.access != access);
+    answer(&mut known, StatusCode::NO_CONTENT, &Value::Null)
+}
+
+/// Makes a login for one repository out of a whole one. Neither ends with the other.
+async fn narrow(
+    State(shared): State<Shared>,
+    Path(client): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ask: Value = serde_json::from_slice(&body).unwrap();
+    let mut known = shared.lock();
+    if known.down {
+        return DOWN.into_response();
+    }
+    known.check_app(&client, &headers);
+    let mut logins = known.logins.iter();
+    let whole = logins.find(|one| one.works && one.access == ask["access_token"]);
+    let Some(whole) = whole else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    assert!(whole.only.is_none());
+    let only = json!({ "contents": "read", "metadata": "read" });
+    assert_eq!(ask["permissions"], only);
+    assert_eq!(ask["repositories"].as_array().unwrap().len(), 1);
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let only = format!("{}/{}", text(&ask["target"]), text(&ask["repositories"][0]));
+    if !known.repositories.contains(&only) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let access = known.secret("ghu_SECRET");
+    known.logins.push(Login {
+        client,
+        access: access.clone(),
+        renewal: String::new(),
+        works: true,
+        only: Some(only),
+    });
+    let given = json!({ "id": 1, "token": access, "expires_at": "2099-01-01T00:00:00Z" });
+    answer(&mut known, StatusCode::OK, &given)
 }
 
 fn may_ask(known: &Known, headers: &HeaderMap) -> Result<(), StatusCode> {

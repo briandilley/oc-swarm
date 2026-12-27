@@ -81,7 +81,12 @@ pub fn router(
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let agents = Agents::new(database.pool.clone(), hosts.clone(), ai.clone());
-    let clones = Clones::new(database.pool.clone(), hosts.clone(), agents.clone());
+    let clones = Clones::new(
+        database.pool.clone(),
+        hosts.clone(),
+        agents.clone(),
+        git.clone(),
+    );
     let lasting = Lasting::new(identity.clone(), sandboxes.clone());
     let app = App {
         sessions: Sessions::new(

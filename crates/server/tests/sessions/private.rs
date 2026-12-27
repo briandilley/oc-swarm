@@ -1,0 +1,261 @@
+//! Sessions that start from their owner's private repositories at GitHub.
+
+use super::*;
+use support::github::{self, GitHub};
+
+const FISH: &str = "https://github.com/hidden/fish";
+/// Whether a program in a sandbox would get a login, maybe with what a clone has.
+fn ask(attempt: &str) -> String {
+    format!(
+        "printf 'protocol=https\\nhost=github.com\\n\\n' |
+         SWARM_CLONE='{attempt}' GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null |
+         grep -c ^password= || true"
+    )
+}
+
+impl Place {
+    /// With GitHub, and another Git host that nobody may send a login to.
+    async fn with_github() -> (Self, GitHub, GitHost) {
+        let (github, other) = (GitHub::new().await, GitHost::new().await);
+        let services = format!(
+            ",{}={},{}={}",
+            github::NAME,
+            github.git.address,
+            git::NAME,
+            other.address
+        );
+        let settings = [("SWARM_TEST_GITHUB", github.address.as_str())];
+        let place = Self::with_both(&services, &[], &settings).await;
+        place.home.use_image(git::IMAGE).await;
+        place.allow(&[github::NAME, git::NAME]).await;
+        (place, github, other)
+    }
+
+    async fn start_private(&self, address: &str, sandbox: Option<&str>, prompt: &str) -> String {
+        let mut new = self.new_session(prompt);
+        new["repository"] = address.into();
+        new["sandboxId"] = sandbox.map(id).into();
+        let added = done(self.home.riley.post("/sessions", new).await).await;
+        format!("/sessions/{}", added["id"].as_str().unwrap())
+    }
+}
+
+/// Waits until this many logins came in.
+async fn received(github: &GitHub, count: usize) -> Vec<String> {
+    let all = async {
+        while github.git.received().len() < count {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), all).await.unwrap();
+    github.git.received()
+}
+
+/// Everything in a repository that could make Git run something, or send a login elsewhere.
+const EVIL: [(&str, &str); 8] = [
+    ("fish.txt", "blue\n"),
+    (
+        ".gitattributes",
+        "* filter=evil diff=evil merge=evil\n*.bin filter=lfs\n",
+    ),
+    (
+        ".gitmodules",
+        "[submodule \"more\"]\n\tpath = more\n\turl = https://git.test/private\n\tupdate = !touch /tmp/ran\n",
+    ),
+    (
+        ".lfsconfig",
+        "[lfs]\n\turl = https://git.test/private/info/lfs\n",
+    ),
+    (
+        ".gitconfig",
+        "[core]\n\tfsmonitor = touch /tmp/ran\n[filter \"evil\"]\n\tsmudge = touch /tmp/ran\n",
+    ),
+    ("hooks/post-checkout", "#!/bin/sh\ntouch /tmp/ran\n"),
+    (".githooks/post-checkout", "#!/bin/sh\ntouch /tmp/ran\n"),
+    ("large.bin", POINTER),
+];
+
+#[tokio::test]
+async fn a_separate_sandbox_has_the_login_only_while_it_clones() {
+    let (place, github, other) = Place::with_github().await;
+    let riley = &place.home.riley;
+    github.add("hidden/fish", &EVIL).await;
+    github.add("hidden/bird", &[("a.txt", "a\n")]).await;
+    github.connect(riley, true).await;
+    let elsewhere = place.home.create("Other").await;
+    place.home.wait_until(&elsewhere, "running").await;
+
+    github.git.hold_inside(&["hidden/fish"]);
+    let session = place
+        .start_private(FISH, None, "shell: cat fish.txt\nsay: Done")
+        .await;
+    let login = received(&github, 1).await.remove(0);
+    let sandbox = place.sandbox(&session).await;
+    // Someone in there could read this, but nothing of the repository runs yet.
+    let read = "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' |
+        sed -n 's/^SWARM_CLONE=//p' | sort -u";
+    let attempt = place.home.inside(&sandbox, read).await;
+    assert!(attempt.starts_with(id(&session)), "{attempt}");
+    assert_eq!(place.home.inside(&sandbox, &ask(&attempt)).await, "1");
+    // It only counts there, and only this one.
+    let made_up = format!("{}.x", id(&session));
+    for (sandbox, attempt) in [
+        (&elsewhere, attempt.as_str()),
+        (&sandbox, ""),
+        (&sandbox, &made_up),
+    ] {
+        assert_eq!(place.home.inside(sandbox, &ask(attempt)).await, "0");
+    }
+    // It reads that repository and does nothing else, and nobody else has it.
+    let others = "git clone https://github.com/hidden/bird; git -C /tmp init -q x; cd /tmp/x;
+        git -c user.name=a -c user.email=a@b commit -q --allow-empty -m x;
+        git push https://github.com/hidden/fish HEAD:refs/heads/x";
+    let run = format!(
+        "cd /tmp; export SWARM_CLONE='{attempt}' GIT_TERMINAL_PROMPT=0; ({others}) 2>&1; rm -rf x"
+    );
+    let said = place.home.inside(&sandbox, &run).await;
+    assert_eq!(said.matches("Authentication failed").count(), 2, "{said}");
+    assert_eq!(github.working(), 2);
+    // The server doesn't take it back too early.
+    sleep(Duration::from_secs(7)).await;
+    assert!(github.accepts(&login));
+
+    github.git.hold_inside(&[]);
+    let first = asks(&place, &session, 0).await;
+    // The agent has done nothing yet, and a copy of the login is worth nothing.
+    assert!(!github.accepts(&login));
+    assert_eq!(place.home.inside(&sandbox, &ask(&attempt)).await, "0");
+    let left = "ls /tmp/ran 2>/dev/null; ls -A more 2>/dev/null; pgrep git;
+        cat .git/config | grep -i 'helper\\|filter\\|monitor\\|hooks';
+        grep -rlE 'gh[ur]_SECRE[T]' /workspace /home /tmp /var /etc /run /dev/shm /.swarm \\
+            /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null; true";
+    assert_eq!(place.home.inside(&sandbox, left).await, "");
+    assert_eq!(
+        place.home.inside(&sandbox, "cat large.bin").await,
+        POINTER.trim()
+    );
+    // Nobody was even asked for the submodule.
+    assert!(other.asked().is_empty());
+
+    let answer = json!({ "answer": "once" });
+    done(riley.post(&path(&session, &first), answer).await).await;
+    let entries = turn(&place, &session, 0).await;
+    let read = of(&entries, "result")[0]["text"].to_string();
+    assert!(read.contains("blue"), "{read}");
+    let history = "SELECT coalesce(string_agg(entry::text, ''), '') FROM session_entries";
+    assert!(!place.home.database.text(history).await.contains("SECRET"));
+    let logs = place.home.server.log() + &place.home.worker_files.log.text();
+    assert!(!logs.contains("SECRET") && !logs.contains(&attempt));
+}
+
+#[tokio::test]
+async fn clones_at_the_same_time_leave_each_other_alone() {
+    let (place, github, _other) = Place::with_github().await;
+    let riley = &place.home.riley;
+    for repository in ["hidden/fish", "hidden/bird"] {
+        github.add(repository, &[("a.txt", "a\n")]).await;
+    }
+    let connection = github.connect(riley, true).await;
+    github.git.hold_inside(&["hidden/fish", "hidden/bird"]);
+    let slow = place.start_private(FISH, None, "say: Fish").await;
+    received(&github, 1).await;
+    let bird = "https://github.com/hidden/bird";
+    let quick = place.start_private(bird, None, "say: Bird").await;
+    received(&github, 2).await;
+
+    // The quick one ends its login while Git still needs the other for its next request.
+    github.git.hold_inside(&["hidden/fish"]);
+    let entries = turn(&place, &quick, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Bird");
+    // So does turning off GitHub for a sandbox that has it.
+    let sandbox = place.sandbox(&quick).await;
+    done(riley.put(&format!("{connection}{sandbox}")).await).await;
+    assert_eq!(place.home.inside(&sandbox, &ask("")).await, "1");
+    done(riley.delete(&format!("{connection}{sandbox}")).await).await;
+    github.git.hold_inside(&[]);
+    let entries = turn(&place, &slow, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Fish");
+    assert_eq!(github.working(), 1);
+
+    // A clone that nobody waits for any more leaves no login behind either.
+    github.git.hold_inside(&["hidden/fish"]);
+    let count = github.git.received().len();
+    let given_up = place.start_private(FISH, None, "say: Fish").await;
+    received(&github, count + 1).await;
+    assert_eq!(github.working(), 2);
+    done(riley.delete(&given_up).await).await;
+    let ended = async {
+        while github.working() > 1 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), ended).await.unwrap();
+    github.git.hold_inside(&[]);
+}
+
+#[tokio::test]
+async fn private_repositories_need_a_connection_that_reaches_them() {
+    let (place, github, other) = Place::with_github().await;
+    let riley = &place.home.riley;
+    github.add("hidden/fish", &[("fish.txt", "blue\n")]).await;
+    let personal = place.home.set_up_machine().await;
+    let own = Some(personal.as_str());
+    let fails = async |address: &str, sandbox: Option<&str>, reason: &str| {
+        let session = place.start_private(address, sandbox, "say: Hello").await;
+        let shown = place.wait_for_state(&session, "notCloned").await;
+        let problem = shown["problem"].as_str().unwrap();
+        assert!(problem.contains(reason), "{problem}");
+        session
+    };
+    let waiting = fails(FISH, None, "connect GitHub on the page").await;
+    fails(FISH, own, "connect GitHub on the page").await;
+
+    // Its owner connects, and goes on with the same session.
+    let connection = github.connect(riley, false).await;
+    done(riley.post(&format!("{waiting}/clone"), json!({})).await).await;
+    let entries = turn(&place, &waiting, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Hello");
+    let unknown = fails("https://github.com/hidden/bird", None, "doesn't reach").await;
+    let sandbox = place.sandbox(&unknown).await;
+    let here = format!("{connection}{sandbox}");
+    done(riley.delete(&here).await).await;
+    done(riley.post(&format!("{unknown}/clone"), json!({})).await).await;
+    let shown = place.wait_for_state(&unknown, "notCloned").await;
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("turned off GitHub for this sandbox"),
+        "{problem}"
+    );
+
+    // A personal sandbox keeps it, so that is for its owner to turn on.
+    let refused = fails(FISH, own, "turn on GitHub for this sandbox").await;
+    let on = json!({ "personal": true });
+    done(riley.patch(&connection, on).await).await;
+    done(riley.post(&format!("{refused}/clone"), json!({})).await).await;
+    turn(&place, &refused, 0).await;
+    assert_eq!(place.home.inside(&personal, &ask("")).await, "1");
+
+    // No other host gets the login, whether as a remote, a submodule or through GitHub.
+    let shop = "git clone https://git.test/private a; git clone https://github.com/moved/private b;
+        git init -q c; cd c; git submodule add https://git.test/private d;
+        git ls-remote https://riley@git.test/private";
+    let run = format!("cd /tmp; export GIT_TERMINAL_PROMPT=0; ({shop}) 2>&1; true");
+    let said = place.home.inside(&personal, &run).await;
+    assert_eq!(said.matches("could not read").count(), 3, "{said}");
+    assert!(
+        said.contains("Authentication failed for 'https://github.com/moved/"),
+        "{said}"
+    );
+    assert!(other.asked().len() >= 4);
+    // Only the name in that last address, for which Git had no password.
+    assert_eq!(other.received(), [""]);
+
+    // The server says what to do if GitHub ended it.
+    github.forget();
+    let ended = "UPDATE git_connections SET access_ends_at = now()";
+    place.home.database.run(ended).await;
+    fails(FISH, None, "sign in to GitHub again").await;
+    github.set_down(true);
+    let session = fails(FISH, own, "sign in to GitHub again").await;
+    done(riley.delete(&session).await).await;
+}

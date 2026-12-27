@@ -50,14 +50,32 @@ trick a person into confirming a code, and it doesn't tie the login to their bro
 - Nobody else can tell that a connection exists. It isn't in the audit log, like AI connections.
 - The server takes everything that looks like a login at GitHub out of what agents say and do.
 
+## Private repositories
+
+- A session in a personal sandbox can start from a private repository if that sandbox has the
+  connection. A sandbox for a single session doesn't need that. While the server clones there, it
+  gets a login that can only read the repository that its owner chose. Each attempt has a secret of
+  its own for this, which only counts in that sandbox and until Git has ended.
+- Nothing from the repository runs meanwhile. Hooks, LFS and file system monitors are off, a
+  repository can't bring filters of its own, and submodules aren't fetched.
+- Each attempt has a login of its own, made from the one of the connection. The server ends it
+  before the agent starts, so a copy of it is worth nothing by then. That doesn't disturb other
+  clones or sandboxes, unlike renewing the login that they share. If GitHub isn't answering at that
+  moment, the agent starts anyway, because a copy could only read what is in the sandbox already,
+  and later changes to it for 8 hours at most. The server goes on trying.
+- GitHub documents both requests, but not that such a login goes on when the shared one is
+  renewed. [Someone tried that](https://ai-dossier.dev/docs/features/zero-trust-full-cycle/decisions/github-credentials)
+  in October 2026. If it changes, a clone can fail at such a moment, and works when tried again.
+
 ## When access ends
 
 - Every login works until it expires or until the next one exists. So the server notes which
   sandboxes got the current one. Once one of them may not have it any more, the server gets the
   next login at once, which ends the old one, also copies of it. That happens when the owner turns
   it off, and when a sandbox is deleted, its owner loses the machine, or its host is disconnected.
-- Another sandbox may be using the old login at that moment. `git` then fails or asks again, and a
-  running `gh` command can fail once.
+- Another sandbox may be using the old login at that moment. A running `git push` or `gh` command
+  can then fail once, and works when tried again. Starting sessions never causes this. Each sandbox
+  can't have its own narrower login instead, because GitHub makes those for one account at a time.
 - Disconnecting deletes everything here at once. The server then ends the app's logins at GitHub,
   and goes on trying if GitHub isn't answering. The page links to where the owner can delete the
   app itself, which only they can do. Removing a person does the same.
