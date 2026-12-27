@@ -4,6 +4,8 @@ import { setImmediate as soon } from "node:timers/promises"
 
 import { type Conversation, EMPTY, follow } from "../src/conversation.ts"
 import { Link, Pace } from "../src/link.ts"
+import { sessions } from "../src/server.ts"
+import { Swarm } from "../src/swarm.ts"
 
 let shown: boolean[]
 let link: Link
@@ -114,6 +116,47 @@ test("after sleeping, everything is asked again at once and nothing looks lost",
   await soon()
   assert.deepEqual([ended, rested, shown], [1, true, []])
   left.abort()
+})
+
+/** Doesn't answer until this ends it. */
+const silent = (signal: AbortSignal) =>
+  new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
+
+test("someone who waits for an answer gets it, also when it has to be asked for again", async ({ mock }) => {
+  const swarm = new Swarm({} as ConstructorParameters<typeof Swarm>[0])
+  let asked = 0
+  mock.method(globalThis, "fetch", (_: string, { signal }: { signal: AbortSignal }) => {
+    asked += 1
+    return asked === 1 ? silent(signal) : Promise.resolve(Response.json([], { headers: { "swarm-device-version": "1000" } }))
+  })
+  const answer = swarm["request"]({ server: "https://swarm.example", username: "riley", token: "t" }, sessions)
+  swarm.link.failed(Date.now())
+  swarm.link.reached()
+  assert.deepEqual(await answer, [])
+  assert.equal(asked, 2)
+})
+
+test("a conversation that is asked for again doesn't end what works", async (context) => {
+  const pass = clock(context)
+  const left = new AbortController()
+  let asked = 0
+  const open = (_: number, signal: AbortSignal) => {
+    asked += 1
+    return silent(signal)
+  }
+  void follow(open, link, left.signal, () => {})
+  link.failed(Date.now())
+  await pass(1_000)
+  // From after the trouble began, so it still gets its answer.
+  let ended = 0
+  link.follow(() => (ended += 1))
+  link.reached()
+  await pass(1_000)
+  assert.equal(asked, 2)
+  link.reached()
+  assert.equal(ended, 0)
+  left.abort()
+  await pass(100)
 })
 
 /** Follows a session that the test sends in parts. Each part ends the connection. */

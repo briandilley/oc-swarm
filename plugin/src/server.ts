@@ -183,7 +183,19 @@ type To = { server: string; token?: string; renewed?: AbortSignal | undefined }
 type Options = { body?: object; signal?: AbortSignal | undefined }
 type Asked = Options & { patience?: number; anyVersion?: true }
 
-async function ask<T>(to: To, method: string, path: string, options: Asked = {}) {
+/** The link ended this request, which only reads something, so that it is sent again. */
+export class Renewed extends Error {}
+
+async function ask<T>(to: To, method: string, path: string, options: Asked = {}): Promise<T> {
+  try {
+    return await askOnce(to, method, path, options)
+  } catch (error) {
+    if (method === "GET" && to.renewed?.aborted && !options.signal?.aborted) throw new Renewed()
+    throw error
+  }
+}
+
+async function askOnce<T>(to: To, method: string, path: string, options: Asked) {
   const tooLong = AbortSignal.timeout(options.patience ?? PATIENCE)
   const signal = options.signal ? AbortSignal.any([options.signal, tooLong]) : tooLong
   const response = await send(to, method, path, { ...options, signal })

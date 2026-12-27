@@ -25,6 +25,7 @@ import {
   prompt,
   questions,
   reconnect,
+  Renewed,
   type Session,
   session,
   sessions,
@@ -466,8 +467,10 @@ export class Swarm {
       this.link.reached()
       return answer
     } catch (error) {
-      if (error instanceof Problem && error.passes) this.link.failed(started)
-      else this.link.reached()
+      // The person may wait for this answer, such as in a dialog.
+      if (error instanceof Renewed) return await this.request(account, request)
+      if (!(error instanceof Problem && error.passes)) this.link.reached()
+      else if (!stream.ended()) this.link.failed(started)
       throw error
     } finally {
       stream.over()

@@ -11,7 +11,7 @@ const LATE = 5_000
 const HURRIED = 3_000
 const SOON = 500
 
-type Stream = { heard: number; end: () => void }
+type Stream = { heard: number; end: () => void; ended: boolean }
 
 /** The connection to one server, as everything here sees it that uses it. */
 export class Link {
@@ -104,17 +104,22 @@ export class Link {
 
   /** Tries everything again now that waits, or that heard nothing since then. */
   private renew(since: number) {
-    for (const stream of [...this.streams]) if (stream.heard <= since) stream.end()
+    for (const stream of [...this.streams]) {
+      if (stream.heard > since) continue
+      stream.ended = true
+      stream.end()
+    }
     for (const go of [...this.resting]) go()
   }
 
   /** Has `end` run when an answer that goes on, or that is still to come, has to be asked for
-   * again. */
+   * again. Then `ended` is true, and its failure says nothing about the connection. */
   follow(end: () => void) {
-    const stream = { heard: Date.now(), end }
+    const stream: Stream = { heard: Date.now(), end, ended: false }
     this.streams.add(stream)
     return {
       heard: () => void (stream.heard = Date.now()),
+      ended: () => stream.ended,
       over: () => void this.streams.delete(stream),
     }
   }

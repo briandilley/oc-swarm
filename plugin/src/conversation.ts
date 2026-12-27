@@ -210,8 +210,9 @@ export async function follow(
       stream.over()
     }
     if (left.aborted) return
-    if (status === 0 || status >= 500) link.failed(heard ? Date.now() : started)
-    await pace.rest(heard, left)
+    // Counting what the link ended itself as a failure would have it end everything again.
+    if (!stream.ended() && (status === 0 || status >= 500)) link.failed(heard ? Date.now() : started)
+    await pace.rest(heard || stream.ended(), left)
   }
 }
 
