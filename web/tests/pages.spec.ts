@@ -162,13 +162,13 @@ test("Alex invites Riley and gives a group access", async () => {
 })
 
 test("Alex learns what a host needs for virtual machines", async () => {
-  // Stands in for a host with QEMU, which only works on Linux.
+  // Stands in for QEMU on the host, which only works on Linux.
   const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", images: [] as string[] }
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
   await alex.route(isMachine, async (route) => {
     const response = await route.fetch()
     const machine = await response.json()
-    machine.host?.backends.push(qemu)
+    if (machine.host) machine.host.backends = [...machine.host.backends.filter(({ name }: { name: string }) => name !== "qemu"), qemu]
     await route.fulfill({ response, json: machine })
   })
   const choose = async () => {
