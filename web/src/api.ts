@@ -107,6 +107,28 @@ export type SignIn = { id: string; current: boolean; userAgent: string; createdA
 export type Provider = "anthropic" | "openai" | "openrouter" | "compatible"
 /** The person's own. The server never sends the key back. */
 export type AiConnection = { id: string; name: string; provider: Provider; address: string | null; createdAt: string }
+/** One that an agent could use. */
+export type Model = { id: string; name: string }
+/** The person's own conversation with an agent. */
+export type Session = {
+  id: string
+  /** Empty until the agent chose one. */
+  title: string
+  machineId: string | null
+  machineName: string
+  sandboxId: string | null
+  aiConnectionId: string | null
+  model: string
+  createdAt: string
+  activeAt: string
+  state: "starting" | "working" | "idle"
+  /** What keeps the agent from working right now. */
+  problem: string | null
+  /** Why it can never continue, if so. */
+  endedBecause: string | null
+}
+/** With the prompts that haven't reached the agent yet. */
+export type OpenSession = Session & { waiting: { id: string; text: string }[] }
 export type AuditEvent = {
   id: number
   at: string

@@ -2,11 +2,12 @@
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::StatusCode,
     response::Response,
     routing::{get, post},
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,11 +17,14 @@ use super::{
     sandboxes::as_they_happen,
 };
 use crate::{
-    identity::SignedIn,
+    identity::{Identity, SignedIn},
     sessions::{NewSession, Session, Sessions, Waiting},
 };
 
 const LONGEST_MODEL: usize = 200;
+const LONGEST_PROMPT: usize = 100_000;
+/// Leaves room for characters that take more than one byte.
+const LONGEST_BODY: usize = 8 * LONGEST_PROMPT;
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -28,6 +32,7 @@ pub fn router() -> Router<App> {
         .route("/sessions/{id}", get(show))
         .route("/sessions/{id}/prompts", post(prompt))
         .route("/sessions/{id}/entries", get(follow))
+        .layer(DefaultBodyLimit::max(LONGEST_BODY))
 }
 
 async fn list(
@@ -102,12 +107,15 @@ async fn prompt(
     Body(prompt): Body<Prompt>,
 ) -> Result<StatusCode, Problem> {
     sessions.prompt(&by, id, &checked(prompt.text)?).await??;
-    Ok(StatusCode::ACCEPTED)
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn checked(text: String) -> Result<String, Problem> {
     if text.trim().is_empty() || text.contains('\0') {
         return Err(Problem::mistake("Enter a prompt."));
+    }
+    if text.chars().count() > LONGEST_PROMPT {
+        return Err(Problem::mistake("That prompt is too long."));
     }
     Ok(text)
 }
@@ -122,10 +130,13 @@ struct Position {
 /// Answers with one line of JSON for each entry, and keeps going as more happens.
 async fn follow(
     State(sessions): State<Sessions>,
+    State(identity): State<Identity>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Query(position): Query<Position>,
 ) -> Result<Response, Problem> {
     let lines = sessions.follow(&by, id, position.after).await?;
-    Ok(as_they_happen(lines.ok_or(Problem::NOT_FOUND)?))
+    let lines = lines.ok_or(Problem::NOT_FOUND)?;
+    let ended = async move { identity.ended(by.id).await };
+    Ok(as_they_happen(lines.take_until(Box::pin(ended))))
 }

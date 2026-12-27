@@ -6,6 +6,7 @@ import {
   IconHistory,
   IconKey,
   IconLogout,
+  IconMessages,
   IconServer,
   IconStack2,
   IconUsers,
@@ -21,6 +22,7 @@ import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { SandboxPage } from "./pages/sandbox"
+import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
 
 export function App() {
@@ -45,6 +47,9 @@ export function App() {
         <Route path="/" element={<Machines administrator={user.administrator} />} />
         <Route path="/machines/:id" element={<MachinePage />} />
         <Route path="/sandboxes/:id" element={<SandboxPage />} />
+        <Route path="/sessions" element={<Sessions />} />
+        <Route path="/sessions/new" element={<NewSession />} />
+        <Route path="/sessions/:id" element={<SessionPage />} />
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/sign-ins" element={<SignIns />} />
         {user.administrator && (
@@ -67,6 +72,7 @@ export function App() {
 
 const LINKS = [
   { to: "/", label: "Machines", icon: IconStack2 },
+  { to: "/sessions", label: "Sessions", icon: IconMessages },
   { to: "/hosts", label: "Hosts", icon: IconServer, administrator: true },
   { to: "/people", label: "People", icon: IconUsers, administrator: true },
   { to: "/audit", label: "Audit log", icon: IconHistory, administrator: true },

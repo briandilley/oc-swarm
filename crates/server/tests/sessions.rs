@@ -13,7 +13,7 @@ use futures_util::{StreamExt, stream::iter};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    browser::{done, refused},
+    browser::{Browser, PASSWORD, done, refused},
     home::{Home, docker, id},
 };
 use tokio::{
@@ -281,6 +281,14 @@ async fn an_agent_works_in_a_sandbox_and_keeps_its_session() {
         entries.cloned().collect::<Vec<_>>()
     };
     assert_eq!(whole(&everything), [whole(&first), whole(&second)].concat());
+
+    // Following ends along with the sign-in.
+    let other = Browser::new(&place.home.server, "Riley's phone");
+    done(other.sign_in("riley", PASSWORD).await).await;
+    let mut followed = other.get(&format!("{session}/entries")).await;
+    done(other.post("/sign-out", json!({})).await).await;
+    let end = async { while followed.chunk().await.unwrap().is_some() {} };
+    timeout(Duration::from_secs(20), end).await.unwrap();
 
     // Nobody else can tell that it exists, not even an administrator.
     assert_eq!(alex.json("/sessions").await, json!([]));

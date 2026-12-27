@@ -3,8 +3,9 @@
 Run coding agents on machines you control from one [OpenCode](https://opencode.ai/) client.
 
 **Status: early development.** You can start the central server, invite
-people, join hosts, choose who may use each machine and run commands
-in Docker sandboxes on them. It can't run agents yet, and there is no plugin.
+people, join hosts, choose who may use each machine, and work with agents in
+Docker sandboxes on them. You do all of that in the server's web pages. The OpenCode
+plugin doesn't exist yet, and agents don't ask before they act in their sandbox.
 
 ## How it would work
 
@@ -52,10 +53,12 @@ the address people will use, such as `https://swarm.example`. If you run
 
 A host is a computer that will run agents. It can be the one running the server.
 Add it under **Hosts** in the server's web pages and create a code. Then build the
-worker on that computer, which needs Rust with `rustup`, and join:
+worker on that computer, which needs Rust with `rustup` and Node 24 or newer, and
+join:
 
 ```sh
 ./crates/helper/build
+(cd agent && npm ci && npm run build)
 cargo build --release -p swarm-worker
 sudo ./target/release/swarm-worker join https://swarm.example
 sudo ./target/release/swarm-worker run
@@ -69,6 +72,17 @@ who can use it, and set up its sandboxes with an image such as `debian:stable`.
 People can then create sandboxes on it. Each one has none of the host's files and
 can only connect to approved sites, which start with common Git hosts and package
 registries. Change them on the machine's settings page.
+
+## Work with an agent
+
+Add an AI connection with your own API key, from the menu under your name. Then start
+a session: choose a machine, the connection, a model and what the agent should do. Each
+session gets a sandbox of its own, and the agent's commands and files stay in there.
+You can close the browser while it works.
+
+Your agents run apart from their sandboxes, in a container on the host that can only
+reach the AI services you chose. It holds your key in memory while you use it, and stops
+15 minutes after your last session went quiet.
 
 ## Work on the code
 

@@ -44,6 +44,18 @@ A host is a computer running our worker. It can offer several machines for peopl
 to pick from, such as "Linux containers" and "Windows VMs". Each sandbox belongs
 to one of them.
 
+## How a prompt travels
+
+1. The server saves the prompt, and tells the worker which sandbox and agent daemon it
+   needs. The worker creates or starts them.
+2. Once both run, the server gives the daemon the AI key and the prompt. Each prompt has
+   an ID, so sending it again after a lost connection does no harm.
+3. The daemon calls the model and runs its tools in the sandbox through the worker.
+4. The server follows the daemon's log. It saves every numbered entry, then passes it on
+   to open pages. A page that reconnects asks for what comes after its last entry.
+5. The daemon stops when none of the user's sessions there were active for 15 minutes. It
+   keeps the sessions, and the next prompt starts it again.
+
 ## Decisions
 
 - [OpenCode runs every managed agent](adr/0002-opencode-agent-runtime.md).

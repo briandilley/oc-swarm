@@ -1,0 +1,430 @@
+import {
+  Alert,
+  Anchor,
+  Autocomplete,
+  Badge,
+  Box,
+  Button,
+  Group,
+  Loader,
+  Paper,
+  Select,
+  Stack,
+  Table,
+  Text,
+  Textarea,
+} from "@mantine/core"
+import { useQuery } from "@tanstack/react-query"
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Link, useNavigate, useParams, useSearchParams } from "react-router"
+
+import {
+  type AiConnection,
+  type Machine,
+  type Model,
+  type OpenSession,
+  request,
+  type Session,
+  useApi,
+  useChange,
+} from "../api"
+import { useConversation } from "../conversation"
+import { Empty, List, Loaded, Page, When } from "../parts"
+import { ItemView, Prompt } from "./session-items"
+
+const LONGEST_PROMPT = 100_000
+
+const titleOf = ({ title }: Session) => title || "New session"
+
+const STATES: Record<Session["state"], { label: string; color: string }> = {
+  starting: { label: "Starting", color: "blue" },
+  working: { label: "Working", color: "blue" },
+  idle: { label: "Ready", color: "green" },
+}
+
+function SessionState({ session }: { session: Session }) {
+  if (session.endedBecause)
+    return (
+      <Badge variant="light" color="gray">
+        Ended
+      </Badge>
+    )
+  if (session.problem)
+    return (
+      <Badge variant="light" color="yellow">
+        Waiting
+      </Badge>
+    )
+  const { label, color } = STATES[session.state]
+  return (
+    <Badge variant="light" color={color} leftSection={session.state !== "idle" && <Loader size={10} color={color} />}>
+      {label}
+    </Badge>
+  )
+}
+
+export function Sessions() {
+  const sessions = useApi<Session[]>("/sessions")
+  return (
+    <Page
+      title="Sessions"
+      about="Your conversations with agents. Nobody else can see them in these pages."
+      action={
+        <Button size="xs" component={Link} to="/sessions/new">
+          Start session
+        </Button>
+      }
+    >
+      <Loaded query={sessions}>
+        {(all) =>
+          all.length === 0 ? (
+            <Empty>No sessions yet. Start one to have an agent work for you on a machine.</Empty>
+          ) : (
+            <List head={["Session", "Status", "Machine", "Last active"]} minWidth={600}>
+              {all.map((session) => (
+                <Table.Tr key={session.id}>
+                  <Table.Td style={{ overflowWrap: "anywhere" }}>
+                    <Anchor component={Link} to={`/sessions/${session.id}`}>
+                      {titleOf(session)}
+                    </Anchor>
+                    <Text size="xs" c="dimmed">
+                      {session.model}
+                    </Text>
+                  </Table.Td>
+                  <Table.Td>
+                    <SessionState session={session} />
+                  </Table.Td>
+                  <Table.Td>{session.machineName}</Table.Td>
+                  <Table.Td>
+                    <When at={session.activeAt} />
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </List>
+          )
+        }
+      </Loaded>
+    </Page>
+  )
+}
+
+export function NewSession() {
+  const machines = useApi<Machine[]>("/machines")
+  const connections = useApi<AiConnection[]>("/ai-connections", 30)
+  const sessions = useApi<Session[]>("/sessions", 30)
+  return (
+    <Page title="Start a session" about="The agent gets a new sandbox on the machine, and works there until it is done.">
+      <Loaded query={machines}>
+        {(machines) => (
+          <Loaded query={connections}>
+            {(connections) => (
+              <Loaded query={sessions}>
+                {(earlier) => <StartForm machines={machines} connections={connections} earlier={earlier} />}
+              </Loaded>
+            )}
+          </Loaded>
+        )}
+      </Loaded>
+    </Page>
+  )
+}
+
+/** Starts with what the person chose last time. */
+function StartForm(props: { machines: Machine[]; connections: AiConnection[]; earlier: Session[] }) {
+  const { machines, connections, earlier } = props
+  const navigate = useNavigate()
+  const [asked] = useSearchParams()
+  const [chosenMachine, setMachine] = useState(asked.get("machine"))
+  const [chosenConnection, setConnection] = useState<string | null>(null)
+  const [chosenModel, setModel] = useState<string>()
+  const [text, setText] = useState("")
+
+  const usable = machines.filter(({ unavailable }) => !unavailable)
+  const pick = <T extends { id: string }>(from: T[], ...wanted: (string | null | undefined)[]) =>
+    wanted.map((id) => from.find((one) => one.id === id)).find(Boolean) ?? from[0]
+  const machine = pick(usable, chosenMachine, earlier[0]?.machineId)?.id
+  const connection = pick(connections, chosenConnection, earlier[0]?.aiConnectionId)?.id
+  const model = chosenModel ?? earlier.find(({ aiConnectionId }) => aiConnectionId === connection)?.model ?? ""
+
+  const start = useChange(
+    () =>
+      request<{ id: string }>("POST", "/sessions", { machineId: machine, aiConnectionId: connection, model, text }),
+    { quiet: true, done: ({ id }) => navigate(`/sessions/${id}`) },
+  )
+  const ready = Boolean(machine && connection && model.trim() && text.trim())
+  const send = () => ready && !start.isPending && start.mutate()
+
+  if (connections.length === 0)
+    return (
+      <Missing to="/ai" action="Add an AI connection">
+        Agents need an AI service to work with. Connect one with your own API key first.
+      </Missing>
+    )
+  if (usable.length === 0)
+    return (
+      <Missing to="/" action="Go to your machines">
+        {machines.length === 0
+          ? "You don't have access to any machines yet. Ask an administrator to add you to one."
+          : "None of your machines can take a new sandbox right now."}
+      </Missing>
+    )
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        send()
+      }}
+    >
+      <Stack maw={640}>
+        {start.error && (
+          <Alert color="red" role="alert">
+            {start.error.message}
+          </Alert>
+        )}
+        <Select
+          label="Machine"
+          data={machines.map(({ id, name, unavailable }) => ({ value: id, label: name, disabled: Boolean(unavailable) }))}
+          value={machine}
+          onChange={setMachine}
+          allowDeselect={false}
+        />
+        <Select
+          label="AI connection"
+          data={connections.map(({ id, name }) => ({ value: id, label: name }))}
+          value={connection}
+          onChange={(id) => {
+            setConnection(id)
+            setModel(undefined)
+          }}
+          allowDeselect={false}
+        />
+        {connection && <ModelField key={connection} connection={connection} value={model} change={setModel} />}
+        <Textarea
+          label="Prompt"
+          placeholder="What should the agent do?"
+          value={text}
+          onChange={(event) => setText(event.currentTarget.value)}
+          onKeyDown={sendWithEnter(send)}
+          autosize
+          minRows={4}
+          maxRows={16}
+          maxLength={LONGEST_PROMPT}
+          required
+          data-autofocus
+        />
+        <Group justify="flex-end">
+          <Button type="submit" disabled={!ready} loading={start.isPending}>
+            Start
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
+}
+
+function Missing({ to, action, children }: { to: string; action: string; children: ReactNode }) {
+  return (
+    <Stack align="flex-start">
+      <Text>{children}</Text>
+      <Button component={Link} to={to}>
+        {action}
+      </Button>
+    </Stack>
+  )
+}
+
+/** Suggests what the service offers. Any other name can be typed. */
+function ModelField(props: { connection: string; value: string; change: (model: string) => void }) {
+  const models = useQuery<Model[], Error>({
+    queryKey: [`/ai-connections/${props.connection}/models`],
+    staleTime: 10 * 60 * 1000,
+    retry: false,
+  })
+  const names = new Map(models.data?.map(({ id, name }) => [id, name]))
+  return (
+    <Autocomplete
+      label="Model"
+      placeholder="Choose or type one"
+      description={models.error && `${models.error.message} You can still type a model's name.`}
+      data={[...names.keys()]}
+      value={props.value}
+      onChange={props.change}
+      // Shows everything until the person types something new.
+      filter={({ options, search }) => {
+        const wanted = search.trim().toLowerCase()
+        if (names.has(search)) return options
+        return options.filter(
+          (option) =>
+            "value" in option &&
+            (option.value.toLowerCase().includes(wanted) || names.get(option.value)?.toLowerCase().includes(wanted)),
+        )
+      }}
+      renderOption={({ option }) => (
+        <div>
+          <Text size="sm">{names.get(option.value)}</Text>
+          {names.get(option.value) !== option.value && (
+            <Text size="xs" c="dimmed">
+              {option.value}
+            </Text>
+          )}
+        </div>
+      )}
+      limit={200}
+      maxDropdownHeight={300}
+      rightSection={models.isFetching && <Loader size="xs" aria-label="Loading models" />}
+      required
+      maxLength={200}
+      autoCapitalize="none"
+      autoComplete="off"
+      spellCheck={false}
+    />
+  )
+}
+
+/** Shift adds a line instead, and so does Enter on a phone, which has no Shift. */
+const sendWithEnter = (send: () => void) => (event: KeyboardEvent) => {
+  if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
+  if (window.matchMedia("(pointer: coarse)").matches) return
+  event.preventDefault()
+  send()
+}
+
+export function SessionPage() {
+  const id = useParams().id ?? ""
+  const session = useApi<OpenSession>(`/sessions/${id}`, 2)
+  return <Loaded query={session}>{(session) => <Talk key={session.id} session={session} />}</Loaded>
+}
+
+function Talk({ session }: { session: OpenSession }) {
+  const { items, working, ready, connected } = useConversation(session.id)
+  const waiting = session.waiting.filter(({ id }) => !items.some((item) => item.id === id))
+  const end = useFollowedEnd([items, waiting.length, ready])
+  const busy = working && !session.endedBecause
+  return (
+    <Page
+      title={titleOf(session)}
+      up={[{ to: "/sessions", label: "Sessions" }]}
+      action={<SessionState session={session} />}
+      about={
+        <>
+          {session.model} on {session.machineName}
+          {session.sandboxId && !session.endedBecause && (
+            <>
+              {" · "}
+              <Anchor component={Link} to={`/sandboxes/${session.sandboxId}`}>
+                Open its sandbox
+              </Anchor>
+            </>
+          )}
+        </>
+      }
+    >
+      <Stack gap="md" role="log" aria-label="Conversation" aria-busy={busy}>
+        {!ready && items.length === 0 && <Loader size="sm" aria-label="Loading" />}
+        {items.map((item) => (
+          <ItemView key={item.id} item={item} />
+        ))}
+        {waiting.map(({ id, text }) => (
+          <Prompt key={id} text={text} waiting />
+        ))}
+        {session.problem ? (
+          <Alert color="yellow">{session.problem}</Alert>
+        ) : (
+          (busy || waiting.length > 0) && (
+            <Group gap="xs" c="dimmed">
+              <Loader size="xs" type="dots" />
+              <Text size="sm">{busy ? "Working" : "Getting the agent and its sandbox ready"}</Text>
+            </Group>
+          )
+        )}
+        <div ref={end} />
+      </Stack>
+      <Box pos="sticky" bottom={0} pb="md" bg="var(--mantine-color-body)" style={{ zIndex: 1 }}>
+        {!connected && (
+          <Alert color="yellow" mb="xs" role="status">
+            The connection to the server was lost. Trying again. The agent keeps working.
+          </Alert>
+        )}
+        {session.endedBecause ? <Ended session={session} /> : <Composer session={session} />}
+      </Box>
+    </Page>
+  )
+}
+
+function Ended({ session }: { session: Session }) {
+  return (
+    <Alert color="gray">
+      <Group justify="space-between">
+        {session.endedBecause}
+        <Button size="xs" component={Link} to="/sessions/new">
+          Start another
+        </Button>
+      </Group>
+    </Alert>
+  )
+}
+
+function Composer({ session }: { session: Session }) {
+  const [text, setText] = useState("")
+  const prompt = useChange((text: string) => request("POST", `/sessions/${session.id}/prompts`, { text }), {
+    quiet: true,
+    done: () => setText(""),
+  })
+  const send = () => {
+    if (text.trim() && !prompt.isPending) prompt.mutate(text)
+  }
+  return (
+    <Paper
+      withBorder
+      p="xs"
+      component="form"
+      onSubmit={(event) => {
+        event.preventDefault()
+        send()
+      }}
+    >
+      <Group align="flex-end" gap="xs" wrap="nowrap">
+        <Textarea
+          aria-label="Prompt"
+          placeholder="Ask for something else"
+          variant="unstyled"
+          value={text}
+          onChange={(event) => setText(event.currentTarget.value)}
+          onKeyDown={sendWithEnter(send)}
+          autosize
+          minRows={1}
+          maxRows={8}
+          maxLength={LONGEST_PROMPT}
+          style={{ flex: 1 }}
+          px="xs"
+        />
+        <Button type="submit" disabled={!text.trim()} loading={prompt.isPending}>
+          Send
+        </Button>
+      </Group>
+      {prompt.error && (
+        <Text c="red" size="sm" role="alert" px="xs" pt={4}>
+          {prompt.error.message}
+        </Text>
+      )}
+    </Paper>
+  )
+}
+
+/** Keeps the end in view as more arrives, unless the person scrolled up to read. */
+function useFollowedEnd(changes: unknown[]) {
+  const end = useRef<HTMLDivElement>(null)
+  const atEnd = useRef(true)
+  useEffect(() => {
+    const scrolled = () => {
+      const page = document.documentElement
+      atEnd.current = page.scrollHeight - window.innerHeight - window.scrollY < 80
+    }
+    window.addEventListener("scroll", scrolled, { passive: true })
+    return () => window.removeEventListener("scroll", scrolled)
+  }, [])
+  useLayoutEffect(() => {
+    if (atEnd.current) window.scrollTo(0, document.documentElement.scrollHeight)
+  }, changes)
+  return end
+}

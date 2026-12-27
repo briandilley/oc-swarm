@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { open, Problem } from "./api"
+import { batches } from "./lines"
 
 export type Command = {
   id: number
@@ -59,11 +60,8 @@ export function useCommands(sandbox: string) {
   return { commands, run, cancel }
 }
 
-/** Reads events until the last one, and shows output at most once per frame. */
+/** Shows output until the last event. */
 async function follow(response: Response, show: (output: Command["output"]) => void) {
-  const reader = response.body?.getReader()
-  if (!reader) return undefined
-  const lines = new TextDecoder()
   // Characters may be split between events.
   const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() }
   const decode = (stream: "stdout" | "stderr", data: string) =>
@@ -71,36 +69,19 @@ async function follow(response: Response, show: (output: Command["output"]) => v
       Uint8Array.from(atob(data), (character) => character.charCodeAt(0)),
       { stream: true },
     )
-  let rest = ""
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) return undefined
-    const parts = (rest + lines.decode(value, { stream: true })).split("\n")
-    rest = parts.pop() ?? ""
+  for await (const events of batches<Event>(response)) {
     const output: Command["output"] = []
     let end: Command["end"]
-    for (const line of parts) {
-      const event = JSON.parse(line) as Event
+    for (const event of events) {
       if ("stdout" in event) output.push({ text: decode("stdout", event.stdout), error: false })
       else if ("stderr" in event) output.push({ text: decode("stderr", event.stderr), error: true })
       else if (!("running" in event)) end = event
     }
     if (output.length) show(output)
     if (end) return end
-    // Reading again only after drawing also slows down a command that prints too fast.
-    if (output.length) await drawn()
   }
+  return undefined
 }
-
-/** Hidden pages don't draw, so don't wait for that forever. */
-const drawn = () =>
-  new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 100)
-    requestAnimationFrame(() => {
-      clearTimeout(timer)
-      resolve()
-    })
-  })
 
 function append(command: Command, more: Command["output"]): Command {
   const output = [...command.output]

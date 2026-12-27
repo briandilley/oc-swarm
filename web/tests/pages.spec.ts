@@ -134,7 +134,7 @@ test("Alex invites Riley and gives a group access", async () => {
   await expect(riley.getByText("You'll sign in as riley.")).toBeVisible()
   await choosePassword(riley, "Save and sign in")
   await expect(riley.getByText("Ask an administrator to add you to one.")).toBeVisible()
-  await expect(riley.getByRole("navigation").getByRole("link")).toHaveText(["Machines"])
+  await expect(riley.getByRole("navigation").getByRole("link")).toHaveText(["Machines", "Sessions"])
 
   await go(alex, "People")
   await press(alex, "Add group")
@@ -304,6 +304,88 @@ test("Riley adds an AI connection that nobody else sees", async () => {
   await expect(riley.getByText("No connections yet.")).toBeVisible()
 })
 
+test("Riley works with an agent", async () => {
+  await go(riley, "Sessions")
+  await expect(riley.getByText("No sessions yet.")).toBeVisible()
+  await riley.getByRole("link", { name: "Start session" }).click()
+  await riley.getByRole("link", { name: "Add an AI connection" }).click()
+  await press(riley, "Add connection")
+  await dialog(riley).getByRole("combobox", { name: "Service" }).click()
+  await riley.getByRole("option", { name: "Other" }).click()
+  await dialog(riley).getByLabel("Address").fill("https://model.test/v1")
+  await dialog(riley).getByRole("textbox", { name: "Name" }).fill("Work")
+  await fill(riley, "API key", "sk-secret", "Add and check", "textbox")
+  await expect(riley.getByRole("cell", { name: "Work", exact: true })).toBeVisible()
+  // The stand-in has no certificate.
+  swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1'")
+
+  await go(riley, "Machines")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await riley.getByRole("link", { name: "Start session" }).click()
+  await heading(riley, "Start a session")
+  await expect(riley.getByText("You can still type a model's name.")).toBeVisible({ timeout: 15_000 })
+  await expect(riley.getByRole("button", { name: "Start", exact: true })).toBeDisabled()
+  await riley.getByRole("combobox", { name: "Model" }).fill("test-model")
+  await riley.getByRole("textbox", { name: "Prompt" }).fill(
+    "$ uname; echo hello > notes.txt\n$ cat missing.txt\nThis is **Linux**, and I wrote ... `notes.txt`. ![x](https://example.com/x.png)",
+  )
+  await riley.screenshot({ path: "test-results/new-session.png" })
+  await press(riley, "Start")
+
+  // The reply shows while the agent still writes it.
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  const replies = talk.getByRole("article", { name: "Reply" })
+  await expect(talk.getByRole("article", { name: "Your prompt" })).toHaveCount(1)
+  await expect(replies).toHaveText("This is Linux, and I wrote", { timeout: 60_000 })
+  await expect(talk.getByText("Working", { exact: true })).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-working.png", fullPage: true })
+  swarm.finishReply()
+  await expect(replies).toContainText("I wrote notes.txt.")
+  // Pictures from elsewhere never load.
+  await expect(replies.getByRole("link", { name: "x" })).toBeVisible()
+  await expect(replies.getByRole("img")).toHaveCount(0)
+  await heading(riley, "Checking the kernel")
+  await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await talk.getByRole("button", { name: /uname/ }).click()
+  await expect(talk.getByText("Linux", { exact: false }).first()).toBeVisible()
+
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("$ cat notes.txt\nIt says hello.")
+  await riley.getByRole("textbox", { name: "Prompt" }).press("Enter")
+  await expect(replies).toHaveCount(2, { timeout: 15_000 })
+  await expect(replies.last()).toHaveText("It says hello.")
+  await expect(riley.getByRole("textbox", { name: "Prompt" })).toHaveValue("")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session.png" })
+
+  // All of it is there again later, also on a phone.
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.reload()
+  await expect(replies).toHaveCount(2)
+  await expect(talk.getByRole("article", { name: "Your prompt" })).toHaveCount(2)
+  await expect(talk.getByRole("button", { name: /^Run/ })).toHaveCount(3)
+  await expect(riley.getByRole("textbox", { name: "Prompt" })).toBeInViewport()
+  await riley.screenshot({ path: "test-results/session-phone.png" })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+
+  const { pathname } = new URL(riley.url())
+  const before = alex.url()
+  await alex.goto(pathname)
+  await heading(alex, "Page not found")
+  await alex.goto(before)
+
+  await riley.getByRole("link", { name: "Open its sandbox" }).click()
+  await press(riley, "Delete")
+  await dialog(riley).getByRole("button", { name: "Delete" }).click()
+  await heading(riley, "Linux containers")
+  await go(riley, "Sessions")
+  await expect(riley.getByRole("row", { name: /Checking the kernel.*Ended/ })).toBeVisible()
+  await riley.screenshot({ path: "test-results/sessions.png" })
+  await riley.getByRole("link", { name: "Checking the kernel" }).click()
+  await expect(riley.getByText("Its sandbox was deleted, so this session can't continue.")).toBeVisible()
+  await expect(replies).toHaveCount(2)
+})
+
 test("draining shows to users, and removing asks first", async () => {
   await riley.goto("/")
   await press(alex, "Start draining")
@@ -335,7 +417,7 @@ test("Alex can't remove the only administrator", async () => {
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/hosts", "/people", "/audit", "/ai", "/sign-ins"]
+  const pages = ["/", "/sessions", "/sessions/new", "/hosts", "/people", "/audit", "/ai", "/sign-ins"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })
@@ -348,7 +430,7 @@ test("every page fits a phone, in light and dark mode", async () => {
       await expect(alex.getByLabel("Loading")).toHaveCount(0)
       const overflow = await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
       expect(overflow, path).toBeLessThanOrEqual(0)
-      await alex.screenshot({ path: `test-results/${colorScheme}${path.slice(0, 9).replaceAll("/", "-")}.png`, fullPage: true })
+      await alex.screenshot({ path: `test-results/${colorScheme}${path.slice(0, 13).replaceAll("/", "-")}.png`, fullPage: true })
     }
     backgrounds.add(await alex.evaluate(() => getComputedStyle(document.body).backgroundColor))
   }

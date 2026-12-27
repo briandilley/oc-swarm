@@ -2,6 +2,7 @@
 
 use sqlx::PgPool;
 use time::OffsetDateTime;
+use tokio::time::{Duration, sleep};
 use uuid::Uuid;
 
 use crate::{
@@ -12,6 +13,8 @@ use crate::{
 
 pub const HAS_ADMINISTRATOR: &str =
     "SELECT EXISTS (SELECT 1 FROM users WHERE administrator AND password_hash IS NOT NULL)";
+
+const CHECK_SIGN_IN_EVERY: Duration = Duration::from_secs(10);
 
 /// Returns the username in its stored form, or nothing if it breaks the rules.
 pub fn parse_username(text: &str) -> Option<String> {
@@ -311,6 +314,21 @@ impl Identity {
             .await?;
         }
         Ok(signed_in)
+    }
+
+    /// Returns once a sign-in has ended, for answers that go on for long.
+    pub async fn ended(&self, sign_in: Uuid) {
+        loop {
+            sleep(CHECK_SIGN_IN_EVERY).await;
+            let found = sqlx::query("SELECT 1 FROM current_sign_ins WHERE id = $1")
+                .bind(sign_in)
+                .fetch_optional(&self.pool)
+                .await;
+            // The page connects again if it was only the database.
+            if !matches!(found, Ok(Some(_))) {
+                return;
+            }
+        }
     }
 
     /// Where the person is signed in, most recently used first.
