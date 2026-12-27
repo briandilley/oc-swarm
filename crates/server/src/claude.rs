@@ -207,7 +207,8 @@ impl ClaudePlans {
                      ORDER BY lower(m.name))
                  FROM machines m JOIN runners r ON r.machine_id = m.id
                  WHERE m.host_id = p.host_id AND r.user_id = p.owner_id), '[]') AS machines
-             FROM usable_plans p WHERE owner_id = $1 ORDER BY created_at",
+             FROM usable_plans p WHERE owner_id = $1 AND provider = 'claude-plan'
+             ORDER BY created_at",
         )
         .bind(of.user_id)
         .fetch_all(&self.pool)
@@ -222,7 +223,7 @@ impl ClaudePlans {
     /// What one of the person's own plans offers, or nothing if this isn't one.
     pub async fn models(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Vec<Model>>> {
         let models: Option<Json<Vec<Model>>> = sqlx::query_scalar(
-            "SELECT models FROM claude_plans JOIN ai_connections USING (id)
+            "SELECT models FROM plans JOIN ai_connections USING (id)
              WHERE id = $1 AND owner_id = $2",
         )
         .bind(id)
@@ -276,7 +277,8 @@ impl ClaudePlans {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
              VALUES ($1, $2, $3, 'claude-plan', $4)
-             ON CONFLICT (agent_id) DO UPDATE SET name = excluded.name RETURNING id",
+             ON CONFLICT (agent_id) WHERE provider = 'claude-plan'
+                 DO UPDATE SET name = excluded.name RETURNING id",
         )
         .bind(Uuid::new_v4())
         .bind(by.user_id)
@@ -292,10 +294,10 @@ impl ClaudePlans {
         .fetch_one(&mut *change)
         .await?;
         let started = sqlx::query(
-            "INSERT INTO claude_plans (id, signing_in_until)
+            "INSERT INTO plans (id, signing_in_until)
              VALUES ($1, now() + make_interval(mins => $2))
              ON CONFLICT (id) DO UPDATE SET signing_in_until = excluded.signing_in_until
-                 WHERE NOT claude_plans.signing_out",
+                 WHERE NOT plans.signing_out",
         )
         .bind(id)
         .bind(if ready {
@@ -341,7 +343,7 @@ impl ClaudePlans {
             .execute(&mut *change)
             .await?;
         let dropped = stop_using(&mut change, id, SIGNED_OUT_FIRST, &keys).await?;
-        sqlx::query("UPDATE claude_plans SET signing_out = true WHERE id = $1")
+        sqlx::query("UPDATE plans SET signing_out = true WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
             .await?;
@@ -373,12 +375,12 @@ impl ClaudePlans {
             // People get their time once they can sign in. After a problem they try again
             // themselves, so that the host doesn't go on downloading for nobody.
             sqlx::query(
-                "UPDATE claude_plans
+                "UPDATE plans
                  SET signing_in_until = CASE WHEN $2 THEN now() + make_interval(mins => $3) END
                  WHERE id IN (
-                     SELECT p.id FROM claude_plans p JOIN ai_connections c ON c.id = p.id
+                     SELECT p.id FROM plans p JOIN ai_connections c ON c.id = p.id
                          JOIN agents a ON a.id = agent_id
-                     WHERE host_id = $1 AND signing_in_until > now()
+                     WHERE host_id = $1 AND provider = 'claude-plan' AND signing_in_until > now()
                      ORDER BY p.id FOR UPDATE OF p)",
             )
             .bind(host)
@@ -425,8 +427,8 @@ pub async fn why_not(
 /// of taking access away.
 pub async fn sign_out_without_access(change: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE claude_plans SET signing_out = true WHERE id IN (
-             SELECT p.id FROM claude_plans p JOIN ai_connections c ON c.id = p.id
+        "UPDATE plans SET signing_out = true WHERE id IN (
+             SELECT p.id FROM plans p JOIN ai_connections c ON c.id = p.id
                  JOIN agents a ON a.id = c.agent_id
              WHERE NOT signing_out AND NOT EXISTS (
                  SELECT 1 FROM machines m JOIN runners r ON r.machine_id = m.id
@@ -438,7 +440,7 @@ pub async fn sign_out_without_access(change: &mut PgConnection) -> sqlx::Result<
     Ok(())
 }
 
-/// Saves what an agent daemon says about its plan. It can only speak for its own. While
+/// Saves what an agent daemon says about its Claude plan. It can only speak for its own. While
 /// Claude Code doesn't answer, it can't tell whether there is a login, and then this keeps
 /// what it said before.
 pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()> {
@@ -450,13 +452,14 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
     });
     let limited_until = told["limitedUntil"].as_i64();
     sqlx::query(
-        "UPDATE claude_plans SET signed_in = coalesce($2, signed_in),
+        "UPDATE plans SET signed_in = coalesce($2, signed_in),
              -- Somebody may have signed in since there was none.
              login = CASE WHEN $6 IS NULL THEN nullif(login, false) ELSE $6 END,
              limited_until = $3, problem = $4,
              -- Kept to choose from while it is signed out.
              models = CASE WHEN $2 THEN $5 ELSE models END
-         WHERE id = (SELECT id FROM ai_connections WHERE agent_id = $1)",
+         WHERE id = (SELECT id FROM ai_connections
+             WHERE agent_id = $1 AND provider = 'claude-plan')",
     )
     .bind(agent)
     .bind(told["signedIn"].as_bool())
@@ -472,13 +475,13 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
     Ok(())
 }
 
-/// Whether an agent daemon may use its plan now. It keeps it a little longer if it has to
+/// Whether an agent daemon may use its Claude plan now. It keeps it a little longer if it has to
 /// stop work with it first, because that then ends in order.
 pub async fn is_wanted(pool: &PgPool, agent: Uuid, has: bool) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM usable_plans p
-             WHERE agent_id = $1 AND (NOT signing_out
+             WHERE agent_id = $1 AND provider = 'claude-plan' AND (NOT signing_out
                  OR $2 AND EXISTS (SELECT 1 FROM sessions
                      WHERE ai_connection_id = p.id AND stopping AND NOT lost)))",
     )
@@ -488,10 +491,11 @@ pub async fn is_wanted(pool: &PgPool, agent: Uuid, has: bool) -> sqlx::Result<bo
     .await
 }
 
-/// The plan whose login an agent daemon has to delete now, after the work with it ended.
+/// The Claude plan whose login an agent daemon has to delete now, after the work with it ended.
 pub async fn to_sign_out(pool: &PgPool, agent: Uuid) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
-        "SELECT id FROM usable_plans p WHERE agent_id = $1 AND signing_out AND NOT EXISTS (
+        "SELECT id FROM usable_plans p
+         WHERE agent_id = $1 AND provider = 'claude-plan' AND signing_out AND NOT EXISTS (
              SELECT 1 FROM sessions WHERE ai_connection_id = p.id AND stopping AND NOT lost)",
     )
     .bind(agent)
@@ -520,7 +524,12 @@ pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid) -> sqlx::Result<()> 
         .await?;
     sqlx::query(
         "DELETE FROM agents WHERE id = $1
-             AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)",
+             AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
+             -- It may have the logins of other plans.
+             AND NOT EXISTS (
+                 SELECT 1 FROM ai_connections JOIN plans USING (id)
+                 WHERE agent_id = $1 AND (login IS DISTINCT FROM false
+                     OR signing_in_until > now()))",
     )
     .bind(agent)
     .execute(&mut *change)

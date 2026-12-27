@@ -1022,7 +1022,7 @@ impl Inner {
                  JOIN active_sessions a ON a.id = s.id
                  JOIN sandboxes b ON b.id = s.sandbox_id
                  JOIN ai_connections c ON c.id = s.ai_connection_id
-                 LEFT JOIN claude_plans u ON u.id = c.id
+                 LEFT JOIN plans u ON u.id = c.id
              WHERE s.agent_id = $1 AND NOT stopping
                  AND (u.id IS NULL OR signed_in AND NOT signing_out AND u.problem = '')
                  AND coalesce(clone, 'done') = 'done'
@@ -1292,7 +1292,7 @@ pub async fn delete_unneeded(change: &mut PgConnection, agent: Uuid) -> sqlx::Re
                  WHERE agent_id = $1 AND folder IS NOT NULL AND wanted = 'running')
              -- Unless it certainly has no login, and nobody signs in right now.
              AND NOT EXISTS (
-                 SELECT 1 FROM ai_connections JOIN claude_plans USING (id)
+                 SELECT 1 FROM ai_connections JOIN plans USING (id)
                  WHERE agent_id = $1 AND (login IS DISTINCT FROM false
                      OR signing_in_until > now()))",
     )
@@ -1340,7 +1340,8 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     let plans: Vec<(Uuid, bool, i64)> = sqlx::query_as(
         "SELECT agent_id, NOT signing_out, CASE WHEN signing_in
              THEN (extract(epoch FROM signing_in_until) * 1000)::bigint ELSE 0 END
-         FROM usable_plans WHERE host_id = $1 AND (login OR signing_in OR signing_out)",
+         FROM usable_plans WHERE host_id = $1 AND provider = 'claude-plan'
+             AND (login OR signing_in OR signing_out)",
     )
     .bind(host)
     .fetch_all(pool)

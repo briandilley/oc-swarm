@@ -368,7 +368,7 @@ impl Place {
 
     /// Has only sessions keep the daemon, as if signing in was long ago.
     async fn stop_signing_in(&self) {
-        let change = "UPDATE claude_plans SET signing_in_until = NULL";
+        let change = "UPDATE plans SET signing_in_until = NULL";
         self.home.database.run(change).await;
     }
 
@@ -725,10 +725,16 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
         .database
         .run(
             "DROP VIEW usable_plans;
+             ALTER TABLE plans RENAME TO claude_plans;
+             ALTER INDEX plans_pkey RENAME TO claude_plans_pkey;
+             DROP INDEX ai_connections_agent, ai_connections_claude, ai_connections_name;
+             CREATE UNIQUE INDEX ai_connections_agent ON ai_connections (agent_id);
+             CREATE UNIQUE INDEX ai_connections_name ON ai_connections (owner_id, lower(name))
+                 WHERE agent_id IS NULL;
              ALTER TABLE hosts DROP COLUMN claude_percent,
                  ADD COLUMN claude_plans boolean NOT NULL DEFAULT false;
              CREATE VIEW usable_plans AS SELECT * FROM claude_plans;
-             DELETE FROM _sqlx_migrations WHERE version = 32;
+             DELETE FROM _sqlx_migrations WHERE version IN (32, 37);
              INSERT INTO audit_events (action, actor, subject, detail) VALUES
                  ('host.claude_plans_allowed', 'alex', 'Tower', ''),
                  ('host.claude_plans_stopped', 'alex', 'Tower', '')",
@@ -755,6 +761,45 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
     ] {
         assert!(events.contains(&["alex", label, "Tower", ""].map(String::from)));
     }
+}
+
+#[tokio::test]
+async fn plans_of_another_service_stay_out_of_it() {
+    let (place, plan) = Place::signed_in().await;
+    let Home {
+        riley, database, ..
+    } = &place.home;
+    database
+        .run(
+            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
+                 SELECT gen_random_uuid(), owner_id, other, 'chatgpt-plan', agent_id
+                 FROM ai_connections, unnest(ARRAY['Private', 'Work']) AS other
+                 WHERE provider = 'claude-plan';
+             INSERT INTO plans (id, signed_in, login, problem)
+                 SELECT id, true, true, name FROM ai_connections
+                 WHERE provider = 'chatgpt-plan'",
+        )
+        .await;
+    let others = "SELECT coalesce(json_agg(p ORDER BY p.problem), '[]')::text
+         FROM plans p JOIN ai_connections c USING (id) JOIN agents a ON a.id = agent_id
+         WHERE provider = 'chatgpt-plan'";
+    let before = database.text(others).await;
+    assert_eq!(before.matches("signing_out").count(), 2, "{before}");
+
+    // What the daemon says about Claude only changes the Claude plan.
+    let session = place.start(&plan, "claude: LIMIT 3600").await;
+    place.plan(|plan| plan["limitedUntil"].is_string()).await;
+    let shown = riley.json("/claude-plans").await;
+    assert_eq!(shown.as_array().unwrap().len(), 1);
+    assert_eq!(shown[0]["id"], *plan);
+    assert_eq!(database.text(others).await, before);
+
+    // The daemon has the other logins too, so it stays without the Claude plan.
+    done(riley.delete(&session).await).await;
+    done(riley.delete(&format!("/claude-plans/{plan}")).await).await;
+    let gone = |all: &Value| *all == json!([]);
+    riley.wait_within(PATIENCE, "/claude-plans", gone).await;
+    assert_eq!(database.text(others).await, before);
 }
 
 #[tokio::test]
