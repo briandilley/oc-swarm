@@ -70,7 +70,7 @@ impl Docker {
         Self {
             api: OnceCell::new(),
             host: host.into(),
-            network: network::Network::new(host, programs.clone()),
+            network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
             programs,
             guard: Box::new(|| {}),
         }
@@ -80,6 +80,12 @@ impl Docker {
     /// worker for too long. Called often.
     pub fn guarded_by(mut self, guard: impl Fn() + Send + Sync + 'static) -> Self {
         self.guard = Box::new(guard);
+        self
+    }
+
+    /// For tests, which can't wait an hour until it looks again whether sandboxes are kept apart.
+    pub fn checking_every(mut self, time: Duration) -> Self {
+        self.network = network::Network::new(&self.host, self.programs.clone(), time);
         self
     }
 
@@ -273,13 +279,17 @@ impl Backend for Docker {
     }
 
     async fn readiness(&self) -> Readiness {
-        let problem = self.containers(None).await.err();
-        let normal_network = match self.api().await {
-            Ok(api) if problem.is_none() => self.network.latest(api),
+        let containers = self.containers(None).await;
+        let normal_network = match (&containers, self.api().await) {
+            (Ok(containers), Ok(api)) => {
+                let mut networks = containers.iter().map(network_of);
+                let in_use = networks.any(|network| network == NetworkKind::Normal);
+                self.network.latest(api, in_use)
+            }
             _ => NormalNetwork::default(),
         };
         Readiness {
-            problem: problem.as_ref().map(Failure::describe),
+            problem: containers.as_ref().err().map(Failure::describe),
             normal_network,
             ..Default::default()
         }

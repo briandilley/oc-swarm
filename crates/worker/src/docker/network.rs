@@ -49,7 +49,9 @@ const CONNECTED: &str = "com.docker.network.bridge.enable_icc";
 /// Where the two containers answer.
 const PORT: u16 = 3129;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long to go on without knowing after a check that didn't work.
+/// Firewall rules can go away without Docker noticing, such as when a service for them restarts.
+pub const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How long to wait after a check that didn't work.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 const CHECK_MEMORY_MB: u32 = 32;
 /// Under which names programs in containers find the host, with the different programs that
@@ -67,8 +69,9 @@ const CHECKING: &str =
 const NOT_CHECKED: &str = "The worker couldn't check whether Docker keeps sandboxes apart. Its \
      log says why. It tries again every minute.";
 const NOT_APART: &str = "Docker on this host doesn't keep sandboxes apart, so they can't have \
-     the normal network. Let Docker manage the firewall: remove \"iptables\": false from its \
-     settings, usually /etc/docker/daemon.json, and restart Docker. Or use virtual machines.";
+     the normal network. Restart Docker, in case something cleared its firewall rules. If that \
+     doesn't help, remove \"iptables\": false from its settings, usually \
+     /etc/docker/daemon.json, and restart it again. Or use virtual machines.";
 const REACHES_HOST: &str = "On this host, that includes services that only listen on 127.0.0.1.";
 const REACHES_CREDENTIALS: &str = "This looks like a rented server. Project code could get the \
      server's own credentials from 169.254.169.254. Use virtual machines or the proxy here.";
@@ -82,6 +85,7 @@ pub struct Network {
     work: sync::Mutex<()>,
     /// At most one check that nothing waits for.
     checking: Mutex<JoinSet<()>>,
+    check_every: Duration,
 }
 
 struct Known {
@@ -89,6 +93,9 @@ struct Known {
     network: Option<String>,
     outcome: NormalNetwork,
     valid: Valid,
+    /// When to check it again while a sandbox relies on it. It stays valid until then and
+    /// while that goes on.
+    again: Instant,
 }
 
 enum Valid {
@@ -110,13 +117,14 @@ impl Known {
 }
 
 impl Network {
-    pub fn new(host: &str, programs: Programs) -> Arc<Self> {
+    pub fn new(host: &str, programs: Programs, check_every: Duration) -> Arc<Self> {
         Arc::new(Self {
             host: host.into(),
             programs,
             known: Mutex::default(),
             work: sync::Mutex::default(),
             checking: Mutex::default(),
+            check_every,
         })
     }
 
@@ -144,14 +152,25 @@ impl Network {
             .then(|| (known.network.clone(), known.outcome.clone()))
     }
 
-    /// What is known. Finds out in the background if nothing is.
-    pub fn latest(self: &Arc<Self>, api: &Api) -> NormalNetwork {
-        if let Some((_, outcome)) = self.valid() {
-            return outcome;
+    fn is_due(&self) -> bool {
+        let known = self.known();
+        known
+            .as_ref()
+            .is_some_and(|known| known.again <= Instant::now())
+    }
+
+    /// What is known. Finds out in the background if nothing is, or from time to time if it is
+    /// `in_use`.
+    pub fn latest(self: &Arc<Self>, api: &Api, in_use: bool) -> NormalNetwork {
+        let known = self.valid().map(|(_, outcome)| outcome);
+        if let Some(outcome) = &known
+            && !(in_use && self.is_due())
+        {
+            return outcome.clone();
         }
         #[cfg(debug_assertions)]
         if std::env::var("SWARM_TEST_NETWORK_CHECK").is_ok_and(|check| check == "off") {
-            return NormalNetwork::problem(NOT_CHECKED);
+            return known.unwrap_or_else(|| NormalNetwork::problem(NOT_CHECKED));
         }
         let mut checking = self.checking.lock().unwrap_or_else(PoisonError::into_inner);
         while checking.try_join_next().is_some() {}
@@ -159,17 +178,18 @@ impl Network {
             let (network, api) = (self.clone(), api.clone());
             checking.spawn(async move {
                 let _only = network.work.lock().await;
-                if network.valid().is_none() {
+                if network.valid().is_none() || network.is_due() {
                     network.check_for_later(&api).await;
                 }
             });
         }
-        NormalNetwork::problem(CHECKING)
+        known.unwrap_or_else(|| NormalNetwork::problem(CHECKING))
     }
 
-    /// Why sandboxes that have the network now have to lose it.
+    /// Why sandboxes that have the network now have to lose it. A check that didn't work is no
+    /// reason to end what runs in them.
     pub fn refusal(&self) -> Option<String> {
-        self.valid()?.1.problem
+        self.valid()?.1.problem.filter(|found| found == NOT_APART)
     }
 
     /// Checks a network that only exists for that, unless there is one already. Nobody may
@@ -177,7 +197,7 @@ impl Network {
     async fn check_for_later(&self, api: &Api) {
         let (network, new) = match self.find_or_make(api).await {
             Ok(found) => found,
-            Err(failure) => return self.note_failure(&failure),
+            Err(failure) => return self.note_failure(&failure, None),
         };
         self.check(api, &network).await;
         if new {
@@ -285,13 +305,15 @@ impl Network {
                     network: Some(network.into()),
                     outcome,
                     valid: Valid::While(watching),
+                    again: Instant::now() + self.check_every,
                 });
             }
-            Err(failure) => self.note_failure(&failure),
+            Err(failure) => self.note_failure(&failure, Some(network)),
         }
     }
 
-    fn note_failure(&self, failure: &Failure) {
+    /// Keeps what is still known about the same `network`.
+    fn note_failure(&self, failure: &Failure, network: Option<&str>) {
         let problem = match failure {
             Failure::Explained(problem) => problem.clone(),
             Failure::Caused(_, error) | Failure::Unexpected(error) => {
@@ -300,10 +322,20 @@ impl Network {
                 NOT_CHECKED.into()
             }
         };
-        *self.known() = Some(Known {
+        let again = Instant::now() + RETRY_AFTER;
+        let mut known = self.known();
+        if let Some(known) = known.as_mut()
+            && known.is_valid()
+            && (network.is_none() || known.network.as_deref() == network)
+        {
+            known.again = again;
+            return;
+        }
+        *known = Some(Known {
             network: None,
             outcome: NormalNetwork::problem(&problem),
-            valid: Valid::Until(Instant::now() + RETRY_AFTER),
+            valid: Valid::Until(again),
+            again,
         });
     }
 }

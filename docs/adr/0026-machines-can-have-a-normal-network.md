@@ -38,6 +38,11 @@ two can reach each other, this host can't have the normal network, and the page 
 and what to change. If they can reach the host's `127.0.0.1`, the page warns, also before
 someone chooses.
 
+Firewall rules can also go away without Docker noticing, for example when Debian's `nftables`
+service restarts. So while a sandbox has the normal network, the worker tries again every hour.
+The last result counts until there is a new one. Only a check that found them connected stops
+sandboxes, not one that didn't work.
+
 Sandboxes on one network could pretend to be its gateway, which takes a right that they
 don't have, not even as root.
 
@@ -110,6 +115,7 @@ have a normal network. It does nothing if a worker is back.
   IDs.
 - Existing images for virtual machines lack a driver. `swarm-worker prepare-image` has to run
   once more, and until then a machine with that image can only use the proxy.
+- Up to an hour can pass until the worker notices that something cleared the firewall rules.
 - The worker only recognizes Docker's bridges. A virtual machine can reach what other programs,
   such as Podman or libvirt, run on bridges of their own.
 - A virtual machine's connection keeps its place while the other side takes nothing of what

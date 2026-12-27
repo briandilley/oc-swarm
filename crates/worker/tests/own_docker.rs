@@ -4,7 +4,12 @@
 
 mod support;
 
-use std::{fs, os::unix::fs::MetadataExt, path::Path, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use bollard::{API_DEFAULT_VERSION, Docker as Api};
 use support::{IMAGE, helpers, spec};
@@ -176,6 +181,58 @@ async fn sandboxes_only_get_a_network_that_keeps_them_apart() {
     own.restart().await;
     assert_eq!(finds(&docker).await.problem, Some(problem.clone()));
     assert_eq!(docker.refuses_normal_network(), Some(problem));
+}
+
+/// Docker itself doesn't notice that, for example when a service for firewall rules restarts.
+#[tokio::test]
+#[ignore = "starts a Docker of its own, which needs a privileged container"]
+async fn cleared_firewall_rules_are_noticed_while_someone_relies_on_them() {
+    let own = OwnDocker::start(RIGHT).await;
+    // Can be taken away, so that a check doesn't work.
+    let programs = own.folder.path().join("programs");
+    let link = || std::os::unix::fs::symlink(&helpers()[0], &programs).unwrap();
+    link();
+    let docker = Docker::new("own", vec![programs.clone()])
+        .at(own.api())
+        .checking_every(Duration::from_secs(2));
+    docker.create(&normal()).await.unwrap();
+    let checks = async || {
+        let made = "docker -H unix:///own/docker.sock events --since 1h --until 0s \
+             --filter event=create --filter label=swarm.check | wc -l";
+        own.inside(made).await.parse::<u32>().unwrap()
+    };
+    // Nobody sees that it checks again, or that it can't.
+    let undisturbed = async |time: Duration| {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            assert_eq!(
+                docker.readiness().await.normal_network,
+                NormalNetwork::default()
+            );
+            assert_eq!(docker.refuses_normal_network(), None);
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let before = checks().await;
+    undisturbed(Duration::from_secs(12)).await;
+    assert!(checks().await >= before + 4);
+    fs::remove_file(&programs).unwrap();
+    undisturbed(Duration::from_secs(10)).await;
+    link();
+
+    own.inside("iptables -P FORWARD ACCEPT; iptables -F").await;
+    // It waits a minute after one that didn't work.
+    let start = Instant::now();
+    while docker.refuses_normal_network().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(100), "never noticed");
+        docker.readiness().await;
+        sleep(Duration::from_millis(200)).await;
+    }
+    let problem = docker.readiness().await.normal_network.problem.unwrap();
+    assert!(problem.contains("Restart Docker"), "{problem}");
+    // As it says.
+    own.restart().await;
+    assert_eq!(finds(&docker).await, NormalNetwork::default());
 }
 
 /// As on a rented server. Set SWARM_TEST_CREDENTIALS to 169.254.169.254:80 for this one.
