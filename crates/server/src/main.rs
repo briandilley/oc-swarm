@@ -33,6 +33,7 @@ mod session;
 mod sessions;
 mod settings;
 mod stops;
+mod terminals;
 mod token;
 mod totals;
 mod usage;

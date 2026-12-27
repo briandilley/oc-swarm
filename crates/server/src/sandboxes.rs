@@ -206,6 +206,17 @@ impl Sandboxes {
         Ok(row.map(|row| row.describe(&self.hosts)))
     }
 
+    /// The person's sandboxes that should run, each with its host.
+    pub async fn running_of(&self, owner: Uuid) -> sqlx::Result<Vec<(Uuid, Uuid)>> {
+        sqlx::query_as(
+            "SELECT host_id, s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
+             WHERE owner_id = $1 AND wanted = 'running'",
+        )
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
+    }
+
     /// What each of these machines is using. Leaves out those that are offline.
     pub async fn usage(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, MachineUsage>> {
         let mut total = HashMap::new();

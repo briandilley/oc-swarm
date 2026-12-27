@@ -85,6 +85,9 @@ _Avoid_: Host
 
 **Sandbox helper**: The program inside each **Sandbox** that runs commands and handles files for the **Host worker**. The worker treats its replies as untrusted.
 
+**Terminal**: A shell in a **User**'s own **Sandbox** that they use from a browser. It goes on while no page shows it, and ends with their **Sign-in**, or a day after they last used it.
+_Avoid_: Session, console
+
 **Effective network policy**: The outbound destinations a **Sandbox** may reach after applying both the **Machine** and **Environment** restrictions and mandatory platform isolation.
 
 **Disposable sandbox**: A **Sandbox** whose local state is discarded when it is torn down.

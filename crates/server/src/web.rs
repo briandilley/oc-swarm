@@ -15,6 +15,7 @@ mod problem;
 mod request;
 mod sandboxes;
 mod sessions;
+mod terminals;
 mod usage;
 
 use axum::{
@@ -32,7 +33,7 @@ use crate::{
     access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
     devices::Devices, files::Files, git::GitConnections, hosts::Hosts, identity::Identity,
     lasting::Lasting, people::People, repositories::Clones, sandboxes::Sandboxes,
-    sessions::Sessions, worker,
+    sessions::Sessions, terminals::Terminals, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -67,6 +68,7 @@ struct App {
     people: People,
     sandboxes: Sandboxes,
     sessions: Sessions,
+    terminals: Terminals,
     address: Address,
 }
 
@@ -104,6 +106,7 @@ pub fn router(
         clones,
         files: Files::new(sandboxes.clone(), lasting.clone()),
         lasting,
+        terminals: Terminals::new(sandboxes.clone()),
         sandboxes,
         agents,
         access,
@@ -132,6 +135,7 @@ pub fn router(
         .merge(people::router())
         .merge(sandboxes::router())
         .merge(sessions::router())
+        .merge(terminals::router())
         .merge(usage::router())
         .fallback(async || Problem::NOT_FOUND)
         .method_not_allowed_fallback(async || Problem::NOT_FOUND);

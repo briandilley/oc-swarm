@@ -1,0 +1,519 @@
+//! Terminals in sandboxes: the real server, worker and sandboxes, and requests as a page sends
+//! them.
+
+mod support;
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{
+    browser::{Browser, PASSWORD, choice, create_link, done, person, refused, set_access},
+    commands::Running,
+    home::{Home, id},
+    terminals::{Page, end, show, size, start},
+};
+use tokio::{
+    task::JoinSet,
+    time::{Instant, sleep, timeout},
+};
+
+/// What Riley's sandbox runs, to recognize what ended.
+const SLEEPING: &str = "ps -o args | grep '^sleep 1[0-9][0-9][0-9]$' | sort | tr '\n' ' '";
+
+/// Riley's running sandbox.
+async fn place() -> (Home, String) {
+    let home = Home::new().await;
+    let sandbox = ready(&home, "Tests").await;
+    (home, sandbox)
+}
+
+async fn ready(home: &Home, name: &str) -> String {
+    home.use_image("alpine:3.20").await;
+    let sandbox = home.create(name).await;
+    home.wait_until(&sandbox, "running").await;
+    home.inside(&sandbox, "echo ready").await;
+    sandbox
+}
+
+async fn wait_until_sleeping(home: &Home, sandbox: &str, expected: &str) {
+    let wait = async {
+        while home.inside(sandbox, SLEEPING).await != expected {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let waited = timeout(Duration::from_secs(10), wait).await;
+    assert!(waited.is_ok(), "never only {expected:?}");
+}
+
+#[tokio::test]
+async fn riley_works_in_a_terminal_and_nobody_else_can() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    home.inside(&sandbox, "mkdir -p project").await;
+    let terminals = format!("{sandbox}/terminals");
+    assert_eq!(riley.json(&terminals).await, json!([]));
+    let (terminal, mut page) = Page::new(riley, &sandbox).await;
+    assert_eq!(page.start["fresh"], true);
+    assert!(
+        page.run(riley, "stty size; pwd")
+            .await
+            .starts_with("24 80\n/workspace\n")
+    );
+    let other = start(riley, &sandbox, "project").await;
+    let list = riley.json(&terminals).await;
+    let of = |n: usize| (list[n]["number"].as_u64(), list[n]["folder"].as_str());
+    assert_eq!(of(0), (Some(1), Some("/workspace")));
+    assert_eq!(of(1), (Some(2), Some("/workspace/project")));
+    assert!(list[1]["idleSeconds"].as_u64().unwrap() < 60);
+    assert_eq!(list[1]["id"], id(&other));
+
+    // Closing asks first if something runs.
+    page.type_in(riley, "sleep 1001\r").await;
+    page.until(riley, "\r\n").await;
+    wait_until_sleeping(&home, &sandbox, "sleep 1001").await;
+    assert_eq!(end(riley, &terminal, true).await, false);
+
+    // An administrator, a stranger, and Riley's own token as a device.
+    let new = json!({ "size": size() });
+    let input = page.typed(page.at, "echo mine\r");
+    for stranger in [&home.alex, &Browser::new(&home.server, "")] {
+        for (path, body) in [
+            (terminals.clone(), new.clone()),
+            (format!("{terminal}/show"), show("page")),
+            (format!("{terminal}/end"), json!({ "unlessBusy": false })),
+            (page.input.clone(), input.clone()),
+        ] {
+            let status = stranger.post(&path, body).await.status().as_u16();
+            assert!([401, 404, 410].contains(&status), "{status} for {path}");
+        }
+        assert!(!stranger.get(&terminals).await.status().is_success());
+    }
+    let device = riley
+        .client
+        .post(format!("{}/api/device{terminals}", riley.url));
+    let device = device.json(&new).send().await.unwrap();
+    assert!(!device.status().is_success());
+    // Another site that Riley has open, also without a header.
+    for site in [Some("cross-site"), Some("same-site"), None] {
+        for path in [&terminals, &format!("{terminal}/show"), &page.input] {
+            let mut request = riley.client.post(format!("{}/api{path}", riley.url));
+            if let Some(site) = site {
+                request = request.header("sec-fetch-site", site);
+            }
+            let answer = request.json(&new).send().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+    }
+    let answer = riley.get("/status").await;
+    let policy = answer.headers()["content-security-policy"]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("frame-ancestors 'none'"));
+
+    // None of that did anything.
+    assert_eq!(home.inside(&sandbox, SLEEPING).await, "sleep 1001");
+    assert_eq!(riley.json(&terminals).await.as_array().unwrap().len(), 2);
+    assert_eq!(end(riley, &terminal, false).await, true);
+    assert!(page.end().await.unwrap()["exit"].is_number());
+    assert_eq!(home.inside(&sandbox, SLEEPING).await, "");
+    let gone = Page::open(riley, &terminal, show("page")).await.start;
+    let gone = gone["problem"].as_str().unwrap();
+    assert!(gone.contains("isn't running any more"), "{gone}");
+    let missing = json!({ "folder": "missing", "size": size() });
+    let answer = riley.post(&terminals, missing).await;
+    let problem = refused(answer, StatusCode::CONFLICT).await;
+    assert_eq!(problem, "/workspace/missing doesn't exist.");
+
+    // Like a command, this isn't for the audit log.
+    let audit = home.alex.json("/audit").await.to_string();
+    assert!(!audit.to_lowercase().contains("terminal"), "{audit}");
+}
+
+#[tokio::test]
+async fn typing_arrives_once_and_in_order() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let (_, mut page) = Page::new(riley, &sandbox).await;
+    let mut line = String::from("echo ");
+    line.extend((0..60).map(|n| char::from(b'a' + n % 26)));
+    let bytes = line.len() as u64;
+    // Every request twice, each with some that were sent before, and all at once.
+    let start = page.at;
+    let page_now = &page;
+    let mut sent = Vec::new();
+    for from in (0..line.len()).step_by(5) {
+        let part = &line[from..(from + 9).min(line.len())];
+        for _ in 0..2 {
+            sent.push(page_now.send(riley, start + from as u64, part));
+        }
+    }
+    sent.reverse();
+    let mut taken = futures_util::future::join_all(sent).await;
+    // Those that were too early did nothing, so a page sends them again.
+    let mut last = taken.iter().filter_map(Value::as_u64).max().unwrap();
+    while last < start + bytes {
+        let from = usize::try_from(last - start).unwrap();
+        taken = vec![page.send(riley, last, &line[from..]).await];
+        last = taken[0].as_u64().unwrap();
+    }
+    // Something from the future waits for nothing.
+    assert_eq!(page.send(riley, last + 7, "rm -rf\r").await, last);
+    page.at = last;
+    let seen = page.run(riley, "").await;
+    assert!(seen.starts_with(&line[5..]), "{seen}");
+}
+
+#[tokio::test]
+async fn a_terminal_goes_on_without_its_page_or_the_server() {
+    let (mut home, sandbox) = place().await;
+    let (terminal, mut page) = Page::new(&home.riley, &sandbox).await;
+    let count = "for i in 1 2 3 4 5 6 7 8 9; do echo step $i; sleep 1; done";
+    page.type_in(&home.riley, &format!("{count}\r")).await;
+    page.until(&home.riley, "step 1\r\n").await;
+    let have = page.place;
+    let old = page.input.clone();
+    home.restart_server().await;
+    let riley = &home.riley;
+    assert_eq!(page.end().await, None);
+    // Whatever a page still sends there is lost, and it hears that.
+    let late = riley.post(&old, page.typed(page.at, "x")).await;
+    assert_eq!(late.status(), StatusCode::GONE);
+
+    let again = json!({ "size": size(), "page": "page", "again": true, "have": have });
+    let mut page = Page::open(riley, &terminal, again.clone()).await;
+    assert_eq!(
+        (&page.start["fresh"], &page.start["from"]),
+        (&json!(false), &json!(have))
+    );
+    assert!(
+        page.until(riley, "step 9\r\n")
+            .await
+            .starts_with("step 2\r\n")
+    );
+    page.until(riley, "$ ").await;
+
+    // Another page takes over, and the first one doesn't fight for it.
+    let mut other = Page::open(riley, &terminal, show("phone")).await;
+    other.until(riley, "step 1\r\n").await;
+    other.until(riley, "step 9\r\n").await;
+    assert_eq!(page.end().await, Some(json!({ "moved": true })));
+    let refused = Page::open(riley, &terminal, again).await;
+    assert_eq!(refused.start, json!({ "moved": true }));
+    other.until(riley, "$ ").await;
+    assert!(other.run(riley, "echo here").await.starts_with("here\n"));
+}
+
+/// Opens a terminal that prints without end, and one where little happens.
+async fn busy_terminals(by: &Browser, sandbox: &str) -> Vec<Page> {
+    let (_, mut endless) = Page::new(by, sandbox).await;
+    endless.type_in(by, "sleep 1001 & yes 0123456789\r").await;
+    endless.until(by, "0123456789\r\n").await;
+    let (_, mut quiet) = Page::new(by, sandbox).await;
+    quiet.type_in(by, "setsid sleep 1002 &\r").await;
+    quiet.until(by, "\r\n").await;
+    vec![endless, quiet]
+}
+
+/// Checks that both pages are cut off at once, although one is in the middle of its output.
+async fn all_closed(pages: Vec<Page>, since: Instant, reason: Option<&str>) {
+    for mut page in pages {
+        let last = timeout(Duration::from_secs(5), page.end()).await;
+        let last = last.expect("it still shows the terminal");
+        let problem = last.as_ref().and_then(|last| last["problem"].as_str());
+        if let Some(reason) = reason {
+            assert!(
+                problem.is_some_and(|problem| problem.contains(reason)),
+                "{last:?}"
+            );
+        } else {
+            // Its programs may end before the answer does.
+            let ended = last.is_none() || last.as_ref().unwrap()["exit"].is_number();
+            assert!(ended, "{last:?}");
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            since.elapsed()
+        );
+    }
+}
+
+#[tokio::test]
+async fn signing_out_closes_and_ends_the_terminals_of_that_browser() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let sign_in = async |name: &str| {
+        let browser = Browser::new(&home.server, name);
+        done(browser.sign_in("riley", PASSWORD).await).await;
+        browser
+    };
+    let laptop = sign_in("laptop").await;
+    let (_, mut kept) = Page::new(riley, &sandbox).await;
+    kept.run(riley, "sleep 1100 &").await;
+    let pages = busy_terminals(&laptop, &sandbox).await;
+    let since = Instant::now();
+    done(laptop.post("/sign-out", Value::Null).await).await;
+    all_closed(pages, since, None).await;
+    wait_until_sleeping(&home, &sandbox, "sleep 1100").await;
+
+    // From another browser, on the page about the account.
+    let phone = sign_in("phone").await;
+    let pages = busy_terminals(&phone, &sandbox).await;
+    let all = riley.json("/sign-ins").await;
+    let mut all = all.as_array().unwrap().iter();
+    let phone = all.find(|one| one["userAgent"] == "phone").unwrap();
+    let phone = format!("/sign-ins/{}", phone["id"].as_str().unwrap());
+    let since = Instant::now();
+    done(riley.delete(&phone).await).await;
+    all_closed(pages, since, None).await;
+    wait_until_sleeping(&home, &sandbox, "sleep 1100").await;
+    assert!(kept.run(riley, "echo here").await.starts_with("here\n"));
+
+    // A new password ends everything, wherever it was.
+    let mut pages = busy_terminals(riley, &sandbox).await;
+    pages.push(kept);
+    let account = person(&home.alex, "riley").await;
+    let link = create_link(&home.alex, &account).await;
+    let new = Browser::new(&home.server, "new");
+    let since = Instant::now();
+    done(new.post(&link, choice("", PASSWORD)).await).await;
+    all_closed(pages, since, None).await;
+    let list = format!("{sandbox}/terminals");
+    new.wait_for(&list, |all| all == &json!([])).await;
+}
+
+#[tokio::test]
+async fn losing_the_sandbox_closes_its_terminals_at_once() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let account = person(&home.alex, "riley").await;
+
+    let pages = busy_terminals(riley, &sandbox).await;
+    let input = pages[1].input.clone();
+    let since = Instant::now();
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    all_closed(pages, since, Some("isn't running")).await;
+    let late = json!({ "at": 0, "typed": "", "size": size(), "shown": 0, "active": false });
+    assert_eq!(riley.post(&input, late).await.status(), StatusCode::GONE);
+    home.wait_until(&sandbox, "stopped").await;
+    let answer = riley.get(&format!("{sandbox}/terminals")).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let restart = async || {
+        done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+        home.wait_until(&sandbox, "running").await;
+        // It has nothing of before.
+        assert_eq!(home.inside(&sandbox, SLEEPING).await, "");
+        assert_eq!(riley.json(&format!("{sandbox}/terminals")).await, json!([]));
+    };
+    restart().await;
+
+    let pages = busy_terminals(riley, &sandbox).await;
+    let since = Instant::now();
+    set_access(&home.alex, &home.settings, &account, false).await;
+    all_closed(pages, since, Some("can't use this machine any more")).await;
+    home.wait_until(&sandbox, "stopped").await;
+    set_access(&home.alex, &home.settings, &account, true).await;
+    restart().await;
+
+    let deleted = ready(&home, "Deleted").await;
+    let pages = busy_terminals(riley, &deleted).await;
+    let since = Instant::now();
+    done(riley.delete(&deleted).await).await;
+    all_closed(pages, since, Some("")).await;
+
+    // Together with the person.
+    let pages = busy_terminals(riley, &sandbox).await;
+    let since = Instant::now();
+    done(home.alex.delete(&account).await).await;
+    for mut page in pages {
+        page.end().await;
+        assert!(since.elapsed() < Duration::from_secs(2));
+    }
+    home.wait_until_nothing_runs().await;
+}
+
+#[tokio::test]
+async fn a_host_that_locks_ends_all_terminals() {
+    let (home, sandbox) = place().await;
+    let pages = busy_terminals(&home.riley, &sandbox).await;
+    let since = Instant::now();
+    done(
+        home.alex
+            .post(&format!("{}/revoke", home.host), Value::Null)
+            .await,
+    )
+    .await;
+    for mut page in pages {
+        page.end().await;
+        assert!(
+            since.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            since.elapsed()
+        );
+    }
+    home.wait_until_nothing_runs().await;
+}
+
+/// How long someone waits for a short command, usually.
+async fn usual_wait(by: &Browser, sandbox: &str) -> Duration {
+    let mut times = Vec::new();
+    for _ in 0..30 {
+        let start = Instant::now();
+        assert_eq!(
+            Running::start(by, sandbox, "echo x").await.output().await,
+            "x\n"
+        );
+        times.push(start.elapsed());
+    }
+    times.sort();
+    times[times.len() / 2]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn endless_output_slows_down_nobody() {
+    let (home, sandbox) = place().await;
+    let other = ready(&home, "Other").await;
+    let riley = &home.riley;
+    let quiet = [
+        usual_wait(riley, &sandbox).await,
+        usual_wait(riley, &other).await,
+    ];
+
+    // Six that a page reads as fast as it can, one of them in tiny pieces, and one that nobody
+    // looks at.
+    let total = Arc::new(AtomicU64::new(0));
+    let mut reading = JoinSet::new();
+    for number in 0..7 {
+        let (_, mut page) = Page::new(riley, &other).await;
+        let endless = match number {
+            0 => "while :; do echo 0123456789; done\r",
+            _ => "yes 01234567890123456789\r",
+        };
+        page.type_in(riley, endless).await;
+        if number == 6 {
+            continue;
+        }
+        let by = Browser {
+            client: riley.client.clone(),
+            url: riley.url.clone(),
+        };
+        let total = total.clone();
+        reading.spawn(async move {
+            loop {
+                let before = page.place;
+                assert!(page.next().await.unwrap()["output"].is_string());
+                total.fetch_add(page.place - before, Ordering::Relaxed);
+                page.text.clear();
+                page.send(&by, page.at, "").await;
+            }
+        });
+    }
+    sleep(Duration::from_secs(1)).await;
+    let (since, before) = (Instant::now(), total.load(Ordering::Relaxed));
+    // In another sandbox of this host, and in the same one over the same connection.
+    let busy = [
+        usual_wait(riley, &sandbox).await,
+        usual_wait(riley, &other).await,
+    ];
+    // Typing in a quiet terminal next to them shows at once too.
+    let (_, mut page) = Page::new(riley, &other).await;
+    let typing = Instant::now();
+    for _ in 0..20 {
+        page.type_in(riley, "x").await;
+        page.until(riley, "x").await;
+    }
+    let typing = typing.elapsed() / 20;
+    let rate = (total.load(Ordering::Relaxed) - before) as f64 / since.elapsed().as_secs_f64();
+    println!("commands {quiet:?}, with endless output {busy:?}, keys {typing:?}, {rate} bytes/s");
+    assert!(rate > 300_000.0 && rate < 1_300_000.0, "{rate}");
+    for (quiet, busy) in quiet.into_iter().zip(busy) {
+        let longest = quiet * 3 + Duration::from_millis(30);
+        assert!(busy < longest, "{quiet:?} {busy:?}");
+    }
+    assert!(typing < Duration::from_millis(50), "{typing:?}");
+    assert_eq!(reading.len(), 6);
+    assert!(reading.try_join_next().is_none());
+}
+
+#[tokio::test]
+async fn nothing_that_is_typed_or_shown_is_kept_anywhere() {
+    let (home, sandbox) = place().await;
+    let riley = &home.riley;
+    let (terminal, mut page) = Page::new(riley, &sandbox).await;
+    // Typed without being shown, and shown without being typed.
+    let ask = "stty -echo; echo Password; read typed; stty echo\r";
+    page.type_in(riley, ask).await;
+    page.until(riley, "Password\r\n").await;
+    page.type_in(riley, "marker-4711\r").await;
+    page.until(riley, "$ ").await;
+    let seen = page.run(riley, "echo $typed | tr a-z A-Z").await;
+    assert!(seen.starts_with("MARKER-4711\n"), "{seen}");
+    page.run(riley, "printf 'shown-%s\\n' 0815").await;
+    // Also where something goes wrong.
+    let odd = json!({ "at": "marker-4711", "typed": "shown-0815" });
+    assert!(!riley.post(&page.input, odd).await.status().is_success());
+    let mut other = Page::open(riley, &terminal, show("other")).await;
+    other.until(riley, "shown-0815").await;
+    assert!(page.end().await.is_some());
+    other.type_in(riley, "marker-4711").await;
+    end(riley, &terminal, false).await;
+
+    let tables = home
+        .database
+        .text(
+            "SELECT string_agg(query_to_xml('SELECT * FROM ' || quote_ident(tablename),
+                 true, true, '')::text, '')
+             FROM pg_tables WHERE schemaname = 'public'",
+        )
+        .await;
+    assert!(tables.contains("riley"));
+    let state = home.worker_files.state.path().to_str().unwrap();
+    for marker in ["marker-4711", "MARKER-4711", "shown-0815"] {
+        assert!(!tables.contains(marker), "{marker} is in the database");
+        assert!(
+            !home.server.log().contains(marker),
+            "{marker} is in the server's log"
+        );
+        let log = home.worker_files.log.text();
+        assert!(!log.contains(marker), "{marker} is in the worker's log");
+        // Without the disks of virtual machines, where people write what they want.
+        let found = tokio::process::Command::new("grep")
+            .args(["-rlaF", "--exclude=*.qcow2", marker, state])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&found.stdout), "");
+    }
+}
+
+#[tokio::test]
+async fn one_person_can_only_open_so_many() {
+    let (home, sandbox) = place().await;
+    let other = ready(&home, "Other").await;
+    let third = ready(&home, "Third").await;
+    let mut pages = Vec::new();
+    for sandbox in [&sandbox, &other] {
+        for _ in 0..8 {
+            pages.push(Page::new(&home.riley, sandbox).await);
+        }
+    }
+    let new = json!({ "size": size() });
+    let answer = home.riley.post(&format!("{other}/terminals"), new).await;
+    let problem = refused(answer, StatusCode::CONFLICT).await;
+    assert!(problem.contains("8 terminals already"), "{problem}");
+    let more = start(&home.riley, &third, "").await;
+    let answer = home.riley.post(&format!("{more}/show"), show("page")).await;
+    let problem = refused(answer, StatusCode::CONFLICT).await;
+    assert!(problem.contains("16 terminals open"), "{problem}");
+    // A page that closed makes room.
+    drop(pages.pop());
+    sleep(Duration::from_secs(1)).await;
+    Page::open(&home.riley, &more, show("page")).await;
+}

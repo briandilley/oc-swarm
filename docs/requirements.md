@@ -204,6 +204,17 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Changing, renaming, moving and deleting stay with the agent and the
   terminal. Defer user-managed storage volumes.
 
+### Terminals
+
+- Let users open terminals in their own sandboxes from a browser, also on a phone that only
+  accepted the server's own certificate in a warning. Nobody else can, including administrators.
+- Programs go on when the page closes or the connection breaks, and the next page shows their
+  last output. Forget a terminal 24 hours after a person last used it.
+- Close terminals as soon as their user signs out, loses access to the machine, or stops, resets
+  or deletes the sandbox.
+- Never store or log what is typed or shown. Tell users that whoever runs the server, and
+  programs in the sandbox, could read along.
+
 ### Development servers and port forwarding
 
 - List detected listening ports privately for the sandbox owner in OpenCode.

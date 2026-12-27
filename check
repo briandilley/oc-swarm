@@ -65,7 +65,7 @@ else
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-worker \
     --test helper --test network --test keeper --locked
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-server \
-    --test files --test sandboxes --test sessions --locked -- --include-ignored
+    --test files --test sandboxes --test sessions --test terminals --locked -- --include-ignored
 fi
 
 docker exec "$postgres" createdb -U postgres pages

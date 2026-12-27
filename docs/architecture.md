@@ -328,6 +328,28 @@ flowchart LR
 When its owner stops an agent, that works the same way: the server saves it and repeats it
 until the daemon confirms. Prompts that the agent hasn't read are taken back.
 
+## How a terminal travels
+
+```mermaid
+flowchart LR
+  page["Riley's page"] -->|"short requests: what is typed"| server["Server"]
+  server -->|"one long answer: what is shown"| page
+  server <-->|through the worker| helper["Sandbox helper:<br/>last 512 KB"]
+  helper <--> shell["Shell and programs"]
+```
+
+1. Riley opens a terminal on the page of a sandbox. The server checks that it is theirs and
+   runs, and the helper there starts a shell.
+2. The page asks to see the terminal. The answer goes on until the terminal ends or another page
+   shows it. It starts with what the page doesn't have yet.
+3. Each request with typed text says how many bytes that page typed before. The server passes on
+   only what is new and tells the page how far it got, so nothing arrives twice or in the wrong
+   order.
+4. The page also says how much it has shown. The helper stops reading from a program that is too
+   far ahead, which then waits, as in any slow terminal. If the page is gone, programs go on.
+5. As soon as Riley signs out or loses the sandbox, the answer ends in the middle of whatever it
+   shows. On signing out, the server also has the helper end the programs.
+
 ## How OpenCode connects
 
 The plugin runs in OpenCode's terminal interface, next to the user's local work. It
@@ -436,6 +458,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
+- [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)

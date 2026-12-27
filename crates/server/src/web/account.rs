@@ -9,6 +9,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
+use swarm_protocol::v1::end_terminals::Which;
 use uuid::Uuid;
 
 use super::{
@@ -20,6 +21,7 @@ use crate::{
     database::Database,
     identity::{Attempt, Identity, Invited, SetUp, SignInSummary, SignedIn, parse_username},
     password::Password,
+    terminals::Terminals,
     token::Token,
 };
 
@@ -102,6 +104,7 @@ struct Chosen {
 async fn set_up(
     State(identity): State<Identity>,
     State(cookies): State<Cookies>,
+    State(terminals): State<Terminals>,
     Path(link): Path<String>,
     headers: HeaderMap,
     Body(chosen): Body<Chosen>,
@@ -114,10 +117,17 @@ async fn set_up(
     }
     let user_agent = user_agent(&headers);
     let token = match invited {
-        Invited::Person(_) => identity
-            .choose_password(&link, chosen.password, &user_agent)
-            .await?
-            .ok_or(LINK_INVALID)?,
+        Invited::Person(_) => {
+            let token = identity
+                .choose_password(&link, chosen.password, &user_agent)
+                .await?
+                .ok_or(LINK_INVALID)?;
+            // Whoever knew the old one may have left something running.
+            if let Some(person) = identity.signed_in(&token, false).await? {
+                terminals.end_later(person.user_id, Which::All(true));
+            }
+            token
+        }
         Invited::FirstAdministrator => {
             let username =
                 parse_username(&chosen.username).ok_or(Problem::mistake(USERNAME_RULES))?;
@@ -183,9 +193,11 @@ fn user_agent(headers: &HeaderMap) -> String {
 async fn sign_out(
     State(identity): State<Identity>,
     State(cookies): State<Cookies>,
+    State(terminals): State<Terminals>,
     by: SignedIn,
 ) -> Result<impl IntoResponse, Problem> {
     identity.end_sign_in(&by, by.id).await?;
+    terminals.end_later(by.user_id, Which::SignIn(by.id.to_string()));
     Ok((cookies.signed_out(), StatusCode::NO_CONTENT))
 }
 
@@ -211,10 +223,12 @@ async fn sign_ins(
 
 async fn end_sign_in(
     State(identity): State<Identity>,
+    State(terminals): State<Terminals>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
     identity.end_sign_in(&by, id).await?;
+    terminals.end_later(by.user_id, Which::SignIn(id.to_string()));
     Ok(StatusCode::NO_CONTENT)
 }
 
