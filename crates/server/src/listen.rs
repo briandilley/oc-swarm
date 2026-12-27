@@ -54,7 +54,12 @@ impl Listener {
         let host = request.lines().skip(1).find_map(|line| {
             let (name, host) = line.split_once(':')?;
             let host = name.eq_ignore_ascii_case("host").then(|| host.trim())?;
-            Url::parse(&format!("https://{host}")).ok()?.join("/").ok()
+            let from = Url::parse(&format!("http://{host}")).ok()?;
+            let mut to = from.join("/").ok()?;
+            to.set_scheme("https").ok()?;
+            // This port takes both, also if it is the usual one for plain HTTP.
+            to.set_port(from.port_or_known_default()).ok()?;
+            Some(to)
         });
         let to = host.unwrap_or_else(|| self.url.clone());
         let known = self.fingerprint.as_ref();

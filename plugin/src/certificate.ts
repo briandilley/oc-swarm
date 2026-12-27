@@ -12,7 +12,12 @@ export type Server = { server: string; fingerprint?: string | undefined }
 /** The server's certificate has another key than the one that the person compared. */
 export class Impostor extends Error {}
 
-type Shown = { certificate: string; fingerprint: string }
+type Shown = {
+  certificate: string
+  fingerprint: string
+  /** Whether nobody else vouches for it. */
+  selfMade: boolean
+}
 
 /** The certificates that had the right key, by server and fingerprint. A certificate may be
  * replaced, but its key stays. */
@@ -34,7 +39,9 @@ export function lookAt(server: string, signal?: AbortSignal) {
       const { raw } = socket.getPeerCertificate()
       leave()
       try {
-        found({ certificate: new X509Certificate(raw).toString(), fingerprint: fingerprintOf(raw) })
+        const shown = new X509Certificate(raw)
+        const selfMade = shown.verify(shown.publicKey)
+        found({ certificate: shown.toString(), fingerprint: fingerprintOf(raw), selfMade })
       } catch (error) {
         failed(error)
       }

@@ -271,6 +271,8 @@ async fn plain_http_only_leads_to_https() {
             assert_eq!(answer, leads_to(&format!("https://{host}/")), "{path}");
         }
     }
+    let usual = plain(&server, "GET / HTTP/1.1\r\nHost: 192.168.1.20\r\n\r\n").await;
+    assert_eq!(usual, leads_to("https://192.168.1.20:80/"));
     let nowhere = plain(&server, "GET / HTTP/1.0\r\n\r\n").await;
     assert_eq!(nowhere, leads_to("https://192.168.1.20:8080/"));
     for table in ["users", "sign_ins", "sign_in_attempts", "device_requests"] {

@@ -333,6 +333,33 @@ test("Alex compares a server's fingerprint once, and no other server gets anythi
   }
 })
 
+test("a certificate from an unknown authority isn't offered for comparing", async () => {
+  const at = (name: string) => join(laptop.home, name)
+  const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore" })
+  const fresh = ["-newkey", "rsa:2048", "-nodes"]
+  openssl("req", "-x509", ...fresh, "-subj", "/CN=Authority", "-keyout", at("ca-key"), "-out", at("ca"))
+  openssl("req", ...fresh, "-subj", "/CN=localhost", "-keyout", at("its-key"), "-out", at("request"))
+  openssl("x509", "-req", "-in", at("request"), "-CA", at("ca"), "-CAkey", at("ca-key"), "-CAcreateserial", "-out", at("its"))
+  const requests: string[] = []
+  const server = createSecureServer({ key: await readFile(at("its-key")), cert: await readFile(at("its")) }, (request, response) => {
+    requests.push(`${request.url}`)
+    response.end("{}")
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  try {
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm")
+    await terminal.shows("Enter the address of the server.")
+    await terminal.command(`https://localhost:${(server.address() as AddressInfo).port}`)
+    await terminal.shows("or from someone this computer doesn't know.")
+    assert.deepEqual(requests, [])
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("the token isn't saved in a folder that leads elsewhere", async () => {
   await mkdir(dirname(dirname(laptop.account)), { recursive: true })
   await symlink(laptop.home, dirname(laptop.account))

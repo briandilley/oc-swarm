@@ -250,7 +250,8 @@ async function send(to: To, method: string, path: string, { body, signal }: Opti
     if (error instanceof Impostor) throw new Problem(`${server} ${IMPOSTOR}`)
     if (!fingerprint && server.startsWith("https:") && isUntrusted(error)) {
       const shown = await lookAt(server, init.signal!).catch(() => undefined)
-      if (shown) throw new Unknown(server, shown.fingerprint)
+      if (shown?.selfMade) throw new Unknown(server, shown.fingerprint)
+      if (shown) throw new Problem(`The certificate of ${server} is too old, for another name, or from someone this computer doesn't know.`)
     }
     throw unreachable(server)
   })
@@ -258,7 +259,8 @@ async function send(to: To, method: string, path: string, { body, signal }: Opti
   const known = response.headers.get(FINGERPRINT_HEADER)
   // Only this computer can answer a plain address, and the server did nothing else with this.
   if (!server.startsWith("http:") || !known || !isFingerprint(known)) throw unreachable(server)
-  moved.set(server, { server: server.replace("http:", "https:"), fingerprint: known })
+  const { hostname, port } = new URL(server)
+  moved.set(server, { server: `https://${hostname}:${port || 80}`, fingerprint: known })
   return send(to, method, path, { body, signal })
 }
 

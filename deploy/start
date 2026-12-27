@@ -101,13 +101,13 @@ if [ -n "$certificate$key" ]; then
   cat "$key" > secrets/tls-key
   chmod 644 secrets/tls-certificate secrets/tls-key
   files="$files -f own-certificate.yaml"
-  local=https://localhost:$port
+  local=https://127.0.0.1:$port
 elif [ -n "$url" ]; then
   [ "$open_to" != network ] || fail \
     "With SWARM_URL, a proxy on this computer has to offer HTTPS. To open the server itself to the
 network, remove SWARM_URL or set SWARM_TLS_CERT and SWARM_TLS_KEY too."
   open_to=computer note=
-  local=http://localhost:$port
+  local=http://127.0.0.1:$port
 else
   SWARM_CERTIFICATE_NAMES=$({ names; echo 127.0.0.1; echo "$all"; } | tr '[:upper:]' '[:lower:]' |
     grep -E '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' | awk '!seen[$0]++' | paste -sd, -)
@@ -118,7 +118,7 @@ else
     [ -n "$all" ] || fail "This computer isn't in a network, so nobody else can reach it."
     url=https://$(echo "$all" | head -n 1):$port
   fi
-  local=https://localhost:$port
+  local=https://127.0.0.1:$port
 fi
 SWARM_PUBLISH=127.0.0.1
 [ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0
@@ -131,7 +131,7 @@ compose() {
 
 # Only asks this computer, and sends nothing that is secret.
 ask() {
-  curl -fsSk --noproxy localhost "$local$1" 2>/dev/null
+  curl -fsSk --noproxy 127.0.0.1 "$local$1" 2>/dev/null
 }
 
 wait_until_ready() {

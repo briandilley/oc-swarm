@@ -80,9 +80,9 @@ pub async fn moved(server: &Url) -> Option<(Url, String)> {
     };
     let known = answer.headers().get(fingerprint::HEADER)?.to_str().ok()?;
     let mut url = server.clone();
-    // Without a port, plain HTTP had 80.
-    url.set_port(server.port_or_known_default()).ok()?;
     url.set_scheme("https").ok()?;
+    // It is still the same port, which was 80 if there was none.
+    url.set_port(server.port_or_known_default()).ok()?;
     Some((url, fingerprint::parse(known).ok()?))
 }
 
