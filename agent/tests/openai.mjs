@@ -42,6 +42,10 @@ export class OpenAI {
   trouble = {}
   /** Whether the same account gets the same client again. OpenAI doesn't say if it does. */
   knowsClients = false
+  /** Whether a renewal leaves what renews it as it is, and doesn't send it again. */
+  keepsRefresh = false
+  /** Whether this repeats secrets when it refuses something. */
+  repeats = false
   /** Changes what is in ID tokens. */
   claims = {}
 
@@ -175,11 +179,16 @@ export class OpenAI {
 
   async token(form, response) {
     const refuse = (error) => json(response, 400, { error })
+    if (this.repeats) return refuse(`I got ${form.code_verifier ?? form.refresh_token}`)
     if (form.resource !== API) return refuse("invalid_target")
     if (form.grant_type === "refresh_token") {
       const old = this.sessions.get(form.refresh_token)
       if (!old || old.client !== form.client_id || old.revoked) return refuse("invalid_grant")
       if (old.over) return json(response, 401, { error: { code: "refresh_token_reused" } })
+      if (this.keepsRefresh) {
+        Object.assign(old, { access: secret("access"), until: Date.now() + this.lifetime * 1000 })
+        return json(response, 200, { access_token: old.access, token_type: "Bearer", expires_in: this.lifetime })
+      }
       old.over = true
       return json(response, 200, this.issue(old))
     }

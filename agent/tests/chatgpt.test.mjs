@@ -125,7 +125,7 @@ const TOKEN = "/api/accounts/oauth/token"
 const REVOKE = "/api/accounts/oauth/revoke"
 
 beforeEach(async () => {
-  Object.assign(openai, { lifetime: 3600, trouble: {}, knowsClients: false, claims: {}, requests: [] })
+  Object.assign(openai, { lifetime: 3600, trouble: {}, knowsClients: false, keepsRefresh: false, repeats: false, claims: {}, requests: [] })
   for (const all of [openai.sessions, openai.clients, openai.codes]) all.clear()
   daemon = new Daemon()
   await daemon.start()
@@ -348,4 +348,36 @@ test("the same account twice doesn't end the first", async () => {
   await daemon.signOut(THIRD_PLAN)
   await daemon.lookAgain(HOME_PLAN)
   await daemon.plan(HOME_PLAN, signedIn)
+})
+
+test("secrets stay hidden as long as they work", async () => {
+  // Verifiers of sign-ins that are still open. Each is only sent with the answer to its own.
+  const { address } = await daemon.begin(WORK_PLAN)
+  for (let i = 0; i < 60; i++) await daemon.begin(WORK_PLAN)
+  openai.repeats = true
+  assert.match((await daemon.finish(WORK_PLAN, openai.signIn(address, RILEY_AT_WORK))).problem, /didn't accept/)
+  const { form } = openai.requests.at(-1)
+  assert.ok(form.code_verifier)
+  assert.match(daemon.log, /refused a sign-in: 400 I got \[login removed\]/)
+  assert.ok(!daemon.log.includes(form.code_verifier), daemon.log)
+
+  // What renews a login, if OpenAI never replaces it.
+  Object.assign(openai, { repeats: false, keepsRefresh: true, lifetime: 0 })
+  await daemon.signIn(HOME_PLAN, RILEY)
+  const { refresh } = daemon.read(HOME_PLAN).tokens
+  const again = async () => {
+    const before = openai.requests.length
+    await daemon.lookAgain(HOME_PLAN)
+    await until(() => openai.requests.slice(before).some(({ form }) => form?.refresh_token === refresh))
+  }
+  for (let i = 1; i <= 60; i++) {
+    await again()
+    // Each time, because forgetting it would only last until the next renewal.
+    openai.repeats = true
+    await again()
+    openai.repeats = false
+    await until(() => daemon.log.split("didn't renew the login: 400 I got [login removed]").length > i, () => daemon.log)
+  }
+  assert.equal(daemon.read(HOME_PLAN).tokens.refresh, refresh)
+  assert.ok(!daemon.log.includes(refresh), daemon.log)
 })

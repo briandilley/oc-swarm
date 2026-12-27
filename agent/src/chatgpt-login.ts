@@ -39,7 +39,7 @@ const RETRY_AFTER = 30_000
 const LONGEST_ANSWER = 30_000
 const LONGEST_REVOKE = 5_000
 const REVOKE_AGAIN_AFTER = [500, 2_000]
-/** How many secrets of a login this remembers, to keep them out of everything else. */
+/** How many old secrets of a login this remembers, to keep them out of everything else. */
 const MOST_SECRETS = 50
 
 /** What OpenAI says about a login that can't be renewed any more. */
@@ -379,7 +379,11 @@ class Login {
     }
   }
 
-  /** Replaces its login with a newer one, unless it was just signed out. */
+  /**
+   * Replaces its login with a newer one, unless it was just signed out. OpenAI doesn't say
+   * whether the one before ends with that, or whether ending it would also end the new one. So
+   * this only forgets it. Then nobody has it any more, and it ends at OpenAI after 30 days.
+   */
   private take = (saved: Saved & { tokens: Tokens }) =>
     this.alone(async () => {
       if (this.saved.client !== saved.client) return false
@@ -523,12 +527,13 @@ class Login {
     return result
   }
 
+  /** Forgets the oldest ones, but none that still works. OpenAI may keep one for long. */
   private hide = (...secrets: string[]) => {
     for (const secret of secrets) if (secret) this.secrets.add(secret)
-    for (const oldest of this.secrets) {
-      if (this.secrets.size <= MOST_SECRETS) break
-      this.secrets.delete(oldest)
-    }
+    const { tokens } = this.saved
+    const used = new Set([tokens?.access, tokens?.refresh, ...[...this.attempts.values()].map(({ verifier }) => verifier)])
+    const old = [...this.secrets].filter((secret) => !used.has(secret) && !secrets.includes(secret))
+    for (const secret of old.slice(0, -MOST_SECRETS)) this.secrets.delete(secret)
   }
 
   private load = async () => {
