@@ -11,10 +11,10 @@ an answer in one session would count in all others.
 
 ## Consequences
 
-- Only the session's owner can answer. Administrators can't, and can't tell that the
-  session exists.
-- The page shows the whole command as the agent wrote it, with hidden characters made
-  visible. One that is too long to show is refused, never cut.
+- Only the session's owner can answer, in a browser or on a device they approved.
+  Administrators can't, and can't tell that the session exists.
+- The web page and OpenCode show the whole command as the agent wrote it, with hidden
+  characters made visible. One that is too long to show is refused, never cut.
 - Subagents ask too, in the session that the owner sees.
 - OpenCode looks for programs in a command to decide what to ask. One without any, such as
   `> file`, runs without asking. It can only change files, which agents may do anyway.

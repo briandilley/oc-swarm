@@ -4,6 +4,7 @@ import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 import type { Answer } from "../../plugin/src/conversation"
 
 export type { Answer }
+export type { ChangedFile, Changes } from "../../plugin/src/changes"
 
 export type System = "linux" | "windows" | "macos"
 
@@ -152,23 +153,6 @@ export type Session = {
 export type OpenSession = Session & {
   waiting: { id: string; text: string }[]
   answered: { id: string; answer: Answer }[]
-}
-/** What is different in a sandbox since its session started. */
-export type Changes = {
-  files: ChangedFile[]
-  /** How many more files changed. */
-  more: number
-  /** How many files `.gitignore` leaves out. */
-  ignored: number
-}
-export type ChangedFile = {
-  path: string
-  kind: "new" | "changed" | "deleted"
-  added: number
-  removed: number
-  /** Missing if the note says why. */
-  patch: string | null
-  note: string | null
 }
 export type AuditEvent = {
   id: number

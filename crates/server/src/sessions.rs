@@ -246,6 +246,16 @@ pub struct Answered {
     answer: Answer,
 }
 
+/// Something that an agent waits for its owner to answer.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asking {
+    id: String,
+    session_id: Uuid,
+    title: String,
+    machine_name: String,
+}
+
 /// A session as its owner sees it when they open it.
 #[derive(serde::Serialize)]
 pub struct Shown {
@@ -307,6 +317,42 @@ impl Sessions {
             waiting,
             answered,
         }))
+    }
+
+    /// What the person can answer right now, in any of their own sessions.
+    pub async fn asking(&self, of: &SignedIn) -> sqlx::Result<Vec<Asking>> {
+        let query = format!(
+            "{SESSION} WHERE s.owner_id = $1 AND NOT stopping AND EXISTS (SELECT 1
+                 FROM session_questions q WHERE q.session_id = s.id AND answer IS NULL)
+             ORDER BY active_at, s.id LIMIT $2"
+        );
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(of.user_id)
+            .bind(MOST_LISTED)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut sessions = rows;
+        sessions.retain(|row| row.ended_because().is_none());
+        let ids: Vec<Uuid> = sessions.iter().map(|row| row.id).collect();
+        let questions: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT id, array_position($1, session_id) FROM session_questions
+             WHERE session_id = ANY($1) AND answer IS NULL ORDER BY 2, id LIMIT $2",
+        )
+        .bind(&ids)
+        .bind(MOST_LISTED)
+        .fetch_all(&self.pool)
+        .await?;
+        let describe = |(id, position): (String, i32)| {
+            // PostgreSQL counts from one.
+            let session = &sessions[position as usize - 1];
+            Asking {
+                id,
+                session_id: session.id,
+                title: session.title.clone(),
+                machine_name: session.machine_name.clone(),
+            }
+        };
+        Ok(questions.into_iter().map(describe).collect())
     }
 
     /// Creates a session with a sandbox of its own. Returns its ID.

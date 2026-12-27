@@ -35,6 +35,13 @@ pub fn device_router() -> Router<App> {
         .route("/sessions/{id}", get(sessions::show))
         .route("/sessions/{id}/prompts", post(sessions::prompt))
         .route("/sessions/{id}/entries", get(sessions::follow))
+        .route("/questions", get(sessions::asking))
+        .route(
+            "/sessions/{id}/questions/{question}",
+            post(sessions::answer),
+        )
+        .route("/sessions/{id}/stop", post(sessions::stop))
+        .route("/sessions/{id}/changes", post(sessions::changes))
         .layer(DefaultBodyLimit::max(sessions::LONGEST_BODY));
     Router::new()
         .route("/start", post(start))

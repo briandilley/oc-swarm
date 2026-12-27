@@ -28,7 +28,8 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import { visible } from "../../../plugin/src/text"
+import { ANSWERS, inputs } from "../../../plugin/src/conversation"
+import { inLine, visible } from "../../../plugin/src/text"
 import type { Item, Settled, Tool } from "../conversation"
 
 /** Something in a conversation. */
@@ -68,13 +69,6 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
       )
   }
 })
-
-const ANSWERS = {
-  once: "You allowed this once",
-  session: "You allowed this for the session",
-  refuse: "You refused this",
-  none: "This didn't need an answer any more",
-}
 
 /** What became of something the agent asked. */
 function Answered({ settled, about }: { settled: Settled; about?: unknown }) {
@@ -166,14 +160,14 @@ export const Output = ({ children, error }: { children: string; error?: boolean 
   </ScrollArea.Autosize>
 )
 
-/** Everything a tool was asked to do. */
-export const Inputs = ({ input }: { input: Record<string, unknown> }) =>
-  Object.entries(input).map(([name, value]) => (
+/** Everything a tool was asked to do, each with its name. */
+export const Inputs = ({ all }: { all: ReturnType<typeof inputs> }) =>
+  all.map(([name, text]) => (
     <Box key={name}>
       <Text size="xs" c="dimmed" px="sm" pt="xs">
-        {visible(name)}
+        {inLine(name)}
       </Text>
-      <Output>{typeof value === "string" ? value : JSON.stringify(value, null, 2)}</Output>
+      <Output>{text}</Output>
     </Box>
   ))
 
@@ -249,7 +243,7 @@ function ToolView({ tool }: { tool: Tool }) {
               : tool.left && badge("Interrupted", "gray")
       }
     >
-      <Inputs input={input} />
+      <Inputs all={inputs(input)} />
       {tool.result && (
         <>
           <Text size="xs" c="dimmed" px="sm" pt="xs">

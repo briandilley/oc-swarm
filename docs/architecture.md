@@ -34,7 +34,7 @@ flowchart TB
 
 | Part | Runs | Responsible for | Never does |
 | --- | --- | --- | --- |
-| Plugin | In the user's OpenCode | Starting remote sessions and showing them, and later approvals | Decide access |
+| Plugin | In the user's OpenCode | Starting remote sessions, showing them, and answering what their agents ask | Decide access |
 | Central server | Once per installation | Sign-in, web settings, access rules, credentials, task queue, relay, copied history | Run project code |
 | Host worker | Once per host | Sandboxes, agent daemons, local limits | Call AI models |
 | Agent daemon | Once per user per host | OpenCode sessions, model calls, tools | Control sandboxes directly |
@@ -136,8 +136,10 @@ Prompts that the agent hasn't read are taken back.
 ## How OpenCode connects
 
 The plugin runs in OpenCode's terminal interface, next to the user's local work. It
-starts no service and opens no port. Until the user runs `/swarm`, it does nothing, so
-a server that is offline can't slow OpenCode down.
+starts no service and opens no port. Until the user signs in with `/swarm`, it contacts
+nothing. After that, it asks every five seconds whether an agent waits for an answer, and
+less often while the server doesn't reply. It never waits for that, so a server that is
+offline can't slow OpenCode down.
 
 1. The plugin asks the server for a code, and shows it with the server's address.
 2. The user enters the code in their browser, reads what the device could do, and allows
@@ -153,9 +155,15 @@ the local server. The list of them also opens as a panel next to a local session
 page or the panel is open, the plugin asks the server for what is new. Closing it ends that,
 and the agent goes on.
 
+When an agent waits for an answer, a line at the bottom of OpenCode says so, whatever the
+user does there. It never takes what they type. The question opens only when the user asks
+for it, and only there can they answer, once all of it was on the screen. The server uses the
+first answer, wherever it came from, and the line goes away everywhere.
+
 The plugin only shows what it receives. It takes control sequences out of every answer, and
-never runs or opens anything because of one. How entries become a conversation is the same
-code in the plugin and the web pages, in `plugin/src/conversation.ts`.
+never runs or opens anything because of one. Commands and changed files stay exact, with hidden
+characters made visible. How entries become a conversation is the same code in the plugin and
+the web pages, in `plugin/src/conversation.ts`. So are the words for questions and changes.
 
 ## Decisions
 

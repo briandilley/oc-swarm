@@ -1,6 +1,6 @@
 // What our pages are made of.
 
-import type { TextareaRenderable } from "@opentui/core"
+import type { BoxRenderable, MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { usePlugin } from "@opencode/plugin/tui"
 import { setTimeout as sleep } from "node:timers/promises"
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
@@ -34,8 +34,6 @@ export function stateOf(session: Session): { label: string; tone: Tone } {
       return { label: "Ready", tone: "success" }
   }
 }
-
-export const titleOf = (session: Session) => session.title.replace(/\s+/g, " ").trim() || "New session"
 
 export const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -93,11 +91,94 @@ export function Notice(props: { tone: Tone; children: JSX.Element }) {
   )
 }
 
+/** Runs something when the person clicks. Letting go here after selecting text elsewhere isn't
+ * a click, and neither is letting go somewhere else. */
+export function useClick(run: () => void) {
+  let pressed = false
+  return {
+    onMouseDown: () => void (pressed = true),
+    onMouseOut: () => void (pressed = false),
+    onMouseUp(this: BoxRenderable, { x, y }: MouseEvent) {
+      const inside = x >= this.x && x < this.x + this.width && y >= this.y && y < this.y + this.height
+      if (pressed && inside) run()
+      pressed = false
+    },
+  }
+}
+
+/** Something to read to its end. It starts at the top, and always says when there is more
+ * below, because someone may decide about it. */
+export function Readable(props: {
+  /** Shows the part after or before this one, or the last or first. Says whether there is one. */
+  turn?: (direction: 1 | -1, all: boolean) => boolean
+  /** Whether another part follows. */
+  more?: boolean
+  /** Runs once the end was on the screen. */
+  seen?: () => void
+  children: JSX.Element
+}) {
+  const context = usePlugin()
+  const [below, setBelow] = createSignal(0)
+  let view: ScrollBoxRenderable | undefined
+  const rest = () => (view ? Math.max(0, view.scrollHeight - view.viewport.height - view.scrollTop) : 0)
+  const look = () =>
+    view?.afterLayout(() => {
+      setBelow(rest())
+      if (view!.viewport.height > 0 && view!.scrollHeight > 0 && !rest() && !props.more) props.seen?.()
+    })
+  const scroll = (direction: 1 | -1, unit: "absolute" | "viewport", amount: number) => {
+    if (!view) return
+    const atEnd = direction > 0 ? rest() === 0 : view.scrollTop === 0
+    if (!atEnd) view.scrollBy(direction * amount, unit)
+    // Going back continues where the part before ended.
+    else if (props.turn?.(direction, false)) view.scrollTo(direction > 0 ? 0 : Infinity)
+    look()
+  }
+  const jump = (direction: 1 | -1) => {
+    props.turn?.(direction, true)
+    view?.scrollTo(direction > 0 ? Infinity : 0)
+    look()
+  }
+  context.keymap.layer(() => ({
+    commands: [
+      { bind: "up", title: "Up", run: () => scroll(-1, "absolute", 1) },
+      { bind: "down", title: "Down", run: () => scroll(1, "absolute", 1) },
+      { bind: "pageup", title: "Page up", run: () => scroll(-1, "viewport", 0.9) },
+      { bind: "pagedown", title: "Page down", run: () => scroll(1, "viewport", 0.9) },
+      { bind: "home", title: "Start", run: () => jump(-1) },
+      { bind: "end", title: "End", run: () => jump(1) },
+    ],
+  }))
+  const rests = () => {
+    if (below()) return `↓ ${below().toLocaleString()} more ${below() === 1 ? "line" : "lines"} below`
+    return props.more ? "↓ Scroll on to see the next lines" : ""
+  }
+  return (
+    <box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={3}>
+      <scrollbox
+        ref={(it) => (view = it)}
+        flexGrow={1}
+        focusable={false}
+        onSizeChange={look}
+        verticalScrollbarOptions={{ onChange: look }}
+        contentOptions={{ flexDirection: "column", onSizeChange: look }}
+      >
+        {props.children}
+      </scrollbox>
+      <text fg={rests() ? context.theme.text.feedback.warning.base : context.theme.text.muted} height={1} flexShrink={0}>
+        {rests() || "This is the end"}
+      </text>
+    </box>
+  )
+}
+
 /** Where the person types a prompt. It only goes to the remote agent, and what they typed
  * stays until it was sent. */
 export function Composer(props: {
   placeholder: string
   sending: string
+  /** Whether nothing is an answer too. */
+  optional?: boolean
   /** What they typed before. */
   text: string
   keep: (text: string) => void
@@ -110,7 +191,7 @@ export function Composer(props: {
   let input: TextareaRenderable | undefined
   const send = async () => {
     const text = input?.plainText ?? ""
-    if (!text.trim() || sending()) return
+    if ((!text.trim() && !props.optional) || sending()) return
     setSending(true)
     setProblem()
     try {

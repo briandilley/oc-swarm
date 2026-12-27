@@ -4,12 +4,15 @@
 
 import { setTimeout as sleep } from "node:timers/promises"
 
-import type { Line } from "./conversation.ts"
+import type { Changes } from "./changes.ts"
+import type { Answer, Line } from "./conversation.ts"
 import { safe } from "./text.ts"
 
 const PATIENCE = 10_000
 /** The server asks the AI service first. */
 const PATIENCE_FOR_MODELS = 40_000
+/** The server may have to start the agent's daemon, and then compares every file. */
+const PATIENCE_FOR_CHANGES = 120_000
 /** Far more than anything in a session. */
 const LONGEST_LINE = 4_000_000
 /** Leaves OpenCode time to draw and to read keys, however fast entries arrive. */
@@ -43,8 +46,13 @@ export type Session = {
   /** Why it can never continue, if so. */
   endedBecause: string | null
 }
-/** With the prompts that haven't reached the agent yet. */
-export type OpenSession = Session & { waiting: { id: string; text: string }[] }
+/** With the prompts and answers that haven't reached the agent yet. */
+export type OpenSession = Session & {
+  waiting: { id: string; text: string }[]
+  answered: { id: string; answer: Answer }[]
+}
+/** Something that an agent waits for the person to answer. */
+export type Asking = { id: string; sessionId: string; title: string; machineName: string }
 export type NewSession = { machineId: string; aiConnectionId: string; model: string; text: string }
 export type Started = { code: string; secret: string; expiresInSeconds: number; askEverySeconds: number }
 export type Progress =
@@ -102,6 +110,14 @@ export const create = (access: Access, body: NewSession) => ask<{ id: string }>(
 export const prompt = (access: Access, id: string, text: string) =>
   ask<void>(access, "POST", `${at(id)}/prompts`, { body: { text } })
 
+export const questions = (access: Access, signal?: AbortSignal) =>
+  ask<Asking[]>(access, "GET", "/questions", { signal })
+export const answer = (access: Access, id: string, question: string, answer: Answer, reason: string) =>
+  ask<void>(access, "POST", `${at(id)}/questions/${encodeURIComponent(question)}`, { body: { answer, reason } })
+export const stop = (access: Access, id: string) => ask<void>(access, "POST", `${at(id)}/stop`)
+export const changes = (access: Access, id: string) =>
+  ask<Changes>(access, "POST", `${at(id)}/changes`, { patience: PATIENCE_FOR_CHANGES })
+
 /** Everything in a session after an entry, and then whatever happens. */
 export async function entries(access: Access, id: string, after: number, signal: AbortSignal) {
   const response = await send(access, "GET", `${at(id)}/entries?after=${after}`, { signal })
@@ -112,10 +128,11 @@ export async function entries(access: Access, id: string, after: number, signal:
 const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
 type To = { server: string; token?: string }
-type Options = { body?: object; signal?: AbortSignal }
+type Options = { body?: object; signal?: AbortSignal | undefined }
 
-async function ask<T>(to: To, method: string, path: string, options: { body?: object; patience?: number } = {}) {
-  const signal = AbortSignal.timeout(options.patience ?? PATIENCE)
+async function ask<T>(to: To, method: string, path: string, options: Options & { patience?: number } = {}) {
+  const tooLong = AbortSignal.timeout(options.patience ?? PATIENCE)
+  const signal = options.signal ? AbortSignal.any([options.signal, tooLong]) : tooLong
   const response = await send(to, method, path, { ...options, signal })
   const answer = await read(to, response)
   if (!response.ok) throw refusal(response, answer)

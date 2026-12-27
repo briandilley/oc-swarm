@@ -1,11 +1,15 @@
 import type { Context, Destination } from "@opencode/plugin/tui/context"
 import { hostname } from "node:os"
 import { setTimeout as sleep } from "node:timers/promises"
+import { createSignal } from "solid-js"
 
 import { type Account, forget, load, prepare, save } from "./account.ts"
+import type { Answer } from "./conversation.ts"
 import {
   type Access,
   aiConnections,
+  answer,
+  type Asking,
   type Choice,
   create,
   type Machine,
@@ -15,20 +19,28 @@ import {
   parseAddress,
   Problem,
   progress,
+  questions,
   type Session,
   sessions,
   signOut,
   start,
   type Started,
 } from "./server.ts"
+import { titleOf } from "./text.ts"
 
 export const ID = "oc-swarm"
 /** The list of remote sessions, both as a page and as a panel. */
 export const SESSIONS = "oc-swarm.sessions"
+/** The command that shows what an agent asks. */
+export const ANSWER = "oc-swarm.answer"
 
 const SYSTEMS = { linux: "Linux", windows: "Windows", macos: "macOS" }
 const STATES = { online: "Online", draining: "Draining, no new work", offline: "Offline" }
 const SLOW = 1_000
+/** How often to ask whether an agent waits for the person, in milliseconds, and how often at
+ * most while the server doesn't answer. */
+const OFTEN = 5_000
+const SELDOM = 60_000
 
 /** What the person chose for a session that has no prompt yet. */
 export type Draft = { machine: Machine; connection: Choice; model: string }
@@ -55,9 +67,23 @@ export class Swarm {
   draft?: Draft
   /** What the person typed but didn't send, by session. */
   readonly unsent = new Map<string, string>()
+  /** What agents wait for the person to answer. */
+  readonly asking: () => Asking[]
+  private readonly setAsking: (asking: Asking[]) => void
+  /** The session whose conversation is on the screen, with everything its agent asks. */
+  readonly shown: () => string
+  readonly setShown: (session: string) => void
+  /** The questions that the person was told about. */
+  private readonly told = new Set<string>()
+  /** The answers on their way, so that no second one can overtake the first. */
+  private readonly sending = new Set<string>()
+  /** Grows when questions were settled here. A list from before that is out of date. */
+  private settledTimes = 0
 
   constructor(context: Context) {
     this.context = context
+    ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
+    ;[this.shown, this.setShown] = createSignal("")
   }
 
   stop = () => this.stopped.abort()
@@ -93,9 +119,117 @@ export class Swarm {
     }
   }
 
-  openSession(id: string) {
+  /** Shows a session, or something that its agent asks. */
+  openSession(id: string, question = "") {
     this.latest = id
-    this.show("session", { id })
+    // The time makes it another visit, in case this question was opened before.
+    this.show("session", { id, question, time: String(Date.now()) })
+  }
+
+  openChanges(id: string) {
+    this.show("changes", { id })
+  }
+
+  /** What waits for an answer and isn't on the screen already. */
+  elsewhere = () => this.asking().filter(({ sessionId }) => sessionId !== this.shown())
+
+  /** Shows something that an agent waits for, so that the person can answer it. */
+  answerNext = () => {
+    const known = this.elsewhere()[0] ?? this.asking()[0]
+    // At once, because what they type while they wait would end up in the question.
+    if (known) return this.openSession(known.sessionId, known.id)
+    return this.signedInFirst(async () => {
+      let typed = false
+      const notice = () => void (typed = true)
+      const { keyInput } = this.context.renderer
+      keyInput.on("keypress", notice)
+      try {
+        const asking = await this.patiently(this.ask((access) => this.look(access)))
+        this.setAsking(asking)
+        const [first] = asking
+        if (!first) return this.context.ui.toast.show({ message: "No remote agent waits for your answer." })
+        // They went on with something else. The notice says how to get there.
+        if (!typed) this.openSession(first.sessionId, first.id)
+      } finally {
+        keyInput.off("keypress", notice)
+      }
+    })
+  }
+
+  async answer(session: string, question: string, decision: Answer, reason: string) {
+    const key = `${session}/${question}`
+    if (this.sending.has(key)) throw new Problem("Your earlier answer is still on its way.")
+    this.sending.add(key)
+    try {
+      await this.ask((access) => answer(access, session, question, decision, reason))
+      this.settled(session, (id) => id === question)
+    } finally {
+      this.sending.delete(key)
+    }
+  }
+
+  /** Stops saying that these questions wait, without asking the server first. */
+  settled(session: string, which: (question: string) => boolean) {
+    this.settledTimes += 1
+    this.setAsking(this.asking().filter(({ id, sessionId }) => sessionId !== session || !which(id)))
+  }
+
+  /** Asks what waits. Nothing does for someone who signed out meanwhile. */
+  private async look(access: Access, signal?: AbortSignal): Promise<Asking[]> {
+    const before = this.settledTimes
+    const asking = await questions(access, signal)
+    if ((await load())?.token !== access.token) return []
+    return before === this.settledTimes ? asking : this.look(access, signal)
+  }
+
+  /**
+   * Notices when an agent waits for the person, also while they work locally. Asks for one
+   * small list at a time. Nobody asked for this, so it never says that something is wrong.
+   */
+  async watch() {
+    const { signal } = this.stopped
+    let wait = OFTEN
+    let refused = ""
+    while (!signal.aborted) {
+      // First, so that OpenCode can start.
+      await sleep(wait, undefined, { signal }).catch(() => {})
+      const account = await load()
+      if (signal.aborted) return
+      if (!account || account.token === refused) {
+        this.setAsking([])
+        wait = OFTEN
+        continue
+      }
+      try {
+        this.tellAbout(await this.look(account, signal))
+        wait = OFTEN
+      } catch (error) {
+        if (!isSignedOut(error)) {
+          wait = Math.min(wait * 2, SELDOM)
+          continue
+        }
+        // The next command says so, and offers to sign in again.
+        refused = account.token
+        this.setAsking([])
+        wait = OFTEN
+      }
+    }
+  }
+
+  /** Once for each question, in the way the person chose for OpenCode's own. */
+  private tellAbout(asking: Asking[]) {
+    this.setAsking(asking)
+    const fresh = asking.filter(({ id, sessionId }) => !this.told.has(`${sessionId}/${id}`))
+    const [first] = fresh
+    if (!first) return
+    for (const { id, sessionId } of fresh) this.told.add(`${sessionId}/${id}`)
+    const seen = fresh.every(({ sessionId }) => sessionId === this.shown())
+    void this.context.attention.notify({
+      title: "OpenCode Swarm",
+      message: `${titleOf(first)} needs your answer`,
+      notification: { when: "blurred" },
+      sound: { name: "permission", when: seen ? "blurred" : "always" },
+    })
   }
 
   /** Goes back to the local work from before. */
@@ -258,6 +392,8 @@ export class Swarm {
     this.latest = ""
     this.draft = undefined
     this.unsent.clear()
+    this.setAsking([])
+    this.told.clear()
   }
 
   private signedInFirst(run: () => Promise<void>) {

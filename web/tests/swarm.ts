@@ -75,7 +75,8 @@ export class Swarm {
     this.worker!.child = this.run("swarm-worker", ["run"], this.worker!.env)
   }
 
-  /** An AI service that does what the prompt says. Each line is a command or a reply. */
+  /** An AI service that does what the prompt says. Each line is a command, something for
+   * another agent to do, or a reply. Commands have ⏎ where they go on in another line. */
   private async startService() {
     this.service = createWebServer(async (request, response) => {
       let body = ""
@@ -86,15 +87,21 @@ export class Swarm {
       const last = messages.findLastIndex((message: { role: string }) => message.role === "user" && !goesOn(message))
       const done = messages.slice(last).filter((message: { role: string }) => message.role === "tool").length
       const { content } = messages[last]
-      const lines = (typeof content === "string" ? content : content[0].text).split("\n")
-      const line: string = tools ? lines.slice(done, done + 1)[0] : "Checking the kernel"
+      const all: string[] = (typeof content === "string" ? content : content[0].text).split("\n")
+      // OpenCode writes something above what another agent should do.
+      const lines = all.slice(Math.max(0, all.findIndex((line) => /^[$@] /.test(line))))
+      const line: string = tools ? (lines[done] ?? "Nothing left") : "Checking the kernel"
       const send = (delta: object, finish_reason: string | null = null) => {
         const chunk = { id: "x", created: 1, model: "test", object: "chat.completion.chunk" }
         response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
       }
       response.writeHead(200, { "content-type": "text/event-stream" })
-      if (tools && line.startsWith("$ ")) {
-        const call = { name: "shell", arguments: JSON.stringify({ command: line.slice(2) }) }
+      if (tools && /^[$@] /.test(line)) {
+        const rest = line.slice(2)
+        const [name, input] = line.startsWith("$")
+          ? ["shell", { command: rest.replaceAll("⏎", "\n") }]
+          : ["subagent", { agent: "general", description: "Helps", prompt: rest }]
+        const call = { name, arguments: JSON.stringify(input) }
         send({ tool_calls: [{ index: 0, id: `call-${done}`, type: "function", function: call }] })
         send({}, "tool_calls")
       } else {

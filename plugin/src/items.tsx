@@ -2,7 +2,7 @@ import { type MarkdownInlineHook, SyntaxStyle } from "@opentui/core"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 
-import type { Item, Settled, Tool } from "./conversation.ts"
+import { ANSWERS, type Item, type Settled, type Tool } from "./conversation.ts"
 import { Notice, type Tone, useTone } from "./parts.tsx"
 
 const FEW_LINES = 8
@@ -42,6 +42,14 @@ export function ItemView(props: { item: Item; style: SyntaxStyle }) {
         )}
       </Match>
       <Match when={is("tool")}>{(item) => <ToolView tool={item()} />}</Match>
+      {/* The agent's own are part of its tools. */}
+      <Match when={is("question")}>
+        {(item) => (
+          <Show when={item().subagent && item().settled}>
+            {(settled) => <Answered settled={settled()} about={String(item().input.command ?? item().name)} />}
+          </Show>
+        )}
+      </Match>
       <Match when={is("retry")}>
         {(item) => (
           <Notice tone="warning">
@@ -63,6 +71,26 @@ export function ItemView(props: { item: Item; style: SyntaxStyle }) {
         )}
       </Match>
     </Switch>
+  )
+}
+
+/** What became of something the agent asked. */
+export function Answered(props: { settled: Settled; about?: string }) {
+  const context = usePlugin()
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      <text fg={context.theme.text.muted}>
+        {ANSWERS[props.settled.answer]}
+        {props.settled.reason && `: ${props.settled.reason}`}
+      </text>
+      <Show when={props.about}>
+        {(about) => (
+          <text fg={context.theme.text.muted} paddingLeft={2} maxHeight={2}>
+            {short(about())}
+          </text>
+        )}
+      </Show>
+    </box>
   )
 }
 
@@ -116,16 +144,14 @@ function ToolView(props: { tool: Tool }) {
     if (left) return { label: "Interrupted", tone: "muted" }
     if (!result) return { label: "Running…", tone: "info" }
   }
-  const reason = () => (props.tool.asked as Settled | undefined)?.reason
+  const settled = () => (props.tool.asked === "waiting" ? undefined : props.tool.asked)
   return (
     <Foldable text={props.tool.result?.text ?? ""} few={FEW_LINES}>
       <text fg={context.theme.text.base}>
         <b>{known()?.label ?? props.tool.name}</b> {short(subject())}
         <Show when={state()}>{(state) => <span style={{ fg: tone(state().tone) }}> {state().label}</span>}</Show>
       </text>
-      <Show when={reason()}>
-        <text fg={context.theme.text.muted}>You refused this: {reason()}</text>
-      </Show>
+      <Show when={settled()}>{(settled) => <Answered settled={settled()} />}</Show>
     </Foldable>
   )
 }

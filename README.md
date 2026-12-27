@@ -6,7 +6,7 @@ Run coding agents on machines you control from one [OpenCode](https://opencode.a
 people, join hosts, choose who may use each machine, and work with agents in
 sandboxes on them. Sandboxes are Docker containers, or virtual machines on Linux hosts.
 You do all of that in the server's web pages. From OpenCode you can start agents on your
-machines and talk to them.
+machines, talk to them, answer what they ask and read what they changed.
 
 ## How it would work
 
@@ -178,8 +178,22 @@ their state, next to the local session you have open.
 `/swarm-new` starts a remote session. Choose a machine, an AI connection and a model, then
 type what the agent should do. Its reply and the tools it uses appear as they happen. Press
 Esc to go back to your local work, which goes on in the same OpenCode, and run `/swarm` to
-return. Remote agents can't see your local files. To allow what an agent asks, use the
-session's page in your browser for now.
+return. Remote agents can't see your local files.
+
+When a remote agent needs your answer, a line at the bottom of OpenCode says so, also while
+you work locally. Press Ctrl+Y or run `/swarm-answer` to see exactly what it wants to do. Read it to the end, then
+press `a` to allow it once, `s` to allow it and similar commands for the session, or `r` to
+refuse. You can also answer in your browser. The first answer counts.
+
+On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. Send another
+prompt at any time to correct it.
+
+OpenCode can also show a system notification while you use another window. Turn that on for
+OpenCode and the swarm together, in the same `cli.json`:
+
+```json
+"attention": { "notifications": true }
+```
 
 `/swarm-sign-out` disconnects. After an update of the server, you may have to approve
 OpenCode again, because it can do more than before.

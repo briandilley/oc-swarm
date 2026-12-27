@@ -641,6 +641,7 @@ test("Riley connects a device", async () => {
   await expect(question.getByText("See the machines you can use")).toBeVisible()
   await expect(question.getByText("Read all your sessions")).toBeVisible()
   await expect(question.getByText("Start agents on those machines and tell them what to do")).toBeVisible()
+  await expect(question.getByText("Allow what those agents ask before they do it")).toBeVisible()
   await expect(question.getByText("See your AI keys")).toBeVisible()
   await expect(question.getByText("Use administrator pages, even if you can")).toBeVisible()
   await riley.screenshot({ path: "test-results/device-approve.png", fullPage: true })

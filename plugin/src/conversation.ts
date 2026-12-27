@@ -48,6 +48,33 @@ export type Question = Asked & {
 }
 export type Settled = { answer: Answer | "none"; reason?: string }
 
+/** What became of something the agent asked, in words. */
+export const ANSWERS: Record<Settled["answer"], string> = {
+  once: "You allowed this once",
+  session: "You allowed this for the session",
+  refuse: "You refused this",
+  none: "This didn't need an answer any more",
+}
+
+/** Everything a tool was asked to do, each with its name. */
+export const inputs = (input: Record<string, unknown>) =>
+  Object.entries(input).map(([name, value]): [name: string, text: string] => [
+    name,
+    typeof value === "string" ? value : JSON.stringify(value, null, 2),
+  ])
+
+/** What an agent wants to do. The command and the inputs together are all of it. */
+export function wanted({ name, input, subagent }: Question) {
+  const { command, ...rest } = input
+  const runs = name === "shell" && typeof command === "string"
+  const who = subagent ? "A helper of the agent" : "The agent"
+  return {
+    title: `${who} wants to ${runs ? "run this" : `use “${name}”`}`,
+    command: runs ? command : undefined,
+    inputs: inputs(runs ? rest : input),
+  }
+}
+
 export type Tool = {
   kind: "tool"
   id: string
@@ -126,6 +153,16 @@ type Text = Extract<Item, { kind: "text" | "thinking" }>
 
 const isWriting = (item: Item): item is Text => "writing" in item && item.writing
 const kindOf = (id: string) => (id.startsWith("thinking") ? "thinking" : "text")
+
+/** Only the last parts, the one that someone looks at, and what still waits for an answer,
+ * however long ago it was asked. */
+export function newest(all: Conversation, most: number, open = ""): Conversation {
+  const start = all.items.length - most
+  if (start <= 0) return all
+  const stays = (item: Item) => item.kind === "question" && (!item.settled || item.id === open)
+  const items = all.items.filter((item, index) => index >= start || stays(item))
+  return { ...all, items }
+}
 
 export function add(before: Conversation, entries: Entry[]): Conversation {
   const items = [...before.items]

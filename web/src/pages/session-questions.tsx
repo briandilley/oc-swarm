@@ -1,7 +1,8 @@
 import { Badge, Box, Button, Code, Group, Loader, Paper, Stack, Text, Textarea, Title } from "@mantine/core"
 import { useState } from "react"
 
-import { visible } from "../../../plugin/src/text"
+import { wanted } from "../../../plugin/src/conversation"
+import { inLine } from "../../../plugin/src/text"
 import { type Answer, request, type Session, useChange } from "../api"
 import type { Question } from "../conversation"
 import { Output, Inputs } from "./session-items"
@@ -18,8 +19,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
       request("POST", `/sessions/${session.id}/questions/${encodeURIComponent(question.id)}`, answer),
     { quiet: true },
   )
-  const { command, ...rest } = question.input
-  const runs = question.name === "shell" && typeof command === "string"
+  const { title, command, inputs } = wanted(question)
   return (
     <Paper
       withBorder
@@ -30,8 +30,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
       <Stack gap="xs" p="sm">
         <Group gap="xs">
           <Title order={2} size="h5">
-            {question.subagent ? "A helper of the agent" : "The agent"} wants to{" "}
-            {runs ? "run this" : `use “${question.name}”`}
+            {title}
           </Title>
           {question.subagent && (
             <Badge variant="light" color="gray">
@@ -40,8 +39,8 @@ export function QuestionCard(props: { question: Question; session: Session; answ
           )}
         </Group>
         <Box bg="var(--mantine-color-default-hover)" style={{ borderRadius: "var(--mantine-radius-default)" }}>
-          {runs && <Output>{command}</Output>}
-          <Inputs input={runs ? rest : question.input} />
+          {command !== undefined && <Output>{command}</Output>}
+          <Inputs all={inputs} />
         </Box>
         {session.endedBecause || session.stopping ? (
           <Text size="sm" c="dimmed">
@@ -110,7 +109,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
                 For this session also allows anything like{" "}
                 {question.similar.map((pattern) => (
                   <Code key={pattern} mr={4}>
-                    {visible(pattern)}
+                    {inLine(pattern)}
                   </Code>
                 ))}
               </Text>

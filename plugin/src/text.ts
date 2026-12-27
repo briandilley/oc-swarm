@@ -2,11 +2,15 @@
 
 // Characters that nobody sees, or that change the order of others.
 const HIDDEN =
-  /[\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu
+
+const number = (one: string) => `⟨U+${one.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}⟩`
 
 /** Text from an agent can hide what it says, so this shows such characters by their number. */
-export const visible = (text: string) =>
-  text.replace(HIDDEN, (one) => `⟨U+${one.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}⟩`)
+export const visible = (text: string) => text.replace(HIDDEN, number)
+
+/** The same for a name or a pattern, where another line would look like another one. */
+export const inLine = (text: string) => visible(text).replace(/[\t\n]/g, number)
 
 // What makes a terminal do something instead of showing it, and what reorders text.
 const COMMANDS = /\u001b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)|[ -/]*[0-~])/g
@@ -14,6 +18,9 @@ const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u20
 
 /** Leaves only text that is safe to show in a terminal, with its line breaks. */
 export const plain = (text: string) => text.replace(/\r\n?/g, "\n").replace(COMMANDS, "").replace(CONTROLS, "")
+
+/** What an agent does or wants to do, and which files it changed. */
+const EXACT = new Set(["input", "similar", "path", "patch"])
 
 /**
  * Makes everything in an answer safe to show, so that nothing later has to remember it.
@@ -24,6 +31,16 @@ export function safe(value: unknown, exact = false): unknown {
   if (typeof value === "string") return exact ? visible(value) : plain(value)
   if (Array.isArray(value)) return value.map((one) => safe(one, exact))
   if (value === null || typeof value !== "object") return value
-  const parts = Object.entries(value).map(([name, part]) => [visible(name), safe(part, exact || name === "input")])
+  // The tool that it asks to use.
+  const asks = "type" in value && value.type === "asks"
+  const parts = new Map<string, unknown>()
+  for (const [name, part] of Object.entries(value)) {
+    let shown = visible(name)
+    // Two names can look the same now, and neither may hide the other.
+    while (parts.has(shown)) shown += " (another)"
+    parts.set(shown, safe(part, exact || EXACT.has(name) || (asks && name === "name")))
+  }
   return Object.fromEntries(parts)
 }
+
+export const titleOf = ({ title }: { title: string }) => title.replace(/\s+/g, " ").trim() || "New session"

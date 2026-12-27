@@ -1,12 +1,14 @@
-// The swarm inside OpenCode's terminal interface. It only does something when asked:
-// starting OpenCode reads no files and contacts no server.
+// The swarm inside OpenCode's terminal interface. By itself it only asks from time to time
+// whether an agent waits for the person, and only once OpenCode runs and they signed in.
 
 import { Plugin } from "@opencode/plugin/tui"
 import { Show } from "solid-js"
 
+import { ChangesPage } from "./changes.tsx"
+import { Banner } from "./banner.tsx"
 import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
-import { ID, SESSIONS, Swarm } from "./swarm.ts"
+import { ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
 
 export default Plugin.define({
   id: ID,
@@ -21,10 +23,19 @@ export default Plugin.define({
         // Another session is another page, and shares nothing with the one before.
         render: ({ data }) => (
           <Show when={data?.id} keyed>
-            {(id: string) => <SessionPage swarm={swarm} id={id} />}
+            {(id: string) => <SessionPage swarm={swarm} id={id} question={data?.question ?? ""} time={data?.time} />}
           </Show>
         ),
       }),
+      router.register({
+        name: "changes",
+        render: ({ data }) => (
+          <Show when={data?.id} keyed>
+            {(id: string) => <ChangesPage swarm={swarm} id={id} />}
+          </Show>
+        ),
+      }),
+      slot({ append: "app", render: () => <Banner swarm={swarm} /> }),
       slot({
         append: "session.panel",
         render: (panel) => (
@@ -56,6 +67,17 @@ export default Plugin.define({
           run: swarm.start,
         },
         {
+          id: ANSWER,
+          title: "Answer a remote agent",
+          description: "See what an agent asks before it does it",
+          group: "Swarm",
+          bind: "ctrl+y",
+          palette: true,
+          slash: { name: "swarm-answer" },
+          // The key belongs to others while nothing waits.
+          run: (_input, event) => (event && !swarm.asking().length ? false : void swarm.answerNext()),
+        },
+        {
           id: "oc-swarm.sign-out",
           title: "Sign out of the swarm",
           description: "End this device's access to the swarm",
@@ -66,6 +88,7 @@ export default Plugin.define({
         },
       ],
     }))
+    void swarm.watch()
     return () => {
       swarm.stop()
       for (const remove of added) remove()

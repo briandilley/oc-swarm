@@ -4,10 +4,13 @@ import { createServer as createWebServer } from "node:http"
 import { type AddressInfo, createServer, type Socket } from "node:net"
 import { dirname } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
 
 import { Swarm } from "../../web/tests/swarm.ts"
+import { inParts } from "../src/changes.ts"
+import { add, EMPTY, newest } from "../src/conversation.ts"
 import { machines, parseAddress } from "../src/server.ts"
-import { plain, safe } from "../src/text.ts"
+import { inLine, plain, safe } from "../src/text.ts"
 import { Computer, freePort, type Terminal } from "./terminal.ts"
 
 let swarm: Swarm
@@ -65,6 +68,10 @@ async function connectAi(person: typeof alex, name: string) {
   swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1'")
   return id as string
 }
+
+/** One for all tests that don't need their own. */
+let shared: Promise<string> | undefined
+const work = () => (shared ??= connectAi(alex, "Work"))
 
 async function signIn(terminal: Terminal) {
   await alex("POST", "/device-requests/answer", { code: await askForCode(terminal), approve: true })
@@ -133,7 +140,13 @@ after(async () => {
   await swarm?.stop()
 })
 
-beforeEach(() => rm(dirname(laptop.account), { recursive: true, force: true }))
+beforeEach(async () => {
+  await laptop.closeAll()
+  await rm(dirname(laptop.account), { recursive: true, force: true })
+  // A failed test may leave an agent that waits.
+  for (const { id, state } of await alex("GET", "/sessions"))
+    if (state !== "idle") await alex("POST", `/sessions/${id}/stop`)
+})
 
 test("only encrypted addresses are used, except on this computer", () => {
   for (const [typed, address] of [
@@ -275,11 +288,15 @@ test("a server that is offline or never answers doesn't get in the way", async (
   try {
     await signedInTo((silent.address() as AddressInfo).port)
     let terminal = await laptop.opencode()
+    assert.equal(connections.length, 0, "OpenCode waited for the server")
     await worksLocally(terminal)
-    assert.equal(connections.length, 0, "starting OpenCode contacted the server")
+    // It asks whether an agent waits, and nobody hears that it can't.
+    while (!connections.length) await sleep(100)
+    await sleep(2_000)
+    assert.equal(connections.length, 1)
+    assert.doesNotMatch(terminal.text(), /swarm|reach/i)
     await terminal.command("/swarm")
     await terminal.shows("Asking the swarm's server")
-    assert.equal(connections.length, 1)
     // The prompt still works while it waits.
     await terminal.type("typed meanwhile")
     await terminal.shows("typed meanwhile", 2_000)
@@ -336,7 +353,7 @@ test("Alex works with a remote agent next to local work", async () => {
   await terminal.shows("No AI connections yet")
   await terminal.escape()
 
-  await connectAi(alex, "Work")
+  await work()
   await connectAi(riley, "Riley's own")
   await terminal.command("/swarm-new")
   await terminal.shows(/Linux containers Linux Online/)
@@ -356,12 +373,12 @@ test("Alex works with a remote agent next to local work", async () => {
 
   // Everything appears as it happens.
   await terminal.shows(/Remote on Linux containers · test-model/)
-  await terminal.shows("The agent asks before it does this:", 90_000)
+  await terminal.shows(/The agent wants to run this .*uname; echo from-the-sandbox .*ctrl\+y/, 90_000)
   await terminal.capture("asks")
-  const [{ id }] = await alex("GET", "/sessions")
-  await terminal.shows(`${swarm.url}/sessions/${id}`)
-  await allow(id)
-  await terminal.shows(/Run uname; echo from-the-sandbox Linux from-the-sandbox/)
+  await terminal.control("y")
+  await terminal.shows("This is the end")
+  await decide(terminal, "a")
+  await terminal.shows(/Run uname; echo from-the-sandbox You allowed this once Linux from-the-sandbox/)
   await terminal.shows(/This is Linux(?! and)/)
   await terminal.shows("Working…")
   await terminal.capture("session-working")
@@ -409,6 +426,413 @@ test("Alex works with a remote agent next to local work", async () => {
   await terminal.close()
 })
 
+/** Decides about what the screen shows, once someone could have read it. */
+async function decide(terminal: Terminal, key: "a" | "s" | "r") {
+  await terminal.shows("Allow once")
+  await sleep(600)
+  await terminal.type(key)
+}
+
+/** What a session is right now. */
+const look = (session: string) => alex("GET", `/sessions/${session}`)
+
+/** Starts a session in the browser. */
+async function startSession(aiConnectionId: string, ...lines: string[]) {
+  const text = lines.join("\n")
+  const { id } = await alex("POST", "/sessions", { machineId: machine, aiConnectionId, model: "test-model", text })
+  return id as string
+}
+
+test("a question is noticed during local work, and only answered on purpose", async () => {
+  const connection = await work()
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  await worksLocally(terminal)
+  await terminal.type("half a thou")
+  await terminal.leave()
+
+  const steps = Array.from({ length: 60 }, (_, n) => `echo step-${n} \u202e >> steps`)
+  const session = await startSession(
+    connection,
+    `$ ${steps.join("⏎")}`,
+    "$ mkdir -p x && touch x/one",
+    "$ mkdir -p x && touch x/two",
+    "$ rm -rf x",
+    "@ $ uname # in-the-browser",
+    "All done",
+  )
+  await terminal.shows(/A remote agent needs your answer: .* on Linux containers ctrl\+y to see it/, 90_000)
+  await terminal.capture("notice")
+  // These keys belong to what Alex types, and nothing takes them away.
+  await terminal.type("ght asr")
+  await terminal.shows("half a thought asr")
+  // Longer than it takes to ask again.
+  await sleep(6_000)
+  await terminal.shows("half a thought asr")
+  const { answered, state } = await look(session)
+  assert.deepEqual([answered, state], [[], "asking"])
+  // Once, however often the plugin asks.
+  assert.equal(terminal.notifications().length, 1)
+  assert.match(terminal.notifications()[0]!, /needs your answer$/)
+
+  // All of it can be read before deciding, with what it hides.
+  await terminal.control("y")
+  await terminal.shows(/The agent wants to run this .*echo step-0 ⟨U\+202E⟩ >> steps/)
+  await terminal.shows(/↓ \d+ more lines below/)
+  assert.doesNotMatch(terminal.text(), /step-59/)
+  await terminal.capture("approve-long")
+  await terminal.end()
+  await terminal.shows(/echo step-59 ⟨U\+202E⟩ >> steps .*For this session also allows anything like .*echo \*/)
+  await terminal.shows("This is the end")
+  await decide(terminal, "a")
+  await terminal.shows("You allowed this once")
+
+  // Allowing one doesn't answer the next, however long the key is held.
+  await terminal.shows(/The agent wants to run this .*mkdir -p x && touch x\/one/)
+  await terminal.type("aa")
+  await terminal.shows(/ctrl\+s stop/)
+  assert.equal((await look(session)).state, "asking")
+  await terminal.type("\x7f\x7f")
+  await terminal.control("y")
+  await terminal.shows(/mkdir -p x && touch x\/one .*For this session also allows anything like .*mkdir \*/)
+  await sleep(500)
+  await terminal.capture("approve")
+  await decide(terminal, "s")
+  await terminal.shows("You allowed this for the session")
+
+  // The similar one ran without asking. This one is refused with a reason.
+  await terminal.shows(/The agent wants to run this .*rm -rf x/)
+  await terminal.control("y")
+  await decide(terminal, "r")
+  await terminal.shows("The agent reads it and tries something else. Without one, it stops.")
+  await terminal.type("I still need that folder")
+  await terminal.capture("refuse")
+  await terminal.enter()
+  await terminal.shows("You refused this: I still need that folder")
+
+  // Back in local work, where everything is as it was, the next one belongs to a helper.
+  await terminal.escape()
+  await terminal.shows(/half a thought asr/)
+  await terminal.shows("A remote agent needs your answer: Checking the kernel on Linux containers", 60_000)
+  await terminal.control("y")
+  await terminal.shows(/A helper of the agent wants to run this .*uname # in-the-browser/)
+  await decide(terminal, "r")
+  await terminal.shows("Reason")
+  await terminal.type("typing a reas")
+  // Meanwhile it is answered in the browser. What Alex types next goes nowhere.
+  await allow(session)
+  await terminal.shows("You allowed this once esc conversation")
+  assert.doesNotMatch(terminal.text(), /in-the-browser/)
+  await terminal.command("on")
+  await terminal.escape()
+  await terminal.shows("All done")
+  await terminal.shows(/You allowed this once .*uname # in-the-browser/)
+  await terminal.shows(/● Ready/)
+  await terminal.escape()
+  await terminal.shows("half a thought asr")
+  assert.doesNotMatch(terminal.text(), /needs your answer/)
+  const { waiting } = await look(session)
+  assert.deepEqual(waiting, [])
+
+  // Answered in the browser before Alex looked.
+  const other = await startSession(connection, "$ touch other", "Done")
+  await terminal.shows("A remote agent needs your answer", 90_000)
+  await allow(other)
+  await terminal.hides("needs your answer")
+  await terminal.command("")
+  await terminal.close()
+})
+
+test("Alex stops an agent, corrects it and reads everything it changed", async () => {
+  const connection = await work()
+  const files = [
+    "seq 1 30000 > numbers.txt",
+    "head -c 90000 /dev/zero | tr '\\0' x > one-line.txt; echo END >> one-line.txt",
+    "printf 'a\\033[2Jb\\n' > \"$(printf 'two\\nlines.txt')\"",
+    "head -c 700000 /dev/zero > large.bin; touch empty.txt",
+    "echo '*.log' > .gitignore; touch a.log b.log",
+  ]
+  const session = await startSession(connection, `$ ${files.join("; ")}; sleep 600`, "Never said")
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.enter()
+  await terminal.shows("The agent wants to run this", 90_000)
+  await terminal.control("y")
+  await decide(terminal, "a")
+  await terminal.shows(/● Working/)
+  await terminal.command("Rather do this")
+  await terminal.shows(/Rather do this .*Correct the agent while it works/)
+  await terminal.control("s")
+  await terminal.shows("Stopped")
+  await terminal.shows("The agent didn't read this, because you stopped it")
+  await terminal.shows(/● Ready/)
+  assert.doesNotMatch(terminal.text(), /ctrl\+s stop/)
+  await terminal.capture("stopped")
+  await terminal.command("Do it this way")
+  await terminal.shows(/Do it this way .*Do it this way .*● Ready|● Ready .*Do it this way .*Do it this way/)
+  assert.equal((await look(session)).state, "idle")
+
+  await terminal.control("g")
+  await terminal.shows("Compared with the files when this session started.")
+  await terminal.shows(/New \+30000 numbers\.txt/, 60_000)
+  await terminal.shows("New +1 two⟨U+000A⟩lines.txt")
+  await terminal.shows("2 files not shown, because a .gitignore file leaves them out.")
+  await terminal.capture("changes")
+  for (const [name, what] of [
+    [".gitignore", "+*.log"],
+    ["empty.txt", "This file is empty."],
+    ["large.bin", "This file is too large to show here, or can't be read."],
+    ["numbers.txt", /\+1 .*\+2 .*\+3/],
+  ] as const) {
+    await terminal.enter()
+    await terminal.shows(name)
+    await terminal.shows(what)
+    await terminal.escape()
+    await terminal.shows("enter read")
+    await terminal.type("\x1b[B")
+  }
+  await terminal.type("\x1b[A")
+  await terminal.enter()
+  await terminal.shows("Lines 1 to 500 of 30,000")
+  await terminal.capture("changes-file")
+  for (let page = 0; !/Lines 501 to 1,000/.test(terminal.text()); page += 1) {
+    assert.ok(page < 50, terminal.text())
+    await terminal.pageDown()
+  }
+  // Nothing is left out in between.
+  await terminal.shows(/\+501 .*\+502 /)
+  await terminal.type("\x1b[A")
+  await terminal.shows(/\+499 .*\+500 .*Scroll on to see the next lines Lines 1 to 500/)
+  await terminal.end()
+  await terminal.shows(/\+29999 .*\+30000 .*This is the end/, 2_000)
+  await terminal.type("n")
+  await terminal.shows("one-line.txt")
+  await terminal.end()
+  await terminal.shows(/xxxEND .*This is the end/, 2_000)
+  await terminal.type("n")
+  await terminal.shows("+a⟨U+001B⟩[2Jb")
+  await terminal.escape()
+  await terminal.escape()
+  await terminal.shows(/Do it this way/)
+  await terminal.close()
+})
+
+test("asking in the background is light, silent and ends with the sign-in", async () => {
+  const asked: number[] = []
+  let status = 503
+  let open = 0
+  let most = 0
+  const server = createWebServer(async (request, response) => {
+    if (request.url !== "/api/device/questions") return response.writeHead(204).end()
+    asked.push(Date.now())
+    most = Math.max(most, ++open)
+    await sleep(300)
+    open -= 1
+    response.writeHead(status, { "content-type": "application/json" })
+    response.end(status === 200 ? "[]" : JSON.stringify({ error: "Not now." }))
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const until = async (count: number) => {
+    for (const deadline = Date.now() + 60_000; asked.length < count; await sleep(50))
+      if (Date.now() > deadline) throw new Error(`asked ${asked.length} times`)
+  }
+  try {
+    const terminal = await laptop.opencode()
+    await sleep(6_000)
+    assert.deepEqual(asked, [], "asked without being signed in")
+    await signedInTo((server.address() as AddressInfo).port)
+    await until(2)
+    assert.ok(asked[1]! - asked[0]! > 9_000, "asked again too soon after a problem")
+    status = 200
+    await until(4)
+    assert.ok(asked[3]! - asked[2]! > 4_500)
+    assert.equal(most, 1)
+    // Someone ended this device. The next command says so, and nothing else does.
+    status = 401
+    await sleep(6_000)
+    const before = asked.length
+    await sleep(12_000)
+    assert.equal(asked.length, before)
+    assert.doesNotMatch(terminal.text(), /swarm|sign|reach|not now/i)
+    await worksLocally(terminal)
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+test("an old question stays within reach, and an answer that is too late says so", async () => {
+  // A helper may wait while the agent goes on, for longer than a test can.
+  const late = "This was already answered, or the agent doesn't need an answer any more."
+  const session = { id: "s", title: "Long work", machineName: "Somewhere", model: "m", state: "asking", stopping: false }
+  const asks = { type: "asks", id: "q", tool: "none", name: "shell", subagent: true }
+  const entries = [
+    { type: "started" },
+    { ...asks, input: { command: "the old one", timeout: 5 }, similar: ["the *", "two\nlines"] },
+    ...Array.from({ length: 500 }, (_, n) => ({ type: "text", id: `t${n}`, text: `Part ${n}` })),
+  ]
+  const answers: unknown[] = []
+  const server = createWebServer(async (request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    if (path === "/questions")
+      return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "Long work", machineName: "Somewhere" }]))
+    if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
+    if (path === "/sessions/s/entries?after=0") {
+      for (const [index, entry] of entries.entries()) response.write(`${JSON.stringify({ ...entry, number: index + 1 })}\n`)
+      return response.write('{"type":"ready"}\n')
+    }
+    let body = ""
+    for await (const part of request) body += part
+    answers.push([path, JSON.parse(body)])
+    response.writeHead(409).end(JSON.stringify({ error: late }))
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  try {
+    await signedInTo((server.address() as AddressInfo).port)
+    const terminal = await laptop.opencode()
+    await terminal.shows("A remote agent needs your answer: Long work on Somewhere")
+    await terminal.command("/swarm-answer")
+    await terminal.shows(/A helper of the agent wants to run this .*the old one .*timeout .*5 .*the \* two⟨U\+000A⟩lines/)
+    await sleep(500)
+    await terminal.escape()
+    await terminal.shows(/Part 499 .*A helper of the agent wants to run this .*the old one/)
+    await terminal.control("y")
+    await terminal.shows("Allow once")
+    // Too soon to have read it.
+    await terminal.escape()
+    await terminal.shows("Press ctrl+y")
+    await terminal.type("\x19a")
+    // Someone who goes on typing isn't answering.
+    for (let key = 0; key < 8; key += 1) {
+      await sleep(150)
+      await terminal.type("a")
+    }
+    await sleep(700)
+    assert.deepEqual(answers, [])
+    // The palette also leads there, however often.
+    await terminal.escape()
+    await terminal.shows("Press ctrl+y")
+    await terminal.control("p")
+    await sleep(500)
+    await terminal.type("Answer a remote")
+    await terminal.shows("See what an age")
+    await terminal.enter()
+    await terminal.shows("Allow once")
+    await sleep(700)
+    await terminal.type("a")
+    await terminal.shows(late)
+    assert.deepEqual(answers, [["/sessions/s/questions/q", { answer: "once", reason: "" }]])
+    await terminal.capture("too-late")
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+test("only a deliberate answer counts, for the question on the screen", async () => {
+  // Slow answers and two questions at once need a server that does it at the right moment.
+  const session = { id: "s", title: "Two things", machineName: "Somewhere", model: "m", state: "asking", stopping: false }
+  const asks = { type: "asks", tool: "none", name: "shell", similar: [], subagent: false }
+  const long = Array.from({ length: 80 }, (_, n) => `line-${n}`).join("\n")
+  const lines: ((entry: object) => void)[] = []
+  let number = 0
+  const answers: string[] = []
+  let arrive = () => {}
+  const server = createWebServer(async (request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    if (path === "/questions")
+      return response.end(
+        JSON.stringify(["one", "two"].map((id) => ({ id, sessionId: "s", title: "Two things", machineName: "Somewhere" }))),
+      )
+    if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
+    if (path.startsWith("/sessions/s/entries")) {
+      const say = (entry: object) => void response.write(`${JSON.stringify({ ...entry, number: ++number })}\n`)
+      lines.push(say)
+      say({ ...asks, id: "one", input: { command: "the first" } })
+      say({ ...asks, id: "two", input: { command: long } })
+      for (let n = 0; n < 400; n += 1) say({ type: "text", id: `t${n}`, text: `Part ${n}` })
+      return response.write('{"type":"ready"}\n')
+    }
+    let body = ""
+    for await (const part of request) body += part
+    answers.push(`${path.split("/").at(-1)} ${JSON.parse(body).answer}`)
+    await new Promise<void>((done) => (arrive = done))
+    response.writeHead(204).end()
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  try {
+    await signedInTo((server.address() as AddressInfo).port)
+    const terminal = await laptop.opencode()
+    await terminal.shows("Remote agents wait for 2 answers")
+    // Letting go over the notice after selecting text elsewhere doesn't open it.
+    const notice = terminal.find("Remote agents wait")
+    await terminal.mouse("press", { x: notice.x, y: notice.y - 5 })
+    await terminal.mouse("drag", notice)
+    await terminal.mouse("release", notice)
+    await sleep(500)
+    await terminal.shows("Remote agents wait for 2 answers")
+    await terminal.mouse("press", notice)
+    await terminal.mouse("release", notice)
+    await terminal.shows(/the first .*Allow once/)
+    await sleep(700)
+
+    // Leaving the button before letting go changes one's mind.
+    const button = terminal.find("Allow once")
+    await terminal.mouse("press", button)
+    await terminal.mouse("drag", { x: button.x + 1, y: button.y })
+    await terminal.mouse("drag", { x: button.x + 1, y: button.y - 4 })
+    await terminal.mouse("release", { x: button.x + 1, y: button.y - 4 })
+    // Neither does an answer hide in a word that someone writes after a pause.
+    await terminal.type("w")
+    await sleep(100)
+    await terminal.type("a")
+    await sleep(300)
+    assert.deepEqual(answers, [])
+
+    // The other question can go first, but not before all of it was on the screen.
+    await sleep(700)
+    await terminal.type("n")
+    await terminal.shows(/line-0 .*more lines below/)
+    await decide(terminal, "a")
+    await terminal.shows("Read it to the end first, then you can allow it.")
+    assert.deepEqual(answers, [])
+    await sleep(700)
+    await terminal.type("n")
+    await terminal.shows("the first")
+
+    // A refusal on its way can't become a permission.
+    await decide(terminal, "r")
+    await terminal.shows("Reason")
+    await terminal.type("Not that")
+    await terminal.enter()
+    await terminal.shows("Sending your answer")
+    await terminal.escape()
+    await terminal.shows("Press ctrl+y")
+    await terminal.control("y")
+    await terminal.shows(/the first .*Allow once/)
+    await decide(terminal, "a")
+    await terminal.shows("Your earlier answer is still on its way.")
+    assert.deepEqual(answers, ["one refuse"])
+    // When it arrives, the person looks at the other one, and stays there.
+    await terminal.type("n")
+    await terminal.shows("line-0")
+    arrive()
+    await sleep(1_000)
+    await terminal.shows("line-0")
+
+    // Answered elsewhere, long ago in the conversation, and it still says what happened.
+    for (const say of lines) say({ type: "settled", id: "two", answer: "once" })
+    await terminal.shows("You allowed this once esc conversation")
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("a model comes from the list, and a lost answer doesn't start two agents", async () => {
   // What the real server only does with a real AI service, or when a connection breaks.
   const asked: unknown[] = []
@@ -453,14 +877,14 @@ test("a model comes from the list, and a lost answer doesn't start two agents", 
 })
 
 test("nothing that arrives can control the terminal", async () => {
-  const aiConnectionId = await connectAi(alex, "Hostile")
+  const aiConnectionId = await work()
   const osc = "\x1b]0;owned\x07"
   const text = `$ printf 'one\\033]0;owned\\007\\033[2Jtwo'\nReply ${osc}\x1b[31m\x9b2Jends \u202ehere [file](file:///etc/passwd)`
   const { id } = await alex("POST", "/sessions", { machineId: machine, aiConnectionId, model: "test-model", text })
   const terminal = await laptop.opencode()
   await signIn(terminal)
   await terminal.enter()
-  await terminal.shows("The agent asks before it does this:", 90_000)
+  await terminal.shows("The agent wants to run this", 90_000)
   await allow(id)
   await terminal.shows(/onetwo/)
   await terminal.shows(/Reply (2J)?ends here/)
@@ -469,6 +893,43 @@ test("nothing that arrives can control the terminal", async () => {
   // Links only lead to web pages.
   assert.doesNotMatch(terminal.raw, /\x1b\]8;[^;]*;file/)
   await terminal.close()
+})
+
+test("a long patch becomes parts that are all of it", () => {
+  const long = `+${"\u{1f600}".repeat(50_000)}`
+  const patch = ["@@ -1,2 +1,900 @@", " same", "-old", "--- old", ...Array.from({ length: 1200 }, (_, n) => `+${n}`), long, "\\ No newline"].join("\n")
+  const parts = inParts(patch)
+  let whole = ""
+  for (const [index, { first, runs }] of parts.entries()) {
+    const text = runs.map((run) => run.text).join("\n")
+    // A line that is too long goes on in the next part.
+    whole += index === 0 || parts[index - 1]!.last === first ? text : `\n${text}`
+    assert.ok(text.split("\n").length <= 500 && text.length <= 40_501)
+  }
+  assert.equal(whole, patch)
+  assert.deepEqual(parts[0]!.runs.slice(0, 3), [
+    { sign: "@", text: "@@ -1,2 +1,900 @@" },
+    { sign: " ", text: " same" },
+    { sign: "-", text: "-old\n--- old" },
+  ])
+  // It splits no character in half.
+  for (const { runs } of parts) for (const { text } of runs) assert.ok(text.isWellFormed())
+})
+
+test("what waits for an answer is never left out", () => {
+  const input = { command: "ls" }
+  const asks = { type: "asks" as const, id: "q", tool: "t", name: "shell", input, similar: [], subagent: true }
+  const texts = Array.from({ length: 10 }, (_, n) => ({ type: "text" as const, id: `t${n}`, text: "" }))
+  const ids = (all: typeof EMPTY) => all.items.map(({ id }) => id)
+  let all = newest(add(EMPTY, [asks, ...texts]), 3)
+  assert.deepEqual(ids(all), ["q", "t7", "t8", "t9"])
+  all = newest(add(all, [{ type: "text", id: "u", text: "" }]), 3)
+  assert.deepEqual(ids(all), ["q", "t8", "t9", "u"])
+  all = newest(add(all, [{ type: "settled", id: "q", answer: "once" }]), 3)
+  assert.deepEqual(ids(all), ["t8", "t9", "u"])
+  // Someone who has it open sees what became of it.
+  all = newest(add(EMPTY, [asks, ...texts, { type: "settled", id: "q", answer: "once" }]), 3, "q")
+  assert.deepEqual(ids(all), ["q", "t7", "t8", "t9"])
 })
 
 test("answers become plain text, and what an agent does stays exact", () => {
@@ -481,4 +942,14 @@ test("answers become plain text, and what an agent does stays exact", () => {
     input: { "com⟨U+001B⟩mand": "rm⟨U+001B⟩[8m -rf ⟨U+202E⟩" },
     waiting: [{ text: "x" }],
   })
+  // So does what a person decides by.
+  const asks = { type: "asks", name: "to\u200bol", similar: ["rm\u202e *"], reason: "\x9bx" }
+  assert.deepEqual(safe(asks), { type: "asks", name: "to⟨U+200B⟩ol", similar: ["rm⟨U+202E⟩ *"], reason: "x" })
+  const file = { path: "a\u202eb", kind: "new", patch: "+a\x1b[2Jb\n+c" }
+  assert.deepEqual(safe({ files: [file] }), { files: [{ path: "a⟨U+202E⟩b", kind: "new", patch: "+a⟨U+001B⟩[2Jb\n+c" }] })
+  // Two names never become one.
+  assert.deepEqual(safe({ input: { "a\u200b": 1, "a⟨U+200B⟩": 2 } }), {
+    input: { "a⟨U+200B⟩": 1, "a⟨U+200B⟩ (another)": 2 },
+  })
+  assert.equal(inLine("a\n\tb"), "a⟨U+000A⟩⟨U+0009⟩b")
 })

@@ -54,7 +54,10 @@ export class Computer {
     await mkdir(config, { recursive: true })
     // What someone gets from the repository, without anything installed.
     for (const part of ["package.json", "src"]) await cp(join(plugin, part), join(computer.home, "plugin", part), { recursive: true })
-    await writeFile(join(config, "cli.json"), JSON.stringify({ plugins: [join(computer.home, "plugin")] }))
+    await writeFile(join(config, "cli.json"), JSON.stringify({
+      plugins: [join(computer.home, "plugin")],
+      attention: { notifications: true },
+    }))
     await writeFile(join(config, "opencode.json"), JSON.stringify(SETTINGS))
     // The usual port may belong to the person who runs the tests.
     computer.run("service", "set", "port", String(await freePort()))
@@ -80,8 +83,13 @@ export class Computer {
     return terminal
   }
 
+  /** Also what a failed test left open, which would go on asking the server. */
+  async closeAll() {
+    for (const terminal of this.open.splice(0)) await terminal.close()
+  }
+
   async stop() {
-    for (const terminal of this.open) await terminal.close()
+    await this.closeAll()
     this.run("service", "stop")
     await rm(this.home, { recursive: true, force: true, maxRetries: 5 })
   }
@@ -99,6 +107,8 @@ export class Terminal {
     this.exited = new Promise((resolve) => program.onExit(() => resolve()))
     program.onData((data) => {
       this.raw += data
+      // Says that it can show notifications, in the way that kitty does.
+      if (data.includes("\x1b]99;i=opentui-notifications:p=?")) program.write("\x1b]99;i=opentui-notifications:p=?;p=title,body\x1b\\")
       this.screen.write(data)
     })
     // Answers what OpenCode asks the terminal.
@@ -131,6 +141,12 @@ export class Terminal {
     }
   }
 
+  /** What the system showed while the person was in another window. */
+  notifications() {
+    const all = this.raw.matchAll(/\x1b\]99;[^;]*p=body[^;]*;([^\x1b]*)/g)
+    return [...all].map(([, body]) => Buffer.from(body!, "base64").toString())
+  }
+
   /** Saves the screen for people to look at. */
   async capture(name: string) {
     await mkdir(captures, { recursive: true })
@@ -146,6 +162,22 @@ export class Terminal {
   enter = () => this.type("\r")
   escape = () => this.type("\x1b")
   tab = () => this.type("\t")
+  pageDown = () => this.type("\x1b[6~")
+  end = () => this.type("\x1b[F")
+  /** Holds Control and presses a letter. */
+  control = (letter: string) => this.type(String.fromCharCode(letter.charCodeAt(0) & 31))
+  /** Where a text starts on the screen, counted from zero. */
+  find(text: string) {
+    const lines = this.text().split("\n")
+    const y = lines.findIndex((line) => line.includes(text))
+    if (y < 0) throw new Error(`the screen doesn't show ${text}:\n${this.text()}`)
+    return { x: lines[y]!.indexOf(text), y }
+  }
+  /** Uses the left mouse button. */
+  mouse = (what: "press" | "drag" | "release", { x, y }: { x: number; y: number }) =>
+    this.type(`\x1b[<${what === "drag" ? 32 : 0};${x + 1};${y + 1}${what === "release" ? "m" : "M"}`)
+  /** Goes to another window. */
+  leave = () => this.type("\x1b[O")
 
   async command(name: string) {
     await this.type(name)

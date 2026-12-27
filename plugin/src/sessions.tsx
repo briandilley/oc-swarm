@@ -3,9 +3,10 @@ import type { PanelInput } from "@opencode/plugin/tui/context"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, Show } from "solid-js"
 
-import { Keys, Notice, stateOf, titleOf, useCurrent, useTone } from "./parts.tsx"
+import { Keys, Notice, stateOf, useCurrent, useTone } from "./parts.tsx"
 import { sessions } from "./server.ts"
 import type { Swarm } from "./swarm.ts"
+import { titleOf } from "./text.ts"
 
 /** The person's remote sessions, on a page of its own or next to a local session. */
 export function Sessions(props: { swarm: Swarm; panel?: PanelInput }) {

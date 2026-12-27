@@ -4,7 +4,8 @@ import { IconFileDiff, IconFileMinus, IconFilePlus } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
 import { useState } from "react"
 
-import { visible } from "../../../plugin/src/text"
+import { instead, KINDS, leftOut, notShown } from "../../../plugin/src/changes"
+import { inLine, visible } from "../../../plugin/src/text"
 import { type ChangedFile, type Changes, request, type Session } from "../api"
 import { Expandable } from "./session-items"
 
@@ -56,37 +57,36 @@ export function ChangesButton({ session }: { session: Session }) {
 }
 
 function Files({ changes: { files, more, ignored } }: { changes: Changes }) {
-  const count = (many: number, one: string) => `${many.toLocaleString()} ${one}${many === 1 ? "" : "s"}`
   return (
     <>
       {files.length === 0 && <Text>Nothing changed.</Text>}
       {files.map((file) => (
         <FileView key={file.path} file={file} />
       ))}
-      {more > 0 && <Text size="sm">{count(more, "more file")} changed. Open the sandbox to see them all.</Text>}
+      {more > 0 && <Text size="sm">{notShown(more, "Open the sandbox")}</Text>}
       {ignored > 0 && (
         <Text size="sm" c="dimmed">
-          {count(ignored, "file")} not shown, because a .gitignore file leaves {ignored === 1 ? "it" : "them"} out.
+          {leftOut(ignored)}
         </Text>
       )}
     </>
   )
 }
 
-const KINDS = {
-  new: { label: "New", color: "green", icon: IconFilePlus },
-  changed: { label: "Changed", color: "blue", icon: IconFileDiff },
-  deleted: { label: "Deleted", color: "red", icon: IconFileMinus },
+const LOOKS = {
+  new: { color: "green", icon: IconFilePlus },
+  changed: { color: "blue", icon: IconFileDiff },
+  deleted: { color: "red", icon: IconFileMinus },
 }
 
 function FileView({ file }: { file: ChangedFile }) {
-  const { label, color, icon: Icon } = KINDS[file.kind]
+  const { color, icon: Icon } = LOOKS[file.kind]
   return (
     <Expandable
       icon={<Icon size={16} />}
       label={
         <Text span inherit ff="monospace" fz="xs">
-          {visible(file.path)}
+          {inLine(file.path)}
         </Text>
       }
       busy={false}
@@ -103,19 +103,19 @@ function FileView({ file }: { file: ChangedFile }) {
             </Text>
           )}
           <Badge variant="light" color={color} style={{ flexShrink: 0 }}>
-            {label}
+            {KINDS[file.kind]}
           </Badge>
         </Group>
       }
     >
       <Text size="xs" c="dimmed" px="sm" pt="xs" style={{ overflowWrap: "anywhere" }}>
-        {visible(file.path)}
+        {inLine(file.path)}
       </Text>
       {file.patch ? (
         <Patch patch={file.patch} />
       ) : (
         <Text size="sm" px="sm" py="xs">
-          {file.note ?? "This file is empty."}
+          {instead(file)}
         </Text>
       )}
     </Expandable>

@@ -463,6 +463,66 @@ async fn a_device_works_only_with_its_owners_sessions() {
     let shown = home.riley.json(&session).await;
     assert_eq!(shown["waiting"].as_array().unwrap().len(), 2);
 
+    // The agent never starts here, so this asks in its place.
+    let ask = |question: &str| {
+        let (session, question) = (id(&session).to_owned(), question.to_owned());
+        let database = &home.database;
+        async move {
+            let new = format!(
+                "INSERT INTO session_questions (session_id, id) VALUES ('{session}', '{question}')"
+            );
+            database.run(&new).await;
+        }
+    };
+    ask("first").await;
+    ask("second").await;
+    let asked = done(laptop.get("/questions").await).await;
+    let expected = |question: &str| {
+        json!({
+            "id": question, "sessionId": id(&session),
+            "title": "", "machineName": "Linux containers"
+        })
+    };
+    assert_eq!(asked, json!([expected("first"), expected("second")]));
+    let answers = |question: &str| format!("{session}/questions/{question}");
+    let (stop, changes) = (format!("{session}/stop"), format!("{session}/changes"));
+
+    // Alex manages the machine, and still can't decide anything here or look at files.
+    assert_eq!(done(other.get("/questions").await).await, json!([]));
+    for answer in ["once", "session", "refuse"] {
+        let path = answers("first");
+        let sent = other.post(&path, json!({ "answer": answer })).await;
+        assert_eq!(sent.status(), StatusCode::NOT_FOUND);
+    }
+    for path in [&stop, &changes] {
+        let sent = other.post(path, json!({})).await;
+        assert_eq!(sent.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let asked = done(laptop.get("/questions").await).await;
+    assert_eq!(asked.as_array().unwrap().len(), 2);
+    let shown = done(laptop.get(&session).await).await;
+    assert_eq!(shown["stopping"], false);
+
+    // Whoever answers first decides, in a browser or on a device.
+    let once = json!({ "answer": "once" });
+    done(laptop.post(&answers("first"), once.clone()).await).await;
+    done(home.riley.post(&answers("second"), once.clone()).await).await;
+    for question in ["first", "second"] {
+        let late = laptop.post(&answers(question), once.clone()).await;
+        let reason = refused(late, StatusCode::CONFLICT).await;
+        assert!(reason.starts_with("This was already answered"), "{reason}");
+    }
+    assert_eq!(done(laptop.get("/questions").await).await, json!([]));
+    let reason = refused(laptop.post(&changes, json!({})).await, StatusCode::CONFLICT).await;
+    assert!(!reason.is_empty());
+    // Nobody can answer an agent that has to stop.
+    ask("third").await;
+    let working = "UPDATE sessions SET working = true";
+    home.database.run(working).await;
+    done(laptop.post(&stop, json!({})).await).await;
+    assert_eq!(home.riley.json(&session).await["stopping"], true);
+    assert_eq!(done(laptop.get("/questions").await).await, json!([]));
+
     // Following one ends soon after the device was signed out.
     let mut following = laptop.get(&entries).await;
     assert_eq!(following.status(), StatusCode::OK);
@@ -471,7 +531,7 @@ async fn a_device_works_only_with_its_owners_sessions() {
     timeout(Duration::from_secs(20), ended).await.unwrap();
 }
 
-/// Devices from before sessions were added can do more now than their owner agreed to.
+/// Devices from before can do more now than their owner agreed to.
 #[tokio::test]
 async fn an_update_asks_to_approve_devices_again() {
     let (database, server, alex) = set_up().await;
@@ -482,7 +542,7 @@ async fn an_update_asks_to_approve_devices_again() {
 
     // As if the server had been older until now.
     database
-        .run("DELETE FROM _sqlx_migrations WHERE version = 18")
+        .run("DELETE FROM _sqlx_migrations WHERE version = 20")
         .await;
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;

@@ -20,7 +20,7 @@ use crate::{
     agents::Changes,
     identity::{Identity, SignedIn},
     repositories::Repository,
-    sessions::{Answer, NewSession, Session, Sessions, Shown},
+    sessions::{Answer, Asking, NewSession, Session, Sessions, Shown},
 };
 
 const LONGEST_MODEL: usize = 200;
@@ -47,6 +47,14 @@ pub async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<Session>>, Problem> {
     Ok(Json(sessions.list(&by).await?))
+}
+
+/// Small, because devices ask often.
+pub async fn asking(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+) -> Result<Json<Vec<Asking>>, Problem> {
+    Ok(Json(sessions.asking(&by).await?))
 }
 
 pub async fn show(
@@ -127,14 +135,14 @@ fn checked(text: String) -> Result<String, Problem> {
 }
 
 #[derive(Deserialize)]
-struct NewAnswer {
+pub struct NewAnswer {
     answer: Answer,
     /// Why it was refused. The agent sees it and goes on, but stops without one.
     #[serde(default)]
     reason: String,
 }
 
-async fn answer(
+pub async fn answer(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids((id, question)): Ids<(Uuid, String)>,
@@ -164,7 +172,7 @@ async fn clone_again(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn stop(
+pub async fn stop(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -186,7 +194,7 @@ async fn delete(
 }
 
 /// Not a `GET`, because it may start the agent daemon.
-async fn changes(
+pub async fn changes(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,

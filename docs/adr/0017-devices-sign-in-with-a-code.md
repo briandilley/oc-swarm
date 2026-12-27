@@ -15,10 +15,18 @@ under `/api/device/`. Those never read cookies, and all others never read device
 Anything new stays closed to devices until someone adds it to that list.
 
 The list has what remote sessions need: Alex's machines, the names of Alex's AI connections
-and their models, and starting, reading and continuing Alex's own sessions. So a program that
-reads the token can read everything in those sessions, and can start agents that spend Alex's
-money. It can't take the AI keys, and an agent it starts still works in a sandbox and asks
-Alex before it runs a command. A device can't answer that yet.
+and their models, and starting, reading, continuing and stopping Alex's own sessions. It also
+has what their agents ask, Alex's answers, and the files they changed.
+
+So a program that reads the token can do everything with those sessions that Alex can do in
+OpenCode. It can read them, start agents that spend Alex's money, and allow any command that
+an agent asks to run. Asking first therefore protects Alex from agents, but not from other
+programs on Alex's computer. What such a command can reach is limited by the sandbox and its
+network rules, not by the question. The program can't take the AI keys.
+
+We could have kept answers in the browser. But a remote agent often waits while Alex works in
+OpenCode, and people who have to go elsewhere for each question soon allow everything for the
+session. The answer is for one exact command, and OpenCode shows all of it first.
 
 ## Consequences
 
@@ -26,7 +34,9 @@ Alex before it runs a command. A device can't answer that yet.
 - A device can't see or end sign-ins, change a password, change AI connections or approve another device.
 - The approval page says what a device can do. When a later version adds something, that
   text changes too, and devices approved before must be approved again.
-  A migration ends them, as it did when sessions were added.
+  A migration ends them, as it did when sessions and later approvals were added.
+- While OpenCode is open, the plugin asks every few seconds whether an agent waits for Alex.
+  That counts as using the device.
 - Codes last ten minutes and work once. A person can enter ten wrong ones in ten minutes.
   The server keeps only hashes of codes and tokens.
 - A new password ends all of a person's devices. Otherwise they stay signed in until they
