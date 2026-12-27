@@ -163,7 +163,7 @@ pub async fn answer(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn clone_again(
+pub async fn clone_again(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,

@@ -39,6 +39,9 @@ export type Session = {
   machineName: string
   aiConnectionId: string | null
   model: string
+  /** What its sandbox clones before the agent starts. */
+  repository: string | null
+  branch: string | null
   state: "starting" | "cloning" | "notCloned" | "working" | "asking" | "idle"
   stopping: boolean
   /** What keeps the agent from working right now. */
@@ -53,7 +56,14 @@ export type OpenSession = Session & {
 }
 /** Something that an agent waits for the person to answer. */
 export type Asking = { id: string; sessionId: string; title: string; machineName: string }
-export type NewSession = { machineId: string; aiConnectionId: string; model: string; text: string }
+export type NewSession = {
+  machineId: string
+  aiConnectionId: string
+  model: string
+  text: string
+  repository?: string
+  branch?: string
+}
 export type Started = { code: string; secret: string; expiresInSeconds: number; askEverySeconds: number }
 export type Progress =
   | { state: "waiting" | "refused" | "gone" }
@@ -115,6 +125,8 @@ export const questions = (access: Access, signal?: AbortSignal) =>
 export const answer = (access: Access, id: string, question: string, answer: Answer, reason: string) =>
   ask<void>(access, "POST", `${at(id)}/questions/${encodeURIComponent(question)}`, { body: { answer, reason } })
 export const stop = (access: Access, id: string) => ask<void>(access, "POST", `${at(id)}/stop`)
+/** Tries to clone its repository again. */
+export const clone = (access: Access, id: string) => ask<void>(access, "POST", `${at(id)}/clone`)
 export const changes = (access: Access, id: string) =>
   ask<Changes>(access, "POST", `${at(id)}/changes`, { patience: PATIENCE_FOR_CHANGES })
 

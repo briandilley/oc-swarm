@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer } from "node:http"
 import { type AddressInfo, createServer, type Socket } from "node:net"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
@@ -869,6 +870,189 @@ test("a model comes from the list, and a lost answer doesn't start two agents", 
     // What was typed is still there.
     await terminal.shows("Do it once")
     assert.deepEqual(asked, [{ machineId: "m", aiConnectionId: "a", model: "large-1", text: "Do it once" }])
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+/** A repository on the laptop, as if Alex had cloned it. */
+async function cloneHere(name: string, address: string, branch = "main") {
+  const here = join(laptop.home, name)
+  await mkdir(join(here, "src"), { recursive: true })
+  await writeFile(join(here, "README.md"), "# Local shop\n")
+  await writeFile(join(here, "src/index.ts"), "")
+  laptop.git(name, "init", "-q", "-b", branch)
+  laptop.git(name, "add", "-A")
+  laptop.git(name, "commit", "-qm", "Open the shop")
+  laptop.git(name, "remote", "add", "origin", address)
+  laptop.git(name, "update-ref", `refs/remotes/origin/${branch}`, "HEAD")
+  laptop.git(name, "branch", "-q", `--set-upstream-to=origin/${branch}`)
+  return here
+}
+
+test("a remote agent starts from the repository that Alex works in", async () => {
+  const [{ id: host }] = await alex("GET", "/hosts")
+  const change = (image: string, network: object) => {
+    const sandboxes = { backend: "docker", image, cpuMillis: 1000, memoryMb: 256 }
+    return alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network })
+  }
+  await change("swarm-test-git", { publicInternet: false, destinations: ["git.test"] })
+  await work()
+  const here = await cloneHere("shop", "git@git.test:shop", "sale")
+  await writeFile(join(here, "README.md"), "# Our shop\n")
+  laptop.git("shop", "commit", "-qam", "Rename it")
+  await writeFile(join(here, "src/index.ts"), "started()\n")
+  await writeFile(join(here, "notes.txt"), "")
+
+  const terminal = await laptop.opencode("shop/src")
+  await signIn(terminal)
+  await terminal.type("n")
+  await terminal.shows(/Linux containers Linux Online/)
+  await terminal.enter()
+  await terminal.shows("Which AI connection should it use? ")
+  await terminal.enter()
+  await terminal.shows("You can still type a model's name.")
+  // Instead of the one from the last session, if an earlier test had one.
+  await terminal.type("\x15")
+  await terminal.command("test-model")
+  await terminal.shows(/What should the agent start with\? .*This repository git\.test\/shop/)
+  await terminal.shows(/Another repository or branch .*An empty sandbox/)
+  await terminal.capture("repository")
+  await terminal.enter()
+  await terminal.shows(/Model test-model Repository/)
+  await terminal.shows(/Repository https:\/\/git\.test\/shop Branch sale/)
+  await terminal.shows("The repository has to be public.")
+  for (const missing of [
+    "Changes in 1 file that aren't committed",
+    "New files that aren't committed",
+    "1 commit that isn't pushed to sale",
+    "This goes by what your computer last knew",
+  ])
+    await terminal.shows(missing)
+  await terminal.type("$ cat README.md")
+  await terminal.type("\n")
+  await terminal.type("It is a shop.")
+  await terminal.capture("new-session-repository")
+  await terminal.enter()
+
+  /** Has the Git host answer, once it was asked. */
+  const cloned = async () => {
+    await terminal.shows(/● Cloning .*Cloning the repository…/, 60_000)
+    assert.doesNotMatch(terminal.text(), /ctrl\+g/)
+    for (; terminal.text().includes("● Cloning"); await sleep(200)) swarm.finishClone()
+  }
+  await terminal.shows(/● Cloning/, 60_000)
+  await terminal.capture("cloning")
+  await cloned()
+  // Only the laptop still knows that branch.
+  await terminal.shows(/● Not cloned .*The agent hasn't started .*The repository has no such branch\./)
+  await terminal.shows(/Press ctrl\+r to try again.* ctrl\+r try again/)
+  await terminal.capture("not-cloned")
+  execFileSync("git", ["-C", join(swarm["folder"], "shop"), "branch", "sale"])
+  await terminal.control("r")
+  await cloned()
+  await terminal.shows(/The agent wants to run this .*cat README\.md/, 90_000)
+  assert.doesNotMatch(terminal.text(), /hasn't started/)
+  await terminal.control("y")
+  await decide(terminal, "a")
+  await terminal.shows(/You allowed this once # Shop It is a shop\./)
+  await terminal.shows(/● Ready · Remote on Linux containers · test-model · https:\/\/git\.test\/shop, branch sale/)
+  await terminal.capture("session-from-repository")
+  await terminal.close()
+  await change("alpine:3.20", { publicInternet: true, destinations: [] })
+})
+
+test("nothing about a repository leaves the laptop before Alex starts, and it can be another one", async () => {
+  const seen: string[] = []
+  const answers: Record<string, unknown> = {
+    "/sessions": [],
+    "/questions": [],
+    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null }],
+    "/ai-connections": [{ id: "a", name: "Work" }],
+    "/ai-connections/a/models": [{ id: "large", name: "Large" }],
+  }
+  const mistake = "The server says why this doesn't work."
+  const server = createWebServer(async (request, response) => {
+    let body = ""
+    for await (const part of request) body += part
+    seen.push(`${request.url} ${JSON.stringify(request.headers)} ${body}`)
+    if (request.method === "GET") return response.end(JSON.stringify(answers[request.url!.replace("/api/device", "")]))
+    response.writeHead(422).end(JSON.stringify({ error: mistake }))
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const sent = () => seen.filter((one) => one.includes("machineId")).map((one) => JSON.parse(one.slice(one.lastIndexOf("} ") + 2)))
+  const start = async (terminal: Terminal) => {
+    await terminal.command("/swarm-new")
+    await terminal.shows("Somewhere")
+    await terminal.enter()
+    await terminal.shows("Which AI connection")
+    await terminal.enter()
+    await terminal.shows("Large")
+    await terminal.enter()
+  }
+  try {
+    await signedInTo((server.address() as AddressInfo).port)
+    await cloneHere("tools", "https://alex:ghp_secret@github.com/alex/tools.git")
+    // The session is in the repository, and OpenCode was started somewhere else.
+    let terminal = await laptop.opencode("tools")
+    await worksLocally(terminal)
+    await terminal.close()
+    const [id] = laptop.runIn("tools", "session", "list").match(/ses_\w+/)!
+    terminal = await laptop.opencode("project", "--session", id)
+    await terminal.shows("local-42")
+    await start(terminal)
+    await terminal.shows(/This repository github\.com\/alex\/tools\.git/)
+    await terminal.enter()
+    await terminal.shows(/Repository https:\/\/github\.com\/alex\/tools\.git Branch main/)
+    await terminal.shows("Everything here is committed and pushed, going by what this computer last knew about it.")
+    await terminal.type("Do it")
+    assert.doesNotMatch(seen.join("\n"), /github|tools|ghp_secret/)
+
+    // Another one, in the way that Alex would give it to Git.
+    await terminal.control("r")
+    await terminal.shows("What should the agent start with?")
+    await terminal.type("\x1b[B")
+    await terminal.enter()
+    await terminal.shows("Which repository?")
+    await terminal.shows("https://github.com/alex/tools.git")
+    await terminal.type("\x15")
+    await terminal.command("../other")
+    await terminal.shows("That address only works on this computer.")
+    await terminal.type("\x15")
+    await terminal.command("git@github.com:riley/other.git")
+    await terminal.shows("Which branch?")
+    await terminal.command("next")
+    await terminal.shows(/Repository https:\/\/github\.com\/riley\/other\.git Branch next/)
+    assert.doesNotMatch(terminal.text(), /Everything here is committed/)
+    assert.doesNotMatch(seen.join("\n"), /github/)
+    // What was typed stays, and typing goes on.
+    await terminal.type(" now")
+    await terminal.enter()
+    await terminal.shows(mistake)
+    const asked = { machineId: "m", aiConnectionId: "a", model: "large", text: "Do it now" }
+    assert.deepEqual(sent(), [{ ...asked, repository: "https://github.com/riley/other.git", branch: "next" }])
+
+    // Nor an empty sandbox.
+    await terminal.control("r")
+    await terminal.shows("What should the agent start with?")
+    await terminal.type("empty")
+    await terminal.enter()
+    await terminal.shows("The agent starts with an empty sandbox")
+    await terminal.enter()
+    while (sent().length < 2) await sleep(50)
+    assert.deepEqual(sent()[1], asked)
+    assert.ok(!terminal.raw.includes("ghp_secret"))
+    await terminal.close()
+
+    // Says why there is nothing to choose.
+    laptop.git("tools", "remote", "set-url", "origin", "/srv/git/tools.git")
+    terminal = await laptop.opencode("tools")
+    await start(terminal)
+    await terminal.shows("The agent starts with an empty sandbox")
+    await terminal.shows("This folder's repository isn't offered, because its address only works on this computer.")
+    await terminal.capture("repository-not-offered")
     await terminal.close()
   } finally {
     server.closeAllConnections()

@@ -7,8 +7,8 @@ import { ANSWERS, type Conversation, EMPTY, follow, newest, type Question, wante
 import { ItemView, Prompt, useReplyStyle } from "./items.tsx"
 import { Composer, Keys, Notice, reasonOf, stateOf, useCurrent, useTone } from "./parts.tsx"
 import { QuestionView } from "./question.tsx"
-import { entries, prompt, session as load, stop } from "./server.ts"
-import type { Swarm } from "./swarm.ts"
+import { clone, entries, prompt, session as load, stop } from "./server.ts"
+import { type Draft, placeOf, type Swarm } from "./swarm.ts"
 import { titleOf } from "./text.ts"
 
 /** Long sessions would slow OpenCode down, and local work with it. */
@@ -21,16 +21,24 @@ const FEW_LETTERS = 400
 export function NewSessionPage(props: { swarm: Swarm }) {
   const { swarm } = props
   const context = usePlugin()
-  const { draft } = swarm
+  let focus = () => {}
   context.keymap.layer(() => ({
-    commands: [{ bind: "escape", title: "Back to local work", run: swarm.leave }],
+    commands: [
+      { bind: "escape", title: "Back to local work", run: swarm.leave },
+      {
+        bind: "ctrl+r",
+        title: "Start with another repository",
+        enabled: swarm.draft() !== undefined,
+        run: () => void swarm.changeRepository().then(() => focus()),
+      },
+    ],
   }))
   return (
     <box flexDirection="column" flexGrow={1} paddingX={2} paddingY={1} gap={1}>
       <text fg={context.theme.text.base} flexShrink={0}>
         <b>New remote session</b>
       </text>
-      <Show when={draft} fallback={<text fg={context.theme.text.muted}>Run /swarm-new to start one.</text>}>
+      <Show when={swarm.draft()} fallback={<text fg={context.theme.text.muted}>Run /swarm-new to start one.</text>}>
         {(draft) => (
           <>
             <box flexGrow={1} flexDirection="column">
@@ -43,9 +51,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
               <text fg={context.theme.text.muted}>
                 Model <span style={{ fg: context.theme.text.base }}>{draft().model}</span>
               </text>
-              <text fg={context.theme.text.muted} marginTop={1}>
-                The agent gets a new, empty sandbox on that machine. It can't see your local files.
-              </text>
+              <StartsWith draft={draft()} />
             </box>
             <Composer
               placeholder="What should the agent do?"
@@ -53,6 +59,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
               text={swarm.unsent.get("") ?? ""}
               keep={(text) => swarm.unsent.set("", text)}
               send={(text) => swarm.begin(draft(), text)}
+              ready={(it) => (focus = it)}
             />
           </>
         )}
@@ -61,10 +68,74 @@ export function NewSessionPage(props: { swarm: Swarm }) {
         keys={[
           ["enter", "start"],
           ["shift+enter", "new line"],
+          ["ctrl+r", "repository"],
           ["esc", "local work"],
         ]}
       />
     </box>
+  )
+}
+
+/** Which files the agent finds, and what it would miss. */
+function StartsWith(props: { draft: Draft }) {
+  const context = usePlugin()
+  const repository = () => props.draft.repository
+  /** Only known for the repository here. */
+  const missing = () => {
+    const { local } = props.draft
+    return local?.repository && local.repository.address === repository()?.address ? local.missing : undefined
+  }
+  return (
+    <Show
+      when={repository()}
+      fallback={
+        <box flexDirection="column" marginTop={1} gap={1}>
+          <text fg={context.theme.text.muted}>
+            The agent starts with an empty sandbox on that machine. It can't see your local files.
+          </text>
+          <Show when={props.draft.local?.problem}>
+            {(problem) => <text fg={context.theme.text.muted}>{problem()}</text>}
+          </Show>
+        </box>
+      }
+    >
+      {(repository) => (
+        <box flexDirection="column" gap={1}>
+          <box flexDirection="column">
+            <text fg={context.theme.text.muted} wrapMode="char">
+              Repository <span style={{ fg: context.theme.text.base }}>{repository().address}</span>
+            </text>
+            <text fg={context.theme.text.muted} wrapMode="char">
+              Branch <span style={{ fg: context.theme.text.base }}>{repository().branch || "The repository's usual one"}</span>
+            </text>
+          </box>
+          <text fg={context.theme.text.muted}>
+            The agent starts with a new clone of it on that machine, and can't see your local files. The
+            repository has to be public.
+          </text>
+          <Show when={missing()}>
+            {(missing) => (
+              <Show
+                when={missing().length}
+                fallback={
+                  <text fg={context.theme.text.muted}>
+                    Everything here is committed and pushed, going by what this computer last knew about it.
+                  </text>
+                }
+              >
+                <Notice tone="warning">
+                  <text fg={context.theme.text.base}>The agent won't get this from your computer:</text>
+                  <For each={missing()}>{(one) => <text fg={context.theme.text.base}>- {one}</text>}</For>
+                  <text fg={context.theme.text.muted}>
+                    This goes by what your computer last knew about the repository. Commit and push what the agent needs.
+                  </text>
+                </Notice>
+              </Show>
+            )}
+          </Show>
+        </box>
+      )}
+    </Show>
   )
 }
 
@@ -111,13 +182,24 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   )
   // Helpers may work longer than the agent itself.
   const busy = () => (talk.working || current.value?.state === "working") && !current.value?.endedBecause
+  const notCloned = () => current.value?.state === "notCloned" && !current.value.endedBecause
+  const hasFiles = () => !["cloning", "notCloned"].includes(current.value?.state ?? "")
   const canStop = () =>
-    !current.value?.endedBecause && (busy() || waiting().length > 0 || questions().length > 0 || current.value?.stopping)
+    !current.value?.endedBecause && !notCloned() && (busy() || waiting().length > 0 || questions().length > 0 || current.value?.stopping)
   const end = async () => {
     try {
       await swarm.ask((access) => stop(access, id))
     } catch (error) {
       context.ui.toast.show({ title: "The agent wasn't stopped", message: reasonOf(error), variant: "error" })
+    }
+    await refresh()
+  }
+
+  const cloneAgain = async () => {
+    try {
+      await swarm.ask((access) => clone(access, id))
+    } catch (error) {
+      context.ui.toast.show({ title: "The repository wasn't cloned", message: reasonOf(error), variant: "error" })
     }
     await refresh()
   }
@@ -146,7 +228,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
     commands: [
       { bind: "ctrl+y", title: "Answer the agent", enabled: questions().length > 0, run: answerFirst },
       { bind: "ctrl+s", title: "Stop the agent", enabled: canStop() ?? false, run: () => void end() },
-      { bind: "ctrl+g", title: "Show changes", run: () => swarm.openChanges(id) },
+      { bind: "ctrl+r", title: "Clone the repository again", enabled: notCloned(), run: () => void cloneAgain() },
+      { bind: "ctrl+g", title: "Show changes", enabled: hasFiles(), run: () => swarm.openChanges(id) },
       { bind: "escape", title: "Back to local work", run: swarm.leave },
       { bind: "tab", title: "Remote sessions", run: () => void swarm.open() },
       { bind: "pageup", title: "Scroll up", run: () => view?.scrollBy(-0.5, "viewport") },
@@ -200,6 +283,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             <text fg={context.theme.text.muted} wrapMode="none" truncate height={1}>
               <span style={{ fg: tone(stateOf(session()).tone) }}>● {stateOf(session()).label}</span> · Remote on{" "}
               {session().machineName} · {session().model}
+              {session().repository ? ` · ${placeOf({ address: session().repository!, branch: session().branch ?? "" })}` : ""}
             </text>
           )}
         </Show>
@@ -234,14 +318,26 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             fallback={
               <Show when={(busy() || waiting().length > 0) && questions().length === 0}>
                 <text fg={context.theme.text.muted}>
-                  {busy() ? "Working…" : "Getting the agent and its sandbox ready…"}
+                  {busy()
+                    ? "Working…"
+                    : current.value?.state === "cloning"
+                      ? "Cloning the repository…"
+                      : "Getting the agent and its sandbox ready…"}
                 </text>
               </Show>
             }
           >
             {(problem) => (
-              <Notice tone="warning">
+              <Notice tone={notCloned() ? "error" : "warning"}>
+                <Show when={notCloned()}>
+                  <text fg={context.theme.text.base}>
+                    <b>The agent hasn't started</b>
+                  </text>
+                </Show>
                 <text fg={context.theme.text.base}>{problem()}</text>
+                <Show when={notCloned()}>
+                  <text fg={context.theme.text.muted}>Press ctrl+r to try again, or run /swarm-new to start over.</text>
+                </Show>
               </Notice>
             )}
           </Show>
@@ -277,7 +373,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             ...(questions().length ? [["ctrl+y", "answer"] as [string, string]] : []),
             ["enter", "send"],
             ...(canStop() ? [["ctrl+s", "stop"] as [string, string]] : []),
-            ["ctrl+g", "changes"],
+            ...(notCloned() ? [["ctrl+r", "try again"] as [string, string]] : []),
+            ...(hasFiles() ? [["ctrl+g", "changes"] as [string, string]] : []),
             ["tab", "remote sessions"],
             ["esc", "local work"],
           ]}

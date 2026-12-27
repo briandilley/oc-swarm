@@ -65,13 +65,23 @@ export class Computer {
   }
 
   run(...args: string[]) {
-    return execFileSync(opencode, args, { cwd: this.home, env: this.env, encoding: "utf8", timeout: PATIENCE })
+    return this.runIn("", ...args)
   }
 
-  /** Runs plain `opencode`. */
-  async opencode() {
-    const terminal = new Terminal(pty.spawn(opencode, [], {
-      cwd: join(this.home, "project"),
+  runIn(folder: string, ...args: string[]) {
+    return execFileSync(opencode, args, { cwd: join(this.home, folder), env: this.env, encoding: "utf8", timeout: PATIENCE })
+  }
+
+  /** Runs Git in a folder, as the person does. */
+  git(folder: string, ...args: string[]) {
+    const own = ["-c", "user.name=Alex", "-c", "user.email=alex@swarm.test", "-c", "init.defaultBranch=main"]
+    return execFileSync("git", [...own, "-C", join(this.home, folder), ...args], { env: this.env, encoding: "utf8" })
+  }
+
+  /** Runs plain `opencode` in a folder. */
+  async opencode(folder = "project", ...args: string[]) {
+    const terminal = new Terminal(pty.spawn(opencode, args, {
+      cwd: join(this.home, folder),
       env: this.env,
       name: "xterm-256color",
       cols: COLUMNS,
@@ -79,7 +89,7 @@ export class Computer {
     }))
     this.open.push(terminal)
     // The model appears once OpenCode is ready to work.
-    await terminal.shows(/Ask anything.*Build · Test Nobody/)
+    await terminal.shows(/Build · Test Nobody/)
     return terminal
   }
 

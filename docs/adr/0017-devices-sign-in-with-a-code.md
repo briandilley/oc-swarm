@@ -34,7 +34,8 @@ session. The answer is for one exact command, and OpenCode shows all of it first
 - A device can't see or end sign-ins, change a password, change AI connections or approve another device.
 - The approval page says what a device can do. When a later version adds something, that
   text changes too, and devices approved before must be approved again.
-  A migration ends them, as it did when sessions and later approvals were added.
+  A migration ends them, as it did when sessions and later approvals were added. Cloning a
+  session's repository again didn't need that, because it only repeats what Alex asked for.
 - While OpenCode is open, the plugin asks every few seconds whether an agent waits for Alex.
   That counts as using the device.
 - Codes last ten minutes and work once. A person can enter ten wrong ones in ten minutes.

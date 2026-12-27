@@ -160,6 +160,12 @@ user does there. It never takes what they type. The question opens only when the
 for it, and only there can they answer, once all of it was on the screen. The server uses the
 first answer, wherever it came from, and the line goes away everywhere.
 
+For a new session, the plugin reads the address and branch of the repository that the user works
+in, and what isn't pushed. It runs the user's own Git for that, only when they start one. A
+repository's settings can name programs for Git to run, so the plugin turns those off, allows no
+connections and gives up after five seconds. It takes passwords out of addresses, and sends the
+address only once the user starts the session.
+
 The plugin only shows what it receives. It takes control sequences out of every answer, and
 never runs or opens anything because of one. Commands and changed files stay exact, with hidden
 characters made visible. How entries become a conversation is the same code in the plugin and

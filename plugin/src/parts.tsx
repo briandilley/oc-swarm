@@ -183,6 +183,8 @@ export function Composer(props: {
   text: string
   keep: (text: string) => void
   send: (text: string) => Promise<void>
+  /** Hands out a way to go on typing, because several dialogs in a row lose the place. */
+  ready?: (focus: () => void) => void
 }) {
   const context = usePlugin()
   const tone = useTone()
@@ -205,7 +207,11 @@ export function Composer(props: {
     }
   }
   // Not at once, because Enter may still be on its way from the command that led here.
-  onMount(() => setTimeout(() => input && !input.isDestroyed && input.focus(), 1))
+  const focus = () => void setTimeout(() => input && !input.isDestroyed && input.focus(), 1)
+  onMount(() => {
+    focus()
+    props.ready?.(focus)
+  })
   return (
     <box flexDirection="column" flexShrink={0}>
       <Show when={problem()}>{(problem) => <text fg={tone("error")}>{problem()}</text>}</Show>

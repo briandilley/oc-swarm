@@ -5,6 +5,7 @@ import { createSignal } from "solid-js"
 
 import { type Account, forget, load, prepare, save } from "./account.ts"
 import type { Answer } from "./conversation.ts"
+import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
   type Access,
   aiConnections,
@@ -42,8 +43,19 @@ const SLOW = 1_000
 const OFTEN = 5_000
 const SELDOM = 60_000
 
-/** What the person chose for a session that has no prompt yet. */
-export type Draft = { machine: Machine; connection: Choice; model: string }
+const LOOKING = "Looking at your local repository…"
+const EMPTY_SANDBOX: Repository = { address: "", branch: "" }
+
+/** What the person chose for a session that has no prompt yet. Without a repository, it
+ * starts with an empty sandbox. */
+export type Draft = {
+  machine: Machine
+  connection: Choice
+  model: string
+  repository: Repository | undefined
+  /** The repository that they work in here. */
+  local: Local | undefined
+}
 
 /** A code that waits for the person to approve it in their browser. */
 type Waiting = Started & {
@@ -64,7 +76,8 @@ export class Swarm {
   latest = ""
   /** Where the person is signed in. */
   server = ""
-  draft?: Draft
+  readonly draft: () => Draft | undefined
+  private readonly setDraft: (draft: Draft | undefined) => void
   /** What the person typed but didn't send, by session. */
   readonly unsent = new Map<string, string>()
   /** What agents wait for the person to answer. */
@@ -84,6 +97,7 @@ export class Swarm {
     this.context = context
     ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
     ;[this.shown, this.setShown] = createSignal("")
+    ;[this.draft, this.setDraft] = createSignal<Draft>()
   }
 
   stop = () => this.stopped.abort()
@@ -94,18 +108,34 @@ export class Swarm {
   /** Asks what a new session needs. Its page then waits for the prompt. */
   start = () =>
     this.signedInFirst(async () => {
+      // Meanwhile, because it may take a moment.
+      const looking = this.lookHere()
       const earlier = await this.patiently(this.ask(sessions))
       const machine = await this.chooseMachine(earlier)
       const connection = machine && (await this.chooseConnection(earlier))
       const model = connection && (await this.chooseModel(connection, earlier))
       if (!machine || !connection || !model) return
-      this.draft = { machine, connection, model }
+      const local = await this.patiently(looking, LOOKING)
+      const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_SANDBOX
+      if (!repository) return
+      this.setDraft({ machine, connection, model, local, repository: repository.address ? repository : undefined })
       this.show("new")
     })
 
+  /** Lets the person start from something else than they chose before. */
+  changeRepository = () =>
+    this.explain(async () => {
+      // They may have committed or pushed since then.
+      const local = await this.patiently(this.lookHere(), LOOKING)
+      const repository = await this.chooseRepository(local, this.draft()?.repository)
+      const draft = this.draft()
+      if (repository && draft) this.setDraft({ ...draft, local, repository: repository.address ? repository : undefined })
+    })
+
   /** Starts the session that was prepared, and shows it. */
-  async begin({ machine, connection, model }: Draft, text: string) {
+  async begin({ machine, connection, model, repository }: Draft, text: string) {
     const asked: NewSession = { machineId: machine.id, aiConnectionId: connection.id, model, text }
+    if (repository) Object.assign(asked, { repository: repository.address, branch: repository.branch })
     try {
       const { id } = await this.ask((access) => create(access, asked))
       if (this.here()) return this.openSession(id)
@@ -371,6 +401,55 @@ export class Swarm {
     return typing ? type("Enter the name that the service uses.") : chosen
   }
 
+  /** Reads the repository of the local session or folder where the person works. */
+  private lookHere() {
+    const { data, location, ui } = this.context
+    const place = this.here() ? this.before : ui.router.current()
+    const session = place.type === "session" ? data.session.get(place.sessionID) : undefined
+    const { directory } = session?.location ?? location ?? data.location.default()
+    return localRepository(directory, this.stopped.signal)
+  }
+
+  /** Has no address if the person wants an empty sandbox. */
+  private async chooseRepository(local: Local | undefined, now?: Repository): Promise<Repository | undefined> {
+    const { dialog } = this.context.ui
+    const here = local?.repository
+    const other: Repository = { address: "", branch: "" }
+    const chosen = await dialog.select({
+      title: "What should the agent start with?",
+      placeholder: "Search",
+      options: [
+        ...(here ? [{ title: "This repository", value: here, description: here.address.replace("https://", "") }] : []),
+        { title: "Another repository or branch", value: other },
+        { title: "An empty sandbox", value: EMPTY_SANDBOX },
+      ],
+    })
+    if (chosen !== other) return chosen
+
+    const start = now ?? here
+    let typed: string | undefined = start?.address
+    let mistake = ""
+    for (;;) {
+      typed = await dialog.prompt({
+        title: "Which repository?",
+        description: `${mistake}Enter the full address of a public Git repository.`,
+        placeholder: "https://github.com/alex/shop",
+        value: typed,
+      })
+      if (!typed?.trim()) return
+      const read = webAddress(typed)
+      if ("address" in read) {
+        const branch = await dialog.prompt({
+          title: "Which branch?",
+          description: "Leave this empty for the repository's usual one.",
+          value: read.address === start?.address ? start.branch : "",
+        })
+        return branch === undefined ? undefined : { address: read.address, branch: branch.trim() }
+      }
+      mistake = `That address ${read.problem}. `
+    }
+  }
+
   /** Offers to sign in again, once for all requests that failed because of it. */
   private async signedOut(account: Account) {
     if (!(await forget(account))) return
@@ -390,7 +469,7 @@ export class Swarm {
   private forgetAll() {
     this.known = []
     this.latest = ""
-    this.draft = undefined
+    this.setDraft(undefined)
     this.unsent.clear()
     this.setAsking([])
     this.told.clear()
@@ -492,8 +571,8 @@ export class Swarm {
   }
 
   /** Says so if an answer takes a while. */
-  private async patiently<T>(answer: Promise<T>) {
-    const timer = setTimeout(() => this.context.ui.toast.show({ message: "Asking the swarm's server…" }), SLOW)
+  private async patiently<T>(answer: Promise<T>, message = "Asking the swarm's server…") {
+    const timer = setTimeout(() => this.context.ui.toast.show({ message }), SLOW)
     try {
       return await answer
     } finally {
@@ -513,5 +592,8 @@ export class Swarm {
     }
   }
 }
+
+/** Says which repository and branch. */
+export const placeOf = ({ address, branch }: Repository) => (branch ? `${address}, branch ${branch}` : address)
 
 const isSignedOut = (error: unknown) => error instanceof Problem && error.status === 401

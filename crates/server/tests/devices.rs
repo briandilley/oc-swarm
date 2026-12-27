@@ -486,6 +486,7 @@ async fn a_device_works_only_with_its_owners_sessions() {
     assert_eq!(asked, json!([expected("first"), expected("second")]));
     let answers = |question: &str| format!("{session}/questions/{question}");
     let (stop, changes) = (format!("{session}/stop"), format!("{session}/changes"));
+    let clone = format!("{session}/clone");
 
     // Alex manages the machine, and still can't decide anything here or look at files.
     assert_eq!(done(other.get("/questions").await).await, json!([]));
@@ -494,7 +495,7 @@ async fn a_device_works_only_with_its_owners_sessions() {
         let sent = other.post(&path, json!({ "answer": answer })).await;
         assert_eq!(sent.status(), StatusCode::NOT_FOUND);
     }
-    for path in [&stop, &changes] {
+    for path in [&stop, &changes, &clone] {
         let sent = other.post(path, json!({})).await;
         assert_eq!(sent.status(), StatusCode::NOT_FOUND, "{path}");
     }
@@ -513,8 +514,11 @@ async fn a_device_works_only_with_its_owners_sessions() {
         assert!(reason.starts_with("This was already answered"), "{reason}");
     }
     assert_eq!(done(laptop.get("/questions").await).await, json!([]));
-    let reason = refused(laptop.post(&changes, json!({})).await, StatusCode::CONFLICT).await;
-    assert!(!reason.is_empty());
+    // Neither has anything to work on here.
+    for path in [&changes, &clone] {
+        let reason = refused(laptop.post(path, json!({})).await, StatusCode::CONFLICT).await;
+        assert!(!reason.is_empty(), "{path}");
+    }
     // Nobody can answer an agent that has to stop.
     ask("third").await;
     let working = "UPDATE sessions SET working = true";

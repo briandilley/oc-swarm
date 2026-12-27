@@ -41,6 +41,8 @@ pub fn device_router() -> Router<App> {
             post(sessions::answer),
         )
         .route("/sessions/{id}/stop", post(sessions::stop))
+        // Only repeats what the person asked for when they started the session.
+        .route("/sessions/{id}/clone", post(sessions::clone_again))
         .route("/sessions/{id}/changes", post(sessions::changes))
         .layer(DefaultBodyLimit::max(sessions::LONGEST_BODY));
     Router::new()

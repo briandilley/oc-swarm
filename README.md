@@ -180,6 +180,14 @@ type what the agent should do. Its reply and the tools it uses appear as they ha
 Esc to go back to your local work, which goes on in the same OpenCode, and run `/swarm` to
 return. Remote agents can't see your local files.
 
+If you work in a Git repository, `/swarm-new` offers its address and branch as the starting
+point. The repository has to be public, and an SSH address becomes the `https://` one. Before
+you start, OpenCode shows what the agent won't get, such as changes you haven't committed or
+pushed. It goes by what your computer last knew about the repository, and doesn't ask the Git
+host. Press Ctrl+R to choose another repository or branch, or an empty sandbox. Nothing about
+your repository leaves your computer until you start the session. If cloning fails, Ctrl+R on
+the session's page tries again.
+
 When a remote agent needs your answer, a line at the bottom of OpenCode says so, also while
 you work locally. Press Ctrl+Y or run `/swarm-answer` to see exactly what it wants to do. Read it to the end, then
 press `a` to allow it once, `s` to allow it and similar commands for the session, or `r` to
