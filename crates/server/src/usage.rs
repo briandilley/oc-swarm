@@ -197,8 +197,8 @@ pub async fn keep(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool
     .bind(session)
     .execute(&mut *change)
     .await?;
-    // An agent that was busy just now may have used what nobody told the server yet. The log of
-    // the session itself is always counted last.
+    // An agent that was active in the last 15 minutes may have used what nobody told the server
+    // yet, such as for a title. The log of the session itself is always counted last.
     sqlx::query_scalar(
         "SELECT NOT lost AND (
              a.reported = 'running' AND s.id IN (SELECT id FROM active_sessions)

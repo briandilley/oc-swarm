@@ -919,13 +919,13 @@ async fn a_login_stays_while_claude_code_is_broken() {
     };
     place.plan(signed_out).await;
     done(riley.delete(&third).await).await;
-    assert_eq!(riley.json("/claude-plans").await, json!([]));
     let gone = async {
         while !place.files().await.is_empty() {
             sleep(Duration::from_millis(200)).await;
         }
     };
     timeout(Duration::from_secs(PATIENCE), gone).await.unwrap();
+    assert_eq!(riley.json("/claude-plans").await, json!([]));
 }
 
 #[tokio::test]
