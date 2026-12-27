@@ -287,6 +287,5 @@ next starts:
 
 ## Still open
 
-- The API between the plugin and the agent daemon, relayed by the server
 - Importing a repository's commands, agents and MCP servers safely
 - Backup and upgrade

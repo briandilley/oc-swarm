@@ -36,7 +36,6 @@ impl Problem {
         }
     }
 
-    /// Something the person can fix in what they entered.
     /// Something is in the way right now.
     pub fn conflict(text: impl Into<Cow<'static, str>>) -> Self {
         Self {
@@ -45,6 +44,7 @@ impl Problem {
         }
     }
 
+    /// Something the person can fix in what they entered.
     pub fn mistake(text: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

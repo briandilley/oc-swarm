@@ -138,7 +138,7 @@ export type Session = {
   createdAt: string
   activeAt: string
   state: "starting" | "cloning" | "notCloned" | "working" | "asking" | "idle"
-  /** Its owner stopped it, and the agent hears that soon. */
+  /** The agent has to stop, whoever wanted that, and hears it soon. */
   stopping: boolean
   /** What keeps the agent from working right now. */
   problem: string | null

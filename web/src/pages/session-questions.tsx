@@ -34,7 +34,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
           </Title>
           {question.subagent && (
             <Badge variant="light" color="gray">
-              Helper
+              Subagent
             </Badge>
           )}
         </Group>

@@ -182,7 +182,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
       if (ready) swarm.settled(id, (question) => !open.has(question))
     }),
   )
-  // Helpers may work longer than the agent itself.
+  // Subagents may work longer than the agent itself.
   const stopped = () => current.value?.endedBecause ?? current.value?.stoppedBecause
   const busy = () => (talk.working || current.value?.state === "working") && !stopped()
   const needsConnection = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)

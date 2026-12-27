@@ -121,7 +121,7 @@ const TOOLS: Record<string, { label: string; about: string }> = {
   grep: { label: "Search", about: "pattern" },
   read: { label: "Read", about: "path" },
   shell: { label: "Run", about: "command" },
-  subagent: { label: "Ask another agent", about: "description" },
+  subagent: { label: "Ask a subagent", about: "description" },
   write: { label: "Write", about: "path" },
 }
 

@@ -202,7 +202,7 @@ const TOOLS: Record<string, { label: string; icon: typeof IconTool; about: strin
   grep: { label: "Search", icon: IconSearch, about: "pattern" },
   read: { label: "Read", icon: IconFileText, about: "path" },
   shell: { label: "Run", icon: IconTerminal2, about: "command" },
-  subagent: { label: "Ask another agent", icon: IconRobot, about: "description" },
+  subagent: { label: "Ask a subagent", icon: IconRobot, about: "description" },
   write: { label: "Write", icon: IconFilePencil, about: "path" },
 }
 

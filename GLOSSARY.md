@@ -120,6 +120,10 @@ _Avoid_: Host
 **Orchestrator**: An **Agent** that coordinates delegated **Tasks** from the originating conversation.
 
 **Sub-agent**: An **Agent** assigned a **Task** by an **Orchestrator**.
+_Avoid_: Subagent, which is something else
+
+**Subagent**: What an **Agent** starts by itself, through OpenCode, for a part of its own work. It belongs to the same **Session** and **Sandbox**, uses the same **AI connection**, and stops along with its **Agent**. This is OpenCode's word, so people see it too.
+_Avoid_: Sub-agent, helper
 
 **Delegation plan**: A **User**-approved set of **Tasks**, permitted resources, and limits for an **Orchestrator**.
 

@@ -83,7 +83,7 @@ export class Sessions {
   /** Set while the server follows. */
   private follower: { follow: (id: string) => void; tell: (line: Line) => void } | undefined
   /** Subagents that work, and the session they belong to. */
-  private readonly helpers = new Map<string, string>()
+  private readonly subagents = new Map<string, string>()
   private readonly questions: Questions
   private readonly starts: Starts
   private readonly writing: Writing
@@ -117,7 +117,7 @@ export class Sessions {
 
   /** Has to run all the time, or nobody hears what agents ask. */
   watch = () =>
-    Effect.all([this.questions.watch(), this.watchHelpers(), this.writing.watch()], {
+    Effect.all([this.questions.watch(), this.watchSubagents(), this.writing.watch()], {
       concurrency: "unbounded",
       discard: true,
     })
@@ -142,7 +142,7 @@ export class Sessions {
       Effect.catchTag("MessageNotFoundError", () => Effect.succeed(false)),
     )
 
-  private watchHelpers = () =>
+  private watchSubagents = () =>
     Stream.runForEach(
       this.opencode.events.subscribe({
         types: [
@@ -155,13 +155,13 @@ export class Sessions {
       (event) => {
         switch (event.type) {
           case "session.execution.started":
-            return this.addHelper(event.data.sessionID)
+            return this.addSubagent(event.data.sessionID)
           case "session.execution.succeeded":
           case "session.execution.failed":
           case "session.execution.interrupted":
             return Effect.sync(() => {
-              const root = this.helpers.get(event.data.sessionID)
-              this.helpers.delete(event.data.sessionID)
+              const root = this.subagents.get(event.data.sessionID)
+              this.subagents.delete(event.data.sessionID)
               if (root) this.tellHelping(root)
             })
         }
@@ -169,11 +169,11 @@ export class Sessions {
       },
     )
 
-  private addHelper = (sessionID: Session.ID) =>
+  private addSubagent = (sessionID: Session.ID) =>
     rootOf(this.opencode, sessionID).pipe(
       Effect.map((root) => {
         if (root === sessionID) return
-        this.helpers.set(sessionID, root)
+        this.subagents.set(sessionID, root)
         this.tellHelping(root)
       }),
       // It was just deleted.
@@ -181,7 +181,7 @@ export class Sessions {
     )
 
   private tellHelping(root: string) {
-    const helping = [...this.helpers.values()].includes(root)
+    const helping = [...this.subagents.values()].includes(root)
     this.follower?.tell({ session: idOf(root), type: "helping", helping })
   }
 

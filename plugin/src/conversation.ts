@@ -89,7 +89,7 @@ export const inputs = (input: Record<string, unknown>) =>
 export function wanted({ name, input, subagent, unknown }: Question) {
   const { command, ...rest } = input
   const runs = name === "shell" && typeof command === "string"
-  const who = subagent ? "A helper of the agent" : "The agent"
+  const who = subagent ? "A subagent" : "The agent"
   if (unknown) return { title: `${who} asks something`, command: undefined, inputs: inputs(input) }
   return {
     title: `${who} wants to ${runs ? "run this" : `use “${name}”`}`,

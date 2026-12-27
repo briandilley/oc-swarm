@@ -393,7 +393,7 @@ function Talk({ session }: { session: OpenSession }) {
     if (ready) client.invalidateQueries({ queryKey: [`/sessions/${session.id}`] })
   }, [working, questions.length, ready])
   const end = useFollowedEnd([items, waiting.length, ready, session.stoppedBecause])
-  // Helpers may work longer than the agent itself.
+  // Subagents may work longer than the agent itself.
   const stopped = session.endedBecause || session.stoppedBecause
   const busy = (working || session.state === "working") && !stopped
   return (

@@ -524,12 +524,12 @@ test("a question is noticed during local work, and only answered on purpose", as
   await terminal.enter()
   await terminal.shows("You refused this: I still need that folder")
 
-  // Back in local work, where everything is as it was, the next one belongs to a helper.
+  // Back in local work, where everything is as it was, the next one belongs to a subagent.
   await terminal.escape()
   await terminal.shows(/half a thought asr/)
   await terminal.shows("A remote agent needs your answer: Checking the kernel on Linux containers", 60_000)
   await terminal.control("y")
-  await terminal.shows(/A helper of the agent wants to run this .*uname # in-the-browser/)
+  await terminal.shows(/A subagent wants to run this .*uname # in-the-browser/)
   await decide(terminal, "r")
   await terminal.shows("Reason")
   await terminal.type("typing a reas")
@@ -1153,7 +1153,7 @@ test("asking in the background is light, silent and ends with the sign-in", asyn
 })
 
 test("an old question stays within reach, and an answer that is too late says so", async () => {
-  // A helper may wait while the agent goes on, for longer than a test can.
+  // A subagent may wait while the agent goes on, for longer than a test can.
   const late = "This was already answered, or the agent doesn't need an answer any more."
   const session = { id: "s", title: "Long work", machineName: "Somewhere", model: "m", state: "asking", stopping: false }
   const asks = { type: "asks", id: "q", tool: "none", name: "shell", subagent: true }
@@ -1183,10 +1183,10 @@ test("an old question stays within reach, and an answer that is too late says so
     const terminal = await laptop.opencode()
     await terminal.shows("A remote agent needs your answer: Long work on Somewhere")
     await terminal.command("/swarm-answer")
-    await terminal.shows(/A helper of the agent wants to run this .*the old one .*timeout .*5 .*the \* two⟨U\+000A⟩lines/)
+    await terminal.shows(/A subagent wants to run this .*the old one .*timeout .*5 .*the \* two⟨U\+000A⟩lines/)
     await sleep(500)
     await terminal.escape()
-    await terminal.shows(/Part 499 .*A helper of the agent wants to run this .*the old one/)
+    await terminal.shows(/Part 499 .*A subagent wants to run this .*the old one/)
     await terminal.control("y")
     await terminal.shows("Allow once")
     // Too soon to have read it.
