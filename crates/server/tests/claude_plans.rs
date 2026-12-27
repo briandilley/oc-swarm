@@ -565,6 +565,19 @@ fn reach(host: &str) -> String {
     )
 }
 
+/// Keeps a request to an AI service open, and says in a file whether it still is.
+const HOLD: &str = r#"
+const { writeFileSync } = require("node:fs")
+const say = (text) => writeFileSync("/tmp/held", text)
+const socket = require("node:net").connect(3128, "127.0.0.1")
+socket.write("CONNECT model.test:443 HTTP/1.1\r\n\r\n")
+socket.once("data", () => {
+  say("open")
+  socket.write("POST /v1/chat/completions HTTP/1.1\r\nHost: model.test\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n")
+})
+socket.on("error", () => {}).on("close", () => say("closed"))
+"#;
+
 #[tokio::test]
 async fn a_daemon_only_reaches_what_its_owner_connected() {
     let place = Place::new().await;
@@ -593,8 +606,14 @@ async fn a_daemon_only_reaches_what_its_owner_connected() {
     reaches(&anthropic, "403").await;
     reaches(&["model.test"], "200").await;
 
+    // Also what it had open before.
+    docker(&["exec", "-d", &daemon, "node", "-e", HOLD]).await;
+    place.daemon_says("cat /tmp/held", "open").await;
+    sleep(Duration::from_secs(12)).await;
+    place.daemon_says("cat /tmp/held", "open").await;
     done(riley.delete(&format!("/ai-connections/{work}")).await).await;
     reaches(&["model.test"], "403").await;
+    place.daemon_says("cat /tmp/held", "closed").await;
     assert_eq!(place.daemon().await, daemon);
 }
 

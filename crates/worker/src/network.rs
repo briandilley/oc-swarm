@@ -20,13 +20,16 @@ use sysinfo::Networks;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
     net::{TcpStream, lookup_host},
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::timeout,
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    time::{sleep, timeout},
 };
 use url::{Host, Url};
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an agent daemon keeps what is open to a service that it may not use any more. It
+/// stops the work with that itself, and then nothing breaks off in the middle.
+const LONGEST_REST: Duration = Duration::from_secs(10);
 /// The most that the name system allows.
 const LONGEST_NAME: usize = 253;
 const LONGEST_HEAD: usize = 32 * 1024;
@@ -61,7 +64,7 @@ pub struct Network {
 }
 
 struct Sandbox {
-    policy: Arc<Policy>,
+    policy: watch::Sender<Arc<Policy>>,
     refused: Vec<Refused>,
     lookups: Arc<Semaphore>,
 }
@@ -69,7 +72,7 @@ struct Sandbox {
 impl Default for Sandbox {
     fn default() -> Self {
         Self {
-            policy: Arc::default(),
+            policy: watch::Sender::default(),
             refused: Vec::new(),
             lookups: Arc::new(Semaphore::new(MOST_LOOKUPS_EACH)),
         }
@@ -145,7 +148,8 @@ impl Network {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Applies to every connection made from now on.
+    /// Applies to every connection made from now on, and shortly also to those that agent
+    /// daemons have open.
     pub fn set_policies(&self, list: &Sandboxes) {
         let policies: HashMap<_, _> = list
             .machines
@@ -170,12 +174,9 @@ impl Network {
                 None => policies.get(sandbox.machine_id.as_str()).cloned(),
             };
             let known = old.remove(&sandbox.id).unwrap_or_default();
-            let sandbox_now = Sandbox {
-                // Without one, nothing is allowed.
-                policy: policy.unwrap_or_default(),
-                ..known
-            };
-            (sandbox.id.clone(), sandbox_now)
+            // Without one, nothing is allowed.
+            known.policy.send_replace(policy.unwrap_or_default());
+            (sandbox.id.clone(), known)
         });
         *sandboxes = new.collect();
     }
@@ -199,6 +200,8 @@ impl Network {
             return;
         };
         let place = self.connections.try_acquire();
+        let is_agent = inside.is_some();
+        let mut allowed = None;
         let result = match Request::parse(&head) {
             Some(_) if place.is_err() => Err(Problem::Failed(
                 "This host has too many connections open. Try again shortly.".into(),
@@ -210,7 +213,10 @@ impl Network {
                         .await
                         .map(|to| Box::new(to) as _)
                         .map_err(Problem::Failed),
-                    None => self.connect(sandbox, &request).await,
+                    None => {
+                        allowed = is_agent.then(|| self.while_allowed(sandbox, &request));
+                        self.connect(sandbox, &request).await
+                    }
                 };
                 to.map(|to| (request, to))
             }
@@ -228,7 +234,14 @@ impl Network {
                     server.flush().await
                 };
                 if started.await.is_ok() {
-                    let _ = copy_bidirectional(&mut client, &mut server).await;
+                    let copy = copy_bidirectional(&mut client, &mut server);
+                    match allowed {
+                        Some(allowed) => tokio::select! {
+                            _ = copy => {}
+                            () = allowed => {}
+                        },
+                        None => drop(copy.await),
+                    }
                 }
                 return;
             }
@@ -255,6 +268,26 @@ impl Network {
         let _ = client.shutdown().await;
     }
 
+    /// Ends some time after a sandbox may no longer connect to what it asked for.
+    fn while_allowed(&self, sandbox: &str, request: &Request) -> impl Future<Output = ()> + use<> {
+        let policy = self.lock().get(sandbox).map(|one| one.policy.subscribe());
+        let (name, port) = (request.name(), request.port);
+        async move {
+            let Some(mut policy) = policy else { return };
+            // Fails once the sandbox is gone, which is as good.
+            while policy
+                .wait_for(|now| !now.allows(&name, port))
+                .await
+                .is_ok()
+            {
+                sleep(LONGEST_REST).await;
+                if !policy.borrow().allows(&name, port) {
+                    return;
+                }
+            }
+        }
+    }
+
     async fn connect(&self, sandbox: &str, request: &Request) -> Result<Box<dyn Io>, Problem> {
         let Request { host, port, .. } = request;
         let destination = match port {
@@ -267,11 +300,13 @@ impl Network {
                 reason: reason.into(),
             })
         };
-        let policy = self.lock().get(sandbox).map(|one| one.policy.clone());
+        let policy = self
+            .lock()
+            .get(sandbox)
+            .map(|one| one.policy.borrow().clone());
         let policy = policy.unwrap_or_default();
-        let name = host.to_string();
         // Before looking the name up, because that alone could leak data.
-        if !policy.allows(name.trim_end_matches('.'), *port) {
+        if !policy.allows(&request.name(), *port) {
             return refused(if policy.public {
                 "sandboxes can't send mail directly."
             } else {
@@ -279,7 +314,7 @@ impl Network {
             });
         }
         #[cfg(debug_assertions)]
-        if let Some(address) = self.stand_ins.get(&name) {
+        if let Some(address) = self.stand_ins.get(&host.to_string()) {
             let server = TcpStream::connect(address).await;
             let failed = |error: io::Error| Problem::Failed(error.to_string());
             return Ok(Box::new(server.map_err(failed)?));
@@ -375,6 +410,11 @@ struct Request {
 }
 
 impl Request {
+    /// The host as policies have it.
+    fn name(&self) -> String {
+        self.host.to_string().trim_end_matches('.').to_owned()
+    }
+
     fn parse(head: &[u8]) -> Option<Self> {
         let mut headers = [httparse::EMPTY_HEADER; MOST_HEADERS];
         let mut request = httparse::Request::new(&mut headers);
