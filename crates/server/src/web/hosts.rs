@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     access::{Access, Grant, Holder},
-    hosts::{Host, Hosts, Machine, NetworkSettings, SandboxSettings, System},
+    hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
     limits::{Limits, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Sandboxes, Unowned},
@@ -64,12 +64,16 @@ struct HostDetails {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct MachineView {
     #[serde(flatten)]
     machine: Machine,
     /// Missing while its host is offline.
     usage: Option<MachineUsage>,
     taken: TakenView,
+    /// How many sandboxes still have the normal network, although it was taken away. As their
+    /// host said last, which may be long ago while it is offline.
+    still_normal: i64,
 }
 
 async fn with_usage(
@@ -78,7 +82,9 @@ async fn with_usage(
 ) -> Result<Vec<MachineView>, Problem> {
     let usage = sandboxes.usage(&machines).await?;
     let capacity = sandboxes.capacity(&machines).await?;
+    let still_normal = sandboxes.still_normal(&machines).await?;
     let view = |machine: Machine| MachineView {
+        still_normal: still_normal.get(&machine.id).copied().unwrap_or_default(),
         usage: usage.get(&machine.id).copied(),
         taken: capacity.machine_view(&machine),
         machine,
@@ -302,7 +308,7 @@ async fn show_machine(
 struct MachineChange {
     description: Option<NewMachine>,
     sandboxes: Option<SandboxSettings>,
-    network: Option<NetworkSettings>,
+    network: Option<NetworkChange>,
     limits: Option<Limits>,
     draining: Option<bool>,
 }
@@ -321,7 +327,7 @@ async fn change_machine(
     if let Some(problem) = change.sandboxes.as_ref().and_then(SandboxSettings::problem) {
         return Err(Problem::mistake(problem));
     }
-    let network = change.network.map(NetworkSettings::tidy).transpose();
+    let network = change.network.map(NetworkChange::tidy).transpose();
     let network = network.map_err(Problem::mistake)?;
     if change.limits.is_some_and(|limits| !limits.is_valid()) {
         return Err(Problem::mistake(NEGATIVE_LIMIT));
@@ -334,8 +340,8 @@ async fn change_machine(
         let saved = hosts.set_sandboxes(&by, id, &settings).await?;
         saved.or_problem("machine", "")?;
     }
-    if let Some(settings) = network {
-        let saved = hosts.set_network(&by, id, &settings).await?;
+    if let Some(chosen) = network {
+        let saved = hosts.set_network(&by, id, &chosen).await?;
         saved.or_problem("machine", "")?;
     }
     if let Some(limits) = change.limits {

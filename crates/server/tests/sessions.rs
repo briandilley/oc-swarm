@@ -310,7 +310,9 @@ impl Place {
 
     /// Where sandboxes may connect.
     async fn allow(&self, destinations: &[&str]) {
-        let network = json!({ "publicInternet": false, "destinations": destinations });
+        let network = json!({
+            "network": "proxy", "publicInternet": false, "destinations": destinations
+        });
         let change = json!({ "network": network });
         let settings = &self.home.settings;
         done(self.home.alex.patch(settings, change).await).await;
@@ -2664,8 +2666,11 @@ async fn containers_and_virtual_machines_share_a_hosts_limits() {
     let containers =
         json!({ "backend": "docker", "image": IMAGE, "cpuMillis": 500, "memoryMb": 128 });
     done(
-        alex.patch(&settings, json!({ "sandboxes": containers }))
-            .await,
+        alex.patch(
+            &settings,
+            json!({ "sandboxes": containers, "network": { "network": "proxy" } }),
+        )
+        .await,
     )
     .await;
     let on_containers = |prompt: &str| {

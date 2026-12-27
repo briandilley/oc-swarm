@@ -50,7 +50,7 @@ async fn riley_uses_a_virtual_machine() {
         let sandboxes = json!({
             "backend": "qemu", "image": image, "cpuMillis": 500, "memoryMb": 192
         });
-        let network = json!({ "publicInternet": false, "destinations": ["files.test"] });
+        let network = json!({ "network": "proxy", "destinations": ["files.test"] });
         json!({ "sandboxes": sandboxes, "network": network })
     };
 

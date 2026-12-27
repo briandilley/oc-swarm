@@ -88,8 +88,18 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
         chosen["memoryMb"]
     );
     let changed = "Changed how a machine runs sandboxes";
+    let network = about[1][3];
+    assert!(
+        network.starts_with("Through the proxy (Only: ") && network.ends_with("Was: Not chosen")
+    );
     let expected = [
         ["alex", changed, "Linux containers", &settings],
+        [
+            "alex",
+            "Changed where a machine's sandboxes may connect",
+            "Linux containers",
+            network,
+        ],
         ["riley", "Created a sandbox", "", machine],
         ["riley", "Deleted a sandbox", "", machine],
     ];
@@ -256,6 +266,73 @@ async fn riley_runs_commands() {
 }
 
 #[tokio::test]
+async fn nothing_runs_until_alex_chooses_a_network() {
+    let home = Home::new().await;
+    let image = json!({ "backend": "docker", "image": IMAGE, "cpuMillis": 500, "memoryMb": 128 });
+    done(
+        home.alex
+            .patch(&home.settings, json!({ "sandboxes": image }))
+            .await,
+    )
+    .await;
+    assert!(home.alex.json(&home.settings).await["network"].is_null());
+    let list = format!("{}/sandboxes", home.machine);
+    let response = home.riley.post(&list, json!({ "name": "Tests" })).await;
+    let reason = refused(response, StatusCode::CONFLICT).await;
+    assert_eq!(
+        reason,
+        "An administrator hasn't chosen this machine's network yet."
+    );
+    let machine = home.riley.json(&home.machine).await;
+    assert_eq!(machine["unavailable"], reason);
+
+    // Destinations alone aren't a choice.
+    for wrong in [
+        json!({ "destinations": ["example.com"] }),
+        json!({ "network": "open" }),
+        json!({ "network": null }),
+    ] {
+        let change = json!({ "network": wrong });
+        let response = home.alex.patch(&home.settings, change).await;
+        refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+    let choose = json!({ "network": { "network": "proxy" } });
+    done(home.alex.patch(&home.settings, choose).await).await;
+    let settings = home.alex.json(&home.settings).await;
+    assert_eq!(settings["network"], "proxy");
+    // The list that every machine starts with is still there.
+    assert!(settings["destinations"].to_string().contains("github.com"));
+    let sandbox = home.create("Tests").await;
+    let seen = home.wait_until(&sandbox, "running").await;
+    assert_eq!(seen["network"], "proxy");
+    assert_eq!(seen["machineNetwork"], "proxy");
+}
+
+/// An update never opens a machine, and never stops what runs there.
+#[tokio::test]
+async fn machines_from_before_keep_the_proxy() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    home.server.process.kill().await.unwrap();
+    let before = "
+        ALTER TABLE sandboxes DROP COLUMN network;
+        ALTER TABLE machines DROP COLUMN network;
+        DELETE FROM _sqlx_migrations WHERE version = 29";
+    home.database.run(before).await;
+    home.start_server_again().await;
+
+    assert_eq!(home.alex.json(&home.settings).await["network"], "proxy");
+    let known = |sandbox: &Value| sandbox["network"] == "proxy";
+    let seen = home.riley.wait_for(&sandbox, known).await;
+    assert_eq!(seen["state"], "running");
+    // One that is added later has to be chosen for.
+    let new = add_machine(&home.alex, &home.host, "Later", "linux").await;
+    assert!(home.alex.json(&new).await["network"].is_null());
+}
+
+#[tokio::test]
 async fn alex_chooses_where_sandboxes_may_connect() {
     let home = Home::new().await;
     home.use_image(IMAGE).await;
@@ -269,7 +346,7 @@ async fn alex_chooses_where_sandboxes_may_connect() {
     // Riley can see the rules, but not change them.
     assert!(listed(&home.riley.json(&home.machine).await, "github.com"));
 
-    let network = |public: bool, destinations: &[&str]| json!({ "network": { "publicInternet": public, "destinations": destinations } });
+    let network = |public: bool, destinations: &[&str]| json!({ "network": { "network": "proxy", "publicInternet": public, "destinations": destinations } });
     for wrong in [
         "*",
         "*.com",
@@ -350,13 +427,14 @@ async fn alex_chooses_where_sandboxes_may_connect() {
         .filter(|event| event[1].contains("may connect"))
         .map(|event| event[3].as_str())
         .collect();
-    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    assert!(changes[0].contains("Was: Not chosen"), "{changes:?}");
     assert!(
-        changes[0].starts_with("Added: *.example.org, example.com. Removed: ")
-            && changes[0].contains("github.com")
+        changes[1].starts_with("Added: *.example.org, example.com. Removed: ")
+            && changes[1].contains("github.com")
     );
     assert_eq!(
-        changes[1],
+        changes[2],
         "Public internet. Was Only: *.example.org, example.com"
     );
 }
@@ -843,7 +921,7 @@ async fn problems_are_explained() {
         let sandboxes = json!({
             "backend": "docker", "image": image, "cpuMillis": cpu, "memoryMb": memory
         });
-        json!({ "sandboxes": sandboxes })
+        json!({ "sandboxes": sandboxes, "network": { "network": "proxy" } })
     };
     for (image, cpu, memory) in [
         ("", 500, 128),
@@ -865,7 +943,8 @@ async fn problems_are_explained() {
     let host_with = alex.json(&host).await;
     let docker = json!({
         "name": "docker", "label": "Docker", "systems": ["linux"], "problem": "", "images": [],
-        "containers": true, "warning": "", "leastMemoryMb": 64
+        "containers": true, "warning": "", "leastMemoryMb": 64, "networks": ["proxy"],
+        "normalNetworkProblem": "", "normalNetworkWarning": "", "proxyOnlyImages": []
     });
     assert_eq!(host_with["backends"][0], docker);
     // Also where it can't work, such as on a Mac, because it says why.

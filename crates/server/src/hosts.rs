@@ -95,27 +95,43 @@ pub struct Backend {
     /// The least that a sandbox can have.
     #[serde(default)]
     least_memory_mb: u32,
+    #[serde(default)]
+    networks: Vec<NetworkKind>,
+    /// Why sandboxes can't have the normal network, in words that tell an administrator what
+    /// to do.
+    #[serde(default)]
+    normal_network_problem: String,
+    /// What it opens on this host that it usually doesn't.
+    #[serde(default)]
+    normal_network_warning: String,
+    #[serde(default)]
+    proxy_only_images: Vec<String>,
 }
 
 impl From<v1::Backend> for Backend {
     fn from(told: v1::Backend) -> Self {
         let systems = System::ALL.into_iter();
+        let explain = |text: &str| text.chars().take(LONGEST_PROBLEM).collect();
+        let images = |all: &[String]| {
+            let all = all.iter().take(MOST_IMAGES);
+            all.map(|name| shorten(name)).collect()
+        };
+        let networks = told.networks().take(MOST_BACKENDS);
         Self {
             name: shorten(&told.name),
             label: shorten(&told.label),
             systems: systems
                 .filter(|system| told.systems.iter().any(|told| told == system.key()))
                 .collect(),
-            problem: told.problem.chars().take(LONGEST_PROBLEM).collect(),
-            warning: told.warning.chars().take(LONGEST_PROBLEM).collect(),
-            images: told
-                .images
-                .iter()
-                .take(MOST_IMAGES)
-                .map(|name| shorten(name))
-                .collect(),
+            networks: networks.filter_map(NetworkKind::told).collect(),
+            problem: explain(&told.problem),
+            warning: explain(&told.warning),
+            images: images(&told.images),
             containers: told.containers,
             least_memory_mb: told.least_memory_mb,
+            normal_network_problem: explain(&told.normal_network_problem),
+            normal_network_warning: explain(&told.normal_network_warning),
+            proxy_only_images: images(&told.proxy_only_images),
         }
     }
 }
@@ -138,6 +154,27 @@ impl Backend {
             Some(format!(
                 "This host doesn't have that image. It has: {images}."
             ))
+        }
+    }
+
+    /// Why sandboxes with this image can't have the normal network, if so.
+    fn refuses_normal_network(&self, image: &str) -> Option<String> {
+        if !self.networks.contains(&NetworkKind::Normal) {
+            Some(if self.normal_network_problem.is_empty() {
+                format!(
+                    "This host can't give sandboxes the normal network with {}.",
+                    self.label
+                )
+            } else {
+                self.normal_network_problem.clone()
+            })
+        } else if self.proxy_only_images.iter().any(|one| one == image) {
+            Some(format!(
+                "The image {image} is too old for the normal network. Prepare it again on the \
+                 host with swarm-worker prepare-image."
+            ))
+        } else {
+            None
         }
     }
 }
@@ -207,32 +244,83 @@ pub struct Machine {
     pub limits: Limits,
 }
 
-/// Where a machine's sandboxes may connect. Never the host or private networks.
-#[derive(Clone, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
+/// How sandboxes connect.
+#[derive(Clone, Copy, PartialEq, sqlx::Type, serde::Deserialize, serde::Serialize)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkKind {
+    /// Like any program on the host, but apart from other sandboxes.
+    Normal,
+    /// Only through the worker, which decides where to. Never to the host or private networks.
+    Proxy,
+}
+
+impl NetworkKind {
+    /// Returns nothing if the host left it open.
+    pub fn told(kind: v1::NetworkKind) -> Option<Self> {
+        match kind {
+            v1::NetworkKind::Normal => Some(Self::Normal),
+            v1::NetworkKind::Proxy => Some(Self::Proxy),
+            v1::NetworkKind::Unspecified => None,
+        }
+    }
+}
+
+/// How a machine's sandboxes connect. The rest only counts with the proxy.
+#[derive(Clone, PartialEq, sqlx::FromRow, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkSettings {
+    /// Nothing can run there until an administrator has chosen.
+    pub network: Option<NetworkKind>,
     /// Anywhere on the internet, instead of only to `destinations`.
     pub public_internet: bool,
     /// Such as `example.com`, `*.example.com` or `example.com:8443`.
     pub destinations: Vec<String>,
 }
 
+impl From<NetworkSettings> for v1::Network {
+    fn from(settings: NetworkSettings) -> Self {
+        let kind = match settings.network {
+            Some(NetworkKind::Normal) => v1::NetworkKind::Normal,
+            Some(NetworkKind::Proxy) => v1::NetworkKind::Proxy,
+            None => v1::NetworkKind::Unspecified,
+        };
+        Self {
+            public: settings.public_internet,
+            destinations: settings.destinations,
+            kind: kind.into(),
+        }
+    }
+}
+
+/// What an administrator chose. Whatever is missing stays as it is, so that the list for the
+/// proxy is still there after switching away from it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkChange {
+    network: NetworkKind,
+    public_internet: Option<bool>,
+    destinations: Option<Vec<String>>,
+}
+
 const MOST_DESTINATIONS: usize = 200;
 
-impl NetworkSettings {
+impl NetworkChange {
     /// Sorts the destinations into a usual form, or says what is wrong with them.
     pub fn tidy(mut self) -> Result<Self, String> {
-        for destination in &mut self.destinations {
+        let Some(destinations) = &mut self.destinations else {
+            return Ok(self);
+        };
+        for destination in &mut *destinations {
             *destination = destination.trim().to_ascii_lowercase();
         }
-        self.destinations
-            .retain(|destination| !destination.is_empty());
-        self.destinations.sort();
-        self.destinations.dedup();
-        if self.destinations.len() > MOST_DESTINATIONS {
+        destinations.retain(|destination| !destination.is_empty());
+        destinations.sort();
+        destinations.dedup();
+        if destinations.len() > MOST_DESTINATIONS {
             return Err(format!("Enter at most {MOST_DESTINATIONS} destinations."));
         }
-        match self.destinations.iter().find(|one| !is_destination(one)) {
+        match destinations.iter().find(|one| !is_destination(one)) {
             Some(wrong) => Err(format!(
                 "\u{201c}{wrong}\u{201d} isn't a destination. Enter a name such as example.com, \
                  *.example.com or example.com:8443."
@@ -241,7 +329,31 @@ impl NetworkSettings {
         }
     }
 
+    fn applied_to(&self, old: &NetworkSettings) -> NetworkSettings {
+        let mut new = old.clone();
+        new.network = Some(self.network);
+        if self.network == NetworkKind::Proxy {
+            new.public_internet = self.public_internet.unwrap_or(old.public_internet);
+            if let Some(destinations) = &self.destinations {
+                new.destinations.clone_from(destinations);
+            }
+        }
+        new
+    }
+}
+
+impl NetworkSettings {
     fn describe(&self) -> String {
+        match self.network {
+            None => "Not chosen".into(),
+            Some(NetworkKind::Normal) => "Normal network".into(),
+            Some(NetworkKind::Proxy) => {
+                format!("Through the proxy ({})", self.describe_destinations())
+            }
+        }
+    }
+
+    fn describe_destinations(&self) -> String {
         if self.public_internet {
             "Public internet".into()
         } else {
@@ -351,7 +463,7 @@ impl Machine {
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
-        public_internet, destinations, h.backends AS host_backends,
+        network, public_internet, destinations, h.backends AS host_backends,
         m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb
     FROM machines m JOIN hosts h ON h.id = host_id";
 
@@ -684,6 +796,14 @@ impl Hosts {
             if is_new && let Some(reason) = backend.refuses(&settings.image) {
                 return Ok(Saved::Refused(reason));
             }
+            if is_new
+                && machine.network.network == Some(NetworkKind::Normal)
+                && let Some(reason) = backend.refuses_normal_network(&settings.image)
+            {
+                return Ok(Saved::Refused(format!(
+                    "This machine has the normal network. {reason}"
+                )));
+            }
             if settings.memory_mb.unsigned_abs() < backend.least_memory_mb {
                 return Ok(Saved::Refused(format!(
                     "Each sandbox needs at least {} MB of memory with {}.",
@@ -716,30 +836,48 @@ impl Hosts {
         Ok(Saved::Done)
     }
 
-    /// Also applies to sandboxes that are already running.
+    /// The proxy also applies to sandboxes that are already running, and the normal network
+    /// once they start again.
     pub async fn set_network(
         &self,
         by: &SignedIn,
         id: Uuid,
-        settings: &NetworkSettings,
+        chosen: &NetworkChange,
     ) -> sqlx::Result<Saved> {
         let mut change = self.pool.begin().await?;
         let Some(machine) = lock_machine(&mut change, id).await? else {
             return Ok(Saved::Missing);
         };
-        if machine.network == *settings {
+        let settings = chosen.applied_to(&machine.network);
+        if machine.network == settings {
             return Ok(Saved::Done);
         }
-        sqlx::query("UPDATE machines SET public_internet = $2, destinations = $3 WHERE id = $1")
-            .bind(id)
-            .bind(settings.public_internet)
-            .bind(&settings.destinations)
-            .execute(&mut *change)
-            .await?;
+        if settings.network == Some(NetworkKind::Normal)
+            && let Some(name) = &machine.sandboxes.backend
+        {
+            let backend = find_backend(&machine.host_backends, name, machine.system);
+            let reason = match backend {
+                Some(backend) => backend.refuses_normal_network(&machine.sandboxes.image),
+                None => Some("Connect this host first, to find out what it can use.".into()),
+            };
+            if let Some(reason) = reason {
+                return Ok(Saved::Refused(reason));
+            }
+        }
+        sqlx::query(
+            "UPDATE machines SET network = $2, public_internet = $3, destinations = $4
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(settings.network)
+        .bind(settings.public_internet)
+        .bind(&settings.destinations)
+        .execute(&mut *change)
+        .await?;
         Entry::new(Action::MachineNetworkChanged)
             .by(&by.username)
             .about(&machine.name)
-            .detail(&network_change(&machine.network, settings))
+            .detail(&network_change(&machine.network, &settings))
             .record(&mut *change)
             .await?;
         change.commit().await?;
@@ -1316,8 +1454,12 @@ fn shorten(text: &str) -> String {
 }
 
 fn network_change(old: &NetworkSettings, new: &NetworkSettings) -> String {
+    if old.network != new.network {
+        return format!("{}. Was: {}", new.describe(), old.describe());
+    }
     if old.public_internet || new.public_internet {
-        return format!("{}. Was {}", new.describe(), old.describe());
+        let (new, old) = (new.describe_destinations(), old.describe_destinations());
+        return format!("{new}. Was {old}");
     }
     let missing = |from: &NetworkSettings, all: &NetworkSettings| -> Vec<String> {
         let found = all.destinations.iter();

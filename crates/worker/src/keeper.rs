@@ -13,8 +13,8 @@ use swarm_protocol::{
     LARGEST_MESSAGE,
     streams::{Opener, Stream},
     v1::{
-        ClaudeCode, Kept, Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted,
-        sandbox_report::Status,
+        ClaudeCode, Kept, NetworkKind, Sandbox, SandboxReport, SandboxReports, Sandboxes,
+        sandbox::Wanted, sandbox_report::Status,
     },
 };
 use tokio::{
@@ -645,6 +645,11 @@ impl Work {
                 problem: state.problem.clone(),
                 usage: self.meter.latest(id),
                 refused: fits.map(|_| refused).unwrap_or_default(),
+                network: match state.status {
+                    Status::Running => NetworkKind::Proxy,
+                    _ => NetworkKind::Unspecified,
+                }
+                .into(),
             }
         };
         SandboxReports {

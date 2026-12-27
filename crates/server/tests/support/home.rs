@@ -117,7 +117,11 @@ impl Home {
             !on_qemu() || images.contains(&sandboxes["image"])
         };
         self.alex.wait_for(&self.host, has_image).await;
-        let change = json!({ "sandboxes": sandboxes });
+        let mut change = json!({ "sandboxes": sandboxes });
+        // Unless a test has chosen another one.
+        if self.alex.json(settings).await["network"].is_null() {
+            change["network"] = json!({ "network": "proxy" });
+        }
         done(self.alex.patch(settings, change).await).await;
     }
 

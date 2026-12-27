@@ -19,8 +19,8 @@ use crate::{
     audit::{Action, Entry},
     backup, git,
     hosts::{
-        Hosts, Kept, MACHINE, MOST_KEPT, Machine, Refused, Reported, SandboxUsage, lock_host,
-        lock_host_of_machine,
+        Hosts, Kept, MACHINE, MOST_KEPT, Machine, NetworkKind, Refused, Reported, SandboxUsage,
+        lock_host, lock_host_of_machine,
     },
     identity::SignedIn,
     limits::{Capacity, Limits},
@@ -64,6 +64,10 @@ pub struct Sandbox {
     usage: Option<SandboxUsage>,
     /// Connections that weren't allowed, the latest first.
     refused: Vec<Refused>,
+    /// What it has, as its host said last. Missing while it doesn't run.
+    network: Option<NetworkKind>,
+    /// What it gets the next time it starts.
+    machine_network: Option<NetworkKind>,
 }
 
 impl Sandbox {
@@ -122,9 +126,12 @@ struct Row {
     problem: String,
     has_run: bool,
     stopped_because: Option<Because>,
+    network: Option<NetworkKind>,
+    machine_network: Option<NetworkKind>,
 }
 
-const SANDBOX: &str = "SELECT s.*, host_id FROM sandboxes s JOIN machines m ON m.id = machine_id";
+const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network
+    FROM sandboxes s JOIN machines m ON m.id = machine_id";
 
 impl Row {
     fn describe(self, hosts: &Hosts) -> Sandbox {
@@ -163,6 +170,8 @@ impl Row {
             image: row.image,
             cpu_millis: row.cpu_millis,
             memory_mb: row.memory_mb,
+            network: row.network,
+            machine_network: row.machine_network,
         }
     }
 }
@@ -269,6 +278,21 @@ impl Sandboxes {
             }
         }
         Ok(total)
+    }
+
+    /// How many sandboxes on each of these machines still have the normal network, although the
+    /// machine doesn't any more.
+    pub async fn still_normal(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, i64>> {
+        let machines: Vec<Uuid> = machines.iter().map(|machine| machine.id).collect();
+        let counted: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT m.id, count(*) FROM sandboxes s JOIN machines m ON m.id = machine_id
+             WHERE m.id = ANY($1) AND s.network = 'normal' AND m.network <> 'normal'
+             GROUP BY m.id",
+        )
+        .bind(machines)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(counted.into_iter().collect())
     }
 
     /// Returns the new sandbox's ID.
@@ -466,6 +490,8 @@ impl Sandboxes {
     fn why_closed(&self, machine: &Machine) -> Option<&'static str> {
         if machine.sandboxes.backend.is_none() {
             Some("An administrator hasn't chosen how this machine runs sandboxes yet.")
+        } else if machine.network.network.is_none() {
+            Some("An administrator hasn't chosen this machine's network yet.")
         } else if !machine.takes_new_work() {
             Some("This machine is draining, so nothing new can run there.")
         } else if !self.hosts.is_online(machine.host_id) {
@@ -605,10 +631,7 @@ impl Sandboxes {
             .await?;
         let machine = |machine: Machine| v1::Machine {
             id: machine.id.to_string(),
-            network: Some(v1::Network {
-                public: machine.network.public_internet,
-                destinations: machine.network.destinations,
-            }),
+            network: Some(machine.network.into()),
             limits: Some(machine.limits.into()),
         };
         let kept: Vec<Uuid> = self.hosts.kept(host).iter().map(|kept| kept.id).collect();
@@ -805,17 +828,19 @@ impl Sandboxes {
             // The database can't store that character, and would refuse the whole report.
             let problem = report.problem.chars().filter(|&one| one != '\0');
             let problem: String = problem.take(300).collect();
+            let network = NetworkKind::told(report.network());
             sqlx::query(
-                "UPDATE sandboxes s SET reported = $3, problem = $4,
+                "UPDATE sandboxes s SET reported = $3, problem = $4, network = $5,
                      has_run = has_run OR $3 = 'running'
                  FROM machines m
                  WHERE s.id = $1 AND m.id = machine_id AND host_id = $2
-                     AND (reported, problem) IS DISTINCT FROM ($3, $4)",
+                     AND (reported, problem, s.network) IS DISTINCT FROM ($3, $4, $5)",
             )
             .bind(id)
             .bind(host)
             .bind(reported)
             .bind(&problem)
+            .bind(network)
             .execute(&mut *change)
             .await?;
             sqlx::query(

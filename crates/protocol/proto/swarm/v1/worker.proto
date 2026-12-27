@@ -71,6 +71,23 @@ message Backend {
   string warning = 7;
   // The least memory that a sandbox can have.
   uint32 least_memory_mb = 8;
+  // Which networks its sandboxes can have right now.
+  repeated NetworkKind networks = 9;
+  // Why they can't have the normal one, in words that tell an administrator what to do.
+  string normal_network_problem = 10;
+  // What the normal one opens on this host that it usually doesn't.
+  string normal_network_warning = 11;
+  // The images that are too old for the normal one.
+  repeated string proxy_only_images = 12;
+}
+
+enum NetworkKind {
+  // Nobody has chosen yet, so nothing may run.
+  NETWORK_KIND_UNSPECIFIED = 0;
+  // Only through the worker, which decides where to.
+  NETWORK_KIND_PROXY = 1;
+  // Like any program on the host, but apart from other sandboxes.
+  NETWORK_KIND_NORMAL = 2;
 }
 
 // Everything in the hello's list, sent again after it changes.
@@ -167,12 +184,14 @@ message Limits {
   optional uint32 storage_mb = 4;
 }
 
-// Where a machine's sandboxes may connect. Never the host or private networks.
+// How a machine's sandboxes connect. The rest only counts with the proxy, which never leads
+// to the host or private networks.
 message Network {
   // Anywhere on the internet, instead of only to the destinations.
   bool public = 1;
   // Such as "example.com", "*.example.com" or "example.com:8443".
   repeated string destinations = 2;
+  NetworkKind kind = 3;
 }
 
 message Sandbox {
@@ -262,6 +281,8 @@ message SandboxReport {
   SandboxUsage usage = 4;
   // The latest first.
   repeated Refused refused = 5;
+  // What it has now, or is just getting. Unspecified while it doesn't run.
+  NetworkKind network = 6;
 }
 
 // A connection that wasn't allowed.

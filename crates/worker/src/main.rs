@@ -403,6 +403,8 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             images: state.images,
             containers: about.containers,
             least_memory_mb: about.least_memory_mb,
+            networks: vec![v1::NetworkKind::Proxy.into()],
+            ..Default::default()
         });
     }
     all.sort_by(|a, b| a.label.cmp(&b.label));

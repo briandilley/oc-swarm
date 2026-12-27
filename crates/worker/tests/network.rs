@@ -8,7 +8,7 @@ use std::{net::IpAddr, time::Duration};
 
 use support::{Helper, TestSandboxes, no_agents};
 use swarm_protocol::v1::{
-    Machine, Network as Policy, Refused, Sandbox, Sandboxes, sandbox::Wanted,
+    Machine, Network as Policy, NetworkKind, Refused, Sandbox, Sandboxes, sandbox::Wanted,
 };
 use swarm_worker::{backend::Spec, keeper::Keeper, network::Network};
 use tokio::{
@@ -82,6 +82,7 @@ impl Home {
         let policy = Policy {
             public,
             destinations: destinations.iter().map(|&one| one.into()).collect(),
+            kind: NetworkKind::Proxy.into(),
         };
         self.keeper.want(Sandboxes {
             sandboxes: vec![sandbox],
