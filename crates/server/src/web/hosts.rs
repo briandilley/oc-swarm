@@ -11,12 +11,14 @@ use serde::Deserialize;
 use url::Url;
 use uuid::Uuid;
 
-use super::{Administrator, App, Reply, failed, problem};
+use super::{Administrator, App, Reply, failed, mistake_status, problem};
 use crate::{
+    access::{Access, Grant, Holder},
     hosts::{Hosts, Saved, System},
     identity::SignedIn,
     name::Name,
     pages,
+    people::People,
 };
 
 pub fn router() -> Router<App> {
@@ -26,7 +28,11 @@ pub fn router() -> Router<App> {
         .route("/hosts/{id}/remove", post(remove))
         .route("/hosts/{id}/code", post(create_code))
         .route("/hosts/{id}/machines", post(add_machine))
-        .route("/hosts/{id}/machines/{machine}", post(change_machine))
+        .route(
+            "/hosts/{id}/machines/{machine}",
+            get(show_machine).post(change_machine),
+        )
+        .route("/hosts/{id}/machines/{machine}/access", post(set_grant))
         .route(
             "/hosts/{id}/machines/{machine}/remove",
             post(remove_machine),
@@ -41,7 +47,7 @@ async fn list_page(hosts: &Hosts, by: &SignedIn, name: &str, mistake: Option<&st
     let all = hosts.list().await.map_err(failed)?;
     let machines = hosts.machines().await.map_err(failed)?;
     let page = pages::hosts::list(by, &all, &machines, name, mistake);
-    Ok((status(mistake), page).into_response())
+    Ok((mistake_status(mistake), page).into_response())
 }
 
 async fn show(
@@ -59,14 +65,7 @@ async fn host_page(hosts: &Hosts, by: &SignedIn, id: Uuid, mistake: Option<&str>
     let mut machines = hosts.machines().await.map_err(failed)?;
     machines.retain(|machine| machine.host_id == id);
     let page = pages::hosts::show(by, &host, &machines, mistake);
-    Ok((status(mistake), page).into_response())
-}
-
-fn status(mistake: Option<&str>) -> StatusCode {
-    match mistake {
-        Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        None => StatusCode::OK,
-    }
+    Ok((mistake_status(mistake), page).into_response())
 }
 
 fn to_host(id: Uuid) -> Response {
@@ -176,21 +175,91 @@ async fn add_machine(
     after(saved, &hosts, &by, id, "machine", &name).await
 }
 
-async fn change_machine(
-    State(hosts): State<Hosts>,
+async fn show_machine(
+    State(app): State<App>,
     Administrator(by): Administrator,
-    Path((id, machine)): Path<(Uuid, Uuid)>,
+    Path((host, machine)): Path<(Uuid, Uuid)>,
+) -> Reply {
+    machine_page(&app, &by, host, machine, None).await
+}
+
+async fn machine_page(
+    app: &App,
+    by: &SignedIn,
+    host: Uuid,
+    machine: Uuid,
+    mistake: Option<&str>,
+) -> Reply {
+    let host = app.hosts.get(host).await.map_err(failed)?;
+    let machine = app.hosts.machine(machine).await.map_err(failed)?;
+    let (Some(host), Some(machine)) = (host, machine) else {
+        return Ok(problem(StatusCode::NOT_FOUND));
+    };
+    let grants = app.access.grants(machine.id).await.map_err(failed)?;
+    let others = without_access(&app.people, &grants).await.map_err(failed)?;
+    let page = pages::hosts::machine(by, &host, &machine, &grants, &others, mistake);
+    Ok((mistake_status(mistake), page).into_response())
+}
+
+/// The people and groups who could still be given access.
+async fn without_access(people: &People, grants: &[Grant]) -> sqlx::Result<Vec<Grant>> {
+    let everyone = people.list().await?.into_iter().map(|person| Grant {
+        holder: Holder::Person(person.id),
+        name: person.username,
+    });
+    let groups = people.groups().await?.into_iter().map(|group| Grant {
+        holder: Holder::Group(group.id),
+        name: group.name,
+    });
+    let has = |holder| grants.iter().any(|grant| grant.holder == holder);
+    Ok(everyone
+        .chain(groups)
+        .filter(|one| !has(one.holder))
+        .collect())
+}
+
+async fn change_machine(
+    State(app): State<App>,
+    Administrator(by): Administrator,
+    Path((host, machine)): Path<(Uuid, Uuid)>,
     Form(form): Form<MachineForm>,
 ) -> Reply {
     let name = match Name::parse(&form.name) {
         Ok(name) => name,
-        Err(mistake) => return host_page(&hosts, &by, id, Some(&mistake)).await,
+        Err(mistake) => return machine_page(&app, &by, host, machine, Some(&mistake)).await,
     };
-    let saved = hosts
-        .change_machine(&by, machine, &name, form.system)
+    let changed = app.hosts.change_machine(&by, machine, &name, form.system);
+    match changed.await.map_err(failed)? {
+        Saved::Done => Ok(to_machine(host, machine)),
+        Saved::Missing => Ok(problem(StatusCode::NOT_FOUND)),
+        Saved::NameTaken => {
+            let mistake = format!("There is already a machine called {}.", name.as_str());
+            machine_page(&app, &by, host, machine, Some(&mistake)).await
+        }
+    }
+}
+
+fn to_machine(host: Uuid, machine: Uuid) -> Response {
+    Redirect::to(&format!("/hosts/{host}/machines/{machine}")).into_response()
+}
+
+#[derive(Deserialize)]
+struct GrantForm {
+    holder: Holder,
+    granted: bool,
+}
+
+async fn set_grant(
+    State(access): State<Access>,
+    Administrator(by): Administrator,
+    Path((host, machine)): Path<(Uuid, Uuid)>,
+    Form(form): Form<GrantForm>,
+) -> Reply {
+    access
+        .set_grant(&by, machine, form.holder, form.granted)
         .await
         .map_err(failed)?;
-    after(saved, &hosts, &by, id, "machine", &name).await
+    Ok(to_machine(host, machine))
 }
 
 async fn remove_machine(

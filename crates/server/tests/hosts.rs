@@ -262,7 +262,7 @@ async fn hosts_and_machines_are_managed_in_web_settings() {
     let response = alex.post(&machine, &taken).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let form = [("name", "Mac VMs"), ("system", "macos")];
-    assert_eq!(redirect(&alex.post(&machine, &form).await), page);
+    assert_eq!(redirect(&alex.post(&machine, &form).await), machine);
     alex.post(&format!("{machine}/remove"), &[]).await;
     let missing = alex.post(&machine, &form).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);

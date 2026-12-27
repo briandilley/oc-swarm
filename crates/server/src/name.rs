@@ -21,3 +21,12 @@ impl Name {
         &self.0
     }
 }
+
+/// Tells a name that is already in use from other database problems.
+pub fn name_taken<T>(result: sqlx::Result<T>) -> sqlx::Result<bool> {
+    match result {
+        Ok(_) => Ok(false),
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Ok(true),
+        Err(error) => Err(error),
+    }
+}

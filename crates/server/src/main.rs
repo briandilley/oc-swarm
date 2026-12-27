@@ -1,3 +1,4 @@
+mod access;
 mod audit;
 mod database;
 mod hosts;
@@ -5,6 +6,7 @@ mod identity;
 mod name;
 mod pages;
 mod password;
+mod people;
 mod settings;
 mod token;
 mod web;

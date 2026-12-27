@@ -1,8 +1,9 @@
 use maud::{Html, html};
 use url::Url;
 
-use super::{alert, moment, page};
+use super::{alert, moment, name_field, online, page};
 use crate::{
+    access::{Grant, Holder},
     hosts::{Host, Machine, System},
     identity::SignedIn,
     token::Token,
@@ -11,22 +12,13 @@ use crate::{
 fn status(host: &Host) -> Html {
     html! {
         @if host.online {
-            span.online { "Online" }
+            (online(true))
         } @else if host.outdated {
             span.offline { "Needs an update" }
         } @else if !host.joined {
             span.offline { "Not joined yet" }
         } @else {
-            span.offline { "Offline" }
-        }
-    }
-}
-
-fn name_field(name: &str) -> Html {
-    html! {
-        label {
-            "Name"
-            input name="name" value=(name) required maxlength="60" autocomplete="off";
+            (online(false))
         }
     }
 }
@@ -107,17 +99,16 @@ pub fn show(
 
         h2 { "Machines" }
         p { "Machines are what people pick to run their work, such as “Linux containers”." }
-        @for machine in machines {
-            @let there = format!("{here}/machines/{}", machine.id);
-            details {
-                summary { (machine.name) span.note { (machine.system.label()) } }
-                form.row method="post" action=(there) {
-                    (name_field(&machine.name))
-                    (system_field(machine.system))
-                    button { "Save" }
-                }
-                form method="post" action={ (there) "/remove" } {
-                    button.quiet { "Remove " (machine.name) }
+        @if !machines.is_empty() {
+            table {
+                thead { tr { th { "Machine" } th { "System" } } }
+                tbody {
+                    @for machine in machines {
+                        tr {
+                            td { a href={ (here) "/machines/" (machine.id) } { (machine.name) } }
+                            td { (machine.system.label()) }
+                        }
+                    }
                 }
             }
         }
@@ -156,6 +147,83 @@ pub fn show(
         }
     };
     page(&host.name, Some(signed_in), body)
+}
+
+pub fn machine(
+    signed_in: &SignedIn,
+    host: &Host,
+    machine: &Machine,
+    grants: &[Grant],
+    others: &[Grant],
+    problem: Option<&str>,
+) -> Html {
+    let here = format!("/hosts/{}/machines/{}", host.id, machine.id);
+    let label = |grant: &Grant| match grant.holder {
+        Holder::Person(_) => grant.name.clone(),
+        Holder::Group(_) => format!("Group {}", grant.name),
+    };
+    let body = html! {
+        (alert(problem))
+        dl {
+            dt { "Host" } dd { a href={ "/hosts/" (host.id) } { (host.name) } }
+            dt { "Status" } dd { (status(host)) }
+            dt { "System" } dd { (machine.system.label()) }
+        }
+
+        h2 { "Who can use it" }
+        @if grants.is_empty() {
+            p { "Nobody yet." }
+        } @else {
+            table {
+                tbody {
+                    @for grant in grants {
+                        tr {
+                            td { (label(grant)) }
+                            td.action {
+                                form method="post" action={ (here) "/access" } {
+                                    input type="hidden" name="holder" value=(grant.holder.key());
+                                    input type="hidden" name="granted" value="false";
+                                    button.quiet aria-label={ "Remove " (label(grant)) } { "Remove" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        @if !others.is_empty() {
+            form.row method="post" action={ (here) "/access" } {
+                input type="hidden" name="granted" value="true";
+                label {
+                    "Person or group"
+                    select name="holder" {
+                        @for other in others {
+                            option value=(other.holder.key()) { (label(other)) }
+                        }
+                    }
+                }
+                button { "Give access" }
+            }
+        }
+
+        h2 { "Settings" }
+        details {
+            summary { "Name and system" }
+            form.row method="post" action=(here) {
+                (name_field(&machine.name))
+                (system_field(machine.system))
+                button { "Save" }
+            }
+        }
+        details {
+            summary { "Remove" }
+            p { "Nobody will be able to use this machine." }
+            form method="post" action={ (here) "/remove" } {
+                button.quiet { "Remove " (machine.name) }
+            }
+        }
+    };
+    page(&machine.name, Some(signed_in), body)
 }
 
 pub fn code(signed_in: &SignedIn, host: &Host, code: &Token, server: &Url) -> Html {

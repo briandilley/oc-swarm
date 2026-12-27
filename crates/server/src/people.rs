@@ -1,0 +1,333 @@
+//! The people administrators invite, and the groups they belong to.
+
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    audit::{Action, Entry},
+    hosts::Saved,
+    identity::{SignedIn, lock_administrators},
+    name::{Name, name_taken},
+    token::Token,
+};
+
+#[derive(Clone)]
+pub struct People {
+    pool: PgPool,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Person {
+    pub id: Uuid,
+    pub username: String,
+    pub administrator: bool,
+    /// Has chosen a password.
+    pub active: bool,
+    pub link_expires_at: Option<OffsetDateTime>,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Group {
+    pub id: Uuid,
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+pub enum Changed {
+    Done,
+    Missing,
+    /// Nobody could manage the server afterward.
+    LastAdministrator,
+}
+
+const PERSON: &str = "SELECT u.id, username, administrator, password_hash IS NOT NULL AS active,
+        l.expires_at AS link_expires_at
+    FROM users u LEFT JOIN setup_links l ON l.user_id = u.id AND l.expires_at > now()";
+const GROUP: &str = "SELECT g.id, g.name,
+        array_remove(array_agg(u.username ORDER BY u.username), NULL) AS members
+    FROM groups g LEFT JOIN group_members m ON m.group_id = g.id
+        LEFT JOIN users u ON u.id = m.user_id";
+
+impl People {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn list(&self) -> sqlx::Result<Vec<Person>> {
+        let query = format!("{PERSON} ORDER BY username");
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    pub async fn get(&self, id: Uuid) -> sqlx::Result<Option<Person>> {
+        let query = format!("{PERSON} WHERE u.id = $1");
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Returns the new person's ID, or nothing if the username is taken. They
+    /// can't sign in until they use a link.
+    pub async fn add(&self, by: &SignedIn, username: &str) -> sqlx::Result<Option<Uuid>> {
+        let mut change = self.pool.begin().await?;
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO users (username, administrator) VALUES ($1, false)
+             ON CONFLICT DO NOTHING RETURNING id",
+        )
+        .bind(username)
+        .fetch_optional(&mut *change)
+        .await?;
+        if id.is_some() {
+            Entry::new(Action::PersonAdded)
+                .by(&by.username)
+                .about(username)
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(id)
+    }
+
+    /// Creates a private link where the person chooses a password, replacing any
+    /// earlier one. Their current password works until they do.
+    pub async fn create_link(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Token>> {
+        let mut change = self.pool.begin().await?;
+        let Some((username, _)) = lock_person(&mut change, id).await? else {
+            return Ok(None);
+        };
+        let link = Token::new();
+        sqlx::query(
+            "INSERT INTO setup_links (token_hash, expires_at, user_id)
+             VALUES ($1, now() + interval '3 days', $2)
+             ON CONFLICT (user_id) DO UPDATE
+             SET token_hash = excluded.token_hash, expires_at = excluded.expires_at",
+        )
+        .bind(link.hash())
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
+        Entry::new(Action::LinkCreated)
+            .by(&by.username)
+            .about(&username)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Some(link))
+    }
+
+    pub async fn cancel_link(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let username: Option<String> = sqlx::query_scalar(
+            "DELETE FROM setup_links l USING users u WHERE u.id = $1 AND l.user_id = u.id
+             RETURNING u.username",
+        )
+        .bind(id)
+        .fetch_optional(&mut *change)
+        .await?;
+        if let Some(username) = username {
+            Entry::new(Action::LinkCanceled)
+                .by(&by.username)
+                .about(&username)
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await
+    }
+
+    pub async fn set_administrator(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        administrator: bool,
+    ) -> sqlx::Result<Changed> {
+        let mut change = self.pool.begin().await?;
+        lock_administrators(&mut change).await?;
+        let Some((username, before)) = lock_person(&mut change, id).await? else {
+            return Ok(Changed::Missing);
+        };
+        if before == administrator {
+            return Ok(Changed::Done);
+        }
+        sqlx::query("UPDATE users SET administrator = $2 WHERE id = $1")
+            .bind(id)
+            .bind(administrator)
+            .execute(&mut *change)
+            .await?;
+        if !has_administrator(&mut change).await? {
+            return Ok(Changed::LastAdministrator);
+        }
+        let action = if administrator {
+            Action::AdministratorGiven
+        } else {
+            Action::AdministratorTaken
+        };
+        Entry::new(action)
+            .by(&by.username)
+            .about(&username)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Changed::Done)
+    }
+
+    /// Removes a person along with their sign-ins and access.
+    pub async fn remove(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Changed> {
+        let mut change = self.pool.begin().await?;
+        lock_administrators(&mut change).await?;
+        let Some((username, _)) = lock_person(&mut change, id).await? else {
+            return Ok(Changed::Missing);
+        };
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        if !has_administrator(&mut change).await? {
+            return Ok(Changed::LastAdministrator);
+        }
+        Entry::new(Action::PersonRemoved)
+            .by(&by.username)
+            .about(&username)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Changed::Done)
+    }
+
+    pub async fn groups(&self) -> sqlx::Result<Vec<Group>> {
+        let query = format!("{GROUP} GROUP BY g.id ORDER BY lower(g.name)");
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    pub async fn group(&self, id: Uuid) -> sqlx::Result<Option<Group>> {
+        let query = format!("{GROUP} WHERE g.id = $1 GROUP BY g.id");
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    pub async fn add_group(&self, by: &SignedIn, name: &Name) -> sqlx::Result<Option<Uuid>> {
+        let mut change = self.pool.begin().await?;
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO groups (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING id",
+        )
+        .bind(name.as_str())
+        .fetch_optional(&mut *change)
+        .await?;
+        if id.is_some() {
+            Entry::new(Action::GroupAdded)
+                .by(&by.username)
+                .about(name.as_str())
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn rename_group(&self, by: &SignedIn, id: Uuid, name: &Name) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(old) = lock_group(&mut change, id).await? else {
+            return Ok(Saved::Missing);
+        };
+        let renamed = sqlx::query("UPDATE groups SET name = $2 WHERE id = $1")
+            .bind(id)
+            .bind(name.as_str())
+            .execute(&mut *change)
+            .await;
+        if name_taken(renamed)? {
+            return Ok(Saved::NameTaken);
+        }
+        if old != name.as_str() {
+            Entry::new(Action::GroupRenamed)
+                .by(&by.username)
+                .about(name.as_str())
+                .detail(&format!("Was {old}"))
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(Saved::Done)
+    }
+
+    pub async fn remove_group(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_group(&mut change, id).await? else {
+            return Ok(());
+        };
+        sqlx::query("DELETE FROM groups WHERE id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        Entry::new(Action::GroupRemoved)
+            .by(&by.username)
+            .about(&name)
+            .record(&mut *change)
+            .await?;
+        change.commit().await
+    }
+
+    pub async fn set_member(
+        &self,
+        by: &SignedIn,
+        group: Uuid,
+        username: &str,
+        member: bool,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(group_name) = lock_group(&mut change, group).await? else {
+            return Ok(());
+        };
+        let query = if member {
+            "INSERT INTO group_members SELECT $1, id FROM users WHERE username = $2
+             ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM group_members USING users
+             WHERE group_id = $1 AND user_id = users.id AND username = $2"
+        };
+        let changed = sqlx::query(query)
+            .bind(group)
+            .bind(username)
+            .execute(&mut *change)
+            .await?;
+        if changed.rows_affected() == 1 {
+            let action = if member {
+                Action::MemberAdded
+            } else {
+                Action::MemberRemoved
+            };
+            Entry::new(action)
+                .by(&by.username)
+                .about(username)
+                .detail(&format!("Group {group_name}"))
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await
+    }
+}
+
+async fn lock_person(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<(String, bool)>> {
+    sqlx::query_as("SELECT username, administrator FROM users WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(change)
+        .await
+}
+
+async fn lock_group(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT name FROM groups WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(change)
+        .await
+}
+
+async fn has_administrator(change: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar(crate::identity::HAS_ADMINISTRATOR)
+        .fetch_one(change)
+        .await
+}

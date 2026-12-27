@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::{
     audit::{Action, Entry},
     identity::SignedIn,
-    name::Name,
+    name::{Name, name_taken},
     token::Token,
 };
 
@@ -135,6 +135,17 @@ impl Hosts {
             host.online = self.connected.has(id);
         }
         Ok(host)
+    }
+
+    pub async fn machine(&self, id: Uuid) -> sqlx::Result<Option<Machine>> {
+        sqlx::query_as("SELECT id, host_id, name, system FROM machines WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    pub fn is_online(&self, id: Uuid) -> bool {
+        self.connected.has(id)
     }
 
     pub async fn machines(&self) -> sqlx::Result<Vec<Machine>> {
@@ -440,14 +451,6 @@ async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Optio
         .bind(id)
         .fetch_optional(change)
         .await
-}
-
-fn name_taken<T>(result: sqlx::Result<T>) -> sqlx::Result<bool> {
-    match result {
-        Ok(_) => Ok(false),
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Ok(true),
-        Err(error) => Err(error),
-    }
 }
 
 fn signature_matches(hello: &WorkerHello, nonce: &[u8]) -> bool {

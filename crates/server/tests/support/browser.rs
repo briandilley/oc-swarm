@@ -84,6 +84,38 @@ pub fn setup_form<'a>(username: &'a str, password: &'a str) -> [(&'a str, &'a st
     ]
 }
 
+/// Has `administrator` invite someone and returns that person's own browser.
+pub async fn invite(server: &Server, administrator: &Browser, username: &str) -> Browser {
+    let page = redirect(
+        &administrator
+            .post("/people", &[("username", username)])
+            .await,
+    )
+    .to_owned();
+    let link = create_link(administrator, &page).await;
+    let browser = Browser::new(server, "");
+    let done = browser.post(&link, &setup_form(username, PASSWORD)).await;
+    assert_eq!(redirect(&done), "/");
+    browser
+}
+
+/// Creates a sign-in link and returns its path.
+pub async fn create_link(administrator: &Browser, person: &str) -> String {
+    let page = administrator.post(&format!("{person}/link"), &[]).await;
+    let page = page.text().await.unwrap();
+    let link = &page[page.find("/setup/").expect("no link shown")..];
+    link.split('<').next().unwrap().to_owned()
+}
+
+/// The address of an item listed on a page, found by its name.
+pub async fn find_link(browser: &Browser, page: &str, name: &str) -> String {
+    let text = browser.text(page).await;
+    let (_, text) = text.split_once("<main").unwrap();
+    let before = text.split(&format!("\">{name}</a>")).next().unwrap();
+    assert_ne!(before.len(), text.len(), "{page} doesn't list {name}");
+    before.rsplit("href=\"").next().unwrap().to_owned()
+}
+
 pub fn redirect(response: &Response) -> &str {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     response.headers()[header::LOCATION].to_str().unwrap()

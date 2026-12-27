@@ -63,6 +63,11 @@ impl TestDatabase {
             .unwrap();
     }
 
+    pub async fn count(&self, table: &str) -> String {
+        self.text(&format!("SELECT count(*)::text FROM {table}"))
+            .await
+    }
+
     pub async fn text(&self, sql: &str) -> String {
         let mut connection = PgConnection::connect(&self.url()).await.unwrap();
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))

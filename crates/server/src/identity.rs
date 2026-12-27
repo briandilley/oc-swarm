@@ -10,8 +10,7 @@ use crate::{
     token::Token,
 };
 
-const LOCK_SETUP: &str = "SELECT pg_advisory_xact_lock(7305)";
-const HAS_ADMINISTRATOR: &str =
+pub const HAS_ADMINISTRATOR: &str =
     "SELECT EXISTS (SELECT 1 FROM users WHERE administrator AND password_hash IS NOT NULL)";
 
 /// Returns the username in its stored form, or nothing if it breaks the rules.
@@ -34,7 +33,7 @@ pub struct Identity {
 #[derive(sqlx::FromRow)]
 pub struct SignedIn {
     pub id: Uuid,
-    user_id: Uuid,
+    pub user_id: Uuid,
     pub username: String,
     pub administrator: bool,
 }
@@ -45,6 +44,12 @@ pub struct SignInSummary {
     pub user_agent: String,
     pub created_at: OffsetDateTime,
     pub last_used_at: OffsetDateTime,
+}
+
+/// Who a private link is for.
+pub enum Invited {
+    FirstAdministrator,
+    Person(String),
 }
 
 pub enum SetUp {
@@ -74,8 +79,8 @@ impl Identity {
     /// Returns nothing if an administrator can already sign in.
     pub async fn offer_setup(&self) -> sqlx::Result<Option<Token>> {
         let mut change = self.pool.begin().await?;
-        sqlx::query(LOCK_SETUP).execute(&mut *change).await?;
-        sqlx::query("DELETE FROM setup_links")
+        lock_administrators(&mut change).await?;
+        sqlx::query("DELETE FROM setup_links WHERE user_id IS NULL")
             .execute(&mut *change)
             .await?;
         let set_up: bool = sqlx::query_scalar(HAS_ADMINISTRATOR)
@@ -83,7 +88,7 @@ impl Identity {
             .await?;
         let token = (!set_up).then(Token::new);
         if let Some(token) = &token {
-            sqlx::query("INSERT INTO setup_links VALUES ($1, now() + interval '1 hour')")
+            sqlx::query("INSERT INTO setup_links (token_hash, expires_at) VALUES ($1, now() + interval '1 hour')")
                 .bind(token.hash())
                 .execute(&mut *change)
                 .await?;
@@ -92,13 +97,58 @@ impl Identity {
         Ok(token)
     }
 
-    pub async fn setup_link_works(&self, link: &Token) -> sqlx::Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM setup_links WHERE token_hash = $1 AND expires_at > now())",
+    /// Returns nothing if the link is wrong, used or expired.
+    pub async fn invited(&self, link: &Token) -> sqlx::Result<Option<Invited>> {
+        let username: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT u.username FROM setup_links l LEFT JOIN users u ON u.id = l.user_id
+             WHERE token_hash = $1 AND expires_at > now()",
         )
         .bind(link.hash())
-        .fetch_one(&self.pool)
-        .await
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(username.map(|username| username.map_or(Invited::FirstAdministrator, Invited::Person)))
+    }
+
+    /// Uses up a person's link, sets their password and signs them in. Their
+    /// earlier sign-ins end. Returns nothing if the link no longer works.
+    pub async fn choose_password(
+        &self,
+        link: &Token,
+        password: Password,
+        user_agent: &str,
+    ) -> anyhow::Result<Option<Token>> {
+        let password_hash = password.hash().await?;
+        let mut change = self.pool.begin().await?;
+        let user: Option<(Uuid, String)> = sqlx::query_as(
+            "WITH used AS (
+                 DELETE FROM setup_links WHERE token_hash = $1 AND expires_at > now()
+                 RETURNING user_id
+             )
+             UPDATE users SET password_hash = $2 FROM used WHERE id = used.user_id
+             RETURNING id, username",
+        )
+        .bind(link.hash())
+        .bind(password_hash)
+        .fetch_optional(&mut *change)
+        .await?;
+        let Some((id, username)) = user else {
+            return Ok(None);
+        };
+        sqlx::query("DELETE FROM sign_ins WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        sqlx::query("DELETE FROM sign_in_attempts WHERE username = $1")
+            .bind(&username)
+            .execute(&mut *change)
+            .await?;
+        Entry::new(Action::PasswordChosen)
+            .by(&username)
+            .record(&mut *change)
+            .await?;
+        let token = start_sign_in(&mut change, id, &username, user_agent).await?;
+        change.commit().await?;
+        Ok(Some(token))
     }
 
     /// Uses up the link, creates the first administrator and signs them in.
@@ -109,16 +159,12 @@ impl Identity {
         password: Password,
         user_agent: &str,
     ) -> anyhow::Result<SetUp> {
-        // Checked again below. This keeps strangers from making us hash passwords.
-        if !self.setup_link_works(link).await? {
-            return Ok(SetUp::LinkInvalid);
-        }
         let password_hash = password.hash().await?;
 
         let mut change = self.pool.begin().await?;
-        sqlx::query(LOCK_SETUP).execute(&mut *change).await?;
+        lock_administrators(&mut change).await?;
         let used =
-            sqlx::query("DELETE FROM setup_links WHERE token_hash = $1 AND expires_at > now()")
+            sqlx::query("DELETE FROM setup_links WHERE token_hash = $1 AND expires_at > now() AND user_id IS NULL")
                 .bind(link.hash())
                 .execute(&mut *change)
                 .await?;
@@ -268,6 +314,14 @@ impl Identity {
         }
         change.commit().await
     }
+}
+
+/// Changes to who is an administrator take turns, so that the last one stays.
+pub async fn lock_administrators(change: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(7305)")
+        .execute(change)
+        .await?;
+    Ok(())
 }
 
 async fn start_sign_in(

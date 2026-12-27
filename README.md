@@ -2,9 +2,9 @@
 
 Run coding agents on machines you control from one [OpenCode](https://opencode.ai/) client.
 
-**Status: early development.** You can start the central server, set up an
-administrator, and join hosts and define their machines. It can't run agents
-yet, and there is no plugin.
+**Status: early development.** You can start the central server, invite
+people, join hosts and choose who may use each machine. It can't run agents yet,
+and there is no plugin.
 
 ## How it would work
 

@@ -5,80 +5,53 @@ use time::OffsetDateTime;
 
 pub const PAGE_SIZE: i64 = 100;
 
-#[derive(Clone, Copy)]
-pub enum Action {
-    InstallationSetUp,
-    SignedIn,
-    SignInFailed,
-    SignedOut,
-    SignInEnded,
-    HostAdded,
-    HostRenamed,
-    HostRemoved,
-    HostCodeCreated,
-    HostJoined,
-    HostRefused,
-    MachineAdded,
-    MachineChanged,
-    MachineRemoved,
+macro_rules! actions {
+    ($($name:ident $key:literal $label:literal)*) => {
+        #[derive(Clone, Copy)]
+        pub enum Action { $($name),* }
+
+        impl Action {
+            fn key(self) -> &'static str {
+                match self { $(Self::$name => $key),* }
+            }
+        }
+
+        fn label(key: &str) -> Option<&'static str> {
+            match key { $($key => Some($label),)* _ => None }
+        }
+    };
 }
 
-impl Action {
-    const ALL: [Self; 14] = [
-        Self::InstallationSetUp,
-        Self::SignedIn,
-        Self::SignInFailed,
-        Self::SignedOut,
-        Self::SignInEnded,
-        Self::HostAdded,
-        Self::HostRenamed,
-        Self::HostRemoved,
-        Self::HostCodeCreated,
-        Self::HostJoined,
-        Self::HostRefused,
-        Self::MachineAdded,
-        Self::MachineChanged,
-        Self::MachineRemoved,
-    ];
-
-    /// The stored name. Changing one orphans existing entries.
-    fn key(self) -> &'static str {
-        match self {
-            Self::InstallationSetUp => "installation.set_up",
-            Self::SignedIn => "sign_in.started",
-            Self::SignInFailed => "sign_in.failed",
-            Self::SignedOut => "sign_in.signed_out",
-            Self::SignInEnded => "sign_in.ended",
-            Self::HostAdded => "host.added",
-            Self::HostRenamed => "host.renamed",
-            Self::HostRemoved => "host.removed",
-            Self::HostCodeCreated => "host.code_created",
-            Self::HostJoined => "host.joined",
-            Self::HostRefused => "host.refused",
-            Self::MachineAdded => "machine.added",
-            Self::MachineChanged => "machine.changed",
-            Self::MachineRemoved => "machine.removed",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::InstallationSetUp => "Set up the server",
-            Self::SignedIn => "Signed in",
-            Self::SignInFailed => "Failed to sign in",
-            Self::SignedOut => "Signed out",
-            Self::SignInEnded => "Signed out another browser",
-            Self::HostAdded => "Added a host",
-            Self::HostRenamed => "Renamed a host",
-            Self::HostRemoved => "Removed a host",
-            Self::HostCodeCreated => "Created a code for a host",
-            Self::HostJoined => "Host joined",
-            Self::HostRefused => "Host refused",
-            Self::MachineAdded => "Added a machine",
-            Self::MachineChanged => "Changed a machine",
-            Self::MachineRemoved => "Removed a machine",
-        }
-    }
+// The stored name comes first. Changing one orphans existing entries.
+actions! {
+    InstallationSetUp "installation.set_up" "Set up the server"
+    SignedIn "sign_in.started" "Signed in"
+    SignInFailed "sign_in.failed" "Failed to sign in"
+    SignedOut "sign_in.signed_out" "Signed out"
+    SignInEnded "sign_in.ended" "Signed out another browser"
+    HostAdded "host.added" "Added a host"
+    HostRenamed "host.renamed" "Renamed a host"
+    HostRemoved "host.removed" "Removed a host"
+    HostCodeCreated "host.code_created" "Created a code for a host"
+    HostJoined "host.joined" "Host joined"
+    HostRefused "host.refused" "Host refused"
+    MachineAdded "machine.added" "Added a machine"
+    MachineChanged "machine.changed" "Changed a machine"
+    MachineRemoved "machine.removed" "Removed a machine"
+    PersonAdded "person.added" "Added a person"
+    PersonRemoved "person.removed" "Removed a person"
+    LinkCreated "person.link_created" "Created a sign-in link"
+    LinkCanceled "person.link_canceled" "Canceled a sign-in link"
+    PasswordChosen "person.password_chosen" "Chose a password"
+    AdministratorGiven "administrator.given" "Made someone an administrator"
+    AdministratorTaken "administrator.taken" "Removed an administrator role"
+    GroupAdded "group.added" "Added a group"
+    GroupRenamed "group.renamed" "Renamed a group"
+    GroupRemoved "group.removed" "Removed a group"
+    MemberAdded "group.member_added" "Added someone to a group"
+    MemberRemoved "group.member_removed" "Removed someone from a group"
+    RunnerGiven "runner.given" "Gave access to a machine"
+    RunnerTaken "runner.taken" "Removed access to a machine"
 }
 
 #[derive(sqlx::FromRow)]
@@ -93,10 +66,7 @@ pub struct Event {
 
 impl Event {
     pub fn label(&self) -> &str {
-        Action::ALL
-            .into_iter()
-            .find(|action| action.key() == self.action)
-            .map_or(self.action.as_str(), |action| action.label())
+        label(&self.action).unwrap_or(&self.action)
     }
 }
 

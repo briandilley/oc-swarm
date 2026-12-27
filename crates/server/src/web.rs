@@ -1,9 +1,11 @@
 //! Turns browser requests into calls to the other modules.
 
 mod hosts;
+pub mod machines;
+mod people;
 
 use axum::{
-    Form, Router,
+    Form, Json, Router,
     extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
     middleware::{self, Next},
@@ -17,12 +19,14 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
+    access::Access,
     audit,
     database::Database,
     hosts::Hosts,
-    identity::{Attempt, Identity, SetUp, SignedIn, parse_username},
+    identity::{Attempt, Identity, Invited, SetUp, SignedIn, parse_username},
     pages,
     password::Password,
+    people::People,
     token::Token,
     worker,
 };
@@ -32,6 +36,8 @@ const LONGEST_FORM: usize = 16 * 1024;
 #[derive(Clone, FromRef)]
 struct App {
     database: Database,
+    access: Access,
+    people: People,
     hosts: Hosts,
     url: Url,
     identity: Identity,
@@ -40,6 +46,8 @@ struct App {
 
 pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) -> Router {
     let app = App {
+        access: Access::new(database.pool.clone()),
+        people: People::new(database.pool.clone()),
         database,
         identity,
         hosts,
@@ -49,7 +57,6 @@ pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) ->
         url,
     };
     Router::new()
-        .route("/", get(home))
         .route("/setup/{link}", get(setup_form).post(set_up))
         .route("/sign-in", get(sign_in_form).post(sign_in))
         .route("/sign-out", post(sign_out))
@@ -57,6 +64,8 @@ pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) ->
         .route("/sign-ins/{id}/end", post(end_sign_in))
         .route("/audit", get(audit_log))
         .merge(hosts::router())
+        .merge(machines::router())
+        .merge(people::router())
         .route(WORKER_PATH, get(worker::connect))
         .fallback(async || problem(StatusCode::NOT_FOUND))
         .layer(DefaultBodyLimit::max(LONGEST_FORM))
@@ -169,17 +178,35 @@ impl Cookies {
     }
 }
 
+async fn who(parts: &Parts, app: &App) -> sqlx::Result<Option<SignedIn>> {
+    let jar = CookieJar::from_headers(&parts.headers);
+    match app.cookies.token(&jar) {
+        Some(token) => app.identity.signed_in(&token).await,
+        None => Ok(None),
+    }
+}
+
 /// Anyone who isn't signed in is sent to the sign-in page.
 impl FromRequestParts<App> for SignedIn {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        let jar = CookieJar::from_headers(&parts.headers);
-        let signed_in = match app.cookies.token(&jar) {
-            Some(token) => app.identity.signed_in(&token).await.map_err(failed)?,
-            None => None,
-        };
+        let signed_in = who(parts, app).await.map_err(failed)?;
         signed_in.ok_or_else(|| Redirect::to("/sign-in").into_response())
+    }
+}
+
+/// The person behind an API request, which gets a status instead of a page.
+struct ApiUser(SignedIn);
+
+impl FromRequestParts<App> for ApiUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
+        let signed_in = who(parts, app).await.map_err(api_failed)?;
+        signed_in
+            .map(Self)
+            .ok_or_else(|| api_problem(StatusCode::UNAUTHORIZED))
     }
 }
 
@@ -199,6 +226,7 @@ impl FromRequestParts<App> for Administrator {
 }
 
 type Reply = Result<Response, Response>;
+type ApiReply = Result<Response, Response>;
 
 fn problem(status: StatusCode) -> Response {
     (status, pages::problem(status)).into_response()
@@ -209,6 +237,20 @@ fn failed(error: impl Into<anyhow::Error>) -> Response {
     problem(StatusCode::SERVICE_UNAVAILABLE)
 }
 
+fn api_problem(status: StatusCode) -> Response {
+    let error = match status {
+        StatusCode::UNAUTHORIZED => "sign in first",
+        StatusCode::NOT_FOUND => "not found",
+        _ => "the server can't do that right now",
+    };
+    (status, Json(serde_json::json!({ "error": error }))).into_response()
+}
+
+fn api_failed(error: impl Into<anyhow::Error>) -> Response {
+    tracing::error!(error = format!("{:#}", error.into()), "request failed");
+    api_problem(StatusCode::SERVICE_UNAVAILABLE)
+}
+
 fn user_agent(headers: &HeaderMap) -> String {
     let text = headers
         .get(header::USER_AGENT)
@@ -217,20 +259,40 @@ fn user_agent(headers: &HeaderMap) -> String {
     text.chars().take(300).collect()
 }
 
-async fn home(signed_in: SignedIn) -> Response {
-    pages::home(&signed_in).into_response()
+const USERNAME_RULES: &str =
+    "Start the username with a letter, and use only letters, numbers and hyphens, up to 32.";
+
+/// The status for a page that may be explaining a mistake.
+fn mistake_status(mistake: Option<&str>) -> StatusCode {
+    match mistake {
+        Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        None => StatusCode::OK,
+    }
+}
+
+fn link_invalid() -> Response {
+    (StatusCode::NOT_FOUND, pages::setup_link_invalid()).into_response()
+}
+
+fn setup_page(invited: &Invited, username: &str, mistake: Option<&str>) -> Response {
+    let page = match invited {
+        Invited::FirstAdministrator => pages::setup(username, mistake),
+        Invited::Person(username) => pages::choose_password(username, mistake),
+    };
+    (mistake_status(mistake), page).into_response()
 }
 
 async fn setup_form(State(identity): State<Identity>, Path(link): Path<String>) -> Reply {
-    let link = Token::received(&link);
-    if !identity.setup_link_works(&link).await.map_err(failed)? {
-        return Ok((StatusCode::NOT_FOUND, pages::setup_link_invalid()).into_response());
-    }
-    Ok(pages::setup("", None).into_response())
+    let invited = identity.invited(&Token::received(&link)).await;
+    Ok(match invited.map_err(failed)? {
+        Some(invited) => setup_page(&invited, "", None),
+        None => link_invalid(),
+    })
 }
 
 #[derive(Deserialize)]
 struct SetUpForm {
+    /// Only the first administrator chooses one.
     username: String,
     password: Password,
     repeated: Password,
@@ -244,40 +306,43 @@ async fn set_up(
     headers: HeaderMap,
     Form(form): Form<SetUpForm>,
 ) -> Reply {
-    let retry = |problem: &str| {
-        let page = pages::setup(&form.username, Some(problem));
-        Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
+    let link = Token::received(&link);
+    // Checked again later. This keeps strangers from making us hash passwords.
+    let Some(invited) = identity.invited(&link).await.map_err(failed)? else {
+        return Ok(link_invalid());
     };
-    let Some(username) = parse_username(&form.username) else {
-        return retry(
-            "Start the username with a letter, and use only letters, numbers and hyphens, up to 32.",
-        );
-    };
-    if let Some(problem) = form.password.problem() {
-        return retry(&problem);
+    let retry = |mistake: &str| Ok(setup_page(&invited, &form.username, Some(mistake)));
+    if let Some(mistake) = form.password.problem() {
+        return retry(&mistake);
     }
     if !form.password.is_same(&form.repeated) {
         return retry("The two passwords don't match.");
     }
-    let done = identity
-        .set_up(
-            &Token::received(&link),
-            &username,
-            form.password,
-            &user_agent(&headers),
-        )
-        .await
-        .map_err(failed)?;
-    match done {
-        SetUp::Done(token) => Ok(cookies.signed_in(jar, &token)),
-        SetUp::LinkInvalid => {
-            Ok((StatusCode::NOT_FOUND, pages::setup_link_invalid()).into_response())
+    let user_agent = user_agent(&headers);
+    let token = match invited {
+        Invited::Person(_) => identity
+            .choose_password(&link, form.password, &user_agent)
+            .await
+            .map_err(failed)?,
+        Invited::FirstAdministrator => {
+            let Some(username) = parse_username(&form.username) else {
+                return retry(USERNAME_RULES);
+            };
+            match identity
+                .set_up(&link, &username, form.password, &user_agent)
+                .await
+                .map_err(failed)?
+            {
+                SetUp::Done(token) => Some(token),
+                SetUp::LinkInvalid => None,
+                SetUp::UsernameTaken => return retry("That username is taken."),
+            }
         }
-        SetUp::UsernameTaken => {
-            let page = pages::setup(&username, Some("That username is taken."));
-            Ok((StatusCode::CONFLICT, page).into_response())
-        }
-    }
+    };
+    Ok(match token {
+        Some(token) => cookies.signed_in(jar, &token),
+        None => link_invalid(),
+    })
 }
 
 async fn sign_in_form(State(identity): State<Identity>) -> Reply {

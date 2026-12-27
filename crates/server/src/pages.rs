@@ -1,6 +1,8 @@
 //! The HTML people see. Maud escapes every value.
 
 pub mod hosts;
+pub mod machines;
+pub mod people;
 
 use axum::http::StatusCode;
 use maud::{DOCTYPE, Html, html};
@@ -28,14 +30,15 @@ fn page(title: &str, signed_in: Option<&SignedIn>, body: Html) -> Html {
                     a.brand href="/" { "OpenCode Swarm" }
                     @if let Some(signed_in) = signed_in {
                         nav {
-                            a href="/sign-ins" { "Sign-ins" }
+                            a href="/" { "Machines" }
                             @if signed_in.administrator {
                                 a href="/hosts" { "Hosts" }
+                                a href="/people" { "People" }
                                 a href="/audit" { "Audit log" }
                             }
                         }
                         form.account method="post" action="/sign-out" {
-                            span { (signed_in.username) }
+                            a href="/sign-ins" { (signed_in.username) }
                             button.quiet { "Sign out" }
                         }
                     }
@@ -90,18 +93,19 @@ pub fn needs_https() -> Html {
     page("This address isn't secure", None, body)
 }
 
-pub fn home(signed_in: &SignedIn) -> Html {
-    page(
-        &format!("Hello, {}", signed_in.username),
-        Some(signed_in),
-        html! {
-            @if signed_in.administrator {
-                p { a href="/hosts" { "Manage hosts and their machines" } }
-            } @else {
-                p { "You don't have access to any machines yet." }
-            }
-        },
-    )
+fn online(online: bool) -> Html {
+    html! {
+        @if online { span.online { "Online" } } @else { span.offline { "Offline" } }
+    }
+}
+
+fn name_field(name: &str) -> Html {
+    html! {
+        label {
+            "Name"
+            input name="name" value=(name) required maxlength="60" autocomplete="off";
+        }
+    }
 }
 
 pub fn setup(username: &str, problem: Option<&str>) -> Html {
@@ -114,28 +118,48 @@ pub fn setup(username: &str, problem: Option<&str>) -> Html {
                 input name="username" value=(username) required maxlength="32"
                     autocomplete="username" autocapitalize="none" spellcheck="false" autofocus;
             }
-            label {
-                "Password"
-                input name="password" type="password" required minlength=(password::MIN_CHARACTERS)
-                    autocomplete="new-password";
-                small { "At least " (password::MIN_CHARACTERS) " characters" }
-            }
-            label {
-                "Repeat password"
-                input name="repeated" type="password" required autocomplete="new-password";
-            }
+            (new_password())
             button { "Create administrator" }
         }
     };
     page("Set up this server", None, body)
 }
 
+pub fn choose_password(username: &str, problem: Option<&str>) -> Html {
+    let body = html! {
+        p { "Choose a password for signing in as " strong { (username) } "." }
+        (alert(problem))
+        form.stack method="post" {
+            // Lets password managers save the username too.
+            input type="hidden" name="username" value=(username) autocomplete="username";
+            (new_password())
+            button { "Save and sign in" }
+        }
+    };
+    page("Choose a password", None, body)
+}
+
+fn new_password() -> Html {
+    html! {
+        label {
+            "Password"
+            input name="password" type="password" required minlength=(password::MIN_CHARACTERS)
+                autocomplete="new-password";
+            small { "At least " (password::MIN_CHARACTERS) " characters" }
+        }
+        label {
+            "Repeat password"
+            input name="repeated" type="password" required autocomplete="new-password";
+        }
+    }
+}
+
 pub fn setup_link_invalid() -> Html {
     let body = html! {
-        p { "Each link works once, for one hour." }
+        p { "Each link works once, and only for a limited time." }
         p {
-            "If this server isn't set up yet, restart it to print a new link. Otherwise, "
-            a href="/sign-in" { "sign in" } "."
+            "If you've already used it, " a href="/sign-in" { "sign in" } ". Otherwise, ask an "
+            "administrator for a new one. If this server isn't set up yet, restart it to print one."
         }
     };
     page("This setup link doesn't work", None, body)
