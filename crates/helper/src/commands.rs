@@ -209,7 +209,7 @@ async fn pass_input(from: &mut ReadHalf<Stream>, input: Option<Sender>) -> Stop 
 /// out of memory. Without this, it could end the helper, and with it all other commands,
 /// because what many new files take up belongs to no process. A process passes this on to those
 /// it starts. It can also undo it, but only harms its own sandbox with that.
-fn sooner<T>(start: impl FnOnce() -> T) -> T {
+pub fn sooner<T>(start: impl FnOnce() -> T) -> T {
     const PLACE: &str = "/proc/self/oom_score_adj";
     let own = fs::read_to_string(PLACE).unwrap_or_default();
     let own: i32 = own.trim().parse().unwrap_or_default();

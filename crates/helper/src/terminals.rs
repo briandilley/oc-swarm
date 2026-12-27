@@ -48,7 +48,9 @@ use tokio::{
 
 use crate::{
     DONE, Replies, Stop,
-    commands::{GRACE, code, descendants, end_descendants, receive_file, send_file, start_in},
+    commands::{
+        GRACE, code, descendants, end_descendants, receive_file, send_file, sooner, start_in,
+    },
     kept::Kept,
 };
 
@@ -646,13 +648,14 @@ pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
     };
     // Only this program can make the terminal its own, so it starts first and then
     // becomes the shell.
-    let shell = std::process::Command::new("/proc/self/exe")
+    let mut shell = std::process::Command::new("/proc/self/exe");
+    shell
         .arg(ENTER)
         .args(command)
         .stdin(screen.try_clone()?)
         .stdout(screen.try_clone()?)
-        .stderr(screen)
-        .spawn()?;
+        .stderr(screen);
+    let shell = sooner(|| shell.spawn())?;
     let shell = Pid::from_child(&shell);
     let mut byte = [0];
     'runs: loop {

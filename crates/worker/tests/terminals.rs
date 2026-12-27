@@ -248,6 +248,7 @@ in_both! {
     endless_output_waits_for_its_page
     only_so_many_and_only_for_their_sign_in
     everything_ends_with_the_helper
+    running_out_of_memory_ends_only_what_used_it
 }
 
 async fn programs_find_a_real_terminal(sandbox: Sandbox) {
@@ -567,4 +568,29 @@ async fn everything_ends_with_the_helper(mut sandbox: Sandbox) {
     sandbox.helper = Helper::connect(host, &sandbox.id).await;
     sandbox.wait_until_sleeping("").await;
     assert!(sandbox.list().await.is_empty());
+}
+
+async fn running_out_of_memory_ends_only_what_used_it(sandbox: Sandbox) {
+    let mut page = sandbox.start("one").await;
+    // Linux ends any of these before the helper and the supervisors.
+    let score = "cat /proc/self/oom_score_adj";
+    let (command, ..) = sandbox.helper.shell(score).await;
+    assert_eq!(page.run(score).await, format!("{command}/workspace $ "));
+    let supervisor = page.run("cat /proc/$PPID/oom_score_adj").await;
+    let own = |score: &str| -> i32 { score.lines().next().unwrap().parse().unwrap() };
+    assert_eq!(own(&command) - own(&supervisor), 200);
+
+    // `tail` keeps a line without an end in its memory.
+    page.type_in("x=here; sleep 1000 &\r").await;
+    page.until("$ ").await;
+    let (_, errors, code) = sandbox.helper.shell("tail /dev/zero").await;
+    assert!(errors.contains("ran out of memory"), "{errors}");
+    assert_eq!(code, 137);
+    assert!(page.run("echo $x").await.starts_with("here\n"));
+    // Nor does one in the terminal end its shell, or what else runs there.
+    page.type_in("tail /dev/zero; echo code $?\r").await;
+    page.until("code 137").await;
+    page.until("$ ").await;
+    assert!(page.run("echo $x").await.starts_with("here\n"));
+    assert_eq!(sandbox.sleeping().await, "1000 ");
 }
