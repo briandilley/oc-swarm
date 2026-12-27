@@ -18,6 +18,7 @@ import {
   Setting,
   When,
 } from "../parts"
+import { UsageOfPerson } from "./usage"
 
 function PersonStatus({ person }: { person: Person }) {
   if (person.active)
@@ -54,9 +55,14 @@ export function People() {
     <Page
       title="People"
       action={
-        <Button onClick={() => add("Add a person", "Username", "Add person", "/people", (username) => ({ username }))}>
-          Add person
-        </Button>
+        <Group gap="xs">
+          <Button component={Link} to="/people/usage" variant="default">
+            What agents use
+          </Button>
+          <Button onClick={() => add("Add a person", "Username", "Add person", "/people", (username) => ({ username }))}>
+            Add person
+          </Button>
+        </Group>
       }
     >
       <Loaded query={people}>
@@ -170,6 +176,7 @@ function PersonDetails({ person }: { person: Person }) {
           ],
         ]}
       />
+      <UsageOfPerson id={person.id} />
       <Section title="Settings">
         <Setting title="Sign-in link" about={aboutLink}>
           <Group gap="xs">

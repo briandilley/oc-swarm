@@ -1,6 +1,7 @@
 import { Anchor, AppShell, Burger, Center, Group, Loader, Menu, NavLink, Text, UnstyledButton } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import {
+  IconChartBar,
   IconChevronDown,
   IconDevices,
   IconHistory,
@@ -25,6 +26,7 @@ import { GroupPage, People, PersonPage } from "./pages/people"
 import { SandboxPage } from "./pages/sandbox"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
+import { Usage, UsageOfEveryone } from "./pages/usage"
 
 export function App() {
   const status = useApi<Status>("/status", 60)
@@ -51,6 +53,7 @@ export function App() {
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/sessions/new" element={<NewSession />} />
         <Route path="/sessions/:id" element={<SessionPage />} />
+        <Route path="/usage" element={<Usage />} />
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/sign-ins" element={<SignIns />} />
         <Route path="/device" element={<ConnectDevice />} />
@@ -60,6 +63,7 @@ export function App() {
             <Route path="/hosts/:id" element={<HostPage />} />
             <Route path="/hosts/:host/machines/:id" element={<MachineSettingsPage />} />
             <Route path="/people" element={<People />} />
+            <Route path="/people/usage" element={<UsageOfEveryone />} />
             <Route path="/people/:id" element={<PersonPage />} />
             <Route path="/groups/:id" element={<GroupPage />} />
             <Route path="/audit" element={<AuditLog />} />
@@ -75,6 +79,7 @@ export function App() {
 const LINKS = [
   { to: "/", label: "Machines", icon: IconStack2 },
   { to: "/sessions", label: "Sessions", icon: IconMessages },
+  { to: "/usage", label: "Usage", icon: IconChartBar },
   { to: "/hosts", label: "Hosts", icon: IconServer, administrator: true },
   { to: "/people", label: "People", icon: IconUsers, administrator: true },
   { to: "/audit", label: "Audit log", icon: IconHistory, administrator: true },

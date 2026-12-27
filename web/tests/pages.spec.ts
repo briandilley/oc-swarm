@@ -135,7 +135,7 @@ test("Alex invites Riley and gives a group access", async () => {
   await expect(riley.getByText("You'll sign in as riley.")).toBeVisible()
   await choosePassword(riley, "Save and sign in")
   await expect(riley.getByText("Ask an administrator to add you to one.")).toBeVisible()
-  await expect(riley.getByRole("navigation").getByRole("link")).toHaveText(["Machines", "Sessions"])
+  await expect(riley.getByRole("navigation").getByRole("link")).toHaveText(["Machines", "Sessions", "Usage"])
 
   await go(alex, "People")
   await press(alex, "Add group")
@@ -1019,6 +1019,53 @@ test("the page for connecting a device waits until Riley signs in", async ({ bro
   await phone.context().close()
 })
 
+test("Riley sees exactly what administrators see about their usage", async () => {
+  swarm.database(
+    `INSERT INTO usage (user_id, day, connection_id, provider, model, answers, unfinished, input, output, reasoning,
+         cache_read, cache_write, cost, unpriced)
+     SELECT id, now()::date - ago, gen_random_uuid(), provider, model, 1, 0, 40000 * (ago % 7), 900, 100, 2000, 0, cost, cost IS NULL
+     FROM users, generate_series(0, 40) ago, (VALUES ('openrouter', 'anthropic/claude-sonnet-4.5', 0.25),
+         ('compatible', 'a-model-of-their-own', NULL)) AS one (provider, model, cost)
+     WHERE username = 'riley'`,
+  )
+  await go(riley, "Usage")
+  await heading(riley, "Usage")
+  const own = riley.getByRole("region", { name: "What administrators see about you" })
+  await go(alex, "People")
+  await alex.getByRole("link", { name: "What agents use" }).click()
+  await heading(alex, "What agents use")
+  await alex.screenshot({ path: "test-results/usage-everyone.png" })
+  await alex.getByRole("row", { name: /^riley/ }).getByRole("link").click()
+  const theirs = alex.getByRole("region", { name: "What their agents used" })
+  const table = (region: Locator, name: string) => region.getByRole("group", { name })
+  await expect(table(own, "By day").getByRole("row")).toHaveCount(61)
+  for (const name of ["By model", "By day"])
+    expect(await table(own, name).innerText()).toBe(await table(theirs, name).innerText())
+  await expect(theirs).toContainText("Other service")
+  await expect(theirs).not.toContainText("a-model-of-their-own")
+  await expect(own).toContainText("an estimated $7.50, without models that have no known price")
+
+  // The chart is one bar for each day, and all that it shows is also there as text.
+  const chart = own.getByRole("img")
+  await expect(chart).toHaveAccessibleName(/^Tokens for each day from .* The most were 486K on /)
+  await expect(chart.locator("[title]")).toHaveCount(30)
+
+  // With only the keyboard.
+  await riley.getByRole("radio", { name: "30 days" }).focus()
+  await riley.keyboard.press("ArrowLeft")
+  await expect(table(own, "By day").getByRole("row")).toHaveCount(15)
+  await expect(chart.locator("[title]")).toHaveCount(7)
+  await riley.screenshot({ path: "test-results/usage.png", fullPage: true })
+  await alex.screenshot({ path: "test-results/usage-of-person.png", fullPage: true })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.screenshot({ path: "test-results/usage-phone.png", fullPage: true })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await alex.goto("/hosts")
+  await alex.getByRole("link", { name: "Home server" }).click()
+  await alex.getByRole("link", { name: "Linux containers" }).click()
+})
+
 test("draining shows to users, and removing asks first", async () => {
   await riley.goto("/")
   await press(alex, "Start draining")
@@ -1050,7 +1097,7 @@ test("Alex can't remove the only administrator", async () => {
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/sessions", "/sessions/new", "/hosts", "/people", "/audit", "/ai", "/sign-ins", "/device"]
+  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/sign-ins", "/device"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })

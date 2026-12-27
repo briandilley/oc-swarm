@@ -132,6 +132,22 @@ export type Person = {
   active: boolean
   linkExpiresAt: string | null
 }
+/** What agents used. Costs are estimates in US dollars. */
+export type Used = {
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+  /** Missing without any known price. */
+  cost: number | null
+  /** Whether some of it has no known price, so the cost leaves that out. */
+  unpriced: boolean
+}
+export type UsageDay = { day: string; service: string; model: string | null } & Used
+/** What administrators see about one person, up to yesterday. */
+export type UsageTotals = { from: string; to: string; timeZone: string; days: UsageDay[] }
+export type PersonUsage = { id: string; username: string } & Used
 export type Group = { id: string; name: string; members: { id: string; username: string }[] }
 export type SignIn = {
   id: string
