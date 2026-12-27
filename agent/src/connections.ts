@@ -26,7 +26,11 @@ const LOGIN = /sk-ant-[\w-]{8,}/g
 /** Services without keys accept any word, and removing that would damage ordinary texts. */
 const SHORTEST_SECRET = 8
 
-const name = (id: string) => `ai-${id}`
+const PREFIX = "ai-"
+const name = (id: string) => PREFIX + id
+/** The server's ID of a connection, if it is one. */
+export const connectionOf = (providerID: string) =>
+  providerID.startsWith(PREFIX) ? providerID.slice(PREFIX.length) : undefined
 
 export const model = (connection: string, id: string) =>
   Model.Ref.make({ providerID: Provider.ID.make(name(connection)), id: Model.ID.make(id) })

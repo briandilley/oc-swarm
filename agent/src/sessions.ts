@@ -16,6 +16,7 @@ import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from
 import type { Interrupted } from "./interrupted"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
+import type { Counted, Portion, Usage } from "./usage"
 import { type Writes, Writing } from "./writing"
 
 export type Prompt = Place & {
@@ -67,6 +68,8 @@ export type Line =
   | { session: string; type: "helping"; helping: boolean }
   /** This daemon started again while the agent worked, and ended that. */
   | { session: string; type: "restarted" }
+  /** The server should ask what this session used since. */
+  | { session: string; type: "used" }
   /** This daemon knows how the workspace started, so the first prompt can come now. */
   | { session: string; type: "copied" }
 
@@ -103,6 +106,7 @@ export class Sessions {
     private readonly guidances: Guidances,
     private readonly interrupted: Interrupted,
     private readonly claude: Claude,
+    private readonly used: Usage,
     private readonly redact: (text: string) => string,
     private readonly say: (message: string) => void,
   ) {
@@ -121,7 +125,7 @@ export class Sessions {
 
   /** Has to run all the time, or nobody hears what agents ask. */
   watch = () =>
-    Effect.all([this.questions.watch(), this.watchSubagents(), this.writing.watch()], {
+    Effect.all([this.questions.watch(), this.watchSubagents(), this.writing.watch(), this.watchUsage()], {
       concurrency: "unbounded",
       discard: true,
     })
@@ -172,6 +176,9 @@ export class Sessions {
         return Effect.void
       },
     )
+
+  private watchUsage = () =>
+    this.used.watch(this.opencode, (root) => this.follower?.tell({ session: idOf(root), type: "used" }))
 
   private addSubagent = (sessionID: Session.ID) =>
     rootOf(this.opencode, sessionID).pipe(
@@ -282,6 +289,7 @@ export class Sessions {
         if (last) yield* Effect.promise(() => this.guidances.forget({ sandbox: last, folder }))
         // Last, because it says what else there is.
         yield* Effect.promise(() => this.claude.forget(tree))
+        this.used.forget(tree)
         if (found) yield* sessions.remove({ sessionID: root })
         // Other sessions use the rest of a sandbox that they share.
         if (last && !folder) yield* workspace.destroy({ workspaceID: workspaceID(last) })
@@ -302,6 +310,14 @@ export class Sessions {
     })
 
   changes = (id: string, place: Place): Promise<Changes> => this.starts.changes(id, place)
+
+  /** What a session and its subagents used, after what the server has counted. */
+  usage = (id: string, counted: Counted): Effect.Effect<Portion, unknown> =>
+    Effect.gen({ self: this }, function* () {
+      const root = sessionID(id)
+      const tree = (yield* this.find(root)) ? yield* this.tree(root) : []
+      return yield* this.used.read(this.opencode, tree, counted)
+    })
 
   /** Ends what the agent does, and forgets prompts that it hasn't read. */
   stop = (id: string, { sandbox, prompts, after }: Stop) =>

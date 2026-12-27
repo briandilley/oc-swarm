@@ -18,6 +18,7 @@ import { Interrupted } from "./interrupted"
 import type { Reply } from "./questions"
 import { sandboxes } from "./sandbox"
 import { type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
+import { type Counted, Usage } from "./usage"
 
 /** Everything else is refused, including tools that newer versions add. */
 const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
@@ -38,12 +39,13 @@ const guidances = new Guidances(join(data, "guidance"))
 const interrupted = new Interrupted()
 const say = (message: string) => console.error(connections.redact(message))
 const claude = new Claude(say)
+const usage = new Usage()
 
 const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
   events: { persist: true },
   models: { fetch: false },
-  plugins: [connections.plugin, claude.plugin, guidances.plugin, interrupted.plugin, borders],
+  plugins: [connections.plugin, claude.plugin, guidances.plugin, interrupted.plugin, usage.plugin, borders],
   workspaceProviders: { sandbox: sandboxes },
   // Nothing from a project may change how the daemon works. What it may tell agents
   // comes from the plugin above.
@@ -91,6 +93,9 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   } else if (kind === "sessions" && id && more === "remove") {
     await Effect.runPromise(sessions.remove(id, body as Remove))
     response.writeHead(204).end()
+  } else if (kind === "sessions" && id && more === "usage") {
+    const { counted } = body as { counted: Counted }
+    send(response, 200, await Effect.runPromise(sessions.usage(id, counted)))
   } else if (kind === "sessions" && id && more === "changes") {
     const changes = await sessions.changes(id, body as Place).catch((error) => {
       if (error instanceof Refused) return error
@@ -158,7 +163,7 @@ const started = await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe
 Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).then((exit) => {
   if (Exit.isFailure(exit)) say(`can't load plugins: ${exit.cause}`)
 })
-const sessions = new Sessions(started, join(data, "starts"), guidances, interrupted, claude, connections.redact, say)
+const sessions = new Sessions(started, join(data, "starts"), guidances, interrupted, claude, usage, connections.redact, say)
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.
   say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)
