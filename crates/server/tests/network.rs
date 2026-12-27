@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use reqwest::{Client, redirect::Policy, tls::TlsInfo};
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
     browser::{Browser, PASSWORD, choice, done, setup_path},
@@ -338,6 +338,33 @@ async fn limited_to_this_computer_it_takes_both() {
     assert!(here.is_signed_in().await);
     let request = "GET /api/status HTTP/1.1\r\nHost: 192.168.1.20\r\nConnection: close\r\n\r\n";
     assert!(plain(&server, request).await.starts_with("HTTP/1.1 421"));
+
+    // Browsers and deploy/start use HTTP/2 here, which has the server's name elsewhere.
+    let port = port(&server);
+    let ask = async |name: &str, path: &str, more: &[&str]| {
+        let curl = Command::new("curl")
+            .args(["-sSk", "--http2", "--noproxy", "*", "-o", "/dev/null"])
+            .args(["-w", "%{http_version} %{http_code}"])
+            .args(["--connect-to", &format!("::127.0.0.1:{port}")])
+            .args(more)
+            .arg(format!("https://{name}:{port}/api{path}"))
+            .output();
+        text(&curl.await.unwrap())
+    };
+    assert_eq!(ask("127.0.0.1", "/status", &[]).await, "2 200");
+    assert_eq!(ask("192.168.1.20", "/status", &[]).await, "2 421");
+    // Older browsers only say where a change came from in this way.
+    let body = json!({ "username": "alex", "password": PASSWORD }).to_string();
+    for (origin, answer) in [("127.0.0.1", "2 204"), ("elsewhere.example", "2 403")] {
+        let origin = format!("origin: https://{origin}:{port}");
+        let json = "content-type: application/json";
+        let more = ["-H", &origin, "-H", json, "-d", &body];
+        assert_eq!(
+            ask("127.0.0.1", "/sign-in", &more).await,
+            answer,
+            "{origin}"
+        );
+    }
 }
 
 #[tokio::test]

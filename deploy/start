@@ -146,7 +146,7 @@ wait_until_ready() {
 
 compose up -d "$@"
 wait_until_ready
-status=$(ask /api/status)
+status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p oc-swarm -f deploy/compose.yaml logs"
 case $status in
   *'"setUp":false'*)
     # An earlier link may have expired, and restarting makes a new one.

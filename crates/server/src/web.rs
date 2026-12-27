@@ -17,7 +17,7 @@ mod sessions;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, FromRef, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -140,9 +140,9 @@ async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -
     // Devices never send where a request came from. They don't use cookies either, which
     // are what another site could misuse.
     let from_device = request.uri().path().starts_with(DEVICE_PATH);
-    let mut response = if !cookies.secure && !to_this_computer(request.headers()) {
+    let mut response = if !cookies.secure && !to_this_computer(&request) {
         Problem::NEEDS_HTTPS.into_response()
-    } else if !reads && !from_device && !from_our_page(request.headers()) {
+    } else if !reads && !from_device && !from_our_page(&request) {
         Problem::OTHER_SITE.into_response()
     } else {
         next.run(request).await
@@ -168,22 +168,34 @@ async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -
     response
 }
 
+/// The name or address that this server was asked for, with its port.
+fn host(request: &Request) -> Option<&str> {
+    match request.headers().get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        // HTTP/2 has it here instead.
+        None => request.uri().authority().map(|host| host.as_str()),
+    }
+}
+
 /// Without HTTPS, only browsers on this computer may use the server.
-fn to_this_computer(headers: &HeaderMap) -> bool {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok());
-    host.and_then(|host| Url::parse(&format!("http://{host}")).ok())
+fn to_this_computer(request: &Request) -> bool {
+    host(request)
+        .and_then(|host| Url::parse(&format!("http://{host}")).ok())
         .is_some_and(|url| is_this_computer(&url))
 }
 
 /// Browsers always say where a change came from, and pages can't alter that.
-fn from_our_page(headers: &HeaderMap) -> bool {
-    let text = |name: &str| headers.get(name).map(|value| value.to_str().unwrap_or(""));
+fn from_our_page(request: &Request) -> bool {
+    let text = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .map(|value| value.to_str().unwrap_or(""))
+    };
     if let Some(site) = text("sec-fetch-site") {
         return site == "same-origin";
     }
     // Older browsers.
     let origin = text("origin").and_then(|origin| origin.split_once("://"));
-    origin.is_some_and(|(_, host)| Some(host) == text("host"))
+    origin.is_some_and(|(_, host)| Some(host) == self::host(request))
 }
