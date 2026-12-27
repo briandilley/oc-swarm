@@ -494,6 +494,7 @@ impl Inner {
         followed.used.notify_one();
         let mut heard = Instant::now();
         let mut deliver = interval(DELIVER_EVERY);
+        let mut changes = self.hosts.access_changes();
         loop {
             tokio::select! {
                 line = lines.next() => {
@@ -504,6 +505,12 @@ impl Inner {
                     self.receive(agent, followed, &mut known, &keys, &line).await?;
                 }
                 () = followed.more.notified() => {
+                    self.deliver(agent, followed, &mut keys, &mut sent).await?;
+                    deliver.reset();
+                }
+                // Its owner may have lost access. Waiting until the host reports that the sandbox
+                // stopped would give the agent time to say one thing more.
+                Ok(()) = changes.changed() => {
                     self.deliver(agent, followed, &mut keys, &mut sent).await?;
                     deliver.reset();
                 }

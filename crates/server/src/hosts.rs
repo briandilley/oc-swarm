@@ -39,6 +39,7 @@ pub struct Hosts {
     pool: PgPool,
     connected: Connected,
     changed: watch::Sender<()>,
+    access_changed: watch::Sender<()>,
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -422,6 +423,7 @@ impl Hosts {
             pool,
             connected: Connected::default(),
             changed: watch::Sender::new(()),
+            access_changed: watch::Sender::new(()),
         }
     }
 
@@ -842,8 +844,9 @@ impl Hosts {
         self.say_changed();
     }
 
-    /// Sends every host its list again.
+    /// Sends every host its list again, because someone's access changed.
     pub fn sync_all(&self) {
+        self.access_changed.send_replace(());
         self.connected.sync_all();
         self.say_changed();
     }
@@ -857,6 +860,11 @@ impl Hosts {
     /// Says whenever a sandbox or the access to one may have changed.
     pub fn changes(&self) -> watch::Receiver<()> {
         self.changed.subscribe()
+    }
+
+    /// Says whenever someone may have gained or lost access to a machine.
+    pub fn access_changes(&self) -> watch::Receiver<()> {
+        self.access_changed.subscribe()
     }
 
     /// Decides whether a worker may connect, and registers its key if it has a
