@@ -12,6 +12,9 @@ CREATE TABLE prompt_files (
     -- Differs each time it is sent, so that two attempts never mix.
     attempt uuid NOT NULL,
     complete boolean NOT NULL DEFAULT false,
+    -- Where it is in the sandbox, from the folder of its session. Then its contents aren't here
+    -- any more.
+    saved_as text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 

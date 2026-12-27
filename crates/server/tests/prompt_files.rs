@@ -9,12 +9,11 @@ use axum::body::Bytes;
 use futures_util::stream;
 use http_body_util::StreamBody;
 use hyper::body::Frame;
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use reqwest::{Body, Response, StatusCode, header};
+use reqwest::{Body, StatusCode, header};
 use serde_json::{Value, json};
 use support::{
     Server,
-    browser::{Browser, audit, done, person, refused, set_access},
+    browser::{Browser, audit, done, person, refused, send_file, sent_file, set_access},
     command,
     home::{Home, id},
 };
@@ -23,21 +22,6 @@ use uuid::Uuid;
 
 const KEY: &str = "sk-planted-0123456789";
 const MB: usize = 1 << 20;
-
-/// Sends a file the way a page does.
-async fn send(by: &Browser, file: Uuid, name: &str, contents: impl Into<Body>) -> Response {
-    let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
-    let url = format!("{}/api/prompt-files/{file}?name={name}", by.url);
-    let request = by.client.put(url);
-    let request = request.header("sec-fetch-site", "same-origin");
-    request.body(contents).send().await.unwrap()
-}
-
-async fn sent(by: &Browser, name: &str, contents: impl Into<Body>) -> Uuid {
-    let file = Uuid::new_v4();
-    done(send(by, file, name, contents).await).await;
-    file
-}
 
 /// A file that arrives in parts, until one of them fails.
 fn in_parts<const N: usize>(parts: [io::Result<Bytes>; N]) -> Body {
@@ -87,8 +71,8 @@ async fn files_wait_encrypted_and_go_with_their_prompt() {
     let new = new_session(&home, riley).await;
     let contents = "planted ".repeat(5 * MB / 16);
     let files = [
-        sent(riley, "planted name.log", contents.clone()).await,
-        sent(riley, "empty", "").await,
+        sent_file(riley, "planted name.log", contents.clone()).await,
+        sent_file(riley, "empty", "").await,
     ];
     assert_eq!(waiting(&home).await, count("2", "3"));
     let readable = "SELECT count(*)::text FROM prompt_file_parts
@@ -104,7 +88,7 @@ async fn files_wait_encrypted_and_go_with_their_prompt() {
     done(riley.post(&format!("{session}/stop"), json!({})).await).await;
     assert_eq!(waiting(&home).await, count("0", "0"));
 
-    let file = sent(riley, "planted name.log", contents).await;
+    let file = sent_file(riley, "planted name.log", contents).await;
     let prompt = json!({ "text": "And this", "files": [file] });
     done(riley.post(&format!("{session}/prompts"), prompt).await).await;
     assert_eq!(waiting(&home).await, count("1", "3"));
@@ -119,7 +103,7 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
     let home = home().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
-    let (whole, lost) = (sent(riley, "whole", "whole").await, Uuid::new_v4());
+    let (whole, lost) = (sent_file(riley, "whole", "whole").await, Uuid::new_v4());
     // The connection ends in the middle of the second one.
     let url = format!("{}/api/prompt-files/{lost}?name=lost", riley.url);
     let parts = [
@@ -150,7 +134,7 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
     assert_eq!(riley.json("/sessions").await, json!([]));
 
     // Sending it again starts over, also with other contents.
-    done(send(riley, lost, "found", vec![2; MB + 1]).await).await;
+    done(send_file(riley, lost, "found", vec![2; MB + 1]).await).await;
     prompt["files"] = json!([whole, lost]);
     let create = async || done(riley.post("/sessions", prompt.clone()).await).await;
     let started = tokio::join!(create(), create(), create());
@@ -163,7 +147,7 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
     let session = format!("/sessions/{}/prompts", started.0["id"].as_str().unwrap());
     let again = json!({ "text": "Again", "files": [whole] });
     refused(riley.post(&session, again).await, StatusCode::CONFLICT).await;
-    let changed = send(riley, whole, "whole", "other").await;
+    let changed = send_file(riley, whole, "whole", "other").await;
     assert_eq!(
         refused(changed, StatusCode::CONFLICT).await,
         "This file was sent already."
@@ -173,10 +157,10 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
     let alex = &home.alex;
     set_access(alex, &home.settings, &person(alex, "alex").await, true).await;
     let theirs = new_session(&home, alex).await;
-    let file = sent(riley, "mine", "mine").await;
+    let file = sent_file(riley, "mine", "mine").await;
     let taken = alex.post("/sessions", with(&theirs, &[file])).await;
     refused(taken, StatusCode::CONFLICT).await;
-    refused(send(alex, file, "x", "x").await, StatusCode::CONFLICT).await;
+    refused(send_file(alex, file, "x", "x").await, StatusCode::CONFLICT).await;
     let added = riley.post(&session, json!({ "text": "Mine", "files": [file] }));
     done(added.await).await;
 }
@@ -186,26 +170,26 @@ async fn files_have_limits() {
     let home = home().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
-    let large = send(riley, Uuid::new_v4(), "large", vec![0; 20 * MB + 1]).await;
+    let large = send_file(riley, Uuid::new_v4(), "large", vec![0; 20 * MB + 1]).await;
     let reason = refused(large, StatusCode::PAYLOAD_TOO_LARGE).await;
     assert!(reason.contains("20 MB together"), "{reason}");
     for name in ["", "nul\0", &"x".repeat(256)] {
-        let wrong = send(riley, Uuid::new_v4(), name, "x").await;
+        let wrong = send_file(riley, Uuid::new_v4(), name, "x").await;
         refused(wrong, StatusCode::UNPROCESSABLE_ENTITY).await;
     }
     let unknown = in_parts([Ok(Bytes::from("x"))]);
-    let unknown = send(riley, Uuid::new_v4(), "unknown", unknown).await;
+    let unknown = send_file(riley, Uuid::new_v4(), "unknown", unknown).await;
     refused(unknown, StatusCode::UNPROCESSABLE_ENTITY).await;
 
     // Each fits, but not both.
     let half = vec![0; 10 * MB + 1];
     let two = [
-        sent(riley, "one", half.clone()).await,
-        sent(riley, "two", half.clone()).await,
+        sent_file(riley, "one", half.clone()).await,
+        sent_file(riley, "two", half.clone()).await,
     ];
     let mut many = Vec::new();
     for number in 0..11 {
-        many.push(sent(riley, &number.to_string(), "x").await);
+        many.push(sent_file(riley, &number.to_string(), "x").await);
     }
     for files in [&two[..], &many] {
         let refusal = riley.post("/sessions", with(&new, files)).await;
@@ -214,15 +198,15 @@ async fn files_have_limits() {
     done(riley.post("/sessions", with(&new, &many[1..])).await).await;
 
     for number in 0..7 {
-        sent(riley, &number.to_string(), half.clone()).await;
+        sent_file(riley, &number.to_string(), half.clone()).await;
     }
-    let full = send(riley, Uuid::new_v4(), "more", half).await;
+    let full = send_file(riley, Uuid::new_v4(), "more", half).await;
     let reason = refused(full, StatusCode::CONFLICT).await;
     assert!(reason.starts_with("Up to 100 MB"), "{reason}");
     // Those that no prompt came for make room after an hour.
     let earlier = "UPDATE prompt_files SET created_at = now() - interval '61 minutes'";
     home.database.run(earlier).await;
-    sent(riley, "more", "x").await;
+    sent_file(riley, "more", "x").await;
     assert_eq!(waiting(&home).await, count("11", "11"));
 }
 
@@ -232,8 +216,8 @@ async fn a_new_encryption_key_drops_prompts_with_files() {
     let mut home = home().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
-    let file = sent(riley, "photo.png", "x").await;
-    sent(riley, "never used", "x").await;
+    let file = sent_file(riley, "photo.png", "x").await;
+    sent_file(riley, "never used", "x").await;
     let added = done(riley.post("/sessions", with(&new, &[file])).await).await;
     let session = format!("/sessions/{}", added["id"].as_str().unwrap());
     let prompts = format!("{session}/prompts");

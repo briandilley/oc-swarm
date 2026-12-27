@@ -231,7 +231,11 @@ fn answer(
     read: std::result::Result<io::Result<HelperReply>, tokio::time::error::Elapsed>,
 ) -> std::result::Result<Body, String> {
     let reply = read.map_err(|_| "The sandbox isn't answering.")?;
-    match reply.ok().and_then(|reply| reply.body) {
+    answered(reply.ok().and_then(|reply| reply.body))
+}
+
+fn answered(body: Option<Body>) -> std::result::Result<Body, String> {
+    match body {
         Some(Body::Problem(problem)) => {
             let start: String = problem.chars().take(300).collect();
             Err(visible(start.as_bytes()))
@@ -579,55 +583,7 @@ impl Files {
             Ok(asked) => asked,
             Err(denied) => return Ok(Err(denied)),
         };
-        let (mut from, mut to) = split(asked.0);
-        let send = async {
-            let mut total = 0;
-            loop {
-                let part = timeout(STALLED, parts.next()).await;
-                let part = part.map_err(|_| "The upload didn't go on.")?;
-                let last = part.is_none();
-                let contents = part.transpose().map_err(|_| "The upload was cut off.")?;
-                let contents = contents.unwrap_or_default();
-                total += contents.len() as u64;
-                if total > LARGEST_UPLOAD {
-                    return Err(UPLOAD_TOO_LARGE.to_owned());
-                }
-                // Browsers send parts that fit in a message, but nothing promises that.
-                let mut pieces = contents.chunks(PART).peekable();
-                loop {
-                    let contents = pieces.next().unwrap_or_default().to_vec();
-                    let last = last && pieces.peek().is_none();
-                    let part = FilePart { contents, last };
-                    let sent = timeout(SILENCE, streams::write(&mut to, &part)).await;
-                    sent.map_err(|_| LOST_HOST)?.map_err(|_| LOST_HOST)?;
-                    if pieces.peek().is_none() {
-                        break;
-                    }
-                }
-                if last {
-                    let _ = to.flush().await;
-                    return Ok(());
-                }
-            }
-        };
-        let work = async {
-            tokio::pin!(send);
-            let mut sent = false;
-            // The answer can come before everything was sent, for example if the disk is full.
-            let mut reply = Box::pin(streams::read::<HelperReply>(&mut from));
-            loop {
-                tokio::select! {
-                    reply = &mut reply => break answer(Ok(reply)),
-                    done = &mut send, if !sent => {
-                        done?;
-                        sent = true;
-                    }
-                    () = tokio::time::sleep(SILENCE), if sent => {
-                        break Err("The sandbox isn't answering.".into());
-                    }
-                }
-            }
-        };
+        let work = async { answered(Some(fill(asked.0, &mut parts).await?)) };
         let done = self.while_allowed(by, sandbox, work).await;
         if !matches!(done, Ok(Body::Found(_))) {
             // Many browsers only look at an answer once they have sent everything.
@@ -705,6 +661,62 @@ impl Files {
                 None => Some((Err(io::Error::other("cut off")), None)),
             }
         }))
+    }
+}
+
+/// Sends the contents of a file to the helper, which was asked for that, and returns its answer.
+pub async fn fill<E>(
+    stream: Stream,
+    parts: &mut (impl Parts<Item = std::result::Result<Bytes, E>> + Unpin),
+) -> std::result::Result<Body, String> {
+    let (mut from, mut to) = split(stream);
+    let send = async {
+        let mut total = 0;
+        loop {
+            let part = timeout(STALLED, parts.next()).await;
+            let part = part.map_err(|_| "The upload didn't go on.")?;
+            let last = part.is_none();
+            let contents = part.transpose().map_err(|_| "The upload was cut off.")?;
+            let contents = contents.unwrap_or_default();
+            total += contents.len() as u64;
+            if total > LARGEST_UPLOAD {
+                return Err(UPLOAD_TOO_LARGE.to_owned());
+            }
+            // Browsers send parts that fit in a message, but nothing promises that.
+            let mut pieces = contents.chunks(PART).peekable();
+            loop {
+                let contents = pieces.next().unwrap_or_default().to_vec();
+                let last = last && pieces.peek().is_none();
+                let part = FilePart { contents, last };
+                let sent = timeout(SILENCE, streams::write(&mut to, &part)).await;
+                sent.map_err(|_| LOST_HOST)?.map_err(|_| LOST_HOST)?;
+                if pieces.peek().is_none() {
+                    break;
+                }
+            }
+            if last {
+                let _ = to.flush().await;
+                return Ok(());
+            }
+        }
+    };
+    tokio::pin!(send);
+    let mut sent = false;
+    // The answer can come before everything was sent, for example if the disk is full.
+    let mut reply = Box::pin(streams::read::<HelperReply>(&mut from));
+    loop {
+        tokio::select! {
+            reply = &mut reply => {
+                break reply.ok().and_then(|reply| reply.body).ok_or(LOST_HOST.into());
+            }
+            done = &mut send, if !sent => {
+                done?;
+                sent = true;
+            }
+            () = tokio::time::sleep(SILENCE), if sent => {
+                break Err("The sandbox isn't answering.".into());
+            }
+        }
     }
 }
 

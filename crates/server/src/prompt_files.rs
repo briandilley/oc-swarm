@@ -7,18 +7,29 @@ use std::{
     time::Duration,
 };
 
+use anyhow::anyhow;
 use axum::body::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, stream::try_unfold};
 use sqlx::{PgConnection, PgPool};
-use tokio::time::{sleep, timeout};
+use swarm_protocol::{
+    streams,
+    v1::{HelperRequest, PromptFile, helper_reply::Body, helper_request::Body as Request},
+};
+use tokio::{
+    sync::Notify,
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
 
 use crate::{
+    files::fill,
     history::{drop_prompts, lock_session},
+    hosts::Hosts,
     identity::SignedIn,
     redact::Keys,
     sandboxes::Denied,
     vault::Vault,
+    zip::Names,
 };
 
 /// For one prompt, together.
@@ -33,6 +44,7 @@ const MOST_AT_ONCE: usize = 3;
 const STALLED: Duration = Duration::from_secs(30);
 /// Encrypted one by one, so that no file is in memory as a whole.
 const PART: usize = 1 << 20;
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone)]
@@ -43,6 +55,41 @@ struct Inner {
     vault: Arc<Vault>,
     /// How many uploads each person has right now.
     busy: Mutex<HashMap<Uuid, usize>>,
+    /// The prompts whose files go to a sandbox right now, or why they couldn't.
+    going: Mutex<HashMap<String, Option<String>>>,
+}
+
+/// A prompt whose sandbox is ready for its files.
+pub struct Ready {
+    pub prompt: String,
+    pub host: Uuid,
+    pub sandbox: Uuid,
+    pub owner: Uuid,
+    /// Of the session, if it shares the sandbox.
+    pub folder: Option<String>,
+}
+
+/// A file of a prompt, as its agent daemon hears about it.
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct Saved {
+    name: String,
+    /// From the folder of the session.
+    #[sqlx(rename = "saved_as")]
+    path: String,
+    bytes: i32,
+}
+
+/// Why files aren't in the sandbox.
+enum Failed {
+    /// Trying again can't help. In words to show the owner.
+    Refused(String),
+    Later(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Failed {
+    fn from(error: E) -> Self {
+        Self::Later(error.into())
+    }
 }
 
 pub struct NewFile {
@@ -72,7 +119,144 @@ impl PromptFiles {
             pool,
             vault,
             busy: Mutex::default(),
+            going: Mutex::default(),
         }))
+    }
+
+    /// Those of a prompt that are all in its sandbox.
+    pub async fn saved(&self, prompt: &str) -> sqlx::Result<Vec<Saved>> {
+        sqlx::query_as(
+            "SELECT name, saved_as, bytes FROM prompt_files WHERE prompt_id = $1 ORDER BY position",
+        )
+        .bind(prompt)
+        .fetch_all(&self.0.pool)
+        .await
+    }
+
+    /// Why the files of a prompt can't get to its sandbox, if so. Says it once.
+    pub fn problem(&self, prompt: &str) -> Option<String> {
+        let mut going = self.going();
+        going.get(prompt)?.as_ref()?;
+        going.remove(prompt)?
+    }
+
+    /// Puts the files of a prompt in its sandbox, unless that goes on already. That can take
+    /// a while, so it goes on by itself. Tells `more` once there is something new to know.
+    pub fn put(&self, hosts: &Hosts, ready: Ready, more: Arc<Notify>) {
+        if self.going().contains_key(&ready.prompt) {
+            return;
+        }
+        self.going().insert(ready.prompt.clone(), None);
+        let (files, hosts) = (self.clone(), hosts.clone());
+        tokio::spawn(async move {
+            let refused = match files.put_all(&hosts, &ready).await {
+                Ok(()) => None,
+                Err(Failed::Refused(problem)) => Some(problem),
+                Err(Failed::Later(error)) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(sandbox = %ready.sandbox, error, "can't save files yet");
+                    sleep(TRY_AGAIN_AFTER).await;
+                    None
+                }
+            };
+            let mut going = files.going();
+            if refused.is_some() {
+                going.insert(ready.prompt, refused);
+            } else {
+                going.remove(&ready.prompt);
+            }
+            more.notify_one();
+        });
+    }
+
+    async fn put_all(&self, hosts: &Hosts, ready: &Ready) -> Result<(), Failed> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            id: Uuid,
+            name: String,
+            bytes: i32,
+            saved: bool,
+        }
+        let files: Vec<Row> = sqlx::query_as(
+            "SELECT id, name, bytes, saved_as IS NOT NULL AS saved FROM prompt_files
+             WHERE prompt_id = $1 ORDER BY position",
+        )
+        .bind(&ready.prompt)
+        .fetch_all(&self.0.pool)
+        .await?;
+        let names = names(files.iter().map(|file| file.name.as_str()));
+        for (file, name) in files.iter().zip(names) {
+            if file.saved {
+                continue;
+            }
+            let opened = hosts.open_sandbox(ready.host, ready.sandbox, ready.owner, false);
+            let mut stream = opened.await.map_err(anyhow::Error::msg)?;
+            let request = Request::PromptFile(PromptFile {
+                folder: ready.folder.clone().unwrap_or_default(),
+                prompt: ready.prompt.clone(),
+                name,
+            });
+            let request = HelperRequest {
+                body: Some(request),
+            };
+            streams::write(&mut stream, &request).await?;
+            let mut parts = Box::pin(self.read(file.id, ready.owner));
+            let path = match fill(stream, &mut parts).await.map_err(anyhow::Error::msg)? {
+                Body::Found(entry) if entry.bytes == file.bytes as u64 => entry.name,
+                Body::Problem(problem) => {
+                    return Err(Failed::Refused(problem.chars().take(300).collect()));
+                }
+                _ => return Err(anyhow!("the sandbox gave a strange answer").into()),
+            };
+            let mut change = self.0.pool.begin().await?;
+            sqlx::query("UPDATE prompt_files SET saved_as = $2 WHERE id = $1")
+                .bind(file.id)
+                // Everything in it comes from us, but the sandbox could say anything.
+                .bind(String::from_utf8_lossy(&path).replace('\0', "\u{fffd}"))
+                .execute(&mut *change)
+                .await?;
+            sqlx::query("DELETE FROM prompt_file_parts WHERE file_id = $1")
+                .bind(file.id)
+                .execute(&mut *change)
+                .await?;
+            change.commit().await?;
+        }
+        Ok(())
+    }
+
+    /// The contents of a file, one part after the other. Fails if they are gone, because its
+    /// prompt was taken back.
+    fn read(&self, file: Uuid, owner: Uuid) -> impl Stream<Item = anyhow::Result<Bytes>> {
+        let part = async move |number: i32| -> anyhow::Result<Option<Bytes>> {
+            let (exists, part): (bool, Option<Vec<u8>>) = sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM prompt_files WHERE id = $1),
+                     (SELECT contents FROM prompt_file_parts WHERE file_id = $1 AND number = $2)",
+            )
+            .bind(file)
+            .bind(number)
+            .fetch_one(&self.0.pool)
+            .await?;
+            let Some(part) = part else {
+                return if exists {
+                    Ok(None)
+                } else {
+                    Err(anyhow!("it is gone"))
+                };
+            };
+            let part = self
+                .0
+                .vault
+                .decrypt_bytes(&part, &part_of(file, owner, number))?;
+            Ok(Some(part.into()))
+        };
+        try_unfold((0, part), async |(number, part)| {
+            let next = part(number).await?;
+            Ok(next.map(|contents| (contents, (number + 1, part))))
+        })
+    }
+
+    fn going(&self) -> MutexGuard<'_, HashMap<String, Option<String>>> {
+        self.0.going.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keeps a file until its prompt arrives. One that is sent again starts over.
@@ -236,6 +420,22 @@ impl Drop for Place {
     }
 }
 
+/// What files are called in the sandbox. Their owner's system may allow more than others, and
+/// can have several with the same name in different folders.
+fn names<'a>(all: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut names = Names::new(b"");
+    let name = |name: &str| {
+        let named = names.file(name.replace('/', "_").as_bytes());
+        let (_, name) = named.split_once('/').unwrap_or_default();
+        // These are what the helper calls files that aren't complete.
+        match name.strip_prefix(".swarm-") {
+            Some(rest) => format!("_swarm-{rest}"),
+            None => name.to_owned(),
+        }
+    };
+    all.map(name).collect()
+}
+
 async fn delete_unsent(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query(
         "DELETE FROM prompt_files
@@ -284,11 +484,38 @@ pub async fn lose_all(change: &mut PgConnection) -> sqlx::Result<()> {
     .await?;
     for (session, prompt) in prompts {
         lock_session(change, session).await?;
-        // Those keys can't be read either.
-        drop_prompts(change, session, &[prompt], &Keys::default()).await?;
+        let problem = "Its files were lost with the server's old encryption key.";
+        // The AI keys can't be read either.
+        drop_prompts(change, session, &[prompt], &Keys::default(), problem).await?;
     }
     sqlx::query("DELETE FROM prompt_files WHERE prompt_id IS NULL")
         .execute(change)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_get_names_that_work_and_differ() {
+        let all = [
+            "shot.png",
+            "shot.png",
+            "a/b\n.log",
+            "..",
+            ".swarm-1-2",
+            "Zo\u{eb} \"1\".txt",
+        ];
+        let expected = [
+            "shot.png",
+            "shot (1).png",
+            "a_b_.log",
+            "._",
+            "_swarm-1-2",
+            "Zo\u{eb} _1_.txt",
+        ];
+        assert_eq!(names(all.into_iter()), expected);
+    }
 }

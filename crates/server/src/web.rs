@@ -85,7 +85,12 @@ pub fn router(
 ) -> Router {
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
-    let agents = Agents::new(database.pool.clone(), hosts.clone(), ai.clone());
+    let agents = Agents::new(
+        database.pool.clone(),
+        hosts.clone(),
+        ai.clone(),
+        prompt_files.clone(),
+    );
     let clones = Clones::new(
         database.pool.clone(),
         hosts.clone(),

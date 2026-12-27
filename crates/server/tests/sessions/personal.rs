@@ -16,7 +16,7 @@ impl Home {
 
 impl Place {
     /// Starts a session in a personal sandbox, with more of what a new one can have.
-    async fn start_in(&self, sandbox: &str, prompt: &str, more: Value) -> String {
+    pub(super) async fn start_in(&self, sandbox: &str, prompt: &str, more: Value) -> String {
         let mut new = self.new_session(prompt);
         new["sandboxId"] = id(sandbox).into();
         let fields = more.as_object().unwrap().clone();
@@ -25,7 +25,7 @@ impl Place {
         format!("/sessions/{}", added["id"].as_str().unwrap())
     }
 
-    async fn changes(&self, session: &str) -> Value {
+    pub(super) async fn changes(&self, session: &str) -> Value {
         let path = format!("{session}/changes");
         let changes = done(self.home.riley.post(&path, json!({})).await).await;
         let files = changes["files"].as_array().unwrap().iter();

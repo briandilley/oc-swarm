@@ -31,6 +31,7 @@ use crate::{
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
     live::Live,
+    prompt_files::{PromptFiles, Ready},
     providers::Service,
     redact::Keys,
     stops, usage,
@@ -72,6 +73,7 @@ struct Inner {
     hosts: Hosts,
     ai: AiConnections,
     folders: Folders,
+    files: PromptFiles,
     /// The daemons it is connected to.
     followed: Mutex<HashMap<Uuid, Arc<Followed>>>,
     live: Live,
@@ -80,7 +82,7 @@ struct Inner {
 #[derive(Default)]
 struct Followed {
     /// There is more to deliver.
-    more: Notify,
+    more: Arc<Notify>,
     /// The sessions of which the database has everything that the daemon has.
     synced: Mutex<HashSet<Uuid>>,
     /// The AI connections whose keys it has. Nothing while that isn't certain.
@@ -201,12 +203,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Agents {
-    pub fn new(pool: PgPool, hosts: Hosts, ai: AiConnections) -> Self {
+    pub fn new(pool: PgPool, hosts: Hosts, ai: AiConnections, files: PromptFiles) -> Self {
         Self(Arc::new(Inner {
             folders: Folders::new(pool.clone(), hosts.clone()),
             pool,
             hosts,
             ai,
+            files,
             followed: Mutex::default(),
             live: Live::default(),
         }))
@@ -789,7 +792,7 @@ impl Inner {
                 let Stopped { missing, last } = serde_json::from_slice(&answer)?;
                 let mut change = self.pool.begin().await?;
                 lock_session(&mut change, one.id).await?;
-                let dropped = drop_prompts(&mut change, one.id, &missing, keys).await?;
+                let dropped = drop_prompts(&mut change, one.id, &missing, keys, "").await?;
                 change.commit().await?;
                 self.live.tell(one.id, dropped);
                 lock(&followed.stopped).insert(one.id, last);
@@ -859,6 +862,8 @@ impl Inner {
             model: String,
             plan: bool,
             first: bool,
+            /// Whether some of its files aren't in the sandbox yet.
+            waits_for_files: bool,
         }
         keys.add(self.ai.keys(agent.owner_id).await?);
         // First, so that an agent can't use the key of a connection that ended.
@@ -874,7 +879,9 @@ impl Inner {
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
                  c.agent_id IS NOT NULL AS plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
-                     WHERE e.session_id = s.id AND source IS NOT NULL) AS first
+                     WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
+                 EXISTS (SELECT 1 FROM prompt_files f
+                     WHERE prompt_id = p.id AND saved_as IS NULL) AS waits_for_files
              FROM session_prompts p JOIN sessions s ON s.id = p.session_id
                  JOIN active_sessions a ON a.id = s.id
                  JOIN sandboxes b ON b.id = s.sandbox_id
@@ -896,22 +903,34 @@ impl Inner {
             if later.contains(&prompt.session_id) {
                 continue;
             }
-            // Its owner may have just taken it back. Or they lost the machine.
+            if let Some(problem) = self.files.problem(&prompt.id) {
+                self.drop_prompt(&prompt.id, prompt.session_id, &problem, keys)
+                    .await?;
+                continue;
+            }
+            // Its owner may have just taken it back. Or they lost the machine. Without its files,
+            // it only finds out whether the sandbox is ready for them.
             let still = sqlx::query(
-                "UPDATE session_prompts SET sent = true WHERE id = $1 AND session_id IN (
+                "UPDATE session_prompts SET sent = sent OR NOT $3 WHERE id = $1 AND session_id IN (
                      SELECT s.id FROM sessions s JOIN active_sessions a ON a.id = s.id
                      WHERE NOT stopping AND s.ai_connection_id = $2)",
             )
             .bind(&prompt.id)
             .bind(prompt.ai_connection_id)
+            .bind(prompt.waits_for_files)
             .execute(&self.pool)
             .await?;
             if still.rows_affected() == 0 {
                 continue;
             }
+            let files = match prompt.waits_for_files {
+                true => None,
+                false => Some(self.files.saved(&prompt.id).await?),
+            };
             let body = json!({
                 "id": prompt.id,
                 "text": prompt.text,
+                "files": files,
                 "sandbox": prompt.sandbox_id,
                 "folder": prompt.folder,
                 "connection": prompt.ai_connection_id,
@@ -922,6 +941,17 @@ impl Inner {
             let path = format!("sessions/{}/prompts", prompt.session_id);
             match self.ask(agent, &path, &body).await?.status() {
                 StatusCode::NO_CONTENT => {}
+                StatusCode::PRECONDITION_REQUIRED => {
+                    let ready = Ready {
+                        prompt: prompt.id,
+                        host: agent.host_id,
+                        sandbox: prompt.sandbox_id,
+                        owner: agent.owner_id,
+                        folder: prompt.folder,
+                    };
+                    self.files.put(&self.hosts, ready, followed.more.clone());
+                    later.insert(prompt.session_id);
+                }
                 StatusCode::GONE => history::lose(&self.pool, prompt.session_id).await?,
                 status => {
                     // It says this while it ends what was interrupted before, or copies the
@@ -934,6 +964,22 @@ impl Inner {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Takes back a prompt that can't reach its agent, and says why.
+    async fn drop_prompt(
+        &self,
+        id: &str,
+        session: Uuid,
+        problem: &str,
+        keys: &Keys,
+    ) -> anyhow::Result<()> {
+        let mut change = self.pool.begin().await?;
+        lock_session(&mut change, session).await?;
+        let dropped = drop_prompts(&mut change, session, &[id.into()], keys, problem).await?;
+        change.commit().await?;
+        self.live.tell(session, dropped);
         Ok(())
     }
 

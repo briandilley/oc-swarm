@@ -27,7 +27,7 @@ const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
 const ASK_FIRST = "shell"
 const ALIVE_EVERY = 5_000
 /** What the server hears about a prompt. */
-const TAKEN = { taken: 204, gone: 410, later: 425 }
+const TAKEN = { taken: 204, gone: 410, later: 425, files: 428 }
 const LONGEST_BODY = 16 * 1024 * 1024
 
 // Signing in to a Claude plan is `claude auth login` from Claude Code itself, which a

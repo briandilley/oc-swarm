@@ -11,6 +11,7 @@ import { type Changes, Starts } from "./changes"
 import { type Claude, PROVIDER as CLAUDE } from "./claude"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, toEntry } from "./entries"
+import { attach, type PromptFile } from "./files"
 import type { Guidances } from "./guidance"
 import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
 import type { Interrupted } from "./interrupted"
@@ -22,6 +23,8 @@ import { type Writes, Writing } from "./writing"
 export type Prompt = Place & {
   id: string
   text: string
+  /** Missing until they are all in the sandbox. */
+  files: PromptFile[] | null
   connection: string
   model: string
   /** Whether it uses the person's own Claude plan instead of a connection with a key. */
@@ -207,9 +210,11 @@ export class Sessions {
   /**
    * Does nothing if this prompt already arrived. It is "gone" if this host no longer has the
    * session, for example because its files were lost. If it is "later", the server has to
-   * send it again. This never waits for that, because the server has other sessions too.
+   * send it again. This never waits for that, because the server has other sessions too. With
+   * "files", the server can put those of the prompt in the sandbox. Before that, they would
+   * count as what the workspace started with.
    */
-  prompt = (id: string, prompt: Prompt): Effect.Effect<"taken" | "gone" | "later", unknown> =>
+  prompt = (id: string, prompt: Prompt): Effect.Effect<"taken" | "gone" | "later" | "files", unknown> =>
     Effect.gen({ self: this }, function* () {
       if (yield* this.interrupted.hasToWait(id)) return "later"
       if (prompt.plan && !this.claude.isReady()) return "later"
@@ -222,6 +227,7 @@ export class Sessions {
           return "later"
         }
       }
+      if (!prompt.files) return this.removed.has(id) ? "gone" : "files"
       const take = Effect.suspend(() => (this.removed.has(id) ? Effect.succeed(false) : this.take(id, prompt)))
       return (yield* this.alone(id, take)) ? "taken" : "gone"
     })
@@ -269,7 +275,7 @@ export class Sessions {
       }
       if (this.takenBack.has(prompt.id)) return true
       this.interrupted.expectPrompt(id)
-      yield* sessions.prompt({ sessionID: session, id: SessionMessage.ID.make(prompt.id), text: prompt.text })
+      yield* sessions.prompt({ sessionID: session, id: SessionMessage.ID.make(prompt.id), text: prompt.text, files: attach(prompt) })
       this.interrupted.gotPrompt(id)
       this.follower?.follow(id)
       return true

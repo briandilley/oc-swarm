@@ -8,8 +8,8 @@ use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Entry, FilePart, LeftOut, ListFolder, Listed, PackFolder, Packed, ReadFile, Upload,
-        entry::Kind, helper_reply::Body, helper_request::Body as Request, left_out::Reason,
+        Entry, FilePart, LeftOut, ListFolder, Listed, PackFolder, Packed, PromptFile, ReadFile,
+        Upload, entry::Kind, helper_reply::Body, helper_request::Body as Request, left_out::Reason,
     },
 };
 use swarm_worker::{backend::Backend, qemu::image};
@@ -73,6 +73,22 @@ impl Sandbox {
                     return packs;
                 }
             }
+        }
+    }
+
+    /// Returns where it is, from the folder of the session.
+    async fn prompt_file(&self, folder: &str, prompt: &str, contents: &[u8]) -> String {
+        let request = PromptFile {
+            folder: folder.into(),
+            prompt: prompt.into(),
+            name: "a b.log".into(),
+        };
+        let mut stream = self.0.ask(Request::PromptFile(request)).await;
+        send(&mut stream, contents, true).await;
+        match reply(&mut stream).await {
+            Some(Body::Found(entry)) => text(&entry.name),
+            Some(Body::Problem(problem)) => problem,
+            other => panic!("{other:?}"),
         }
     }
 
@@ -159,6 +175,7 @@ async fn everything(backend: &dyn Backend, image: &str) {
     reads(&sandbox).await;
     packs(&sandbox).await;
     uploads(&sandbox).await;
+    files_of_prompts(&sandbox).await;
 }
 
 async fn lists(sandbox: &Sandbox) {
@@ -561,4 +578,44 @@ async fn uploads(sandbox: &Sandbox) {
     };
     timeout(Duration::from_secs(10), gone).await.unwrap();
     assert!(!sandbox.run("ls up").await.contains("half"));
+}
+
+async fn files_of_prompts(sandbox: &Sandbox) {
+    sandbox.run("mkdir plain linked taken").await;
+    let first = sandbox.prompt_file("plain", "one", b"first").await;
+    assert_eq!(first, ".swarm-files/one/a b.log");
+    // One that arrives again replaces what was there, and other prompts have their own.
+    assert_eq!(sandbox.prompt_file("plain", "one", b"again").await, first);
+    let second = sandbox.prompt_file("plain", "two", b"").await;
+    assert_eq!(second, ".swarm-files/two/a b.log");
+    let seen = "cd plain/.swarm-files; cat .gitignore one/*; find . | sort";
+    assert_eq!(
+        sandbox.run(seen).await,
+        "*\nagain.\n./.gitignore\n./one\n./one/a b.log\n./two\n./two/a b.log"
+    );
+
+    // What a project has with these names stays as it is.
+    let make = "mkdir linked/src taken/.swarm-files; ln -s src linked/.swarm-files; \
+        echo theirs > taken/.swarm-files/file; echo file > taken/.swarm-files-2";
+    sandbox.run(make).await;
+    let linked = sandbox.prompt_file("linked", "one", b"x").await;
+    assert_eq!(linked, ".swarm-files-2/one/a b.log");
+    let taken = sandbox.prompt_file("taken", "one", b"x").await;
+    assert_eq!(taken, ".swarm-files-3/one/a b.log");
+    let kept = "ls -A linked/src taken/.swarm-files; cat taken/.swarm-files-2";
+    assert_eq!(
+        sandbox.run(kept).await,
+        "linked/src:\n\ntaken/.swarm-files:\nfile\nfile"
+    );
+    // A link that the agent left in place of a file isn't followed.
+    let trap =
+        "cd plain/.swarm-files; rm two/*; echo mine > ../mine; ln -s ../../mine 'two/a b.log'";
+    sandbox.run(trap).await;
+    sandbox.prompt_file("plain", "two", b"new").await;
+    let after = "cat plain/mine 'plain/.swarm-files/two/a b.log'";
+    assert_eq!(sandbox.run(after).await, "mine\nnew");
+
+    sandbox.run("mkdir locked; chmod 555 locked").await;
+    let refused = sandbox.prompt_file("locked", "one", b"x").await;
+    assert_eq!(refused, "You don't have permission to use a b.log.");
 }

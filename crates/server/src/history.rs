@@ -165,12 +165,14 @@ async fn add_entry(
     }))
 }
 
-/// Takes back prompts of a session that is locked, but keeps showing them.
+/// Takes back prompts of a session that is locked, but keeps showing them. `problem` is empty if
+/// their owner knows why.
 pub async fn drop_prompts(
     change: &mut PgConnection,
     session: Uuid,
     ids: &[String],
     keys: &Keys,
+    problem: &str,
 ) -> sqlx::Result<Vec<Update>> {
     let mut dropped: Vec<(String, String)> = sqlx::query_as(
         "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2) RETURNING id, text",
@@ -185,7 +187,10 @@ pub async fn drop_prompts(
     for (id, text) in dropped {
         for entry in [
             json!({ "type": "prompt", "id": id, "text": keys.remove(&text) }),
-            json!({ "type": "dropped", "id": id }),
+            match problem {
+                "" => json!({ "type": "dropped", "id": id }),
+                _ => json!({ "type": "dropped", "id": id, "problem": problem }),
+            },
         ] {
             added.extend(add_entry(change, session, None, entry).await?);
         }

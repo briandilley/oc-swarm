@@ -174,6 +174,8 @@ async fn handle(mut stream: Stream) {
         Some(Body::PackFolder(pack)) => browse::pack(pack, &mut replies).await,
         #[cfg(target_os = "linux")]
         Some(Body::Upload(upload)) => browse::upload(upload, &mut from).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::PromptFile(file)) => browse::prompt_file(file, &mut from).await,
         Some(Body::WriteFile(write)) => files::write(&write.path, &mut from).await,
         Some(Body::ListFiles(list)) => {
             files::list_all(&list.path, list.with_contents, &mut replies).await

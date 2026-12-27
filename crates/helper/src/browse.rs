@@ -27,8 +27,8 @@ use rustix::{
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Entries, Entry, FilePart, LeftOut, ListFolder, Listed, PackFolder, Packed, Upload,
-        entry::Kind, helper_reply::Body, left_out::Reason,
+        Entries, Entry, FilePart, LeftOut, ListFolder, Listed, PackFolder, Packed, PromptFile,
+        Upload, entry::Kind, helper_reply::Body, left_out::Reason,
     },
 };
 use tokio::{
@@ -54,6 +54,9 @@ const MOST_HIDDEN: usize = 10_000;
 /// All paths of a folder together. Whoever packs them has to remember each.
 const LONGEST_PATHS: usize = 16 << 20;
 const MOST_COPIES: u32 = 1000;
+/// Where the files of prompts are, in the folder of their session.
+const PROMPT_FILES: &str = ".swarm-files";
+const IGNORE_ALL: &[u8] = b"*\n";
 
 pub async fn list(request: ListFolder, replies: &mut Replies) -> Result<Body, Stop> {
     let path = shown(&request.path);
@@ -495,14 +498,7 @@ pub async fn upload(request: Upload, from: &mut ReadHalf<Stream>) -> Result<Body
     }
     let folder = full.parent().unwrap_or(Path::new("/"));
     let (unfinished, mut file) = Unfinished::new(folder).await.map_err(failed)?;
-    loop {
-        let part: FilePart = streams::read(from).await.map_err(|_| Stop::Canceled)?;
-        file.write_all(&part.contents).await.map_err(failed)?;
-        if part.last {
-            break;
-        }
-    }
-    file.flush().await.map_err(failed)?;
+    fill(&mut file, from, failed).await?;
     if let Some(existing) = &existing
         && !request.keep_both
     {
@@ -511,6 +507,76 @@ pub async fn upload(request: Upload, from: &mut ReadHalf<Stream>) -> Result<Body
     }
     // Until it has its name, `file` stays open and locked.
     finish(unfinished, full, &request).map_err(failed)
+}
+
+async fn fill(
+    file: &mut later::File,
+    from: &mut ReadHalf<Stream>,
+    failed: impl Fn(io::Error) -> Stop,
+) -> Result<(), Stop> {
+    loop {
+        let part: FilePart = streams::read(from).await.map_err(|_| Stop::Canceled)?;
+        file.write_all(&part.contents).await.map_err(&failed)?;
+        if part.last {
+            return file.flush().await.map_err(failed);
+        }
+    }
+}
+
+/// Puts a file of a prompt in a folder of its own. Only the server chooses these names.
+pub async fn prompt_file(request: PromptFile, from: &mut ReadHalf<Stream>) -> Result<Body, Stop> {
+    let failed = |error: io::Error| explain(&error, &request.name);
+    let top = Path::new(WORKSPACE).join(&request.folder);
+    let folder = prompt_folder(&top, &request.prompt).map_err(failed)?;
+    let (unfinished, mut file) = Unfinished::new(&folder).await.map_err(failed)?;
+    fill(&mut file, from, failed).await?;
+    let full = folder.join(&request.name);
+    // The agent doesn't know about this one yet, so whatever is there is from an attempt that
+    // was cut off.
+    fs::rename(&unfinished.0, &full).map_err(failed)?;
+    let mut found = describe(&full).map_err(failed)?;
+    let path = full.strip_prefix(&top).unwrap_or(&full);
+    found.name = path.as_os_str().as_bytes().into();
+    Ok(Body::Found(found))
+}
+
+/// Finds or makes the folder for the files of a prompt. Git doesn't see what is in there, and
+/// nothing of the person's own changes for that.
+fn prompt_folder(top: &Path, prompt: &str) -> io::Result<PathBuf> {
+    for number in 1..=MOST_COPIES {
+        let all = top.join(match number {
+            1 => PROMPT_FILES.to_owned(),
+            _ => format!("{PROMPT_FILES}-{number}"),
+        });
+        make_folder(&all)?;
+        // A repository may have something with this name, even a link that leads elsewhere.
+        if !fs::symlink_metadata(&all)?.is_dir() {
+            continue;
+        }
+        let ignore = all.join(".gitignore");
+        if fs::read_dir(&all)?.next().is_none() {
+            fs::write(&ignore, IGNORE_ALL)?;
+        }
+        let is_ours = fs::symlink_metadata(&ignore).is_ok_and(|found| found.is_file())
+            && fs::read(&ignore)? == IGNORE_ALL;
+        if !is_ours {
+            continue;
+        }
+        let folder = all.join(prompt);
+        make_folder(&folder)?;
+        if fs::symlink_metadata(&folder)?.is_dir() {
+            return Ok(folder);
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// Does nothing if there is something with this name already.
+fn make_folder(path: &Path) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        made => made,
+    }
 }
 
 /// Gives a file its name, without ever replacing what someone else put there since.

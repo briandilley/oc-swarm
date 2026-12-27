@@ -871,7 +871,7 @@ pub async fn stop_in(
     .bind(id)
     .fetch_all(&mut *change)
     .await?;
-    let dropped = drop_prompts(change, id, &unsent, keys).await?;
+    let dropped = drop_prompts(change, id, &unsent, keys, "").await?;
     sqlx::query(
         "UPDATE sessions SET clone = 'failed', clone_problem = $2
          WHERE id = $1 AND clone = 'waiting'",

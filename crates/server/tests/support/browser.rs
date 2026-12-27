@@ -2,9 +2,11 @@
 
 use std::time::Duration;
 
-use reqwest::{Client, Method, Response, StatusCode, header, redirect::Policy};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::{Body, Client, Method, Response, StatusCode, header, redirect::Policy};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
+use uuid::Uuid;
 
 use super::{Server, TestDatabase, command};
 
@@ -119,6 +121,26 @@ impl Browser {
     pub async fn is_signed_in(&self) -> bool {
         !self.json("/status").await["user"].is_null()
     }
+}
+
+/// Sends a file of a prompt, which comes later, the way a page does.
+pub async fn send_file(
+    by: &Browser,
+    file: Uuid,
+    name: &str,
+    contents: impl Into<Body>,
+) -> Response {
+    let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
+    let url = format!("{}/api/prompt-files/{file}?name={name}", by.url);
+    let request = by.client.put(url);
+    let request = request.header("sec-fetch-site", "same-origin");
+    request.body(contents).send().await.unwrap()
+}
+
+pub async fn sent_file(by: &Browser, name: &str, contents: impl Into<Body>) -> Uuid {
+    let file = Uuid::new_v4();
+    done(send_file(by, file, name, contents).await).await;
+    file
 }
 
 /// Checks that a change worked and returns the answer, if any.

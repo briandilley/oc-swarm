@@ -46,6 +46,7 @@ message HelperRequest {
     EndTerminals end_terminals = 13;
     PackFolder pack_folder = 14;
     Upload upload = 15;
+    PromptFile prompt_file = 16;
   }
 }
 
@@ -122,6 +123,17 @@ message Upload {
   optional string replace = 2;
   // Adds a number to the name if there is such a file already.
   bool keep_both = 3;
+}
+
+// Puts a file of a prompt where the agent finds it and Git doesn't see it. Followed by the
+// contents in FileParts. The answer is what was Found, with its path from the session's folder
+// as its name. Doing it again replaces the file.
+message PromptFile {
+  // Where the session works.
+  string folder = 1;
+  // Each prompt has a folder of its own.
+  string prompt = 2;
+  string name = 3;
 }
 
 // Lists every file in a folder and in the folders below it. Leaves out what Git keeps
