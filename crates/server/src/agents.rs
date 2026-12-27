@@ -29,6 +29,8 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Finds what nobody announced, such as a sandbox that is ready now.
 const DELIVER_EVERY: Duration = Duration::from_secs(2);
+/// How long someone waits to hear that their key is gone everywhere.
+const FORGET_TIMEOUT: Duration = Duration::from_secs(10);
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// Comparing a large workspace takes time, and so does starting a daemon for it.
 const CHANGES_TIMEOUT: Duration = Duration::from_secs(90);
@@ -59,6 +61,8 @@ struct Followed {
     more: Notify,
     /// The sessions of which the database has everything that the daemon has.
     synced: Mutex<HashSet<Uuid>>,
+    /// The AI connections whose keys it has. Nothing while that isn't certain.
+    held: Mutex<Option<HashSet<Uuid>>>,
 }
 
 impl Followed {
@@ -170,6 +174,15 @@ struct Agent {
     owner_id: Uuid,
 }
 
+/// A daemon that may have the key of an AI connection.
+#[derive(sqlx::FromRow)]
+pub struct Holder {
+    pub agent: Uuid,
+    pub host: Uuid,
+    /// Of a session there, to tell its owner.
+    pub machine: String,
+}
+
 /// The connections a daemon needs, and the models used with each.
 type Needed = Vec<(Uuid, Vec<String>)>;
 
@@ -213,6 +226,43 @@ impl Agents {
         let followed = lock(&self.0.followed);
         let followed = followed.get(&agent);
         followed.is_some_and(|followed| followed.is_synced(session))
+    }
+
+    /// Waits a while until these daemons don't have an AI connection any more that was just
+    /// deleted. Returns the machines where that isn't certain.
+    pub async fn forgotten(
+        &self,
+        connection: Uuid,
+        mut holders: Vec<Holder>,
+    ) -> sqlx::Result<Vec<String>> {
+        let deadline = Instant::now() + FORGET_TIMEOUT;
+        loop {
+            let ids: Vec<Uuid> = holders.iter().map(|one| one.agent).collect();
+            let running: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM agents WHERE id = ANY($1) AND reported = 'running'",
+            )
+            .bind(ids)
+            .fetch_all(&self.0.pool)
+            .await?;
+            holders.retain(|one| running.contains(&one.agent) && !self.has_left(one, connection));
+            let online = |one: &Holder| self.0.hosts.is_online(one.host);
+            if !holders.iter().any(online) || Instant::now() > deadline {
+                let mut machines: Vec<_> = holders.into_iter().map(|one| one.machine).collect();
+                machines.sort();
+                machines.dedup();
+                return Ok(machines);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn has_left(&self, holder: &Holder, connection: Uuid) -> bool {
+        let followed = lock(&self.0.followed);
+        followed.get(&holder.agent).is_some_and(|followed| {
+            let held = lock(&followed.held);
+            held.as_ref()
+                .is_some_and(|held| !held.contains(&connection))
+        })
     }
 
     /// Shows new entries on open pages. Save them first.
@@ -313,7 +363,8 @@ impl Inner {
         // still repeat them.
         let mut keys = Keys::default();
         keys.add(self.ai.keys(agent.owner_id).await?);
-        let mut sent = Needed::new();
+        // It may still have keys from before the server lost it.
+        let mut sent = None;
         let positions: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT id, coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
              FROM sessions s WHERE agent_id = $1 AND NOT lost",
@@ -442,6 +493,16 @@ impl Inner {
             (None, "asks" | "settled" | "asking") => self.question(session, entry).await?,
             (None, "synced") => {
                 lock(&followed.synced).insert(session);
+                Vec::new()
+            }
+            (None, "restarted") => {
+                sqlx::query(
+                    "UPDATE sessions SET working = false, helping = false, stopped_because = 'restart'
+                     WHERE id = $1 AND NOT stopping AND stopped_because IS NULL",
+                )
+                .bind(session)
+                .execute(&self.pool)
+                .await?;
                 Vec::new()
             }
             (None, "lost") => {
@@ -599,20 +660,27 @@ impl Inner {
                 .bind(session)
                 .execute(&mut *change)
                 .await?;
+            // The agent has something new to do, unless this is from before it had to stop.
+            sqlx::query(
+                "UPDATE sessions SET stopped_because = NULL WHERE id = $1 AND NOT stopping",
+            )
+            .bind(session)
+            .execute(&mut *change)
+            .await?;
         }
         let added = add_entry(&mut change, session, Some(source), entry).await?;
         change.commit().await?;
         Ok(added.into_iter().collect())
     }
 
-    /// Stops agents whose owners want that. Comes before anything newer is delivered, so
-    /// doing it again can't stop more than they meant.
+    /// Stops agents that shouldn't go on. Comes before anything newer is delivered, so doing
+    /// it again can't stop more than that. Returns whether there were any.
     async fn deliver_stops(
         &self,
         agent: &Agent,
         followed: &Followed,
         keys: &Keys,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         #[derive(serde::Deserialize)]
         struct Stopped {
             missing: Vec<String>,
@@ -625,6 +693,7 @@ impl Inner {
         .bind(agent.id)
         .fetch_all(&self.pool)
         .await?;
+        let mut stopped_any = false;
         for (session, sandbox, prompts) in stopping {
             // What happened before comes first.
             if !followed.is_synced(session) {
@@ -649,8 +718,17 @@ impl Inner {
             for update in dropped {
                 self.tell(session, update);
             }
+            stopped_any = true;
         }
-        Ok(())
+        // Nothing more is on its way that could repeat them, except what `keys` still covers.
+        sqlx::query(
+            "DELETE FROM ended_ai_keys WHERE agent_id = $1 AND NOT EXISTS (
+                 SELECT 1 FROM sessions WHERE agent_id = $1 AND stopping AND NOT lost)",
+        )
+        .bind(agent.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(stopped_any)
     }
 
     /// Sends answers again until the daemon says that the question is settled. It ignores
@@ -682,7 +760,7 @@ impl Inner {
         agent: &Agent,
         followed: &Followed,
         keys: &mut Keys,
-        sent: &mut Needed,
+        sent: &mut Option<Needed>,
     ) -> anyhow::Result<()> {
         #[derive(sqlx::FromRow)]
         struct Waiting {
@@ -695,8 +773,13 @@ impl Inner {
             first: bool,
         }
         keys.add(self.ai.keys(agent.owner_id).await?);
-        self.deliver_stops(agent, followed, keys).await?;
-        self.send_connections(agent, sent).await?;
+        // First, so that an agent can't use the key of a connection that ended.
+        self.send_connections(agent, followed, sent).await?;
+        if self.deliver_stops(agent, followed, keys).await? {
+            self.send_connections(agent, followed, sent).await?;
+            // It may have run only for this.
+            self.hosts.sync(agent.host_id);
+        }
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.ai_connection_id, s.model,
@@ -705,7 +788,8 @@ impl Inner {
              FROM session_prompts p JOIN sessions s ON s.id = p.session_id
                  JOIN active_sessions a ON a.id = s.id
                  JOIN sandboxes b ON b.id = s.sandbox_id
-             WHERE s.agent_id = $1 AND NOT stopping AND coalesce(clone, 'done') = 'done'
+             WHERE s.agent_id = $1 AND NOT stopping AND s.ai_connection_id IS NOT NULL
+                 AND coalesce(clone, 'done') = 'done'
                  AND b.wanted = 'running' AND b.reported = 'running'
              ORDER BY p.created_at, p.id",
         )
@@ -758,12 +842,18 @@ impl Inner {
 
     /// Gives the daemon exactly the keys that its active sessions use, if that changed. One
     /// that only has to stop doesn't get its key back, or it would first go on.
-    async fn send_connections(&self, agent: &Agent, sent: &mut Needed) -> anyhow::Result<()> {
-        let has: Vec<Uuid> = sent.iter().map(|(id, _)| *id).collect();
+    async fn send_connections(
+        &self,
+        agent: &Agent,
+        followed: &Followed,
+        sent: &mut Option<Needed>,
+    ) -> anyhow::Result<()> {
+        *lock(&followed.held) = None;
+        let has: Vec<Uuid> = sent.iter().flatten().map(|(id, _)| *id).collect();
         let needed: Needed = sqlx::query_as(
             "SELECT a.ai_connection_id, array_agg(DISTINCT a.model ORDER BY a.model)
              FROM active_sessions a JOIN sessions s ON s.id = a.id
-             WHERE a.agent_id = $1 GROUP BY a.ai_connection_id
+             WHERE a.agent_id = $1 AND a.ai_connection_id IS NOT NULL GROUP BY a.ai_connection_id
              HAVING NOT bool_and(stopping) OR a.ai_connection_id = ANY($2)
              ORDER BY a.ai_connection_id",
         )
@@ -771,10 +861,12 @@ impl Inner {
         .bind(has)
         .fetch_all(&self.pool)
         .await?;
-        if needed == *sent {
+        let ids: Vec<Uuid> = needed.iter().map(|(id, _)| *id).collect();
+        let held = Some(ids.iter().copied().collect());
+        if sent.as_ref() == Some(&needed) {
+            *lock(&followed.held) = held;
             return Ok(());
         }
-        let ids: Vec<Uuid> = needed.iter().map(|(id, _)| *id).collect();
         let released = self.ai.release(agent.owner_id, &ids).await?;
         let models: HashMap<_, _> = needed.iter().cloned().collect();
         let connections: Vec<Value> = released
@@ -793,7 +885,8 @@ impl Inner {
         if !answer.status().is_success() {
             bail!("it refused the AI connections");
         }
-        *sent = needed;
+        *sent = Some(needed);
+        *lock(&followed.held) = held;
         Ok(())
     }
 

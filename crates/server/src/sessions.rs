@@ -1,7 +1,7 @@
 //! People's conversations with agents. The database has a copy of everything in them,
 //! so they can be read without the host.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use futures_util::{Stream, stream::unfold};
 use serde_json::{Value, json};
@@ -12,11 +12,12 @@ use uuid::Uuid;
 
 use crate::{
     access::usable_machine,
-    agents::{Agents, Changes, Update, drop_prompts, lock_session},
+    agents::{Agents, Changes, Holder, Update, drop_prompts, lock_session},
     audit::{Action, Entry},
     hosts::{Hosts, lock_host_of_machine},
     identity::SignedIn,
     name::Name,
+    redact::Keys,
     repositories::{Clones, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes, want},
 };
@@ -24,6 +25,9 @@ use crate::{
 /// What an agent daemon may use.
 const AGENT_CPU_MILLIS: i32 = 1000;
 const AGENT_MEMORY_MB: i32 = 1024;
+
+const NO_CONNECTION: &str =
+    "The AI connection of this session was disconnected. Choose another one to continue.";
 
 const MOST_LISTED: i64 = 200;
 const ENTRIES_AT_ONCE: i64 = 200;
@@ -66,6 +70,8 @@ pub struct Session {
     stopping: bool,
     /// What keeps the agent from working right now.
     problem: Option<String>,
+    /// Why the agent stopped without its owner asking for that, if so, and how to go on.
+    stopped_because: Option<&'static str>,
     /// Why it can never continue, if so.
     ended_because: Option<&'static str>,
     /// Its machine is, so nothing new arrives.
@@ -108,6 +114,8 @@ struct Row {
     helping: bool,
     lost: bool,
     stopping: bool,
+    stopped_because: Option<String>,
+    usable: bool,
     waiting: bool,
     sent: bool,
     asking: bool,
@@ -121,6 +129,8 @@ struct Row {
 }
 
 const SESSION: &str = "SELECT s.*, host_id,
+        EXISTS (SELECT 1 FROM runners r
+            WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id) AS usable,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id) AS waiting,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent) AS sent,
         EXISTS (SELECT 1 FROM session_questions q
@@ -144,11 +154,40 @@ impl Row {
             .is_none_or(|wanted| wanted == "deleted")
         {
             Some("Its sandbox was deleted, so this session can't continue.")
-        } else if self.ai_connection_id.is_none() {
-            Some("Its AI connection was disconnected, so this session can't continue.")
         } else {
             None
         }
+    }
+
+    /// Someone without access to the machine only learns that.
+    fn stopped_because(&self) -> Option<&'static str> {
+        if !self.usable {
+            return Some(
+                "You can't use this machine any more. The agent can continue once you have access \
+                 again.",
+            );
+        }
+        if self.ai_connection_id.is_none() {
+            return Some(NO_CONNECTION);
+        }
+        Some(match self.stopped_because.as_deref()? {
+            "access" => {
+                "The agent stopped because you lost access to its machine. You have it again, so \
+                 send a prompt to continue."
+            }
+            "revoked" => {
+                "The agent stopped because an administrator disconnected its machine. It can \
+                 continue once that is connected again."
+            }
+            "restart" => {
+                "The agent was interrupted because its machine restarted it. Nothing it was doing \
+                 goes on by itself. Send a prompt to continue."
+            }
+            _ => {
+                "The agent stopped because its machine lost contact with the server or restarted. \
+                 Send a prompt to continue."
+            }
+        })
     }
 
     /// Whether the agent may have done something that nobody told the server yet.
@@ -169,16 +208,22 @@ impl Row {
     fn describe(self, hosts: &Hosts, agents: &Agents) -> Session {
         let row = self;
         let ended_because = row.ended_because();
-        let online = row.host_id.is_some_and(|host| hosts.is_online(host));
+        let stopped_because = match ended_because {
+            None => row.stopped_because(),
+            Some(_) => None,
+        };
+        let online = row.usable && row.host_id.is_some_and(|host| hosts.is_online(host));
         let behind = row.is_behind(online, agents);
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
-            _ if ended_because.is_some() => State::Idle,
+            _ if ended_because.is_some() || !row.usable => State::Idle,
             _ if clone == Some("failed") => State::NotCloned,
             _ if clone == Some("waiting") => match row.sandbox_reported.as_deref() {
                 Some("running") => State::Cloning,
                 _ => State::Starting,
             },
+            // Nobody can answer that any more, once the agent hears about it.
+            _ if stopped_because.is_some() && row.stopping => State::Idle,
             _ if row.asking => State::Asking,
             (_, true) => State::Working,
             (true, false) => State::Starting,
@@ -213,8 +258,9 @@ impl Row {
             state,
             stopping: row.stopping,
             problem,
+            stopped_because,
             ended_because,
-            offline: !online && ended_because.is_none(),
+            offline: !online && ended_because.is_none() && row.usable,
             behind,
         }
     }
@@ -468,6 +514,18 @@ impl Sessions {
         if let Err(denied) = started {
             return Ok(Err(denied));
         }
+        // Disconnecting it holds this row too, so nothing starts after that.
+        let connected: Option<bool> = sqlx::query_scalar(
+            "SELECT ai_connection_id IS NOT NULL FROM sessions WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *change)
+        .await?;
+        match connected {
+            Some(true) => {}
+            Some(false) => return Ok(Denied::unavailable(NO_CONNECTION)),
+            None => return Ok(Err(Denied::Missing)),
+        }
         // The agent needs it for a new prompt as well.
         let again = sqlx::query(
             "UPDATE sessions SET clone = 'waiting', clone_tries = 0, clone_problem = '',
@@ -540,38 +598,125 @@ impl Sessions {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
-        let unsent: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM session_prompts WHERE session_id = $1 AND NOT sent FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_all(&mut *change)
-        .await?;
-        let dropped = drop_prompts(&mut change, id, &unsent, &keys).await?;
-        sqlx::query(
-            "UPDATE sessions SET clone = 'failed', clone_problem = $2
-             WHERE id = $1 AND clone = 'waiting'",
-        )
-        .bind(id)
-        .bind(STOPPED)
-        .execute(&mut *change)
-        .await?;
-        // Unless its agent daemon can't be doing anything, such as before the first prompt.
-        sqlx::query(
-            "UPDATE sessions s SET stopping = stopping OR working OR helping
-                 OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
-                 OR EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id AND reported = 'running')
-                     AND EXISTS (SELECT 1 FROM session_entries e
-                         WHERE e.session_id = s.id AND source IS NOT NULL)
-             WHERE id = $1",
-        )
-        .bind(id)
-        .execute(&mut *change)
-        .await?;
+        let dropped = stop_in(&mut change, id, &keys).await?;
         change.commit().await?;
         self.clones.stop(id);
         self.agents.tell(id, dropped);
         self.look(&row).await?;
         Ok(Ok(()))
+    }
+
+    /// Has a session go on with another of the person's own AI connections, after the last
+    /// one was disconnected. The agent keeps its conversation and its sandbox, and waits for
+    /// a prompt.
+    pub async fn connect(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        connection: Uuid,
+        model: &str,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let Some(row) = self.find(by, id).await? else {
+            return Ok(Err(Denied::Missing));
+        };
+        if let Some(reason) = row.ended_because() {
+            return Ok(Denied::unavailable(reason));
+        }
+        let mut change = self.pool.begin().await?;
+        let theirs =
+            sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 FOR SHARE")
+                .bind(connection)
+                .bind(by.user_id)
+                .fetch_optional(&mut *change)
+                .await?;
+        if theirs.is_none() {
+            return Ok(Err(Denied::Missing));
+        }
+        let changed = sqlx::query(
+            "UPDATE sessions SET ai_connection_id = $3, model = $4
+             WHERE id = $1 AND owner_id = $2 AND ai_connection_id IS NULL",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .bind(connection)
+        .bind(model)
+        .execute(&mut *change)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Ok(Denied::unavailable("This session has an AI connection."));
+        }
+        change.commit().await?;
+        Ok(Ok(()))
+    }
+
+    /// Deletes one of the person's own AI connections, along with its key, and ends the work
+    /// that uses it. Returns the machines where an agent may still have the key, or nothing
+    /// if there is no such connection.
+    pub async fn disconnect(
+        &self,
+        by: &SignedIn,
+        connection: Uuid,
+    ) -> anyhow::Result<Option<Vec<String>>> {
+        let keys = self.agents.keys(by.user_id).await?;
+        let mut change = self.pool.begin().await?;
+        // First, so that no session starts with it in the meantime.
+        let found =
+            sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 FOR UPDATE")
+                .bind(connection)
+                .bind(by.user_id)
+                .fetch_optional(&mut *change)
+                .await?;
+        if found.is_none() {
+            return Ok(None);
+        }
+        // All of them, because deleting it changes all. Only then look at their prompts, or
+        // one that arrives right now would be missed.
+        sqlx::query("SELECT 1 FROM sessions WHERE ai_connection_id = $1 ORDER BY id FOR UPDATE")
+            .bind(connection)
+            .execute(&mut *change)
+            .await?;
+        let using: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM sessions s WHERE ai_connection_id = $1
+                 AND (id IN (SELECT id FROM active_sessions) OR clone = 'waiting' OR EXISTS (
+                     SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
+        )
+        .bind(connection)
+        .fetch_all(&mut *change)
+        .await?;
+        let mut dropped = Vec::new();
+        for id in using {
+            dropped.push((id, stop_in(&mut change, id, &keys).await?));
+        }
+        let holders: Vec<Holder> = sqlx::query_as(
+            "SELECT DISTINCT a.id AS agent, host_id AS host, machine_name AS machine
+             FROM sessions s JOIN agents a ON a.id = agent_id JOIN hosts h ON h.id = host_id
+             WHERE ai_connection_id = $1 AND reported = 'running' AND may_work_until > now()",
+        )
+        .bind(connection)
+        .fetch_all(&mut *change)
+        .await?;
+        sqlx::query(
+            "INSERT INTO ended_ai_keys (id, agent_id, owner_id, api_key)
+             SELECT DISTINCT c.id, agent_id, c.owner_id, api_key
+             FROM ai_connections c JOIN sessions s ON s.ai_connection_id = c.id
+             WHERE c.id = $1 AND stopping AND agent_id IS NOT NULL",
+        )
+        .bind(connection)
+        .execute(&mut *change)
+        .await?;
+        sqlx::query("DELETE FROM ai_connections WHERE id = $1")
+            .bind(connection)
+            .execute(&mut *change)
+            .await?;
+        change.commit().await?;
+        for (id, dropped) in dropped {
+            self.clones.stop(id);
+            self.agents.tell(id, dropped);
+        }
+        for host in holders.iter().map(|one| one.host).collect::<HashSet<_>>() {
+            self.agents.look(host).await?;
+        }
+        Ok(Some(self.agents.forgotten(connection, holders).await?))
     }
 
     /// Deletes one of the person's own sessions, along with its sandbox. What its host has
@@ -587,6 +732,14 @@ impl Sessions {
         .bind(id)
         .bind(by.user_id)
         .fetch_optional(&mut *change)
+        .await?;
+        // Before the session, like everywhere else.
+        sqlx::query(
+            "SELECT 1 FROM sandboxes WHERE id = (SELECT sandbox_id FROM sessions WHERE id = $1)
+             FOR UPDATE",
+        )
+        .bind(id)
+        .execute(&mut *change)
         .await?;
         let deleted: Option<(Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
             "DELETE FROM sessions WHERE id = $1 AND owner_id = $2
@@ -857,12 +1010,48 @@ async fn needs_agent(
         .then_some((AGENT_CPU_MILLIS, AGENT_MEMORY_MB)))
 }
 
+/// Ends the work in a session that is locked. Returns what to show on open pages.
+async fn stop_in(
+    change: &mut sqlx::PgConnection,
+    id: Uuid,
+    keys: &Keys,
+) -> sqlx::Result<Vec<Update>> {
+    let unsent: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM session_prompts WHERE session_id = $1 AND NOT sent FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_all(&mut *change)
+    .await?;
+    let dropped = drop_prompts(change, id, &unsent, keys).await?;
+    sqlx::query(
+        "UPDATE sessions SET clone = 'failed', clone_problem = $2
+         WHERE id = $1 AND clone = 'waiting'",
+    )
+    .bind(id)
+    .bind(STOPPED)
+    .execute(&mut *change)
+    .await?;
+    // Unless its agent daemon can't be doing anything, such as before the first prompt.
+    sqlx::query(
+        "UPDATE sessions s SET stopping = stopping OR working OR helping
+             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
+             OR EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id AND reported = 'running')
+                 AND EXISTS (SELECT 1 FROM session_entries e
+                     WHERE e.session_id = s.id AND source IS NOT NULL)
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut *change)
+    .await?;
+    Ok(dropped)
+}
+
 async fn add_prompt(
     change: &mut sqlx::PgConnection,
     session: Uuid,
     text: &str,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE sessions SET active_at = now() WHERE id = $1")
+    sqlx::query("UPDATE sessions SET active_at = now(), stopped_because = NULL WHERE id = $1")
         .bind(session)
         .execute(&mut *change)
         .await?;

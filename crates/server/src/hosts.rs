@@ -777,6 +777,7 @@ impl Hosts {
             .detail(&sentences([listed("Used by", &users), sandboxes]))
             .record(&mut *change)
             .await?;
+        access::stop_without_access(&mut change).await?;
         change.commit().await?;
         self.sync(machine.host_id);
         Ok(())
@@ -903,6 +904,13 @@ impl Hosts {
         .execute(&mut *change)
         .await?;
         stop_all_on(&mut change, id, "revoked").await?;
+        // It may never come back, and nobody should wait for that with a key.
+        sqlx::query(
+            "DELETE FROM ended_ai_keys WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
         Entry::new(Action::HostRevoked)
             .by(&by.username)
             .about(&name)
@@ -1004,12 +1012,21 @@ async fn stop_all_on(
     // working have to hear that, and still have to say what they did in the meantime.
     sqlx::query(
         "UPDATE sessions s SET working = false, helping = false,
-             stopping = stopping OR working OR helping OR EXISTS (
-                 SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent),
+             stopping = stopping OR unfinished,
+             stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
              active_at = least(active_at, now() - interval '1 day')
-         WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost",
+         FROM (
+             SELECT id, working OR helping OR EXISTS (
+                 SELECT 1 FROM session_prompts p WHERE p.session_id = one.id AND sent
+             ) AS unfinished
+             FROM sessions one
+             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost
+             ORDER BY id FOR UPDATE
+         ) found
+         WHERE found.id = s.id",
     )
     .bind(host)
+    .bind(because)
     .execute(change)
     .await?;
     Ok(())

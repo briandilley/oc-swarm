@@ -34,6 +34,7 @@ pub fn router() -> Router<App> {
         .route("/sessions", get(list).post(create))
         .route("/sessions/{id}", get(show).delete(delete))
         .route("/sessions/{id}/prompts", post(prompt))
+        .route("/sessions/{id}/ai-connection", post(connect))
         .route("/sessions/{id}/questions/{question}", post(answer))
         .route("/sessions/{id}/clone", post(clone_again))
         .route("/sessions/{id}/stop", post(stop))
@@ -91,22 +92,46 @@ pub async fn create(
     by: SignedIn,
     Body(new): Body<New>,
 ) -> Result<Json<Added>, Problem> {
-    let model = new.model.trim();
-    if model.is_empty() {
-        return Err(Problem::mistake("Choose a model."));
-    }
-    if model.len() > LONGEST_MODEL || !model.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(Problem::mistake("That isn't the name of a model."));
-    }
     let new = NewSession {
         machine: new.machine_id,
         ai_connection: new.ai_connection_id,
-        model: model.into(),
+        model: model(&new.model)?,
         text: checked(new.text)?,
         repository: Repository::parse(&new.repository, &new.branch).map_err(Problem::mistake)?,
     };
     let id = sessions.create(&by, &new).await??;
     Ok(Json(Added { id }))
+}
+
+fn model(name: &str) -> Result<String, Problem> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Problem::mistake("Choose a model."));
+    }
+    if name.len() > LONGEST_MODEL || !name.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(Problem::mistake("That isn't the name of a model."));
+    }
+    Ok(name.into())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connected {
+    ai_connection_id: Uuid,
+    model: String,
+}
+
+/// Replaces an AI connection that was disconnected.
+pub async fn connect(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Body(new): Body<Connected>,
+) -> Result<StatusCode, Problem> {
+    let model = model(&new.model)?;
+    let connected = sessions.connect(&by, id, new.ai_connection_id, &model);
+    connected.await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

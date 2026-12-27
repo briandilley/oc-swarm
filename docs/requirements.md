@@ -481,8 +481,6 @@ user trust, aggregate-only owner visibility, and trust after ownership changes.
 
 - How can OpenCode launch a private terminal without exposing sign-in material
   to the platform, and how can the CLI profile stay isolated from project code?
-- On a user-initiated connection swap, which clients can resume the session,
-  and which require a fresh session in the existing workspace?
 - How should shared sandboxes handle concurrent Git changes, cancellation
   of one task, and cleanup after the last agent stops?
 - How should an approved plan respond if a Git host expands an attached

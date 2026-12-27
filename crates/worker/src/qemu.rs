@@ -348,6 +348,7 @@ impl Backend for Qemu {
                 .map(|(name, value)| (name.into(), value))
                 .collect(),
             input: true,
+            group: String::new(),
         };
         streams::write(&mut stream, &serve).await?;
         Ok(Box::new(stream))

@@ -323,7 +323,7 @@ impl People {
             ]))
             .record(&mut *change)
             .await?;
-        stop_without_access(&mut *change).await?;
+        stop_without_access(&mut change).await?;
         change.commit().await?;
         self.hosts.sync_all();
         Ok(())
@@ -366,7 +366,7 @@ impl People {
                 .record(&mut *change)
                 .await?;
         }
-        stop_without_access(&mut *change).await?;
+        stop_without_access(&mut change).await?;
         change.commit().await?;
         self.hosts.sync_all();
         Ok(())

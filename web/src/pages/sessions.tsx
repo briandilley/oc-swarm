@@ -68,7 +68,11 @@ function SessionState({ session }: { session: Session }) {
         Waiting
       </Badge>
     )
-  const { label, color } = session.stopping ? { label: "Stopping", color: "gray" } : STATES[session.state]
+  const { label, color } = session.stopping
+    ? { label: "Stopping", color: "gray" }
+    : session.stoppedBecause && session.state === "idle"
+      ? { label: "Stopped", color: "gray" }
+      : STATES[session.state]
   const moves = session.stopping || ["starting", "cloning", "working"].includes(session.state)
   return (
     <Badge variant="light" color={color} leftSection={moves && <Loader size={10} color={color} />}>
@@ -352,9 +356,10 @@ function Talk({ session }: { session: OpenSession }) {
   useEffect(() => {
     if (ready) client.invalidateQueries({ queryKey: [`/sessions/${session.id}`] })
   }, [working, questions.length, ready])
-  const end = useFollowedEnd([items, waiting.length, ready])
+  const end = useFollowedEnd([items, waiting.length, ready, session.stoppedBecause])
   // Helpers may work longer than the agent itself.
-  const busy = (working || session.state === "working") && !session.endedBecause
+  const over = session.endedBecause || session.stoppedBecause
+  const busy = (working || session.state === "working") && !over
   return (
     <Page
       title={titleOf(session)}
@@ -410,7 +415,7 @@ function Talk({ session }: { session: OpenSession }) {
         ) : session.offline ? null : session.problem ? (
           <Alert color="yellow">{session.problem}</Alert>
         ) : (
-          (busy || waiting.length > 0) &&
+          (busy || (waiting.length > 0 && !over)) &&
           questions.length === 0 && (
             <Group gap="xs" c="dimmed">
               <Loader size="xs" type="dots" />
@@ -424,6 +429,12 @@ function Talk({ session }: { session: OpenSession }) {
             </Group>
           )
         )}
+        {session.stoppedBecause && (
+          <Alert color="yellow" title="The agent doesn't work now">
+            {session.stoppedBecause}
+          </Alert>
+        )}
+        {!session.endedBecause && !session.aiConnectionId && <Reconnect session={session} />}
         <div ref={end} />
       </Stack>
       <Box pos="sticky" bottom={0} pb="md" bg="var(--mantine-color-body)" style={{ zIndex: 1 }}>
@@ -435,10 +446,12 @@ function Talk({ session }: { session: OpenSession }) {
         {session.endedBecause ? (
           <Ended session={session} />
         ) : (
-          <Composer
-            session={session}
-            busy={session.state !== "notCloned" && (busy || waiting.length > 0 || questions.length > 0)}
-          />
+          session.aiConnectionId && (
+            <Composer
+              session={session}
+              busy={session.state !== "notCloned" && (busy || waiting.length > 0 || questions.length > 0)}
+            />
+          )
         )}
       </Box>
     </Page>
@@ -530,6 +543,64 @@ function Ended({ session }: { session: Session }) {
         </Button>
       </Group>
     </Alert>
+  )
+}
+
+/** Has the person choose another AI connection. Nothing else may, because it can cost money. */
+function Reconnect({ session }: { session: Session }) {
+  const connections = useApi<AiConnection[]>("/ai-connections", 30)
+  const sessions = useApi<Session[]>("/sessions", 30)
+  const [chosen, setChosen] = useState<string | null>(null)
+  const [typed, setModel] = useState<string>()
+  const connection = connections.data?.find(({ id }) => id === chosen)?.id
+  const model = typed ?? sessions.data?.find(({ aiConnectionId }) => aiConnectionId === connection)?.model ?? ""
+  const save = useChange(
+    () => request("POST", `/sessions/${session.id}/ai-connection`, { aiConnectionId: connection, model }),
+    { quiet: true },
+  )
+  if (connections.data?.length === 0)
+    return (
+      <Missing to="/ai" action="Add an AI connection">
+        You have no other AI connection yet.
+      </Missing>
+    )
+  return (
+    <Paper
+      withBorder
+      p="sm"
+      component="form"
+      aria-label="Choose another AI connection"
+      onSubmit={(event) => {
+        event.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack gap="xs">
+        {save.error && (
+          <Alert color="red" role="alert">
+            {save.error.message}
+          </Alert>
+        )}
+        <Select
+          label="AI connection"
+          description="It gets the whole conversation with your next prompt."
+          placeholder="Choose one"
+          data={connections.data?.map(({ id, name }) => ({ value: id, label: name })) ?? []}
+          value={connection ?? null}
+          onChange={(id) => {
+            setChosen(id)
+            setModel(undefined)
+          }}
+          allowDeselect={false}
+        />
+        {connection && <ModelField key={connection} connection={connection} value={model} change={setModel} />}
+        <Group justify="flex-end">
+          <Button type="submit" disabled={!connection || !model.trim()} loading={save.isPending}>
+            Use this one
+          </Button>
+        </Group>
+      </Stack>
+    </Paper>
   )
 }
 

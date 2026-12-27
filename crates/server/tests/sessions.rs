@@ -13,9 +13,10 @@ use futures_util::{StreamExt, stream::iter};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    browser::{Browser, PASSWORD, audit, done, refused},
+    browser::{Browser, PASSWORD, add_machine, audit, done, person, refused, set_access},
     git::{self, GitHost},
     home::{Home, docker, id},
+    worker::signal,
 };
 use tokio::{
     net::TcpListener,
@@ -715,11 +716,10 @@ async fn an_agent_asks_before_it_runs_commands() {
         .post(&path(&other, &fifth), json!({ "answer": "once" }))
         .await;
     assert_eq!(late.status(), StatusCode::CONFLICT);
-    // OpenCode goes on by itself, and tells the agent that the command didn't run.
-    let went_on = turn(&place, &other, 0).await;
-    assert_eq!(of(&went_on, "result")[0]["failed"], true);
+    let interrupted = turn(&place, &other, 0).await;
+    assert_eq!(of(&interrupted, "result")[0]["failed"], true);
     place.prompt(&other, "say: Still usable").await;
-    let last = turn(&place, &other, last_number(&went_on)).await;
+    let last = turn(&place, &other, last_number(&interrupted)).await;
     assert_eq!(of(&last, "text")[0]["text"], "Still usable");
 }
 
@@ -1357,27 +1357,16 @@ async fn nothing_is_missing_or_repeated_after_losing_the_connection() {
     assert_eq!(history(&read.await, &["text"]).1.len(), 2);
     let listed = &place.home.riley.json("/sessions").await[0];
     assert_eq!([&listed["offline"], &listed["behind"]], [true, true]);
+    // That ended the agent daemon too, so the reply stays unfinished.
+    let asked = place.asked.all().len();
     place.home.start_worker_again().await;
-    place.asked.hold(false);
     let turns_so_far = history(&all, &["ended"]).1.len();
     turns(&place, &session, 0, turns_so_far + 1).await;
-    replies.push("It met an ostrich");
-
-    // The agent daemon is killed. The agent starts its reply again.
-    place.asked.hold(true);
-    place.prompt(&session, "say: They went |home").await;
-    being_written(&place, &session, "They went ").await;
-    let asked = place.asked.all().len();
-    docker(&["kill", &place.daemon().await]).await;
-    let again = async {
-        while place.asked.all().len() == asked {
-            sleep(Duration::from_millis(50)).await;
-        }
-    };
-    timeout(Duration::from_secs(60), again).await.unwrap();
-    being_written(&place, &session, "They went ").await;
     place.asked.hold(false);
+    place.prompt(&session, "say: They went home").await;
+    turns(&place, &session, 0, turns_so_far + 2).await;
     replies.push("They went home");
+    assert_eq!(place.asked.all().len(), asked + 1);
     let is_idle = |session: &Value| session["state"] == "idle" && session["behind"] == false;
     place.home.riley.wait_for(&session, is_idle).await;
 
@@ -1409,12 +1398,22 @@ async fn what_an_agent_did_in_a_long_outage_still_arrives() {
     place.asked.hold(false);
     let log = place.home.worker_files.log.clone();
     log.wait_for_line(" locked").await;
+    // The agent daemon stops along with the sandbox.
+    let running = format!("label=swarm.host={}", id(&place.home.host));
+    let all_stop = async {
+        while !docker(&["ps", "-q", "--filter", &running]).await.is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), all_stop).await.unwrap();
     let asked = place.asked.all().len();
     place.home.start_server_again().await;
     let is_idle = |session: &Value| {
         session["state"] == "idle" && session["stopping"] == false && session["behind"] == false
     };
-    place.home.riley.wait_for(&session, is_idle).await;
+    let shown = place.home.riley.wait_for(&session, is_idle).await;
+    let reason = shown["stoppedBecause"].as_str().unwrap();
+    assert!(reason.contains("lost contact"), "{reason}");
     let all = turn(&place, &session, 0).await;
     let (numbers, texts) = history(&all, &["text"]);
     assert!(numbers.is_sorted_by(|one, next| one < next));
@@ -1425,6 +1424,438 @@ async fn what_an_agent_did_in_a_long_outage_still_arrives() {
     place.prompt(&session, "say: After it").await;
     let next = turn(&place, &session, last_number(&all)).await;
     assert_eq!(of(&next, "text")[0]["text"], "After it");
+}
+
+/// Commands of agents that still run in a sandbox.
+async fn sleeping(container: &str) -> String {
+    inside(container, "ps -o args | grep -c '^sleep 424'; true").await
+}
+
+async fn wait_for_sleeping(container: &str, count: &str) {
+    let done = async {
+        while sleeping(container).await != count {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), done).await.unwrap();
+}
+
+async fn allow(place: &Place, session: &str, question: &Value) {
+    let answer = json!({ "answer": "once" });
+    let path = path(session, question);
+    done(place.home.riley.post(&path, answer).await).await;
+}
+
+/// What a session says once its agent has stopped.
+async fn stopped_because(place: &Place, session: &str) -> String {
+    let has_stopped = |session: &Value| {
+        session["state"] == "idle"
+            && session["stopping"] == false
+            && session["stoppedBecause"].is_string()
+    };
+    let shown = place.home.riley.wait_for(session, has_stopped).await;
+    shown["stoppedBecause"].as_str().unwrap().into()
+}
+
+async fn latest_entry(place: &Place) -> i64 {
+    let latest = "SELECT max(number)::text FROM session_entries";
+    place.home.database.text(latest).await.parse().unwrap()
+}
+
+/// Lets an agent start three commands that leave four others, and sends another prompt.
+async fn begin_work(place: &Place, session: &str, container: &str, after: i64) {
+    let first = asks(place, session, after).await;
+    allow(place, session, &first).await;
+    let all_ask = |entries: &[Value]| of(entries, "asks").len() == 3;
+    let entries = until(place, session, after, all_ask).await;
+    for question in &of(&entries, "asks")[1..] {
+        allow(place, session, question).await;
+    }
+    wait_for_sleeping(container, "4").await;
+    place.prompt(session, "say: Never read").await;
+    let arrived = |entries: &[Value]| of(entries, "prompt").len() == 2;
+    until(place, session, after, arrived).await;
+}
+
+#[tokio::test]
+async fn interrupted_work_never_goes_on_by_itself() {
+    let mut place = Place::new().await;
+    // The first command leaves something that nothing leads back to.
+    let work = [
+        "shell: env -i setsid sleep 4241 >/dev/null 2>&1 & echo ran >> runs.txt",
+        "subagent: shell: echo ran >> runs.txt && sleep 4242; say: Helped",
+        "shell: echo ran >> runs.txt; (setsid sleep 4243 &) ; sleep 4244",
+        "say: Never said",
+    ];
+    let session = place.start(&work.join("\n")).await;
+    asks(&place, &session, 0).await;
+    let container = place.sandbox(&session).await;
+    begin_work(&place, &session, &container, 0).await;
+
+    // Its owner stops it just while the daemon starts again.
+    let asked = place.asked.all().len();
+    docker(&["kill", &place.daemon().await]).await;
+    let stop = format!("{session}/stop");
+    done(place.home.riley.post(&stop, json!({})).await).await;
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    place.home.riley.wait_for(&session, is_idle).await;
+    assert_eq!(sleeping(&container).await, "0");
+    assert_eq!(place.asked.all().len(), asked);
+
+    // The daemon ends, then the worker along with it, and then the whole computer.
+    for ends in ["daemon", "worker", "host"] {
+        let after = latest_entry(&place).await;
+        place.prompt(&session, &work.join("\n")).await;
+        inside(&container, "rm runs.txt").await;
+        begin_work(&place, &session, &container, after).await;
+        let asked = place.asked.all().len();
+        match ends {
+            "daemon" => drop(docker(&["kill", &place.daemon().await]).await),
+            "worker" => place.home.kill_worker().await,
+            _ => {
+                let daemon = place.daemon().await;
+                place.home.kill_worker().await;
+                docker(&["kill", &daemon, &container]).await;
+                // It doesn't count after the computer started again.
+                let answer = place
+                    .home
+                    .worker_files
+                    .state
+                    .path()
+                    .join("worker/last-answer");
+                std::fs::remove_file(answer).unwrap();
+            }
+        }
+        if ends != "daemon" {
+            place.home.start_worker_again().await;
+        }
+        let reason = stopped_because(&place, &session).await;
+        let expected = match ends {
+            "host" => "lost contact with the server or restarted",
+            _ => "interrupted because its machine restarted it",
+        };
+        assert!(reason.contains(expected), "{reason}");
+        let entries = turn(&place, &session, after).await;
+        // The turn is over, and the last command never succeeded. Pages mark it as
+        // interrupted, also if OpenCode has no result for it.
+        assert_eq!(entries.last().unwrap()["type"], "ended");
+        let command = of(&entries, "tool").last().unwrap()["id"].clone();
+        let results = of(&entries, "result");
+        let result = results.iter().find(|result| result["id"] == command);
+        assert!(
+            result.is_none_or(|result| result["failed"] == true),
+            "{entries:?}"
+        );
+        let entries = until(&place, &session, after, |entries| {
+            !of(entries, "dropped").is_empty()
+        });
+        assert!(of(&entries.await, "text").is_empty());
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(place.asked.all().len(), asked);
+        if ends == "host" {
+            // Its sandbox waits for its owner too.
+            let sandbox = place.home.riley.json(&session).await;
+            let sandbox = format!("/sandboxes/{}", sandbox["sandboxId"].as_str().unwrap());
+            done(
+                place
+                    .home
+                    .riley
+                    .patch(&sandbox, json!({ "running": true }))
+                    .await,
+            )
+            .await;
+            place.home.wait_until(&sandbox, "running").await;
+        }
+        assert_eq!(sleeping(&container).await, "0");
+        assert_eq!(inside(&container, "wc -l < runs.txt").await, "3");
+    }
+
+    // The agent knows what happened, and only does what it is asked next.
+    let after = latest_entry(&place).await;
+    place.prompt(&session, "say: Something else").await;
+    let next = turn(&place, &session, after).await;
+    assert_eq!(of(&next, "text")[0]["text"], "Something else");
+    let question = place.last_question();
+    assert!(question.contains("You were interrupted here"), "{question}");
+    assert!(!question.contains("Continue from where you left off"));
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+}
+
+const NEW_KEY: &str = "sk-another-9876543210";
+
+impl Place {
+    /// Adds an AI connection of Riley's with a key of its own.
+    async fn connect(&self, name: &str) -> String {
+        let new = json!({
+            "name": name, "provider": "compatible", "address": "https://model.test/v1", "key": NEW_KEY
+        });
+        let added = done(self.home.riley.post("/ai-connections", new).await).await;
+        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'";
+        self.home.database.run(change).await;
+        added["id"].as_str().unwrap().into()
+    }
+
+    async fn disconnect(&self, connection: &str) -> Value {
+        let path = format!("/ai-connections/{connection}");
+        done(self.home.riley.delete(&path).await).await["maybeOn"].clone()
+    }
+
+    /// Which keys the AI service got after some of the questions, without repeating any.
+    fn keys_since(&self, count: usize) -> Vec<String> {
+        let mut keys: Vec<_> = self.asked.all().split_off(count);
+        keys.sort_by(|one, other| one.0.cmp(&other.0));
+        keys.dedup_by(|one, other| one.0 == other.0);
+        keys.into_iter().map(|(key, _)| key).collect()
+    }
+}
+
+#[tokio::test]
+async fn disconnecting_an_ai_connection_ends_its_work() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let second = place.connect("Second").await;
+    let work = [
+        "say: Remember the penguins",
+        "subagent: shell: sleep 4241; say: Helped",
+        "shell: (env -i setsid sleep 4242 &) ; sleep 4243",
+        "say: Never said",
+    ];
+    let session = place.start(work[0]).await;
+    let first = turn(&place, &session, 0).await;
+    let container = place.sandbox(&session).await;
+    place.prompt(&session, &work[1..].join("\n")).await;
+    let all_ask = |entries: &[Value]| of(entries, "asks").len() == 2;
+    let entries = until(&place, &session, 0, all_ask).await;
+    for question in of(&entries, "asks") {
+        allow(&place, &session, question).await;
+    }
+    wait_for_sleeping(&container, "3").await;
+    let quiet = place.start("say: Quiet").await;
+    turn(&place, &quiet, 0).await;
+    // Others use the same daemon. One waits for an answer, and one for its sandbox.
+    let asking = place.start("shell: sleep 4244").await;
+    let question = asks(&place, &asking, 0).await;
+    let mut new = place.new_session("say: Not |disturbed");
+    new["aiConnectionId"] = second.as_str().into();
+    place.asked.hold(true);
+    let added = done(riley.post("/sessions", new).await).await;
+    let other = format!("/sessions/{}", added["id"].as_str().unwrap());
+    being_written(&place, &other, "Not ").await;
+    let starting = place.start("say: Never started").await;
+
+    // Nobody else can, and they can't tell that it exists.
+    let path = format!("/ai-connections/{}", place.connection);
+    let theirs = place.home.alex.delete(&path).await;
+    assert_eq!(theirs.status(), StatusCode::NOT_FOUND);
+
+    // Another prompt arrives at the same time. It is refused or stopped.
+    let quiet_prompts = format!("{quiet}/prompts");
+    let (maybe_on, _) = tokio::join!(
+        place.disconnect(&place.connection),
+        riley.post(&quiet_prompts, json!({ "text": "say: Just in time" }))
+    );
+    assert_eq!(maybe_on, json!([]));
+    let asked = place.asked.all().len();
+    for session in [&session, &asking, &starting, &quiet] {
+        let reason = stopped_because(&place, session).await;
+        assert!(reason.contains("Choose another one"), "{reason}");
+        let shown = riley.json(session).await;
+        assert_eq!(
+            [&shown["endedBecause"], &shown["aiConnectionId"]],
+            [&Value::Null; 2]
+        );
+        assert_eq!(shown["waiting"], json!([]));
+    }
+    assert_eq!(sleeping(&container).await, "0");
+    let answer = json!({ "answer": "once" });
+    let late = riley.post(&self::path(&asking, &question), answer).await;
+    refused(late, StatusCode::CONFLICT).await;
+    let prompt = json!({ "text": "say: Again" });
+    let late = riley.post(&format!("{session}/prompts"), prompt).await;
+    let late = refused(late, StatusCode::CONFLICT).await;
+    assert!(late.contains("Choose another one"), "{late}");
+    let late = riley.post("/sessions", place.new_session("say: New")).await;
+    refused(late, StatusCode::NOT_FOUND).await;
+
+    // The other session never noticed, and nothing used the old key again.
+    place.asked.hold(false);
+    let undisturbed = turn(&place, &other, 0).await;
+    assert_eq!(of(&undisturbed, "text")[0]["text"], "Not disturbed");
+    sleep(Duration::from_secs(3)).await;
+    assert!(!place.keys_since(asked).contains(&format!("Bearer {KEY}")));
+    // Nothing chose another one either.
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["aiConnectionId"], Value::Null);
+    let left = "SELECT (SELECT count(*) FROM ended_ai_keys)::text";
+    assert_eq!(place.home.database.text(left).await, "0");
+    let daemon = place.daemon().await;
+    let find = format!("grep -rlF {KEY} /home/agent /tmp; true");
+    assert_eq!(docker(&["exec", &daemon, "sh", "-c", &find]).await, "");
+
+    // Riley chooses, and the same conversation goes on in the same sandbox.
+    let choose = async |browser: &Browser, connection: &str| {
+        let chosen = json!({ "aiConnectionId": connection, "model": "other-model" });
+        browser
+            .post(&format!("{session}/ai-connection"), chosen)
+            .await
+    };
+    refused(
+        choose(&place.home.alex, &second).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    refused(
+        choose(riley, &place.connection).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    done(choose(riley, &second).await).await;
+    refused(choose(riley, &second).await, StatusCode::CONFLICT).await;
+    sleep(Duration::from_secs(3)).await;
+    let asked = place.asked.all().len();
+    let after = last_number(&until(&place, &session, 0, |all| !of(all, "ready").is_empty()).await);
+    place
+        .prompt(&session, "shell: echo here > here.txt\nsay: I do")
+        .await;
+    let next = allowed_turn(&place, &session, after).await;
+    assert_eq!(of(&next, "text")[0]["text"], "I do");
+    assert_eq!(place.keys_since(asked), [format!("Bearer {NEW_KEY}")]);
+    let question = place.last_question();
+    assert!(question.contains("Remember the penguins"), "{question}");
+    assert!(question.contains("other-model"), "{question}");
+    assert_eq!(inside(&container, "cat here.txt").await, "here");
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+    assert!(last_number(&first) < after);
+}
+
+#[tokio::test]
+async fn a_key_is_useless_once_its_host_is_back() {
+    let mut place = Place::new().await;
+    place.asked.hold(true);
+    let session = place
+        .start("say: Before |it <key>\nshell: echo never")
+        .await;
+    being_written(&place, &session, "Before ").await;
+    // The host loses its connection, but goes on by itself for now.
+    signal(&place.home.worker, "-STOP").await;
+    place
+        .home
+        .alex
+        .wait_until_online(&place.home.host, false)
+        .await;
+    let maybe_on = place.disconnect(&place.connection).await;
+    assert_eq!(maybe_on, json!(["Linux containers"]));
+    let reason = place.home.riley.json(&session).await["stoppedBecause"].clone();
+    assert!(
+        reason.as_str().unwrap().contains("Choose another one"),
+        "{reason}"
+    );
+    // Not even a server that forgot everything shows the key later.
+    place.home.server.process.kill().await.unwrap();
+    place.asked.hold(false);
+    signal(&place.home.worker, "-CONT").await;
+    sleep(Duration::from_secs(1)).await;
+    place.home.start_server_again().await;
+    place
+        .home
+        .alex
+        .wait_until_online(&place.home.host, true)
+        .await;
+    stopped_because(&place, &session).await;
+    let asked = place.asked.all().len();
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(place.asked.all().len(), asked);
+    let entries = "SELECT string_agg(entry::text, ' ') FROM session_entries";
+    let entries = place.home.database.text(entries).await;
+    assert!(entries.contains("Before "), "{entries}");
+    assert!(!entries.contains(&KEY[HALF..]), "{entries}");
+    let left = "SELECT (SELECT count(*) FROM ended_ai_keys)::text";
+    assert_eq!(place.home.database.text(left).await, "0");
+}
+
+#[tokio::test]
+async fn agents_stop_when_their_machine_is_lost() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let person = person(alex, "riley").await;
+    // Another machine of the same host, so both use one daemon.
+    let settings = add_machine(alex, &place.home.host, "Other containers", "linux").await;
+    set_access(alex, &settings, &person, true).await;
+    let sandboxes =
+        json!({ "backend": "docker", "image": IMAGE, "cpuMillis": 500, "memoryMb": 128 });
+    done(
+        alex.patch(&settings, json!({ "sandboxes": sandboxes }))
+            .await,
+    )
+    .await;
+    let mut new = place.new_session("say: Quite |safe");
+    new["machineId"] = id(&settings).into();
+    place.asked.hold(true);
+    let added = done(riley.post("/sessions", new).await).await;
+    let safe = format!("/sessions/{}", added["id"].as_str().unwrap());
+    being_written(&place, &safe, "Quite ").await;
+    let session = place.start("say: About |to go\nsay: Never").await;
+    being_written(&place, &session, "About ").await;
+
+    set_access(alex, &place.home.settings, &person, false).await;
+    let reason = stopped_because(&place, &session).await;
+    assert!(reason.contains("once you have access again"), "{reason}");
+    let daemon = place.daemon().await;
+    let is_running = async || docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await;
+    assert_eq!(is_running().await, "true");
+    let asked = place.asked.all().len();
+    place.asked.hold(false);
+    let whole = turn(&place, &safe, 0).await;
+    assert_eq!(of(&whole, "text")[0]["text"], "Quite safe");
+    let stopped = turn(&place, &session, 0).await;
+    // What it wrote until then stays.
+    let texts = of(&stopped, "text");
+    assert_eq!(texts.len(), 1, "{stopped:?}");
+    assert_eq!(texts[0]["text"], "About ");
+    let late = riley
+        .post(
+            &format!("{session}/prompts"),
+            json!({ "text": "say: Late" }),
+        )
+        .await;
+    let late = refused(late, StatusCode::CONFLICT).await;
+    assert_eq!(late, "You can't use this machine any more.");
+    // Not even whether it is online.
+    let shown = riley.json(&session).await;
+    assert_eq!(
+        [&shown["offline"], &shown["problem"]],
+        [&json!(false), &Value::Null]
+    );
+
+    // Access comes back, and goes and comes back again before anyone notices.
+    for access in [true, false, true] {
+        set_access(alex, &place.home.settings, &person, access).await;
+    }
+    let reason = stopped_because(&place, &session).await;
+    assert!(reason.contains("You have it again"), "{reason}");
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(place.asked.all().len(), asked);
+    place.prompt(&session, "say: Back |again").await;
+    let next = turn(&place, &session, last_number(&stopped)).await;
+    assert_eq!(of(&next, "text")[0]["text"], "Back again");
+
+    // The daemon ends as well once nothing there may use it.
+    place.asked.hold(true);
+    place.prompt(&session, "say: The |end").await;
+    being_written(&place, &session, "The ").await;
+    set_access(alex, &settings, &person, false).await;
+    done(alex.delete(&place.home.settings).await).await;
+    let has_ended =
+        |session: &Value| session["endedBecause"].is_string() && session["stopping"] == false;
+    riley.wait_for(&session, has_ended).await;
+    let stops = async {
+        while is_running().await == "true" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), stops).await.unwrap();
 }
 
 #[tokio::test]

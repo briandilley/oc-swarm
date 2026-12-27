@@ -66,6 +66,7 @@ impl Sandboxes {
             folder: String::new(),
             environment: HashMap::new(),
             input: false,
+            group: String::new(),
         };
         let started = self.hosts.run(host, id, by.user_id, run).await;
         Ok(started.map_err(Denied::Unavailable))

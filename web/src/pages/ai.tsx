@@ -51,7 +51,24 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
   const check = useMutation<{ works: boolean; message: string }, Error>({
     mutationFn: () => request("POST", `${path}/check`),
   })
-  const disconnect = useChange(() => request("DELETE", path))
+  const service = find(provider)
+  const revoke = `revoke it at ${service?.keys ?? "the service"}`
+  const disconnect = useChange(() => request<{ maybeOn: string[] }>("DELETE", path), {
+    done: ({ maybeOn }) => {
+      if (maybeOn.length)
+        modals.open({
+          title: `${name} may still be in use`,
+          children: (
+            <Text size="sm" role="alert">
+              Nothing new can use it, but {maybeOn.join(" and ")} couldn't confirm that it forgot the key. An agent there may
+              use the key until the machine is back, or until it stops because it can't reach the server. To end that now,{" "}
+              {revoke}. The server keeps an encrypted copy until the machine is back, only to take the key out of what the
+              agent still has to say.
+            </Text>
+          ),
+        })
+    },
+  })
   const checked = useRef(false)
   useEffect(() => {
     if (isNew && !checked.current) check.mutate()
@@ -72,7 +89,6 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
         }}
       />,
     )
-  const service = find(provider)
   return (
     <Table.Tr>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
@@ -96,7 +112,7 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
           </Button>
           <Menu position="bottom-end">
             <Menu.Target>
-              <Button size="xs" variant="default" px={8} aria-label={`More for ${name}`}>
+              <Button size="xs" variant="default" px={8} aria-label={`More for ${name}`} loading={disconnect.isPending}>
                 <IconDots size={16} />
               </Button>
             </Menu.Target>
@@ -107,7 +123,7 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
                 onClick={() =>
                   confirm({
                     title: `Disconnect ${name}?`,
-                    text: `This deletes the key here. It keeps working elsewhere until you also revoke it at ${service?.keys ?? "the service"}.`,
+                    text: `Agents that use it stop, and what they were doing isn't finished. You can choose another connection for their sessions. This deletes the key here. It keeps working elsewhere until you also ${revoke}.`,
                     action: "Disconnect",
                     run: () => disconnect.mutate(),
                   })

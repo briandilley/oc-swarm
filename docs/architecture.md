@@ -93,6 +93,23 @@ it five seconds later.
   owner saved, because it doesn't trust daemons. It holds back the end of an unfinished text
   while that could be the start of a key.
 
+## How work ends early
+
+- The server saves which sessions have to stop and why, in the same change that takes their
+  access, machine or AI connection away. It tells the daemon until that confirms. The daemon
+  runs for this even if nothing else needs it, but gets no keys.
+- When a user disconnects an AI connection, its daemons lose the key first and then stop its
+  sessions. The server answers once they confirm, or after ten seconds with the machines that
+  didn't. A daemon that connects again first gets the exact list of keys it may have.
+- If one of several machines on a host is lost, only the agents there stop. The daemon goes
+  on for the user's other sessions.
+- When the outage limit passes, the worker stops the daemons along with the sandboxes.
+- A daemon that starts again stops whatever was at work before, and tells the server.
+- Stopping ends all commands of the session, with everything they left running.
+- The session says why it stopped and waits for a prompt. Without an AI connection, its
+  owner chooses another one first. Someone who lost a machine only learns that they can't
+  use it.
+
 ## How a session is deleted
 
 1. The server deletes its copy at once, has the worker delete the sandbox, and remembers
@@ -130,7 +147,7 @@ them. Only the host's administrator could read that.
    server closes all others, because a daemon that restarted has forgotten them. The agent
    hears that its command didn't run, and may ask again.
 
-Stopping works the same way: the server saves it and repeats it until the daemon confirms.
+When its owner stops an agent, that works the same way: the server saves it and repeats it until the daemon confirms.
 Prompts that the agent hasn't read are taken back.
 
 ## How OpenCode connects
@@ -193,6 +210,7 @@ the web pages, in `plugin/src/conversation.ts`. So are the words for questions a
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
 - [Repositories only give agents text](adr/0020-repositories-only-give-agents-text.md)
+- [Interrupted work waits for its owner](adr/0021-interrupted-work-waits-for-its-owner.md)
 
 ## First version
 

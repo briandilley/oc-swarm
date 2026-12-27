@@ -140,6 +140,17 @@ Send another prompt while the agent works to correct it. It reads that before it
 step. **Stop** ends what it does, with every command it started. **Show changes** compares
 the files in the sandbox with how they were when the session started.
 
+If an agent is interrupted, its session says why and waits for you. That happens when its
+machine restarts or loses contact with the server for too long, when you lose access to the
+machine, or when you disconnect its AI connection. Nothing goes on or runs again by itself.
+Send a prompt to continue.
+
+Disconnecting an AI connection stops every agent that uses it. In each of those sessions you
+can choose another connection and a model, and the conversation goes on in the same sandbox.
+The new service then gets the whole conversation. If a machine is offline at that moment, an
+agent there may use the key until the machine is back or stops by itself. The page tells you,
+so that you can revoke the key at the service.
+
 You can read your sessions while their host is offline. The page says so, and whether the
 agent may have done more than you see. The rest appears once the host is back. Nobody else
 can open your sessions, not even an administrator.
@@ -193,7 +204,8 @@ you work locally. Press Ctrl+Y or run `/swarm-answer` to see exactly what it wan
 press `a` to allow it once, `s` to allow it and similar commands for the session, or `r` to
 refuse. You can also answer in your browser. The first answer counts.
 
-On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. Send another
+On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. If you
+disconnected its AI connection, Ctrl+O chooses another one. Send another
 prompt at any time to correct it.
 
 OpenCode can also show a system notification while you use another window. Turn that on for

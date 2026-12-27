@@ -76,10 +76,12 @@ pub async fn holders(change: &mut PgConnection, machine: Uuid) -> sqlx::Result<V
     .await
 }
 
-/// Stops the sandboxes of everyone who may no longer use the machine they are on.
+/// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
+/// agents that lost their machine or sandbox. Without this, an agent would go on asking its
+/// AI service while its daemon runs for another session.
 /// Call this with every change that takes access away, then [`Hosts::sync_all`].
 /// It also runs before a host gets its list, in case two changes just missed each other.
-pub async fn stop_without_access(change: impl PgExecutor<'_>) -> sqlx::Result<()> {
+pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sandboxes SET wanted = 'stopped', stopped_because = 'access',
              reported = NULL, problem = ''
@@ -87,6 +89,24 @@ pub async fn stop_without_access(change: impl PgExecutor<'_>) -> sqlx::Result<()
              SELECT id FROM sandboxes s WHERE wanted = 'running' AND NOT EXISTS (
                  SELECT 1 FROM runners r
                  WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+             ORDER BY id FOR UPDATE)",
+    )
+    .execute(&mut *change)
+    .await?;
+    sqlx::query(
+        "UPDATE sessions SET working = false, helping = false, stopping = true,
+             stopped_because = coalesce(stopped_because, 'access')
+         WHERE id IN (
+             SELECT id FROM sessions s
+             WHERE NOT stopping AND NOT lost AND agent_id IS NOT NULL
+                 AND (working OR helping OR EXISTS (
+                     SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent))
+                 AND (NOT EXISTS (
+                         SELECT 1 FROM runners r
+                         WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+                     OR NOT EXISTS (
+                         SELECT 1 FROM sandboxes b
+                         WHERE b.id = s.sandbox_id AND wanted <> 'deleted'))
              ORDER BY id FOR UPDATE)",
     )
     .execute(change)
@@ -202,7 +222,7 @@ impl Access {
                 .record(&mut *change)
                 .await?;
         }
-        stop_without_access(&mut *change).await?;
+        stop_without_access(&mut change).await?;
         change.commit().await?;
         self.hosts.sync_all();
         Ok(())

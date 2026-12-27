@@ -18,6 +18,7 @@ use crate::{
     identity::SignedIn,
     name::Name,
     providers::{Checked, Model, Provider, Service, key_problem},
+    sessions::Sessions,
     vault::Secret,
 };
 
@@ -84,16 +85,24 @@ async fn rename(
     saved.or_problem("connection", name.as_str())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Disconnected {
+    /// The machines where an agent may still have the key for now.
+    maybe_on: Vec<String>,
+}
+
+/// Answers once the key is gone everywhere, or after a while.
 async fn disconnect(
-    State(connections): State<AiConnections>,
+    State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-) -> Result<StatusCode, Problem> {
-    if connections.disconnect(&by, id).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(Problem::NOT_FOUND)
-    }
+) -> Result<Json<Disconnected>, Problem> {
+    // Goes on if the browser leaves.
+    let ending = tokio::spawn(async move { sessions.disconnect(&by, id).await });
+    let maybe_on = ending.await.map_err(anyhow::Error::from)??;
+    let maybe_on = maybe_on.ok_or(Problem::NOT_FOUND)?;
+    Ok(Json(Disconnected { maybe_on }))
 }
 
 async fn check(

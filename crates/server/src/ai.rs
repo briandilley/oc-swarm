@@ -95,16 +95,6 @@ impl AiConnections {
         })
     }
 
-    /// Deletes one along with its key. Returns whether it existed.
-    pub async fn disconnect(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
-        let deleted = sqlx::query("DELETE FROM ai_connections WHERE id = $1 AND owner_id = $2")
-            .bind(id)
-            .bind(by.user_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(deleted.rows_affected() == 1)
-    }
-
     /// Asks the service whether it accepts the key, without using any paid model.
     pub async fn check(&self, by: &SignedIn, id: Uuid) -> anyhow::Result<Option<Checked>> {
         let released = self.release(by.user_id, &[id]).await?;
@@ -150,13 +140,16 @@ impl AiConnections {
         found.into_iter().map(open).collect()
     }
 
-    /// The keys of all of a person's connections, to keep them out of their sessions.
+    /// The keys of all of a person's connections, to keep them out of their sessions. Also
+    /// those that ended, while an agent may still repeat them.
     pub async fn keys(&self, owner: Uuid) -> anyhow::Result<Vec<Secret>> {
-        let found: Vec<(Uuid, Vec<u8>)> =
-            sqlx::query_as("SELECT id, api_key FROM ai_connections WHERE owner_id = $1")
-                .bind(owner)
-                .fetch_all(&self.pool)
-                .await?;
+        let found: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, api_key FROM ai_connections WHERE owner_id = $1
+             UNION SELECT id, api_key FROM ended_ai_keys WHERE owner_id = $1",
+        )
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await?;
         let open = |(id, key): (Uuid, Vec<u8>)| self.vault.decrypt(&key, &belongs_to(id, owner));
         found.into_iter().map(open).collect()
     }

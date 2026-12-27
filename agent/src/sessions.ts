@@ -11,6 +11,7 @@ import { type Changes, Starts } from "./changes"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, toEntry } from "./entries"
 import type { Guidances } from "./guidance"
+import type { Interrupted } from "./interrupted"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
 import { type Writes, Writing } from "./writing"
@@ -26,7 +27,8 @@ export type Prompt = {
 }
 
 export type Stop = {
-  sandbox: string
+  /** Missing if it is already gone. */
+  sandbox: string | null
   /** Prompts that may not have arrived. */
   prompts: string[]
 }
@@ -50,6 +52,8 @@ export type Line =
   | { session: string; type: "asking"; ids: string[] }
   /** Whether subagents work, which they may do longer than the agent itself. */
   | { session: string; type: "helping"; helping: boolean }
+  /** This daemon started again while the agent worked, and ended that. */
+  | { session: string; type: "restarted" }
 
 /** What the server already has of each session. */
 export type Positions = Record<string, number>
@@ -59,6 +63,8 @@ const FOLDER = AbsolutePath.make("/workspace")
 /** How often stopping looks again for work that started in the meantime. */
 const MOST_STOPS = 5
 const LONGEST_WAIT = "2 seconds"
+/** For everything that was interrupted in one session. */
+const LONGEST_END = "15 seconds"
 /** Where OpenCode puts what is too long to show an agent, for a week. */
 const LONG_OUTPUTS = join(homedir(), ".local/share/opencode/tool-output")
 
@@ -78,18 +84,58 @@ export class Sessions {
   private readonly locks = new Map<string, Semaphore.Semaphore>()
   /** In case a prompt for one is still on its way. */
   private readonly removed = new Set<string>()
+  /** Those that this daemon ended when it started, until they get another prompt. */
+  private readonly restarted = new Set<string>()
 
   constructor(
     private readonly opencode: OpenCode.Interface,
     folder: string,
     private readonly guidances: Guidances,
+    private readonly interrupted: Interrupted,
     private readonly redact: (text: string) => string,
     private readonly say: (message: string) => void,
   ) {
     this.starts = new Starts(folder)
     this.writing = new Writing(opencode, (session, writes) => this.follower?.tell({ session, ...writes }))
     this.questions = new Questions(opencode, (session, event) => this.follower?.tell({ session, ...event }), say)
+    interrupted.endWith((sessionID) => void Effect.runPromiseExit(this.endInterrupted(sessionID)))
   }
+
+  /** Ends what an agent or its subagents did before this daemon started, for good. */
+  private endInterrupted = (sessionID: Session.ID) =>
+    rootOf(this.opencode, sessionID).pipe(
+      Effect.flatMap((root) => {
+        const id = root.slice("ses_".length)
+        const end = Effect.gen({ self: this }, function* () {
+          // Ending one of them ended the others as well.
+          if (!(sessionID in (yield* this.opencode.sessions.active()))) return
+          const sandbox = (yield* this.find(root))?.location.workspaceID?.slice("wrk_".length) ?? null
+          yield* this.stop(id, { sandbox, prompts: [] }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                this.restarted.add(id)
+                this.follower?.tell({ session: id, type: "restarted" })
+              }),
+            ),
+          )
+        })
+        return this.alone(id, end)
+      }),
+      // It must not go on, whatever went wrong.
+      Effect.catchCause((cause) => {
+        this.say(`can't end interrupted work: ${cause}`)
+        return this.opencode.sessions.interrupt({ sessionID }).pipe(Effect.ignore)
+      }),
+    )
+
+  /** A prompt that arrives before interrupted work has ended would end with it. */
+  private waitForEnd = (sessionID: Session.ID) =>
+    Effect.gen({ self: this }, function* () {
+      const isEnding = this.opencode.sessions
+        .active()
+        .pipe(Effect.map((active) => sessionID in active && !this.interrupted.hasBegun(sessionID)))
+      while (yield* isEnding) yield* Effect.sleep("100 millis")
+    }).pipe(Effect.timeoutOption(LONGEST_END))
 
   /** Has to run all the time, or nobody hears what agents ask. */
   watch = () =>
@@ -161,9 +207,13 @@ export class Sessions {
    * has the session, for example because its files were lost.
    */
   prompt = (id: string, prompt: Prompt) =>
-    this.alone(
-      id,
-      Effect.suspend(() => (this.removed.has(id) ? Effect.succeed(false) : this.take(id, prompt))),
+    this.waitForEnd(sessionID(id)).pipe(
+      Effect.andThen(
+        this.alone(
+          id,
+          Effect.suspend(() => (this.removed.has(id) ? Effect.succeed(false) : this.take(id, prompt))),
+        ),
+      ),
     )
 
   private take = (id: string, prompt: Prompt) =>
@@ -188,6 +238,7 @@ export class Sessions {
         yield* sessions.switchModel({ sessionID: session, model: chosen })
       }
       yield* sessions.prompt({ sessionID: session, id: SessionMessage.ID.make(prompt.id), text: prompt.text })
+      this.restarted.delete(id)
       this.follower?.follow(id)
       return true
     })
@@ -270,6 +321,7 @@ export class Sessions {
         yield* interrupt([root])
         yield* Effect.sleep("200 millis")
       }
+      if (sandbox === null) return missing
       yield* Effect.tryPromise(() => endLeftovers(sandbox, tree)).pipe(
         Effect.retry({ times: 2, schedule: Schedule.spaced("500 millis") }),
         // There is nothing left to end if the sandbox isn't running.
@@ -324,6 +376,7 @@ export class Sessions {
             tell({ session, type: "asking", ids: questions.map(({ id }) => id) })
             tell({ session, ...this.writing.of(session) })
             this.tellHelping(sessionID(session))
+            if (this.restarted.has(session)) tell({ session, type: "restarted" })
           }
         }),
         () => Effect.sync(() => this.follower === follower && (this.follower = undefined)),

@@ -6,13 +6,15 @@ import { Effect, PlatformError, Redacted, Sink, Stream } from "effect"
 import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 import { PassThrough } from "node:stream"
 
-import { type Running, run } from "./helper"
+import { endGroups, type Running, run } from "./helper"
 
 /** Where the worker puts its programs in every sandbox. */
 const SEARCH = "/.swarm/rg"
 const WORKSPACE = "/workspace"
 /** How much output may wait for OpenCode to read it. */
 const MOST_WAITING = 1024 * 1024
+/** OpenCode gives every command of an agent this variable. */
+const SESSION = "OPENCODE_SESSION_ID"
 /** What a shell reports for a command that was killed. */
 const KILLED = 137
 
@@ -46,6 +48,7 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
             Object.entries(options.env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined),
           ),
           input: input !== undefined,
+          group: String(options.env?.[SESSION] ?? ""),
         }),
       ),
       (running) => Effect.sync(running.close),
@@ -127,13 +130,16 @@ class Output {
 
 /** Ends what these sessions left running in the background, which no command waits for. */
 export async function endLeftovers(sandbox: string, sessions: string[]) {
-  // OpenCode gives every command this variable, and so does each to what it starts.
-  const find = `grep -qa ${sessions.map((id) => `-e OPENCODE_SESSION_ID=${id}`).join(" ")} "$process/environ"`
+  const problem = await endGroups(sandbox, sessions).catch((error: unknown) => error)
+  // Something in there may have ended the helper that kept track of it, or the sandbox still
+  // runs an older one. Then this finds what kept its environment.
+  const find = `grep -qa ${sessions.map((id) => `-e ${SESSION}=${id}`).join(" ")} "$process/environ"`
   const each = (signal: string) =>
     `for process in /proc/[0-9]*; do ${find} && kill -${signal} "\${process#/proc/}"; done 2>/dev/null`
-  const command = ["sh", "-c", `${each("TERM")}; sleep 0.5; ${each("KILL")}; ${each("KILL")}; true`]
-  const { replies } = await run(sandbox, { command, folder: WORKSPACE, environment: {}, input: false })
+  const command = ["sh", "-c", `${each("KILL")}; ${each("KILL")}; true`]
+  const { replies } = await run(sandbox, { command, folder: WORKSPACE, environment: {}, input: false, group: "" })
   for await (const { problem } of replies) if (problem) throw new Error(problem)
+  if (problem) throw problem
 }
 
 const drained = (stream: PassThrough) =>

@@ -21,6 +21,7 @@ import {
   Problem,
   progress,
   questions,
+  reconnect,
   type Session,
   sessions,
   signOut,
@@ -130,6 +131,15 @@ export class Swarm {
       const repository = await this.chooseRepository(local, this.draft()?.repository)
       const draft = this.draft()
       if (repository && draft) this.setDraft({ ...draft, local, repository: repository.address ? repository : undefined })
+    })
+
+  /** Has the person choose another AI connection for a session that lost its own. */
+  reconnect = (id: string) =>
+    this.signedInFirst(async () => {
+      const earlier = await this.patiently(this.ask(sessions))
+      const connection = await this.chooseConnection(earlier)
+      const model = connection && (await this.chooseModel(connection, earlier))
+      if (model) await this.ask((access) => reconnect(access, id, connection.id, model))
     })
 
   /** Starts the session that was prepared, and shows it. */

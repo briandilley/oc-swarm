@@ -88,6 +88,7 @@ async fn run(links: &Arc<Links>, id: &str, program: &Program) -> anyhow::Result<
         ]
         .into(),
         input: false,
+        group: String::new(),
     };
     let mut stream = ask(helper_request::Body::Run(run)).await?;
     tracing::info!(agent = id, "started an agent daemon");

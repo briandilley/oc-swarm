@@ -19,7 +19,7 @@ export function ItemView(props: { item: Item; style: SyntaxStyle }) {
     <Switch>
       <Match when={is("prompt")}>
         {(item) => (
-          <Prompt text={item().text} note={item().dropped && "The agent didn't read this, because you stopped it"} />
+          <Prompt text={item().text} note={item().dropped && "The agent stopped before it read this"} />
         )}
       </Match>
       <Match when={is("text")}>

@@ -8,7 +8,7 @@ use support::{Helper, IMAGE, TestDocker, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Connect, FilePart, ListFolder, ReadFile, Remove, Run, WriteFile, entry::Kind,
+        Connect, End, FilePart, ListFolder, ReadFile, Remove, Run, WriteFile, entry::Kind,
         helper_reply::Body, helper_request::Body as Request,
     },
 };
@@ -192,6 +192,43 @@ async fn canceling_ends_everything_a_command_started() {
     drop(command);
     sandbox.wait_until_quiet().await;
     assert_eq!(sandbox.inside("cat /tmp/result").await, "cleaned");
+}
+
+#[tokio::test]
+async fn ending_a_group_ends_what_its_commands_left_running() {
+    let sandbox = Sandbox::new().await;
+    let start = async |group: &str, script: &str| {
+        let run = Run {
+            command: ["sh", "-c", script].map(String::from).into(),
+            group: group.into(),
+            ..Default::default()
+        };
+        Helper::rest(sandbox.helper.ask(Request::Run(run)).await).await
+    };
+    // Nothing in these leads back to the command, except who adopted them.
+    let script = "env -i setsid sh -c '(sleep 1001 &) ; trap \"\" TERM; sleep 1002; sleep 1003' \
+        >/dev/null 2>&1 & exit 5";
+    assert_eq!(start("mine", script).await.2, 5);
+    start("other", "sleep 1004 &").await;
+    start("", "sleep 1005 &").await;
+    let sleeping = async || {
+        sandbox
+            .inside("ps -o args | grep '^sleep 100' | sort | tr '\n' ' '")
+            .await
+    };
+    sleep(Duration::from_millis(300)).await;
+    let all = "sleep 1001 sleep 1002 sleep 1004 sleep 1005";
+    assert_eq!(sleeping().await, all);
+
+    // Also by another helper, such as after the worker restarted.
+    sandbox.inside("pkill -9 -f '[h]elper serve'").await;
+    assert!(sandbox.helper.has_ended().await);
+    assert_eq!(sleeping().await, all);
+    let helper = Helper::connect(&sandbox.docker.backend, &sandbox.id).await;
+    let groups = ["mine", "missing", ""].map(String::from).into();
+    let mut stream = helper.ask(Request::End(End { groups })).await;
+    assert!(matches!(reply(&mut stream).await, Some(Body::Done(_))));
+    assert_eq!(sleeping().await, "sleep 1004 sleep 1005");
 }
 
 #[tokio::test]

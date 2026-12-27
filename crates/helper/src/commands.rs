@@ -1,8 +1,9 @@
 //! Runs commands. Each has a supervisor: a second copy of this program that
-//! adopts everything the command starts, so that canceling can end all of it.
+//! adopts everything the command starts, so that all of it can be ended, however it
+//! was started. The supervisor stays as long as any of that runs.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::{self, File},
     io::{self, ErrorKind, Write},
@@ -29,7 +30,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{Replies, Stop, WORKSPACE, files::explain};
+use crate::{DONE, Replies, Stop, WORKSPACE, files::explain};
 
 /// How long a canceled command has to clean up.
 const GRACE: Duration = Duration::from_secs(2);
@@ -39,6 +40,7 @@ const MOST_LEFT: usize = 2 * 1024 * 1024;
 const MOST_WAITING: usize = 4 * 1024 * 1024;
 /// In place of a path, for a command without input.
 const NO_INPUT: &str = "-";
+const SUPERVISE: &str = "supervise";
 
 pub async fn run(
     run: Run,
@@ -63,9 +65,14 @@ pub async fn run(
     let input_path = reader.as_ref().map_or(NO_INPUT.into(), |reader| {
         format!("/proc/{}/fd/{}", std::process::id(), reader.as_raw_fd())
     });
+    // It says here how the command ended, and may stay longer than that.
+    let (said, mut ended) = pipe().map_err(cant_start)?;
+    let said_path = format!("/proc/{}/fd/{}", std::process::id(), said.as_raw_fd());
     let mut supervisor = tokio::process::Command::new("/proc/self/exe")
-        .arg("supervise")
+        .arg(SUPERVISE)
+        .arg(&run.group)
         .arg(input_path)
+        .arg(said_path)
         .args(&run.command)
         .current_dir(folder)
         .envs(&run.environment)
@@ -80,7 +87,8 @@ pub async fn run(
     let work = async {
         let (mut stdout, mut stderr) = (vec![0; 32 * 1024], vec![0; 32 * 1024]);
         let (mut output_open, mut errors_open) = (true, true);
-        let status = loop {
+        let mut code = [0; 4];
+        let code = loop {
             tokio::select! {
                 read = output.read(&mut stdout), if output_open => {
                     let length = read.unwrap_or_default();
@@ -96,15 +104,23 @@ pub async fn run(
                         replies.send(Body::Stderr(stderr[..length].into())).await?;
                     }
                 }
-                status = supervisor.wait() => break status,
+                read = ended.read_exact(&mut code) => {
+                    // This process has the other end too, so it can't just close.
+                    read.map_err(cant_start)?;
+                    break i32::from_ne_bytes(code);
+                }
+                // Something else ended the supervisor.
+                status = supervisor.wait() => {
+                    let status = status.map_err(cant_start)?;
+                    let signal = status.signal().unwrap_or_default();
+                    break status.code().unwrap_or(128 + signal);
+                }
             }
         };
         // Anything it left running may keep these open, so don't wait for the end.
         send_rest(&output, &mut stdout, Body::Stdout, replies).await?;
         send_rest(&errors, &mut stderr, Body::Stderr, replies).await?;
-        let status = status.map_err(cant_start)?;
-        let signal = status.signal().unwrap_or_default();
-        Ok(Body::Exit(status.code().unwrap_or(128 + signal)))
+        Ok(Body::Exit(code))
     };
     tokio::select! {
         result = work => result,
@@ -172,20 +188,25 @@ async fn send_rest(
     Ok(())
 }
 
-/// Runs one command and leaves with its exit code. What the command left running in
-/// the background then stays until the sandbox stops, as in a normal shell. If
-/// standard input closes first, ends the command and everything it started.
-pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
+/// Runs one command and says how it ended. What the command left running in the
+/// background then stays until the sandbox stops, as in a normal shell, or until
+/// someone ends its group. If standard input closes before the command ends, ends the
+/// command and everything it started.
+pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     // Processes whose own parents have ended become children of this one.
     #[cfg(target_os = "linux")]
     rustix::process::set_child_subreaper(Some(getpid()))?;
     let mut child_ended = signal(SignalKind::child())?;
-    let (input, command) = command.split_first().ok_or(ErrorKind::InvalidInput)?;
-    let (program, arguments) = command.split_first().ok_or(ErrorKind::InvalidInput)?;
+    let mut end_all = signal(SignalKind::terminate())?;
+    let [_group, input, said, program, arguments @ ..] = arguments.as_slice() else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
     let input = match input.to_str() {
         Some(NO_INPUT) => Stdio::null(),
         _ => File::open(input)?.into(),
     };
+    let mut said = File::options().write(true).open(said)?;
+    let mut say = |code: i32| said.write_all(&code.to_ne_bytes());
     let started = std::process::Command::new(program)
         .args(arguments)
         .stdin(input)
@@ -203,23 +224,33 @@ pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
             let message = format!("{}: {reason}\n", program.display());
             let _ = io::stderr().write_all(message.as_bytes());
             // The same codes as a shell.
-            std::process::exit(if missing { 127 } else { 126 });
+            return say(if missing { 127 } else { 126 });
         }
     };
     let mut control = stdin();
     let mut byte = [0];
     let canceled = control.read(&mut byte);
     tokio::pin!(canceled);
+    let mut has_ended = false;
     loop {
-        while let Ok(Some((process, status))) = wait(WaitOptions::NOHANG) {
-            if process == main {
-                let signal = status.terminating_signal().unwrap_or_default();
-                std::process::exit(status.exit_status().unwrap_or(128 + signal));
+        loop {
+            match wait(WaitOptions::NOHANG) {
+                Ok(Some((process, status))) if process == main => {
+                    let signal = status.terminating_signal().unwrap_or_default();
+                    // Whoever asked may have left just now.
+                    let _ = say(status.exit_status().unwrap_or(128 + signal));
+                    has_ended = true;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                // Nothing is left.
+                Err(_) => return Ok(()),
             }
         }
         tokio::select! {
             _ = child_ended.recv() => {}
-            _ = &mut canceled => break,
+            _ = end_all.recv() => break,
+            _ = &mut canceled, if !has_ended => break,
         }
     }
 
@@ -239,14 +270,52 @@ pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
     Ok(())
 }
 
+/// Ends all commands that were started in these groups, with everything they left
+/// running. Something in the sandbox can only escape this by ending its supervisor.
+pub async fn end(groups: &[String]) -> Result<Body, Stop> {
+    let deadline = Instant::now() + 2 * GRACE;
+    let mut told = HashSet::new();
+    loop {
+        let found = supervisors(groups);
+        if found.is_empty() {
+            return Ok(DONE);
+        }
+        if Instant::now() > deadline {
+            return Err(Stop::Problem("Some commands can't be ended.".into()));
+        }
+        for process in found {
+            if told.insert(process) {
+                let _ = kill_process(process, Signal::TERM);
+            }
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn supervisors(groups: &[String]) -> Vec<Pid> {
+    let is_one = |process: &Pid| {
+        let line = fs::read(format!("/proc/{}/cmdline", process.as_raw_nonzero()));
+        let line = line.unwrap_or_default();
+        let mut words = line.split(|byte| *byte == 0).skip(1);
+        words.next() == Some(SUPERVISE.as_bytes())
+            && words.next().is_some_and(|group| {
+                !group.is_empty() && groups.iter().any(|one| one.as_bytes() == group)
+            })
+    };
+    processes().filter(is_one).collect()
+}
+
+fn processes() -> impl Iterator<Item = Pid> {
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+    all.filter_map(|process| Pid::from_raw(process.file_name().to_str()?.parse().ok()?))
+}
+
 /// Signals every process that descends from this one.
 pub fn signal_all(signal: Signal) {
     let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
-    for process in fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let id = process.file_name().to_str().and_then(|id| id.parse().ok());
-        if let Some(id) = id
-            && let Some(parent) = parent(id)
-        {
+    for process in processes() {
+        let id = process.as_raw_nonzero().get();
+        if let Some(parent) = parent(id) {
             children.entry(parent).or_default().push(id);
         }
     }

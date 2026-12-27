@@ -105,7 +105,7 @@ export function Prompt({ text, waiting, dropped }: { text: string; waiting?: boo
       )}
       {dropped && (
         <Text size="xs" c="dimmed">
-          The agent didn't read this, because you stopped it
+          The agent stopped before it read this
         </Text>
       )}
     </Stack>

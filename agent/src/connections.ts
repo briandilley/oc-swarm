@@ -17,8 +17,6 @@ export type Connection = {
 }
 
 const PLACEHOLDER = "kept-by-swarm"
-/** After a restart, work may continue before the server has sent the keys again. */
-const WAIT_FOR_KEY = 60_000
 /** For models that OpenCode knows nothing about. */
 const CAUTIOUS = { context: 128_000, output: 16_000 }
 
@@ -33,7 +31,6 @@ export const model = (connection: string, id: string) =>
 export class Connections {
   private readonly all = new Map<string, Connection>()
   private readonly reloads = new Set<Effect.Effect<void>>()
-  private readonly waiting = new Set<() => void>()
 
   /** Replaces them all, and forgets the keys of those that are left out. */
   set = (connections: Connection[]) => {
@@ -41,7 +38,6 @@ export class Connections {
     const before = shape()
     this.all.clear()
     for (const connection of connections) this.all.set(name(connection.id), connection)
-    for (const wake of this.waiting) wake()
     return shape() === before ? Effect.void : Effect.all([...this.reloads], { discard: true })
   }
 
@@ -51,22 +47,6 @@ export class Connections {
     // The longest first, in case it starts with another one.
     for (const key of keys.sort((a, b) => b.length - a.length)) text = text.replaceAll(key, "[key removed]")
     return text
-  }
-
-  private async get(provider: string) {
-    const deadline = Date.now() + WAIT_FOR_KEY
-    while (!this.all.has(provider) && Date.now() < deadline) {
-      await new Promise<void>((resolve) => {
-        const wake = () => {
-          clearTimeout(timer)
-          this.waiting.delete(wake)
-          resolve()
-        }
-        const timer = setTimeout(wake, deadline - Date.now())
-        this.waiting.add(wake)
-      })
-    }
-    return this.all.get(provider)
   }
 
   readonly plugin: Plugin = {
@@ -109,8 +89,9 @@ export class Connections {
         yield* Effect.addFinalizer(() => Effect.sync(() => this.reloads.delete(reload)))
 
         yield* context.session.hook("http.request", (event) =>
-          Effect.promise(async () => {
-            const connection = await this.get(event.model.providerID)
+          Effect.sync(() => {
+            // Its owner may have disconnected it since the agent began.
+            const connection = this.all.get(event.model.providerID)
             if (!connection) throw new Error("This AI connection isn't available any more.")
             const { headers } = event.request
             headers.delete("authorization")

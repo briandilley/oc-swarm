@@ -21,6 +21,7 @@ export function stateOf(session: Session): { label: string; tone: Tone } {
   if (session.state === "notCloned") return { label: "Not cloned", tone: "error" }
   if (session.problem) return { label: "Waiting", tone: "warning" }
   if (session.stopping) return { label: "Stopping", tone: "muted" }
+  if (session.stoppedBecause && session.state === "idle") return { label: "Stopped", tone: "muted" }
   switch (session.state) {
     case "starting":
       return { label: "Starting", tone: "info" }

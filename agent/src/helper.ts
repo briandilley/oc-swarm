@@ -14,7 +14,7 @@ const FilePart = root.lookupType("swarm.v1.FilePart")
 const MOST_FILES = 100_000
 /** Of a list of files, in bytes, besides contents that were asked for. */
 const LARGEST_LIST = 64 * 1024 * 1024
-/** While looking at files, in milliseconds. */
+/** For anything but commands, in milliseconds. */
 const LONGEST_SILENCE = 30_000
 const LINK = root.lookupEnum("swarm.v1.Entry.Kind").values.KIND_LINK
 
@@ -28,6 +28,8 @@ export type Run = {
   environment: Record<string, string>
   /** Whether `send` follows. */
   input: boolean
+  /** Ends it later, along with everything it leaves running. */
+  group: string
 }
 
 export type Reply = { stdout?: Uint8Array; stderr?: Uint8Array; exit?: number; problem?: string }
@@ -84,6 +86,17 @@ export async function run(sandbox: string, run: Run): Promise<Running> {
       await write(FilePart, { contents: contents.subarray(contents.length - rest), last })
     },
     close: () => void socket.destroy(),
+  }
+}
+
+/** Ends all commands of these groups, and everything they started, however they did that. */
+export async function endGroups(sandbox: string, groups: string[]) {
+  const { socket, replies } = await ask(sandbox, { end: { groups } })
+  socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
+  try {
+    for await (const { problem } of replies) if (problem !== undefined) throw new Error(problem)
+  } finally {
+    socket.destroy()
   }
 }
 

@@ -13,5 +13,10 @@ provider's API and carry all model traffic.
 - The daemon must not write these keys to its database, logs or crash reports,
   or pass them to a sandbox.
 - Disconnecting a credential must stop the work using it and clear it from the
-  daemon. During an outage this can take until the host's outage limit.
+  daemon. During an outage this can take until the host's outage limit. The person is told
+  which machines didn't confirm it, and how to revoke the key at the provider.
+- The daemon forgets a key by dropping it. JavaScript can't overwrite it in memory, so
+  parts may stay there until the daemon stops.
+- If an agent still has something to say when its key is disconnected, the server keeps an
+  encrypted copy until that has arrived, only to take the key out of it. No daemon gets it.
 - Shared local models still need a path that hides their endpoints and secrets.

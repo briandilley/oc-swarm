@@ -415,7 +415,9 @@ impl Sandboxes {
 
     /// Everything that should exist on a host. Its worker removes the rest.
     pub async fn wanted_on(&self, host: Uuid) -> anyhow::Result<v1::Sandboxes> {
-        stop_without_access(&self.pool).await?;
+        let mut change = self.pool.begin().await?;
+        stop_without_access(&mut change).await?;
+        change.commit().await?;
         let query = format!("{SANDBOX} WHERE host_id = $1 ORDER BY s.created_at");
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(host)

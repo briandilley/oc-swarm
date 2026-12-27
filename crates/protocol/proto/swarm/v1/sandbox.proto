@@ -35,6 +35,7 @@ message HelperRequest {
     Remove remove = 5;
     Connect connect = 6;
     ListFiles list_files = 7;
+    End end = 8;
   }
 }
 
@@ -47,6 +48,14 @@ message Run {
   map<string, string> environment = 3;
   // Followed by the command's standard input in FileParts. Otherwise it has none.
   bool input = 4;
+  // To end this command later, along with everything it left running. May be empty.
+  string group = 5;
+}
+
+// Ends every command in these groups, and everything that those commands started,
+// whether or not they still run themselves.
+message End {
+  repeated string groups = 1;
 }
 
 // Connects to a program that listens on 127.0.0.1 in the sandbox. After Done, the
