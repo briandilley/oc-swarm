@@ -5,6 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "swarm/v1/worker.proto",
             "swarm/v1/sandbox.proto",
             "swarm/v1/logins.proto",
+            "swarm/v1/terminal.proto",
         ],
         ["proto"],
     )?;

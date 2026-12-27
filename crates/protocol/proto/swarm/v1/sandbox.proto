@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package swarm.v1;
 
+import "swarm/v1/terminal.proto";
+
 // Each request to a sandbox has its own stream. The server first tells the worker
 // which sandbox it is for. After a good answer, the worker only passes bytes
 // between the server and the helper inside that sandbox.
@@ -38,6 +40,10 @@ message HelperRequest {
     ListFiles list_files = 7;
     End end = 8;
     Resolve resolve = 9;
+    StartTerminal start_terminal = 10;
+    ShowTerminal show_terminal = 11;
+    ListTerminals list_terminals = 12;
+    EndTerminals end_terminals = 13;
     PackFolder pack_folder = 14;
     Upload upload = 15;
   }
@@ -150,6 +156,7 @@ message HelperReply {
     // Comes last for some requests.
     Entry found = 14;
     LeftOut left_out = 15;
+    TerminalShown terminal_shown = 10;
 
     // One of these comes last.
     // The exit code, or 128 plus the number of the signal that ended it.
@@ -161,6 +168,9 @@ message HelperReply {
     Listed listed = 16;
     Packed packed = 17;
     Entry exists = 18;
+    Terminals terminals = 11;
+    TerminalBusy terminal_busy = 12;
+    TerminalMoved terminal_moved = 13;
   }
 }
 

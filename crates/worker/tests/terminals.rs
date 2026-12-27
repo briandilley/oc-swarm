@@ -1,0 +1,539 @@
+//! Terminals inside real sandboxes, the way the server uses them.
+
+mod support;
+
+use std::time::Duration;
+
+use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
+use swarm_protocol::{
+    streams::{self, Stream},
+    v1::{
+        EndTerminals, ListTerminals, ShowTerminal, StartTerminal, Terminal, TerminalInput,
+        TerminalShown, TerminalSize, end_terminals::Which, helper_reply::Body,
+        helper_request::Body as Request,
+    },
+};
+use swarm_worker::{backend::Backend, qemu::image};
+use tokio::time::{Instant, sleep, timeout};
+
+const MOST_KEPT: u64 = 512 * 1024;
+const MOST_AHEAD: u64 = 256 * 1024;
+
+enum Host {
+    Docker(TestDocker),
+    Qemu(TestQemu),
+}
+
+struct Sandbox {
+    host: Host,
+    id: String,
+    helper: Helper,
+}
+
+impl Host {
+    fn backend(&self) -> &dyn Backend {
+        match self {
+            Self::Docker(docker) => &docker.backend,
+            Self::Qemu(qemu) => &qemu.backend,
+        }
+    }
+}
+
+impl Sandbox {
+    async fn container() -> Self {
+        Self::on(Host::Docker(TestDocker::new()), IMAGE).await
+    }
+
+    async fn virtual_machine() -> Self {
+        Self::on(Host::Qemu(TestQemu::new()), image::NAME).await
+    }
+
+    async fn on(host: Host, image: &str) -> Self {
+        let mut sandbox = spec(image);
+        sandbox.memory_mb = 256;
+        host.backend().create(&sandbox).await.unwrap();
+        let helper = Helper::connect(host.backend(), &sandbox.id).await;
+        Self {
+            host,
+            id: sandbox.id,
+            helper,
+        }
+    }
+
+    async fn answer(&self, request: Request) -> Body {
+        reply(&mut self.helper.ask(request).await).await.unwrap()
+    }
+
+    async fn try_start(&self, id: &str, folder: &str) -> Body {
+        let start = StartTerminal {
+            id: id.into(),
+            folder: folder.into(),
+            size: size(80, 24),
+            sign_in: "laptop".into(),
+        };
+        self.answer(Request::StartTerminal(start)).await
+    }
+
+    /// Starts one and shows it, up to its first prompt.
+    async fn start(&self, id: &str) -> Page {
+        assert!(matches!(self.try_start(id, "").await, Body::Done(_)));
+        let mut page = self.show(show(id, "page")).await.unwrap();
+        page.until("$ ").await;
+        page
+    }
+
+    /// Fails with the answer if the terminal isn't shown.
+    async fn show(&self, show: ShowTerminal) -> Result<Page, Body> {
+        let mut stream = self.helper.ask(Request::ShowTerminal(show)).await;
+        match reply(&mut stream).await.unwrap() {
+            Body::TerminalShown(shown) => Ok(Page {
+                stream,
+                place: shown.from,
+                shown,
+                text: String::new(),
+            }),
+            other => Err(other),
+        }
+    }
+
+    async fn list(&self) -> Vec<Terminal> {
+        match self.answer(Request::ListTerminals(ListTerminals {})).await {
+            Body::Terminals(all) => all.terminals,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn end(&self, which: Which, unless_busy: bool) -> Body {
+        let end = EndTerminals {
+            which: Some(which),
+            unless_busy,
+        };
+        self.answer(Request::EndTerminals(end)).await
+    }
+
+    /// The numbered `sleep`s that run, to recognize who started them.
+    async fn sleeping(&self) -> String {
+        let list = "ps -o args | grep '^sleep 1[0-9][0-9][0-9]$' | sort | tr '\n' ' '";
+        self.helper.shell(list).await.0.replace("sleep ", "")
+    }
+
+    async fn wait_until_sleeping(&self, expected: &str) {
+        let wait = async {
+            while self.sleeping().await != expected {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        if timeout(Duration::from_secs(10), wait).await.is_err() {
+            assert_eq!(self.sleeping().await, expected);
+        }
+    }
+}
+
+/// A page that shows a terminal.
+struct Page {
+    stream: Stream,
+    shown: TerminalShown,
+    place: u64,
+    /// What came since something was last looked for.
+    text: String,
+}
+
+impl Page {
+    async fn tell(&mut self, input: TerminalInput) {
+        streams::write(&mut self.stream, &input).await.unwrap();
+    }
+
+    async fn type_in(&mut self, text: &str) {
+        self.tell(TerminalInput {
+            typed: text.into(),
+            ..Default::default()
+        })
+        .await;
+    }
+
+    /// Runs a line and returns what was shown up to the next prompt.
+    async fn run(&mut self, line: &str) -> String {
+        self.type_in(&format!("{line}\r")).await;
+        self.until("\r\n").await;
+        let shown = self.until("$ ").await;
+        shown.replace("\r\n", "\n")
+    }
+
+    /// Takes the next output without saying that it is shown.
+    async fn next(&mut self) -> Body {
+        let next = reply(&mut self.stream).await.expect("it was cut off");
+        if let Body::Stdout(bytes) = &next {
+            self.place += bytes.len() as u64;
+            self.text += &String::from_utf8_lossy(bytes);
+        }
+        next
+    }
+
+    /// Everything up to this text, which has to come.
+    async fn until(&mut self, text: &str) -> String {
+        loop {
+            if let Some(found) = self.text.find(text) {
+                let rest = self.text.split_off(found + text.len());
+                return std::mem::replace(&mut self.text, rest);
+            }
+            self.tell(TerminalInput {
+                shown: self.place,
+                ..Default::default()
+            })
+            .await;
+            let next = timeout(Duration::from_secs(10), self.next()).await;
+            let next = next.unwrap_or_else(|_| panic!("no {text:?} after {:?}", self.text));
+            assert!(
+                matches!(next, Body::Stdout(_)),
+                "{next:?} after {}",
+                self.text
+            );
+        }
+    }
+
+    /// What comes after all output.
+    async fn end(&mut self) -> Body {
+        loop {
+            match self.next().await {
+                Body::Stdout(_) => {}
+                other => return other,
+            }
+        }
+    }
+}
+
+fn size(columns: u32, rows: u32) -> Option<TerminalSize> {
+    Some(TerminalSize { columns, rows })
+}
+
+fn show(id: &str, page: &str) -> ShowTerminal {
+    ShowTerminal {
+        id: id.into(),
+        size: size(80, 24),
+        sign_in: "laptop".into(),
+        page: page.into(),
+        again: false,
+        have: None,
+    }
+}
+
+fn id(id: &str) -> Which {
+    Which::Id(id.into())
+}
+
+/// Runs the same test in a container and in a virtual machine.
+macro_rules! in_both {
+    ($($test:ident)*) => {
+        mod containers {
+            $(#[tokio::test]
+            async fn $test() {
+                super::$test(super::Sandbox::container().await).await;
+            })*
+        }
+        mod virtual_machines {
+            $(#[tokio::test]
+            #[ignore = "needs KVM"]
+            async fn $test() {
+                super::$test(super::Sandbox::virtual_machine().await).await;
+            })*
+        }
+    };
+}
+
+in_both! {
+    programs_find_a_real_terminal
+    closing_ends_only_what_was_started_there
+    a_terminal_goes_on_while_nobody_looks
+    endless_output_waits_for_its_page
+    only_so_many_and_only_for_their_sign_in
+    everything_ends_with_the_helper
+}
+
+async fn programs_find_a_real_terminal(sandbox: Sandbox) {
+    let mut page = sandbox.start("one").await;
+    assert_eq!(page.shown.from, 0);
+    let seen = page.run("tty; stty size; echo $TERM; id -u; pwd").await;
+    let expected = "/dev/pts/0\n24 80\nxterm-256color\n1000\n/workspace\n";
+    assert!(seen.starts_with(expected), "{seen}");
+    // The same programs as commands and agents find.
+    let (path, ..) = sandbox
+        .helper
+        .shell("echo $PATH; echo $HOME; which git sh")
+        .await;
+    let seen = page.run("echo $PATH; echo $HOME; which git sh").await;
+    assert!(seen.starts_with(&path), "{seen}, not {path}");
+    // Nothing of its supervisor's, such as the socket to the helper.
+    let seen = page
+        .run("ls -l /proc/$$/fd | grep -c 'socket\\|pipe\\|anon'")
+        .await;
+    assert!(seen.starts_with("0\n"), "{seen}");
+    // Ends quietly, as in any shell.
+    let seen = page.run("yes | head -n 1").await;
+    assert!(seen.starts_with("y\n") && !seen.contains("ipe"), "{seen}");
+
+    // Programs learn of a new size at once.
+    let script = "trap 'echo now $(stty size)' WINCH; echo ready; while sleep 0.1; do :; done";
+    page.type_in(&format!("sh -c \"{}\"\r", script.replace('$', "\\$")))
+        .await;
+    page.until("\r\nready").await;
+    page.tell(TerminalInput {
+        size: size(120, 40),
+        ..Default::default()
+    })
+    .await;
+    page.until("now 40 120").await;
+    page.type_in("\x03").await;
+    page.until("$ ").await;
+
+    // Keys reach the program in front, and the shell stays.
+    page.type_in("sleep 1000\r").await;
+    page.until("\r\n").await;
+    sleep(Duration::from_millis(300)).await;
+    page.type_in("\x03").await;
+    page.until("$ ").await;
+    page.type_in("sleep 1001\r").await;
+    page.until("\r\n").await;
+    sleep(Duration::from_millis(300)).await;
+    page.type_in("\x1a").await;
+    page.until("Stopped").await;
+    page.until("$ ").await;
+    assert!(page.run("jobs").await.contains("Stopped"));
+
+    // What programs hide stays hidden.
+    page.type_in(
+        "stty -echo; echo Password; read secret; stty echo; echo got $secret | tr a-z A-Z\r",
+    )
+    .await;
+    page.until("Password\r\n").await;
+    page.type_in("hunter\r").await;
+    let seen = page.until("GOT HUNTER").await;
+    assert!(!seen.contains("hunter"), "{seen}");
+    page.until("$ ").await;
+
+    // A program with the whole screen, also for a page that comes later.
+    page.type_in("vi notes\r").await;
+    page.until("\x1b[?1049h").await;
+    page.until("notes").await;
+    page.type_in("ihello from riley").await;
+    page.until("riley").await;
+    drop(page);
+    let mut page = sandbox.show(show("one", "other")).await.unwrap();
+    page.until("hello from riley").await;
+    // At once, they would count as one key.
+    page.type_in("\x1b").await;
+    sleep(Duration::from_millis(300)).await;
+    page.type_in(":wq\r").await;
+    page.until("\x1b[?1049l").await;
+    page.until("$ ").await;
+    assert!(
+        page.run("cat notes")
+            .await
+            .starts_with("hello from riley\n")
+    );
+}
+
+async fn closing_ends_only_what_was_started_there(sandbox: Sandbox) {
+    let mut page = sandbox.start("one").await;
+    let mut other = sandbox.start("other").await;
+    other.run("sleep 1100 &").await;
+    let mut command = sandbox.helper.start("echo ready; sleep 1200").await;
+    reply(&mut command).await;
+    // Nothing but the shell, whoever asks.
+    assert!(matches!(sandbox.end(id("none"), true).await, Body::Done(_)));
+
+    // These leave their group and session, ignore requests to stop, or are paused.
+    page.run("sleep 1001 & setsid sh -c 'trap \"\" HUP TERM; (sleep 1002 &) ; sleep 1003' &")
+        .await;
+    page.run("(setsid setsid nohup sleep 1004 >/dev/null 2>&1 &)")
+        .await;
+    page.type_in("sleep 1005\r").await;
+    page.until("\r\n").await;
+    sandbox
+        .wait_until_sleeping("1001 1002 1003 1004 1005 1100 1200 ")
+        .await;
+    page.type_in("\x1a").await;
+    page.until("Stopped").await;
+    let busy = sandbox.end(id("one"), true).await;
+    assert!(matches!(busy, Body::TerminalBusy(_)), "{busy:?}");
+    assert_eq!(
+        sandbox.sleeping().await,
+        "1001 1002 1003 1004 1005 1100 1200 "
+    );
+    let started = Instant::now();
+    assert!(matches!(sandbox.end(id("one"), false).await, Body::Done(_)));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(sandbox.sleeping().await, "1100 1200 ");
+    assert!(matches!(page.end().await, Body::Exit(_)));
+    match sandbox.show(show("one", "page")).await {
+        Err(Body::Problem(problem)) => assert!(problem.contains("isn't running any more")),
+        _ => panic!("it is still there"),
+    }
+
+    // The same after leaving the shell, which says how it ended.
+    let mut page = sandbox.start("two").await;
+    page.run("(setsid sleep 1006 &)").await;
+    sandbox.wait_until_sleeping("1006 1100 1200 ").await;
+    page.type_in("exit 7\r").await;
+    assert_eq!(page.end().await, Body::Exit(7));
+    assert_eq!(sandbox.sleeping().await, "1100 1200 ");
+
+    // One with only its shell isn't busy.
+    let _page = sandbox.start("three").await;
+    assert!(matches!(
+        sandbox.end(id("three"), true).await,
+        Body::Done(_)
+    ));
+    assert!(
+        other
+            .run("echo still here")
+            .await
+            .starts_with("still here\n")
+    );
+    let numbers: Vec<_> = sandbox.list().await.iter().map(|one| one.number).collect();
+    assert_eq!(numbers, [2]);
+}
+
+async fn a_terminal_goes_on_while_nobody_looks(sandbox: Sandbox) {
+    let mut page = sandbox.start("one").await;
+    page.type_in("for i in 1 2 3 4 5; do echo step $i; sleep 0.3; done\r")
+        .await;
+    page.until("step 1\r\n").await;
+    let have = page.place;
+    drop(page);
+    sleep(Duration::from_secs(2)).await;
+
+    // The same page goes on where it was.
+    let again = ShowTerminal {
+        again: true,
+        have: Some(have),
+        ..show("one", "page")
+    };
+    let mut page = sandbox.show(again.clone()).await.unwrap();
+    assert_eq!((page.shown.from, page.shown.fresh), (have, false));
+    assert!(page.shown.old_until > have);
+    let seen = page.until("$ ").await;
+    assert!(
+        seen.starts_with("step 2\r\n") && seen.contains("step 5\r\n"),
+        "{seen}"
+    );
+
+    // A new one gets everything, and takes the terminal over.
+    let mut other = sandbox.show(show("one", "other")).await.unwrap();
+    assert!(other.shown.fresh && other.shown.from == 0);
+    other.until("step 1\r\n").await;
+    other.until("step 5\r\n").await;
+    other.until("$ ").await;
+    assert!(matches!(page.end().await, Body::TerminalMoved(_)));
+    // The first one doesn't take it back by itself, only if its person wants to.
+    let refused = sandbox.show(again.clone()).await.err();
+    assert!(matches!(refused, Some(Body::TerminalMoved(_))));
+    assert!(other.run("echo mine").await.starts_with("mine\n"));
+    let back = ShowTerminal {
+        again: false,
+        ..again
+    };
+    let mut page = sandbox.show(back).await.unwrap();
+    page.until("mine").await;
+    assert!(matches!(other.end().await, Body::TerminalMoved(_)));
+
+    // Something that the page can't have, such as from before the helper restarted.
+    let wrong = ShowTerminal {
+        have: Some(1 << 40),
+        ..show("one", "page")
+    };
+    assert!(sandbox.show(wrong).await.unwrap().shown.fresh);
+}
+
+async fn endless_output_waits_for_its_page(sandbox: Sandbox) {
+    let mut page = sandbox.start("one").await;
+    let mut other = sandbox.start("other").await;
+    page.run("printf '\\033[?1h\\033[?2004h'").await;
+    let start = page.place;
+    page.type_in("yes 0123456789\r").await;
+    // It gets this much, and then nothing until it says that it showed something.
+    let fill = async { while matches!(page.next().await, Body::Stdout(_)) {} };
+    assert!(timeout(Duration::from_secs(3), fill).await.is_err());
+    let ahead = page.place - start;
+    assert!(ahead > MOST_AHEAD / 2 && ahead <= MOST_AHEAD, "{ahead}");
+    // Others don't notice.
+    let started = Instant::now();
+    for _ in 0..20 {
+        other.run("echo quick").await;
+        assert_eq!(sandbox.helper.shell("echo quick").await.0, "quick\n");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    // Stopping it works at once, although much is still on its way.
+    page.type_in("\x03").await;
+    page.text.clear();
+    page.until("$ ").await;
+    assert!(page.place - start < 2 * MOST_AHEAD);
+
+    // It goes on without a page, and doesn't take more memory for that.
+    page.type_in("yes 0123456789 | head -c 3000000; echo; echo done\r")
+        .await;
+    page.until("0123456789\r\n").await;
+    drop(page);
+    sleep(Duration::from_secs(8)).await;
+    let mut page = sandbox.show(show("one", "page")).await.unwrap();
+    assert!(page.shown.fresh && page.shown.from > 2_000_000);
+    assert_eq!(page.shown.before, b"\x1b[?1h\x1b[?2004h");
+    let seen = page.until("done\r\n").await;
+    let length = seen.len() as u64;
+    assert!(length <= MOST_KEPT && length > MOST_KEPT - 100, "{length}");
+    page.until("$ ").await;
+    page.run("true").await;
+}
+
+async fn only_so_many_and_only_for_their_sign_in(sandbox: Sandbox) {
+    let problem = sandbox.try_start("none", "missing").await;
+    let expected = Body::Problem("/workspace/missing doesn't exist.".into());
+    assert_eq!(problem, expected);
+    sandbox.helper.shell("mkdir -p project").await;
+    for number in 1..=8 {
+        let started = sandbox.try_start(&number.to_string(), "project").await;
+        assert!(matches!(started, Body::Done(_)), "{started:?}");
+    }
+    match sandbox.try_start("9", "").await {
+        Body::Problem(problem) => assert!(problem.contains("8 terminals already")),
+        other => panic!("{other:?}"),
+    }
+    let phone = ShowTerminal {
+        sign_in: "phone".into(),
+        ..show("3", "phone")
+    };
+    let mut page = sandbox.show(phone).await.unwrap();
+    page.until("project $ ").await;
+    let laptop = Which::SignIn("laptop".into());
+    assert!(matches!(sandbox.end(laptop, false).await, Body::Done(_)));
+    let left = sandbox.list().await;
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].id.as_str(), left[0].number), ("3", 3));
+    assert_eq!(left[0].folder, "/workspace/project");
+    assert!(left[0].idle_seconds < 60);
+    assert!(page.run("echo here").await.starts_with("here\n"));
+    // Free numbers are used again.
+    assert!(matches!(sandbox.try_start("new", "").await, Body::Done(_)));
+    let numbers: Vec<_> = sandbox.list().await.iter().map(|one| one.number).collect();
+    assert_eq!(numbers, [1, 3]);
+    assert!(matches!(
+        sandbox.end(Which::All(true), false).await,
+        Body::Done(_)
+    ));
+    assert!(sandbox.list().await.is_empty());
+}
+
+async fn everything_ends_with_the_helper(mut sandbox: Sandbox) {
+    let mut page = sandbox.start("one").await;
+    page.run("setsid sleep 1001 & sleep 1002 &").await;
+    sandbox.wait_until_sleeping("1001 1002 ").await;
+    // As when the worker restarts.
+    drop(page);
+    let host = sandbox.host.backend();
+    sandbox.helper = Helper::connect(host, &sandbox.id).await;
+    sandbox.wait_until_sleeping("").await;
+    assert!(sandbox.list().await.is_empty());
+}

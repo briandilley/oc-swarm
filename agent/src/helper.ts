@@ -6,9 +6,12 @@ import net from "node:net"
 import protobuf from "protobufjs"
 
 import definitions from "../../crates/protocol/proto/swarm/v1/sandbox.proto"
+import terminals from "../../crates/protocol/proto/swarm/v1/terminal.proto"
 import { directoryOf, type Place } from "./ids"
 
 const { root } = protobuf.parse(definitions)
+// The daemon doesn't use these, but messages of the first file name them.
+protobuf.parse(terminals, root)
 const HelperRequest = root.lookupType("swarm.v1.HelperRequest")
 const HelperReply = root.lookupType("swarm.v1.HelperReply")
 const FilePart = root.lookupType("swarm.v1.FilePart")

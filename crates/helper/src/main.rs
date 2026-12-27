@@ -7,8 +7,12 @@ mod boot;
 mod browse;
 mod commands;
 mod files;
+#[cfg(any(target_os = "linux", test))]
+mod kept;
 #[cfg(target_os = "linux")]
 mod logins;
+#[cfg(target_os = "linux")]
+mod terminals;
 
 use std::{ffi::OsString, io, net::Ipv4Addr, process::ExitCode, time::Duration};
 
@@ -58,6 +62,9 @@ async fn main() -> ExitCode {
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
         #[cfg(target_os = "linux")]
         Some(logins::GIT) => logins::git(arguments.next()).await,
+        Some(terminals::SUPERVISE) => terminals::supervise(arguments.collect()).await,
+        #[cfg(target_os = "linux")]
+        Some(terminals::ENTER) => terminals::enter(&arguments.collect::<Vec<_>>()),
         #[cfg(target_os = "linux")]
         Some("boot") => boot::start(boot::boot),
         #[cfg(target_os = "linux")]
@@ -174,6 +181,14 @@ async fn handle(mut stream: Stream) {
         Some(Body::End(end)) => commands::end(&end.groups).await,
         Some(Body::Remove(remove)) => files::remove(&remove).await,
         Some(Body::Resolve(resolve)) => files::resolve(&resolve.path).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::StartTerminal(start)) => terminals::start(start),
+        #[cfg(target_os = "linux")]
+        Some(Body::ShowTerminal(show)) => terminals::show(show, &mut from, &mut replies).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::ListTerminals(_)) => Ok(terminals::list()),
+        #[cfg(target_os = "linux")]
+        Some(Body::EndTerminals(end)) => terminals::end(end).await,
         _ => Err(Stop::Problem("This sandbox is too old for that.".into())),
     };
     let last = match result {

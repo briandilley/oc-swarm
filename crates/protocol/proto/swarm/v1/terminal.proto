@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+package swarm.v1;
+
+// Terminals that people open in their sandboxes. The helper there keeps each one, so it
+// goes on while nobody looks. Nothing in these messages may be logged or stored.
+
+// Starts a shell in a new terminal. The answer is Done.
+message StartTerminal {
+  // Chosen by the server.
+  string id = 1;
+  string folder = 2;
+  TerminalSize size = 3;
+  // The sign-in that this is for.
+  string sign_in = 4;
+}
+
+message TerminalSize {
+  uint32 columns = 1;
+  uint32 rows = 2;
+}
+
+// Shows a terminal in one place, and no longer in any other. Whoever asks sends
+// TerminalInputs from then on. The answer starts with TerminalShown and goes on with
+// stdout until an exit code, a problem or TerminalMoved.
+message ShowTerminal {
+  string id = 1;
+  TerminalSize size = 2;
+  string sign_in = 3;
+  // The page that asks. Any random text.
+  string page = 4;
+  // Set if the page only connects again by itself. That doesn't take the terminal away
+  // from another page.
+  bool again = 5;
+  // How much of all output the page has shown already, if any.
+  optional uint64 have = 6;
+}
+
+message TerminalShown {
+  // Where the following output starts, counted from the first byte ever.
+  uint64 from = 1;
+  // Whether the page has to start with an empty terminal, because this doesn't follow
+  // what it has.
+  bool fresh = 2;
+  // What brings an empty terminal to where the output starts.
+  bytes before = 3;
+  // Output up to here is old, so programs don't wait for answers to it any more.
+  uint64 old_until = 4;
+}
+
+// Any of these at once. Typing counts first.
+message TerminalInput {
+  bytes typed = 1;
+  TerminalSize size = 2;
+  // How much of all output the page has shown. The program waits if this stays far
+  // behind.
+  uint64 shown = 3;
+  // Whether the person just did something, such as scrolling.
+  bool active = 4;
+}
+
+// Another page shows this terminal now.
+message TerminalMoved {}
+
+message ListTerminals {}
+
+message Terminals {
+  repeated Terminal terminals = 1;
+}
+
+message Terminal {
+  string id = 1;
+  // Counts from 1, to tell them apart.
+  uint32 number = 2;
+  string folder = 3;
+  // How long ago a person last did something there.
+  uint64 idle_seconds = 4;
+}
+
+// Ends terminals with everything that was started in them. The answer is Done, or
+// TerminalBusy if nothing ended.
+message EndTerminals {
+  oneof which {
+    string id = 1;
+    // Those that this sign-in used last.
+    string sign_in = 2;
+    bool all = 3;
+  }
+  // Doesn't end one where more than the shell runs.
+  bool unless_busy = 4;
+}
+
+message TerminalBusy {}

@@ -9,7 +9,7 @@ use support::{Helper, TestDocker, TestQemu, TestSandboxes, on_qemu, prepare, rep
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Connect, End, FilePart, ReadFile, Remove, Resolve, Resolved, Run, WriteFile,
+        Connect, End, FilePart, ReadFile, Remove, Resolve, Resolved, Run, StartTerminal, WriteFile,
         helper_reply::Body, helper_request::Body as Request,
     },
 };
@@ -479,9 +479,13 @@ async fn works_without_programs(backend: &dyn Backend, image: &str) {
     send_part(&mut stream, b"hello", true).await;
     let written = reply(&mut stream).await;
     let (_, errors, code) = helper.shell("echo").await;
+    let start = Request::StartTerminal(StartTerminal::default());
+    let terminal = reply(&mut helper.ask(start).await).await;
     backend.delete(&sandbox.id).await.unwrap();
     assert!(matches!(written, Some(Body::Done(_))));
     assert_eq!((errors.as_str(), code), ("sh: not found\n", 127));
+    let no_shell = "The image of this sandbox has no shell, so there is no terminal.";
+    assert_eq!(terminal, Some(Body::Problem(no_shell.into())));
 }
 
 fn with_input(script: &str) -> Request {

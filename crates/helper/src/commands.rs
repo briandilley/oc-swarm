@@ -15,7 +15,7 @@ use std::{
             process::{CommandExt, ExitStatusExt},
         },
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::Duration,
@@ -46,7 +46,7 @@ use tokio::{
 use crate::{DONE, Replies, Stop, WORKSPACE, files::explain};
 
 /// How long a canceled command has to clean up.
-const GRACE: Duration = Duration::from_secs(2);
+pub const GRACE: Duration = Duration::from_secs(2);
 /// More than a pipe holds.
 const MOST_LEFT: usize = 2 * 1024 * 1024;
 /// How much input may wait for a command that doesn't read it.
@@ -63,15 +63,7 @@ pub async fn run(
     from: &mut ReadHalf<Stream>,
     replies: &mut Replies,
 ) -> Result<Body, Stop> {
-    let folder = Path::new(WORKSPACE).join(&run.folder);
-    let found =
-        fs::metadata(&folder).map_err(|error| explain(&error, &folder.to_string_lossy()))?;
-    if !found.is_dir() {
-        return Err(Stop::Problem(format!(
-            "{} isn't a folder.",
-            folder.display()
-        )));
-    }
+    let folder = start_in(&run.folder)?;
     let cant_start = |error: io::Error| Stop::Problem(format!("The command can't start: {error}."));
     let (stdout, mut output) = pipe().map_err(cant_start)?;
     let (stderr, mut errors) = pipe().map_err(cant_start)?;
@@ -153,6 +145,19 @@ pub async fn run(
         result = work => result,
         stop = pass_input(from, input) => Err(stop),
     }
+}
+
+pub fn start_in(folder: &str) -> Result<PathBuf, Stop> {
+    let folder = Path::new(WORKSPACE).join(folder);
+    let found =
+        fs::metadata(&folder).map_err(|error| explain(&error, &folder.to_string_lossy()))?;
+    if !found.is_dir() {
+        return Err(Stop::Problem(format!(
+            "{} isn't a folder.",
+            folder.display()
+        )));
+    }
+    Ok(folder)
 }
 
 /// Gives a command its input, and returns once whoever asked has left. Reads ahead to
@@ -250,7 +255,7 @@ async fn send_rest(
 }
 
 /// Sends the supervisor the file that its command reads as its input, if any.
-fn send_file(control: &UnixStream, file: Option<OwnedFd>) -> io::Result<()> {
+pub fn send_file(control: &UnixStream, file: Option<OwnedFd>) -> io::Result<()> {
     let files: Vec<_> = file.iter().map(AsFd::as_fd).collect();
     let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(1))];
     let mut attached = SendAncillaryBuffer::new(&mut space);
@@ -263,7 +268,7 @@ fn send_file(control: &UnixStream, file: Option<OwnedFd>) -> io::Result<()> {
     Ok(())
 }
 
-fn receive_file(control: &UnixStream) -> io::Result<Option<OwnedFd>> {
+pub fn receive_file(control: &UnixStream) -> io::Result<Option<OwnedFd>> {
     let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(1))];
     let mut attached = RecvAncillaryBuffer::new(&mut space);
     let mut byte = [0];
@@ -352,14 +357,23 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
         }
     }
 
-    signal_all(Signal::TERM);
+    end_descendants(&[Signal::TERM], |process, status| {
+        if process == main {
+            let _ = say(code(status));
+        }
+    })
+    .await;
+    Ok(())
+}
+
+/// Ends everything that descends from this process, and returns once nothing is left.
+pub async fn end_descendants(ask: &[Signal], mut ended: impl FnMut(Pid, WaitStatus)) {
+    ask.iter().for_each(|signal| signal_all(*signal));
     let deadline = Instant::now() + GRACE;
     // Fails once there are no more children, so nothing can be left.
-    while let Ok(ended) = wait(WaitOptions::NOHANG) {
-        if let Some((process, status)) = ended {
-            if process == main {
-                let _ = say(code(status));
-            }
+    while let Ok(next) = wait(WaitOptions::NOHANG) {
+        if let Some((process, status)) = next {
+            ended(process, status);
             continue;
         }
         if Instant::now() >= deadline {
@@ -368,11 +382,10 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
         }
         sleep(Duration::from_millis(10)).await;
     }
-    Ok(())
 }
 
 /// As a shell reports it.
-fn code(status: WaitStatus) -> i32 {
+pub fn code(status: WaitStatus) -> i32 {
     let signal = status.terminating_signal().unwrap_or_default();
     status.exit_status().unwrap_or(128 + signal)
 }
@@ -464,7 +477,7 @@ pub fn signal_all(signal: Signal) {
     }
 }
 
-fn descendants(of: Pid) -> Vec<Pid> {
+pub fn descendants(of: Pid) -> Vec<Pid> {
     let mut children: HashMap<i32, Vec<Pid>> = HashMap::new();
     for process in processes() {
         if let Some((parent, _)) = parent_and_group(process.as_raw_nonzero().get()) {
