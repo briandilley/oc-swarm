@@ -8,6 +8,7 @@ import {
   Group,
   Loader,
   Paper,
+  Radio,
   Select,
   Stack,
   Table,
@@ -134,7 +135,7 @@ export function NewSession() {
   const plans = useApi<ClaudePlan[]>("/claude-plans", 30)
   const sessions = useApi<Session[]>("/sessions", 30)
   return (
-    <Page title="Start a session" about="The agent gets a new sandbox on the machine, and works there until it is done.">
+    <Page title="Start a session" about="The agent works in a sandbox on the machine until it is done.">
       <Loaded query={machines}>
         {(machines) => (
           <Loaded query={connections}>
@@ -165,7 +166,19 @@ const choicesOn = (machine: string | null | undefined, connections: AiConnection
 ]
 
 /** From a session that couldn't start, to change something and try another one. */
-type Again = { machine: string | null; connection: string | null; model: string; repository: string; branch: string; text: string }
+type Again = {
+  machine: string | null
+  /** Its sandbox, if it shared that with other sessions. */
+  sandbox: string | null
+  connection: string | null
+  model: string
+  repository: string
+  branch: string
+  text: string
+}
+
+/** Stands for a sandbox that doesn't exist yet. */
+const NEW = "new"
 
 /** Starts with what the person chose last time. */
 function StartForm(props: {
@@ -179,17 +192,30 @@ function StartForm(props: {
   const [asked] = useSearchParams()
   const again = useLocation().state as Again | null
   const [chosenMachine, setMachine] = useState(again?.machine ?? asked.get("machine"))
+  const [chosenPlace, setPlace] = useState(again && (again.sandbox ?? NEW))
   const [chosenConnection, setConnection] = useState(again?.connection ?? null)
   const [chosenModel, setModel] = useState(again?.model)
   const [repository, setRepository] = useState(again?.repository ?? "")
   const [branch, setBranch] = useState(again?.branch ?? "")
   const [text, setText] = useState(again?.text ?? "")
 
-  const whyNot = ({ unavailable, noAgents }: Machine) => unavailable ?? noAgents
+  /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
+  const placesOn = ({ personal, unavailable, noAgents }: Machine) =>
+    [...personal, { id: NEW, unavailable }].map(({ id, unavailable }) => ({ id, whyNot: unavailable ?? noAgents }))
+  /** Nothing if there is a place. */
+  const whyNot = (machine: Machine) => {
+    const reasons = placesOn(machine).map(({ whyNot }) => whyNot)
+    return reasons.includes(null) ? null : reasons[0]
+  }
   const usable = machines.filter((machine) => !whyNot(machine))
   const pick = <T extends { id: string }>(from: T[], ...wanted: (string | null | undefined)[]) =>
     wanted.map((id) => from.find((one) => one.id === id)).find(Boolean) ?? from[0]
-  const machine = pick(usable, chosenMachine, earlier[0]?.machineId)?.id
+  const chosen = pick(usable, chosenMachine, earlier[0]?.machineId)
+  const machine = chosen?.id
+  const places = chosen ? placesOn(chosen) : []
+  const possible = places.filter(({ whyNot }) => !whyNot)
+  // Nobody who wants a new one may end up next to their other sessions.
+  const place = pick(chosenPlace === NEW ? possible.filter(({ id }) => id === NEW) : possible, chosenPlace)?.id
   const connections = choicesOn(machine, props.connections, plans)
   // Why the one on this machine is missing.
   const noPlan = plans.find(({ machines }) => machines.some(({ id }) => id === machine))?.problem
@@ -200,6 +226,7 @@ function StartForm(props: {
     () =>
       request<{ id: string }>("POST", "/sessions", {
         machineId: machine,
+        sandboxId: place === NEW ? null : place,
         aiConnectionId: connection,
         model,
         repository,
@@ -208,7 +235,7 @@ function StartForm(props: {
       }),
     { quiet: true, done: ({ id }) => navigate(`/sessions/${id}`) },
   )
-  const ready = Boolean(machine && connection && model.trim() && text.trim())
+  const ready = Boolean(machine && place && connection && model.trim() && text.trim())
   const send = () => ready && !start.isPending && start.mutate()
 
   if (props.connections.length === 0 && plans.length === 0)
@@ -250,6 +277,39 @@ function StartForm(props: {
           onChange={setMachine}
           allowDeselect={false}
         />
+        <Radio.Group label="Sandbox" value={place ?? null} onChange={setPlace}>
+          <Stack gap="xs" mt={4}>
+            {chosen?.personal.length === 0 && (
+              <Radio
+                disabled
+                value=""
+                label="Your sandbox"
+                description={
+                  <>
+                    <Anchor component={Link} to={`/machines/${chosen.id}`} size="xs">
+                      Set up this machine
+                    </Anchor>{" "}
+                    once to have one that stays.
+                  </>
+                }
+              />
+            )}
+            {places.map(({ id, whyNot }) => (
+              <Radio
+                key={id}
+                value={id}
+                disabled={Boolean(whyNot)}
+                label={id === NEW ? "A new sandbox" : "Your sandbox"}
+                description={
+                  whyNot ??
+                  (id === NEW
+                    ? "Only for this session. Choose this for code you don't trust."
+                    : "Keeps your tools and sign-ins. The session gets its own folder, but its code can still reach the files and sign-ins of your other sessions there.")
+                }
+              />
+            ))}
+          </Stack>
+        </Radio.Group>
         <ConnectionFields
           description={noPlan && `Your Claude plan: ${noPlan}`}
           placeholder="None that works on this machine"
@@ -538,7 +598,10 @@ function DeleteButton({ session }: { session: Session }) {
   const remove = useChange(() => request("DELETE", `/sessions/${session.id}`), { done: () => navigate("/sessions") })
   const text = [
     "This deletes the conversation for good.",
-    session.sandboxId && "It also deletes the session's sandbox with all files in it.",
+    session.sandboxId &&
+      (session.sharesSandbox
+        ? "It also deletes the session's folder with all files in it. Your other sessions there aren't affected."
+        : "It also deletes the session's sandbox with all files in it."),
     !session.endedBecause && "If the agent is working, it stops.",
     session.offline &&
       "The machine is offline, so its own copy is deleted once it is back. Until then, the agent may keep working there.",
@@ -568,6 +631,7 @@ function NotCloned({ session, text }: { session: Session; text: string }) {
   const clone = useChange(() => request("POST", `/sessions/${session.id}/clone`))
   const again: Again = {
     machine: session.machineId,
+    sandbox: session.sharesSandbox ? session.sandboxId : null,
     connection: session.aiConnectionId,
     model: session.model,
     repository: session.repository ?? "",

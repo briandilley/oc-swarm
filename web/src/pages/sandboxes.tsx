@@ -1,9 +1,11 @@
-import { Anchor, Badge, Button, Group, Loader, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Group, Loader, ScrollArea, Stack, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
+import { useQuery } from "@tanstack/react-query"
+import type { ReactNode } from "react"
 import { Link } from "react-router"
 
-import { client, type Machine, request, type Sandbox, useApi, useChange } from "../api"
-import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, When } from "../parts"
+import { type Affected, client, type Machine, request, type Sandbox, useApi, useChange } from "../api"
+import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, Trouble, When } from "../parts"
 
 const STATES: Record<Sandbox["state"], { label: string; color: string; changing?: boolean }> = {
   starting: { label: "Starting", color: "blue", changing: true },
@@ -87,6 +89,17 @@ export function LeftSandboxes({ machines }: { machines: Machine[] }) {
   )
 }
 
+/** Asks first. Whoever shares it with several sessions sees which. */
+export function askToDelete(sandbox: Sandbox, remove: () => void, done?: () => void) {
+  if (sandbox.personal) return void openForm("Delete your sandbox?", <GoesAway sandbox={sandbox} done={done} />)
+  confirm({
+    title: `Delete ${sandbox.name}?`,
+    text: "This also deletes all files in it.",
+    action: "Delete",
+    run: remove,
+  })
+}
+
 function DeleteSandbox({ sandbox }: { sandbox: Sandbox }) {
   const remove = useChange(() => request("DELETE", `/sandboxes/${sandbox.id}`))
   return (
@@ -95,27 +108,45 @@ function DeleteSandbox({ sandbox }: { sandbox: Sandbox }) {
       color="red"
       variant="light"
       aria-label={`Delete ${sandbox.name}`}
-      onClick={() =>
-        confirm({
-          title: `Delete ${sandbox.name}?`,
-          text: "This also deletes all files in it.",
-          action: "Delete",
-          run: () => remove.mutate(),
-        })
-      }
+      onClick={() => askToDelete(sandbox, () => remove.mutate())}
     >
       Delete
     </Button>
   )
 }
 
-/** The person's own sandboxes on a machine. */
-export function Sandboxes({ machine }: { machine: Machine }) {
-  const path = `/machines/${machine.id}/sandboxes`
-  const sandboxes = useApi<Sandbox[]>(path, 2)
-  const run = useChange(({ id, running }: { id: string; running: boolean }) =>
-    request("PATCH", `/sandboxes/${id}`, { running }),
+const useSandboxes = (machine: Machine) => useApi<Sandbox[]>(`/machines/${machine.id}/sandboxes`, 2)
+const isPersonal = (sandbox: Sandbox) => sandbox.personal
+
+/** Where all of the person's sessions on a machine work. */
+export function PersonalSandbox({ machine, setUp }: { machine: Machine; setUp: ReactNode }) {
+  const sandboxes = useSandboxes(machine)
+  return (
+    <Section
+      title="Your sandbox"
+      about="All your sessions on this machine can work here, each in its own folder. What you install or sign in to stays until you reset it."
+    >
+      <Loaded query={sandboxes}>
+        {(all) =>
+          all.some(isPersonal) ? (
+            <SandboxList machine={machine} sandboxes={all.filter(isPersonal)} />
+          ) : (
+            <Group>
+              {setUp}
+              <Text size="sm" c="dimmed">
+                {machine.unavailable ? "This can't be set up right now." : "You only do this once. OpenCode then offers this machine."}
+              </Text>
+            </Group>
+          )
+        }
+      </Loaded>
+    </Section>
   )
+}
+
+/** The person's other sandboxes on a machine. */
+export function Sandboxes({ machine }: { machine: Machine }) {
+  const sandboxes = useSandboxes(machine)
   const create = () =>
     openForm(
       "Create a sandbox",
@@ -123,7 +154,7 @@ export function Sandboxes({ machine }: { machine: Machine }) {
         label="Name"
         button="Create sandbox"
         save={async (name) => {
-          await request("POST", path, { name })
+          await request("POST", `/machines/${machine.id}/sandboxes`, { name })
           modals.closeAll()
           await client.invalidateQueries()
         }}
@@ -131,7 +162,7 @@ export function Sandboxes({ machine }: { machine: Machine }) {
     )
   return (
     <Section
-      title="Your sandboxes"
+      title="Other sandboxes"
       about={
         machine.unavailable ??
         "A sandbox is a private place to run code. It can only connect to what this machine allows, and never reaches the machine itself, its network or anyone else's work."
@@ -144,52 +175,188 @@ export function Sandboxes({ machine }: { machine: Machine }) {
     >
       <Loaded query={sandboxes}>
         {(all) =>
-          all.length === 0 ? (
-            <Empty>No sandboxes yet.</Empty>
+          all.every(isPersonal) ? (
+            <Empty>No other sandboxes.</Empty>
           ) : (
-            <List head={["Name", "Status", "CPU", "Memory", "Disk", "Created", ""]} minWidth={760}>
-              {all.map((sandbox) => {
-                const stopped = sandbox.state === "stopped" || sandbox.state === "failed"
-                return (
-                  <Table.Tr key={sandbox.id}>
-                    <Table.Td>
-                      <Anchor component={Link} to={`/sandboxes/${sandbox.id}`}>
-                        {sandbox.name}
-                      </Anchor>
-                      <Text size="xs" c="dimmed">
-                        {sandbox.image}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <SandboxState sandbox={sandbox} offline={machine.state === "offline"} />
-                    </Table.Td>
-                    <UsageCells sandbox={sandbox} />
-                    <Table.Td>
-                      <When at={sandbox.createdAt} />
-                    </Table.Td>
-                    <Table.Td>
-                      {sandbox.state !== "deleting" && (
-                        <Group gap="xs" justify="flex-end" wrap="nowrap">
-                          <Button
-                            size="xs"
-                            variant="default"
-                            disabled={stopped && Boolean(machine.unavailable)}
-                            aria-label={`${stopped ? "Start" : "Stop"} ${sandbox.name}`}
-                            onClick={() => run.mutate({ id: sandbox.id, running: stopped })}
-                          >
-                            {stopped ? "Start" : "Stop"}
-                          </Button>
-                          <DeleteSandbox sandbox={sandbox} />
-                        </Group>
-                      )}
-                    </Table.Td>
-                  </Table.Tr>
-                )
-              })}
-            </List>
+            <SandboxList machine={machine} sandboxes={all.filter((one) => !isPersonal(one))} />
           )
         }
       </Loaded>
     </Section>
   )
+}
+
+function SandboxList({ machine, sandboxes }: { machine: Machine; sandboxes: Sandbox[] }) {
+  return (
+    <List head={["Name", "Status", "CPU", "Memory", "Disk", "Created", ""]} minWidth={760}>
+      {sandboxes.map((sandbox) => (
+        <Table.Tr key={sandbox.id}>
+          <Table.Td>
+            <Anchor component={Link} to={`/sandboxes/${sandbox.id}`}>
+              {sandbox.name}
+            </Anchor>
+            <Text size="xs" c="dimmed">
+              {sandbox.image}
+            </Text>
+          </Table.Td>
+          <Table.Td>
+            <SandboxState sandbox={sandbox} offline={machine.state === "offline"} />
+          </Table.Td>
+          <UsageCells sandbox={sandbox} />
+          <Table.Td>
+            <When at={sandbox.createdAt} />
+          </Table.Td>
+          <Table.Td>
+            {sandbox.state !== "deleting" && (
+              <Group gap="xs" justify="flex-end" wrap="nowrap">
+                <RunButton sandbox={sandbox} machine={machine} />
+                {sandbox.personal ? <ResetButton sandbox={sandbox} machine={machine} /> : <DeleteSandbox sandbox={sandbox} />}
+              </Group>
+            )}
+          </Table.Td>
+        </Table.Tr>
+      ))}
+    </List>
+  )
+}
+
+/** Without a machine, the person lost access to it, and can only stop the sandbox. */
+export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Machine | undefined }) {
+  const run = useChange((running: boolean) => request("PATCH", `/sandboxes/${sandbox.id}`, { running }))
+  const stopped = sandbox.state === "stopped" || sandbox.state === "failed"
+  const press = () => {
+    if (stopped || !sandbox.personal) return run.mutate(stopped)
+    confirm({
+      title: "Stop your sandbox?",
+      text: "This ends everything that runs in it, for all your sessions on this machine. Their files stay. It starts again when a session needs it.",
+      action: "Stop",
+      run: () => run.mutate(false),
+    })
+  }
+  return (
+    <Button
+      size="xs"
+      variant="default"
+      disabled={stopped && Boolean(machine ? machine.unavailable : true)}
+      aria-label={`${stopped ? "Start" : "Stop"} ${sandbox.name}`}
+      onClick={press}
+    >
+      {stopped ? "Start" : "Stop"}
+    </Button>
+  )
+}
+
+export function ResetButton({ sandbox, machine, done }: { sandbox: Sandbox; machine: Machine; done?: (id: string) => void }) {
+  return (
+    <Button
+      size="xs"
+      color="red"
+      variant="light"
+      disabled={machine.state !== "online"}
+      aria-label={`Reset ${sandbox.name}`}
+      onClick={() => openForm("Reset your sandbox?", <GoesAway sandbox={sandbox} reset done={done} />)}
+    >
+      Reset
+    </Button>
+  )
+}
+
+/** Shows what goes with a personal sandbox before the person decides. */
+export function GoesAway({ sandbox, reset, done }: { sandbox: Sandbox; reset?: boolean; done?: (id: string) => void }) {
+  const affected = useQuery({
+    queryKey: [`/sandboxes/${sandbox.id}/sessions`],
+    queryFn: () => request<Affected[]>("GET", `/sandboxes/${sandbox.id}/sessions`),
+    // It looks at the files of all sessions, and what the person reads shouldn't move.
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+  })
+  const go = useChange(
+    async () => {
+      const path = `/sandboxes/${sandbox.id}`
+      if (!reset) return request<undefined>("DELETE", path)
+      return request<{ id: string }>("POST", `${path}/reset`, { sessions: affected.data?.map(({ id }) => id) })
+    },
+    {
+      quiet: true,
+      done: (made) => {
+        modals.closeAll()
+        done?.(made?.id ?? "")
+      },
+    },
+  )
+  return (
+    <Stack>
+      <Text size="sm">
+        This deletes all files in it, the tools you installed and everything you signed in to there.
+        {reset && " You get a new, empty one."}
+      </Text>
+      {affected.isPending && (
+        <Group gap="xs">
+          <Loader size="xs" />
+          <Text size="sm">Looking for work that isn't saved anywhere else…</Text>
+        </Group>
+      )}
+      {affected.error && <Trouble error={affected.error} retry={() => void affected.refetch()} />}
+      {affected.data && affected.data.length > 0 && (
+        <>
+          <Text size="sm">These sessions can't go on after that. You can still read them.</Text>
+          <ScrollArea.Autosize mah={280}>
+            <List head={["Session", "Only here"]}>
+              {affected.data.map((session) => (
+                <Table.Tr key={session.id}>
+                  <Table.Td style={{ overflowWrap: "anywhere" }}>{session.title || "New session"}</Table.Td>
+                  <Table.Td>{unsavedIn(session)}</Table.Td>
+                </Table.Tr>
+              ))}
+            </List>
+          </ScrollArea.Autosize>
+          <Text size="xs" c="dimmed">
+            This is what Git in the sandbox says. It can miss something, such as files that Git ignores.
+          </Text>
+        </>
+      )}
+      {affected.data?.length === 0 && <Text size="sm">No session works in it.</Text>}
+      {go.error && (
+        <Alert color="red" role="alert">
+          <Stack gap="xs" align="flex-start">
+            {go.error.message}
+            <Button
+              size="compact-xs"
+              variant="default"
+              onClick={() => {
+                go.reset()
+                void affected.refetch()
+              }}
+            >
+              Look again
+            </Button>
+          </Stack>
+        </Alert>
+      )}
+      <Group justify="flex-end">
+        <Button variant="default" onClick={() => modals.closeAll()}>
+          Cancel
+        </Button>
+        <Button
+          color="red"
+          disabled={!affected.data || affected.isFetching || Boolean(go.error)}
+          loading={go.isPending}
+          onClick={() => go.mutate()}
+        >
+          {reset ? "Reset" : "Delete"}
+        </Button>
+      </Group>
+    </Stack>
+  )
+}
+
+function unsavedIn({ unsaved }: Affected) {
+  if (!unsaved) return "Unknown"
+  const { files, commits, stashes } = unsaved
+  const parts = [
+    files && `${files} ${files === 1 ? "file" : "files"} not committed`,
+    commits && `${commits} ${commits === 1 ? "commit" : "commits"} not pushed`,
+    stashes && `${stashes} ${stashes === 1 ? "stash" : "stashes"}`,
+  ].filter(Boolean)
+  return parts.length ? parts.join(", ") : "Nothing"
 }

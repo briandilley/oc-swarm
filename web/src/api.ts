@@ -22,11 +22,22 @@ export type Status = {
   fingerprint: string | null
   user: { username: string; administrator: boolean } | null
 }
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; noAgents: string | null; room: number | null } & NetworkSettings
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; noAgents: string | null; room: number | null; personal: Personal[] } & NetworkSettings
+/** Where all of the person's sessions on a machine work, once they set it up. */
+export type Personal = { id: string; unavailable: string | null }
+/** A session that can't go on without its sandbox. */
+export type Affected = {
+  id: string
+  title: string
+  /** What only exists in its folder. Missing if nobody can tell. */
+  unsaved: { files: number; commits: number; stashes: number } | null
+}
 export type Sandbox = {
   id: string
   machineId: string
   name: string
+  /** Whether the person's sessions on the machine work in it together. */
+  personal: boolean
   createdAt: string
   state: "starting" | "running" | "stopping" | "stopped" | "deleting" | "failed"
   problem: string
@@ -151,6 +162,8 @@ export type Session = {
   machineId: string | null
   machineName: string
   sandboxId: string | null
+  /** Whether other sessions work in that too, each in its own folder. */
+  sharesSandbox: boolean
   aiConnectionId: string | null
   model: string
   /** What it started from, unless that was an empty folder. */

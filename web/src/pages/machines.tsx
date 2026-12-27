@@ -1,9 +1,13 @@
 import { Anchor, Badge, Button, Table, Text } from "@mantine/core"
 import { Link, useParams } from "react-router"
 
-import { type Machine, systemLabel, useApi } from "../api"
+import { type Machine, request, systemLabel, useApi, useChange } from "../api"
 import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
-import { LeftSandboxes, Sandboxes } from "./sandboxes"
+import { LeftSandboxes, PersonalSandbox, Sandboxes } from "./sandboxes"
+
+/** Whether a session could start there, in either kind of sandbox. */
+const takesSessions = ({ unavailable, noAgents, personal }: Machine) =>
+  !noAgents && [unavailable, ...personal.map((one) => one.unavailable)].includes(null)
 
 const State = ({ state }: Pick<Machine, "state">) =>
   state === "draining" ? (
@@ -37,7 +41,7 @@ export function Machines({ administrator }: { administrator: boolean }) {
               )}
             </Empty>
           ) : (
-            <List head={["Machine", "System", "Status"]}>
+            <List head={["Machine", "System", "Status", "Your sandbox"]} minWidth={480}>
               {all.map((machine) => (
                 <Table.Tr key={machine.id}>
                   <Table.Td>
@@ -48,6 +52,9 @@ export function Machines({ administrator }: { administrator: boolean }) {
                   <Table.Td>{systemLabel(machine.system)}</Table.Td>
                   <Table.Td>
                     <State state={machine.state} />
+                  </Table.Td>
+                  <Table.Td>
+                    {machine.personal.length > 0 ? "Set up" : machine.unavailable ? "Can't be set up now" : <SetUp machine={machine} />}
                   </Table.Td>
                 </Table.Tr>
               ))}
@@ -61,6 +68,21 @@ export function Machines({ administrator }: { administrator: boolean }) {
   )
 }
 
+export function SetUp({ machine }: { machine: Machine }) {
+  const setUp = useChange(() => request("POST", `/machines/${machine.id}/set-up`))
+  return (
+    <Button
+      size="xs"
+      aria-label={`Set up ${machine.name}`}
+      disabled={Boolean(machine.unavailable)}
+      loading={setUp.isPending}
+      onClick={() => setUp.mutate()}
+    >
+      Set up
+    </Button>
+  )
+}
+
 export function MachinePage() {
   const machine = useApi<Machine>(`/machines/${useParams().id}`)
   return (
@@ -70,7 +92,7 @@ export function MachinePage() {
           title={machine.name}
           up={[{ to: "/", label: "Your machines" }]}
           action={
-            !(machine.unavailable ?? machine.noAgents) && (
+            takesSessions(machine) && (
               <Button size="xs" component={Link} to={`/sessions/new?machine=${machine.id}`}>
                 Start session
               </Button>
@@ -87,6 +109,7 @@ export function MachinePage() {
             ]}
           />
           {!machine.unavailable && machine.noAgents && <Text c="dimmed">{machine.noAgents}</Text>}
+          <PersonalSandbox machine={machine} setUp={<SetUp machine={machine} />} />
           <Sandboxes machine={machine} />
         </Page>
       )}

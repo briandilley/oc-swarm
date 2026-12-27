@@ -104,7 +104,7 @@ host connected and opens no ports. If you use a certificate from your own author
 
 The host also needs Docker for running sandboxes. Add a machine to the host, choose
 who can use it, and set up its sandboxes with an image such as `debian:stable`.
-People can then create sandboxes on it. Each one has none of the host's files and
+People can then set up a sandbox of their own on it. Each one has none of the host's files and
 can only connect to approved sites, which start with common Git hosts and package
 registries. Change them on the machine's settings page.
 
@@ -159,9 +159,23 @@ restarts, so do its virtual machines. Their files stay.
 ## Work with an agent
 
 Add an AI connection with your own API key, from the menu under your name. Then start
-a session: choose a machine, the connection, a model and what the agent should do. Each
-session gets a sandbox of its own, and the agent's commands and files stay in there.
-You can close the browser while it works.
+a session: choose a machine, the connection, a model and what the agent should do. You can
+close the browser while it works.
+
+### Your sandbox on a machine
+
+**Set up** on a machine's page gives you a sandbox there that stays. You only do that once. All
+your sessions on the machine can work in it, each in a folder of its own with its own copy of
+the code. Tools that you install and sign-ins such as `gh` are then there for every session.
+
+**The folders only keep work apart. They don't protect it.** Code that one session runs can read
+and change the files of your other sessions there, and use everything you signed in to. For code
+that you don't trust, choose **A new sandbox** when you start the session. Nobody else can use
+your sandboxes.
+
+**Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
+work in it and what they haven't committed or pushed. You can still read those sessions, but
+they can't go on. To use a changed image or size of the machine, reset your sandbox.
 
 To work on existing code, enter the address of a public Git repository, and a branch if
 you don't want its usual one. The sandbox clones it before the agent starts, so the
@@ -178,15 +192,15 @@ and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents,
 plugins and MCP servers in `.opencode`, because those could run programs or change what an
 agent is allowed to do.
 
-An agent reads and changes files in its session's folder by itself. In a sandbox that sessions
-share, it asks before it uses other files, and it always asks before it runs a command. You see exactly what would run, and can allow it once, allow it and similar
+An agent reads and changes files in its session's folder by itself. In your sandbox, it asks
+before it uses other files, and it always asks before it runs a command. You see exactly what would run, and can allow it once, allow it and similar
 commands for the rest of the session, or refuse. Give a reason when you refuse, and the
 agent tries something else. Without one, it stops. It waits for you however long that
 takes.
 
 Send another prompt while the agent works to correct it. It reads that before its next
 step. **Stop** ends what it does, with every command it started. **Show changes** compares
-the files in the sandbox with how they were when the session started.
+the session's files with how they were when it started.
 
 If an agent is interrupted, its session says why and waits for you. That happens when its
 machine restarts or loses contact with the server for too long, when you lose access to the
@@ -208,8 +222,9 @@ You can read your sessions while their host is offline. The page says so, and wh
 agent may have done more than you see. The rest appears once the host is back. Nobody else
 can open your sessions, not even an administrator.
 
-**Delete** on a session's page removes the conversation and its sandbox with all files. If
-the host is offline, its own copy goes as soon as it is back. Copies in backups stay until
+**Delete** on a session's page removes the conversation and its files: only its folder in your
+sandbox, or the whole sandbox if it had its own. If the host is offline, its own copy goes as
+soon as it is back. Copies in backups stay until
 you delete those.
 
 The server takes your saved AI keys out of everything agents say and do before it keeps or

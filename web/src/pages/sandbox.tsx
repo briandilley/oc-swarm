@@ -19,8 +19,8 @@ import { useNavigate, useParams } from "react-router"
 
 import { type Machine, type NetworkSettings, request, type Sandbox, useApi, useChange } from "../api"
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
-import { bytes, confirm, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
-import { SandboxState } from "./sandboxes"
+import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
+import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
 
 export function SandboxPage() {
   const id = useParams().id ?? ""
@@ -33,11 +33,8 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   // Missing if they lost access to it, which still lets them stop and delete this.
   const machine = useApi<Machine>(`/machines/${sandbox.machineId}`).data
   const path = `/sandboxes/${sandbox.id}`
-  const stopped = sandbox.state === "stopped" || sandbox.state === "failed"
-  const run = useChange((running: boolean) => request("PATCH", path, { running }))
-  const remove = useChange(() => request("DELETE", path), {
-    done: () => navigate(machine ? `/machines/${machine.id}` : "/"),
-  })
+  const away = () => navigate(machine ? `/machines/${machine.id}` : "/")
+  const remove = useChange(() => request("DELETE", path), { done: away })
   const { usage } = sandbox
   const running = sandbox.state === "running" && machine?.state !== "offline"
   return (
@@ -50,26 +47,15 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
       action={
         sandbox.state !== "deleting" && (
           <Group gap="xs">
-            <Button
-              size="xs"
-              variant="default"
-              disabled={stopped && Boolean(machine?.unavailable ?? !machine)}
-              onClick={() => run.mutate(stopped)}
-            >
-              {stopped ? "Start" : "Stop"}
-            </Button>
+            <RunButton sandbox={sandbox} machine={machine} />
+            {sandbox.personal && machine && (
+              <ResetButton sandbox={sandbox} machine={machine} done={(id) => navigate(`/sandboxes/${id}`)} />
+            )}
             <Button
               size="xs"
               color="red"
               variant="light"
-              onClick={() =>
-                confirm({
-                  title: `Delete ${sandbox.name}?`,
-                  text: "This also deletes all files in it.",
-                  action: "Delete",
-                  run: () => remove.mutate(),
-                })
-              }
+              onClick={() => askToDelete(sandbox, () => remove.mutate(), away)}
             >
               Delete
             </Button>

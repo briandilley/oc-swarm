@@ -303,7 +303,7 @@ test("Riley uses a sandbox", async () => {
 
   await press(riley, "Delete Tests")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
-  await expect(riley.getByText("No sandboxes yet.")).toBeVisible({ timeout: 15_000 })
+  await expect(riley.getByText("No other sandboxes.")).toBeVisible({ timeout: 15_000 })
 })
 
 test("Riley adds an AI connection that nobody else sees", async () => {
@@ -556,6 +556,94 @@ test("Riley starts from a Git repository", async () => {
   await riley.waitForTimeout(300)
   expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await riley.setViewportSize({ width: 1280, height: 720 })
+})
+
+test("Riley sets up a machine, works there and resets it", async () => {
+  await go(riley, "Machines")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/set-up.png" })
+  await press(riley, "Set up Linux containers")
+  const own = riley.getByRole("region", { name: "Your sandbox" })
+  await expect(own.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
+  await riley.screenshot({ path: "test-results/set-up-done.png" })
+
+  const start = async (prompt: string, repository = "") => {
+    await go(riley, "Sessions")
+    await riley.getByRole("link", { name: "Start session" }).click()
+    await expect(riley.getByRole("radio", { name: "Your sandbox" })).toBeChecked()
+    await expect(riley.getByText("its code can still reach the files and sign-ins of your other sessions")).toBeVisible()
+    await riley.getByRole("textbox", { name: "Git repository" }).fill(repository)
+    await riley.getByRole("textbox", { name: "Prompt" }).fill(prompt)
+    if (repository) {
+      await riley.setViewportSize({ width: 1280, height: 1000 })
+      await riley.waitForTimeout(300)
+      await riley.screenshot({ path: "test-results/new-session-sandbox.png" })
+      await riley.setViewportSize({ width: 1280, height: 720 })
+    }
+    await press(riley, "Start")
+    const talk = riley.getByRole("log", { name: "Conversation" })
+    if (repository) {
+      await expect(talk.getByText("Cloning the repository")).toBeVisible({ timeout: 30_000 })
+      await riley.waitForTimeout(1000)
+      swarm.finishClone()
+    }
+    await choose(talk.getByRole("region", { name: "The agent asks" }), "Allow once")
+    await expect(talk.getByRole("article", { name: "Reply" })).toHaveText(prompt.split("\n").at(-1)!, { timeout: 60_000 })
+    return new URL(riley.url()).pathname
+  }
+  const notes = await start("$ echo buy fish > notes.txt\nI wrote that down.")
+  const commit = "git -c user.name=Riley -c user.email=riley@swarm.test commit -qam Rename"
+  await start(`$ echo Fish > README.md; ${commit}; touch more.txt\nI renamed the shop.`, "https://git.test/shop")
+  const inside = riley.getByRole("link", { name: "Open its sandbox" })
+  const old = await inside.getAttribute("href")
+
+  // One that isn't trusted gets its own.
+  await go(riley, "Sessions")
+  await riley.getByRole("link", { name: "Start session" }).click()
+  await riley.getByRole("radio", { name: "A new sandbox" }).check()
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("On my own.")
+  await press(riley, "Start")
+  await expect(inside).toBeVisible()
+  expect(await inside.getAttribute("href")).not.toBe(old)
+  await expect(riley.getByRole("article", { name: "Reply" })).toHaveText("On my own.", { timeout: 60_000 })
+
+  await go(riley, "Machines")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await press(riley, "Stop Personal sandbox")
+  await expect(dialog(riley)).toContainText("for all your sessions on this machine")
+  await choose(dialog(riley), "Cancel")
+  await press(riley, "Reset Personal sandbox")
+  const lost = dialog(riley).getByRole("row")
+  await expect(lost).toHaveCount(3, { timeout: 30_000 })
+  await expect(lost.nth(1)).toContainText("1 file not committed, 1 commit not pushed")
+  await expect(lost.nth(2)).toContainText("1 file not committed")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/reset.png" })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.screenshot({ path: "test-results/reset-phone.png" })
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await choose(dialog(riley), "Reset")
+  await expect(dialog(riley)).toHaveCount(0)
+  await expect(own.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
+  const now = own.getByRole("link", { name: "Personal sandbox" })
+  expect(await now.getAttribute("href")).not.toBe(old)
+  await riley.goto(notes)
+  await expect(riley.getByText("Its sandbox was reset or deleted")).toBeVisible()
+  await expect(riley.getByRole("article", { name: "Reply" })).toHaveText("I wrote that down.")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-after-reset.png" })
+
+  await go(riley, "Machines")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await now.click()
+  await press(riley, "Delete")
+  await expect(dialog(riley)).toContainText("No session works in it.")
+  await choose(dialog(riley), "Delete")
+  await heading(riley, "Linux containers")
+  await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeVisible({ timeout: 10_000 })
 })
 
 test("Riley reads a session while its host is offline, and deletes it", async () => {
