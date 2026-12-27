@@ -1946,6 +1946,24 @@ async fn disconnecting_waits_for_a_removal() {
     }
 }
 
+/// The same for a new session, which needs the person's row for its sandbox.
+#[tokio::test]
+async fn a_new_session_waits_for_a_removal() {
+    let place = Place::new().await;
+    let remove = "BEGIN; SELECT 1 FROM users WHERE username = 'riley' FOR UPDATE;
+         SELECT pg_sleep(2); DELETE FROM users WHERE username = 'riley'; COMMIT";
+    let start = async {
+        sleep(Duration::from_millis(500)).await;
+        let new = place.new_session("say: Too late");
+        place.home.riley.post("/sessions", new).await.status()
+    };
+    let ((), status) = tokio::join!(place.home.database.run(remove), start);
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let left = "SELECT ((SELECT count(*) FROM users WHERE username = 'riley')
+         + (SELECT count(*) FROM sessions))::text";
+    assert_eq!(place.home.database.text(left).await, "0");
+}
+
 #[tokio::test]
 async fn an_answer_from_before_a_stop_starts_nothing() {
     let place = Place::new().await;

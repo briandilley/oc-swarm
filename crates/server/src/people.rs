@@ -207,6 +207,17 @@ impl People {
             id,
         )
         .await?;
+        // Before their sandboxes and sessions, like everywhere else.
+        sqlx::query(
+            "SELECT 1 FROM hosts WHERE id IN (
+                 SELECT host_id FROM agents WHERE owner_id = $1
+                 UNION SELECT host_id FROM sandboxes s JOIN machines m ON m.id = machine_id
+                     WHERE owner_id = $1)
+             ORDER BY id FOR SHARE",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
         let sandboxes = deleted_sandboxes(&mut change, id).await?;
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id)
@@ -371,6 +382,16 @@ impl People {
         self.hosts.sync_all();
         Ok(())
     }
+}
+
+/// Comes first in a person's own changes, also in those that only add something of theirs.
+/// Removing the person changes all of that too.
+pub async fn lock_owner(change: &mut PgConnection, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+        .bind(id)
+        .execute(change)
+        .await?;
+    Ok(())
 }
 
 async fn lock_person(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<(String, bool)>> {

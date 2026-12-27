@@ -1076,6 +1076,16 @@ async fn save_limits(
 /// Counts the sandboxes that are about to disappear along with a host, a machine or
 /// a person, for the audit log.
 pub async fn deleted_sandboxes(change: &mut PgConnection, with: Uuid) -> sqlx::Result<String> {
+    // Deleting them all at once would lock them, and their sessions, in no particular order.
+    for query in [
+        "SELECT 1 FROM sandboxes s JOIN machines m ON m.id = machine_id
+         WHERE $1 IN (host_id, machine_id, owner_id) ORDER BY s.id FOR UPDATE OF s",
+        "SELECT 1 FROM sessions WHERE $1 IN (owner_id, machine_id)
+             OR agent_id IN (SELECT id FROM agents WHERE host_id = $1)
+         ORDER BY id FOR UPDATE",
+    ] {
+        sqlx::query(query).bind(with).execute(&mut *change).await?;
+    }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sandboxes JOIN machines m ON m.id = machine_id
          WHERE $1 IN (host_id, machine_id, owner_id)",

@@ -19,6 +19,7 @@ use crate::{
     identity::SignedIn,
     limits::{Capacity, Limits},
     name::Name,
+    people::lock_owner,
 };
 
 #[derive(Clone)]
@@ -229,7 +230,8 @@ impl Sandboxes {
         name: &Name,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
         let mut change = self.pool.begin().await?;
-        // First, so that nobody else can take the same place or change the machine.
+        lock_owner(&mut change, by.user_id).await?;
+        // So that nobody else can take the same place or change the machine.
         lock_host_of_machine(&mut change, machine).await?;
         let created = self.create_in(&mut change, by, machine, name, None).await?;
         let (id, machine) = match created {

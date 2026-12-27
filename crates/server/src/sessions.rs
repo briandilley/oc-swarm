@@ -17,6 +17,7 @@ use crate::{
     hosts::{Hosts, lock_host_of_machine},
     identity::SignedIn,
     name::Name,
+    people::lock_owner,
     redact::Keys,
     repositories::{Clones, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes, want},
@@ -441,6 +442,7 @@ impl Sessions {
             return Ok(Ok(session));
         }
         let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
         let Some(host) = lock_host_of_machine(&mut change, new.machine).await? else {
             return Ok(Err(Denied::Missing));
         };
@@ -797,6 +799,7 @@ impl Sessions {
     /// goes once that is connected. Returns whether it existed.
     pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
+        lock_owner(&mut change, by.user_id).await?;
         let host: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM hosts WHERE id = (
                  SELECT host_id FROM agents a JOIN sessions s ON agent_id = a.id
@@ -1082,15 +1085,6 @@ async fn needs_agent(
     Ok(runs
         .is_none()
         .then_some((AGENT_CPU_MILLIS, AGENT_MEMORY_MB)))
-}
-
-/// Comes first, because removing a person changes their sessions and AI connections too.
-async fn lock_owner(change: &mut sqlx::PgConnection, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
-        .bind(id)
-        .execute(change)
-        .await?;
-    Ok(())
 }
 
 /// Ends the work in a session that is locked. Returns what to show on open pages.
