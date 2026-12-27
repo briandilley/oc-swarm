@@ -8,6 +8,8 @@ services:
     environment:
       SWARM_LISTEN: 0.0.0.0:8080
       SWARM_URL: ${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}
+      # When a day begins for usage. ./start takes it from this computer.
+      SWARM_TIME_ZONE: ${SWARM_TIME_ZONE:-UTC}
       DATABASE_URL: postgres://swarm@database/swarm
       DATABASE_PASSWORD_FILE: /run/secrets/database-password
       SWARM_ENCRYPTION_KEY_FILE: /run/secrets/encryption-key

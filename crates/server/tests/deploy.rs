@@ -49,6 +49,7 @@ impl Computer {
         );
         computer.program("hostname", "echo Home-Server.example");
         computer.program("scutil", "exit 1");
+        computer.program("readlink", "exit 1");
         computer.program(
             "docker",
             r#"echo "$*" >> ../compose; env | grep ^SWARM_ | sort > ../settings"#,
@@ -156,6 +157,30 @@ fn a_public_address_keeps_it_closed_until_someone_chooses() {
     }
     let offline = Computer::with(&[]).start(&[]);
     offline.has("SWARM_PUBLISH", "127.0.0.1");
+}
+
+#[test]
+fn days_begin_in_the_time_zone_of_the_computer() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let saved = || fs::read_to_string(home.path("deploy/.env")).unwrap_or_default();
+    // It can't tell, so Compose uses UTC.
+    home.start(&[]).has("SWARM_TIME_ZONE", "");
+    assert_eq!(saved(), "");
+
+    fs::write(home.path("deploy/.env"), "SWARM_PORT=9000").unwrap();
+    home.program(
+        "readlink",
+        "echo /var/db/timezone/zoneinfo/America/New_York",
+    );
+    home.start(&[]).has("SWARM_TIME_ZONE", "America/New_York");
+    let once = "SWARM_PORT=9000\nSWARM_TIME_ZONE=America/New_York\n";
+    assert_eq!(saved(), once);
+    // Travelling changes nothing, but its owner can.
+    home.program("readlink", "echo ../usr/share/zoneinfo/Europe/Berlin");
+    home.start(&[]).has("SWARM_TIME_ZONE", "America/New_York");
+    assert_eq!(saved(), once);
+    fs::write(home.path("deploy/.env"), "SWARM_TIME_ZONE=Asia/Tokyo\n").unwrap();
+    home.start(&[]).has("SWARM_TIME_ZONE", "Asia/Tokyo");
 }
 
 #[test]

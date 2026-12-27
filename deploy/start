@@ -18,6 +18,19 @@ setting() {
   echo "$value"
 }
 
+# Usage is added up for each day, and this says when one begins. Kept, so that it stays the same
+# if this computer travels.
+if [ -z "$(setting SWARM_TIME_ZONE)" ]; then
+  zone=$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*/zoneinfo/||p' | grep -E '^[A-Za-z0-9_+/-]+$' || :)
+  if [ -n "$zone" ]; then
+    # The last line may not have an end yet.
+    [ ! -s .env ] || [ -z "$(tail -c 1 .env)" ] || echo >> .env
+    echo "SWARM_TIME_ZONE=$zone" >> .env
+  fi
+fi
+SWARM_TIME_ZONE=$(setting SWARM_TIME_ZONE)
+export SWARM_TIME_ZONE
+
 for secret in database-password encryption-key certificate-key; do
   file=secrets/$secret
   if [ ! -s "$file" ]; then
