@@ -41,7 +41,7 @@ before(async () => {
   process.env.HOME = home
   for (const name of ["DATA", "CONFIG", "CACHE", "STATE"]) process.env[`XDG_${name}_HOME`] = join(home, name)
   mkdirSync(project)
-  writeFileSync(join(project, "penguins.txt"), "Hello")
+  writeFileSync(join(project, "penguins.txt"), "They swim")
   openai = await OpenAI.start()
   http.setGlobalProxyFromEnv(openai.environment())
   tls.setDefaultCACertificates([readFileSync(openai.certificate, "utf8")])
@@ -124,10 +124,10 @@ const asked = () => openai.requests.filter(({ path }) => path === "/v1/responses
 
 test("requests have only what a plan takes", async () => {
   const session = await start(HOME_PLAN)
-  const { said, problem } = await ask(session, "glob: *.txt")
+  const { said, problem } = await ask(session, "read: penguins.txt")
   assert.equal(problem, undefined)
   // The tool ran, and what it found went back.
-  assert.match(said, /^riley-at-home heard: glob: \*\.txt .*penguins\.txt/)
+  assert.match(said, /^riley-at-home heard: read: penguins\.txt .*They swim/)
   // Also the title, with a model that this account has.
   await until(() => asked().length >= 3)
   for (const { body } of asked()) assert.match(JSON.parse(body).model, /^gpt-6\.(2-sol|3-astra)$/)

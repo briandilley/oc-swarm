@@ -199,7 +199,7 @@ export class OpenAI {
     json(response, 404, { error: { message: `${host} has no ${path}` } })
   }
 
-  /** Answers with whose plan it is and what it heard. "glob:" in a prompt asks for that tool first. */
+  /** Answers with whose plan it is and what it heard. "read:" in a prompt asks for that tool first. */
   respond(request, text, length, response) {
     const session = this.whose(request)
     if (!session) return json(response, 401, { detail: "Unauthorized" })
@@ -233,9 +233,9 @@ export class OpenAI {
     const said = body.input.filter(({ role }) => role === "user").map(({ content }) => content.at(-1).text)
     const tools = body.input.filter(({ type }) => type === "additional_tools").flatMap(({ tools }) => tools)
     const results = body.input.filter(({ type }) => type === "function_call_output")
-    const pattern = /^glob: (.*)/.exec(said.at(-1) ?? "")?.[1]
-    if (pattern && !results.length && tools.some(({ name }) => name === "glob")) {
-      const call = { id: "call", type: "function_call", call_id: "one", name: "glob", arguments: JSON.stringify({ pattern }) }
+    const file = /^read: (.*)/.exec(said.at(-1) ?? "")?.[1]
+    if (file && !results.length && tools.some(({ name }) => name === "read")) {
+      const call = { id: "call", type: "function_call", call_id: "one", name: "read", arguments: JSON.stringify({ path: file }) }
       send({ type: "response.output_item.added", output_index: 0, item: { ...call, arguments: "" } })
       send({ type: "response.function_call_arguments.done", item_id: "call", output_index: 0, arguments: call.arguments })
       return finish({ ...call, status: "completed" })
