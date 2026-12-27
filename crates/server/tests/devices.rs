@@ -632,9 +632,31 @@ async fn a_prompt_that_is_sent_again_counts_once() {
     let late = laptop.post(&prompts, json!({ "text": "Another" })).await;
     refused(late, StatusCode::CONFLICT).await;
     let shown = done(laptop.get(&path).await).await;
-    let waiting: Vec<_> = shown["waiting"].as_array().unwrap().iter().collect();
-    let texts: Vec<_> = waiting.iter().map(|one| &one["text"]).collect();
-    assert_eq!(texts, ["Look around", "And there"]);
+    assert_eq!(shown["waiting"], json!([]));
+    // Both are there once, as prompts that no agent read.
+    let mut history = laptop.get(&format!("{path}/entries?after=0")).await;
+    let mut said = Vec::new();
+    let mut entries: Vec<Value> = Vec::new();
+    while entries
+        .iter()
+        .filter(|one| one["type"] == "dropped")
+        .count()
+        < 2
+    {
+        let next = timeout(Duration::from_secs(10), history.chunk()).await;
+        said.extend(next.unwrap().unwrap().expect("it ended early"));
+        let whole = said.split_inclusive(|byte| *byte == b'\n');
+        let whole = whole.filter(|line| line.ends_with(b"\n"));
+        entries = whole
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+    }
+    let prompts_read = entries.iter().filter(|one| one["type"] == "prompt");
+    let mut texts: Vec<_> = prompts_read
+        .map(|one| one["text"].as_str().unwrap())
+        .collect();
+    texts.sort_unstable();
+    assert_eq!(texts, ["And there", "Look around"]);
 
     // Nobody else learns about them, or can take their place.
     let theirs_too = other.get(&arrived(&first)).await.status();
@@ -670,15 +692,15 @@ async fn the_server_and_devices_say_which_version_they_speak() {
     };
     // One without a number is from before there was one. Newer ones know themselves which
     // servers are too old for them.
-    for version in [None, Some("1"), Some("2"), Some("999")] {
+    for version in [None, Some("1"), Some("2"), Some("3"), Some("999")] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "2");
+        assert_eq!(answer.headers()["swarm-device-version"], "3");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "2");
+            assert_eq!(answer.headers()["swarm-device-version"], "3");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }
