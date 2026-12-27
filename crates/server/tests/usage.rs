@@ -269,6 +269,8 @@ async fn administrators_learn_nothing_about_sessions() {
         format!("/people/usage?{DAYS}"),
         format!("{riley_path}/usage?{DAYS}"),
         format!("/usage/shown?{DAYS}"),
+        format!("/usage?{DAYS}"),
+        format!("/usage/export?{DAYS}"),
     ]);
     let counts = ["4711", "9422", "4712", "9424", "4713", "4714", "4715"];
     for path in paths {
@@ -300,4 +302,180 @@ async fn administrators_learn_nothing_about_sessions() {
     assert_eq!(fields, allowed);
     assert_eq!(days[0]["service"], "other");
     assert_eq!(days[0]["input"], 20);
+}
+
+#[tokio::test]
+async fn people_see_all_of_their_own_usage() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let host = add_host(&alex, "Tower").await;
+    let machine = add_machine(&alex, &host, "Linux containers", "linux").await;
+    let machine = machine.rsplit('/').next().unwrap();
+    let connection = "33333333-3333-4333-8333-333333333333";
+    let [one, two] = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+    ];
+    database
+        .run(&format!(
+            "INSERT INTO ai_connections (id, owner_id, name, provider, address, api_key)
+                 SELECT '{connection}', id, 'Work', 'compatible', 'http://10.0.0.7/v1', 'x'
+                 FROM users WHERE username = 'riley';
+             INSERT INTO sessions (id, owner_id, machine_id, machine_name, model, title, repository, clone)
+                 SELECT new.id::uuid, users.id, '{machine}', 'Before', 'gpt', new.title, repository,
+                     CASE WHEN repository IS NOT NULL THEN 'done' END
+                 FROM users, (VALUES ('{one}', '=1+1 \"quoted\", title', NULL),
+                     ('{two}', 'Second', 'https://git.example/shop')) AS new (id, title, repository)
+                 WHERE username = 'riley';
+             INSERT INTO usage (user_id, session_id, day, connection_id, provider, model, answers,
+                     unfinished, input, output, reasoning, cache_read, cache_write, cost, unpriced)
+                 SELECT users.id, new.session::uuid, now()::date - ago, new.connection::uuid, provider,
+                     model, 2, early, input, 5, 4, 3, 2, cost, unpriced
+                 FROM users, (VALUES
+                     ('{one}', 0, '{connection}', 'compatible', 'own-model', 1, 100, NULL::float8, true),
+                     ('{two}', 0, '{connection}', 'compatible', 'own-model', 0, 200, NULL, true),
+                     ('{two}', 1, NULL, 'claude-plan', 'opus', 0, 300, NULL, false),
+                     (NULL, 6, NULL, 'openai', 'gpt', 0, 400, 0.5, false),
+                     (NULL, 7, NULL, 'openai', 'before', 0, 7000, 7, false))
+                     AS new (session, ago, connection, provider, model, early, input, cost, unpriced)
+                 WHERE username = 'riley';
+             INSERT INTO usage_activity (user_id, session_id, day, worked, waited, tools_ran,
+                     tools_failed, tools_refused)
+                 SELECT id, '{one}'::uuid, now()::date, 61000, 1000, 9, 2, 1 FROM users
+                 WHERE username = 'riley'"
+        ))
+        .await;
+    let own = riley.json("/usage?days=7").await;
+    let total = &own["total"];
+    assert_eq!(total["input"], 1000);
+    assert_eq!(total["cost"], 0.5);
+    assert_eq!(total["unpriced"], true);
+    assert_eq!(
+        (&total["answers"], &total["unfinished"]),
+        (&json!(8), &json!(1))
+    );
+    assert_eq!(
+        (&total["worked"], &total["waited"]),
+        (&json!(61000), &json!(1000))
+    );
+    let tools = ["toolsRan", "toolsFailed", "toolsRefused"].map(|kind| total[kind].clone());
+    assert_eq!(tools, [9, 2, 1].map(Value::from));
+    assert_eq!(own["standsOut"], json!([]));
+    // Each table has all of it, except that time belongs to no model or connection.
+    let rows = |table: &str| -> Vec<Value> {
+        let rows = own[table].as_array().unwrap().iter();
+        rows.map(|row| {
+            json!([
+                row["id"],
+                row["name"],
+                row["of"],
+                row["input"],
+                row["worked"]
+            ])
+        })
+        .collect()
+    };
+    let day = async |ago: i32| {
+        let text = format!("SELECT (now()::date - {ago})::text");
+        database.text(&text).await
+    };
+    let days = json!([
+        [null, day(0).await, null, 300, 61000],
+        [null, day(1).await, null, 300, 0],
+        [null, day(6).await, null, 400, 0]
+    ]);
+    assert_eq!(json!(rows("days")), days);
+    assert_eq!(
+        (&own["from"], &own["to"]),
+        (&json!(day(6).await), &json!(day(0).await))
+    );
+    let models = json!([
+        ["openai", "gpt", null, 400, 0],
+        ["claude-plan", "opus", null, 300, 0],
+        ["compatible", "own-model", null, 300, 0]
+    ]);
+    let mut found = rows("models");
+    found.sort_by_key(|row| row[0] != "openai");
+    assert_eq!(found[0], models[0]);
+    assert!(
+        models
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| found.contains(row)),
+        "{found:?}"
+    );
+    assert!(rows("connections").contains(&json!([connection, "Work", "compatible", 300, 0])));
+    let machines = json!([
+        [null, "Linux containers", "Tower", 600, 61000],
+        ["deleted", null, null, 400, 0]
+    ]);
+    assert_eq!(json!(rows("machines")), machines);
+    let repositories = json!([
+        [null, "https://git.example/shop", null, 500, 0],
+        ["deleted", null, null, 400, 0],
+        [null, null, null, 100, 61000]
+    ]);
+    assert_eq!(json!(rows("repositories")), repositories);
+    let sessions = json!([
+        [two, "Second", null, 500, 0],
+        ["deleted", null, null, 400, 0],
+        [one, "=1+1 \"quoted\", title", null, 100, 61000]
+    ]);
+    assert_eq!(json!(rows("sessions")), sessions);
+
+    let file = riley.get("/usage/export?days=7").await;
+    assert_eq!(file.headers()["content-type"], "text/csv; charset=utf-8");
+    let file = file.text().await.unwrap();
+    let lines: Vec<_> = file.lines().collect();
+    assert_eq!(lines.len(), 6, "{file}");
+    let oldest = format!(
+        "\"{}\",\"Deleted sessions\",\"\",\"\",\"\",\"openai\",\"\",\"gpt\",2,0,400,5,4,3,2,0,0,0,0,0,0.5,",
+        day(6).await
+    );
+    assert_eq!(lines[1], oldest);
+    let title = "\"'=1+1 \"\"quoted\"\", title\",\"\",\"Linux containers\",\"Tower\"";
+    let answers = format!(
+        "\"{}\",{title},\"compatible\",\"Work\",\"own-model\",2,1,100,5,4,3,2,0,0,0,0,0,,yes",
+        day(0).await
+    );
+    let activity = format!(
+        "\"{}\",{title},\"\",\"\",\"\",0,0,0,0,0,0,0,61,1,9,2,1,,",
+        day(0).await
+    );
+    assert!(
+        lines.contains(&&*answers) && lines.contains(&&*activity),
+        "{file}"
+    );
+
+    // Nobody else gets any of it.
+    let alexs = alex.json("/usage?days=7").await;
+    assert_eq!(alexs["total"]["input"], 0);
+    for table in [
+        "days",
+        "models",
+        "connections",
+        "machines",
+        "repositories",
+        "sessions",
+    ] {
+        assert_eq!(alexs[table], json!([]), "{table}");
+    }
+    let file = alex.get("/usage/export?days=7").await.text().await.unwrap();
+    assert_eq!(file.lines().count(), 1);
+    let nobody = Browser::new(&server, "Nobody");
+    for path in ["/usage", "/usage/export", "/usage/shown"] {
+        let answer = nobody.get(&format!("{path}?days=7")).await;
+        refused(answer, StatusCode::UNAUTHORIZED).await;
+    }
+
+    // What stands out only states facts.
+    database
+        .run("UPDATE usage_activity SET worked = 9000000, waited = 6000000, tools_ran = 40, tools_failed = 11")
+        .await;
+    let facts = json!([
+        { "kind": "tools", "failed": 11, "ran": 40 },
+        { "kind": "waited", "waited": 6000000, "worked": 3000000 }
+    ]);
+    assert_eq!(riley.json("/usage?days=7").await["standsOut"], facts);
 }

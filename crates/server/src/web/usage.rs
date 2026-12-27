@@ -1,8 +1,10 @@
-//! What people's agents used, as far as administrators see it.
+//! What people's agents used: all of it for themselves, and totals for administrators.
 
 use axum::{
     Json, Router,
     extract::{Query, State},
+    http::header,
+    response::IntoResponse,
     routing::get,
 };
 use serde::Deserialize;
@@ -15,12 +17,15 @@ use super::{
 use crate::{
     database::Database,
     identity::SignedIn,
+    own_usage::{self, OwnUsage},
     people::People,
     totals::{self, MOST_DAYS, PersonTotal, Totals},
 };
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route("/usage", get(own))
+        .route("/usage/export", get(export))
         .route("/usage/shown", get(shown))
         .route("/people/usage", get(everyone))
         .route("/people/{id}/usage", get(person))
@@ -39,6 +44,31 @@ impl Period {
             Err(Problem::mistake("Choose between 1 and 90 days."))
         }
     }
+}
+
+async fn own(
+    State(database): State<Database>,
+    by: SignedIn,
+    Query(period): Query<Period>,
+) -> Result<Json<OwnUsage>, Problem> {
+    let usage = own_usage::read(&database.pool, by.user_id, period.days()?).await?;
+    Ok(Json(usage))
+}
+
+async fn export(
+    State(database): State<Database>,
+    by: SignedIn,
+    Query(period): Query<Period>,
+) -> Result<impl IntoResponse, Problem> {
+    let text = own_usage::export(&database.pool, by.user_id, period.days()?).await?;
+    let headers = [
+        (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+        (
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"usage.csv\"",
+        ),
+    ];
+    Ok((headers, text))
 }
 
 /// What administrators see about the person who asks.

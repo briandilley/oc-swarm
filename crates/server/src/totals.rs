@@ -41,7 +41,7 @@ struct Day {
 
 #[derive(Clone, Default, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
-struct Used {
+pub struct Used {
     input: i64,
     output: i64,
     reasoning: i64,
@@ -68,6 +68,18 @@ pub struct PersonTotal {
 const LARGEST: i64 = (1 << 53) - 1;
 
 impl Used {
+    pub fn tokens(&self) -> i64 {
+        self.input + self.output + self.reasoning + self.cache_read + self.cache_write
+    }
+
+    #[cfg(test)]
+    pub fn of(input: i64) -> Self {
+        Self {
+            input,
+            ..Self::default()
+        }
+    }
+
     fn add(&mut self, other: &Self) {
         let add = |sum: &mut i64, more: i64| *sum = sum.saturating_add(more).min(LARGEST);
         add(&mut self.input, other.input);
