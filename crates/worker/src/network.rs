@@ -492,7 +492,7 @@ fn is_nearby(address: IpAddr) -> bool {
 /// network. So compare the part that the internet provider chose.
 const HOME_PREFIX: u8 = 48;
 
-fn is_same_network(address: IpAddr, own: IpAddr, prefix: u8) -> bool {
+pub fn is_same_network(address: IpAddr, own: IpAddr, prefix: u8) -> bool {
     let (address, own) = (address.to_canonical(), own.to_canonical());
     if address == own {
         return true;

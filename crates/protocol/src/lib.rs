@@ -5,8 +5,11 @@ pub mod address;
 pub mod archive;
 pub mod capacity;
 pub mod fingerprint;
+pub mod parts;
 pub mod shares;
 pub mod streams;
+
+use std::net::Ipv4Addr;
 
 /// Raise it with every change to the messages between the server and workers, or to what the
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
@@ -47,6 +50,14 @@ pub const SANDBOX_CONNECTIONS: usize = 128;
 /// How many times the worker can connect to one virtual machine at once. It needs one
 /// connection, and shortly a second one when it connects again.
 pub const VM_CONNECTIONS: usize = 8;
+
+/// How many connections one virtual machine with the normal network can have at the same
+/// time. As many of them can each make the worker keep 256 KB.
+pub const VM_NETWORK_CONNECTIONS: usize = 256;
+
+/// Where virtual machines with the normal network ask for names. The worker passes that on
+/// to the host's own name servers. Nothing on any real network has an address like this.
+pub const NAME_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 
 /// Where the helper offers its HTTP proxy, inside the sandbox only.
 pub const PROXY_PORT: u16 = 3128;

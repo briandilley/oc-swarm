@@ -37,7 +37,7 @@ use super::{HELPER, HOST, USER, confined, explain};
 use crate::backend::{Failure, NormalNetwork, Programs};
 
 /// How the host's names for these networks start.
-const BRIDGE_PREFIX: &str = "swarm";
+pub const BRIDGE_PREFIX: &str = "swarm";
 /// On the containers that only try something.
 const CHECK: &str = "swarm.check";
 const BRIDGE: &str = "com.docker.network.bridge.name";

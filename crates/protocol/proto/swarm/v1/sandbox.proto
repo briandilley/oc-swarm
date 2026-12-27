@@ -266,3 +266,22 @@ message Packed {
   // There may be more of them, because there is too much to look at.
   bool more_hidden = 4;
 }
+
+// A virtual machine with the normal network opens one stream to the worker for each
+// connection that a program makes, and one for each pair of addresses that exchange
+// datagrams. After a good answer, both sides send parts: two bytes with the length, and
+// that many bytes. A part of a connection can end anywhere, but each datagram is one
+// part. An empty part means that no more follow in that direction. After a second one,
+// nobody needs what would still come in the other direction. A stream that ends without
+// either was cut off.
+message Dial {
+  // An IPv4 address.
+  fixed32 address = 1;
+  uint32 port = 2;
+  bool datagrams = 3;
+}
+
+message Dialed {
+  // Whether there is a connection. Nothing else follows if there isn't.
+  bool connected = 1;
+}

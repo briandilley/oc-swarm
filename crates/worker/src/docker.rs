@@ -3,6 +3,8 @@
 
 mod network;
 
+pub use network::BRIDGE_PREFIX;
+
 use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, anyhow};

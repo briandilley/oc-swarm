@@ -9,4 +9,5 @@ pub mod keeper;
 mod links;
 mod meter;
 pub mod network;
+pub mod outside;
 pub mod qemu;
