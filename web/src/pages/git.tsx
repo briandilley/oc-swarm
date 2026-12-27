@@ -307,7 +307,7 @@ function Sandboxes({ connection }: { connection: GitConnection }) {
 }
 
 const tellIfStillWorks = ({ ended }: Ended) => {
-  if (!ended) notifications.show({ color: "yellow", title: "Turned off", message: STILL_WORKS, autoClose: 15_000 })
+  if (!ended) notifications.show({ color: "yellow", title: "An earlier login may still work", message: STILL_WORKS, autoClose: 15_000 })
 }
 
 /** Lets one sandbox use a Git connection, or not any more. */

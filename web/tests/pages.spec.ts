@@ -977,8 +977,22 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   await expect(riley.getByRole("combobox", { name: "Git repository" })).toHaveValue("https://github.com/riley-example/diary")
   await riley.screenshot({ path: "test-results/git-new-session.png", fullPage: true })
 
-  // On a phone, and while GitHub isn't answering.
+  // While GitHub isn't answering, whoever had the login may still have a copy. That is as true
+  // after turning something on.
   swarm.gitHubIsDown = true
+  swarm.database(
+    "INSERT INTO git_given SELECT c.id, s.id FROM git_connections c JOIN sandboxes s USING (owner_id) WHERE s.wanted <> 'deleted'",
+  )
+  await riley.goto("/git")
+  const warned = riley.getByRole("alert").filter({ hasText: "An earlier login may still work" })
+  await mine.press("Space")
+  await expect(mine).not.toBeChecked()
+  await expect(warned).toHaveCount(1)
+  await mine.press("Space")
+  await expect(mine).toBeChecked()
+  await expect(warned).toHaveCount(2)
+
+  // On a phone.
   await riley.setViewportSize({ width: 375, height: 700 })
   await riley.goto("/git?problem=unclear")
   await expect(riley.getByRole("alert").filter({ hasText: "GitHub or this server had a problem." })).toBeVisible()
@@ -995,6 +1009,8 @@ test("Riley connects GitHub once for all sandboxes", async () => {
     "href",
     /\/settings\/apps\/opencode-swarm-1\/advanced$/,
   )
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/git-disconnected.png" })
   swarm.gitHubIsDown = false
   await riley.keyboard.press("Escape")
   await expect(riley.getByRole("button", { name: "Connect GitHub" })).toBeVisible()

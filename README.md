@@ -199,22 +199,6 @@ again.
 The clone has the last 50 commits. An agent that needs more can run
 `git fetch --unshallow`. Submodules and files in Git LFS aren't downloaded.
 
-### Private repositories at GitHub
-
-Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh`
-then work in all your personal sandboxes, also in later ones. GitHub leads you through three
-pages, where you create an app that belongs only to you, allow it to act for you, and choose the
-repositories that it may use. This also works if GitHub can't reach your server.
-
-**Any code in a sandbox that has the connection can read and change all of these
-repositories.** You can turn it off for each sandbox, and a new sandbox for a single session only
-gets it if you say so. A session can still start from a private repository there. The sandbox can
-then read that repository while it copies it, and nothing else.
-
-Pull requests in other people's projects don't work with the connection. Run `gh auth login` in
-the sandbox for those. When you disconnect, the login ends at GitHub too, and the page shows where
-to delete the app.
-
 Agents follow the repository's `AGENTS.md`, and can use the skills in its `.agents/skills`
 and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents, commands,
 plugins and MCP servers in `.opencode`, because those could run programs or change what an
@@ -276,6 +260,22 @@ in the sandbox if you put it there.
 Your agents run apart from their sandboxes, in a container on the host that can only
 reach the AI services you chose. It holds your key in memory while you use it, and stops
 15 minutes after your last session went quiet.
+
+### Private repositories at GitHub
+
+Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh`
+then work in all your personal sandboxes, also in later ones. GitHub leads you through three
+pages, where you create an app that belongs only to you, allow it to act for you, and choose the
+repositories that it may use. This also works if GitHub can't reach your server.
+
+**Any code in a sandbox that has the connection can read and change all of these
+repositories.** You can turn it off for each sandbox, and a new sandbox for a single session only
+gets it if you say so. A session can still start from a private repository there. The sandbox can
+then read that repository while it copies it, and nothing else.
+
+Pull requests in other people's projects don't work with the connection. Run `gh auth login` in
+the sandbox for those. When you disconnect, the login ends at GitHub too, and the page shows where
+to delete the app.
 
 ## Connect OpenCode
 
