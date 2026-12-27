@@ -864,6 +864,52 @@ async fn many_changes_at_once_do_not_block_each_other() {
     assert_eq!(seen["problem"], "Try later");
 }
 
+#[tokio::test]
+#[ignore = "only virtual machines have to save files. ./check runs it with them"]
+async fn riley_keeps_files_that_take_long_to_save() {
+    let mut home = Home::with(&[("SWARM_TEST_DISK_SPEED", "4000000")]).await;
+    home.use_image(IMAGE).await;
+    // Linux only keeps a part of its memory full of files that aren't saved.
+    let mut sandboxes = support::backend::sandboxes(IMAGE).await;
+    sandboxes["memoryMb"] = 1024.into();
+    let change = json!({ "sandboxes": sandboxes });
+    done(home.alex.patch(&home.settings, change).await).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    // Always into new files, because the slow disk also takes long to free old ones.
+    let write = "head -c 60000000 /dev/urandom > $(date +%s); sha256sum [0-9]* > sums; \
+                 echo written";
+    let check = "sha256sum -c sums | grep -c OK";
+
+    assert_eq!(home.inside(&sandbox, write).await, "written");
+    done(
+        home.riley
+            .patch(&sandbox, json!({ "running": false }))
+            .await,
+    )
+    .await;
+    let is_saving = |sandbox: &Value| {
+        let problem = sandbox["problem"].as_str().unwrap();
+        sandbox["state"] == "stopping" && problem.contains("still saving its files")
+    };
+    home.riley.wait_for(&sandbox, is_saving).await;
+    assert_eq!(home.wait_until(&sandbox, "stopped").await["problem"], "");
+    assert!(home.machines(&sandbox).is_empty());
+    done(home.riley.patch(&sandbox, json!({ "running": true })).await).await;
+    assert_eq!(home.inside(&sandbox, check).await, "1");
+
+    // The worker also waits for this, because the whole computer may be turned off next.
+    assert_eq!(home.inside(&sandbox, write).await, "written");
+    let asked = Instant::now();
+    support::worker::signal(&home.worker, "-TERM").await;
+    assert!(home.worker.wait().await.unwrap().success());
+    assert!(asked.elapsed() > Duration::from_secs(5));
+    assert!(home.machines(&sandbox).is_empty());
+    home.start_worker_again().await;
+    assert_eq!(home.inside(&sandbox, check).await, "2");
+    assert_eq!(home.wait_until(&sandbox, "running").await["problem"], "");
+}
+
 /// Waits until a sandbox's container is `running` or `exited`, or is gone.
 async fn wait_for_container(sandbox: &str, status: Option<&str>) {
     let started = Instant::now();

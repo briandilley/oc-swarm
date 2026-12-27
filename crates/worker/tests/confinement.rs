@@ -106,6 +106,7 @@ impl Host {
             memory_mb: 128,
             keep_free_bytes: 0,
             user: 1_900_000_000,
+            disk_speed: None,
         };
         let (_worker, connection) = UnixStream::pair().unwrap();
         let _forgotten = forgotten();

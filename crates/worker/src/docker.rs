@@ -271,6 +271,8 @@ impl Backend for Docker {
                     State::RUNNING | State::PAUSED | State::RESTARTING => Condition::Running,
                     _ => Condition::Stopped,
                 },
+                // Its files are the host's, so they don't have to be saved.
+                problem: None,
             })
         };
         Ok(containers.into_iter().filter_map(describe).collect())

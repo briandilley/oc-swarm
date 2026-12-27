@@ -30,6 +30,7 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         owner: "riley".into(),
         machine: "linux".into(),
         condition: Condition::Running,
+        problem: None,
     };
     assert_eq!(backend.list().await.unwrap(), [found]);
     backend.start(id).await.unwrap();

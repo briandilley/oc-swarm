@@ -56,7 +56,8 @@ impl Budget {
         for sandbox in &list.sandboxes {
             let id = sandbox.id.as_str();
             let condition = found.get(id);
-            let runs = condition == Some(&Condition::Running) || is_busy(id);
+            let runs = matches!(condition, Some(Condition::Running | Condition::Stopping));
+            let runs = runs || is_busy(id);
             let stays = runs && sandbox.wanted() == Wanted::Running;
             let storage = condition.map(|_| meter.disk_bytes(id));
             for share in budget.shares(&sandbox.machine_id) {

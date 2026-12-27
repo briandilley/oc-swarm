@@ -6,7 +6,7 @@
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions},
-    io::{self, Read as _, Seek as _, Write as _},
+    io::{self, Read as _, Write as _},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
@@ -16,15 +16,16 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Mutex, PoisonError},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, anyhow, bail};
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    fs::{Mode, OFlags, fstatvfs, openat},
-    io::{FdFlags, fcntl_setfd},
+    fs::{AtFlags, Dir, Mode, OFlags, fstatvfs, openat, unlinkat},
+    io::{Errno, FdFlags, fcntl_setfd},
     param::clock_ticks_per_second,
     process::{Pid, Resource, Rlimit, Signal, getuid, kill_process, setrlimit},
     stdio::{dup2_stdin, dup2_stdout},
@@ -45,8 +46,15 @@ use super::confine::{self, Visible};
 use crate::backend::Activity;
 
 const START_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a machine has to turn itself off once the worker has left it.
-const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a machine that turns itself off may go without saving anything.
+const QUIET_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long it may take to save its files, even if it still makes progress.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long messages from a machine that has ended may take to arrive.
+const LAST_WORDS_TIMEOUT: Duration = Duration::from_secs(5);
+/// A file next to the lock. It exists from when a machine starts until it has saved
+/// everything, so that also a power cut doesn't go unnoticed.
+pub const UNSAVED: &str = "unsaved";
 /// Like the period of the limits that Linux has for containers.
 const CPU_PERIOD: Duration = Duration::from_millis(100);
 /// How often to look at a machine that uses all it may.
@@ -77,6 +85,8 @@ pub struct Setup {
     pub keep_free_bytes: u64,
     /// The user that QEMU runs as if the worker is root.
     pub user: u32,
+    /// The most bytes a second that it can save. Only for tests of slow disks.
+    pub disk_speed: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -94,6 +104,7 @@ pub struct Machine {
     pub opener: Opener,
     process: u32,
     memory_bytes: u64,
+    keeper: Mutex<tokio::process::Child>,
     _work: JoinSet<()>,
 }
 
@@ -119,7 +130,8 @@ impl Machine {
         let errors = keeper.stderr.take().context("no errors")?;
         let mut work = JoinSet::new();
         let (last_words, said) = tokio::sync::oneshot::channel();
-        work.spawn(async move {
+        // Goes on after this is dropped, because saving can still fail then.
+        tokio::spawn(async move {
             let _ = last_words.send(log(errors).await);
         });
 
@@ -134,7 +146,7 @@ impl Machine {
             Err(_) => bail!("the virtual machine doesn't answer"),
         };
         if answer.is_empty() {
-            let said = timeout(STOP_TIMEOUT, said).await;
+            let said = timeout(LAST_WORDS_TIMEOUT, said).await;
             let said = said.ok().and_then(Result::ok).unwrap_or_default();
             bail!("the virtual machine ended: {said}");
         }
@@ -152,8 +164,16 @@ impl Machine {
             opener,
             process: process.trim().parse().context("no process")?,
             memory_bytes: u64::from(setup.memory_mb) << 20,
+            keeper: Mutex::new(keeper),
             _work: work,
         })
+    }
+
+    /// Ends it at once, for one whose files nobody needs any more.
+    pub fn kill(&self) {
+        let mut keeper = self.keeper.lock().unwrap_or_else(PoisonError::into_inner);
+        // QEMU ends along with it. Fails if both have ended already.
+        let _ = keeper.start_kill();
     }
 
     pub fn has_ended(&self) -> bool {
@@ -233,10 +253,16 @@ fn activity_of(process: u32) -> Option<Activity> {
     })
 }
 
+/// Whether a machine still uses these files, such as to save the rest.
+pub fn is_in_use(lock: &Path) -> bool {
+    File::open(lock).is_ok_and(|lock| lock.try_lock().is_err())
+}
+
 /// Waits until nothing uses a machine's files any more.
 pub async fn wait_until_ended(lock: &Path) -> bool {
-    let deadline = Instant::now() + STOP_TIMEOUT * 3;
-    while File::open(lock).is_ok_and(|lock| lock.try_lock().is_err()) {
+    // The process beside QEMU keeps to the limit by itself.
+    let deadline = Instant::now() + SAVE_TIMEOUT + QUIET_TIMEOUT;
+    while is_in_use(lock) {
         if Instant::now() > deadline {
             return false;
         }
@@ -252,7 +278,14 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
     confine::outlast_shutdown()?;
     let setup: Setup = serde_json::from_str(setup)?;
     let lock = File::open(&setup.lock).context("no lock")?;
-    lock.try_lock().context("it is still running")?;
+    // The worker has waited for an earlier machine, but may just be looking at this.
+    lock.lock()?;
+    let folder = File::open(setup.lock.parent().context("no folder")?)?;
+    File::create(setup.lock.with_file_name(UNSAVED))?;
+    folder.sync_all()?;
+    let writable = setup.disks.iter().filter(|disk| disk.writable);
+    let saved: Result<Vec<_>, _> = writable.map(|disk| File::open(&disk.path)).collect();
+    let saved = saved.context("can't open a disk")?;
 
     let mut passed = Passed::default();
     let arguments = arguments(&setup, &mut passed)?;
@@ -296,17 +329,98 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
         enter.uid(setup.user).gid(confine::group(setup.user)?);
     }
     let qemu = enter.spawn().context("can't start QEMU")?;
-    let status = openat(
-        &processes,
-        format!("{}/stat", qemu.id()),
-        OFlags::RDONLY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    drop(processes);
     // Only QEMU has these from now on, so the worker notices when it ends.
     dup2_stdin(File::open("/dev/null")?)?;
     drop(passed);
-    watch(qemu, status.into(), &setup, &lock)
+    let status = Status {
+        process: qemu.id(),
+        processes,
+        saved,
+    };
+    watch(qemu, &status, &setup, &lock)?;
+    // It only turns itself off after it has saved everything.
+    match unlinkat(&folder, UNSAVED, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// What can be seen of QEMU from the process beside it, which has no other files left.
+struct Status {
+    process: u32,
+    /// The folder where Linux says how each process does.
+    processes: File,
+    /// The disks that the machine can change.
+    saved: Vec<File>,
+}
+
+impl Status {
+    fn read(&self, path: &str) -> io::Result<String> {
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        let path = format!("{}/{path}", self.process);
+        let mut text = String::new();
+        File::from(openat(&self.processes, path, flags, Mode::empty())?)
+            .read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    fn cpu_time(&self) -> Option<Duration> {
+        cpu_time_in(&self.read("stat").ok()?)
+    }
+
+    /// Changes whenever the machine writes something.
+    fn last_saved(&self) -> Option<SystemTime> {
+        let times = self.saved.iter();
+        times
+            .filter_map(|disk| disk.metadata().ok()?.modified().ok())
+            .max()
+    }
+
+    /// Whether it waits for this computer's own disk. That can take long at the very end, when
+    /// everything has been passed on and nothing more is written.
+    fn waits_for_disk(&self) -> io::Result<bool> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let threads = format!("{}/task", self.process);
+        let threads = openat(&self.processes, threads, flags, Mode::empty())?;
+        for thread in Dir::read_from(threads)? {
+            let thread = thread?;
+            let name = thread.file_name().to_string_lossy();
+            // Fails for a thread that has just ended, and for the folder's own names.
+            let status = self.read(&format!("task/{name}/stat")).unwrap_or_default();
+            let state = status.rsplit_once(')').map(|(_, fields)| fields.trim());
+            if state.is_some_and(|state| state.starts_with('D')) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// A machine that turns itself off.
+struct Leaving {
+    since: Instant,
+    last_progress: Instant,
+    last_saved: Option<SystemTime>,
+}
+
+impl Leaving {
+    fn new(status: &Status) -> Self {
+        Self {
+            since: Instant::now(),
+            last_progress: Instant::now(),
+            last_saved: status.last_saved(),
+        }
+    }
+
+    /// It gets the time it needs, unless it hangs or never finishes.
+    fn is_overdue(&mut self, status: &Status) -> bool {
+        let last_saved = status.last_saved();
+        if last_saved != self.last_saved || status.waits_for_disk().unwrap_or(false) {
+            self.last_saved = last_saved;
+            self.last_progress = Instant::now();
+        }
+        self.last_progress.elapsed() > QUIET_TIMEOUT || self.since.elapsed() > SAVE_TIMEOUT
+    }
 }
 
 /// The files among QEMU's arguments that it opens by itself.
@@ -412,6 +526,7 @@ fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> 
             format = format!("qcow2,backing={name}-base");
         }
         open(&disk.path, disk.writable, &name)?;
+        let speed = setup.disk_speed.filter(|_| disk.writable);
         if disk.base.is_some() {
             let raw =
                 format!("driver=raw,node-name={name}-base,file={name}-base-file,read-only=on");
@@ -425,10 +540,28 @@ fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> 
                  discard=unmap"
             ),
         );
+        let mut drive = name.clone();
+        let mut more = "";
+        if let Some(speed) = speed {
+            drive += "-slow";
+            // The limit would hold back everything that waits as one, as no real disk does.
+            more = ",request-merging=off";
+            add(
+                "-object",
+                format!("throttle-group,id={name}-speed,x-bps-write={speed}"),
+            );
+            add(
+                "-blockdev",
+                format!(
+                    "driver=throttle,node-name={drive},throttle-group={name}-speed,file={name},\
+                     discard=unmap"
+                ),
+            );
+        }
         add(
             "-device",
             format!(
-                "virtio-blk-device,drive={name},serial={},werror=report,rerror=report",
+                "virtio-blk-device,drive={drive},serial={},werror=report,rerror=report{more}",
                 disk.name
             ),
         );
@@ -444,7 +577,7 @@ const CPU: &str = "host,-vmx,-svm,pmu=off";
 const CPU: &str = "host,pmu=off";
 
 /// Watches over QEMU until it ends. The lock is next to the machine's disk.
-fn watch(mut qemu: Child, mut status: File, setup: &Setup, lock: &File) -> anyhow::Result<()> {
+fn watch(mut qemu: Child, status: &Status, setup: &Setup, lock: &File) -> anyhow::Result<()> {
     let process = Pid::from_child(&qemu);
     let mut output = io::stdout();
     writeln!(output, "{}", qemu.id())?;
@@ -455,28 +588,28 @@ fn watch(mut qemu: Child, mut status: File, setup: &Setup, lock: &File) -> anyho
     let mut left = most;
     let mut before = (Instant::now(), Duration::ZERO);
     let mut paused = false;
-    let mut leaving: Option<Instant> = None;
+    let mut leaving: Option<Leaving> = None;
     loop {
-        if let Some(status) = qemu.try_wait()? {
-            return match (status.code(), status.signal()) {
-                (Some(0), _) => Ok(()),
+        if let Some(ended) = qemu.try_wait()? {
+            return match (ended.code(), ended.signal()) {
+                (Some(0), _) if leaving.is_some() => Ok(()),
+                (Some(0), _) => Err(anyhow!("a virtual machine ended by itself")),
                 (_, Some(signal)) => Err(anyhow!("QEMU was ended by signal {signal}")),
                 _ => Err(anyhow!("QEMU failed")),
             };
         }
-        if let Some(since) = leaving {
-            if since.elapsed() > STOP_TIMEOUT {
+        if let Some(leaving) = &mut leaving {
+            if leaving.is_overdue(status) {
                 qemu.kill()?;
+                qemu.wait()?;
+                bail!("ended a virtual machine that didn't finish saving its files");
             }
             thread::sleep(LOOK_EVERY);
             continue;
         }
 
-        let mut text = String::new();
-        status.rewind()?;
-        // Fails if it has just ended.
-        let _ = status.read_to_string(&mut text);
-        let now = (Instant::now(), cpu_time_in(&text).unwrap_or(before.1));
+        // Missing if it has just ended.
+        let now = (Instant::now(), status.cpu_time().unwrap_or(before.1));
         left += allowed(now.0 - before.0).as_secs_f64();
         left = left.min(most) - now.1.saturating_sub(before.1).as_secs_f64();
         before = now;
@@ -502,7 +635,7 @@ fn watch(mut qemu: Child, mut status: File, setup: &Setup, lock: &File) -> anyho
         // Returns early once the worker has left, because that is always reported.
         let mut worker = [PollFd::new(&output, PollFlags::empty())];
         if poll(&mut worker, Some(&wait.try_into()?)).is_ok_and(|ready| ready > 0) {
-            leaving = Some(Instant::now());
+            leaving = Some(Leaving::new(status));
             // It needs to run to turn itself off.
             kill_process(process, Signal::CONT)?;
         }

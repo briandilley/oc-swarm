@@ -122,6 +122,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
         .with_ansi(stderr().is_terminal())
         .with_writer(stderr)
         .init();
+    let folder = machines(&settings.state_dir);
     let work = async {
         match settings.command {
             Command::Join {
@@ -153,11 +154,23 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
     };
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut asked_to_end = async || {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
     tokio::select! {
-        result = work => result,
-        _ = terminate.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
+        result = work => return result,
+        () = asked_to_end() => {}
     }
+    // Its virtual machines turn themselves off now. They would go on without this process,
+    // but whoever ends it may then turn off the computer.
+    tokio::select! {
+        () = qemu::wait_until_saved(&folder) => {}
+        () = asked_to_end() => {}
+    }
+    Ok(())
 }
 
 async fn join(

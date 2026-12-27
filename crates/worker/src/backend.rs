@@ -29,7 +29,7 @@ pub trait Backend: Send + Sync {
     async fn start(&self, id: &str) -> Result<(), Failure>;
 
     /// Ends everything running in a sandbox and keeps its files. Does nothing if it
-    /// is already stopped.
+    /// is already stopped. Can take minutes if there is much left to save.
     async fn stop(&self, id: &str) -> Result<(), Failure>;
 
     /// Removes a sandbox and its files. Does nothing if there isn't one.
@@ -134,6 +134,8 @@ pub struct Found {
     pub owner: String,
     pub machine: String,
     pub condition: Condition,
+    /// What its owner should know, although it can be used, such as that files are missing.
+    pub problem: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,6 +143,8 @@ pub enum Condition {
     /// Creating it was interrupted. It never ran, so nothing is lost with it.
     Incomplete,
     Running,
+    /// Nothing runs in it any more, but it still saves its files. It finishes by itself.
+    Stopping,
     Stopped,
 }
 

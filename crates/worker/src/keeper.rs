@@ -37,6 +37,10 @@ use crate::{
 /// Notices sandboxes that stopped or vanished by themselves.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Most sandboxes have saved their files long before this.
+const USUAL_STOP: Duration = Duration::from_secs(3);
+const STILL_SAVING: &str =
+    "It is still saving its files. That can take a few minutes if there is much to save.";
 
 /// Also true for machines whose sandboxes are made in another way.
 const NEEDS_CONTAINERS: &str =
@@ -159,8 +163,17 @@ struct Work {
 
 struct Job {
     number: u64,
-    creates: bool,
+    kind: Kind,
+    since: Instant,
     handle: AbortHandle,
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    Creates,
+    /// Waits until a sandbox has saved its files.
+    Saves,
+    Other,
 }
 
 struct Finished {
@@ -287,7 +300,7 @@ impl Work {
                 if condition == Condition::Running && !self.busy.contains_key(&id) {
                     tracing::info!(sandbox = id, "stopping a sandbox while locked");
                     let (backend, of) = (backend.clone(), id.clone());
-                    self.start(id, false, async move { backend.stop(&of).await });
+                    self.start(id, Kind::Saves, async move { backend.stop(&of).await });
                 }
             }
         }
@@ -297,7 +310,7 @@ impl Work {
     fn start(
         &mut self,
         id: String,
-        creates: bool,
+        kind: Kind,
         work: impl Future<Output = Result<(), Failure>> + Send + 'static,
     ) {
         self.next_job += 1;
@@ -312,7 +325,8 @@ impl Work {
         });
         let job = Job {
             number,
-            creates,
+            kind,
+            since: Instant::now(),
             handle,
         };
         self.busy.insert(id, job);
@@ -366,7 +380,7 @@ impl Work {
         let wanted = wanted.filter(|sandbox| sandbox.wanted() == Wanted::Running);
         let wanted: HashSet<_> = wanted.map(|sandbox| sandbox.id.as_str()).collect();
         self.busy.retain(|id, job| {
-            let keep = !job.creates || wanted.contains(id.as_str());
+            let keep = job.kind != Kind::Creates || wanted.contains(id.as_str());
             if !keep {
                 job.handle.abort();
             }
@@ -383,10 +397,10 @@ impl Work {
         self.states.insert(id.into(), state);
     }
 
-    fn set(&mut self, id: &str, status: Status) {
+    fn set(&mut self, id: &str, status: Status, problem: &str) {
         let state = State {
             status,
-            problem: String::new(),
+            problem: problem.into(),
             retry: None,
         };
         self.states.insert(id.into(), state);
@@ -416,7 +430,10 @@ impl Work {
         let before = self.running.borrow().clone();
         let mut running = HashMap::new();
         for sandbox in wanted.sandboxes {
-            if self.busy.contains_key(&sandbox.id) {
+            if let Some(job) = self.busy.get(&sandbox.id) {
+                if job.kind == Kind::Saves && job.since.elapsed() > USUAL_STOP {
+                    self.set(&sandbox.id, Status::Preparing, STILL_SAVING);
+                }
                 continue;
             }
             let name = self.backend_for(&sandbox);
@@ -457,7 +474,7 @@ impl Work {
                 };
                 running.insert(sandbox.id.clone(), found);
             }
-            self.take(step, sandbox, backend, &mut budget);
+            self.take(step, sandbox, found, backend, &mut budget);
         }
         self.running.send_replace(running);
         for (name, (found, backend)) in lists {
@@ -468,7 +485,11 @@ impl Work {
                 if !known.contains(&left.id) && !self.busy.contains_key(&left.id) {
                     tracing::info!(sandbox = left.id, name, "removing an unknown sandbox");
                     let (backend, id) = (backend.clone(), left.id.clone());
-                    self.start(left.id, false, async move { backend.delete(&id).await });
+                    self.start(
+                        left.id,
+                        Kind::Other,
+                        async move { backend.delete(&id).await },
+                    );
                 }
             }
         }
@@ -489,13 +510,15 @@ impl Work {
         &mut self,
         step: Step,
         sandbox: Sandbox,
+        found: Option<&Found>,
         backend: Arc<dyn Backend>,
         budget: &mut Budget,
     ) {
         let (id, wanted) = (sandbox.id.clone(), sandbox.wanted());
+        let problem = found.and_then(|found| found.problem).unwrap_or_default();
         match step {
-            Step::None(status) => return self.set(&id, status),
-            Step::Running(_) => return self.set(&id, Status::Running),
+            Step::None(status) => return self.set(&id, status, problem),
+            Step::Running(_) => return self.set(&id, Status::Running, problem),
             Step::Fail(problem) => return self.fail(&id, problem.into(), wanted),
             _ => {}
         }
@@ -507,7 +530,7 @@ impl Work {
         if let Step::Create { .. } | Step::Start = step {
             match budget.take(&sandbox, matches!(step, Step::Create { .. })) {
                 Place::Taken => {}
-                Place::Wait => return self.set(&id, Status::Preparing),
+                Place::Wait => return self.set(&id, Status::Preparing, ""),
                 Place::Refused(problem) => {
                     self.fail(&id, problem, wanted);
                     // It starts as soon as there is room.
@@ -518,9 +541,15 @@ impl Work {
                 }
             }
         }
-        self.set(&id, Status::Preparing);
-        let creates = matches!(step, Step::Create { .. });
-        self.start(id.clone(), creates, async move {
+        self.set(&id, Status::Preparing, "");
+        let still_saves = found.is_some_and(|found| found.condition == Condition::Stopping);
+        let kind = match step {
+            Step::Create { .. } => Kind::Creates,
+            Step::Stop => Kind::Saves,
+            Step::Start if still_saves => Kind::Saves,
+            _ => Kind::Other,
+        };
+        self.start(id.clone(), kind, async move {
             match step {
                 Step::Create { replace } => {
                     if replace {
@@ -585,11 +614,12 @@ fn next_step(sandbox: &Sandbox, found: Option<&Found>) -> Step {
         }
         (Wanted::Running, None) => Step::Create { replace: false },
         (Wanted::Running, Some(Condition::Incomplete)) => Step::Create { replace: true },
-        (Wanted::Running, Some(Condition::Stopped)) => Step::Start,
+        // Starting waits until it has saved its files.
+        (Wanted::Running, Some(Condition::Stopped | Condition::Stopping)) => Step::Start,
         (Wanted::Running, Some(Condition::Running)) => {
             Step::Running(found.map(|found| found.owner.clone()).unwrap_or_default())
         }
-        (_, Some(Condition::Running)) => Step::Stop,
+        (_, Some(Condition::Running | Condition::Stopping)) => Step::Stop,
         (_, _) => Step::None(Status::Stopped),
     }
 }

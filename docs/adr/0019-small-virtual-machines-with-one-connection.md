@@ -33,6 +33,20 @@ files, so replacing an image doesn't affect it.
 A process of ours sits between the worker and QEMU. It pauses QEMU when it has used its
 share of the processor, and ends it when the host's disk is almost full.
 
+## Saving files
+
+Linux inside keeps new files in memory for a while. So a machine first ends all processes,
+then saves, and only then turns itself off. It gets as long as it needs, because a slow or
+busy disk may need minutes. The process next to QEMU sees whether it still saves something.
+After ten seconds without that, or ten minutes in total, it ends the machine. The page says
+that it's still saving.
+
+A mark in the sandbox's folder says that not everything is saved yet. It's there from the
+start until the machine has turned itself off, so it also stays after a crash or a power cut.
+The page then says that the newest files may be missing. A worker that is asked to end waits
+for its machines too, because the whole computer may be turned off next. Only a sandbox that
+is being deleted ends at once.
+
 ## If project code takes over QEMU
 
 Project code would have to take control of QEMU itself to get out. It could then do what

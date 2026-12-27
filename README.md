@@ -140,6 +140,10 @@ what to do.
 You can run the worker without root if its user is in the `kvm` group. Use the same
 user for every command.
 
+When the worker ends, its virtual machines first save their files, and it waits for them.
+That takes a moment, or up to ten minutes with a slow disk. If a service manager runs the
+worker, let it wait that long. For systemd, that is `TimeoutStopSec=11min`.
+
 If project code broke out of a virtual machine and took over QEMU, the worker still keeps it
 away from the network, from Docker and from other programs. To keep it away from files too,
 the host needs Linux 5.13 or newer with Landlock, or has to allow user namespaces. Most do.

@@ -6,6 +6,7 @@ mod support;
 use std::{
     fs,
     path::Path,
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -103,6 +104,81 @@ async fn machines_are_isolated() {
     qemu.backend.start(&sandbox.id).await.unwrap();
     assert_eq!(inside("cat /workspace/file").await, "kept");
     assert_eq!(inside("pgrep sleep").await, "");
+}
+
+/// A sandbox on a slow disk, with this much left to save.
+async fn unsaved(qemu: &mut TestQemu) -> Spec {
+    qemu.backend.disk_speed = Some(5 * MB);
+    let mut sandbox = spec(image::NAME);
+    // Linux only keeps a part of its memory full of files that aren't saved.
+    sandbox.memory_mb = 1024;
+    sandbox.cpu_millis = 1000;
+    qemu.backend.create(&sandbox).await.unwrap();
+    let write = "head -c 100000000 /dev/urandom > large; sha256sum large > sum; echo written";
+    assert_eq!(qemu.inside(&sandbox.id, write).await, "written");
+    sandbox
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn a_slow_disk_loses_nothing() {
+    let mut qemu = TestQemu::new();
+    let sandbox = unsaved(&mut qemu).await;
+    let id = &sandbox.id;
+    let started = Instant::now();
+    qemu.backend.stop(id).await.unwrap();
+    // Otherwise there was nothing to wait for.
+    let took = started.elapsed();
+    assert!(took > Duration::from_secs(8), "{took:?}");
+
+    let found = async || qemu.backend.list().await.unwrap().remove(0);
+    assert_eq!(found().await.condition, Condition::Stopped);
+    assert_eq!(found().await.problem, None);
+    qemu.backend.start(id).await.unwrap();
+    assert_eq!(qemu.inside(id, "sha256sum -c sum").await, "large: OK");
+
+    // Nobody waits for files that are about to be deleted.
+    let write = "head -c 100000000 /dev/urandom > other; echo written";
+    assert_eq!(qemu.inside(id, write).await, "written");
+    let started = Instant::now();
+    qemu.backend.delete(id).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn a_machine_that_hangs_ends_and_says_so() {
+    let mut qemu = TestQemu::new();
+    let sandbox = unsaved(&mut qemu).await;
+    let id = &sandbox.id;
+    let process = process_of(&sandbox).unwrap();
+    let process = process.rsplit('/').next().unwrap();
+    let found = async || qemu.backend.list().await.unwrap().remove(0);
+    let hang = async {
+        while found().await.condition != Condition::Stopping {
+            sleep(Duration::from_millis(10)).await;
+        }
+        // It is let go on once when it is asked to end.
+        sleep(Duration::from_millis(500)).await;
+        let sent = Command::new("kill").args(["-STOP", process]).status();
+        assert!(sent.unwrap().success());
+    };
+    let started = Instant::now();
+    let (stopped, ()) = tokio::join!(qemu.backend.stop(id), hang);
+    stopped.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(process_of(&sandbox), None);
+    let problem = found().await.problem.unwrap();
+    assert!(problem.contains("may be missing"), "{problem}");
+
+    // Whoever comes back to it while it runs hears that too.
+    qemu.backend.start(id).await.unwrap();
+    assert_eq!(qemu.inside(id, "echo works").await, "works");
+    assert_eq!(found().await.problem, Some(problem));
+    qemu.backend.stop(id).await.unwrap();
+    assert_eq!(found().await.problem, None);
+    qemu.backend.start(id).await.unwrap();
+    assert_eq!(found().await.problem, None);
 }
 
 #[tokio::test]

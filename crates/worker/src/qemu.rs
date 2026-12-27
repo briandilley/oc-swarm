@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 pub use confine::Layers;
-use machine::{Disk, Machine, wait_until_ended};
+use machine::{Disk, Machine, UNSAVED, is_in_use, wait_until_ended};
 pub use machine::{Setup, check, enter, keep};
 use rustix::process::getuid;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,11 @@ const ABOUT: &str = "about.json";
 const CHANGES: &str = "changes";
 /// Exists once the sandbox has run.
 const READY: &str = "ready";
+/// Exists if the sandbox ended too early the last time, for as long as it runs again.
+const LOST: &str = "lost";
+/// What its owner then reads.
+const MAY_BE_LOST: &str = "This sandbox ended before it had saved everything. Files that it \
+    changed just before may be missing or incomplete.";
 
 pub struct Qemu {
     /// Holds the images, and the sandboxes of every host that this computer has been.
@@ -68,6 +73,8 @@ pub struct Qemu {
     programs: Programs,
     machines: Mutex<HashMap<String, Arc<Machine>>>,
     pub keep_free_bytes: u64,
+    /// The most bytes a second that a sandbox can save, for tests.
+    pub disk_speed: Option<u64>,
 }
 
 /// What a sandbox was made with.
@@ -89,6 +96,7 @@ impl Qemu {
             programs: Programs(helpers),
             machines: Mutex::default(),
             keep_free_bytes: KEEP_FREE,
+            disk_speed: test_disk_speed(),
         };
         if let Err(error) = qemu.finish_removing() {
             tracing::warn!(%error, "can't remove what is left of old sandboxes");
@@ -197,6 +205,13 @@ impl Qemu {
         if !wait_until_ended(&lock).await {
             return Err(Failure::Explained("This sandbox is still stopping.".into()));
         }
+        // It starts either way, and its owner hears about it.
+        let lost = folder.join(LOST);
+        if folder.join(UNSAVED).exists() {
+            fs::rename(folder.join(UNSAVED), lost)?;
+        } else if lost.exists() {
+            fs::remove_file(lost)?;
+        }
         let start = folder.join("start");
         image::write_start(&start, &folder.join(image::DRIVERS), &self.programs)?;
         let setup = Setup {
@@ -216,6 +231,7 @@ impl Qemu {
             memory_mb: made.memory_mb,
             keep_free_bytes: self.keep_free_bytes,
             user: user_for(id),
+            disk_speed: self.disk_speed,
         };
         let machine = Machine::start(&self.worker, &setup).await;
         fs::remove_file(start)?;
@@ -270,19 +286,23 @@ impl Backend for Qemu {
             }
             let folder = self.sandbox(&id)?;
             let made = made(&folder)?;
-            let condition = if self.machine(&id).is_some() {
-                Condition::Running
-            } else if folder.join(READY).exists() {
-                // One that an earlier worker left behind ends within seconds.
-                Condition::Stopped
+            let has = |name: &str| folder.join(name).exists();
+            let (condition, lost) = if self.machine(&id).is_some() {
+                (Condition::Running, has(LOST))
+            } else if !has(READY) {
+                (Condition::Incomplete, false)
+            } else if is_in_use(&folder.join(ABOUT)) {
+                // Perhaps left behind by an earlier worker.
+                (Condition::Stopping, false)
             } else {
-                Condition::Incomplete
+                (Condition::Stopped, has(UNSAVED))
             };
             all.push(Found {
                 id,
                 owner: made.owner,
                 machine: made.machine,
                 condition,
+                problem: lost.then_some(MAY_BE_LOST),
             });
         }
         Ok(all)
@@ -357,6 +377,9 @@ impl Backend for Qemu {
         let Ok(folder) = self.existing(id) else {
             return Ok(());
         };
+        if let Some(machine) = self.machine(id) {
+            machine.kill();
+        }
         self.stop(id).await?;
         // At once, because half of it couldn't be listed any more.
         let old = unlisted(&folder);
@@ -411,6 +434,33 @@ impl Backend for Qemu {
         }
         Ok(all)
     }
+}
+
+/// Waits until every virtual machine that this computer still runs has saved its files.
+pub async fn wait_until_saved(folder: &Path) {
+    let folders = |of: PathBuf| {
+        let entries = fs::read_dir(of).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    let all = folders(folder.join("sandboxes")).flat_map(folders);
+    let locks: Vec<_> = all.map(|sandbox| sandbox.join(ABOUT)).collect();
+    let locks: Vec<_> = locks.into_iter().filter(|lock| is_in_use(lock)).collect();
+    if locks.is_empty() {
+        return;
+    }
+    tracing::info!(
+        count = locks.len(),
+        "waiting for virtual machines to save their files"
+    );
+    for lock in locks {
+        wait_until_ended(&lock).await;
+    }
+}
+
+/// How fast a disk seems to be in tests of this program.
+fn test_disk_speed() -> Option<u64> {
+    let speed = std::env::var("SWARM_TEST_DISK_SPEED").ok()?;
+    speed.parse().ok().filter(|_| cfg!(debug_assertions))
 }
 
 fn made(folder: &Path) -> anyhow::Result<Made> {

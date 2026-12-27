@@ -18,7 +18,7 @@ use std::{
 
 use flate2::bufread::GzDecoder;
 use rustix::{
-    fs::sync,
+    fs::{sync, syncfs},
     io::Errno,
     mount::{MountFlags, mount, mount_move, mount_remount},
     net::{AddressFamily, RecvFlags, SendFlags, SocketType, netlink::SocketAddrNetlink},
@@ -284,10 +284,13 @@ fn turn_off() -> ! {
             thread::sleep(Duration::from_millis(5));
         }
     }
-    sync();
+    let saved = File::open("/").and_then(|disk| Ok(syncfs(&disk)?));
     let _ = mount_remount("/", MountFlags::RDONLY, c"");
-    // QEMU ends instead of starting it again.
-    let _ = reboot(RebootCommand::Restart);
+    if saved.is_ok() {
+        // QEMU ends instead of starting it again, which says that everything is saved.
+        let _ = reboot(RebootCommand::Restart);
+    }
+    // The host gives up on this machine soon, and tells its owner.
     loop {
         thread::park();
     }
