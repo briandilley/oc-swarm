@@ -2,12 +2,27 @@
 
 mod support;
 
-use std::{process::Stdio, time::Duration};
+use std::{collections::HashMap, process::Stdio, sync::Arc, time::Duration};
 
-use support::{Helper, IMAGE, PROXY, TestDocker, spec, tools};
-use swarm_protocol::v1::NetworkKind;
-use swarm_worker::backend::{Backend, Spec};
-use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command, task::JoinSet, time::sleep};
+use support::{Helper, IMAGE, PROXY, TestDocker, helpers, no_agents, spec, tools};
+use swarm_protocol::v1::{
+    Agent, Machine, Network, NetworkKind, Sandbox, Sandboxes, sandbox::Wanted,
+    sandbox_report::Status,
+};
+use swarm_worker::{
+    backend::{Backend, Spec},
+    docker::Docker,
+    keeper::Keeper,
+    network,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpListener,
+    process::Command,
+    sync::watch,
+    task::JoinSet,
+    time::{sleep, timeout},
+};
 
 const NORMAL: NetworkKind = NetworkKind::Normal;
 
@@ -259,4 +274,108 @@ async fn the_worker_finds_out_what_docker_can_do() {
     }
     let image = format!("swarm-check:{}", docker.host);
     assert_eq!(self::docker(&["images", "-q", &image]).await, "");
+}
+
+/// Waits until a sandbox is like this, and returns everything it was reported to be before.
+async fn wait_for(
+    keeper: &Keeper,
+    id: &str,
+    wanted: (Status, NetworkKind),
+) -> Vec<(Status, NetworkKind)> {
+    let mut reports = keeper.reports();
+    let mut before = Vec::new();
+    let wait = async {
+        loop {
+            {
+                let now = reports.borrow_and_update();
+                let report = now.reports.iter().find(|report| report.id == id);
+                let is = report.map(|report| (report.status(), report.network()));
+                if is == Some(wanted) {
+                    return;
+                }
+                before.extend(is);
+            }
+            reports.changed().await.unwrap();
+        }
+    };
+    let waited = timeout(Duration::from_secs(60), wait).await;
+    assert!(waited.is_ok(), "never {wanted:?}, but {before:?}");
+    before
+}
+
+#[tokio::test]
+async fn closing_a_machine_is_quick_and_opening_it_waits() {
+    let docker = TestDocker::new();
+    let backend: Arc<dyn Backend> = Arc::new(Docker::new(&docker.host, helpers()));
+    let backends = HashMap::from([("docker", backend)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, no_agents());
+    let (sandbox, daemon) = (spec(IMAGE), spec(IMAGE));
+    let want = |wanted: Wanted, network: NetworkKind| {
+        let describe = |spec: &Spec, agent| Sandbox {
+            id: spec.id.clone(),
+            owner_id: spec.owner.clone(),
+            machine_id: spec.machine.clone(),
+            wanted: wanted.into(),
+            backend: "docker".into(),
+            image: spec.image.clone(),
+            cpu_millis: spec.cpu_millis,
+            memory_mb: spec.memory_mb,
+            agent,
+            has_run: false,
+        };
+        keeper.want(Sandboxes {
+            sandboxes: vec![
+                describe(&sandbox, None),
+                describe(&daemon, Some(Agent::default())),
+            ],
+            machines: vec![Machine {
+                id: "linux".into(),
+                network: Some(Network {
+                    kind: network.into(),
+                    ..Default::default()
+                }),
+                limits: None,
+            }],
+            ..Default::default()
+        });
+    };
+    let id = &sandbox.id;
+    let none = NetworkKind::Unspecified;
+    // Without a choice, not even this starts.
+    want(Wanted::Running, none);
+    wait_for(&keeper, id, (Status::Failed, none)).await;
+    assert_eq!(address_of(id).await, "");
+
+    // Doesn't have to wait until failed things are tried again.
+    want(Wanted::Running, NORMAL);
+    let before = timeout(
+        Duration::from_secs(20),
+        wait_for(&keeper, id, (Status::Running, NORMAL)),
+    );
+    let before = before.await.unwrap();
+    // It may have it as soon as it starts, so nobody is told that it doesn't.
+    assert!(before.contains(&(Status::Preparing, NORMAL)), "{before:?}");
+    // Whoever holds logins stays closed.
+    wait_for(&keeper, &daemon.id, (Status::Running, PROXY)).await;
+    docker
+        .inside(id, "echo kept > file; sleep 1000 > /dev/null 2>&1 &")
+        .await;
+
+    want(Wanted::Running, PROXY);
+    let before = wait_for(&keeper, id, (Status::Running, PROXY)).await;
+    let still = before.iter().filter(|(_, network)| *network == NORMAL);
+    assert!(still.count() > 0, "{before:?}");
+    assert_eq!(docker.inside(id, "cat file; pgrep sleep").await, "kept");
+    docker.inside(id, "sleep 1000 > /dev/null 2>&1 &").await;
+
+    want(Wanted::Running, NORMAL);
+    sleep(Duration::from_secs(7)).await;
+    wait_for(&keeper, id, (Status::Running, PROXY)).await;
+    assert_ne!(docker.inside(id, "pgrep sleep").await, "");
+    want(Wanted::Stopped, NORMAL);
+    wait_for(&keeper, id, (Status::Stopped, none)).await;
+    want(Wanted::Running, NORMAL);
+    wait_for(&keeper, id, (Status::Running, NORMAL)).await;
+    assert_eq!(docker.inside(id, "cat file").await, "kept");
 }

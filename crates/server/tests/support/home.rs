@@ -125,6 +125,19 @@ impl Home {
         done(self.alex.patch(settings, change).await).await;
     }
 
+    /// Once the host has found out whether it can. For one with SWARM_TEST_NETWORK_CHECK=on.
+    pub async fn choose_normal_network(&self) {
+        let name = if on_qemu() { "qemu" } else { "docker" };
+        let can = |host: &Value| {
+            let mut backends = host["backends"].as_array().unwrap().iter();
+            let backend = backends.find(|one| one["name"] == name).unwrap();
+            backend["networks"] == json!(["proxy", "normal"])
+        };
+        self.alex.wait_for(&self.host, can).await;
+        let change = json!({ "network": { "network": "normal" } });
+        done(self.alex.patch(&self.settings, change).await).await;
+    }
+
     pub async fn create(&self, name: &str) -> String {
         let sandboxes = format!("{}/sandboxes", self.machine);
         let body = json!({ "name": name });
@@ -404,9 +417,13 @@ impl Drop for Home {
                 resume(&watcher);
             }
         }
-        let list = format!("docker ps -aq --filter label=swarm.host={}", id(&self.host));
+        let host = id(&self.host);
+        let list = format!("docker ps -aq --filter label=swarm.host={host}");
         std::process::Command::new("sh")
-            .args(["-c", &format!("sleep 0.2; {list} | xargs docker rm -f")])
+            .args([
+                "-c",
+                &format!("sleep 0.2; {list} | xargs docker rm -f; docker network rm swarm-{host}"),
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()

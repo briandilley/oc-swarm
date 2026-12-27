@@ -167,7 +167,7 @@ impl GitHub {
             .route("/user", get(user_for_gh))
             .route("/graphql", post(graphql))
             .with_state(shared.clone());
-        let (api, certificate) = git::serve(API, api, &mut service).await;
+        let (api, certificate) = git::serve(API, "127.0.0.1", api, &mut service).await;
         Self {
             address,
             names: format!("{NAME}={},{API}={api}", git.address),

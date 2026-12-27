@@ -11,7 +11,7 @@ use std::{
 use swarm_protocol::{
     GIT_AUTHOR, LOGINS, SANDBOX_CONNECTIONS, SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
     streams::{self, CantOpen, End, Opener, Stream},
-    v1::{Author, FromSandbox},
+    v1::{Author, FromSandbox, NetworkKind},
 };
 use tokio::{
     sync::{self, Semaphore, watch},
@@ -29,6 +29,8 @@ pub const NOT_RUNNING: &str = "This sandbox isn't running.";
 
 const NO_SERVER: &str =
     "This machine has no connection to the server right now. Try again shortly.";
+
+const NO_PROXY_HERE: &str = "This sandbox connects by itself, without a proxy.";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -53,6 +55,8 @@ pub struct Running {
     pub agent: bool,
     /// For commits in there.
     pub author: Option<Author>,
+    /// What it really has, which can still be another one than it should have.
+    pub network: NetworkKind,
 }
 
 /// Locked while connecting, so that each sandbox gets one connection.
@@ -170,6 +174,7 @@ impl Links {
             owner,
             backend,
             agent,
+            network: kind,
             ..
         } = to;
         let slot = {
@@ -200,7 +205,13 @@ impl Links {
                     let id = name.strip_suffix(agents::SUFFIX)?;
                     return Some(links.upgrade()?.open_for(id.into(), owner));
                 }
-                let links = (name == LOGINS).then(|| links.upgrade())??;
+                if name != LOGINS {
+                    // A sandbox with the normal network has no use for the proxy. Refused here,
+                    // before anyone looks up the name.
+                    let refused = kind != NetworkKind::Proxy;
+                    return refused.then(|| Box::pin(async { Err(NO_PROXY_HERE.into()) }) as _);
+                }
+                let links = links.upgrade()?;
                 Some(Box::pin(async move {
                     let place = questions.acquire_owned().await;
                     let mut stream = links.ask_server(&from).await?;

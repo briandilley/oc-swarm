@@ -332,6 +332,166 @@ async fn machines_from_before_keep_the_proxy() {
     assert!(home.alex.json(&new).await["network"].is_null());
 }
 
+/// The one that this run's sandboxes use.
+fn backend(host: &Value) -> &Value {
+    let name = if on_qemu() { "qemu" } else { "docker" };
+    let mut backends = host["backends"].as_array().unwrap().iter();
+    backends.find(|backend| backend["name"] == name).unwrap()
+}
+
+/// With a host that has found out whether it can.
+async fn home_with_the_normal_network() -> Home {
+    let home = Home::with(&[("SWARM_TEST_NETWORK_CHECK", "on")]).await;
+    wait_until_checked(&home).await;
+    home
+}
+
+/// Every worker checks it anew.
+async fn wait_until_checked(home: &Home) {
+    let can = |host: &Value| backend(host)["networks"] == json!(["proxy", "normal"]);
+    home.alex.wait_for(&home.host, can).await;
+}
+
+async fn choose_network(home: &Home, network: &str) {
+    let change = json!({ "network": { "network": network } });
+    done(home.alex.patch(&home.settings, change).await).await;
+}
+
+#[tokio::test]
+async fn a_switch_is_only_called_done_once_every_sandbox_followed() {
+    let mut home = home_with_the_normal_network().await;
+    choose_network(&home, "normal").await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    let seen = home.wait_until(&sandbox, "running").await;
+    assert_eq!(seen["network"], "normal");
+    // Neither variables nor a proxy, so programs find nothing to set up.
+    let variables = "echo kept > file; env | grep -ic _proxy || true";
+    assert_eq!(home.inside(&sandbox, variables).await, "0");
+
+    // Nobody knows what happens on a host that is offline.
+    home.kill_worker().await;
+    choose_network(&home, "proxy").await;
+    let machine = home.alex.json(&home.settings).await;
+    assert_eq!(machine["network"], "proxy");
+    assert_eq!(machine["stillNormal"], 1);
+    home.start_worker_again().await;
+    let followed = |machine: &Value| machine["stillNormal"] == 0;
+    home.alex.wait_for(&home.settings, followed).await;
+    let closed = |sandbox: &Value| sandbox["network"] == "proxy" && sandbox["state"] == "running";
+    home.riley.wait_for(&sandbox, closed).await;
+    let seen = "cat file; env | grep -ic _proxy";
+    assert_eq!(home.inside(&sandbox, seen).await, "kept\n6");
+
+    // Opening waits for the next start.
+    wait_until_checked(&home).await;
+    choose_network(&home, "normal").await;
+    let waits = |sandbox: &Value| sandbox["machineNetwork"] == "normal";
+    let seen = home.riley.wait_for(&sandbox, waits).await;
+    assert_eq!(seen["network"], "proxy");
+    for running in [false, true] {
+        let change = json!({ "running": running });
+        done(home.riley.patch(&sandbox, change).await).await;
+        let state = if running { "running" } else { "stopped" };
+        home.wait_until(&sandbox, state).await;
+    }
+    assert_eq!(home.riley.json(&sandbox).await["network"], "normal");
+    assert_eq!(home.inside(&sandbox, "cat file").await, "kept");
+
+    let events = audit(&home.alex).await;
+    let changes = events
+        .iter()
+        .filter(|event| event[1].contains("may connect"));
+    let changes: Vec<_> = changes.map(|event| event[3].as_str()).collect();
+    assert_eq!(changes[0], "Normal network. Was: Not chosen");
+    assert!(
+        changes[1].starts_with("Through the proxy (Only: "),
+        "{changes:?}"
+    );
+    assert!(
+        changes[1].ends_with("). Was: Normal network"),
+        "{changes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_keep_sandboxes_apart_is_refused() {
+    // Nobody has checked there.
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    if on_qemu() {
+        return;
+    }
+    let change = json!({ "network": { "network": "normal" } });
+    let reason = refused(
+        home.alex.patch(&home.settings, change).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let host = home.alex.json(&home.host).await;
+    assert_eq!(reason, backend(&host)["normalNetworkProblem"]);
+    assert!(reason.contains("keeps sandboxes apart"), "{reason}");
+    assert_eq!(home.alex.json(&home.settings).await["network"], "proxy");
+}
+
+/// Virtual machines end with their worker. Containers don't.
+#[tokio::test]
+async fn nothing_keeps_the_normal_network_without_a_worker() {
+    if on_qemu() {
+        return;
+    }
+    let mut home = home_with_the_normal_network().await;
+    let limit = json!({ "outageLimitSeconds": 10 });
+    done(home.alex.patch(&home.host, limit).await).await;
+    choose_network(&home, "normal").await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    // Learns about the limit with the next answer.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let container = home.container(&sandbox).await;
+    let runs = async || {
+        let format = "{{.State.Running}} {{len .NetworkSettings.Networks}}";
+        docker(&["inspect", "-f", format, &container]).await
+    };
+    home.worker.kill().await.unwrap();
+    let killed = Instant::now();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(runs().await, "true 1");
+    while runs().await != "false 0" {
+        assert!(killed.elapsed() < Duration::from_secs(30), "it still runs");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // As after any outage, its owner decides when it goes on.
+    home.start_worker_again().await;
+    let seen = home.wait_until(&sandbox, "stopped").await;
+    assert!(seen["network"].is_null());
+}
+
+/// The new one doesn't take anything over from the one before.
+#[tokio::test]
+async fn a_reset_sandbox_gets_the_network_that_is_chosen_now() {
+    let home = home_with_the_normal_network().await;
+    home.use_image(IMAGE).await;
+    let set_up = format!("{}/set-up", home.machine);
+    let made = done(home.riley.post(&set_up, Value::Null).await).await;
+    let mut sandbox = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    assert_eq!(
+        home.wait_until(&sandbox, "running").await["network"],
+        "proxy"
+    );
+    for (network, variables) in [("normal", "0"), ("proxy", "6")] {
+        choose_network(&home, network).await;
+        let reset = format!("{sandbox}/reset");
+        let new = done(home.riley.post(&reset, json!({ "sessions": [] })).await).await;
+        sandbox = format!("/sandboxes/{}", new["id"].as_str().unwrap());
+        let running = home.wait_until(&sandbox, "running").await;
+        assert_eq!(running["network"], network);
+        let count = "env | grep -ic _proxy || true";
+        assert_eq!(home.inside(&sandbox, count).await, variables);
+    }
+}
+
 #[tokio::test]
 async fn alex_chooses_where_sandboxes_may_connect() {
     let home = Home::new().await;
@@ -944,7 +1104,9 @@ async fn problems_are_explained() {
     let docker = json!({
         "name": "docker", "label": "Docker", "systems": ["linux"], "problem": "", "images": [],
         "containers": true, "warning": "", "leastMemoryMb": 64, "networks": ["proxy"],
-        "normalNetworkProblem": "", "normalNetworkWarning": "", "proxyOnlyImages": []
+        // Nobody has checked there.
+        "normalNetworkProblem": host_with["backends"][0]["normalNetworkProblem"],
+        "normalNetworkWarning": "", "proxyOnlyImages": []
     });
     assert_eq!(host_with["backends"][0], docker);
     // Also where it can't work, such as on a Mac, because it says why.

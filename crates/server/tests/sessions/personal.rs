@@ -68,6 +68,40 @@ async fn a_person_sets_up_a_machine_once() {
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
 
+/// The other tests with repositories do the same through the proxy.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_session_starts_from_a_repository_with_the_normal_network() {
+    // Docker's own network, because sandboxes can't reach what only this computer should.
+    let gateway = "{{range .IPAM.Config}}{{.Gateway}}{{end}}";
+    let address = docker(&["network", "inspect", "-f", gateway, "bridge"]).await;
+    let host = GitHost::at(&address).await;
+    host.commit("shop", "main", &[("page.txt", "Hello")]).await;
+    let place = Place::with("", &[("SWARM_TEST_NETWORK_CHECK", "on")]).await;
+    place.home.use_image(git::IMAGE).await;
+    place.home.choose_normal_network().await;
+    let sandbox = place.home.set_up_machine().await;
+    place.home.wait_until(&sandbox, "running").await;
+    // Stands in for a name server.
+    let known = format!(
+        "git config --global url.https://{0}/.insteadOf https://{1}/;
+         git config --global http.https://{0}/.sslVerify false",
+        host.address,
+        git::NAME
+    );
+    place.home.inside(&sandbox, &known).await;
+
+    let prompt = "write: new.txt x\nshell: cat page.txt; env | grep -ic _proxy\nsay: Done";
+    let shop = json!({ "repository": format!("https://{}/shop", git::NAME) });
+    let session = place.start_in(&sandbox, prompt, shop).await;
+    let entries = allowed_turn(&place, &session, 0).await;
+    let results = of(&entries, "result");
+    let said = results[1]["text"].as_str().unwrap();
+    assert!(said.contains("Hello0"), "{said}");
+    assert_eq!(place.changes(&session).await, json!(["new.txt"]));
+    assert_eq!(host.asked(), ["shop"]);
+}
+
 #[tokio::test]
 async fn sessions_have_their_own_copy_of_the_code_and_share_the_rest() {
     let (place, host) = Place::with_git().await;

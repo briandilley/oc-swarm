@@ -5,16 +5,16 @@ mod support;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use support::{Helper, TestDocker, TestSandboxes, helpers, no_agents, spec};
+use support::{Helper, PROXY, TestDocker, TestSandboxes, helpers, no_agents, spec};
 use swarm_protocol::v1::{
-    Agent, Machine, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
+    Agent, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
     sandbox_report::Status,
 };
 use swarm_worker::{
     backend::{About, Activity, Backend, Condition, Failure, Found, Io, Readiness, Spec},
     docker::Docker,
     keeper::{Backends, Keeper},
-    network::Network,
+    network,
 };
 use tokio::{
     sync::watch,
@@ -39,7 +39,11 @@ fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
         sandboxes: all.iter().map(describe).collect(),
         machines: vec![Machine {
             id: "linux".into(),
-            ..Default::default()
+            network: Some(Network {
+                kind: PROXY.into(),
+                ..Default::default()
+            }),
+            limits: None,
         }],
         ..Default::default()
     }
@@ -78,7 +82,7 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     let (lock, locked) = watch::channel(false);
     let keeper = Keeper::start(
         backends.clone(),
-        Network::new(100),
+        network::Network::new(100),
         locked.clone(),
         no_agents(),
     );
@@ -118,7 +122,7 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     // A worker that starts out locked doesn't need to hear from the server first.
     drop(keeper);
     lock.send_replace(true);
-    let _keeper = Keeper::start(backends, Network::new(100), locked, no_agents());
+    let _keeper = Keeper::start(backends, network::Network::new(100), locked, no_agents());
     wait_until_stopped(&first.id).await;
 }
 
@@ -247,7 +251,7 @@ impl Backend for Stuck {
 async fn an_unwanted_sandbox_is_not_finished() {
     let backends = HashMap::from([("stuck", Arc::new(Stuck) as Arc<dyn Backend>)]);
     let (_lock, unlocked) = watch::channel(false);
-    let keeper = Keeper::start(backends, Network::new(100), unlocked, no_agents());
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, no_agents());
     let sandbox = spec("any");
     for (wanted, status) in [
         (Wanted::Running, Status::Preparing),
@@ -269,7 +273,12 @@ async fn agents_use_containers_whatever_their_machine_uses() {
     wanted.sandboxes[0].agent = Some(Agent::default());
     let (_lock, unlocked) = watch::channel(false);
     let start = |backends: Backends| {
-        let keeper = Keeper::start(backends, Network::new(100), unlocked.clone(), no_agents());
+        let keeper = Keeper::start(
+            backends,
+            network::Network::new(100),
+            unlocked.clone(),
+            no_agents(),
+        );
         keeper.want(wanted.clone());
         keeper
     };

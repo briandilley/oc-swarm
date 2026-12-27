@@ -416,6 +416,11 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             problem: Some(format!("{} doesn't answer on this host.", about.label)),
             ..Default::default()
         });
+        let normal = state.normal_network;
+        let mut networks = vec![v1::NetworkKind::Proxy.into()];
+        if normal.problem.is_none() {
+            networks.push(v1::NetworkKind::Normal.into());
+        }
         all.push(v1::Backend {
             name: (*name).into(),
             label: about.label.into(),
@@ -425,8 +430,10 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             images: state.images,
             containers: about.containers,
             least_memory_mb: about.least_memory_mb,
-            networks: vec![v1::NetworkKind::Proxy.into()],
-            ..Default::default()
+            networks,
+            normal_network_problem: normal.problem.unwrap_or_default(),
+            normal_network_warning: normal.warning.unwrap_or_default(),
+            proxy_only_images: state.proxy_only_images,
         });
     }
     all.sort_by(|a, b| a.label.cmp(&b.label));

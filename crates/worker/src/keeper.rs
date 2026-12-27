@@ -42,6 +42,8 @@ const USUAL_STOP: Duration = Duration::from_secs(3);
 const STILL_SAVING: &str =
     "It is still saving its files. That can take a few minutes if there is much to save.";
 
+const NO_NETWORK_CHOSEN: &str = "An administrator hasn't chosen this machine's network yet.";
+
 /// Also true for machines whose sandboxes are made in another way.
 const NEEDS_CONTAINERS: &str =
     "This machine's host has to be able to run containers, because agents use one.";
@@ -194,8 +196,13 @@ struct State {
     status: Status,
     problem: String,
     /// What it was wanted to be when it failed, and when to try that again.
-    retry: Option<(Wanted, Instant)>,
+    retry: Option<(Goal, Instant)>,
+    /// What it has, or may have any moment because it is just starting.
+    network: NetworkKind,
 }
+
+/// What a sandbox should be, and how it should connect while it runs.
+type Goal = (Wanted, NetworkKind);
 
 /// What to do about one sandbox.
 enum Step {
@@ -374,10 +381,12 @@ impl Work {
         let Err(failure) = result else {
             return;
         };
-        let mut sandboxes = list.iter().flat_map(|list| &list.sandboxes);
-        let wanted = sandboxes.find(|sandbox| sandbox.id == id);
-        let wanted = wanted.map_or(Wanted::Unspecified, Sandbox::wanted);
-        self.fail(&id, failure.describe(), wanted);
+        let goal = list.as_ref().and_then(|list| {
+            let sandbox = list.sandboxes.iter().find(|sandbox| sandbox.id == id)?;
+            Some((sandbox.wanted(), network_for(sandbox, &networks(list))))
+        });
+        let nothing = (Wanted::Unspecified, NetworkKind::Unspecified);
+        self.fail(&id, failure.describe(), goal.unwrap_or(nothing));
     }
 
     /// Creating can take long, because of downloads. So don't finish it for a sandbox
@@ -403,11 +412,12 @@ impl Work {
         });
     }
 
-    fn fail(&mut self, id: &str, problem: String, wanted: Wanted) {
+    fn fail(&mut self, id: &str, problem: String, goal: Goal) {
         let state = State {
             status: Status::Failed,
             problem,
-            retry: Some((wanted, Instant::now() + RETRY_AFTER)),
+            retry: Some((goal, Instant::now() + RETRY_AFTER)),
+            network: self.network_now(id),
         };
         self.states.insert(id.into(), state);
     }
@@ -417,8 +427,20 @@ impl Work {
             status,
             problem: problem.into(),
             retry: None,
+            network: self.network_now(id),
         };
         self.states.insert(id.into(), state);
+    }
+
+    fn network_now(&self, id: &str) -> NetworkKind {
+        let state = self.states.get(id);
+        state.map_or(NetworkKind::Unspecified, |state| state.network)
+    }
+
+    fn set_network(&mut self, id: &str, network: NetworkKind) {
+        if let Some(state) = self.states.get_mut(id) {
+            state.network = network;
+        }
     }
 
     /// Compares what exists with what is wanted, and starts closing the gap.
@@ -447,7 +469,10 @@ impl Work {
         let mut budget = Budget::new(&wanted, &found, is_busy, &self.meter);
         let before = self.running.borrow().clone();
         let mut running = HashMap::new();
+        let networks = networks(&wanted);
         for sandbox in wanted.sandboxes {
+            let network = network_for(&sandbox, &networks);
+            let goal = (sandbox.wanted(), network);
             if let Some(job) = self.busy.get(&sandbox.id) {
                 if job.kind == Kind::Saves && job.since.elapsed() > USUAL_STOP {
                     self.set(&sandbox.id, Status::Preparing, STILL_SAVING);
@@ -462,7 +487,7 @@ impl Work {
                     if name != Some(sandbox.backend.as_str()) {
                         problem = format!("{NEEDS_CONTAINERS} {problem}");
                     }
-                    self.fail(&sandbox.id, problem, sandbox.wanted());
+                    self.fail(&sandbox.id, problem, goal);
                     // It may only be busy, so don't end what runs there.
                     if let Some(last) = before.get(&sandbox.id) {
                         running.insert(sandbox.id.clone(), last.clone());
@@ -478,22 +503,44 @@ impl Work {
                         Some(_) => NEEDS_CONTAINERS,
                         None => "This host's worker can't make this kind of sandbox.",
                     };
-                    self.fail(&sandbox.id, problem.into(), sandbox.wanted());
+                    self.fail(&sandbox.id, problem.into(), goal);
                     continue;
                 }
             };
             let found = found.iter().find(|found| found.id == sandbox.id);
-            let step = next_step(&sandbox, found);
+            let has = found.map_or(NetworkKind::Unspecified, |found| found.network);
+            let mut step = next_step(&sandbox, network, found);
+            // Docker's settings may have changed since it started.
+            if matches!(step, Step::Running(_))
+                && has == NetworkKind::Normal
+                && backend.refuses_normal_network().is_some()
+            {
+                step = Step::Stop;
+            }
             if let Step::Running(owner) = &step {
                 let found = Running {
                     owner: owner.clone(),
                     backend: backend.clone(),
                     agent: sandbox.agent.is_some(),
                     author: sandbox.author.clone(),
+                    network: has,
                 };
                 running.insert(sandbox.id.clone(), found);
             }
-            self.take(step, sandbox, found, backend, &mut budget);
+            let id = sandbox.id.clone();
+            let may_get = match step {
+                Step::Create { .. } | Step::Start => network,
+                _ => has,
+            };
+            self.take(step, sandbox, network, found, backend, &mut budget);
+            self.set_network(
+                &id,
+                if self.busy.contains_key(&id) {
+                    may_get
+                } else {
+                    has
+                },
+            );
         }
         self.running.send_replace(running);
         let before = std::mem::take(&mut self.kept);
@@ -565,21 +612,22 @@ impl Work {
         &mut self,
         step: Step,
         sandbox: Sandbox,
+        network: NetworkKind,
         found: Option<&Found>,
         backend: Arc<dyn Backend>,
         budget: &mut Budget,
     ) {
-        let (id, wanted) = (sandbox.id.clone(), sandbox.wanted());
+        let (id, goal) = (sandbox.id.clone(), (sandbox.wanted(), network));
         let problem = found.and_then(|found| found.problem).unwrap_or_default();
         match step {
             Step::None(status) => return self.set(&id, status, problem),
             Step::Running(_) => return self.set(&id, Status::Running, problem),
-            Step::Fail(problem) => return self.fail(&id, problem.into(), wanted),
+            Step::Fail(problem) => return self.fail(&id, problem.into(), goal),
             _ => {}
         }
         // Don't repeat something that just failed, unless something else is wanted now.
         let retry = self.states.get(&id).and_then(|state| state.retry);
-        if retry.is_some_and(|(failed, at)| failed == wanted && Instant::now() < at) {
+        if retry.is_some_and(|(failed, at)| failed == goal && Instant::now() < at) {
             return;
         }
         if let Step::Create { .. } | Step::Start = step {
@@ -587,7 +635,7 @@ impl Work {
                 Place::Taken => {}
                 Place::Wait => return self.set(&id, Status::Preparing, ""),
                 Place::Refused(problem) => {
-                    self.fail(&id, problem, wanted);
+                    self.fail(&id, problem, goal);
                     // It starts as soon as there is room.
                     if let Some(state) = self.states.get_mut(&id) {
                         state.retry = None;
@@ -620,11 +668,11 @@ impl Work {
                         },
                         cpu_millis: sandbox.cpu_millis,
                         memory_mb: sandbox.memory_mb,
-                        network: NetworkKind::Proxy,
+                        network,
                     };
                     backend.create(&spec).await
                 }
-                Step::Start => backend.start(&id, NetworkKind::Proxy).await,
+                Step::Start => backend.start(&id, network).await,
                 Step::Stop => backend.stop(&id).await,
                 Step::Delete => backend.delete(&id).await,
                 Step::None(_) | Step::Running(_) | Step::Fail(_) => Ok(()),
@@ -646,11 +694,7 @@ impl Work {
                 problem: state.problem.clone(),
                 usage: self.meter.latest(id),
                 refused: fits.map(|_| refused).unwrap_or_default(),
-                network: match state.status {
-                    Status::Running => NetworkKind::Proxy,
-                    _ => NetworkKind::Unspecified,
-                }
-                .into(),
+                network: state.network.into(),
             }
         };
         SandboxReports {
@@ -664,7 +708,28 @@ fn listing(backend: &str) -> String {
     format!("listing the sandboxes of {backend}")
 }
 
-fn next_step(sandbox: &Sandbox, found: Option<&Found>) -> Step {
+/// What each machine's administrator chose.
+fn networks(list: &Sandboxes) -> HashMap<String, NetworkKind> {
+    let chosen = list.machines.iter().map(|machine| {
+        let network = machine.network.as_ref();
+        let kind = network.map_or(NetworkKind::Unspecified, |network| network.kind());
+        (machine.id.clone(), kind)
+    });
+    chosen.collect()
+}
+
+/// Agent daemons hold logins, so they never get more than the proxy.
+fn network_for(sandbox: &Sandbox, networks: &HashMap<String, NetworkKind>) -> NetworkKind {
+    match sandbox.agent {
+        Some(_) => NetworkKind::Proxy,
+        None => {
+            let chosen = networks.get(&sandbox.machine_id).copied();
+            chosen.unwrap_or(NetworkKind::Unspecified)
+        }
+    }
+}
+
+fn next_step(sandbox: &Sandbox, network: NetworkKind, found: Option<&Found>) -> Step {
     // Checked here as well, so a mistake in the server can't mix people up.
     if found
         .is_some_and(|found| found.owner != sandbox.owner_id || found.machine != sandbox.machine_id)
@@ -678,10 +743,24 @@ fn next_step(sandbox: &Sandbox, found: Option<&Found>) -> Step {
         (_, None) if sandbox.has_run => {
             Step::Fail("This sandbox is gone from its host, along with its files. Delete it here.")
         }
+        (Wanted::Running, condition)
+            if network == NetworkKind::Unspecified && condition != Some(Condition::Running) =>
+        {
+            Step::Fail(NO_NETWORK_CHOSEN)
+        }
         (Wanted::Running, None) => Step::Create { replace: false },
         (Wanted::Running, Some(Condition::Incomplete)) => Step::Create { replace: true },
         // Starting waits until it has saved its files.
         (Wanted::Running, Some(Condition::Stopped | Condition::Stopping)) => Step::Start,
+        // Closing doesn't wait. It starts again at the next look. Opening waits until someone
+        // stops it, because that would end what runs in it.
+        (Wanted::Running, Some(Condition::Running))
+            if network == NetworkKind::Unspecified
+                || network != NetworkKind::Normal
+                    && found.is_some_and(|found| found.network == NetworkKind::Normal) =>
+        {
+            Step::Stop
+        }
         (Wanted::Running, Some(Condition::Running)) => {
             Step::Running(found.map(|found| found.owner.clone()).unwrap_or_default())
         }

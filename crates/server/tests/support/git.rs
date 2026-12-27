@@ -51,15 +51,20 @@ struct Shared {
 
 impl GitHost {
     pub async fn new() -> Self {
-        Self::named(NAME, None).await
+        Self::at("127.0.0.1").await
+    }
+
+    /// Listens on one of this computer's addresses.
+    pub async fn at(address: &str) -> Self {
+        Self::named(NAME, address, None).await
     }
 
     /// Only lets those in, and lets them change its repositories.
     pub async fn private(name: &str, accepts: Accepts) -> Self {
-        Self::named(name, Some(accepts)).await
+        Self::named(name, "127.0.0.1", Some(accepts)).await
     }
 
-    async fn named(name: &str, accepts: Option<Accepts>) -> Self {
+    async fn named(name: &str, address: &str, accepts: Option<Accepts>) -> Self {
         make_image("git", IMAGE).await;
         let shared = Shared {
             folder: Arc::new(tempfile::tempdir().unwrap()),
@@ -71,7 +76,7 @@ impl GitHost {
         };
         let app = Router::new().fallback(answer).with_state(shared.clone());
         let mut service = JoinSet::new();
-        let (address, _) = serve(name, app, &mut service).await;
+        let (address, _) = serve(name, address, app, &mut service).await;
         Self {
             address,
             shared,
@@ -129,11 +134,16 @@ impl GitHost {
 }
 
 /// Answers under a name over HTTPS. Returns where, and the certificate.
-pub async fn serve(name: &str, app: Router, service: &mut JoinSet<()>) -> (String, String) {
+pub async fn serve(
+    name: &str,
+    address: &str,
+    app: Router,
+    service: &mut JoinSet<()>,
+) -> (String, String) {
     let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
     let (certificate, key) = (made.cert.pem(), made.signing_key.serialize_pem());
     let tls = RustlsConfig::from_pem(certificate.clone().into(), key.into());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind((address, 0)).await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let listener = listener.into_std().unwrap();
     let server = axum_server::from_tcp_rustls(listener, tls.await.unwrap()).unwrap();
