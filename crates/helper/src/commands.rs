@@ -148,7 +148,8 @@ pub async fn run(
 }
 
 pub fn start_in(folder: &str) -> Result<PathBuf, Stop> {
-    let folder = Path::new(WORKSPACE).join(folder);
+    // Without a slash at the end, because people see this.
+    let folder: PathBuf = Path::new(WORKSPACE).join(folder).components().collect();
     let found =
         fs::metadata(&folder).map_err(|error| explain(&error, &folder.to_string_lossy()))?;
     if !found.is_dir() {

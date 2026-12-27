@@ -5,6 +5,7 @@ pub mod address;
 pub mod archive;
 pub mod capacity;
 pub mod fingerprint;
+pub mod shares;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.

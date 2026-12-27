@@ -29,6 +29,7 @@ use rustix::{
     termios::{Winsize, tcsetwinsize},
 };
 use swarm_protocol::{
+    shares::Shares,
     streams::{self, Stream},
     v1::{
         EndTerminals, ShowTerminal, StartTerminal, Terminal as Listed, TerminalBusy, TerminalInput,
@@ -61,8 +62,6 @@ const MOST_AHEAD: u64 = 256 * 1024;
 /// How much typing may wait for a program that doesn't read it.
 const MOST_WAITING: usize = 1024 * 1024;
 const PART: usize = 32 * 1024;
-/// Endless output leaves the processor to other programs, even while nobody looks.
-const BYTES_PER_SECOND: f64 = 2_000_000.0;
 /// A page that shows nothing of what it got for this long is gone.
 const SILENCE: Duration = Duration::from_secs(15);
 /// A terminal that no person used for this long ends.
@@ -73,6 +72,8 @@ const GONE: &str =
     "This terminal isn't running any more. The sandbox or its host may have restarted.";
 
 static ALL: Mutex<Vec<Arc<Terminal>>> = Mutex::new(Vec::new());
+/// Endless output leaves the processor and the connection to others, even while nobody looks.
+static SHARES: Mutex<Shares<String>> = Mutex::new(Shares::new());
 
 struct Terminal {
     id: String,
@@ -316,9 +317,7 @@ impl Terminal {
                     let Ok(mut ready) = ready else { continue };
                     match ready.try_io(|screen| read_all(screen.get_ref(), &mut buffer)) {
                         Ok(Ok(length @ 1..)) => {
-                            #[allow(clippy::cast_precision_loss, reason = "it is small")]
-                            let takes = length as f64 / BYTES_PER_SECOND;
-                            read_after = now + Duration::from_secs_f64(takes);
+                            read_after = lock(&SHARES).after(&self.id, length, now.into()).into();
                             lock(&self.state).add(&buffer[..length], now);
                             self.changed.send_replace(());
                         }
