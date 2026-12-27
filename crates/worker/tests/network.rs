@@ -4,18 +4,13 @@
 
 mod support;
 
-use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
+use std::{net::IpAddr, time::Duration};
 
-use support::{Helper, IMAGE, TestDocker, no_agents, spec};
+use support::{Helper, TestSandboxes, no_agents};
 use swarm_protocol::v1::{
     Machine, Network as Policy, Refused, Sandbox, Sandboxes, sandbox::Wanted,
 };
-use swarm_worker::{
-    backend::{Backend, Spec},
-    docker::Docker,
-    keeper::Keeper,
-    network::Network,
-};
+use swarm_worker::{backend::Spec, keeper::Keeper, network::Network};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -44,7 +39,7 @@ async fn mirror() -> (u16, JoinSet<()>) {
 }
 
 struct Home {
-    docker: TestDocker,
+    sandboxes: TestSandboxes,
     keeper: Keeper,
     /// Never locked.
     _lock: watch::Sender<bool>,
@@ -53,20 +48,17 @@ struct Home {
 
 impl Home {
     async fn new(may_reach: fn(IpAddr) -> bool) -> Self {
-        let docker = TestDocker::new();
-        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
-        let backend = Docker::new(&docker.host, vec![helpers.into()]);
-        let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
+        let sandboxes = TestSandboxes::new();
         let (lock, unlocked) = watch::channel(false);
         let keeper = Keeper::start(
-            backends,
+            sandboxes.all(),
             Network::with_rule(100, may_reach),
             unlocked,
             no_agents(),
         );
-        let sandbox = spec(IMAGE);
+        let sandbox = sandboxes.spec();
         Self {
-            docker,
+            sandboxes,
             keeper,
             _lock: lock,
             sandbox,
@@ -80,8 +72,8 @@ impl Home {
             machine_id: self.sandbox.machine.clone(),
             wanted: Wanted::Running.into(),
             has_run: false,
-            backend: "docker".into(),
-            image: IMAGE.into(),
+            backend: self.sandboxes.name.into(),
+            image: self.sandbox.image.clone(),
             cpu_millis: self.sandbox.cpu_millis,
             memory_mb: self.sandbox.memory_mb,
             agent: None,
@@ -185,9 +177,7 @@ async fn sandboxes_reach_only_what_is_approved() {
     );
 
     // It works again after the helper crashes.
-    home.docker
-        .inside(&home.sandbox.id, "pkill -9 -f '[h]elper serve'")
-        .await;
+    home.sandboxes.crash_helpers(&home.sandbox.id).await;
     assert!(
         home.run(&format!("sleep 2; {}", tunnel(&site)))
             .await

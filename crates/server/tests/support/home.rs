@@ -150,6 +150,97 @@ impl Home {
         output.trim().to_owned()
     }
 
+    /// Whether anything of a sandbox is on the host.
+    pub async fn exists(&self, sandbox: &str) -> bool {
+        if on_qemu() {
+            self.machine_files(sandbox).exists()
+        } else {
+            !self.container(sandbox).await.is_empty()
+        }
+    }
+
+    /// Asks the host itself, whatever the worker says.
+    pub async fn is_running(&self, sandbox: &str) -> bool {
+        if on_qemu() {
+            !self.machines(sandbox).is_empty()
+        } else {
+            let label = format!("label=swarm.sandbox={}", id(sandbox));
+            !docker(&["ps", "-q", "--filter", &label]).await.is_empty()
+        }
+    }
+
+    pub async fn wait_until_ended(&self, sandbox: &str) {
+        let ended = async {
+            while self.is_running(sandbox).await {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let ended = timeout(Duration::from_secs(20), ended).await;
+        assert!(ended.is_ok(), "{sandbox} is still running");
+    }
+
+    /// Waits until nothing of a sandbox is left on the host.
+    pub async fn wait_until_removed(&self, sandbox: &str) {
+        let removed = async {
+            while self.exists(sandbox).await {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let removed = timeout(Duration::from_secs(20), removed).await;
+        assert!(removed.is_ok(), "{sandbox} is still there");
+    }
+
+    /// Ends a sandbox while its worker is away, for example by restarting Docker.
+    /// Virtual machines do that by themselves.
+    pub async fn stop_without_worker(&self, sandbox: &str) {
+        if !on_qemu() {
+            docker(&["stop", "-t", "1", &self.container(sandbox).await]).await;
+        }
+        self.wait_until_ended(sandbox).await;
+    }
+
+    /// Deletes a running sandbox without asking its worker.
+    pub async fn lose_sandbox(&self, sandbox: &str) {
+        if on_qemu() {
+            self.kill_sandbox(sandbox).await;
+            fs::remove_dir_all(self.machine_files(sandbox)).unwrap();
+        } else {
+            docker(&["rm", "-f", &self.container(sandbox).await]).await;
+        }
+    }
+
+    /// Leaves a sandbox on the host that the server doesn't know, and returns its path.
+    pub async fn add_unknown_sandbox(&self) -> String {
+        let unknown = "/sandboxes/00000000-0000-4000-8000-000000000001";
+        if on_qemu() {
+            let folder = self.machine_files(unknown);
+            fs::create_dir(&folder).unwrap();
+            let about =
+                json!({ "owner": "x", "machine": "x", "cpu_millis": 500, "memory_mb": 192 });
+            fs::write(folder.join("about.json"), about.to_string()).unwrap();
+        } else {
+            let label = |name: &str, value: &str| format!("--label=swarm.{name}={value}");
+            let (host, sandbox) = (label("host", id(&self.host)), label("sandbox", id(unknown)));
+            let (owner, machine) = (label("owner", "x"), label("machine", "x"));
+            docker(&["create", &host, &sandbox, &owner, &machine, "alpine:3.20"]).await;
+        }
+        assert!(self.exists(unknown).await);
+        unknown.into()
+    }
+
+    /// Ends every helper that serves a sandbox, but nothing else.
+    pub async fn crash_helpers(&self, sandbox: &str) {
+        let crash = "kill -9 $(pgrep -f '[h]elper serve')";
+        if on_qemu() {
+            // Nothing else leads there, so this ends too.
+            let mut command = Running::start(&self.riley, sandbox, crash).await;
+            assert_eq!(command.next().await.unwrap().0, "problem");
+        } else {
+            let container = self.container(sandbox).await;
+            docker(&["exec", &container, "sh", "-c", crash]).await;
+        }
+    }
+
     /// Ends a sandbox the way a power cut does.
     pub async fn kill_sandbox(&self, sandbox: &str) {
         if on_qemu() {

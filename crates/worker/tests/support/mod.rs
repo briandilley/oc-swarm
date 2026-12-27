@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "each test program uses only a part")]
 
 use std::{
+    collections::HashMap,
     fs::{self, File},
     path::PathBuf,
     process::Stdio,
@@ -37,6 +38,11 @@ pub fn spec(image: &str) -> Spec {
     }
 }
 
+/// Where `./check` puts the programs that go into every sandbox.
+pub fn helpers() -> Vec<PathBuf> {
+    vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox").into()]
+}
+
 /// For tests without agent daemons.
 pub fn no_agents() -> Program {
     Program {
@@ -58,8 +64,7 @@ pub struct TestDocker {
 impl TestDocker {
     pub fn new() -> Self {
         let host = format!("test-{}", Uuid::new_v4());
-        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
-        let backend = Docker::new(&host, vec![helpers.into()]);
+        let backend = Docker::new(&host, helpers());
         Self { host, backend }
     }
 
@@ -114,9 +119,8 @@ impl TestQemu {
     }
 
     pub fn with(host: &str, folder: PathBuf) -> Self {
-        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
         let worker = env!("CARGO_BIN_EXE_swarm-worker");
-        let backend = Qemu::new(folder.clone(), host, worker.into(), vec![helpers.into()]);
+        let backend = Qemu::new(folder.clone(), host, worker.into(), helpers());
         Self {
             host: host.into(),
             folder,
@@ -135,6 +139,92 @@ impl Drop for TestQemu {
     fn drop(&mut self) {
         // Its machines may still be ending, and only need what they have open.
         let _ = fs::remove_dir_all(self.folder.join("sandboxes").join(&self.host));
+    }
+}
+
+/// Whether a test that works with both uses virtual machines instead of containers.
+pub fn on_qemu() -> bool {
+    match std::env::var("SWARM_TEST_BACKEND").as_deref() {
+        Err(_) | Ok("docker") => false,
+        Ok("qemu") => true,
+        Ok(other) => panic!("there are no tests for {other}"),
+    }
+}
+
+/// Containers or virtual machines, for a host that only this test uses.
+pub struct TestSandboxes {
+    pub name: &'static str,
+    image: &'static str,
+    pub backend: Arc<dyn Backend>,
+    owner: Owner,
+}
+
+/// Cleans up in the end.
+enum Owner {
+    Docker(TestDocker),
+    Qemu(TestQemu),
+}
+
+impl TestSandboxes {
+    pub fn new() -> Self {
+        if on_qemu() {
+            let qemu = TestQemu::new();
+            let worker = env!("CARGO_BIN_EXE_swarm-worker");
+            let backend = Qemu::new(qemu.folder.clone(), &qemu.host, worker.into(), helpers());
+            Self {
+                name: "qemu",
+                image: image::NAME,
+                backend: Arc::new(backend),
+                owner: Owner::Qemu(qemu),
+            }
+        } else {
+            let docker = TestDocker::new();
+            Self {
+                name: "docker",
+                image: IMAGE,
+                backend: Arc::new(Docker::new(&docker.host, helpers())),
+                owner: Owner::Docker(docker),
+            }
+        }
+    }
+
+    pub fn spec(&self) -> Spec {
+        let mut spec = spec(self.image);
+        if on_qemu() {
+            // Linux itself needs a part of it.
+            spec.memory_mb += 128;
+        }
+        spec
+    }
+
+    pub fn all(&self) -> HashMap<&'static str, Arc<dyn Backend>> {
+        HashMap::from([(self.name, self.backend.clone())])
+    }
+
+    /// Runs a command in a sandbox, apart from the connection that a test uses.
+    pub async fn inside(&self, id: &str, script: &str) -> String {
+        match &self.owner {
+            Owner::Docker(docker) => docker.inside(id, script).await,
+            // Nothing else leads there.
+            Owner::Qemu(_) => {
+                let helper = Helper::connect(&*self.backend, id).await;
+                let (stdout, stderr, _) = helper.shell(script).await;
+                (stdout + &stderr).trim().to_owned()
+            }
+        }
+    }
+
+    /// Ends every helper that serves this sandbox.
+    pub async fn crash_helpers(&self, id: &str) {
+        let crash = "pkill -9 -f '[h]elper serve'";
+        match &self.owner {
+            Owner::Docker(docker) => drop(docker.inside(id, crash).await),
+            Owner::Qemu(_) => {
+                let helper = Helper::connect(&*self.backend, id).await;
+                // It ends itself too.
+                assert_eq!(reply(&mut helper.start(crash).await).await, None);
+            }
+        }
     }
 }
 

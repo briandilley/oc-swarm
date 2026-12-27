@@ -60,8 +60,12 @@ elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
 else
   cargo test -p swarm-worker --test backends --test qemu --locked -- --ignored
   cargo test -p swarm-server --test virtual_machines --locked -- --ignored
-  # Agents have to work the same way there, so these are the tests from above.
-  SWARM_TEST_BACKEND=qemu cargo test -p swarm-server --test sessions --locked -- --include-ignored
+  # Sandboxes and agents have to work the same way there, so these are tests from above.
+  # Only those for agent daemons are left out, because daemons always use containers.
+  SWARM_TEST_BACKEND=qemu cargo test -p swarm-worker \
+    --test helper --test network --test keeper --locked
+  SWARM_TEST_BACKEND=qemu cargo test -p swarm-server \
+    --test sandboxes --test sessions --locked -- --include-ignored
 fi
 
 docker exec "$postgres" createdb -U postgres pages

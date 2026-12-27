@@ -65,8 +65,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     let docker = TestDocker::new();
     let folder = tempfile::tempdir().unwrap();
     fs::write(folder.path().join("agent-daemon.mjs"), PROGRAM).unwrap();
-    let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
-    let backend = Docker::new(&docker.host, vec![helpers.into()]);
+    let backend = Docker::new(&docker.host, support::helpers());
     let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
     let (_lock, unlocked) = watch::channel(false);
     let program = Program {

@@ -5,7 +5,7 @@ mod support;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use support::{Helper, IMAGE, TestDocker, no_agents, spec};
+use support::{Helper, TestDocker, TestSandboxes, helpers, no_agents, spec};
 use swarm_protocol::v1::{
     Agent, Machine, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
 };
@@ -20,14 +20,14 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-fn list(all: &[(&Spec, Wanted)]) -> Sandboxes {
+fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
     let describe = |(spec, wanted): &(&Spec, Wanted)| Sandbox {
         id: spec.id.clone(),
         owner_id: spec.owner.clone(),
         machine_id: spec.machine.clone(),
         wanted: (*wanted).into(),
         has_run: false,
-        backend: "docker".into(),
+        backend: backend.into(),
         image: spec.image.clone(),
         cpu_millis: spec.cpu_millis,
         memory_mb: spec.memory_mb,
@@ -56,12 +56,10 @@ async fn wait_for(keeper: &Keeper, id: &str, status: Status) {
 
 #[tokio::test]
 async fn a_locked_host_stops_everything_until_the_server_answers() {
-    let docker = TestDocker::new();
-    let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
-    let backend = Arc::new(Docker::new(&docker.host, vec![helpers.into()]));
-    let backends = HashMap::from([("docker", backend.clone() as Arc<dyn Backend>)]);
+    let sandboxes = TestSandboxes::new();
+    let backends = sandboxes.all();
     let conditions = async || {
-        let all = backend.list().await.unwrap().into_iter();
+        let all = sandboxes.backend.list().await.unwrap().into_iter();
         all.map(|found| (found.id, found.condition))
             .collect::<HashMap<_, _>>()
     };
@@ -74,7 +72,8 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
         }
         panic!("still running");
     };
-    let (first, second) = (spec(IMAGE), spec(IMAGE));
+    let (first, second) = (sandboxes.spec(), sandboxes.spec());
+    let list = |all: &[(&Spec, Wanted)]| list(sandboxes.name, all);
     let (lock, locked) = watch::channel(false);
     let keeper = Keeper::start(
         backends.clone(),
@@ -174,17 +173,17 @@ impl Backend for Stuck {
 
 #[tokio::test]
 async fn an_unwanted_sandbox_is_not_finished() {
-    let backends = HashMap::from([("docker", Arc::new(Stuck) as Arc<dyn Backend>)]);
+    let backends = HashMap::from([("stuck", Arc::new(Stuck) as Arc<dyn Backend>)]);
     let (_lock, unlocked) = watch::channel(false);
     let keeper = Keeper::start(backends, Network::new(100), unlocked, no_agents());
-    let sandbox = spec(IMAGE);
+    let sandbox = spec("any");
     for (wanted, status) in [
         (Wanted::Running, Status::Preparing),
         (Wanted::Stopped, Status::Stopped),
         (Wanted::Running, Status::Preparing),
         (Wanted::Deleted, Status::Gone),
     ] {
-        keeper.want(list(&[(&sandbox, wanted)]));
+        keeper.want(list("stuck", &[(&sandbox, wanted)]));
         wait_for(&keeper, &sandbox.id, status).await;
     }
 }
@@ -192,11 +191,9 @@ async fn an_unwanted_sandbox_is_not_finished() {
 #[tokio::test]
 async fn agents_use_containers_whatever_their_machine_uses() {
     let docker = TestDocker::new();
-    let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
-    let containers = Arc::new(Docker::new(&docker.host, vec![helpers.into()]));
+    let containers = Arc::new(Docker::new(&docker.host, helpers()));
     let agent = spec("");
-    let mut wanted = list(&[(&agent, Wanted::Running)]);
-    wanted.sandboxes[0].backend = "machines".into();
+    let mut wanted = list("machines", &[(&agent, Wanted::Running)]);
     wanted.sandboxes[0].agent = Some(Agent::default());
     let (_lock, unlocked) = watch::channel(false);
     let start = |backends: Backends| {

@@ -2,10 +2,10 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{panic::AssertUnwindSafe, path::Path, time::Duration};
 
-use futures_util::future::join_all;
-use support::{Helper, IMAGE, TestDocker, reply, spec};
+use futures_util::{FutureExt, future::join_all};
+use support::{Helper, TestDocker, TestQemu, TestSandboxes, on_qemu, prepare, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
@@ -20,33 +20,39 @@ use tokio::{
 };
 
 struct Sandbox {
-    docker: TestDocker,
+    sandboxes: TestSandboxes,
     id: String,
     helper: Helper,
 }
 
 impl Sandbox {
     async fn new() -> Self {
-        let docker = TestDocker::new();
-        let sandbox = spec(IMAGE);
-        docker.backend.create(&sandbox).await.unwrap();
-        let helper = Helper::connect(&docker.backend, &sandbox.id).await;
+        let sandboxes = TestSandboxes::new();
+        let sandbox = sandboxes.spec();
+        sandboxes.backend.create(&sandbox).await.unwrap();
+        let helper = Helper::connect(&*sandboxes.backend, &sandbox.id).await;
         Self {
-            docker,
+            sandboxes,
             id: sandbox.id,
             helper,
         }
     }
 
     async fn inside(&self, script: &str) -> String {
-        self.docker.inside(&self.id, script).await
+        self.sandboxes.inside(&self.id, script).await
+    }
+
+    async fn crash_helpers(&self) {
+        self.sandboxes.crash_helpers(&self.id).await;
     }
 
     /// Waits until nothing runs except the helper itself.
     async fn wait_until_quiet(&self) {
         let started = Instant::now();
         loop {
-            let list = "ps -o pid,args | grep -v 'PID\\|helper init\\|helper serve\\|ps -o\\|grep'";
+            // Linux lists parts of itself in brackets if it only runs this sandbox.
+            let list = "ps -o pid,args | grep -vE \
+                        'PID|helper (init|machine|serve)|ps -o|grep|[0-9] \\['";
             let running = self.inside(list).await;
             if running.is_empty() {
                 return;
@@ -244,10 +250,10 @@ async fn ending_a_group_ends_what_its_commands_left_running() {
     assert_eq!(sleeping().await, all);
 
     // Also by another helper, such as after the worker restarted.
-    sandbox.inside("pkill -9 -f '[h]elper serve'").await;
+    sandbox.crash_helpers().await;
     assert!(sandbox.helper.has_ended().await);
     assert_eq!(sleeping().await, all);
-    let helper = Helper::connect(&sandbox.docker.backend, &sandbox.id).await;
+    let helper = Helper::connect(&*sandbox.sandboxes.backend, &sandbox.id).await;
     let groups = ["mine", "missing", ""].map(String::from).into();
     let mut stream = helper.ask(Request::End(End { groups })).await;
     assert!(matches!(reply(&mut stream).await, Some(Body::Done(_))));
@@ -259,20 +265,21 @@ async fn losing_the_helper_ends_its_commands_only() {
     let sandbox = Sandbox::new().await;
     let mut command = sandbox.helper.start("echo ready; sleep 1000").await;
     reply(&mut command).await;
-    sandbox.inside("pkill -9 -f '[h]elper serve'").await;
+    sandbox.crash_helpers().await;
     assert_eq!(reply(&mut command).await, None);
     assert!(sandbox.helper.has_ended().await);
     sandbox.wait_until_quiet().await;
 
     // The same happens if the worker leaves.
-    let helper = Helper::connect(&sandbox.docker.backend, &sandbox.id).await;
+    let helper = Helper::connect(&*sandbox.sandboxes.backend, &sandbox.id).await;
     let mut command = helper.start("echo again; sleep 1000").await;
     let again = Some(Body::Stdout("again\n".into()));
     assert_eq!(reply(&mut command).await, again);
     drop((command, helper));
     sandbox.wait_until_quiet().await;
     let left = sandbox.inside("pgrep -f '[h]elper serve' | wc -l").await;
-    assert_eq!(left, "0");
+    // The question itself needs one in a virtual machine.
+    assert_eq!(left, if on_qemu() { "1" } else { "0" });
 }
 
 #[tokio::test]
@@ -440,32 +447,41 @@ async fn finds_out_where_a_path_really_leads() {
 #[tokio::test]
 async fn works_in_an_image_with_nothing_in_it() {
     // The helper is the only program there.
+    if on_qemu() {
+        let state = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"));
+        let state = state.unwrap();
+        let files = state.path().join("files.tar");
+        std::fs::write(&files, [0; 1024]).unwrap();
+        let (state, files) = (state.path().to_str().unwrap(), files.to_str().unwrap());
+        prepare(&["--state-dir", state, "--name", "empty", "--files", files]);
+        let qemu = TestQemu::with("test", Path::new(state).join("qemu"));
+        return works_without_programs(&qemu.backend, "empty").await;
+    }
     let docker = TestDocker::new();
     let image = format!("swarm-test-empty:{}", docker.host);
-    let made = std::process::Command::new("sh")
-        .args([
-            "-c",
-            &format!("tar cf - -T /dev/null | docker import - {image}"),
-        ])
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
-    let sandbox = spec(&image);
-    let created = docker.backend.create(&sandbox).await;
-    let result = async {
-        let helper = Helper::connect(&docker.backend, &sandbox.id).await;
-        let mut stream = helper.ask(write("notes")).await;
-        send_part(&mut stream, b"hello", true).await;
-        let written = reply(&mut stream).await;
-        (written, helper.shell("echo").await)
+    let run = |script: String| {
+        let done = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output();
+        let done = done.unwrap();
+        assert!(done.status.success(), "{done:?}");
     };
-    let (written, (_, errors, code)) = result.await;
-    docker.backend.delete(&sandbox.id).await.unwrap();
-    std::process::Command::new("docker")
-        .args(["rmi", &image])
-        .output()
-        .unwrap();
-    created.unwrap();
+    run(format!("tar cf - -T /dev/null | docker import - {image}"));
+    let works = AssertUnwindSafe(works_without_programs(&docker.backend, &image));
+    let works = works.catch_unwind().await;
+    run(format!("docker rmi {image}"));
+    works.unwrap();
+}
+
+async fn works_without_programs(backend: &dyn Backend, image: &str) {
+    let sandbox = spec(image);
+    backend.create(&sandbox).await.unwrap();
+    let helper = Helper::connect(backend, &sandbox.id).await;
+    let mut stream = helper.ask(write("notes")).await;
+    send_part(&mut stream, b"hello", true).await;
+    let written = reply(&mut stream).await;
+    let (_, errors, code) = helper.shell("echo").await;
+    backend.delete(&sandbox.id).await.unwrap();
     assert!(matches!(written, Some(Body::Done(_))));
     assert_eq!((errors.as_str(), code), ("sh: not found\n", 127));
 }

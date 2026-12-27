@@ -1,4 +1,5 @@
-//! The server, a real worker and real Docker together.
+//! The server, a real worker and real sandboxes together: containers, or virtual machines
+//! with `SWARM_TEST_BACKEND=qemu`.
 
 mod support;
 
@@ -8,6 +9,7 @@ use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
+    backend::{on_qemu, sandboxes},
     browser::{add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
     home::{Home, docker, id},
@@ -32,8 +34,8 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
     assert!(riley.json(&home.machine).await["unavailable"].is_null());
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
-    let container = home.container(&sandbox).await;
-    assert!(!container.is_empty());
+    assert!(home.exists(&sandbox).await);
+    home.inside(&sandbox, "echo kept > file").await;
 
     // Alex runs the server, but the sandbox is Riley's.
     refused(alex.get(&list).await, StatusCode::NOT_FOUND).await;
@@ -52,11 +54,11 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
     home.wait_until(&sandbox, "stopped").await;
     done(riley.patch(&sandbox, json!({ "running": true })).await).await;
     home.wait_until(&sandbox, "running").await;
-    assert_eq!(home.container(&sandbox).await, container);
+    assert_eq!(home.inside(&sandbox, "cat file").await, "kept");
 
     done(riley.delete(&sandbox).await).await;
     home.wait_until_gone(&sandbox).await;
-    assert_eq!(home.container(&sandbox).await, "");
+    assert!(!home.exists(&sandbox).await);
 
     done(
         alex.patch(&home.settings, json!({ "draining": true }))
@@ -73,10 +75,16 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
         .map(|event| event.each_ref().map(String::as_str))
         .collect();
     let machine = "Machine Linux containers";
-    let settings = "Docker, alpine:3.20, 0.5 CPU, 128 MB. Was Off";
+    let chosen = sandboxes(IMAGE).await;
+    let label = if on_qemu() { "QEMU" } else { "Docker" };
+    let image = chosen["image"].as_str().unwrap();
+    let settings = format!(
+        "{label}, {image}, 0.5 CPU, {} MB. Was Off",
+        chosen["memoryMb"]
+    );
     let changed = "Changed how a machine runs sandboxes";
     let expected = [
-        ["alex", changed, "Linux containers", settings],
+        ["alex", changed, "Linux containers", &settings],
         ["riley", "Created a sandbox", "", machine],
         ["riley", "Deleted a sandbox", "", machine],
     ];
@@ -91,14 +99,14 @@ async fn usage_is_shown_for_each_sandbox_and_machine() {
     let busy = home.create("Busy").await;
     home.wait_until(&idle, "running").await;
     home.wait_until(&busy, "running").await;
-    let container = home.container(&busy).await;
-    docker(&["exec", "-d", &container, "sh", "-c", "yes > /dev/null"]).await;
+    home.inside(&busy, "yes > /dev/null 2>&1 &").await;
 
     // It wants a whole processor and may have half.
     let working = |sandbox: &Value| sandbox["usage"]["cpuMillis"].as_u64() > Some(300);
     let seen = home.riley.wait_for(&busy, working).await;
     assert!(seen["usage"]["cpuMillis"].as_u64().unwrap() < 700);
-    assert!(seen["usage"]["memoryBytes"].as_u64().unwrap() < 128 << 20);
+    let most = sandboxes(IMAGE).await["memoryMb"].as_u64().unwrap() << 20;
+    assert!(seen["usage"]["memoryBytes"].as_u64().unwrap() <= most);
     let quiet = home.riley.json(&idle).await;
     assert!(quiet["usage"]["cpuMillis"].as_u64().unwrap() < 100);
 
@@ -134,14 +142,22 @@ async fn riley_runs_commands() {
     let sandbox = home.create("Tests").await;
     let commands = format!("{sandbox}/commands");
     home.wait_until(&sandbox, "running").await;
-    let container = home.container(&sandbox).await;
-    let count = async |name: &str| {
-        let list = format!("pgrep -x {name} | wc -l");
-        docker(&["exec", &container, "sh", "-c", &list]).await
+    let container = match on_qemu() {
+        true => String::new(),
+        false => home.container(&sandbox).await,
     };
-    let wait_until_none = async |name: &str| {
+    let count = async |home: &Home, name: &str| {
+        let list = format!("pgrep -x {name} | wc -l");
+        if on_qemu() {
+            home.inside(&sandbox, &list).await
+        } else {
+            // Also works without a worker.
+            docker(&["exec", &container, "sh", "-c", &list]).await
+        }
+    };
+    let wait_until_none = async |home: &Home, name: &str| {
         for _ in 0..100 {
-            if count(name).await == "0" {
+            if count(home, name).await == "0" {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -163,9 +179,9 @@ async fn riley_runs_commands() {
     let (large, small) = tokio::join!(large.rest(), small.rest());
     assert_eq!((large, small), (22_888_896, 21));
     assert_eq!(home.alex.json(&home.host).await["online"], true);
-    assert_eq!(count("yes").await, "1");
+    assert_eq!(count(&home, "yes").await, "1");
     drop(ignored);
-    wait_until_none("yes").await;
+    wait_until_none(&home, "yes").await;
 
     // Only Riley, only while it runs, and only with something to run.
     let body = json!({ "command": "ls" });
@@ -180,9 +196,9 @@ async fn riley_runs_commands() {
     // A command with nothing to say still stops when its browser leaves.
     let quiet = Running::start(&home.riley, &sandbox, "sleep 1000").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(count("sleep").await, "1");
+    assert_eq!(count(&home, "sleep").await, "1");
     drop(quiet);
-    wait_until_none("sleep").await;
+    wait_until_none(&home, "sleep").await;
 
     // And when the host disconnects.
     let mut lost = Running::start(&home.riley, &sandbox, "echo ready; sleep 1000").await;
@@ -191,7 +207,11 @@ async fn riley_runs_commands() {
     let (kind, reason) = lost.next().await.unwrap();
     assert_eq!(kind, "problem");
     assert!(reason.as_str().unwrap().contains("was lost"));
-    wait_until_none("sleep").await;
+    if on_qemu() {
+        home.wait_until_ended(&sandbox).await;
+    } else {
+        wait_until_none(&home, "sleep").await;
+    }
     home.alex.wait_until_online(&home.host, false).await;
     let reason = refused(
         home.riley.post(&commands, body.clone()).await,
@@ -201,15 +221,7 @@ async fn riley_runs_commands() {
     assert!(reason.contains("offline"), "{reason}");
     home.worker = home.worker_files.run();
     home.alex.wait_until_online(&home.host, true).await;
-    for _ in 0..50 {
-        // The worker first has to look at what it has.
-        if home.riley.post(&commands, body.clone()).await.status() == StatusCode::OK {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let mut again = Running::start(&home.riley, &sandbox, "echo again").await;
-    again.expect("stdout", "again\n").await;
+    assert_eq!(home.inside(&sandbox, "echo again").await, "again");
 
     // A crashed helper only affects what runs in its own sandbox.
     let other = home.create("Other").await;
@@ -217,8 +229,7 @@ async fn riley_runs_commands() {
     let mut unharmed = Running::start(&home.riley, &other, "sleep 2; echo unharmed").await;
     let mut crashed = Running::start(&home.riley, &sandbox, "echo ready; sleep 1000").await;
     crashed.expect("stdout", "ready\n").await;
-    let crash = "kill -9 $(pgrep -f '[h]elper serve')";
-    docker(&["exec", &container, "sh", "-c", crash]).await;
+    home.crash_helpers(&sandbox).await;
     assert_eq!(crashed.next().await.unwrap().0, "problem");
     unharmed.expect("stdout", "unharmed\n").await;
     let mut again = Running::start(&home.riley, &sandbox, "echo recovered").await;
@@ -365,7 +376,8 @@ async fn sandboxes_stay_within_limits() {
     refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert!(home.riley.json(&home.machine).await["room"].is_null());
 
-    // Everyone wants the last places at once. Each takes 0.5 CPU and 128 MB.
+    // Everyone wants the last places at once. Each takes 0.5 CPU and this much memory.
+    let memory = sandboxes(IMAGE).await["memoryMb"].as_i64().unwrap();
     limit(&home.settings, json!({ "maxRunning": 2 })).await;
     assert_eq!(home.riley.json(&home.machine).await["room"], 2);
     let one = async || {
@@ -386,12 +398,12 @@ async fn sandboxes_stay_within_limits() {
     let settings = home.alex.json(&home.settings).await;
     assert_eq!(settings["taken"]["running"], 2);
     assert_eq!(settings["taken"]["cpuMillis"], 1000);
-    assert_eq!(settings["taken"]["memoryMb"], 256);
+    assert_eq!(settings["taken"]["memoryMb"], 2 * memory);
     assert_eq!(home.alex.json(&home.host).await["taken"]["running"], 2);
 
     limit(&home.settings, json!({ "maxCpuMillis": 1499 })).await;
     assert_eq!(refusal().await, "This machine has reached its CPU limit.");
-    limit(&home.settings, json!({ "maxMemoryMb": 383 })).await;
+    limit(&home.settings, json!({ "maxMemoryMb": 3 * memory - 1 })).await;
     assert_eq!(
         refusal().await,
         "This machine has reached its memory limit."
@@ -441,7 +453,7 @@ async fn sandboxes_stay_within_limits() {
     home.worker.kill().await.unwrap();
     home.alex.wait_until_online(&home.host, false).await;
     for sandbox in [&second, &third] {
-        docker(&["stop", "-t", "1", &home.container(sandbox).await]).await;
+        home.stop_without_worker(sandbox).await;
     }
     limit(&home.host, json!({ "maxRunning": 1 })).await;
     home.worker = home.worker_files.run();
@@ -452,9 +464,8 @@ async fn sandboxes_stay_within_limits() {
     };
     let settled = |list: &Value| count(list, "running") == 1 && count(list, "failed") == 2;
     home.riley.wait_for(&list, settled).await;
-    let running = format!("label=swarm.host={}", id(&home.host));
-    let running = docker(&["ps", "-q", "--filter", &running]).await;
-    assert_eq!(running.lines().count(), 1);
+    let running = join_all([&first, &second, &third].map(|one| home.is_running(one))).await;
+    assert_eq!(running.iter().filter(|runs| **runs).count(), 1);
 
     // With room again, the rest start by themselves.
     limit(&home.host, json!({})).await;
@@ -490,10 +501,7 @@ async fn sandboxes_stop_when_access_ends() {
     let command = "echo kept > /workspace/file; echo ready; sleep 1000";
     let mut command = Running::start(&home.riley, &sandbox, command).await;
     command.expect("stdout", "ready\n").await;
-    let is_running = async || {
-        let filter = format!("label=swarm.sandbox={}", id(&sandbox));
-        !docker(&["ps", "-q", "--filter", &filter]).await.is_empty()
-    };
+    let is_running = async || home.is_running(&sandbox).await;
 
     // The group still gives access, and draining only concerns new work.
     access(false).await;
@@ -561,7 +569,7 @@ async fn sandboxes_stop_when_access_ends() {
     start_again().await;
     let removed = Instant::now();
     done(home.alex.delete(&riley).await).await;
-    while !home.container(&sandbox).await.is_empty() {
+    while home.exists(&sandbox).await {
         assert!(removed.elapsed() < Duration::from_secs(5));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -572,32 +580,20 @@ async fn sandboxes_stop_when_their_host_is_cut_off() {
     let mut home = Home::new().await;
     home.use_image(IMAGE).await;
     let sandbox = home.create("Tests").await;
-    let container = {
-        home.wait_until(&sandbox, "running").await;
-        home.container(&sandbox).await
-    };
-    let is_running = async || {
-        let state = docker(&["inspect", "-f", "{{.State.Running}}", &container]).await;
-        state == "true"
-    };
-    let wait_until_ended = async || {
-        for _ in 0..100 {
-            if !is_running().await {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("still running");
-    };
+    home.wait_until(&sandbox, "running").await;
+    home.inside(&sandbox, "echo kept > file; sync").await;
     let start = json!({ "running": true });
 
-    // A new worker takes over what still runs.
+    // A new worker takes over what still runs, and starts virtual machines again.
     home.worker.kill().await.unwrap();
     home.alex.wait_until_online(&home.host, false).await;
     home.worker = home.worker_files.run();
     home.alex.wait_until_online(&home.host, true).await;
+    if on_qemu() {
+        home.inside(&sandbox, "true").await;
+    }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(is_running().await);
+    assert!(home.is_running(&sandbox).await);
     assert_eq!(home.riley.json(&sandbox).await["state"], "running");
 
     // Unless it was away for too long.
@@ -607,9 +603,9 @@ async fn sandboxes_stop_when_their_host_is_cut_off() {
     home.worker.kill().await.unwrap();
     home.alex.wait_until_online(&home.host, false).await;
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert!(is_running().await);
+    assert_eq!(home.is_running(&sandbox).await, !on_qemu());
     home.worker = home.worker_files.run();
-    wait_until_ended().await;
+    home.wait_until_ended(&sandbox).await;
     home.alex.wait_until_online(&home.host, true).await;
     let seen = home.wait_until(&sandbox, "stopped").await;
     assert!(
@@ -618,13 +614,13 @@ async fn sandboxes_stop_when_their_host_is_cut_off() {
             .unwrap()
             .contains("lost contact")
     );
-    assert!(!is_running().await);
+    assert!(!home.is_running(&sandbox).await);
     done(home.riley.patch(&sandbox, start.clone()).await).await;
     home.wait_until(&sandbox, "running").await;
 
     // A running worker does the same by itself.
     support::worker::signal(&home.server.process, "-STOP").await;
-    wait_until_ended().await;
+    home.wait_until_ended(&sandbox).await;
     support::worker::signal(&home.server.process, "-CONT").await;
     let seen = home.wait_until(&sandbox, "stopped").await;
     assert!(
@@ -643,7 +639,7 @@ async fn sandboxes_stop_when_their_host_is_cut_off() {
             .await,
     )
     .await;
-    wait_until_ended().await;
+    home.wait_until_ended(&sandbox).await;
     let seen = home.riley.json(&sandbox).await;
     assert!(
         seen["stoppedBecause"]
@@ -672,7 +668,7 @@ async fn sandboxes_stop_when_their_host_is_cut_off() {
     );
     done(home.riley.patch(&sandbox, start).await).await;
     home.wait_until(&sandbox, "running").await;
-    assert_eq!(home.container(&sandbox).await, container);
+    assert_eq!(home.inside(&sandbox, "cat file").await, "kept");
 }
 
 #[tokio::test]
@@ -683,39 +679,25 @@ async fn sandboxes_match_the_list_after_interruptions() {
     let deleted = home.create("Deleted").await;
     home.wait_until(&kept, "running").await;
     home.wait_until(&deleted, "running").await;
-    let container = home.container(&kept).await;
+    home.inside(&kept, "echo kept > file; sync").await;
 
     home.worker.kill().await.unwrap();
     home.alex.wait_until_online(&home.host, false).await;
     done(home.riley.delete(&deleted).await).await;
     home.wait_until(&deleted, "deleting").await;
-    let host = format!("--label=swarm.host={}", id(&home.host));
-    let unknown = "00000000-0000-4000-8000-000000000001";
-    let sandbox = format!("--label=swarm.sandbox={unknown}");
-    let more = ["--label=swarm.owner=x", "--label=swarm.machine=x", IMAGE];
-    docker(&[&["create", &host, &sandbox], &more[..]].concat()).await;
-    docker(&["stop", "-t", "1", &container]).await;
+    let unknown = home.add_unknown_sandbox().await;
+    home.stop_without_worker(&kept).await;
 
     home.worker = home.worker_files.run();
     home.wait_until_gone(&deleted).await;
-    assert_eq!(home.container(&deleted).await, "");
-    // It was stopped behind our back, for example by restarting Docker.
-    home.riley
-        .wait_for(&kept, |kept| kept["state"] == "running")
-        .await;
-    for _ in 0..200 {
-        let running = docker(&["inspect", "-f", "{{.State.Running}}", &container]).await;
-        let left = home.containers(&format!("swarm.sandbox={unknown}")).await;
-        if running == "true" && left.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let host = format!("swarm.host={}", id(&home.host));
-    assert_eq!(home.containers(&host).await, container);
+    assert!(!home.exists(&deleted).await);
+    // It was stopped behind our back.
+    assert_eq!(home.inside(&kept, "cat file").await, "kept");
+    home.wait_until(&kept, "running").await;
+    home.wait_until_removed(&unknown).await;
 
     // Lost files are admitted instead of quietly starting over.
-    docker(&["rm", "-f", &container]).await;
+    home.lose_sandbox(&kept).await;
     let lost = home.wait_until(&kept, "failed").await;
     assert!(lost["problem"].as_str().unwrap().contains("its files"));
     done(home.riley.delete(&kept).await).await;
@@ -740,7 +722,7 @@ async fn worker_protects_sandboxes_from_a_confused_server() {
         sandbox["state"] == "deleting" && problem.contains("someone else")
     };
     home.alex.wait_for(&sandbox, refused).await;
-    assert!(!home.container(&sandbox).await.is_empty());
+    assert!(home.exists(&sandbox).await);
 }
 
 #[tokio::test]
@@ -870,9 +852,9 @@ async fn riley_keeps_files_that_take_long_to_save() {
     let mut home = Home::with(&[("SWARM_TEST_DISK_SPEED", "4000000")]).await;
     home.use_image(IMAGE).await;
     // Linux only keeps a part of its memory full of files that aren't saved.
-    let mut sandboxes = support::backend::sandboxes(IMAGE).await;
-    sandboxes["memoryMb"] = 1024.into();
-    let change = json!({ "sandboxes": sandboxes });
+    let mut settings = sandboxes(IMAGE).await;
+    settings["memoryMb"] = 1024.into();
+    let change = json!({ "sandboxes": settings });
     done(home.alex.patch(&home.settings, change).await).await;
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
@@ -910,17 +892,6 @@ async fn riley_keeps_files_that_take_long_to_save() {
     assert_eq!(home.wait_until(&sandbox, "running").await["problem"], "");
 }
 
-/// Waits until a sandbox's container is `running` or `exited`, or is gone.
-async fn wait_for_container(sandbox: &str, status: Option<&str>) {
-    let started = Instant::now();
-    let filter = format!("label=swarm.sandbox={}", id(sandbox));
-    let list = ["ps", "-a", "--filter", &filter, "--format", "{{.State}}"];
-    while docker(&list).await != status.unwrap_or_default() {
-        assert!(started.elapsed() < Duration::from_secs(20), "{status:?}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 #[tokio::test]
 async fn removed_hosts_delete_their_sandboxes() {
     let home = Home::new().await;
@@ -928,7 +899,7 @@ async fn removed_hosts_delete_their_sandboxes() {
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
     done(home.alex.delete(&home.host).await).await;
-    wait_for_container(&sandbox, None).await;
+    home.wait_until_removed(&sandbox).await;
     let events = audit(&home.alex).await;
     let removed = events.iter().find(|event| event[1] == "Removed a host");
     let detail = "Its machines: Linux containers (used by riley). 1 sandbox deleted";
@@ -950,11 +921,12 @@ async fn a_host_that_joined_again_cleans_up_after_itself() {
     home.worker = home.worker_files.run();
     home.alex.wait_until_online(&again, true).await;
     // The earlier host may still be wanted, so its files stay.
-    wait_for_container(&sandbox, Some("exited")).await;
+    home.wait_until_ended(&sandbox).await;
+    assert!(home.exists(&sandbox).await);
 
     home.worker.kill().await.unwrap();
     home.alex.wait_until_online(&again, false).await;
     done(home.alex.delete(&home.host).await).await;
     home.worker = home.worker_files.run();
-    wait_for_container(&sandbox, None).await;
+    home.wait_until_removed(&sandbox).await;
 }
