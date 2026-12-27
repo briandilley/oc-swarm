@@ -1,7 +1,13 @@
 //! Makes sandboxes with Docker. Each one is a container without a network, any
 //! privileges or any of the host's files.
 
-use std::{collections::HashMap, fs, io, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 use anyhow::{Context, anyhow};
 use async_trait::async_trait;
@@ -23,7 +29,13 @@ use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
 use tokio::{sync::OnceCell, time::timeout};
 use tokio_util::io::StreamReader;
 
-use crate::backend::{About, Activity, Backend, Condition, Failure, Found, Io, Spec, environment};
+use crate::{
+    backend::{
+        About, Activity, Backend, Condition, Failure, Found, Io, Programs, Readiness, Spec,
+        environment,
+    },
+    keeper::describe,
+};
 
 const HOST: &str = "swarm.host";
 const SANDBOX: &str = "swarm.sandbox";
@@ -42,8 +54,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct Docker {
     api: OnceCell<Api>,
     host: String,
-    /// Where the helper programs are, one for each kind of processor.
-    helpers: Vec<PathBuf>,
+    programs: Programs,
 }
 
 impl Docker {
@@ -52,7 +63,7 @@ impl Docker {
         Self {
             api: OnceCell::new(),
             host: host.into(),
-            helpers,
+            programs: Programs(helpers),
         }
     }
 
@@ -189,16 +200,7 @@ impl Docker {
             Some("arm64") => "aarch64",
             other => return Err(anyhow!("unsupported processor {other:?}").into()),
         };
-        let read = |name: String| {
-            let mut paths = self.helpers.iter().map(|folder| folder.join(&name));
-            let path = paths.find(|path| path.exists()).with_context(|| {
-                format!("can't find {name}. Set SWARM_HELPER_DIR to its folder")
-            })?;
-            fs::read(&path).with_context(|| format!("can't read {}", path.display()))
-        };
-        let helper = read(format!("swarm-helper-{arch}"))?;
-        // Agents search with it, and few images have it.
-        let search = read(format!("rg-{arch}"))?;
+        let [helper, search] = self.programs.read(arch)?;
 
         let mut archive = tar::Builder::new(Vec::new());
         let mut add = |path: &str, owner: u64, contents: Option<&[u8]>| {
@@ -238,6 +240,15 @@ impl Backend for Docker {
         About {
             label: "Docker",
             systems: &["linux"],
+            containers: true,
+        }
+    }
+
+    async fn readiness(&self) -> Readiness {
+        let problem = self.containers(None).await.err();
+        Readiness {
+            problem: problem.as_ref().map(describe),
+            images: Vec::new(),
         }
     }
 
@@ -442,7 +453,13 @@ fn explain(error: Error) -> Failure {
         Error::DockerResponseServerError { .. } => Failure::Unexpected(error.into()),
         Error::RequestTimeoutError => Failure::Explained("Docker isn't answering.".into()),
         _ => {
-            tracing::warn!(%error, "can't use Docker");
+            // Not every time, because some hosts are without it on purpose.
+            static LAST: Mutex<String> = Mutex::new(String::new());
+            let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+            if *last != error.to_string() {
+                *last = error.to_string();
+                tracing::warn!(%error, "can't use Docker");
+            }
             Failure::Explained(
                 "Docker isn't running on this host, or the worker can't use it.".into(),
             )

@@ -21,16 +21,17 @@ use state::{Joining, State};
 use swarm_protocol::{address, v1};
 use swarm_worker::{
     agents::Program,
-    backend::Backend,
+    backend::{Backend, Programs, Readiness},
     docker::Docker,
     keeper::{Backends, Keeper, clear_out},
     network::Network,
+    qemu::{self, Qemu, image},
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::JoinSet,
-    time::sleep,
+    time::{sleep, timeout},
 };
 use url::Url;
 use usage::Usage;
@@ -39,6 +40,9 @@ const FIRST_RETRY: Duration = Duration::from_secs(1);
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
 /// Waiting won't help much here, but the server or this worker may be updated.
 const REJECTED_RETRY: Duration = Duration::from_secs(60);
+
+/// How often to check what administrators can choose here.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// OpenCode Swarm host worker. Runs on each host and connects it to the server.
 #[derive(Parser)]
@@ -66,16 +70,48 @@ enum Command {
     },
     /// Stay connected to the swarm this host joined
     Run,
+    /// Download Alpine Linux and make an image of it for virtual machines
+    PrepareImage {
+        /// What to call the image on a machine's settings page
+        #[arg(long, default_value = image::NAME)]
+        name: String,
+
+        /// Use the files in this tar archive instead of Alpine's, such as from `docker
+        /// export`. Needs a name of its own
+        #[arg(long, requires = "name")]
+        files: Option<PathBuf>,
+
+        /// The most that each sandbox can store
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=1024))]
+        disk_gb: u32,
+    },
+    /// Looks after one virtual machine. The worker runs this by itself
+    #[command(hide = true)]
+    RunVm { setup: String },
+    #[command(hide = true)]
+    EnterVm {
+        keeper: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+}
+
+fn main() -> anyhow::Result<()> {
+    let settings = Settings::parse();
+    match settings.command {
+        Command::RunVm { setup } => qemu::keep(&setup),
+        Command::EnterVm { keeper, command } => qemu::enter(&keeper, command.into_iter()),
+        _ => work(settings),
+    }
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn work(settings: Settings) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_target(false)
         .with_ansi(stderr().is_terminal())
         .with_writer(stderr)
         .init();
-    let settings = Settings::parse();
     let work = async {
         match settings.command {
             Command::Join { server, ca_file } => join(settings.state_dir, server, ca_file).await,
@@ -84,6 +120,19 @@ async fn main() -> anyhow::Result<()> {
                 let _only = state::claim(&settings.state_dir)?;
                 run(state, &settings.state_dir).await
             }
+            Command::PrepareImage {
+                name,
+                files,
+                disk_gb,
+            } => {
+                let folder = machines(&settings.state_dir);
+                let (worker, programs) = (std::env::current_exe()?, Programs(folders()));
+                let files = files.as_deref();
+                image::prepare(&folder, &worker, &programs, &name, files, disk_gb).await?;
+                println!("Ready. Choose {name} as the image on a machine's settings page.");
+                Ok(())
+            }
+            Command::RunVm { .. } | Command::EnterVm { .. } => unreachable!("handled before"),
         }
     };
     let mut terminate = signal(SignalKind::terminate())?;
@@ -106,7 +155,8 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
     if code.is_empty() {
         bail!("enter the code from the host's page in web settings");
     }
-    match connection::open(joining.state(), code, &Lock::new(None), Vec::new()).await {
+    let (_, nothing) = watch::channel(Vec::new());
+    match connection::open(joining.state(), code, &Lock::new(None), &nothing).await {
         Ok((_, welcome)) => {
             joining.finish(welcome.host_id)?;
             println!("This host joined the swarm as {}.", welcome.host_name);
@@ -140,20 +190,25 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     let network = Network::new(open_files::raise_limit() / 4);
     #[cfg(debug_assertions)]
     let network = stand_in(network);
+    let backends_of = |host: &str| backends(host, folder);
+    let backends = backends_of(host)?;
     let keeper = Arc::new(Keeper::start(
-        backends(host),
+        backends.clone(),
         network,
         lock.watch(),
         Program { folders: folders() },
     ));
     let mut cleaning = JoinSet::new();
     for earlier in &state.settings.earlier_host_ids {
-        cleaning.spawn(clear_out(backends(earlier), false));
+        cleaning.spawn(clear_out(backends_of(earlier)?, false));
     }
+    let (sender, offers) = watch::channel(offered(&backends).await);
+    let mut offering = JoinSet::new();
+    offering.spawn(keep_offering(backends.clone(), sender));
     let mut removed = false;
     let mut wait = FIRST_RETRY;
     loop {
-        let failure = match connection::open(&state, "", &lock, offered(host)).await {
+        let failure = match connection::open(&state, "", &lock, &offers).await {
             Ok((connection, welcome)) => {
                 tracing::info!(host = welcome.host_name, "online");
                 wait = FIRST_RETRY;
@@ -165,16 +220,18 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
                         .position(|id| *id == earlier)
                     {
                         state.settings.earlier_host_ids.remove(index);
-                        let folder = folder.to_owned();
+                        let (old, folder) = (backends_of(&earlier)?, folder.to_owned());
                         cleaning.spawn(async move {
-                            clear_out(backends(&earlier), true).await;
+                            clear_out(old, true).await;
                             if let Err(error) = state::forget_earlier(&folder, &earlier) {
                                 tracing::warn!(error = format!("{error:#}"), "can't save settings");
                             }
                         });
                     }
                 }
-                connection.stay(&lock, &usage, &keeper).await
+                connection
+                    .stay(&lock, &usage, &keeper, offers.clone())
+                    .await
             }
             Err(failure) => failure,
         };
@@ -189,7 +246,7 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
                      again, create a code in web settings and run: swarm-worker join <server address>"
                 );
                 if !removed {
-                    cleaning.spawn(clear_out(backends(host), true));
+                    cleaning.spawn(clear_out(backends.clone(), true));
                 }
                 removed = true;
                 wait = REJECTED_RETRY;
@@ -224,23 +281,55 @@ fn folders() -> Vec<PathBuf> {
     }
 }
 
-fn backends(host: &str) -> Backends {
-    HashMap::from([("docker", Arc::new(Docker::new(host, folders())) as _)])
+/// Where everything about virtual machines is.
+fn machines(folder: &Path) -> PathBuf {
+    folder.join("qemu")
 }
 
-/// Tells the server what administrators can choose here.
-fn offered(host: &str) -> Vec<v1::Backend> {
-    let describe = |(name, backend): (&'static str, Arc<dyn Backend>)| {
+fn backends(host: &str, folder: &Path) -> anyhow::Result<Backends> {
+    let docker: Arc<dyn Backend> = Arc::new(Docker::new(host, folders()));
+    let mut all = HashMap::from([("docker", docker)]);
+    if cfg!(target_os = "linux") {
+        let worker = std::env::current_exe()?;
+        let qemu = Qemu::new(machines(folder), host, worker, folders());
+        all.insert("qemu", Arc::new(qemu));
+    }
+    Ok(all)
+}
+
+/// What administrators can choose here.
+async fn offered(backends: &Backends) -> Vec<v1::Backend> {
+    let mut all = Vec::new();
+    for (name, backend) in backends {
         let about = backend.about();
-        v1::Backend {
-            name: name.into(),
+        let state = timeout(LOOK_EVERY, backend.readiness()).await;
+        let state = state.unwrap_or_else(|_| Readiness {
+            problem: Some(format!("{} doesn't answer on this host.", about.label)),
+            images: Vec::new(),
+        });
+        all.push(v1::Backend {
+            name: (*name).into(),
             label: about.label.into(),
             systems: about.systems.iter().copied().map(String::from).collect(),
-        }
-    };
-    let mut all: Vec<_> = backends(host).into_iter().map(describe).collect();
+            problem: state.problem.unwrap_or_default(),
+            images: state.images,
+        });
+    }
     all.sort_by(|a, b| a.label.cmp(&b.label));
     all
+}
+
+/// Notices when someone fixes a problem here, or adds an image.
+async fn keep_offering(backends: Backends, offers: watch::Sender<Vec<v1::Backend>>) {
+    loop {
+        sleep(LOOK_EVERY).await;
+        let new = offered(&backends).await;
+        offers.send_if_modified(|old| {
+            let changed = *old != new;
+            *old = new;
+            changed
+        });
+    }
 }
 
 fn random_fraction() -> f64 {

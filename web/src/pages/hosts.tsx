@@ -512,8 +512,15 @@ const backendLabel = ({ backend, host }: MachineSettings) =>
 
 function SandboxForm({ path, machine }: { path: string; machine: MachineSettings }) {
   const offered = machine.host.backends.filter(({ systems }) => systems.includes(machine.system))
-  const [backend, setBackend] = useState(machine.backend ?? offered[0]?.name ?? "off")
+  const first = offered.find(({ problem }) => !problem) ?? offered[0]
+  const [backend, setBackend] = useState(machine.backend ?? first?.name ?? "off")
   const [image, setImage] = useState(machine.image)
+  const chosen = offered.find(({ name }) => name === backend)
+  const isCurrent = backend === machine.backend
+  // What the machine uses now can stay, even if the host doesn't have it any more.
+  const ready = chosen?.images ?? []
+  const images = ready.length > 0 && isCurrent ? [...new Set([machine.image, ...ready])] : ready
+  const canChoose = !chosen?.problem || isCurrent
   const [cpu, setCpu] = useState<string | number>(machine.cpuMillis / 1000)
   const [memory, setMemory] = useState<string | number>(machine.memoryMb / 1024)
   const save = useChange(
@@ -521,7 +528,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
       request("PATCH", path, {
         sandboxes: {
           backend: backend === "off" ? null : backend,
-          image: image.trim(),
+          image: images.length === 0 || images.includes(image) ? image.trim() : images[0],
           cpuMillis: Math.round(Number(cpu) * 1000),
           memoryMb: Math.round(Number(memory) * 1024),
         },
@@ -557,18 +564,34 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           }
           allowDeselect={false}
         />
-        {backend !== "off" && (
+        {chosen?.problem && (
+          <Alert color="yellow" title={`${chosen.label} can't be used on this host yet`}>
+            {chosen.problem}
+          </Alert>
+        )}
+        {backend !== "off" && canChoose && (
           <>
-            <TextInput
-              label="Image"
-              description="The host downloads it the first time"
-              placeholder="debian:stable"
-              value={image}
-              onChange={(event) => setImage(event.currentTarget.value)}
-              required
-              autoCapitalize="none"
-              spellCheck={false}
-            />
+            {images.length > 0 ? (
+              <Select
+                label="Image"
+                description="What is ready on the host"
+                data={images}
+                value={images.includes(image) ? image : images[0]}
+                onChange={(value) => setImage(value ?? "")}
+                allowDeselect={false}
+              />
+            ) : (
+              <TextInput
+                label="Image"
+                description="The host downloads it the first time"
+                placeholder="debian:stable"
+                value={image}
+                onChange={(event) => setImage(event.currentTarget.value)}
+                required
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+            )}
             <Group grow align="start">
               <NumberInput label="CPU for each" value={cpu} onChange={setCpu} min={0.1} step={1} required />
               <NumberInput
@@ -587,7 +610,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           Existing sandboxes keep their settings.
         </Text>
         <Group justify="flex-end">
-          <Button type="submit" loading={save.isPending}>
+          <Button type="submit" loading={save.isPending} disabled={!canChoose}>
             Save
           </Button>
         </Group>

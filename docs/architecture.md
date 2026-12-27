@@ -1,8 +1,8 @@
 # Server architecture
 
 This page summarizes the agreed design. The linked decisions explain why. So far you
-can run the server, join hosts, choose who may use each machine, create Docker
-sandboxes, run commands in them, talk to agents and connect OpenCode. The rest is tracked in
+can run the server, join hosts, choose who may use each machine, create sandboxes with
+Docker or QEMU, run commands in them, talk to agents and connect OpenCode. The rest is tracked in
 [GitHub Issues](https://github.com/briandilley/oc-swarm/issues).
 
 ```mermaid
@@ -43,6 +43,25 @@ flowchart TB
 A host is a computer running our worker. It can offer several machines for people
 to pick from, such as "Linux containers" and "Windows VMs". Each sandbox belongs
 to one of them.
+
+## How virtual machines run
+
+```mermaid
+flowchart LR
+  subgraph host["Linux host"]
+    worker["Host worker"] --> keeper["Process that keeps the limits"]
+    keeper --> qemu
+    subgraph qemu["QEMU, without root"]
+      helper["Sandbox helper"] --- code["Project code"]
+    end
+    worker ---|one private connection| helper
+  end
+```
+
+The helper is the first process in there, and the connection is the only way in or out.
+When the worker leaves for any reason, the connection closes, the helper ends everything
+and the machine turns itself off. If it doesn't, the process that keeps the limits ends
+it five seconds later.
 
 ## How a prompt travels
 
@@ -105,6 +124,7 @@ answers what is listed there. Web pages use the rest of `/api/` with a cookie.
 - [Agents ask before they run commands](adr/0016-agents-ask-before-they-run-commands.md)
 - [Devices sign in with a code and use only what is listed](adr/0017-devices-sign-in-with-a-code.md)
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
+- [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
 
 ## First version
 

@@ -1,8 +1,10 @@
 //! What every way of making sandboxes has in common. To add one, implement
-//! [`Backend`] and run it through the shared tests in `tests/backends.rs`.
+//! [`Backend`] and run it through the shared tests in `tests/backends.rs`. There is only
+//! one of each for a host, so a backend may keep track of what it runs.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, fs, path::PathBuf, time::Duration};
 
+use anyhow::Context;
 use async_trait::async_trait;
 use swarm_protocol::PROXY_PORT;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -10,6 +12,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 #[async_trait]
 pub trait Backend: Send + Sync {
     fn about(&self) -> About;
+
+    /// Whether it can be used right now. Asked every few seconds, so this has to be
+    /// quick.
+    async fn readiness(&self) -> Readiness;
 
     /// Every sandbox this host made here, whatever state it is in.
     async fn list(&self) -> Result<Vec<Found>, Failure>;
@@ -45,6 +51,38 @@ pub struct About {
     pub label: &'static str,
     /// The systems that can run inside: `linux`, `windows` or `macos`.
     pub systems: &'static [&'static str],
+    /// Whether it uses container images from registries. Agent daemons need one of those.
+    pub containers: bool,
+}
+
+/// What administrators should know while they choose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Readiness {
+    /// Why it can't make sandboxes on this host, and what to do about that.
+    pub problem: Option<String>,
+    /// The images to choose from. Empty if it downloads whatever it is asked for.
+    pub images: Vec<String>,
+}
+
+/// The programs that every sandbox gets, one of each for each kind of processor.
+#[derive(Clone)]
+pub struct Programs(pub Vec<PathBuf>);
+
+impl Programs {
+    /// The helper, and what agents search with, because few images have that.
+    pub fn read(&self, processor: &str) -> anyhow::Result<[Vec<u8>; 2]> {
+        let read = |name: String| {
+            let mut paths = self.0.iter().map(|folder| folder.join(&name));
+            let path = paths.find(|path| path.exists()).with_context(|| {
+                format!("can't find {name}. Set SWARM_HELPER_DIR to its folder")
+            })?;
+            fs::read(&path).with_context(|| format!("can't read {}", path.display()))
+        };
+        Ok([
+            read(format!("swarm-helper-{processor}"))?,
+            read(format!("rg-{processor}"))?,
+        ])
+    }
 }
 
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}

@@ -7,12 +7,12 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use support::{Helper, IMAGE, TestDocker, no_agents, spec};
 use swarm_protocol::v1::{
-    Machine, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
+    Agent, Machine, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
 };
 use swarm_worker::{
-    backend::{About, Activity, Backend, Condition, Failure, Found, Io, Spec},
+    backend::{About, Activity, Backend, Condition, Failure, Found, Io, Readiness, Spec},
     docker::Docker,
-    keeper::Keeper,
+    keeper::{Backends, Keeper},
     network::Network,
 };
 use tokio::{
@@ -130,7 +130,12 @@ impl Backend for Stuck {
         About {
             label: "Stuck",
             systems: &["linux"],
+            containers: false,
         }
+    }
+
+    async fn readiness(&self) -> Readiness {
+        Readiness::default()
     }
 
     async fn list(&self) -> Result<Vec<Found>, Failure> {
@@ -181,4 +186,39 @@ async fn an_unwanted_sandbox_is_not_finished() {
         keeper.want(list(&[(&sandbox, wanted)]));
         wait_for(&keeper, &sandbox.id, status).await;
     }
+}
+
+#[tokio::test]
+async fn agents_use_containers_whatever_their_machine_uses() {
+    let docker = TestDocker::new();
+    let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
+    let containers = Arc::new(Docker::new(&docker.host, vec![helpers.into()]));
+    let agent = spec("");
+    let mut wanted = list(&[(&agent, Wanted::Running)]);
+    wanted.sandboxes[0].backend = "machines".into();
+    wanted.sandboxes[0].agent = Some(Agent::default());
+    let (_lock, unlocked) = watch::channel(false);
+    let start = |backends: Backends| {
+        let keeper = Keeper::start(backends, Network::new(100), unlocked.clone(), no_agents());
+        keeper.want(wanted.clone());
+        keeper
+    };
+
+    let mut backends: Backends = HashMap::from([("machines", Arc::new(Stuck) as _)]);
+    let keeper = start(backends.clone());
+    wait_for(&keeper, &agent.id, Status::Failed).await;
+    let reports = keeper.reports().borrow().clone();
+    let problem = &reports.reports[0].problem;
+    assert!(problem.contains("run containers"), "{problem}");
+    drop(keeper);
+
+    backends.insert("containers", containers.clone());
+    let keeper = start(backends);
+    wait_for(&keeper, &agent.id, Status::Running).await;
+    assert_eq!(containers.list().await.unwrap()[0].id, agent.id);
+    // The other backend knows nothing about it, which doesn't matter.
+    let mut reports = keeper.reports();
+    let is_measured = |reports: &SandboxReports| reports.reports[0].usage.is_some();
+    let waited = timeout(Duration::from_secs(30), reports.wait_for(is_measured)).await;
+    assert!(waited.is_ok(), "never measured");
 }

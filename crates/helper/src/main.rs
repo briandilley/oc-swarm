@@ -1,6 +1,8 @@
 //! The program the worker puts in every sandbox. It is a static Linux program,
 //! so it runs in any image without needing anything else there.
 
+#[cfg(target_os = "linux")]
+mod boot;
 mod commands;
 mod files;
 
@@ -37,6 +39,12 @@ async fn main() -> ExitCode {
             Ok(())
         }
         Some("supervise") => commands::supervise(arguments.collect()).await,
+        #[cfg(target_os = "linux")]
+        Some("boot") => boot::start(boot::boot),
+        #[cfg(target_os = "linux")]
+        Some("fill") => boot::start(boot::fill),
+        #[cfg(target_os = "linux")]
+        Some("machine") => boot::machine().await,
         _ => Err(io::Error::other(
             "the OpenCode Swarm worker runs this inside sandboxes",
         )),

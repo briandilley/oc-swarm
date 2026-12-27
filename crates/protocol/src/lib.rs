@@ -2,11 +2,12 @@
 //! proves its identity, and which server addresses are safe.
 
 pub mod address;
+pub mod archive;
 pub mod capacity;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";
@@ -23,6 +24,10 @@ pub const SANDBOX_REQUESTS: usize = 32;
 
 /// How many connections to the internet one sandbox can have at the same time.
 pub const SANDBOX_CONNECTIONS: usize = 128;
+
+/// How many times the worker can connect to one virtual machine at once. It needs one
+/// connection, and shortly a second one when it connects again.
+pub const VM_CONNECTIONS: usize = 8;
 
 /// Where the helper offers its HTTP proxy, inside the sandbox only.
 pub const PROXY_PORT: u16 = 3128;

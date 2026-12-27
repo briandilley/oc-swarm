@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::future::join_all;
 use prost::Message;
 use swarm_protocol::{
     LARGEST_MESSAGE,
@@ -34,6 +35,10 @@ use crate::{
 /// Notices sandboxes that stopped or vanished by themselves.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Also true for machines whose sandboxes are made in another way.
+const NEEDS_CONTAINERS: &str =
+    "This machine's host has to be able to run containers, because agents use one.";
 
 pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
 
@@ -63,8 +68,8 @@ impl Keeper {
         let meter = Meter::default();
         let network = Arc::new(network);
         let links = Arc::new(Links::new(network.clone(), running));
-        for backend in backends.values() {
-            work.spawn(meter.clone().measure(backend.clone()));
+        for (name, backend) in &backends {
+            work.spawn(meter.clone().measure(name, backend.clone()));
         }
         let keep = Work::new(
             backends,
@@ -385,10 +390,10 @@ impl Work {
         self.states.retain(|id, _| known.contains(id));
         self.cancel_unwanted(&wanted);
 
-        let mut lists = HashMap::new();
-        for (name, backend) in self.backends.clone() {
-            lists.insert(name, (backend.list().await, backend));
-        }
+        // Together, so that a slow one doesn't hold up the others for long.
+        let lists = self.backends.clone().into_iter();
+        let lists = lists.map(async |(name, backend)| (name, (backend.list().await, backend)));
+        let lists: HashMap<_, _> = join_all(lists).await.into_iter().collect();
         let found = lists.values().filter_map(|(list, _)| list.as_ref().ok());
         let found: HashMap<_, _> = found
             .flatten()
@@ -402,10 +407,14 @@ impl Work {
             if self.busy.contains_key(&sandbox.id) {
                 continue;
             }
-            let (found, backend) = match lists.get(sandbox.backend.as_str()) {
+            let name = self.backend_for(&sandbox);
+            let (found, backend) = match name.and_then(|name| lists.get(name)) {
                 Some((Ok(found), backend)) => (found, backend.clone()),
                 Some((Err(failure), _)) => {
-                    let problem = describe(failure);
+                    let mut problem = describe(failure);
+                    if name != Some(sandbox.backend.as_str()) {
+                        problem = format!("{NEEDS_CONTAINERS} {problem}");
+                    }
                     self.fail(&sandbox.id, problem, sandbox.wanted());
                     // It may only be busy, so don't end what runs there.
                     if let Some(last) = before.get(&sandbox.id) {
@@ -418,7 +427,10 @@ impl Work {
                     continue;
                 }
                 None => {
-                    let problem = "This host's worker can't make this kind of sandbox.";
+                    let problem = match sandbox.agent {
+                        Some(_) => NEEDS_CONTAINERS,
+                        None => "This host's worker can't make this kind of sandbox.",
+                    };
                     self.fail(&sandbox.id, problem.into(), sandbox.wanted());
                     continue;
                 }
@@ -448,6 +460,17 @@ impl Work {
                 }
             }
         }
+    }
+
+    /// Agent daemons come as a container image. So on a machine whose own backend can't
+    /// use one, they run through another backend of this host.
+    fn backend_for(&self, sandbox: &Sandbox) -> Option<&'static str> {
+        let fits =
+            |name: &&&str| sandbox.agent.is_none() || self.backends[**name].about().containers;
+        let fitting = || self.backends.keys().filter(fits);
+        let own = fitting().find(|name| **name == sandbox.backend);
+        let others = || fitting().filter(|_| sandbox.agent.is_some()).min();
+        own.or_else(others).copied()
     }
 
     fn take(

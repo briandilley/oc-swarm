@@ -5,8 +5,11 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use support::{Helper, IMAGE, TestDocker, spec};
-use swarm_worker::backend::{Backend, Condition, Failure, Found};
+use support::{Helper, IMAGE, TestDocker, TestQemu, spec};
+use swarm_worker::{
+    backend::{Backend, Condition, Failure, Found},
+    qemu::image,
+};
 use tokio::{process::Command, time::Instant};
 
 async fn condition(backend: &dyn Backend, id: &str) -> Option<Condition> {
@@ -42,7 +45,7 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
 
     let activity = async |id: &str| *backend.activity().await.unwrap().get(id).unwrap();
     let before = activity(id).await.unwrap();
-    assert!(before.memory_bytes > 0 && before.memory_bytes < 128 << 20);
+    assert!(before.memory_bytes > 0 && before.memory_bytes <= 128 << 20);
     let after = activity(id).await.unwrap();
     assert!(after.cpu_time >= before.cpu_time);
 
@@ -93,6 +96,13 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
 async fn docker_behaves() {
     let (docker, other) = (TestDocker::new(), TestDocker::new());
     behaves(&docker.backend, &other.backend, IMAGE).await;
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn qemu_behaves() {
+    let (qemu, other) = (TestQemu::new(), TestQemu::new());
+    behaves(&qemu.backend, &other.backend, image::NAME).await;
 }
 
 #[tokio::test]

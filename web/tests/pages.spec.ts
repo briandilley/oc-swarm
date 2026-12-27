@@ -161,6 +161,40 @@ test("Alex invites Riley and gives a group access", async () => {
   await heading(riley, "Page not found")
 })
 
+test("Alex learns what a host needs for virtual machines", async () => {
+  // Stands in for a host with QEMU, which only works on Linux.
+  const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", images: [] as string[] }
+  const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
+  await alex.route(isMachine, async (route) => {
+    const response = await route.fetch()
+    const machine = await response.json()
+    machine.host?.backends.push(qemu)
+    await route.fulfill({ response, json: machine })
+  })
+  const choose = async () => {
+    await alex.reload()
+    await press(alex, "Set up sandboxes")
+    await dialog(alex).getByRole("combobox", { name: "Made with" }).click()
+    await alex.getByRole("option", { name: "QEMU" }).click()
+  }
+  const save = dialog(alex).getByRole("button", { name: "Save" })
+  await choose()
+  await expect(dialog(alex).getByText(qemu.problem)).toBeVisible()
+  await expect(save).toBeDisabled()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/virtual-machines-missing.png" })
+
+  Object.assign(qemu, { problem: "", images: ["alpine", "tools"] })
+  await choose()
+  await expect(save).toBeEnabled()
+  await dialog(alex).getByRole("combobox", { name: "Image" }).click()
+  await alex.getByRole("option", { name: "tools" }).click()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/virtual-machines.png" })
+  await alex.unroute(isMachine)
+  await alex.reload()
+})
+
 test("Riley uses a sandbox", async () => {
   await press(alex, "Set up sandboxes")
   await fill(alex, "Image", "alpine:3.20", "Save")

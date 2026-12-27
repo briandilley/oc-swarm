@@ -18,14 +18,15 @@ use swarm_protocol::{
     HOST_REQUESTS, LARGEST_FROM_SERVER, PROTOCOL_VERSION, WORKER_PATH, proof,
     streams::{self, End, Tunnel},
     v1::{
-        Authorized, Backend, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage, Welcome,
-        WorkerHello, WorkerMessage, rejected::Reason, server_message, worker_message,
+        Authorized, Backend, Backends, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage,
+        Welcome, WorkerHello, WorkerMessage, rejected::Reason, server_message, worker_message,
     },
 };
 use swarm_worker::keeper::Keeper;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy, split},
     net::TcpStream,
+    sync::watch,
     time::{Instant, MissedTickBehavior, interval, timeout, timeout_at},
 };
 use tokio_tungstenite::{
@@ -68,7 +69,7 @@ pub async fn open(
     state: &State,
     code: &str,
     lock: &Lock,
-    backends: Vec<Backend>,
+    backends: &watch::Receiver<Vec<Backend>>,
 ) -> Result<(Connection, Welcome), Failure> {
     let mut url = state.settings.server.join(WORKER_PATH)?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
@@ -99,7 +100,7 @@ pub async fn open(
         code: code.into(),
         locked,
         earlier_host_ids: state.settings.earlier_host_ids.clone(),
-        backends,
+        backends: backends.borrow().clone(),
     };
     let asked_at = Moment::now();
     connection.send(worker_message::Body::Hello(hello)).await?;
@@ -120,7 +121,13 @@ pub async fn open(
 impl Connection {
     /// Keeps the host online. Returns why the connection ended. That also ends
     /// everything requested through it.
-    pub async fn stay(self, lock: &Lock, usage: &Usage, keeper: &Arc<Keeper>) -> Failure {
+    pub async fn stay(
+        self,
+        lock: &Lock,
+        usage: &Usage,
+        keeper: &Arc<Keeper>,
+        mut backends: watch::Receiver<Vec<Backend>>,
+    ) -> Failure {
         let (mut sink, mut frames) = self.0.split();
         let (tunnel, requests) = Tunnel::new();
         let Tunnel {
@@ -136,6 +143,8 @@ impl Connection {
             heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
             let mut number = 0;
             let mut reports = keeper.reports();
+            // They may have changed since the hello.
+            backends.mark_changed();
             loop {
                 let body = tokio::select! {
                     biased;
@@ -147,6 +156,10 @@ impl Connection {
                     }
                     Ok(()) = reports.changed() => {
                         worker_message::Body::SandboxReports(reports.borrow_and_update().clone())
+                    }
+                    Ok(()) = backends.changed() => {
+                        let backends = backends.borrow_and_update().clone();
+                        worker_message::Body::Backends(Backends { backends })
                     }
                     Some(bytes) = leaving.recv() => worker_message::Body::Tunnel(bytes.into()),
                 };

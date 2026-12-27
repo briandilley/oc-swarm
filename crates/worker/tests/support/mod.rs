@@ -1,7 +1,12 @@
 //! What the tests of backends and of the helper have in common.
 #![allow(dead_code, reason = "each test program uses only a part")]
 
-use std::{process::Stdio, time::Duration};
+use std::{
+    fs::{self, File},
+    path::PathBuf,
+    process::Stdio,
+    time::Duration,
+};
 
 use swarm_protocol::{
     SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
@@ -12,6 +17,7 @@ use swarm_worker::{
     agents::Program,
     backend::{Backend, Spec},
     docker::Docker,
+    qemu::{Qemu, image},
 };
 use tokio::{process::Command, task::JoinSet, time::timeout};
 use uuid::Uuid;
@@ -74,6 +80,66 @@ impl Drop for TestDocker {
             .status()
             .unwrap();
     }
+}
+
+/// QEMU on behalf of a host that only this test uses. All share one image.
+pub struct TestQemu {
+    pub host: String,
+    pub folder: PathBuf,
+    pub backend: Qemu,
+}
+
+impl TestQemu {
+    pub fn new() -> Self {
+        Self::for_host(&format!("test-{}", Uuid::new_v4()))
+    }
+
+    pub fn for_host(host: &str) -> Self {
+        let state = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/qemu-test");
+        fs::create_dir_all(state).unwrap();
+        let only = File::create(format!("{state}/lock")).unwrap();
+        only.lock().unwrap();
+        let folder = PathBuf::from(state).join("qemu");
+        if !folder.join("images").join(image::NAME).exists() {
+            prepare(&["--state-dir", state]);
+        }
+        Self::with(host, folder)
+    }
+
+    pub fn with(host: &str, folder: PathBuf) -> Self {
+        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
+        let worker = env!("CARGO_BIN_EXE_swarm-worker");
+        let backend = Qemu::new(folder.clone(), host, worker.into(), vec![helpers.into()]);
+        Self {
+            host: host.into(),
+            folder,
+            backend,
+        }
+    }
+
+    pub async fn inside(&self, id: &str, script: &str) -> String {
+        let helper = Helper::connect(&self.backend, id).await;
+        let (stdout, stderr, _) = helper.shell(script).await;
+        (stdout + &stderr).trim().to_owned()
+    }
+}
+
+impl Drop for TestQemu {
+    fn drop(&mut self) {
+        // Its machines may still be ending, and only need what they have open.
+        let _ = fs::remove_dir_all(self.folder.join("sandboxes").join(&self.host));
+    }
+}
+
+/// Makes an image the way an administrator does.
+pub fn prepare(more: &[&str]) {
+    let made = std::process::Command::new(env!("CARGO_BIN_EXE_swarm-worker"))
+        .args(&more[..2])
+        .arg("prepare-image")
+        .args(&more[2..])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
 }
 
 /// A connection to the helper in a sandbox.

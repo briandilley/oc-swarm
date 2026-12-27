@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs every check: formatting, linting and tests. Needs Rust with rustup, Node and
-# Docker.
+# Docker, and on Linux also QEMU and KVM for the tests of virtual machines.
 set -eu
 cd "$(dirname "$0")"
 
@@ -47,9 +47,30 @@ for image in alpine:3.20 node:24-alpine; do
   docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
 done
 cargo test --workspace --locked
+# Virtual machines need QEMU and a processor that helps it.
+no_machines=
+if [ "$(uname)" != Linux ]; then
+  no_machines="this isn't Linux"
+elif ! command -v "qemu-system-$(uname -m)" >/dev/null || ! command -v qemu-img >/dev/null; then
+  no_machines="QEMU isn't installed"
+elif ! command -v mkfs.ext4 >/dev/null && ! [ -x /usr/sbin/mkfs.ext4 ]; then
+  no_machines="mkfs.ext4 isn't installed"
+elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
+  no_machines="/dev/kvm is missing or not allowed"
+else
+  cargo test -p swarm-worker --test backends --test qemu --locked -- --ignored
+  cargo test -p swarm-server --test virtual_machines --locked -- --ignored
+fi
 
 docker exec "$postgres" createdb -U postgres pages
 docker exec "$postgres" createdb -U postgres plugin
 (cd web && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/pages" npm test)
 # Runs a stock OpenCode of its own, apart from the one you use.
 (cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin" npm test)
+
+if [ -n "$no_machines" ]; then
+  echo
+  echo "Everything that ran passed, but this is NOT a full check."
+  echo "SKIPPED: every test of virtual machines, because $no_machines."
+  echo "Run ./check on Linux with QEMU and /dev/kvm before you change how they work."
+fi

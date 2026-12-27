@@ -24,6 +24,7 @@ message WorkerMessage {
     Heartbeat heartbeat = 2;
     SandboxReports sandbox_reports = 3;
     bytes tunnel = 4;
+    Backends backends = 5;
   }
 }
 
@@ -59,6 +60,15 @@ message Backend {
   string label = 2;
   // What can run inside: "linux", "windows" or "macos".
   repeated string systems = 3;
+  // Why it can't be used right now, in words that tell an administrator what to do.
+  string problem = 4;
+  // The images to choose from. Empty if it downloads whatever it is asked for.
+  repeated string images = 5;
+}
+
+// Everything in the hello's list, sent again after it changes.
+message Backends {
+  repeated Backend backends = 1;
 }
 
 message Welcome {

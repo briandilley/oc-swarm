@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "each test file uses a different part")]
 
 pub mod browser;
+pub mod commands;
 pub mod home;
 pub mod worker;
 

@@ -149,6 +149,7 @@ async fn serve(
                     sandboxes.report(id, reports).await?;
                     agents.look(id).await?;
                 }
+                Some(worker_message::Body::Backends(all)) => hosts.offer(id, &all.backends).await?,
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),

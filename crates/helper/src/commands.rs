@@ -240,7 +240,7 @@ pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
 }
 
 /// Signals every process that descends from this one.
-fn signal_all(signal: Signal) {
+pub fn signal_all(signal: Signal) {
     let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
     for process in fs::read_dir("/proc").into_iter().flatten().flatten() {
         let id = process.file_name().to_str().and_then(|id| id.parse().ok());

@@ -29,6 +29,8 @@ use crate::{
 
 const MOST_DISKS: usize = 32;
 const MOST_BACKENDS: usize = 32;
+const MOST_IMAGES: usize = 200;
+const LONGEST_PROBLEM: usize = 1000;
 const MOST_EARLIER_HOSTS: usize = 100;
 
 #[derive(Clone)]
@@ -73,6 +75,12 @@ pub struct Backend {
     pub name: String,
     label: String,
     systems: Vec<System>,
+    /// Why it can't be used, in words that tell an administrator what to do.
+    #[serde(default)]
+    problem: String,
+    /// Empty if it downloads whatever it is asked for.
+    #[serde(default)]
+    images: Vec<String>,
 }
 
 impl From<v1::Backend> for Backend {
@@ -84,6 +92,35 @@ impl From<v1::Backend> for Backend {
             systems: systems
                 .filter(|system| told.systems.iter().any(|told| told == system.key()))
                 .collect(),
+            problem: told.problem.chars().take(LONGEST_PROBLEM).collect(),
+            images: told
+                .images
+                .iter()
+                .take(MOST_IMAGES)
+                .map(|name| shorten(name))
+                .collect(),
+        }
+    }
+}
+
+impl Backend {
+    /// What a worker tells about itself, kept within reason.
+    fn all(told: &[v1::Backend]) -> Json<Vec<Self>> {
+        let told = told.iter().take(MOST_BACKENDS).cloned();
+        Json(told.map(Self::from).collect())
+    }
+
+    /// Why a machine can't use it with this image, if it can't.
+    fn refuses(&self, image: &str) -> Option<String> {
+        if !self.problem.is_empty() {
+            Some(self.problem.clone())
+        } else if self.images.is_empty() || self.images.iter().any(|one| one == image) {
+            None
+        } else {
+            let images = self.images.join(", ");
+            Some(format!(
+                "This host doesn't have that image. It has: {images}."
+            ))
         }
     }
 }
@@ -550,7 +587,7 @@ impl Hosts {
         let offered = backends(&mut change, old.host_id).await?;
         if old.system != system
             && let Some(name) = &old.sandboxes.backend
-            && !has_backend(&offered, name, system)
+            && find_backend(&offered, name, system).is_none()
         {
             return Ok(Saved::Refused(format!(
                 "Its sandboxes can't run {}. Turn them off first.",
@@ -598,12 +635,17 @@ impl Hosts {
             return Ok(Saved::Done);
         }
         let offered = backends(&mut change, machine.host_id).await?;
-        if let Some(name) = &settings.backend
-            && !has_backend(&offered, name, machine.system)
-        {
-            return Ok(Saved::Refused(
-                "This host can't make sandboxes that way for this machine's system.".into(),
-            ));
+        if let Some(name) = &settings.backend {
+            let Some(backend) = find_backend(&offered, name, machine.system) else {
+                return Ok(Saved::Refused(
+                    "This host can't make sandboxes that way for this machine's system.".into(),
+                ));
+            };
+            let old = &machine.sandboxes;
+            let is_new = old.backend != settings.backend || old.image != settings.image;
+            if is_new && let Some(reason) = backend.refuses(&settings.image) {
+                return Ok(Saved::Refused(reason));
+            }
         }
         sqlx::query(
             "UPDATE machines SET backend = $2, image = $3, cpu_millis = $4, memory_mb = $5
@@ -817,6 +859,16 @@ impl Hosts {
         Ok(limit.map(i32::unsigned_abs))
     }
 
+    /// Saves what a connected host can use now.
+    pub async fn offer(&self, id: Uuid, backends: &[v1::Backend]) -> sqlx::Result<()> {
+        sqlx::query("UPDATE hosts SET backends = $2 WHERE id = $1")
+            .bind(id)
+            .bind(Backend::all(backends))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Why a key no longer belongs to a host.
     pub async fn why_unknown(&self, public_key: &[u8]) -> sqlx::Result<Reason> {
         let mut connection = self.pool.acquire().await?;
@@ -1006,9 +1058,9 @@ async fn backends(change: &mut PgConnection, host: Uuid) -> sqlx::Result<Vec<Bac
     Ok(backends.map(|Json(backends)| backends).unwrap_or_default())
 }
 
-fn has_backend(offered: &[Backend], name: &str, system: System) -> bool {
+fn find_backend<'a>(offered: &'a [Backend], name: &str, system: System) -> Option<&'a Backend> {
     let mut offered = offered.iter();
-    offered.any(|backend| backend.name == name && backend.systems.contains(&system))
+    offered.find(|backend| backend.name == name && backend.systems.contains(&system))
 }
 
 /// Holds the row so that simultaneous changes to it wait their turn. Always comes
@@ -1085,8 +1137,6 @@ async fn admit_known(
     if hello.locked {
         stop_all_on(change, id, "outage").await?;
     }
-    let backends = hello.backends.iter().take(MOST_BACKENDS);
-    let backends: Vec<_> = backends.cloned().map(Backend::from).collect();
     let outage_limit: i32 = sqlx::query_scalar(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
@@ -1096,7 +1146,7 @@ async fn admit_known(
     .bind(id)
     .bind(shorten(&hello.platform))
     .bind(shorten(&hello.worker_version))
-    .bind(Json(backends))
+    .bind(Backend::all(&hello.backends))
     .fetch_one(change)
     .await?;
     Ok(Ok(Admission::Welcome {

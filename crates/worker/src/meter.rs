@@ -20,6 +20,8 @@ pub struct Meter(Arc<Mutex<HashMap<String, Reading>>>);
 
 #[derive(Default)]
 struct Reading {
+    /// The backend it came from. Each only knows its own sandboxes.
+    from: &'static str,
     /// Total processor time so far, and when that was read.
     cpu_time: Option<(Duration, Instant)>,
     /// Missing until there are two readings to compare.
@@ -49,21 +51,22 @@ impl Meter {
     }
 
     /// Runs until dropped.
-    pub async fn measure(self, backend: Arc<dyn Backend>) {
+    pub async fn measure(self, name: &'static str, backend: Arc<dyn Backend>) {
         tokio::join!(
-            self.measure_activity(&*backend),
-            self.measure_disk(&*backend)
+            self.measure_activity(name, &*backend),
+            self.measure_disk(name, &*backend)
         );
     }
 
-    async fn measure_activity(&self, backend: &dyn Backend) {
+    async fn measure_activity(&self, name: &'static str, backend: &dyn Backend) {
         loop {
             match backend.activity().await {
                 Ok(activity) => {
                     let mut readings = self.lock();
-                    readings.retain(|id, _| activity.contains_key(id));
+                    readings.retain(|id, one| one.from != name || activity.contains_key(id));
                     for (id, activity) in activity {
                         let reading = readings.entry(id).or_default();
+                        reading.from = name;
                         let Some(activity) = activity else {
                             // Stopped, so it only uses disk space.
                             reading.cpu_time = None;
@@ -81,7 +84,7 @@ impl Meter {
                     }
                 }
                 // Reported with each sandbox already.
-                Err(Failure::Explained(_)) => self.lock().clear(),
+                Err(Failure::Explained(_)) => self.lock().retain(|_, one| one.from != name),
                 Err(Failure::Unexpected(error)) => {
                     tracing::warn!(error = format!("{error:#}"), "can't measure sandboxes");
                 }
@@ -90,13 +93,13 @@ impl Meter {
         }
     }
 
-    async fn measure_disk(&self, backend: &dyn Backend) {
+    async fn measure_disk(&self, name: &str, backend: &dyn Backend) {
         let mut last: Option<Instant> = None;
         loop {
             sleep(MEASURE_EVERY).await;
-            let new = self.lock().values().any(|one| one.disk_bytes.is_none());
             let due = last.is_none_or(|last| last.elapsed() >= MEASURE_DISK_EVERY);
-            if !(new || due && !self.lock().is_empty()) {
+            let is_needed = |one: &Reading| one.from == name && (due || one.disk_bytes.is_none());
+            if !self.lock().values().any(is_needed) {
                 continue;
             }
             last = Some(Instant::now());

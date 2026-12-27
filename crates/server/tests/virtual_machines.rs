@@ -1,0 +1,164 @@
+//! The server, a real worker and real virtual machines together.
+
+mod support;
+
+use std::{fs, path::Path, time::Duration};
+
+use axum::{Router, routing::get};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{
+    browser::{done, refused},
+    commands::Running,
+    home::{Home, id},
+};
+use tokio::{net::TcpListener, task::JoinSet, time::sleep};
+
+const IMAGE: &str = "alpine-3.25.1";
+
+/// How many machines run for a worker, found by the files they have open.
+fn machines(state: &Path) -> usize {
+    let all = fs::read_dir("/proc").unwrap().flatten();
+    let has_file = |process: &fs::DirEntry| {
+        let program = fs::read_link(process.path().join("exe")).unwrap_or_default();
+        let opened = fs::read_dir(process.path().join("fd"))
+            .into_iter()
+            .flatten();
+        let mut opened = opened
+            .flatten()
+            .filter_map(|fd| fs::read_link(fd.path()).ok());
+        program.to_string_lossy().contains("qemu-system")
+            && opened.any(|file| file.starts_with(state))
+    };
+    all.filter(has_file).count()
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn riley_uses_a_virtual_machine() {
+    let app = Router::new().route("/file", get(async || "downloaded"));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stand_in = format!("files.test={}", listener.local_addr().unwrap());
+    let mut service = JoinSet::new();
+    service.spawn(async { axum::serve(listener, app).await.unwrap() });
+    let mut home = Home::with(&[("SWARM_TEST_SERVICE", &stand_in)]).await;
+    let state = home.worker_files.state.path().to_owned();
+    let configure = |image: &str| {
+        let sandboxes = json!({
+            "backend": "qemu", "image": image, "cpuMillis": 500, "memoryMb": 192
+        });
+        let network = json!({ "publicInternet": false, "destinations": ["files.test"] });
+        json!({ "sandboxes": sandboxes, "network": network })
+    };
+    let qemu = |host: &Value| {
+        let mut all = host["backends"].as_array().unwrap().iter();
+        all.find(|one| one["name"] == "qemu").cloned().unwrap()
+    };
+
+    // The host tells Alex what is missing, and notices once it is there.
+    let problem = qemu(&home.alex.json(&home.host).await)["problem"].clone();
+    assert!(
+        problem.as_str().unwrap().contains("prepare-image"),
+        "{problem}"
+    );
+    let response = home.alex.patch(&home.settings, configure(IMAGE)).await;
+    let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(reason, problem);
+    let mut prepare = home.worker_files.command();
+    let prepared = prepare.arg("prepare-image").output().await.unwrap();
+    assert!(prepared.status.success(), "{prepared:?}");
+    let ready = |host: &Value| {
+        let qemu = qemu(host);
+        qemu["problem"] == "" && qemu["images"] == json!([IMAGE])
+    };
+    home.alex.wait_for(&home.host, ready).await;
+    let response = home.alex.patch(&home.settings, configure("other")).await;
+    let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains(IMAGE), "{reason}");
+    done(home.alex.patch(&home.settings, configure(IMAGE)).await).await;
+
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    assert_eq!(machines(&state), 1);
+    let run = async |script: &str| {
+        let command = Running::start(&home.riley, &sandbox, script).await;
+        command.output().await
+    };
+    assert_eq!(run("hostname; pwd").await, "sandbox\n/workspace\n");
+    let large = Running::start(&home.riley, &sandbox, "seq 1 3000000").await;
+    assert_eq!(large.rest().await, 22_888_896);
+
+    let mut output = String::new();
+    for _ in 0..50 {
+        // Until the worker has connected to the new sandbox, nothing answers.
+        output = run("wget -q -O - http://files.test/file 2>&1").await;
+        if !output.contains("refused") {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(output, "downloaded");
+    let output = run("wget -O - http://blocked.test/ 2>&1").await;
+    assert!(output.contains("403 Forbidden"), "{output}");
+    // Going around the proxy leads nowhere.
+    let output = run("unset http_proxy; wget -T 3 -O - http://1.1.1.1/ 2>&1").await;
+    assert!(output.contains("unreachable"), "{output}");
+    let has_refused = |sandbox: &Value| sandbox["refused"][0]["destination"] == "blocked.test";
+    home.riley.wait_for(&sandbox, has_refused).await;
+    let is_measured = |sandbox: &Value| {
+        let usage = &sandbox["usage"];
+        usage["memoryBytes"].as_u64() > Some(20 << 20)
+            && usage["memoryBytes"].as_u64() <= Some(192 << 20)
+            && usage["diskBytes"].as_u64() > Some(0)
+    };
+    home.riley.wait_for(&sandbox, is_measured).await;
+
+    // Virtual machines end with their worker, and their files stay.
+    run("echo kept > file; sync").await;
+    home.worker.kill().await.unwrap();
+    for _ in 0..80 {
+        if machines(&state) == 0 {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(machines(&state), 0);
+    home.alex.wait_until_online(&home.host, false).await;
+    home.worker = home.worker_files.run();
+    home.alex.wait_until_online(&home.host, true).await;
+    for _ in 0..200 {
+        if machines(&state) == 1 {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    home.wait_until(&sandbox, "running").await;
+    let mut kept = String::new();
+    for _ in 0..50 {
+        let body = json!({ "command": "true" });
+        let path = format!("{sandbox}/commands");
+        if home.riley.post(&path, body).await.status() == StatusCode::OK {
+            let command = Running::start(&home.riley, &sandbox, "cat file").await;
+            kept = command.output().await;
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(kept, "kept\n");
+
+    done(
+        home.riley
+            .patch(&sandbox, json!({ "running": false }))
+            .await,
+    )
+    .await;
+    home.wait_until(&sandbox, "stopped").await;
+    assert_eq!(machines(&state), 0);
+    done(home.riley.patch(&sandbox, json!({ "running": true })).await).await;
+    home.wait_until(&sandbox, "running").await;
+    done(home.riley.delete(&sandbox).await).await;
+    home.wait_until_gone(&sandbox).await;
+    assert_eq!(machines(&state), 0);
+    let left = state.join("worker/qemu/sandboxes").join(id(&home.host));
+    assert_eq!(fs::read_dir(left).unwrap().count(), 0);
+}

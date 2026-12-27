@@ -4,8 +4,9 @@ Run coding agents on machines you control from one [OpenCode](https://opencode.a
 
 **Status: early development.** You can start the central server, invite
 people, join hosts, choose who may use each machine, and work with agents in
-Docker sandboxes on them. You do all of that in the server's web pages. From OpenCode
-you can only see your machines so far.
+sandboxes on them. Sandboxes are Docker containers, or virtual machines on Linux hosts.
+You do all of that in the server's web pages. From OpenCode you can only see your
+machines so far.
 
 ## How it would work
 
@@ -73,6 +74,39 @@ People can then create sandboxes on it. Each one has none of the host's files an
 can only connect to approved sites, which start with common Git hosts and package
 registries. Change them on the machine's settings page.
 
+### Use virtual machines
+
+On a Linux host, sandboxes can also be small virtual machines. Each has its own Linux,
+which keeps project code further away from the host than a container does. The host's
+processor has to support virtualization, which some computers have turned off in their
+firmware settings. On Debian and Ubuntu, install QEMU and make an image:
+
+```sh
+sudo apt install qemu-system-x86 qemu-utils e2fsprogs
+sudo ./target/release/swarm-worker prepare-image
+```
+
+On an ARM computer, install `qemu-system-arm` instead of `qemu-system-x86`. The second
+command downloads Alpine Linux, checks it, and makes an image of about 30 MB. Then choose QEMU and the
+image on the machine's settings page. If something is missing, the page says what to do.
+
+You can run the worker without root if its user is in the `kvm` group. Use the same
+user for every command.
+
+Alpine has few tools. To use your own, make an image from a container. Settings from its
+Dockerfile, such as `ENV`, aren't included:
+
+```sh
+docker create --name tools debian:stable
+docker export tools | gzip > tools.tar.gz
+docker rm tools
+sudo ./target/release/swarm-worker prepare-image --name tools --files tools.tar.gz
+```
+
+Agents still need Docker on the host, because they run in a container of their own. The
+commands and files of their sessions stay in the virtual machine. When the worker
+restarts, so do its virtual machines. Their files stay.
+
 ## Work with an agent
 
 Add an AI connection with your own API key, from the menu under your name. Then start
@@ -118,7 +152,8 @@ computer can read. To remove the plugin, sign out and delete the line again.
 ## Work on the code
 
 You need Rust with `rustup`, Node 24 or newer and Docker. Run `./check` for formatting, linting
-and tests.
+and tests. Tests of virtual machines only run on Linux with QEMU and `/dev/kvm`. Elsewhere,
+`./check` ends by saying that it skipped them.
 
 The web pages are in `web/`. To see changes as you make them, start the server
 with `./deploy/start`, then run `npm install` and `npm run dev` there.

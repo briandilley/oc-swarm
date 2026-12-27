@@ -65,6 +65,8 @@ _Avoid_: Host
 
 **Sandbox backend**: An operator-configured way for a **Host worker** to create, run, and stop **Sandboxes**.
 
+**Image**: The files a new **Sandbox** starts with, such as a Linux system with tools. Containers download theirs. For virtual machines, an **Administrator** prepares them on the **Host**.
+
 **Draining**: A **Machine** or **Host** state that blocks new **Tasks** while allowing running **Tasks** to finish.
 
 **Environment**: A **User**'s portable configuration for running **Agents** on compatible **Machines**, including permissions and the choice of disposable or persistent **Sandboxes**.

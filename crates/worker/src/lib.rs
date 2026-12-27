@@ -8,3 +8,4 @@ pub mod keeper;
 mod links;
 mod meter;
 pub mod network;
+pub mod qemu;
