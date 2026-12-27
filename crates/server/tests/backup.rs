@@ -1,4 +1,4 @@
-//! Backing up, with the scripts in `deploy/` and a real PostgreSQL.
+//! Backing up and upgrading, with the scripts in `deploy/` and a real PostgreSQL.
 
 mod support;
 
@@ -125,6 +125,70 @@ async fn a_backup_that_goes_wrong_leaves_nothing_and_keeps_the_old_ones() {
     // It would claim to need a key that doesn't fit.
     fs::write(key, "ab".repeat(32)).unwrap();
     refuses(&["backups"], "original key").await;
+}
+
+#[tokio::test]
+async fn an_upgrade_keeps_everything_and_makes_a_backup_first() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    let old = home.runs();
+    home.next_version("sql 'CREATE TABLE from_the_next_version ()'");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert_ne!(home.runs(), old);
+    assert_eq!(home.backups().len(), 1);
+    // Alex is still signed in.
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+    let tables = "SELECT count(*) FROM pg_tables WHERE tablename = 'from_the_next_version'";
+    assert_eq!(home.sql("swarm", tables).await, "1");
+    let databases = "SELECT string_agg(datname, ' ') FROM pg_database WHERE datname LIKE 'swarm%'";
+    assert_eq!(home.sql("postgres", databases).await, "swarm");
+    assert_eq!(
+        home.read("stand-in/images/oc-swarm-server:before-upgrade"),
+        old
+    );
+}
+
+#[tokio::test]
+async fn a_failed_upgrade_goes_back_to_the_version_from_before() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    let old = home.runs();
+
+    // Without room for a copy, it doesn't even stop the server.
+    let process = home.read("stand-in/process");
+    home.write(
+        "stand-in/df",
+        "Filesystem 1024-blocks Used Available\n/dev/x 9 9 2048 9% /\n",
+    );
+    let full = home.run("upgrade", &["backups"]).await;
+    assert!(
+        !full.worked && full.text.contains("there are 2 MB"),
+        "{}",
+        full.text
+    );
+    assert_eq!(home.read("stand-in/process"), process);
+    fs::remove_file(home.path("stand-in/df")).unwrap();
+
+    // Some of the changes work, and then one doesn't.
+    home.next_version("sql 'DROP TABLE hosts CASCADE'; sql 'nonsense'");
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked, "{}", failed.text);
+    assert!(
+        failed.text.contains("version from before runs again"),
+        "{}",
+        failed.text
+    );
+    assert_eq!(home.runs(), old);
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+    let databases = "SELECT string_agg(datname, ' ') FROM pg_database WHERE datname LIKE 'swarm%'";
+    assert_eq!(home.sql("postgres", databases).await, "swarm");
+
+    // Once that is fixed, the same command works.
+    home.next_version("sql 'CREATE TABLE from_the_next_version ()'");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
 }
 
 #[tokio::test]

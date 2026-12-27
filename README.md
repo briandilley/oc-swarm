@@ -36,8 +36,8 @@ Browsers warn that they don't know the server's certificate, because the server 
 itself. Go on if this is your own network. Some browsers ask again from time to time.
 Connections are encrypted, and `http://` addresses only lead to the `https://` one.
 
-After updating the source, run `./deploy/start --build`. Run `./deploy/start` again when the
-computer has another address or name. Better, give it a fixed address in your router's
+Run `./deploy/start` again when the computer has another address or name. To update the server,
+see [Upgrade](#upgrade). Better, give it a fixed address in your router's
 settings, so that hosts and people still find it. The computer's name with `.local`, such as
 `https://home-server.local:8080`, also works on many networks.
 
@@ -54,6 +54,10 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_URL=https://swarm.example` | The address people use, if you have a domain of your own |
 | `SWARM_TLS_CERT=/path/to/cert.pem` | Your own certificate for that domain, with all certificates it needs |
 | `SWARM_TLS_KEY=/path/to/key.pem` | The key of your certificate |
+| `SWARM_BACKUP_FOLDER=/path/to/folder` | Where `./deploy/backup` and `./deploy/upgrade` keep backups |
+| `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
+| `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port and image |
+| `SWARM_IMAGE=second:local` | Another name for the server's image |
 
 If the computer has a public address, `./deploy/start` says so and only this computer can
 open the server until you choose. Docker's open ports can bypass the computer's firewall. A
@@ -68,21 +72,66 @@ new code from their page, and connect OpenCode again.
 
 If you run `swarm-server` without Compose, `swarm-server --help` lists its settings.
 
-### Keys to keep
+### Back up
 
-**Back up `deploy/secrets/encryption-key`, and keep it apart from database backups.** It
-protects the AI keys people save. Without it they can't be read, not even by you,
-and the server won't start with another one. If you do lose it, this deletes all
-saved AI connections, and drops prompts that still wait with files, so the server can
-use a new one:
+This makes a backup while the server runs, best on another disk or computer:
+
+```sh
+./deploy/backup /path/to/folder
+```
+
+It checks each backup and keeps the newest 14. One is a single file with people, hosts, access,
+conversations, AI accounts and `deploy/.env`. **Keep it as safe as the server.** Only the AI keys,
+the files of prompts that still wait and the key of the server's certificate are encrypted.
+Everyone's conversations and hashes of their passwords aren't. While it works, it needs about twice the space of the finished file.
+
+**The encryption key isn't in there, and you need it to restore.** Show it once, and keep it
+apart from the backups, such as in a password manager. It never changes:
+
+```sh
+./deploy/backup --show-key
+```
+
+Files in sandboxes and people's Claude logins aren't in a backup either. They are on the hosts.
+Neither is a certificate of your own.
+
+To make one every night, put the folder in `deploy/.env` as `SWARM_BACKUP_FOLDER`, and add this
+line with `crontab -e`. Use a user who may run Docker:
+
+```
+30 3 * * * /path/to/oc-swarm/deploy/backup > "$HOME/swarm-backup.log" 2>&1
+```
+
+Look at the folder now and then. If a backup fails, the older ones stay, and the log says why.
+
+### If you lose the encryption key
+
+A running server goes on until it restarts, and won't start with another key. This deletes all
+saved AI connections and drops prompts that still wait with files, so that it can use a new one.
+People then enter their AI keys again, and nothing else is lost:
 
 ```sh
 docker compose -p oc-swarm -f deploy/compose.yaml run --rm server --replace-encryption-key
 ```
 
-Hosts and OpenCode recognize the server by `deploy/secrets/certificate-key`, so keep a backup
-of that too. Whoever has it can pretend to be your server. Without it, they all have to join
-again.
+Hosts and OpenCode recognize the server by `deploy/secrets/certificate-key`. Whoever has it can
+pretend to be your server. Backups have it, encrypted with the encryption key. If it is lost, they
+all have to join or connect again.
+
+### Upgrade
+
+```sh
+git pull
+./deploy/upgrade /path/to/folder
+```
+
+This builds the new version and makes a backup while the old one runs. It then changes a copy of
+the database, so it needs room for that. If anything fails, the old version goes on with
+everything it had. The server is away for some seconds, or longer with a large database.
+Agents go on as long as that is shorter than the outage limit of their host, which is 60 seconds
+unless you change it.
+
+Update your hosts afterward, in the same way as you installed them. Update OpenCode's plugin too.
 
 ## Add a host
 

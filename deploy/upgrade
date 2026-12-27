@@ -1,0 +1,79 @@
+#!/bin/sh
+# Brings the server to the version of this source, after a backup. Get the source first, such as
+# with git pull:
+#   ./deploy/upgrade /path/for/backups
+# Without a folder, it uses SWARM_BACKUP_FOLDER like ./backup. If anything fails, the version
+# from before goes on with everything it had.
+set -eu
+from=$PWD
+cd "$(dirname "$0")"
+. ./common.sh
+
+folder=${1:-$(setting SWARM_BACKUP_FOLDER)}
+[ -n "$folder" ] || fail "Say where to keep the backup, best on another disk: ./deploy/upgrade /path/to/folder"
+case $folder in /*) ;; *) folder=$from/$folder ;; esac
+[ -s secrets/encryption-key ] || fail "There is no server here yet. Start it with ./deploy/start."
+docker image inspect "$image" >/dev/null 2>&1 ||
+  fail "The current version's image $image is missing, so there would be no way back.
+Start the server once with ./deploy/start, from the source that it had until now."
+start_database
+
+# The new version changes a copy, so that the old one can go on if that fails.
+has=$(sql "SELECT pg_database_size('swarm') / 1024")
+# Changing it can need room too.
+needs=$((has + has / 2 + 102400))
+free=$(in_database df -Pk /var/lib/postgresql/data | awk 'NR == 2 { print $4 }')
+[ "$free" -ge "$needs" ] || fail "Upgrading needs $((needs / 1024)) MB where Docker keeps its volumes, for a copy of the
+database, and there are $((free / 1024)) MB. Nothing was changed, and the server still runs."
+if [ "$has" -ge 4194304 ]; then
+  echo "The database has $((has / 1048576)) GB. While that is copied, agents may stop, because hosts end their"
+  echo "work after a while without the server. Their owners can continue them afterward."
+fi
+
+old=$image
+new=${image%:*}:new
+before=${image%:*}:before-upgrade
+(export SWARM_IMAGE="$new" && compose build server) || fail "The new version can't be built. Nothing was changed, and the server still runs."
+./backup "$folder" || fail "Without a backup there is no upgrade. Nothing was changed, and the server still runs."
+echo
+
+go_back() {
+  code=$?
+  trap '' HUP INT TERM
+  trap - EXIT
+  [ "$code" != 0 ] || code=1
+  echo >&2
+  echo "The upgrade failed. Going back to the version from before." >&2
+  compose stop server >/dev/null 2>&1 || true
+  docker tag "$before" "$old" || true
+  if [ "$(sql "SELECT count(*) FROM pg_database WHERE datname = 'swarm_old'")" != 0 ]; then
+    swap swarm_old swarm_new || fail "The database from before can't be put back, so the server is stopped. That database is
+still there, as swarm_old, and the backup is in $folder."
+  fi
+  sql "DROP DATABASE IF EXISTS swarm_new" || true
+  ./start || fail "The version from before doesn't start either. The backup is in $folder."
+  echo >&2
+  echo "The upgrade failed, as it says above. The version from before runs again, with all its data." >&2
+  exit "$code"
+}
+
+docker tag "$old" "$before"
+trap go_back EXIT
+trap 'exit 1' HUP INT TERM
+compose stop server
+# Left by an upgrade that a power cut ended.
+sql "DROP DATABASE IF EXISTS swarm_new"
+sql "DROP DATABASE IF EXISTS swarm_old"
+# Copies files, which takes half as long as the usual way.
+sql "CREATE DATABASE swarm_new TEMPLATE swarm STRATEGY file_copy"
+(export SWARM_IMAGE="$new" && ask_server -e DATABASE_URL=postgres://swarm@database/swarm_new server migrate)
+# In this order, the new version always has a database that it can use, even after a power cut.
+docker tag "$new" "$old"
+swap swarm_new swarm_old
+./start
+trap - EXIT HUP INT TERM
+sql "DROP DATABASE swarm_old" || true
+docker image rm "$new" >/dev/null 2>&1 || true
+
+echo
+echo "The upgrade is done. Update your hosts next. Until then, their page says which ones wait."
