@@ -74,8 +74,9 @@ async fn check_version(request: Request, next: Next) -> Response {
 /// Everything a device can use. A device keeps its token in a file, where other
 /// programs of the same person can read it, so leave out anything that manages the
 /// swarm, sign-ins, passwords or other devices, or that shows, changes or removes AI
-/// keys. A device can only add one. These requests never use cookies. When a device can do more, the page where people approve it has to say so,
-/// and those from before must be approved again.
+/// keys. A device can only add one. These requests never use cookies. When a device can do
+/// more, the page where people approve it has to say so, and those from before must be
+/// approved again.
 pub fn device_router() -> Router<App> {
     let sessions = Router::new()
         .route("/sessions", get(sessions::list).post(sessions::create))

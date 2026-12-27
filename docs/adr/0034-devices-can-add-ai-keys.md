@@ -48,7 +48,8 @@ a key for other services on the web page, where they enter the address themselve
   server also refuses a key that the person already added from anywhere, and says its name.
 - Nothing from the server, an agent or a sandbox starts any of this. OpenCode can open
   commands of its terminal through an event, so opening ours isn't consent. Alex has to type
-  yes, which no command does, and a key that was meant for something else can't either.
+  yes. OpenCode's events can only fill in its usual prompt and not a dialog, and a key press
+  that was meant for something else isn't enough either.
 - A program that can press keys in Alex's terminal could confirm it. Such a program runs as
   Alex and can ask OpenCode for the keys itself, so this gives it nothing new.
 - The audit log says nothing about it, because administrators can't know who has which AI

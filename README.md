@@ -287,6 +287,13 @@ a model, then type what the agent should do. Its reply and the tools it uses app
 Esc to go back to your local work, which goes on in the same OpenCode, and run `/swarm` to
 return. Remote agents can't see your local files.
 
+If you saved an API key for Anthropic, OpenAI or OpenRouter in OpenCode, your remote agents can use
+it too. Run `/swarm-add-account`, choose the account and type `yes`. OpenCode then copies the key
+to the server, which keeps it encrypted until you disconnect it on the web page, under
+**AI connections**. The page also says which computer it came from. Your account in OpenCode stays
+as it is. Sign-ins such as a ChatGPT plan can't be copied, and OpenCode says why. For other
+services, enter a key on the web page.
+
 If you haven't set up a machine yet, `/swarm-new` says so and opens the web page where you do
 that. OpenCode also tells you once when there is another machine to set up. Its sessions always
 work in your own sandbox on the machine. To start one in a new sandbox, use the web page.

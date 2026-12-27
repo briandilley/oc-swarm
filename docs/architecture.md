@@ -340,6 +340,12 @@ repository's settings can name programs for Git to run, so the plugin turns thos
 connections and gives up after five seconds. It takes passwords out of addresses, and sends the
 address only once the user starts the session.
 
+The plugin can copy an API key that the user saved in OpenCode to the server, where it becomes
+an AI connection. It asks OpenCode for no secret until the user has typed `yes` below the name of
+the key and the server. It sends the key once, only for services that the server knows, and only
+if it looks like an API key of that service. See
+[ADR 0034](adr/0034-devices-can-add-ai-keys.md).
+
 The plugin only shows what it receives. It takes control sequences out of every answer, and
 never runs or opens anything because of one. Commands and changed files stay exact, with hidden
 characters made visible. How entries become a conversation is the same code in the plugin and

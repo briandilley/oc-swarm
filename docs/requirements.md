@@ -269,6 +269,9 @@ using OpenCode on personal computers and a shared pool of machines. See the
   API keys, Claude models with their own Claude plan, and additional API
   providers. Show the connection name, provider, billing method and whether
   the connection is eligible for delegation.
+- Let people copy an API key that they saved in OpenCode to the server, after
+  they confirm what goes where. Only for Anthropic, OpenAI and OpenRouter, and
+  never a sign-in or a plan. Show which device added a connection.
 - Let people use all of their AI connections on every machine they may use.
   Administrators don't choose which AI services or models are used where.
 - Show the owner's saved connections automatically in OpenCode on authorized

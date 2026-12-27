@@ -184,21 +184,22 @@ export class Swarm {
   open = () => this.signedInFirst(() => this.showSessions())
 
   /** Asks what a new session needs. Its page then waits for the prompt. */
-  start = () =>
-    this.signedInFirst(async () => {
-      // Meanwhile, because it may take a moment.
-      const looking = this.lookHere()
-      const earlier = await this.patiently(this.ask(sessions))
-      const place = await this.choosePlace(earlier)
-      const connection = place && (await this.chooseConnection(earlier, place.machine.id))
-      const model = connection && (await this.chooseModel(connection, earlier))
-      if (!place || !connection || !model) return
-      const local = await this.patiently(looking, LOOKING)
-      const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
-      if (!repository) return
-      this.setDraft({ ...place, connection, model, local, repository: repository.address ? repository : undefined })
-      this.show("new")
-    })
+  start = () => this.signedInFirst(() => this.prepareSession())
+
+  private async prepareSession(preferred?: Choice) {
+    // Meanwhile, because it may take a moment.
+    const looking = this.lookHere()
+    const earlier = await this.patiently(this.ask(sessions))
+    const place = await this.choosePlace(earlier)
+    const connection = place && (await this.chooseConnection(earlier, place.machine.id, { preferred }))
+    const model = connection && (await this.chooseModel(connection, earlier))
+    if (!place || !connection || !model) return
+    const local = await this.patiently(looking, LOOKING)
+    const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
+    if (!repository) return
+    this.setDraft({ ...place, connection, model, local, repository: repository.address ? repository : undefined })
+    this.show("new")
+  }
 
   /** Lets the person start from something else than they chose before. */
   changeRepository = () =>
@@ -215,7 +216,7 @@ export class Swarm {
     this.signedInFirst(async () => {
       const earlier = await this.patiently(this.ask(sessions))
       const before = await this.patiently(this.ask((access) => session(access, id)))
-      const connection = await this.chooseConnection(earlier, before.machineId, before.aiConnectionId)
+      const connection = await this.chooseConnection(earlier, before.machineId, { except: before.aiConnectionId })
       const model = connection && (await this.chooseModel(connection, earlier))
       if (!model) return
       try {
@@ -237,7 +238,17 @@ export class Swarm {
     })
 
   /** Copies an API key from OpenCode to the server, where it becomes an AI connection. */
-  addAccount = () => this.signedInFirst(async () => void (await this.copyKey()))
+  addAccount = () =>
+    this.signedInFirst(async () => {
+      const added = await this.copyKey()
+      if (!added) return
+      const now = await this.context.ui.dialog.confirm({
+        title: `${added.name} was added`,
+        message: "Your remote agents can use it from now on. Start a remote session with it?",
+        label: { confirm: "Start a session", cancel: "Not now" },
+      })
+      if (now) await this.prepareSession(added)
+    })
 
   /** Has the person choose an account and confirm it. Nothing reads or sends a key before. */
   private async copyKey(): Promise<Choice | undefined> {
@@ -255,7 +266,6 @@ export class Swarm {
       await this.tell(`${name} wasn't added`, `${error.message}\n\n${other}`)
       return
     }
-    this.context.ui.toast.show({ message: `${name} was added to the swarm.`, variant: "success" })
     return { id, name }
   }
 
@@ -723,18 +733,28 @@ export class Swarm {
       await this.tell("The browser didn't open", `Open ${page} yourself, and set up a machine there. Then run /swarm-new again.`)
   }
 
-  private async chooseConnection(earlier: Session[], machine: string | null, except?: string | null) {
+  private async chooseConnection(
+    earlier: Session[],
+    machine: string | null,
+    { preferred, except }: { preferred?: Choice; except?: string | null } = {},
+  ): Promise<Choice | undefined> {
     const all = (await this.patiently(this.ask(aiConnections))).filter(
       ({ id, machines }) => id !== except && (!machines || (machine && machines.includes(machine))),
     )
     if (!all.length) {
-      await this.tell("No AI connections yet", `Agents need an AI service. Add one with your own key at ${this.server}/ai, then try again.`)
-      return
+      const copy = await this.context.ui.dialog.confirm({
+        title: "No AI connections yet",
+        message:
+          "Agents need an AI service. You can copy an API key that you saved in OpenCode. " +
+          `Or enter one at ${this.server}/ai, then try again.`,
+        label: { confirm: "Choose a key", cancel: "Cancel" },
+      })
+      return copy ? this.copyKey() : undefined
     }
     return this.context.ui.dialog.select({
       title: "Which AI connection should it use?",
       placeholder: "Search AI connections",
-      current: all.find(({ id }) => id === earlier[0]?.aiConnectionId),
+      current: all.find(({ id }) => id === (preferred ?? { id: earlier[0]?.aiConnectionId }).id),
       options: all.map((connection) => ({ title: connection.name, value: connection })),
     })
   }
