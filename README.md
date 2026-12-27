@@ -3,8 +3,8 @@
 Run coding agents on machines you control from one [OpenCode](https://opencode.ai/) client.
 
 **Status: early development.** You can start the central server, set up an
-administrator and sign in, but it can't manage hosts or run agents yet. There
-is no plugin.
+administrator, and join hosts and define their machines. It can't run agents
+yet, and there is no plugin.
 
 ## How it would work
 
@@ -31,9 +31,28 @@ The first time, it also prints a link for creating the administrator. The link
 works once, for one hour.
 
 The server is at `http://localhost:8080`, and only this computer can reach it.
-Set `SWARM_PORT` to use another port. To let others connect, put an HTTPS proxy
-in front and set `SWARM_URL` to the address people will use. After updating the
-source, run `./deploy/start --build`.
+Set `SWARM_PORT` to use another port. After updating the source, run
+`./deploy/start --build`.
+
+To let other computers connect, put an HTTPS proxy in front and set `SWARM_URL` to
+the address people will use, such as `https://swarm.example`. If you run
+`swarm-server` without Compose, it can serve HTTPS itself. Set `SWARM_TLS_CERT` and
+`SWARM_TLS_KEY` to the certificate files.
+
+## Add a host
+
+A host is a computer that will run agents. It can be the one running the server.
+Add it under **Hosts** in the server's web pages and create a code. Then build the
+worker on that computer, which needs Rust, and join:
+
+```sh
+cargo build --release -p swarm-worker
+sudo ./target/release/swarm-worker join https://swarm.example
+sudo ./target/release/swarm-worker run
+```
+
+It asks for the code. `run` keeps the host connected and opens no ports. If the
+server's certificate comes from your own authority, add `--ca-file` to `join`.
 
 ## Work on the code
 

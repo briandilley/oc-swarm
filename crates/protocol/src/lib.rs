@@ -1,29 +1,22 @@
-//! Messages exchanged between the parts of a swarm, generated from `proto/`.
+//! What the parts of a swarm agree on: the messages in `proto/`, how a host
+//! proves its identity, and which server addresses are safe.
+
+pub mod address;
 
 /// Raised when a change to the messages would break an older peer.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Where workers connect.
+pub const WORKER_PATH: &str = "/worker";
+
+/// The largest message either side accepts.
+pub const LARGEST_MESSAGE: usize = 1024 * 1024;
 
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/swarm.v1.rs"));
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        PROTOCOL_VERSION,
-        v1::{WorkerHello, WorkerMessage, worker_message::Body},
-    };
-    use prost::Message;
-
-    #[test]
-    fn messages_survive_encoding() {
-        let sent = WorkerMessage {
-            body: Some(Body::Hello(WorkerHello {
-                protocol_version: PROTOCOL_VERSION,
-                worker_version: "0.1.0".into(),
-            })),
-        };
-        let received = WorkerMessage::decode(sent.encode_to_vec().as_slice()).unwrap();
-        assert_eq!(received, sent);
-    }
+/// The bytes a host signs to prove it holds its private key.
+pub fn proof(nonce: &[u8], public_key: &[u8]) -> Vec<u8> {
+    [b"oc-swarm host proof v1\0", nonce, public_key].concat()
 }

@@ -1,110 +1,11 @@
 mod support;
 
-use reqwest::{Client, Response, StatusCode, header, redirect::Policy};
-use support::{Server, TestDatabase, command};
-
-const PASSWORD: &str = "correct horse battery";
-const WRONG: &str = "wrong horse battery";
-
-/// One person's browser, which keeps its cookies and shows redirects.
-struct Browser {
-    client: Client,
-    url: String,
-}
-
-impl Browser {
-    fn new(server: &Server, name: &str) -> Self {
-        let client = Client::builder()
-            .cookie_store(true)
-            .redirect(Policy::none())
-            .user_agent(name)
-            .build()
-            .unwrap();
-        Self {
-            client,
-            url: server.url.clone(),
-        }
-    }
-
-    async fn get(&self, path: &str) -> Response {
-        let request = self.client.get(format!("{}{path}", self.url));
-        request.send().await.unwrap()
-    }
-
-    async fn text(&self, path: &str) -> String {
-        let response = self.get(path).await;
-        assert_eq!(response.status(), StatusCode::OK, "{path}");
-        response.text().await.unwrap()
-    }
-
-    async fn post(&self, path: &str, form: &[(&str, &str)]) -> Response {
-        let request = self
-            .client
-            .post(format!("{}{path}", self.url))
-            .header("sec-fetch-site", "same-origin")
-            .form(form);
-        request.send().await.unwrap()
-    }
-
-    async fn sign_in(&self, username: &str, password: &str) -> Response {
-        let form = [("username", username), ("password", password)];
-        self.post("/sign-in", &form).await
-    }
-
-    async fn is_signed_in(&self) -> bool {
-        self.get("/").await.status() == StatusCode::OK
-    }
-}
-
-fn setup_form<'a>(username: &'a str, password: &'a str) -> [(&'a str, &'a str); 3] {
-    [
-        ("username", username),
-        ("password", password),
-        ("repeated", password),
-    ]
-}
-
-fn redirect(response: &Response) -> &str {
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    response.headers()[header::LOCATION].to_str().unwrap()
-}
-
-async fn setup_path(server: &Server) -> String {
-    let line = server.wait_for_line("/setup/").await;
-    line[line.find("/setup/").unwrap()..].to_owned()
-}
-
-/// A server where Alex is the administrator and `browser` is signed in.
-async fn set_up() -> (TestDatabase, Server, Browser) {
-    let database = TestDatabase::new().await;
-    let server = Server::start(&database.url()).await;
-    server.wait_for_ready(200).await;
-    let browser = Browser::new(&server, "Firefox/1 (Mac OS X)");
-    let path = setup_path(&server).await;
-    let done = browser.post(&path, &setup_form("Alex", PASSWORD)).await;
-    assert_eq!(redirect(&done), "/");
-    (database, server, browser)
-}
-
-/// The parts of each audit entry that a person reads, oldest first.
-async fn audit(browser: &Browser) -> Vec<[String; 3]> {
-    let page = browser.text("/audit").await;
-    let (_, body) = page.split_once("<tbody>").unwrap();
-    let mut entries: Vec<_> = body
-        .split("<tr>")
-        .skip(1)
-        .map(|row| {
-            let cells: Vec<_> = row
-                .split("<td>")
-                .skip(2)
-                .map(|cell| cell.split("</td>").next().unwrap().to_owned())
-                .collect();
-            cells.try_into().unwrap()
-        })
-        .collect();
-    entries.reverse();
-    entries
-}
+use reqwest::{Client, StatusCode, header, redirect::Policy};
+use support::{
+    Server, TestDatabase,
+    browser::{Browser, PASSWORD, WRONG, audit, redirect, set_up, setup_form, setup_path},
+    command,
+};
 
 #[tokio::test]
 async fn setup_link_works_once_and_only_on_a_new_server() {
@@ -313,16 +214,16 @@ async fn audit_log_is_complete_and_private() {
     alex.sign_in("alex", PASSWORD).await;
 
     let expected = [
-        ["alex", "Set up the server", ""],
-        ["alex", "Signed in", ""],
-        ["Not signed in", "Failed to sign in", "alex"],
-        ["Not signed in", "Failed to sign in", ""],
-        ["Not signed in", "Failed to sign in", ""],
-        ["Not signed in", "Failed to sign in", "alex"],
-        ["alex", "Signed in", ""],
-        ["alex", "Signed out another browser", ""],
-        ["alex", "Signed out", ""],
-        ["alex", "Signed in", ""],
+        ["alex", "Set up the server", "", ""],
+        ["alex", "Signed in", "", ""],
+        ["Not signed in", "Failed to sign in", "alex", ""],
+        ["Not signed in", "Failed to sign in", "", ""],
+        ["Not signed in", "Failed to sign in", "", ""],
+        ["Not signed in", "Failed to sign in", "alex", ""],
+        ["alex", "Signed in", "", ""],
+        ["alex", "Signed out another browser", "", ""],
+        ["alex", "Signed out", "", ""],
+        ["alex", "Signed in", "", ""],
     ];
     assert_eq!(audit(&alex).await, expected);
 

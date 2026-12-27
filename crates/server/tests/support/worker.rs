@@ -1,0 +1,169 @@
+//! The real host worker program, and a stand-in that can misbehave.
+
+use std::{
+    path::PathBuf,
+    process::{Output, Stdio},
+};
+
+use ed25519_dalek::{Signer, SigningKey};
+use futures_util::{SinkExt, StreamExt};
+use prost::Message;
+use swarm_protocol::{
+    PROTOCOL_VERSION, WORKER_PATH, proof,
+    v1::{
+        ServerMessage, WorkerHello, WorkerMessage, rejected::Reason, server_message, worker_message,
+    },
+};
+use tempfile::TempDir;
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpStream,
+    process::{Child, Command},
+    time::timeout,
+};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
+
+use super::{PATIENCE, Server, browser::Browser};
+
+/// A host's folder and the programs that use it.
+pub struct TestHost {
+    pub state: TempDir,
+}
+
+impl TestHost {
+    pub fn new() -> Self {
+        Self {
+            state: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    pub fn command(&self) -> Command {
+        // `./check` builds it next to the server.
+        let program =
+            PathBuf::from(env!("CARGO_BIN_EXE_swarm-server")).with_file_name("swarm-worker");
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("SWARM_STATE_DIR", self.state.path().join("worker"))
+            .kill_on_drop(true);
+        command
+    }
+
+    pub async fn join(&self, server: &str, code: &str, more: &[&str]) -> Output {
+        let mut join = self
+            .command()
+            .args(["join", server])
+            .args(more)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = join.stdin.take().unwrap();
+        // It may refuse its arguments without reading this.
+        let _ = input.write_all(format!("{code}\n").as_bytes()).await;
+        drop(input);
+        timeout(PATIENCE, join.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    pub fn run(&self) -> Child {
+        self.command().arg("run").spawn().unwrap()
+    }
+}
+
+pub async fn signal(process: &Child, name: &str) {
+    let pid = process.id().unwrap().to_string();
+    let sent = Command::new("kill").args([name, &pid]).status().await;
+    assert!(sent.unwrap().success());
+}
+
+/// Adds a host in web settings and returns its page's path.
+pub async fn add_host(browser: &Browser, name: &str) -> String {
+    let response = browser.post("/hosts", &[("name", name)]).await;
+    super::browser::redirect(&response).to_owned()
+}
+
+pub async fn create_code(browser: &Browser, host: &str) -> String {
+    let page = browser.post(&format!("{host}/code"), &[]).await;
+    let page = page.text().await.unwrap();
+    let code = page.rsplit("<pre>").next().unwrap();
+    code.split("</pre>").next().unwrap().to_owned()
+}
+
+/// Adds a host, joins it and starts its worker.
+pub async fn running_host(
+    server: &Server,
+    browser: &Browser,
+    name: &str,
+) -> (String, TestHost, Child) {
+    let page = add_host(browser, name).await;
+    let code = create_code(browser, &page).await;
+    let host = TestHost::new();
+    let joined = host.join(&server.url, &code, &[]).await;
+    assert!(joined.status.success(), "{joined:?}");
+    let worker = host.run();
+    browser.wait_for(&page, "Online").await;
+    (page, host, worker)
+}
+
+/// Speaks the worker's protocol without following its rules.
+pub struct FakeWorker {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    pub nonce: Vec<u8>,
+}
+
+impl FakeWorker {
+    pub async fn connect(server: &Server) -> Self {
+        let url = server.url.replace("http://", "ws://") + WORKER_PATH;
+        let (socket, _) = connect_async(url).await.unwrap();
+        let mut worker = Self {
+            socket,
+            nonce: Vec::new(),
+        };
+        let Some(server_message::Body::Challenge(challenge)) = worker.receive().await else {
+            panic!("no challenge");
+        };
+        worker.nonce = challenge.nonce;
+        worker
+    }
+
+    pub fn hello(&self, key: &SigningKey, code: &str) -> WorkerHello {
+        let public_key = key.verifying_key().to_bytes();
+        WorkerHello {
+            protocol_version: PROTOCOL_VERSION,
+            worker_version: "test".into(),
+            platform: "test".into(),
+            public_key: public_key.into(),
+            signature: key.sign(&proof(&self.nonce, &public_key)).to_bytes().into(),
+            code: code.into(),
+        }
+    }
+
+    pub async fn send(&mut self, body: worker_message::Body) {
+        let message = WorkerMessage { body: Some(body) };
+        let frame = tungstenite::Message::Binary(message.encode_to_vec().into());
+        self.socket.send(frame).await.unwrap();
+    }
+
+    /// Returns nothing once the server disconnects.
+    pub async fn receive(&mut self) -> Option<server_message::Body> {
+        let frame = timeout(PATIENCE, self.socket.next()).await.unwrap()?;
+        match frame.ok()? {
+            tungstenite::Message::Binary(bytes) => ServerMessage::decode(bytes).unwrap().body,
+            _ => None,
+        }
+    }
+
+    /// Says hello and returns why the server refused, if it did.
+    pub async fn introduce(&mut self, hello: WorkerHello) -> Result<(), Reason> {
+        self.send(worker_message::Body::Hello(hello)).await;
+        match self.receive().await.unwrap() {
+            server_message::Body::Welcome(_) => Ok(()),
+            server_message::Body::Rejected(rejected) => Err(rejected.reason()),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

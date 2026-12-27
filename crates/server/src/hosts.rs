@@ -1,0 +1,515 @@
+//! The swarm's hosts, the machines they offer and which hosts are connected.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+
+use ed25519_dalek::{Signature, VerifyingKey};
+use sqlx::{PgConnection, PgPool};
+use swarm_protocol::{
+    PROTOCOL_VERSION, proof,
+    v1::{ServerMessage, WorkerHello, rejected::Reason},
+};
+use time::OffsetDateTime;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::{
+    audit::{Action, Entry},
+    identity::SignedIn,
+    name::Name,
+    token::Token,
+};
+
+#[derive(Clone)]
+pub struct Hosts {
+    pool: PgPool,
+    connected: Connected,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Host {
+    pub id: Uuid,
+    pub name: String,
+    pub joined: bool,
+    pub platform: String,
+    pub worker_version: String,
+    pub last_seen_at: Option<OffsetDateTime>,
+    pub outdated: bool,
+    #[sqlx(skip)]
+    pub online: bool,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Machine {
+    pub id: Uuid,
+    pub host_id: Uuid,
+    pub name: String,
+    #[sqlx(try_from = "String")]
+    pub system: System,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum System {
+    Linux,
+    Windows,
+    MacOs,
+}
+
+impl System {
+    pub const ALL: [Self; 3] = [Self::Linux, Self::Windows, Self::MacOs];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::Windows => "windows",
+            Self::MacOs => "macos",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linux => "Linux",
+            Self::Windows => "Windows",
+            Self::MacOs => "macOS",
+        }
+    }
+}
+
+impl TryFrom<String> for System {
+    type Error = String;
+
+    fn try_from(key: String) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|system| system.key() == key)
+            .ok_or_else(|| format!("unknown system {key}"))
+    }
+}
+
+/// What came of a change to something that has a name.
+pub enum Saved {
+    Done,
+    NameTaken,
+    /// It doesn't exist, or no longer does.
+    Missing,
+}
+
+/// The answer to a worker that wants to connect.
+pub enum Admission {
+    Welcome { id: Uuid, name: String },
+    Refused(Reason),
+}
+
+const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
+    last_seen_at, outdated FROM hosts";
+
+impl Hosts {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            connected: Connected::default(),
+        }
+    }
+
+    pub async fn list(&self) -> sqlx::Result<Vec<Host>> {
+        let query = format!("{HOST} ORDER BY lower(name)");
+        let mut hosts: Vec<Host> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .fetch_all(&self.pool)
+            .await?;
+        for host in &mut hosts {
+            host.online = self.connected.has(host.id);
+        }
+        Ok(hosts)
+    }
+
+    pub async fn get(&self, id: Uuid) -> sqlx::Result<Option<Host>> {
+        let query = format!("{HOST} WHERE id = $1");
+        let mut host: Option<Host> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        if let Some(host) = &mut host {
+            host.online = self.connected.has(id);
+        }
+        Ok(host)
+    }
+
+    pub async fn machines(&self) -> sqlx::Result<Vec<Machine>> {
+        sqlx::query_as("SELECT id, host_id, name, system FROM machines ORDER BY lower(name)")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    /// Returns the new host's ID, or nothing if the name is taken.
+    pub async fn add(&self, by: &SignedIn, name: &Name) -> sqlx::Result<Option<Uuid>> {
+        let mut change = self.pool.begin().await?;
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO hosts (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING id",
+        )
+        .bind(name.as_str())
+        .fetch_optional(&mut *change)
+        .await?;
+        if id.is_some() {
+            Entry::new(Action::HostAdded)
+                .by(&by.username)
+                .about(name.as_str())
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn rename(&self, by: &SignedIn, id: Uuid, name: &Name) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(old) = lock_host(&mut change, id).await? else {
+            return Ok(Saved::Missing);
+        };
+        let renamed = sqlx::query("UPDATE hosts SET name = $2 WHERE id = $1")
+            .bind(id)
+            .bind(name.as_str())
+            .execute(&mut *change)
+            .await;
+        if name_taken(renamed)? {
+            return Ok(Saved::NameTaken);
+        }
+        if old != name.as_str() {
+            Entry::new(Action::HostRenamed)
+                .by(&by.username)
+                .about(name.as_str())
+                .detail(&format!("Was {old}"))
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(Saved::Done)
+    }
+
+    /// Removes a host and its machines, and disconnects its worker.
+    pub async fn remove(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, id).await? else {
+            return Ok(());
+        };
+        let machines: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM machines WHERE host_id = $1 ORDER BY lower(name)")
+                .bind(id)
+                .fetch_all(&mut *change)
+                .await?;
+        sqlx::query("DELETE FROM hosts WHERE id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        let detail = if machines.is_empty() {
+            String::new()
+        } else {
+            format!("And its machines: {}", machines.join(", "))
+        };
+        Entry::new(Action::HostRemoved)
+            .by(&by.username)
+            .about(&name)
+            .detail(&detail)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.connected.disconnect(id);
+        Ok(())
+    }
+
+    /// Creates a code that lets one worker join as this host within an hour. It
+    /// replaces any earlier code.
+    pub async fn create_code(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Token>> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, id).await? else {
+            return Ok(None);
+        };
+        let code = Token::new();
+        sqlx::query(
+            "INSERT INTO host_codes VALUES ($1, $2, now() + interval '1 hour')
+             ON CONFLICT (host_id) DO UPDATE
+             SET token_hash = excluded.token_hash, expires_at = excluded.expires_at",
+        )
+        .bind(id)
+        .bind(code.hash())
+        .execute(&mut *change)
+        .await?;
+        Entry::new(Action::HostCodeCreated)
+            .by(&by.username)
+            .about(&name)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Some(code))
+    }
+
+    pub async fn add_machine(
+        &self,
+        by: &SignedIn,
+        host: Uuid,
+        name: &Name,
+        system: System,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(host_name) = lock_host(&mut change, host).await? else {
+            return Ok(Saved::Missing);
+        };
+        let added = sqlx::query("INSERT INTO machines (host_id, name, system) VALUES ($1, $2, $3)")
+            .bind(host)
+            .bind(name.as_str())
+            .bind(system.key())
+            .execute(&mut *change)
+            .await;
+        if name_taken(added)? {
+            return Ok(Saved::NameTaken);
+        }
+        Entry::new(Action::MachineAdded)
+            .by(&by.username)
+            .about(name.as_str())
+            .detail(&format!("{} on {host_name}", system.label()))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Saved::Done)
+    }
+
+    pub async fn change_machine(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        name: &Name,
+        system: System,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(old) = lock_machine(&mut change, id).await? else {
+            return Ok(Saved::Missing);
+        };
+        let changed = sqlx::query("UPDATE machines SET name = $2, system = $3 WHERE id = $1")
+            .bind(id)
+            .bind(name.as_str())
+            .bind(system.key())
+            .execute(&mut *change)
+            .await;
+        if name_taken(changed)? {
+            return Ok(Saved::NameTaken);
+        }
+        if old.name != name.as_str() || old.system != system {
+            Entry::new(Action::MachineChanged)
+                .by(&by.username)
+                .about(name.as_str())
+                .detail(&format!(
+                    "{}. Was {}, {}",
+                    system.label(),
+                    old.name,
+                    old.system.label()
+                ))
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(Saved::Done)
+    }
+
+    pub async fn remove_machine(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(machine) = lock_machine(&mut change, id).await? else {
+            return Ok(());
+        };
+        sqlx::query("DELETE FROM machines WHERE id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        Entry::new(Action::MachineRemoved)
+            .by(&by.username)
+            .about(&machine.name)
+            .record(&mut *change)
+            .await?;
+        change.commit().await
+    }
+
+    /// Decides whether a worker may connect, and registers its key if it has a
+    /// code. `nonce` is the one this worker was just sent.
+    pub async fn admit(&self, hello: &WorkerHello, nonce: &[u8]) -> sqlx::Result<Admission> {
+        if !signature_matches(hello, nonce) {
+            return self.refuse(None, Reason::BadSignature).await;
+        }
+        let mut change = self.pool.begin().await?;
+        let known: Option<(Uuid, String)> =
+            sqlx::query_as("SELECT id, name FROM hosts WHERE public_key = $1 FOR UPDATE")
+                .bind(&hello.public_key)
+                .fetch_optional(&mut *change)
+                .await?;
+        // Checked before the code, so an outdated worker doesn't use it up.
+        if hello.protocol_version != PROTOCOL_VERSION {
+            let Some((id, name)) = known else {
+                return self.refuse(None, Reason::ProtocolVersion).await;
+            };
+            sqlx::query("UPDATE hosts SET outdated = true, worker_version = $2 WHERE id = $1")
+                .bind(id)
+                .bind(shorten(&hello.worker_version))
+                .execute(&mut *change)
+                .await?;
+            change.commit().await?;
+            return self.refuse(Some(&name), Reason::ProtocolVersion).await;
+        }
+        let (id, name) = match known {
+            Some(host) => host,
+            None if hello.code.is_empty() => {
+                return self.refuse(None, Reason::UnknownHost).await;
+            }
+            None => {
+                let host: Option<(Uuid, String)> = sqlx::query_as(
+                    "WITH used AS (
+                         DELETE FROM host_codes WHERE token_hash = $1 AND expires_at > now()
+                         RETURNING host_id
+                     )
+                     UPDATE hosts SET public_key = $2 FROM used WHERE id = used.host_id
+                     RETURNING id, name",
+                )
+                .bind(Token::received(&hello.code).hash())
+                .bind(&hello.public_key)
+                .fetch_optional(&mut *change)
+                .await?;
+                let Some((id, name)) = host else {
+                    return self.refuse(None, Reason::CodeInvalid).await;
+                };
+                Entry::new(Action::HostJoined)
+                    .about(&name)
+                    .record(&mut *change)
+                    .await?;
+                (id, name)
+            }
+        };
+        sqlx::query(
+            "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
+                 outdated = false
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(shorten(&hello.platform))
+        .bind(shorten(&hello.worker_version))
+        .execute(&mut *change)
+        .await?;
+        change.commit().await?;
+        Ok(Admission::Welcome { id, name })
+    }
+
+    async fn refuse(&self, host: Option<&str>, reason: Reason) -> sqlx::Result<Admission> {
+        let detail = match reason {
+            Reason::ProtocolVersion => "Its worker and the server have incompatible versions",
+            Reason::CodeInvalid => "The code was wrong, used or expired",
+            Reason::UnknownHost => "Its key isn't registered",
+            Reason::BadSignature | Reason::Unspecified => "It couldn't prove its identity",
+        };
+        let entry = Entry::new(Action::HostRefused).detail(detail);
+        let entry = host.map_or(entry, |name| entry.about(name));
+        entry.record(&self.pool).await?;
+        Ok(Admission::Refused(reason))
+    }
+
+    /// Marks the host online until the returned value is dropped. An earlier
+    /// connection from the same host ends.
+    pub fn connect(&self, id: Uuid) -> (Presence, mpsc::Receiver<ServerMessage>) {
+        self.connected.add(id)
+    }
+
+    /// Confirms that a connected host still belongs to the swarm.
+    pub async fn check_in(&self, id: Uuid, public_key: &[u8]) -> sqlx::Result<bool> {
+        let updated =
+            sqlx::query("UPDATE hosts SET last_seen_at = now() WHERE id = $1 AND public_key = $2")
+                .bind(id)
+                .bind(public_key)
+                .execute(&self.pool)
+                .await?;
+        Ok(updated.rows_affected() == 1)
+    }
+}
+
+/// Holds the row so that simultaneous changes to it wait their turn.
+async fn lock_host(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT name FROM hosts WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(change)
+        .await
+}
+
+async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
+    sqlx::query_as("SELECT id, host_id, name, system FROM machines WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(change)
+        .await
+}
+
+fn name_taken<T>(result: sqlx::Result<T>) -> sqlx::Result<bool> {
+    match result {
+        Ok(_) => Ok(false),
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+fn signature_matches(hello: &WorkerHello, nonce: &[u8]) -> bool {
+    let key = <&[u8; 32]>::try_from(hello.public_key.as_slice())
+        .ok()
+        .and_then(|bytes| VerifyingKey::from_bytes(bytes).ok());
+    let signature = Signature::from_slice(&hello.signature).ok();
+    let (Some(key), Some(signature)) = (key, signature) else {
+        return false;
+    };
+    key.verify_strict(&proof(nonce, &hello.public_key), &signature)
+        .is_ok()
+}
+
+/// Workers describe themselves, so don't trust the length.
+fn shorten(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(60).collect()
+}
+
+/// The sender for each connected host. Dropping one ends that connection.
+#[derive(Clone, Default)]
+struct Connected(Arc<Mutex<HashMap<Uuid, mpsc::Sender<ServerMessage>>>>);
+
+impl Connected {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, mpsc::Sender<ServerMessage>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn has(&self, host: Uuid) -> bool {
+        self.lock().contains_key(&host)
+    }
+
+    fn disconnect(&self, host: Uuid) {
+        self.lock().remove(&host);
+    }
+
+    fn add(&self, host: Uuid) -> (Presence, mpsc::Receiver<ServerMessage>) {
+        let (sender, receiver) = mpsc::channel(32);
+        let presence = Presence {
+            connected: self.clone(),
+            host,
+            sender: sender.downgrade(),
+        };
+        self.lock().insert(host, sender);
+        (presence, receiver)
+    }
+}
+
+pub struct Presence {
+    connected: Connected,
+    host: Uuid,
+    sender: mpsc::WeakSender<ServerMessage>,
+}
+
+impl Drop for Presence {
+    fn drop(&mut self) {
+        // A newer connection may have taken this one's place.
+        let mut connected = self.connected.lock();
+        if let (Some(ours), Some(current)) = (self.sender.upgrade(), connected.get(&self.host))
+            && ours.same_channel(current)
+        {
+            connected.remove(&self.host);
+        }
+    }
+}

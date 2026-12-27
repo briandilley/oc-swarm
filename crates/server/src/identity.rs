@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    audit::{self, Action},
+    audit::{Action, Entry},
     password::Password,
     token::Token,
 };
@@ -137,13 +137,10 @@ impl Identity {
             // Rolls back, so the link still works.
             return Ok(SetUp::UsernameTaken);
         };
-        audit::record(
-            &mut *change,
-            Action::InstallationSetUp,
-            Some(username),
-            None,
-        )
-        .await?;
+        Entry::new(Action::InstallationSetUp)
+            .by(username)
+            .record(&mut *change)
+            .await?;
         let token = start_sign_in(&mut change, user_id, username, user_agent).await?;
         change.commit().await?;
         Ok(SetUp::Done(token))
@@ -188,7 +185,9 @@ impl Identity {
                 .bind(username)
                 .fetch_optional(&self.pool)
                 .await?;
-        audit::record(&self.pool, Action::SignInFailed, None, known.as_deref()).await
+        let entry = Entry::new(Action::SignInFailed);
+        let entry = known.as_deref().map_or(entry, |name| entry.about(name));
+        entry.record(&self.pool).await
     }
 
     /// Counts an attempt before checking it, so simultaneous guesses can't slip
@@ -262,7 +261,10 @@ impl Identity {
             } else {
                 Action::SignInEnded
             };
-            audit::record(&mut *change, action, Some(&by.username), None).await?;
+            Entry::new(action)
+                .by(&by.username)
+                .record(&mut *change)
+                .await?;
         }
         change.commit().await
     }
@@ -284,6 +286,9 @@ async fn start_sign_in(
         .bind(user_agent)
         .execute(&mut *change)
         .await?;
-    audit::record(&mut *change, Action::SignedIn, Some(username), None).await?;
+    Entry::new(Action::SignedIn)
+        .by(username)
+        .record(&mut *change)
+        .await?;
     Ok(token)
 }

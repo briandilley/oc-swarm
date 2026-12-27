@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 prost = "0.14.6"
+url = "2.5.9"
 
 [build-dependencies]
 prost-build = "0.14.6"

@@ -1,6 +1,9 @@
 //! Runs the real server program against a real PostgreSQL. `./check` provides both.
 #![allow(dead_code, reason = "each test file uses a different part")]
 
+pub mod browser;
+pub mod worker;
+
 use std::{
     process::Stdio,
     sync::{

@@ -1,5 +1,7 @@
 //! Turns browser requests into calls to the other modules.
 
+mod hosts;
+
 use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, Query, Request, State},
@@ -10,17 +12,19 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::Deserialize;
+use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 use uuid::Uuid;
 
 use crate::{
     audit,
     database::Database,
+    hosts::Hosts,
     identity::{Attempt, Identity, SetUp, SignedIn, parse_username},
     pages,
     password::Password,
-    settings::is_this_computer,
     token::Token,
+    worker,
 };
 
 const LONGEST_FORM: usize = 16 * 1024;
@@ -28,17 +32,21 @@ const LONGEST_FORM: usize = 16 * 1024;
 #[derive(Clone, FromRef)]
 struct App {
     database: Database,
+    hosts: Hosts,
+    url: Url,
     identity: Identity,
     cookies: Cookies,
 }
 
-pub fn router(database: Database, identity: Identity, url: &Url) -> Router {
+pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) -> Router {
     let app = App {
         database,
         identity,
+        hosts,
         cookies: Cookies {
             secure: url.scheme() == "https",
         },
+        url,
     };
     Router::new()
         .route("/", get(home))
@@ -48,6 +56,8 @@ pub fn router(database: Database, identity: Identity, url: &Url) -> Router {
         .route("/sign-ins", get(sign_ins))
         .route("/sign-ins/{id}/end", post(end_sign_in))
         .route("/audit", get(audit_log))
+        .merge(hosts::router())
+        .route(WORKER_PATH, get(worker::connect))
         .fallback(async || problem(StatusCode::NOT_FOUND))
         .layer(DefaultBodyLimit::max(LONGEST_FORM))
         .layer(middleware::from_fn_with_state(app.clone(), protect))

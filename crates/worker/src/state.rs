@@ -1,0 +1,141 @@
+//! What a host keeps between runs. Its private key never leaves this folder.
+
+use std::{
+    fs::{self, DirBuilder, OpenOptions},
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, bail};
+use ed25519_dalek::SigningKey;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+const KEY: &str = "key";
+const SETTINGS: &str = "settings.json";
+/// Holds a new identity until the server accepts it.
+const JOINING: &str = "joining";
+
+pub struct State {
+    pub key: SigningKey,
+    pub settings: Settings,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub server: Url,
+    /// Certificates to trust besides the public authorities, as PEM text.
+    pub trusted: Option<String>,
+}
+
+impl State {
+    pub fn load(folder: &Path) -> anyhow::Result<Self> {
+        if !folder.join(KEY).exists() {
+            bail!("this host hasn't joined a swarm yet. Run: swarm-worker join <server address>");
+        }
+        let settings = read_private(&folder.join(SETTINGS))?;
+        let settings = serde_json::from_slice(&settings).context("settings.json is damaged")?;
+        let key = read_private(&folder.join(KEY))?;
+        let key: [u8; 32] = key.try_into().ok().context("the key file is damaged")?;
+        Ok(Self {
+            key: SigningKey::from_bytes(&key),
+            settings,
+        })
+    }
+
+    fn save(&self, folder: &Path) -> anyhow::Result<()> {
+        write_private(&folder.join(SETTINGS), &serde_json::to_vec(&self.settings)?)?;
+        write_private(&folder.join(KEY), &self.key.to_bytes())
+    }
+}
+
+/// A new identity that the server hasn't accepted yet. It's saved first, so that
+/// losing the connection at the wrong moment can't strand the host.
+pub struct Joining {
+    state: State,
+    folder: PathBuf,
+}
+
+impl Joining {
+    pub fn start(folder: &Path, server: Url, ca_file: Option<&Path>) -> anyhow::Result<Self> {
+        let trusted = ca_file
+            .map(|path| {
+                fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))
+            })
+            .transpose()?;
+        let settings = Settings { server, trusted };
+        create_private(folder)?;
+        let pending = folder.join(JOINING);
+        create_private(&pending)?;
+        // The server may have accepted an earlier attempt without us hearing so.
+        let state = match State::load(&pending) {
+            Ok(earlier) if earlier.settings == settings => earlier,
+            _ => {
+                let mut secret = [0; 32];
+                getrandom::fill(&mut secret)?;
+                let key = SigningKey::from_bytes(&secret);
+                let state = State { key, settings };
+                state.save(&pending)?;
+                state
+            }
+        };
+        Ok(Self {
+            state,
+            folder: folder.to_owned(),
+        })
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn finish(self) -> anyhow::Result<()> {
+        self.state.save(&self.folder)?;
+        self.abandon()
+    }
+
+    pub fn abandon(self) -> anyhow::Result<()> {
+        Ok(fs::remove_dir_all(self.folder.join(JOINING))?)
+    }
+}
+
+fn create_private(folder: &Path) -> anyhow::Result<()> {
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => result.with_context(|| format!("can't create {}", folder.display())),
+    }
+}
+
+/// Replaces the file in one step, so a crash can't leave half of it.
+fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    let new = path.with_extension("new");
+    let write = || {
+        if new.exists() {
+            fs::remove_file(&new)?;
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        fs::rename(&new, path)
+    };
+    write().with_context(|| format!("can't write {}", path.display()))
+}
+
+fn read_private(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let read = || -> std::io::Result<_> {
+        Ok((fs::metadata(path)?.permissions().mode(), fs::read(path)?))
+    };
+    let (mode, contents) = read().with_context(|| format!("can't read {}", path.display()))?;
+    if mode & 0o077 != 0 {
+        bail!(
+            "other users can read {}. Run: chmod 600 {0}",
+            path.display()
+        );
+    }
+    Ok(contents)
+}

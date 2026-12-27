@@ -2,7 +2,8 @@ use std::{fs, net::SocketAddr, path::PathBuf, str::FromStr};
 
 use anyhow::{Context, bail};
 use sqlx::postgres::PgConnectOptions;
-use url::{Host, Url};
+use swarm_protocol::address;
+use url::Url;
 
 /// Settings the server needs before it can start. Administrators manage
 /// everything else in web settings.
@@ -14,8 +15,16 @@ pub struct Settings {
     pub listen: SocketAddr,
 
     /// Address people open in their browser. Must be HTTPS unless it's this computer
-    #[arg(long, env = "SWARM_URL", default_value = "http://localhost:8080", value_parser = public_url)]
+    #[arg(long, env = "SWARM_URL", default_value = "http://localhost:8080", value_parser = address::parse)]
     pub url: Url,
+
+    /// Certificate file for HTTPS, starting with the server's own certificate
+    #[arg(long, env = "SWARM_TLS_CERT", requires = "tls_key")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Private key file for the certificate
+    #[arg(long, env = "SWARM_TLS_KEY", requires = "tls_cert")]
+    pub tls_key: Option<PathBuf>,
 
     /// PostgreSQL connection URL
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
@@ -66,32 +75,4 @@ impl Settings {
         }
         Ok(options.password(password))
     }
-}
-
-pub fn is_this_computer(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(name)) => name == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
-}
-
-fn public_url(text: &str) -> Result<Url, String> {
-    let url = Url::parse(text).map_err(|error| error.to_string())?;
-    match url.scheme() {
-        "https" => {}
-        "http" if is_this_computer(&url) => {}
-        "http" => return Err("use https:// unless the server is on this computer".into()),
-        _ => return Err("use an https:// address".into()),
-    }
-    let bare = url.path() == "/"
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.username().is_empty()
-        && url.password().is_none();
-    if !bare {
-        return Err("leave out everything after the host and port".into());
-    }
-    Ok(url)
 }

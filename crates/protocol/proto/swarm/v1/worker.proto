@@ -2,16 +2,61 @@ syntax = "proto3";
 
 package swarm.v1;
 
-// A message from a host worker to the central server.
-message WorkerMessage {
+// The host worker opens one WebSocket to the server. The server sends a
+// Challenge, the worker answers with WorkerHello, and the server either welcomes
+// or rejects it. Everything else follows a Welcome.
+
+message ServerMessage {
   oneof body {
-    WorkerHello hello = 1;
+    Challenge challenge = 1;
+    Welcome welcome = 2;
+    Rejected rejected = 3;
+    Heartbeat heartbeat = 4;
   }
 }
 
-// The first message on every connection.
+message WorkerMessage {
+  oneof body {
+    WorkerHello hello = 1;
+    Heartbeat heartbeat = 2;
+  }
+}
+
+message Challenge {
+  uint32 protocol_version = 1;
+  // Random and used once, so an old answer is worthless.
+  bytes nonce = 2;
+}
+
 message WorkerHello {
-  // Lets either side reject a peer it can't talk to.
   uint32 protocol_version = 1;
   string worker_version = 2;
+  // For example "linux x86_64".
+  string platform = 3;
+  // The host's Ed25519 public key, and proof that the worker has the private one.
+  bytes public_key = 4;
+  bytes signature = 5;
+  // Registers the key. Empty once the host has joined.
+  string code = 6;
 }
+
+message Welcome {
+  string host_name = 1;
+}
+
+message Rejected {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_PROTOCOL_VERSION = 1;
+    REASON_CODE_INVALID = 2;
+    REASON_UNKNOWN_HOST = 3;
+    REASON_BAD_SIGNATURE = 4;
+  }
+  Reason reason = 1;
+  // The version the server speaks, so the worker can say which side is older.
+  uint32 protocol_version = 2;
+}
+
+// Sent by the worker every few seconds. The server answers only after checking
+// that the host still belongs to the swarm.
+message Heartbeat {}

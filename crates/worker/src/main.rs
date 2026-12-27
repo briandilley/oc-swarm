@@ -1,0 +1,131 @@
+mod connection;
+mod state;
+
+use std::{
+    io::{IsTerminal, stderr, stdin},
+    path::PathBuf,
+    time::Duration,
+};
+
+use anyhow::{Context, bail};
+use clap::{Parser, Subcommand};
+use connection::Failure;
+use state::{Joining, State};
+use swarm_protocol::address;
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time::sleep,
+};
+use url::Url;
+
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const SLOWEST_RETRY: Duration = Duration::from_secs(30);
+/// Waiting won't help much here, but the server or this worker may be updated.
+const REJECTED_RETRY: Duration = Duration::from_secs(60);
+
+/// OpenCode Swarm host worker. Runs on each host and connects it to the server.
+#[derive(Parser)]
+#[command(version)]
+struct Settings {
+    /// Folder for this host's private key and settings
+    #[arg(long, env = "SWARM_STATE_DIR", default_value = "/var/lib/swarm-worker")]
+    state_dir: PathBuf,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Join a swarm, using a code from the server's web settings
+    Join {
+        /// The server's address, such as https://swarm.example
+        #[arg(value_parser = address::parse)]
+        server: Url,
+
+        /// Certificate file to trust, if the server's isn't from a public authority
+        #[arg(long)]
+        ca_file: Option<PathBuf>,
+    },
+    /// Stay connected to the swarm this host joined
+    Run,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .with_ansi(stderr().is_terminal())
+        .with_writer(stderr)
+        .init();
+    let settings = Settings::parse();
+    let work = async {
+        match settings.command {
+            Command::Join { server, ca_file } => join(settings.state_dir, server, ca_file).await,
+            Command::Run => run(State::load(&settings.state_dir)?).await,
+        }
+    };
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        result = work => result,
+        _ = terminate.recv() => Ok(()),
+        _ = interrupt.recv() => Ok(()),
+    }
+}
+
+async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow::Result<()> {
+    let joining = Joining::start(&folder, server, ca_file.as_deref())?;
+    // Read from input, because other programs can see a command's arguments.
+    if stdin().is_terminal() {
+        eprint!("Code from the server's web settings: ");
+    }
+    let mut code = String::new();
+    stdin().read_line(&mut code)?;
+    let code = code.trim();
+    if code.is_empty() {
+        bail!("enter the code from the host's page in web settings");
+    }
+    match connection::open(joining.state(), code).await {
+        Ok((_, host)) => {
+            joining.finish()?;
+            println!("This host joined the swarm as {host}.");
+            Ok(())
+        }
+        Err(Failure::Rejected(reason)) => {
+            joining.abandon()?;
+            bail!(reason)
+        }
+        Err(Failure::Lost(error)) => Err(error).context("can't reach the server"),
+    }
+}
+
+async fn run(state: State) -> anyhow::Result<()> {
+    let mut wait = FIRST_RETRY;
+    loop {
+        match connection::open(&state, "").await {
+            Ok((connection, host)) => {
+                tracing::info!(%host, "online");
+                wait = FIRST_RETRY;
+                let error = connection.stay().await;
+                tracing::warn!(error = format!("{error:#}"), "offline, connecting again");
+            }
+            Err(Failure::Rejected(reason)) => {
+                tracing::error!("{reason}");
+                wait = REJECTED_RETRY;
+            }
+            Err(Failure::Lost(error)) => {
+                tracing::warn!(error = format!("{error:#}"), "can't reach the server");
+            }
+        }
+        // Spread out, so that hosts don't all return at once after an outage.
+        sleep(wait.mul_f64(0.5 + random_fraction() / 2.0)).await;
+        wait = (wait * 2).min(SLOWEST_RETRY);
+    }
+}
+
+fn random_fraction() -> f64 {
+    let mut byte = [0];
+    getrandom::fill(&mut byte).expect("the system can't supply random numbers");
+    f64::from(byte[0]) / 255.0
+}

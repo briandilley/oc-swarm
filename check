@@ -19,4 +19,6 @@ until docker exec "$postgres" pg_isready -q -h 127.0.0.1; do
   sleep 1
 done
 
+# The tests run the programs themselves.
+cargo build --workspace --locked
 cargo test --workspace --locked

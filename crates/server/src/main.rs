@@ -1,30 +1,39 @@
 mod audit;
 mod database;
+mod hosts;
 mod identity;
+mod name;
 mod pages;
 mod password;
 mod settings;
 mod token;
 mod web;
+mod worker;
 
 use std::{
     io::{IsTerminal, stdout},
+    net::TcpListener,
+    path::PathBuf,
     time::Duration,
 };
 
 use anyhow::Context;
+use axum_server::{Handle, tls_rustls::RustlsConfig};
 use clap::Parser;
 use database::Database;
+use hosts::Hosts;
 use identity::Identity;
 use settings::Settings;
 use tokio::{
-    net::TcpListener,
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
 use url::Url;
 
 const RETRY_EVERY: Duration = Duration::from_secs(1);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How soon a renewed certificate is used.
+const RELOAD_CERTIFICATE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -35,9 +44,13 @@ async fn main() -> anyhow::Result<()> {
     let settings = Settings::parse();
     let database = Database::new(settings.database()?);
     let identity = Identity::new(database.pool.clone());
+    let tls = match (settings.tls_cert, settings.tls_key) {
+        (Some(cert), Some(key)) => Some(tls(cert, key).await?),
+        _ => None,
+    };
     let listener = TcpListener::bind(settings.listen)
-        .await
         .with_context(|| format!("can't listen on {}", settings.listen))?;
+    listener.set_nonblocking(true)?;
     tracing::info!(address = %listener.local_addr()?, "server started");
 
     tokio::spawn(prepare(
@@ -45,13 +58,50 @@ async fn main() -> anyhow::Result<()> {
         identity.clone(),
         settings.url.clone(),
     ));
-    let app = web::router(database.clone(), identity, &settings.url);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop_requested()?)
-        .await?;
+    let hosts = Hosts::new(database.pool.clone());
+    let app = web::router(database.clone(), identity, hosts, settings.url).into_make_service();
+    let handle = Handle::new();
+    let stop = stop_requested()?;
+    tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            stop.await;
+            handle.graceful_shutdown(Some(STOP_TIMEOUT));
+        }
+    });
+    match tls {
+        Some(tls) => {
+            axum_server::from_tcp_rustls(listener, tls)?
+                .handle(handle)
+                .serve(app)
+                .await?;
+        }
+        None => {
+            axum_server::from_tcp(listener)?
+                .handle(handle)
+                .serve(app)
+                .await?;
+        }
+    }
     database.pool.close().await;
     tracing::info!("server stopped");
     Ok(())
+}
+
+async fn tls(cert: PathBuf, key: PathBuf) -> anyhow::Result<RustlsConfig> {
+    let config = RustlsConfig::from_pem_file(&cert, &key)
+        .await
+        .context("can't use SWARM_TLS_CERT and SWARM_TLS_KEY")?;
+    let reload = config.clone();
+    tokio::spawn(async move {
+        loop {
+            sleep(RELOAD_CERTIFICATE_EVERY).await;
+            if let Err(error) = reload.reload_from_pem_file(&cert, &key).await {
+                tracing::warn!(%error, "can't reload the certificate, keeping the old one");
+            }
+        }
+    });
+    Ok(config)
 }
 
 /// Tries until it succeeds, so the server can start before its database does.

@@ -1,5 +1,7 @@
 //! The HTML people see. Maud escapes every value.
 
+pub mod hosts;
+
 use axum::http::StatusCode;
 use maud::{DOCTYPE, Html, html};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339, macros::format_description};
@@ -28,6 +30,7 @@ fn page(title: &str, signed_in: Option<&SignedIn>, body: Html) -> Html {
                         nav {
                             a href="/sign-ins" { "Sign-ins" }
                             @if signed_in.administrator {
+                                a href="/hosts" { "Hosts" }
                                 a href="/audit" { "Audit log" }
                             }
                         }
@@ -91,7 +94,13 @@ pub fn home(signed_in: &SignedIn) -> Html {
     page(
         &format!("Hello, {}", signed_in.username),
         Some(signed_in),
-        html! { p { "This server is running. It can't manage hosts yet." } },
+        html! {
+            @if signed_in.administrator {
+                p { a href="/hosts" { "Manage hosts and their machines" } }
+            } @else {
+                p { "You don't have access to any machines yet." }
+            }
+        },
     )
 }
 
@@ -189,7 +198,7 @@ pub fn sign_ins(signed_in: &SignedIn, all: &[SignInSummary]) -> Html {
 pub fn audit(signed_in: &SignedIn, events: &[Event]) -> Html {
     let body = html! {
         table {
-            thead { tr { th { "Time" } th { "Who" } th { "What" } th { "User" } } }
+            thead { tr { th { "Time" } th { "Who" } th { "What" } th { "About" } th { "Details" } } }
             tbody {
                 @for event in events {
                     tr {
@@ -197,6 +206,7 @@ pub fn audit(signed_in: &SignedIn, events: &[Event]) -> Html {
                         td { (event.actor.as_deref().unwrap_or("Not signed in")) }
                         td { (event.label()) }
                         td { (event.subject.as_deref().unwrap_or("")) }
+                        td { (event.detail) }
                     }
                 }
             }
