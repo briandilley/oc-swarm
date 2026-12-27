@@ -32,6 +32,7 @@ fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
         cpu_millis: spec.cpu_millis,
         memory_mb: spec.memory_mb,
         agent: None,
+        author: None,
     };
     Sandboxes {
         sandboxes: all.iter().map(describe).collect(),

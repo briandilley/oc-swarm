@@ -27,7 +27,7 @@ use rustix::{
     thread::set_no_new_privs,
 };
 use swarm_protocol::{
-    VM_CONNECTIONS, archive,
+    GIT_SETTINGS, VM_CONNECTIONS, archive,
     streams::{self, End, Stream},
     v1::Run,
 };
@@ -87,6 +87,9 @@ pub fn boot() -> io::Result<()> {
         fs::remove_file(from)?;
     }
     fs::remove_dir_all(DRIVERS)?;
+    fs::write(inside("/.swarm/gitconfig"), GIT_SETTINGS)?;
+    make_folder(&inside("/.swarm/bin"), 0o755)?;
+    symlink(HELPER, inside("/.swarm/bin/gh"))?;
     mount_remount(inside("/.swarm"), flags | MountFlags::RDONLY, c"")?;
     let dev = inside("/dev");
     make_folder(&format!("{dev}/pts"), 0o755)?;

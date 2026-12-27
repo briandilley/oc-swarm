@@ -9,8 +9,9 @@ use std::{
 };
 
 use swarm_protocol::{
-    SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
+    GIT_AUTHOR, LOGINS, SANDBOX_CONNECTIONS, SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
     streams::{self, CantOpen, End, Opener, Stream},
+    v1::{Author, FromSandbox},
 };
 use tokio::{
     sync::{self, Semaphore, watch},
@@ -26,6 +27,9 @@ use crate::{
 
 pub const NOT_RUNNING: &str = "This sandbox isn't running.";
 
+const NO_SERVER: &str =
+    "This machine has no connection to the server right now. Try again shortly.";
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Links {
@@ -34,6 +38,10 @@ pub struct Links {
     running: watch::Receiver<HashMap<String, Running>>,
     links: Mutex<HashMap<String, Slot>>,
     problems: Problems,
+    /// Opens streams to the server, while it is connected.
+    server: Mutex<Option<Opener>>,
+    /// Whose name each sandbox got for commits.
+    authors: Mutex<HashMap<String, Option<Author>>>,
 }
 
 /// A running sandbox as its backend describes it, whatever the server says.
@@ -43,6 +51,8 @@ pub struct Running {
     pub backend: Arc<dyn Backend>,
     /// Whether it holds an agent daemon.
     pub agent: bool,
+    /// For commits in there.
+    pub author: Option<Author>,
 }
 
 /// Locked while connecting, so that each sandbox gets one connection.
@@ -61,7 +71,54 @@ impl Links {
             running,
             links: Mutex::default(),
             problems: Problems::default(),
+            server: Mutex::default(),
+            authors: Mutex::default(),
         }
+    }
+
+    pub fn reach_server(&self, opener: Opener) {
+        let mut server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+        *server = Some(opener);
+    }
+
+    /// Lets a program in a sandbox ask the server for a login. This is the only thing that
+    /// sandboxes can ask it, and the server decides.
+    async fn ask_server(&self, id: &str) -> Result<Stream, String> {
+        let server = {
+            let server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+            server.clone().ok_or(NO_SERVER)?
+        };
+        let mut stream = server.open().await.map_err(|_| NO_SERVER)?;
+        let sandbox_id = id.to_owned();
+        let sent = streams::write(&mut stream, &FromSandbox { sandbox_id }).await;
+        sent.map(|()| stream).map_err(|_| NO_SERVER.into())
+    }
+
+    /// Whether a sandbox has this name for commits already.
+    pub fn has_author(&self, id: &str, author: &Option<Author>) -> bool {
+        let authors = self.authors.lock().unwrap_or_else(PoisonError::into_inner);
+        authors.get(id) == Some(author)
+    }
+
+    /// Saves in a sandbox whose name is in commits that are made there.
+    pub async fn write_author(self: &Arc<Self>, id: &str, author: Option<Author>) {
+        let authors = || self.authors.lock().unwrap_or_else(PoisonError::into_inner);
+        // First, so that a slow sandbox isn't asked again meanwhile.
+        authors().insert(id.into(), author.clone());
+        let done = match &author {
+            Some(author) => {
+                let settings = git_settings(author);
+                agents::write(self, id, GIT_AUTHOR, settings.as_bytes()).await
+            }
+            None => agents::remove(self, id, GIT_AUTHOR).await,
+        };
+        // The disk may be full, for example.
+        let done = done.map_err(Failure::from);
+        if done.is_err() {
+            authors().remove(id);
+        }
+        self.problems
+            .note(format!("saving a name for commits in sandbox {id}"), &done);
     }
 
     pub fn running(&self, id: &str) -> Option<Running> {
@@ -113,6 +170,7 @@ impl Links {
             owner,
             backend,
             agent,
+            ..
         } = to;
         let slot = {
             let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
@@ -129,24 +187,32 @@ impl Links {
             Err(_) => return Err(Failure::Explained("The sandbox isn't answering.".into())),
         };
         let places = Arc::new(Semaphore::new(SANDBOX_CONNECTIONS));
+        let questions = Arc::new(Semaphore::new(SANDBOX_QUESTIONS));
         let (network, id) = (self.network.clone(), Arc::<str>::from(id));
         // Weak, because this connection belongs to them.
         let links = Arc::downgrade(self);
         let proxy = move |stream| {
             let (network, id) = (network.clone(), id.clone());
             let links = links.clone();
-            let inside: Option<Inside> = agent.then(|| {
-                let owner = owner.clone();
-                Box::new(move |name: &str| {
+            let (owner, from, questions) = (owner.clone(), id.clone(), questions.clone());
+            let inside: Inside = Box::new(move |name: &str| {
+                if agent {
                     let id = name.strip_suffix(agents::SUFFIX)?;
-                    Some(links.upgrade()?.open_for(id.into(), owner))
-                }) as _
+                    return Some(links.upgrade()?.open_for(id.into(), owner));
+                }
+                let links = (name == LOGINS).then(|| links.upgrade())??;
+                Some(Box::pin(async move {
+                    let place = questions.acquire_owned().await;
+                    let mut stream = links.ask_server(&from).await?;
+                    stream.hold(place.map_err(|_| NO_SERVER)?);
+                    Ok(stream)
+                }))
             });
             // The helper should keep to this by itself, but may be hostile.
             let place = places.clone().try_acquire_owned();
             async move {
                 if place.is_ok() {
-                    network.serve(&id, stream, inside).await;
+                    network.serve(&id, stream, Some(inside)).await;
                 }
             }
         };
@@ -174,5 +240,36 @@ impl Links {
     pub fn keep_only(&self, running: &HashSet<String>) {
         let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         links.retain(|id, _| running.contains(id));
+        let mut authors = self.authors.lock().unwrap_or_else(PoisonError::into_inner);
+        authors.retain(|id, _| running.contains(id));
+    }
+}
+
+/// In the form that Git reads.
+fn git_settings(Author { name, email }: &Author) -> String {
+    let quote = |text: &str| {
+        let text: String = text.chars().filter(|one| !one.is_control()).collect();
+        text.replace('\\', "\\\\").replace('"', "\\\"")
+    };
+    let (name, email) = (quote(name), quote(email));
+    format!(
+        "# Your name for commits, from OpenCode Swarm. What you set with `git config` counts \
+         instead.\n[user]\n\tname = \"{name}\"\n\temail = \"{email}\"\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_can_only_be_a_name() {
+        let author = Author {
+            name: "Al\"ex\\\n[core]\n\tsshCommand = id".into(),
+            email: "alex@swarm.test".into(),
+        };
+        let settings = git_settings(&author);
+        assert_eq!(settings.lines().count(), 4);
+        assert!(settings.contains("\tname = \"Al\\\"ex\\\\[core]sshCommand = id\"\n"));
     }
 }

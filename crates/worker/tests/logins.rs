@@ -1,0 +1,307 @@
+//! `git` and `gh` in a real sandbox asking for a login, through everything between them and
+//! the server. A stand-in answers in its place.
+
+mod support;
+
+use std::{
+    collections::HashMap,
+    fs::File,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use support::{Helper, TestDocker, no_agents, spec};
+use swarm_protocol::{
+    HOST_QUESTIONS, HOST_REQUESTS,
+    streams::{self, End, Stream},
+    v1::{Author, FromSandbox, Login, LoginRequest, Machine, Sandbox, Sandboxes, sandbox::Wanted},
+};
+use swarm_worker::{
+    backend::{Backend, Spec},
+    docker::Docker,
+    keeper::Keeper,
+    network::Network,
+};
+use tokio::{process::Command, sync::watch, task::JoinSet, time::sleep};
+
+/// Has `git`, and no `gh`. The tests of the server use it too.
+const IMAGE: &str = "swarm-test-git";
+/// Says what it got. Its own login is a file, like the real one's.
+const GH: &str = r#"#!/bin/sh
+own=/home/agent/own-login
+if [ "$*" = "auth token --hostname github.com" ]; then
+  [ -f $own ] && cat $own
+  exit
+fi
+echo "gh $* with ${GH_TOKEN:-none}"
+"#;
+
+/// Which sandbox asked, for which host, and with what for a clone.
+type Asked = Arc<Mutex<Vec<(String, String, String)>>>;
+
+struct Home {
+    _docker: TestDocker,
+    keeper: Keeper,
+    _lock: watch::Sender<bool>,
+    sandbox: Spec,
+    login: Arc<Mutex<Login>>,
+    asked: Asked,
+    server: JoinSet<()>,
+}
+
+impl Home {
+    async fn new() -> Self {
+        make_image().await;
+        let docker = TestDocker::new();
+        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
+        let backend = Docker::new(&docker.host, vec![helpers.into()]);
+        let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
+        let (lock, unlocked) = watch::channel(false);
+        let keeper = Keeper::start(backends, Network::new(100), unlocked, no_agents());
+        let mut home = Self {
+            _docker: docker,
+            keeper,
+            _lock: lock,
+            sandbox: spec(IMAGE),
+            login: Arc::default(),
+            asked: Arc::default(),
+            server: JoinSet::new(),
+        };
+        home.connect();
+        home
+    }
+
+    /// Replaces the connection to the server.
+    fn connect(&mut self) {
+        let (server, worker) = tokio::io::duplex(64 * 1024);
+        let (login, asked) = (self.login.clone(), self.asked.clone());
+        let answer = move |mut stream: Stream| {
+            let (login, asked) = (login.clone(), asked.clone());
+            async move {
+                let from: FromSandbox = streams::read(&mut stream).await.unwrap();
+                let request: LoginRequest = streams::read(&mut stream).await.unwrap();
+                let one = (from.sandbox_id, request.host, request.clone);
+                asked.lock().unwrap().push(one);
+                let login = login.lock().unwrap().clone();
+                streams::write(&mut stream, &login).await.unwrap();
+            }
+        };
+        let near = End::Near(HOST_REQUESTS, HOST_QUESTIONS);
+        let far = End::Far(HOST_REQUESTS, HOST_QUESTIONS);
+        let (_, answering) = streams::connect(server, near, answer);
+        let (opener, asking) = streams::connect(worker, far, streams::refuse);
+        self.server = JoinSet::new();
+        self.server.spawn(answering);
+        self.server.spawn(asking);
+        self.keeper.reach_server(opener);
+    }
+
+    fn want(&self, author: Option<Author>) {
+        let sandbox = Sandbox {
+            id: self.sandbox.id.clone(),
+            owner_id: self.sandbox.owner.clone(),
+            machine_id: self.sandbox.machine.clone(),
+            wanted: Wanted::Running.into(),
+            has_run: false,
+            backend: "docker".into(),
+            image: IMAGE.into(),
+            cpu_millis: self.sandbox.cpu_millis,
+            memory_mb: self.sandbox.memory_mb,
+            agent: None,
+            author,
+        };
+        self.keeper.want(Sandboxes {
+            sandboxes: vec![sandbox],
+            // Nothing is allowed on its network, which makes no difference here.
+            machines: vec![Machine {
+                id: self.sandbox.machine.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+
+    fn give(&self, password: &str) {
+        *self.login.lock().unwrap() = Login {
+            username: "x-access-token".into(),
+            password: password.into(),
+            expires_at: 4_000_000_000,
+            problem: String::new(),
+        };
+    }
+
+    async fn run(&self, script: &str) -> String {
+        for _ in 0..200 {
+            let opened = self.keeper.open(&self.sandbox.id, &self.sandbox.owner);
+            if let Ok(stream) = opened.await {
+                let (stdout, stderr, _) = Helper::finish(stream, script).await;
+                return stdout + &stderr;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the sandbox didn't start");
+    }
+
+    /// What Git would send to an address.
+    async fn git(&self, protocol: &str, host: &str) -> String {
+        let ask = "GIT_TERMINAL_PROMPT=0 git credential fill 2>&1";
+        self.run(&format!(
+            "printf 'protocol={protocol}\\nhost={host}\\n\\n' | {ask}"
+        ))
+        .await
+    }
+
+    fn asked(&self) -> Vec<(String, String, String)> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    /// Puts a `gh` there, as an image could have it.
+    async fn install_gh(&self) {
+        let script =
+            format!("cat > /usr/local/bin/gh <<'END'\n{GH}END\nchmod 755 /usr/local/bin/gh");
+        let container = format!("swarm-{}", self.sandbox.id);
+        let done = Command::new("docker")
+            .args(["exec", "-u", "0", &container, "sh", "-c", &script])
+            .output()
+            .await
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+}
+
+async fn make_image() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../server/tests/support");
+    let built = Command::new("docker")
+        .args(["build", "-q", "-t", IMAGE, "-"])
+        .stdin(File::open(format!("{folder}/git.Dockerfile")).unwrap())
+        .output()
+        .await
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+}
+
+#[tokio::test]
+async fn git_gets_the_login_only_for_its_own_host() {
+    let mut home = Home::new().await;
+    home.want(None);
+    home.give("ghu_first");
+
+    let seen = home.git("https", "github.com").await;
+    assert!(seen.contains("username=x-access-token\n"), "{seen}");
+    assert!(seen.contains("password=ghu_first\n"), "{seen}");
+    let id = home.sandbox.id.clone();
+    let expected = (id, "github.com".to_owned(), String::new());
+    assert_eq!(home.asked(), [expected]);
+
+    // Nothing remembers it, so the next command gets the next one.
+    home.give("ghu_second");
+    let seen = home.git("https", "github.com").await;
+    assert!(seen.contains("password=ghu_second\n"), "{seen}");
+    home.asked();
+
+    // Nobody is even asked for these.
+    for (protocol, host) in [
+        ("http", "github.com"),
+        ("https", "github.com.evil.test"),
+        ("https", "evilgithub.com"),
+        ("https", "gist.github.com"),
+        ("https", "github.com:8443"),
+        ("https", "gitlab.com"),
+    ] {
+        let seen = home.git(protocol, host).await;
+        assert!(!seen.contains("ghu_"), "{protocol} {host}: {seen}");
+    }
+    assert_eq!(home.asked(), []);
+
+    // A helper that someone set up in the sandbox comes first.
+    let own = "git config --global credential.helper '!f() { echo username=alex; echo password=own; }; f'";
+    home.run(own).await;
+    let seen = home.git("https", "github.com").await;
+    assert!(seen.contains("password=own\n"), "{seen}");
+    assert_eq!(home.asked(), []);
+    home.run("git config --global --unset credential.helper")
+        .await;
+
+    // It says why there is none, and works again with the next connection.
+    *home.login.lock().unwrap() = Login {
+        problem: "Connect GitHub again on the web page.".into(),
+        ..Default::default()
+    };
+    let seen = home.git("https", "github.com").await;
+    assert!(seen.contains("Connect GitHub again"), "{seen}");
+    home.server.abort_all();
+    let seen = home.git("https", "github.com").await;
+    assert!(seen.contains("no connection to the server"), "{seen}");
+    home.connect();
+    home.give("ghu_third");
+    let seen = home.git("https", "github.com").await;
+    assert!(seen.contains("password=ghu_third\n"), "{seen}");
+
+    // No file has any of them, also not in the memory that looks like files.
+    let left = home
+        .run("grep -rlE 'ghu_(first|second|third)' /workspace /home /tmp /var /etc /run /dev/shm /.swarm 2>/dev/null")
+        .await;
+    assert_eq!(left, "");
+}
+
+#[tokio::test]
+async fn gh_gets_the_login_unless_it_has_its_own() {
+    let home = Home::new().await;
+    home.want(None);
+    home.give("ghu_first");
+
+    // Scripts can still tell that it isn't installed.
+    assert_eq!(home.run("command -v gh || echo missing").await, "missing\n");
+    home.install_gh().await;
+    assert_eq!(home.run("command -v gh").await, "/.swarm/bin/gh\n");
+    let seen = home.run("gh pr create --title 'two words'").await;
+    assert_eq!(seen, "gh pr create --title two words with ghu_first\n");
+
+    // These are about a login of its own, which is then the one that counts.
+    let seen = home.run("gh auth login").await;
+    assert_eq!(seen, "gh auth login with none\n");
+    home.asked();
+    home.run("echo gho_own > /home/agent/own-login").await;
+    let seen = home.run("gh pr create").await;
+    assert_eq!(seen, "gh pr create with none\n");
+    let seen = home.run("GH_TOKEN=mine gh api user").await;
+    assert_eq!(seen, "gh api user with mine\n");
+    assert_eq!(home.asked(), []);
+
+    // Without a login, it still does what needs none.
+    home.run("rm /home/agent/own-login").await;
+    home.give("");
+    let seen = home.run("gh api user").await;
+    assert_eq!(seen, "gh api user with none\n");
+}
+
+#[tokio::test]
+async fn commits_have_the_chosen_name() {
+    let home = Home::new().await;
+    let author = |name: &str| Author {
+        name: name.into(),
+        email: "alex@swarm.test".into(),
+    };
+    home.want(Some(author("Alex \"A\" Example")));
+    let show = "git config user.name; git config user.email";
+    let wait_for = async |expected: &str| {
+        let mut seen = String::new();
+        for _ in 0..100 {
+            seen = home.run(show).await;
+            if seen == expected {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen, expected);
+    };
+    wait_for("Alex \"A\" Example\nalex@swarm.test\n").await;
+
+    home.want(Some(author("Alex")));
+    wait_for("Alex\nalex@swarm.test\n").await;
+    // What someone sets in the sandbox counts more.
+    home.run("git config --global user.name Own").await;
+    wait_for("Own\nalex@swarm.test\n").await;
+    home.want(None);
+    wait_for("Own\n").await;
+}

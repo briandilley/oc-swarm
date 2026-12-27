@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package swarm.v1;
+
+// `git` and `gh` in a sandbox ask for its owner's login at a Git host each time they need it.
+// The helper and the worker only pass the bytes on. The server decides, and nobody saves the
+// answer. Nothing in these messages may be logged.
+
+// Sent by the worker, because a sandbox can't be trusted to say which one it is.
+message FromSandbox {
+  string sandbox_id = 1;
+}
+
+message LoginRequest {
+  // Such as "github.com".
+  string host = 1;
+  // What the server gave the command that clones a session's repository. Otherwise empty.
+  string clone = 2;
+}
+
+// Without a password, there is none for this sandbox. That is no problem by itself, because
+// its owner may use another login there.
+message Login {
+  string username = 1;
+  string password = 2;
+  // In seconds since 1970.
+  uint64 expires_at = 3;
+  // In words to show whoever runs the program.
+  string problem = 4;
+}

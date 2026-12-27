@@ -6,7 +6,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
-use swarm_protocol::v1::helper_reply::Body;
+use swarm_protocol::{GIT_SETTINGS, v1::helper_reply::Body};
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Found},
     qemu::image,
@@ -63,6 +63,16 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
         .await;
     assert_eq!(reply(&mut command).await, Some(Body::Exit(137)));
     assert_eq!(helper.shell("ps -o args | grep '^sleep'").await.0, "");
+
+    // What `git` and `gh` need to find a login. Nobody in there can change it.
+    let logins = "cat /.swarm/gitconfig; readlink /.swarm/bin/gh; echo $GIT_CONFIG_SYSTEM; \
+                  echo x 2>/dev/null >/.swarm/gitconfig || echo kept; \
+                  printf 'protocol=https\nhost=github.com\n\n' | /.swarm/helper git-login get";
+    let (found, problem, code) = helper.shell(logins).await;
+    let expected = format!("{GIT_SETTINGS}/.swarm/helper\n/.swarm/gitconfig\nkept\n");
+    assert_eq!((found, code), (expected, 1));
+    // This test takes the worker's place, and answers nothing.
+    assert!(problem.contains("isn't connected"), "{problem}");
 
     let activity = async |id: &str| *backend.activity().await.unwrap().get(id).unwrap();
     let before = activity(id).await.unwrap();

@@ -10,7 +10,8 @@ package swarm.v1;
 // final reply was cut off.
 //
 // The helper also opens streams, one for each connection to the HTTP proxy it offers
-// inside the sandbox. Those have no messages, only the bytes sent to the proxy.
+// inside the sandbox. Those have no messages, only the bytes sent to the proxy. Programs that
+// need a login at a Git host connect to a name of ours in the same way. See logins.proto.
 
 message OpenSandbox {
   string sandbox_id = 1;

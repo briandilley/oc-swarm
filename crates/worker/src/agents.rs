@@ -8,8 +8,8 @@ use swarm_protocol::{
     AGENT_PORT,
     streams::{self, Stream},
     v1::{
-        Connect, End, FilePart, HelperReply, HelperRequest, Run, WriteFile, helper_reply::Body,
-        helper_request,
+        Connect, End, FilePart, HelperReply, HelperRequest, Remove, Run, WriteFile,
+        helper_reply::Body, helper_request,
     },
 };
 use tokio::{
@@ -178,7 +178,7 @@ async fn end_all(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
     }
 }
 
-async fn write(
+pub async fn write(
     links: &Arc<Links>,
     id: &str,
     place: &str,
@@ -202,6 +202,20 @@ async fn write(
         anyhow::bail!(problem);
     }
     Ok(())
+}
+
+/// Also if there is nothing.
+pub async fn remove(links: &Arc<Links>, id: &str, path: &str) -> anyhow::Result<()> {
+    let remove = Remove {
+        path: path.into(),
+        recursive: false,
+        may_be_missing: true,
+    };
+    let mut stream = ask(links, id, helper_request::Body::Remove(remove)).await?;
+    match reply(&mut stream).await? {
+        Some(Body::Problem(problem)) => anyhow::bail!(problem),
+        _ => Ok(()),
+    }
 }
 
 async fn ask(links: &Arc<Links>, id: &str, body: helper_request::Body) -> anyhow::Result<Stream> {

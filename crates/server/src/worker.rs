@@ -14,7 +14,7 @@ use axum::{
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message;
 use swarm_protocol::{
-    HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
+    HOST_QUESTIONS, HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
     streams::{self, End, Tunnel},
     v1::{
         Authorized, Challenge, Rejected, ServerMessage, Welcome, WorkerMessage, rejected::Reason,
@@ -91,7 +91,11 @@ async fn serve(
         arrived,
         mut leaving,
     } = tunnel;
-    let (opener, requests) = streams::connect(io, End::Near(HOST_REQUESTS, 0), streams::refuse);
+    let (opener, requests) = streams::connect(
+        io,
+        End::Near(HOST_REQUESTS, HOST_QUESTIONS),
+        streams::refuse,
+    );
     let (presence, mut changed) = hosts.connect(id, opener);
     let removed_host_ids = hosts.removed_among(&hello.earlier_host_ids).await?;
     let welcome = Welcome {

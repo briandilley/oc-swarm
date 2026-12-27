@@ -7,8 +7,10 @@ mod boot;
 mod browse;
 mod commands;
 mod files;
+#[cfg(target_os = "linux")]
+mod logins;
 
-use std::{io, net::Ipv4Addr, process::ExitCode, time::Duration};
+use std::{ffi::OsString, io, net::Ipv4Addr, process::ExitCode, time::Duration};
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
@@ -17,7 +19,10 @@ use swarm_protocol::{
     v1::{Connect, Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
 use tokio::{
-    io::{AsyncWriteExt, WriteHalf, copy, copy_bidirectional, join, sink, split, stdin, stdout},
+    io::{
+        AsyncRead, AsyncWrite, AsyncWriteExt, WriteHalf, copy, copy_bidirectional, join, sink,
+        split, stdin, stdout,
+    },
     net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
     time::sleep,
@@ -28,7 +33,16 @@ const WORKSPACE: &str = "/workspace";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let mut arguments = std::env::args_os().skip(1);
+    let mut arguments = std::env::args_os();
+    let name = arguments.next().unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new(&name).ends_with(logins::GH) {
+        let Err(error) = logins::gh(arguments.collect()).await;
+        eprintln!("gh: {error}");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(name);
     let result = match arguments.next().as_ref().and_then(|mode| mode.to_str()) {
         Some("init") => init().await,
         Some("serve") => {
@@ -36,11 +50,14 @@ async fn main() -> ExitCode {
             let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
             tokio::select! {
                 () = work => {}
-                () = proxy(opener) => {}
+                () = proxy(opener.clone()) => {}
+                () = logins(opener) => {}
             }
             Ok(())
         }
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
+        #[cfg(target_os = "linux")]
+        Some(logins::GIT) => logins::git(arguments.next()).await,
         #[cfg(target_os = "linux")]
         Some("boot") => boot::start(boot::boot),
         #[cfg(target_os = "linux")]
@@ -59,6 +76,14 @@ async fn main() -> ExitCode {
             std::process::exit(1)
         }
     }
+}
+
+/// What commands get besides what is there already.
+fn environment() -> Vec<(OsString, OsString)> {
+    #[cfg(target_os = "linux")]
+    return logins::environment();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
 }
 
 /// Keeps the sandbox running until it is asked to stop. As its first process, it
@@ -85,17 +110,40 @@ async fn proxy(opener: Opener) {
         }
     };
     loop {
-        let Ok((mut program, _)) = listener.accept().await else {
+        let Ok((program, _)) = listener.accept().await else {
             // Too many open files, for example.
             sleep(Duration::from_millis(100)).await;
             continue;
         };
-        let opener = opener.clone();
-        tokio::spawn(async move {
-            if let Ok(mut worker) = opener.open().await {
-                let _ = copy_bidirectional(&mut program, &mut worker).await;
-            }
-        });
+        tokio::spawn(connect_to_worker(program, opener.clone()));
+    }
+}
+
+/// The same for `git` and `gh`, which ask the server for a login. Works without the proxy, and
+/// nothing else can take its place by using the port.
+#[cfg(target_os = "linux")]
+async fn logins(opener: Opener) {
+    loop {
+        let Ok(listener) = logins::listen() else {
+            // The last helper is just leaving.
+            sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        while let Ok((program, _)) = listener.accept().await {
+            tokio::spawn(connect_to_worker(program, opener.clone()));
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn logins(_: Opener) {
+    std::future::pending().await
+}
+
+async fn connect_to_worker(mut program: impl AsyncRead + AsyncWrite + Unpin, opener: Opener) {
+    if let Ok(mut worker) = opener.open().await {
+        let _ = copy_bidirectional(&mut program, &mut worker).await;
     }
 }
 

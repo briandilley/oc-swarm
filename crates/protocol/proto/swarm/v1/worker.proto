@@ -191,6 +191,13 @@ message Sandbox {
   // Present if it holds its owner's agent daemon instead of project code. It then
   // has no machine, and the worker chooses the image.
   Agent agent = 10;
+  // For commits there, unless its owner chose something else in it.
+  Author author = 11;
+}
+
+message Author {
+  string name = 1;
+  string email = 2;
 }
 
 message Agent {

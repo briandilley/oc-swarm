@@ -35,7 +35,14 @@ const MORE: usize = 16 * 1024 * 1024;
 /// Closing it, or dropping it early, tells the other side.
 pub struct Stream {
     inner: Compat<yamux::Stream>,
-    _place: Option<OwnedSemaphorePermit>,
+    places: Vec<OwnedSemaphorePermit>,
+}
+
+impl Stream {
+    /// Gives this back once the stream is over.
+    pub fn hold(&mut self, place: OwnedSemaphorePermit) {
+        self.places.push(place);
+    }
 }
 
 impl AsyncRead for Stream {
@@ -91,7 +98,7 @@ impl Opener {
         let inner = opened.await.map_err(|_| CantOpen::Closed)?.compat();
         Ok(Stream {
             inner,
-            _place: Some(place),
+            places: vec![place],
         })
     }
 
@@ -164,7 +171,10 @@ async fn work<T, F>(
                     return;
                 };
                 let inner = stream.compat();
-                handling.spawn(handle(Stream { inner, _place: None }));
+                handling.spawn(handle(Stream {
+                    inner,
+                    places: Vec::new(),
+                }));
             }
             Some(_) = handling.join_next() => {}
         }

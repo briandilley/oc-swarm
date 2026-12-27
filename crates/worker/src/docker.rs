@@ -20,6 +20,7 @@ use bollard::{
     },
 };
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
+use swarm_protocol::GIT_SETTINGS;
 use tokio::{
     sync::OnceCell,
     time::{Instant, sleep, timeout},
@@ -215,10 +216,16 @@ impl Docker {
         add(".swarm/", 0, None)?;
         add(".swarm/helper", 0, Some(&helper))?;
         add(".swarm/rg", 0, Some(&search))?;
+        add(".swarm/gitconfig", 0, Some(GIT_SETTINGS.as_bytes()))?;
+        add(".swarm/bin/", 0, None)?;
         if new {
             add("workspace/", USER, None)?;
             add("home/agent/", USER, None)?;
         }
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        archive.append_link(&mut link, ".swarm/bin/gh", HELPER)?;
         let archive = body_full(archive.into_inner()?.into());
         let into = UploadToContainerOptions {
             path: "/".into(),

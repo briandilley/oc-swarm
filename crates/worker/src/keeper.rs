@@ -11,7 +11,7 @@ use futures_util::future::join_all;
 use prost::Message;
 use swarm_protocol::{
     LARGEST_MESSAGE,
-    streams::Stream,
+    streams::{Opener, Stream},
     v1::{
         ClaudeCode, Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted,
         sandbox_report::Status,
@@ -116,6 +116,11 @@ impl Keeper {
     pub async fn open_agent(&self, id: &str, owner: &str) -> Result<Stream, String> {
         self.check(id, owner, true)?;
         agents::connect(&self.links, id).await
+    }
+
+    /// Sandboxes can ask for logins through this until it closes.
+    pub fn reach_server(&self, opener: Opener) {
+        self.links.reach_server(opener);
     }
 
     fn check(&self, id: &str, owner: &str, agent: bool) -> Result<(), String> {
@@ -335,7 +340,7 @@ impl Work {
         let running = self.running.borrow().clone();
         self.links.keep_only(&running.keys().cloned().collect());
         self.daemons.retain(|id, _| running.contains_key(id));
-        for (id, Running { agent, .. }) in running {
+        for (id, Running { agent, author, .. }) in running {
             if agent {
                 let (links, daemon) = (self.links.clone(), self.daemon.clone());
                 self.daemons.entry(id).or_insert_with_key(|id| {
@@ -343,11 +348,13 @@ impl Work {
                     work.spawn(agents::keep_running(links, id.clone(), daemon));
                     work
                 });
-            } else if !self.links.is_connected(&id) {
+            } else if !self.links.is_connected(&id) || !self.links.has_author(&id, &author) {
                 let links = self.links.clone();
-                // It logs what goes wrong, and the next look tries again.
+                // They log what goes wrong, and the next look tries again.
                 self.connecting.spawn(async move {
-                    let _ = links.connect(&id).await;
+                    if links.connect(&id).await.is_ok() {
+                        links.write_author(&id, author).await;
+                    }
                 });
             }
         }
@@ -478,6 +485,7 @@ impl Work {
                     owner: owner.clone(),
                     backend: backend.clone(),
                     agent: sandbox.agent.is_some(),
+                    author: sandbox.author.clone(),
                 };
                 running.insert(sandbox.id.clone(), found);
             }
