@@ -43,8 +43,11 @@ because they all run as the same user. The page says both before someone types a
   output.
 - Nothing is typed twice, and nothing is lost without a word. Each page numbers the bytes it
   sends. The helper counts how many arrived, for as long as that page shows the terminal, and says
-  so whenever the page connects again. The page then sends only the rest. If it can't, because the
-  terminal ended or another page took it over, it says that the rest was lost.
+  so whenever the page connects again. The page then sends only the rest. If the terminal ended,
+  another page took it over or more than a minute passed, it drops the rest and says that it may
+  be lost.
+- Only a visible page has a connection for output. Without HTTPS, browsers allow six at once for
+  all their tabs together.
 - A program can write anything to a terminal. The page answers only a few harmless questions of
   programs, never while it shows old output. It ignores changes of the title and the clipboard,
   and shows the whole address before it opens a link.

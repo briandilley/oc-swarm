@@ -31,11 +31,13 @@ export function Page(props: {
   about?: ReactNode
   up?: { to: string; label: string }[]
   action?: ReactNode
+  /** Uses all of the window, and not only what is easy to read. */
+  wide?: boolean
   children: ReactNode
 }) {
   useDocumentTitle(`${props.title} · OpenCode Swarm`)
   return (
-    <Container size="md" p={0} mx={0}>
+    <Container size="md" fluid={props.wide ?? false} p={0} mx={0}>
       <Stack gap="lg">
         <div>
           {props.up && (

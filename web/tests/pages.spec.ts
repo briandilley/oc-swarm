@@ -847,6 +847,10 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await riley.getByRole("link", { name: "Back to the session" }).click()
   const inside = riley.getByRole("link", { name: "Open its sandbox" })
   const old = await inside.getAttribute("href")
+  // A terminal starts where this session works, and not next to the others.
+  const folder = `/workspace/${new URL(riley.url()).pathname.split("/").at(-1)}`
+  await riley.getByRole("link", { name: "Open a terminal" }).click()
+  await expect(riley.getByRole("region", { name: "Terminal", exact: true })).toContainText(folder, { timeout: 15_000 })
 
   // One that isn't trusted gets its own. The machine is full, which the shared one survives.
   await go(riley, "Sessions")

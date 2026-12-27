@@ -29,6 +29,7 @@ import { GroupPage, People, PersonPage } from "./pages/people"
 import { SandboxPage } from "./pages/sandbox"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
+import { TerminalsPage } from "./pages/terminals"
 import { Usage, UsageOfEveryone } from "./pages/usage"
 
 export function App() {
@@ -54,6 +55,7 @@ export function App() {
         <Route path="/machines/:id" element={<MachinePage />} />
         <Route path="/sandboxes/:id" element={<SandboxPage />} />
         <Route path="/sandboxes/:id/files" element={<FilesPage />} />
+        <Route path="/sandboxes/:id/terminals" element={<TerminalsPage />} />
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/sessions/new" element={<NewSession />} />
         <Route path="/sessions/:id" element={<SessionPage />} />

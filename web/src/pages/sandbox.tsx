@@ -23,6 +23,7 @@ import { filesPage } from "../files"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
+import { terminalsPath } from "./terminals"
 
 export function SandboxPage() {
   const id = useParams().id ?? ""
@@ -54,6 +55,11 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
             <Button size="xs" variant="default" component={Link} to={filesPage(sandbox.id)}>
               Files
             </Button>
+            {running && (
+              <Button size="xs" variant="default" component={Link} to={terminalsPath(sandbox.id)}>
+                Open a terminal
+              </Button>
+            )}
             <RunButton sandbox={sandbox} machine={machine} />
             {sandbox.personal && machine && (
               <ResetButton sandbox={sandbox} machine={machine} done={(id) => navigate(`/sandboxes/${id}`)} />

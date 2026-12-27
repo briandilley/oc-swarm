@@ -43,6 +43,7 @@ import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
 import { QuestionCard } from "./session-questions"
+import { terminalsPath } from "./terminals"
 
 const LONGEST_PROMPT = 100_000
 
@@ -556,6 +557,10 @@ function Talk({ session }: { session: OpenSession }) {
               {" · "}
               <Anchor component={Link} to={`/sandboxes/${session.sandboxId}`}>
                 Open its sandbox
+              </Anchor>
+              {" · "}
+              <Anchor component={Link} to={terminalsPath(session.sandboxId, session.sharesSandbox ? session.id : "")}>
+                Open a terminal
               </Anchor>
             </>
           )}

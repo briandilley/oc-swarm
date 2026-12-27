@@ -41,13 +41,13 @@ export class Swarm {
 
   /** Runs the server for this computer only, or for the network with a database of its own.
    * Both have a certificate that the server makes itself, like after `./deploy/start`. */
-  static async start(forNetwork = false) {
+  static async start(forNetwork = false, database = forNetwork ? "network" : "") {
     if (!process.env.TEST_PAGES_DATABASE) throw new Error("run the tests with ./check, which starts PostgreSQL")
     const swarm = new Swarm()
-    if (forNetwork) {
+    if (database) {
       const { pathname } = new URL(swarm.databaseUrl)
-      swarm.database(`CREATE DATABASE ${pathname.slice(1)}_network`)
-      swarm.databaseUrl += "_network"
+      swarm.database(`CREATE DATABASE ${pathname.slice(1)}_${database}`)
+      swarm.databaseUrl += `_${database}`
     }
     if (onQemu) await mkdir(join(shared, "qemu/images"), { recursive: true })
     swarm.folder = await mkdtemp(join(onQemu ? shared : tmpdir(), "swarm-pages-"))

@@ -11,6 +11,14 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
   const swarm = await Swarm.start(true)
   const context = await browser.newContext({ ...devices["iPhone 15"], baseURL: swarm.url, ignoreHTTPSErrors: true })
   const page = await context.newPage()
+  // As in Safari, which refuses these to such a server.
+  await page.addInitScript(() => {
+    window.WebSocket = class {
+      constructor() {
+        throw new Error("no WebSocket")
+      }
+    } as unknown as typeof WebSocket
+  })
   const send = async (method: string, path: string, data?: object) => {
     const response = await page.request.fetch(`/api${path}`, { method, data, headers: { "sec-fetch-site": "same-origin" } })
     expect(response.ok(), `${method} ${path}: ${await response.text()}`).toBe(true)
@@ -83,6 +91,8 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
     await expect(page.getByText("The first half and the second", { exact: true })).toBeVisible()
     await page.screenshot({ path: "test-results/phone-session.png" })
 
+    const session = page.url()
+
     // Files, both ways.
     await page.getByRole("link", { name: "Files", exact: true }).click()
     const [chooser] = await Promise.all([
@@ -114,6 +124,52 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
     await fits()
     await page.screenshot({ path: "test-results/phone-file.png" })
     expect((await save(() => page.getByRole("link", { name: "Download" }).tap())).toString()).toBe(text)
+
+    // A terminal next to the agent, with keys that a phone lacks.
+    await page.goto(session)
+    await page.getByRole("link", { name: "Open a terminal" }).click()
+    const terminal = page.getByRole("region", { name: "Terminal", exact: true })
+    await expect(terminal).toContainText("/workspace $", { timeout: 20_000 })
+    const protocol = await page.evaluate(() => (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming).nextHopProtocol)
+    expect(protocol).toBe("h2")
+    const field = page.getByRole("textbox", { name: "Text to type" })
+    const type = async (text: string) => {
+      await field.fill(text)
+      await page.getByRole("button", { name: "Send" }).click()
+      await expect(field).toHaveValue("")
+    }
+    for (const [name, value] of Object.entries({ autocomplete: "off", autocorrect: "off", autocapitalize: "none", spellcheck: "false" }))
+      await expect(field).toHaveAttribute(name, value)
+    await type("echo he''llo")
+    await expect(terminal).toContainText("hello")
+    await page.getByRole("button", { name: "Up", exact: true }).click()
+    await page.getByRole("button", { name: "Enter", exact: true }).click()
+    await expect(terminal).toContainText(/hello.*hello/)
+    await type("sleep 1000 || echo stop''ped")
+    await page.getByRole("button", { name: "Ctrl+C" }).click()
+    await type("printf 'Password: '; stty -echo; read word; stty echo; echo ${#word} letters")
+    await expect(terminal).toContainText("Password: ")
+    const isHidden = () => field.evaluate((field) => getComputedStyle(field).getPropertyValue("-webkit-text-security") === "disc")
+    expect(await isHidden()).toBe(false)
+    await page.getByRole("switch", { name: "Hide what I type" }).click()
+    expect(await isHidden()).toBe(true)
+    await field.fill("secret")
+    await page.screenshot({ path: "test-results/phone-terminal.png" })
+    await page.getByRole("button", { name: "Send" }).click()
+    await expect(terminal).toContainText("6 letters")
+    await expect(terminal).not.toContainText("secret")
+    await fits()
+
+    // The phone loses its network, and what runs goes on.
+    await type("clear; for n in 1 2 3 4 5 6; do echo tick$n; sleep 1; done")
+    await expect(terminal).toContainText("tick1")
+    await context.setOffline(true)
+    await expect(page.getByText("Can't reach the server.")).toBeVisible({ timeout: 40_000 })
+    await context.setOffline(false)
+    await expect(terminal).toContainText("tick6", { timeout: 20_000 })
+    await expect(page.getByText("Can't reach the server.")).toBeHidden()
+    await type("echo aga''in")
+    await expect(terminal).toContainText(/tick1.*tick2.*tick3.*tick4.*tick5.*tick6.*again/)
   } finally {
     await swarm.stop()
     await context.close()
