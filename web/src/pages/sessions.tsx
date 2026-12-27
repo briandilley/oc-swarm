@@ -5,6 +5,7 @@ import {
   Badge,
   Box,
   Button,
+  Checkbox,
   Group,
   Loader,
   Paper,
@@ -24,6 +25,8 @@ import {
   type AiConnection,
   type ClaudePlan,
   client,
+  type GitConnection,
+  type GitReach,
   type Machine,
   type Model,
   type OpenSession,
@@ -200,6 +203,10 @@ function StartForm(props: {
   const [repository, setRepository] = useState(again?.repository ?? "")
   const [branch, setBranch] = useState(again?.branch ?? "")
   const [text, setText] = useState(again?.text ?? "")
+  const [withGit, setWithGit] = useState(false)
+  const git = useApi<GitConnection[]>("/git-connections", 30).data?.find(({ account }) => account)
+  const reach = useApi<GitReach>(git?.signedIn ? `/git-connections/${git.id}/repositories` : undefined, 60)
+  const suggested = reach.data?.repositories.map(({ address }) => address) ?? []
 
   /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
   const placesOn = ({ personal, unavailable, noAgents }: Machine) =>
@@ -229,6 +236,7 @@ function StartForm(props: {
       request<{ id: string }>("POST", "/sessions", {
         machineId: machine,
         sandboxId: place === NEW ? null : place,
+        gitConnectionId: place === NEW && withGit && git ? git.id : null,
         aiConnectionId: connection,
         model,
         repository,
@@ -312,6 +320,14 @@ function StartForm(props: {
             ))}
           </Stack>
         </Radio.Group>
+        {git && place === NEW && (
+          <Checkbox
+            label={`The new sandbox may use my ${git.name} connection`}
+            description="Any code in there can then read and change every repository that it reaches. A private repository below is copied without this too."
+            checked={withGit}
+            onChange={(event) => setWithGit(event.currentTarget.checked)}
+          />
+        )}
         <ConnectionFields
           description={noPlan && `Your Claude plan: ${noPlan}`}
           placeholder="None that works on this machine"
@@ -323,12 +339,27 @@ function StartForm(props: {
             setModel(model)
           }}
         />
-        <TextInput
+        <Autocomplete
           label="Git repository (optional)"
-          description="The agent starts with a copy of it. It has to be public. Leave this empty to start with an empty folder."
+          description={
+            <>
+              The agent starts with a copy of it. Leave this empty to start with an empty folder.{" "}
+              {!git && (
+                <>
+                  For private ones, first{" "}
+                  <Anchor component={Link} to="/git" size="xs">
+                    connect GitHub
+                  </Anchor>
+                  .
+                </>
+              )}
+            </>
+          }
           placeholder="https://github.com/alex/shop"
+          data={suggested}
+          limit={20}
           value={repository}
-          onChange={(event) => setRepository(event.currentTarget.value)}
+          onChange={setRepository}
           maxLength={500}
           inputMode="url"
           autoCapitalize="none"

@@ -4,7 +4,7 @@
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, header},
     response::Redirect,
     routing::{get, patch, post, put},
 };
@@ -172,13 +172,12 @@ async fn change(
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Body(change): Body<Change>,
-) -> Result<StatusCode, Problem> {
-    let found = git.change(&by, id, &change).await?;
-    if found.map_err(Problem::mistake)? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(Problem::NOT_FOUND)
-    }
+) -> Result<Json<Ended>, Problem> {
+    let ended = git.change(&by, id, &change).await?;
+    let ended = ended.map_err(Problem::mistake)?;
+    Ok(Json(Ended {
+        ended: ended.ok_or(Problem::NOT_FOUND)?,
+    }))
 }
 
 #[derive(Serialize)]

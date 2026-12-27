@@ -1,7 +1,7 @@
 //! Where people talk to agents. Nobody else's sessions exist here.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Query, State},
     http::StatusCode,
     response::Response,
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{Body, Ids},
+    request::{Body, FromDevice, Ids},
     sandboxes::as_they_happen,
 };
 use crate::{
@@ -77,6 +77,8 @@ pub struct New {
     /// A personal sandbox to share, or nothing for a new one, as devices always mean it that
     /// don't know this.
     sandbox_id: Option<Uuid>,
+    /// Lets a new sandbox use the person's own Git connection. Only for browsers.
+    git_connection_id: Option<Uuid>,
     ai_connection_id: Uuid,
     model: String,
     text: String,
@@ -97,11 +99,16 @@ pub struct Added {
 pub async fn create(
     State(sessions): State<Sessions>,
     by: SignedIn,
+    device: Option<Extension<FromDevice>>,
     Body(new): Body<New>,
 ) -> Result<Json<Added>, Problem> {
+    if device.is_some() && new.git_connection_id.is_some() {
+        return Err(Problem::mistake("Choose this on the web page instead."));
+    }
     let new = NewSession {
         machine: new.machine_id,
         sandbox: new.sandbox_id,
+        git_connection: new.git_connection_id,
         ai_connection: new.ai_connection_id,
         model: model(&new.model)?,
         text: checked(new.text)?,

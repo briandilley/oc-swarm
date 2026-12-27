@@ -208,6 +208,32 @@ export type ClaudePlan = {
   problem: string | null
   limitedUntil: string | null
 }
+/** The person's own way to their repositories at a Git host. */
+export type GitConnection = {
+  id: string
+  name: string
+  /** What they are called there. Missing until they finished connecting. */
+  account: string | null
+  signedIn: boolean
+  /** Whether all of their personal sandboxes have it. */
+  personal: boolean
+  authorName: string
+  authorEmail: string
+  createdAt: string
+  sandboxes: { id: string; name: string; machineName: string; personal: boolean; title: string | null; allowed: boolean }[]
+  /** Where they choose repositories, and where they delete the app. */
+  chooseAt: string
+  deleteAt: string
+}
+/** What a Git connection reaches right now. */
+export type GitReach = {
+  accounts: { name: string; all: boolean; workflows: boolean }[]
+  repositories: { name: string; address: string; private: boolean }[]
+  /** How many aren't listed. */
+  more: number
+}
+/** Whether earlier logins don't work any more, also copies of them. */
+export type Ended = { ended: boolean }
 /** One that an agent could use. */
 export type Model = { id: string; name: string }
 /** The person's own conversation with an agent. */
@@ -307,9 +333,9 @@ export const client = new QueryClient({
   },
 })
 
-/** Loads something and keeps it current while the page is open. */
-export const useApi = <T>(path: string, refreshSeconds = 5) =>
-  useQuery<T, Error>({ queryKey: [path], refetchInterval: refreshSeconds * 1000 })
+/** Loads something and keeps it current while the page is open. Without a path, it waits. */
+export const useApi = <T>(path: string | undefined, refreshSeconds = 5) =>
+  useQuery<T, Error>({ queryKey: [path], refetchInterval: refreshSeconds * 1000, enabled: path !== undefined })
 
 /** Makes a change, then refreshes everything on the page. */
 export function useChange<Input = void, Output = void>(

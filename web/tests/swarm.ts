@@ -24,6 +24,7 @@ export class Swarm {
   private host = ""
   private service?: Server
   private gitHost?: Server
+  private gitHub?: Server
   private worker?: { child: ChildProcess; env: Record<string, string> }
   private server?: { child: ChildProcess; env: Record<string, string> }
   private databaseUrl = process.env.TEST_PAGES_DATABASE!
@@ -33,6 +34,8 @@ export class Swarm {
   download = Promise.resolve()
   /** Lets the Git host answer. */
   finishClone = () => {}
+  /** Whether GitHub isn't answering. */
+  gitHubIsDown = false
   url = ""
   setupLink = ""
 
@@ -54,6 +57,7 @@ export class Swarm {
     await writeFile(key, "5e".repeat(32))
     await writeFile(certificateKey, "c7".repeat(32))
     const env = {
+      SWARM_TEST_GITHUB: await swarm.startGitHub(),
       DATABASE_URL: swarm.databaseUrl,
       SWARM_ENCRYPTION_KEY_FILE: key,
       SWARM_LISTEN: `127.0.0.1:${port}`,
@@ -253,6 +257,69 @@ export class Swarm {
     return (this.gitHost.address() as AddressInfo).port
   }
 
+  /** Everything of GitHub that people and the server need to connect. Its own pages say as little
+   * as possible, and lead back like the real ones do. */
+  private async startGitHub() {
+    let app = { redirect_url: "", callback_urls: [""], setup_url: "", default_permissions: {} }
+    let installed = false
+    let logins = 0
+    this.gitHub = createWebServer(async (request, response) => {
+      const url = new URL(request.url!, "http://localhost")
+      const state = url.searchParams.get("state")
+      let body = ""
+      for await (const part of request) body += part
+      const page = (title: string, to: string) => {
+        response.setHeader("content-type", "text/html")
+        response.end(`<!doctype html><title>${title}</title><h1>${title}</h1><a href="${to.replaceAll("&", "&amp;")}">Go on</a>`)
+      }
+      const json = (answer: object, status = 200) => {
+        response.writeHead(status, { "content-type": "application/json" })
+        response.end(JSON.stringify(answer))
+      }
+      const server = url.pathname.startsWith("/api/") || url.pathname === "/login/oauth/access_token"
+      if (server && this.gitHubIsDown) return void json({}, 503)
+      const login = { access_token: `ghu_${++logins}`, refresh_token: `ghr_${logins}`, expires_in: 28_800 }
+      switch (`${request.method} ${url.pathname}`) {
+        case "POST /settings/apps/new":
+          app = JSON.parse(new URLSearchParams(body).get("manifest")!)
+          return page("Create GitHub App", `/made?state=${state}`)
+        case "GET /made":
+          // From a page of its own.
+          response.setHeader("content-type", "text/html")
+          return void response.end(
+            `<meta http-equiv="refresh" content="0; url=${app.redirect_url}?code=made&amp;state=${state}">You are being redirected`,
+          )
+        case "POST /api/app-manifests/made/conversions":
+          return json({ id: 1, slug: "opencode-swarm-1", client_id: "Iv1", client_secret: "secret" }, 201)
+        case "GET /login/oauth/authorize":
+          return page("Authorize", `${url.searchParams.get("redirect_uri")}?code=allowed&state=${state}`)
+        case "POST /login/oauth/access_token":
+          return json(login)
+        case "GET /apps/opencode-swarm-1/installations/new":
+          installed = true
+          return page("Install", `${app.setup_url}?installation_id=7&setup_action=install`)
+        case "GET /api/user":
+          return json({ id: 583, login: "riley-example", name: "Riley Example" })
+        case "GET /api/user/installations": {
+          const permissions = app.default_permissions
+          const account = { login: "riley-example" }
+          return json({ installations: installed ? [{ id: 7, account, repository_selection: "selected", permissions }] : [] })
+        }
+        case "GET /api/user/installations/7/repositories": {
+          const repositories = ["riley-example/shop", "riley-example/diary"].map((full_name) => ({ full_name, private: true }))
+          return json({ total_count: 2, repositories })
+        }
+        case "DELETE /api/applications/Iv1/grant":
+          installed = false
+          return void response.writeHead(204).end()
+        default:
+          return void response.writeHead(404).end()
+      }
+    })
+    await new Promise<void>((ready) => this.gitHub?.listen(0, "127.0.0.1", ready))
+    return `http://127.0.0.1:${(this.gitHub.address() as AddressInfo).port}/`
+  }
+
   /** Changes something in the database that nobody can change on the pages, or reads it. */
   database(query: string) {
     const { port, pathname } = new URL(this.databaseUrl)
@@ -268,6 +335,8 @@ export class Swarm {
     this.service?.close()
     this.gitHost?.closeAllConnections()
     this.gitHost?.close()
+    this.gitHub?.closeAllConnections()
+    this.gitHub?.close()
     for (const child of this.running) child.kill()
     // A failed test may leave sandboxes behind.
     const list = ["ps", "-aq", "--filter", `label=swarm.host=${this.host}`]

@@ -227,6 +227,26 @@ async fn private_repositories_need_a_connection_that_reaches_them() {
         "{problem}"
     );
 
+    // One that its owner gave it from the start keeps it. Only a browser can choose that.
+    let mut new = place.new_session("say: Hello");
+    new["gitConnectionId"] = id(&connection).into();
+    let added = done(riley.post("/sessions", new.clone()).await).await;
+    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+    turn(&place, &session, 0).await;
+    let sandbox = place.sandbox(&session).await;
+    assert_eq!(place.home.inside(&sandbox, &ask("")).await, "1");
+    let shown = riley.json("/git-connections").await[0]["sandboxes"].clone();
+    let allowed = shown.as_array().unwrap().iter();
+    let allowed: Vec<_> = allowed.filter(|one| one["allowed"] == true).collect();
+    assert_eq!(allowed.len(), 1, "{shown}");
+    assert_eq!(allowed[0]["id"], id(&sandbox));
+    new["sandboxId"] = id(&personal).into();
+    let missing = StatusCode::NOT_FOUND;
+    support::browser::refused(riley.post("/sessions", new.clone()).await, missing).await;
+    new["sandboxId"] = Value::Null;
+    new["gitConnectionId"] = "00000000-0000-4000-8000-000000000000".into();
+    support::browser::refused(riley.post("/sessions", new).await, missing).await;
+
     // A personal sandbox keeps it, so that is for its owner to turn on.
     let refused = fails(FISH, own, "turn on GitHub for this sandbox").await;
     let on = json!({ "personal": true });

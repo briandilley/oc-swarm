@@ -17,10 +17,11 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
-import { type Machine, type NetworkSettings, request, type Sandbox, useApi, useChange } from "../api"
+import { type GitConnection, type Machine, type NetworkSettings, request, type Sandbox, useApi, useChange } from "../api"
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
+import { GitSwitch } from "./git"
 import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
 
 export function SandboxPage() {
@@ -33,6 +34,8 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   const navigate = useNavigate()
   // Missing if they lost access to it, which still lets them stop and delete this.
   const machine = useApi<Machine>(`/machines/${sandbox.machineId}`).data
+  // Those that they have finished connecting.
+  const connections = useApi<GitConnection[]>("/git-connections", 10).data?.filter(({ account }) => account) ?? []
   const path = `/sandboxes/${sandbox.id}`
   const away = () => navigate(machine ? `/machines/${machine.id}` : "/")
   const remove = useChange(() => request("DELETE", path), { done: away })
@@ -72,6 +75,9 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
           ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
           ["Image", sandbox.image],
           ...(machine ? [["Internet", <Internet settings={machine} />] satisfies [string, ReactNode]] : []),
+          ...connections.map(
+            (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} />] satisfies [string, ReactNode],
+          ),
           ["Created", <When at={sandbox.createdAt} />],
         ]}
       />
@@ -101,6 +107,23 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
         </Section>
       )}
     </Page>
+  )
+}
+
+function Git({ connection, sandbox }: { connection: GitConnection; sandbox: Sandbox }) {
+  const allowed = connection.sandboxes.some(({ id, allowed }) => id === sandbox.id && allowed)
+  return (
+    <Group gap="sm" wrap="nowrap">
+      <GitSwitch
+        connection={connection.id}
+        sandbox={sandbox.id}
+        allowed={allowed}
+        label={`Let this sandbox use ${connection.name}`}
+      />
+      <Text size="sm">
+        {allowed ? `Any code in here can use your repositories at ${connection.name}.` : "Off"}
+      </Text>
+    </Group>
   )
 }
 

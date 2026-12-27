@@ -14,6 +14,7 @@ use crate::{
     agents::{Agents, Changes, KeyHolder, delete_unneeded},
     claude, folders,
     follower::Follower,
+    git,
     history::{drop_prompts, lock_session},
     hosts::lock_host_of_machine,
     identity::SignedIn,
@@ -52,6 +53,8 @@ pub struct NewSession {
     /// One of the person's own personal sandboxes there, which the session shares with their
     /// others. Without it, the session gets a new sandbox of its own.
     pub sandbox: Option<Uuid>,
+    /// A Git connection that the new sandbox may use.
+    pub git_connection: Option<Uuid>,
     pub ai_connection: Uuid,
     pub model: String,
     pub text: String,
@@ -275,6 +278,13 @@ impl Sessions {
         };
         if let Some(reason) = machine.why_no_agents() {
             return Ok(Err(Denied::Unavailable(reason)));
+        }
+        if let Some(connection) = new.git_connection {
+            // A personal one has its own switch.
+            let is_new = new.sandbox.is_none();
+            if !is_new || !git::allow_in(&mut change, by.user_id, connection, sandbox).await? {
+                return Ok(Err(Denied::Missing));
+            }
         }
         let id = Uuid::new_v4();
         // Nobody else can choose the name of the folder.

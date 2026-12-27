@@ -382,13 +382,14 @@ impl GitConnections {
         Ok(Some(self.0.github.reach(&login).await.map_err(|_| UNKNOWN)))
     }
 
-    /// Returns whether there is such a connection, or what is wrong with the change.
+    /// Returns whether earlier logins have ended where they had to, or nothing if there is no
+    /// such connection. Otherwise says what is wrong with the change.
     pub async fn change(
         &self,
         by: &SignedIn,
         id: Uuid,
         change: &Change,
-    ) -> anyhow::Result<Result<bool, &'static str>> {
+    ) -> anyhow::Result<Result<Option<bool>, &'static str>> {
         let author = match change.author.as_ref().map(Author::tidy).transpose() {
             Ok(author) => author,
             Err(problem) => return Ok(Err(problem)),
@@ -408,11 +409,10 @@ impl GitConnections {
         .execute(&self.0.pool)
         .await?;
         if changed.rows_affected() == 0 {
-            return Ok(Ok(false));
+            return Ok(Ok(None));
         }
         self.0.hosts.sync_all();
-        self.0.clone().take_back(id).await?;
-        Ok(Ok(true))
+        Ok(Ok(Some(self.0.clone().take_back(id).await?)))
     }
 
     /// Lets one of the person's own sandboxes use a connection, or not any more. That counts at
@@ -1367,6 +1367,26 @@ pub async fn leave(change: &mut PgConnection, owner: Uuid, only: Option<Uuid>) -
     .execute(change)
     .await?;
     Ok(())
+}
+
+/// Lets a sandbox use one of its owner's connections, as part of a change that makes the
+/// sandbox. Returns whether there is such a connection.
+pub async fn allow_in(
+    change: &mut PgConnection,
+    owner: Uuid,
+    connection: Uuid,
+    sandbox: Uuid,
+) -> sqlx::Result<bool> {
+    let allowed = sqlx::query(
+        "INSERT INTO git_choices (connection_id, sandbox_id, allowed)
+         SELECT id, $2, true FROM git_connections WHERE id = $1 AND owner_id = $3",
+    )
+    .bind(connection)
+    .bind(sandbox)
+    .bind(owner)
+    .execute(change)
+    .await?;
+    Ok(allowed.rows_affected() == 1)
 }
 
 /// Whose name is in commits that are made in the sandboxes on a host.

@@ -733,7 +733,7 @@ test("Riley starts from a Git repository", async () => {
 
   await go(riley, "Sessions")
   await riley.getByRole("link", { name: "Start session" }).click()
-  const repository = riley.getByRole("textbox", { name: "Git repository" })
+  const repository = riley.getByRole("combobox", { name: "Git repository" })
   const branch = riley.getByRole("textbox", { name: "Branch" })
   await repository.fill("https://git.test/shop")
   await branch.fill("nxet")
@@ -815,7 +815,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
     await riley.getByRole("link", { name: "Start session" }).click()
     await expect(riley.getByRole("radio", { name: "Your sandbox" })).toBeChecked()
     await expect(riley.getByText("its code can still reach the files and sign-ins of your other sessions")).toBeVisible()
-    await riley.getByRole("textbox", { name: "Git repository" }).fill(repository)
+    await riley.getByRole("combobox", { name: "Git repository" }).fill(repository)
     await riley.getByRole("textbox", { name: "Prompt" }).fill(prompt)
     if (repository) {
       await riley.setViewportSize({ width: 1280, height: 1000 })
@@ -912,6 +912,104 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await choose(dialog(riley), "Delete")
   await heading(riley, "Linux containers")
   await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeVisible({ timeout: 10_000 })
+})
+
+test("Riley connects GitHub once for all sandboxes", async () => {
+  await press(riley, "Set up Linux containers")
+  const own = riley.getByRole("region", { name: "Your sandbox" })
+  await expect(own.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
+  await press(riley, "Account: riley")
+  await riley.getByRole("menuitem", { name: "Git connections" }).click()
+  await heading(riley, "Git connections")
+  await expect(riley.getByText("Pull requests in other people's projects don't work with this.")).toBeVisible()
+  await expect(riley.getByRole("checkbox", { name: "All my personal sandboxes" })).toBeChecked()
+  await expect(riley.getByRole("checkbox", { name: "It may change GitHub Actions workflows" })).not.toBeChecked()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/git-connect.png", fullPage: true })
+
+  // Someone who stops halfway can go on later.
+  await press(riley, "Connect GitHub")
+  await heading(riley, "Create GitHub App")
+  await riley.getByRole("link", { name: "Go on" }).click()
+  await heading(riley, "Authorize")
+  await riley.goto("/git")
+  await expect(riley.getByText("You haven't finished")).toBeVisible()
+  await press(riley, "Sign in to GitHub")
+  await heading(riley, "Authorize")
+  await riley.getByRole("link", { name: "Go on" }).click()
+  await heading(riley, "Install")
+  await riley.goto("/git")
+  const reach = riley.getByRole("region", { name: "What it reaches" })
+  await expect(reach.getByText("Only chosen repositories of riley-example. It can't change workflows.")).toBeVisible()
+  await expect(reach.getByRole("link", { name: "riley-example/shop" })).toBeVisible()
+  await expect(riley.getByText("Riley Example <583+riley-example@users.noreply.github.com>")).toBeVisible()
+
+  await press(riley, "Change")
+  await dialog(riley).getByLabel("Name").fill("Riley")
+  await fill(riley, "Email", "riley", "Save")
+  await expect(dialog(riley).getByRole("alert")).toHaveText("Enter an email address for your commits.")
+  await fill(riley, "Email", "riley@swarm.test", "Save")
+  await expect(riley.getByText("Riley <riley@swarm.test>")).toBeVisible()
+
+  // The personal one has it. Riley turns it off there, and on again on its own page.
+  const mine = riley.getByRole("switch", { name: "Your sandbox on Linux containers" })
+  await expect(mine).toBeChecked()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/git-connection.png", fullPage: true })
+  await mine.press("Space")
+  await expect(mine).not.toBeChecked()
+  await expect(riley.getByRole("switch", { name: "All my personal sandboxes" })).toBeChecked()
+  await go(riley, "Machines")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await riley.getByRole("link", { name: "Personal sandbox" }).click()
+  const here = riley.getByRole("switch", { name: "Let this sandbox use GitHub" })
+  await expect(here).not.toBeChecked()
+  await here.press("Space")
+  await expect(riley.getByText("Any code in here can use your repositories at GitHub.")).toBeVisible()
+  await riley.screenshot({ path: "test-results/git-sandbox.png" })
+
+  // A new session can start from one of the repositories.
+  await riley.goto("/sessions/new")
+  await riley.getByRole("radio", { name: "A new sandbox" }).check()
+  await expect(riley.getByRole("checkbox", { name: "The new sandbox may use my GitHub connection" })).not.toBeChecked()
+  await riley.getByRole("combobox", { name: "Git repository" }).fill("diary")
+  await riley.getByRole("option", { name: "https://github.com/riley-example/diary" }).click()
+  await expect(riley.getByRole("combobox", { name: "Git repository" })).toHaveValue("https://github.com/riley-example/diary")
+  await riley.screenshot({ path: "test-results/git-new-session.png", fullPage: true })
+
+  // On a phone, and while GitHub isn't answering.
+  swarm.gitHubIsDown = true
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.goto("/git?problem=unclear")
+  await expect(riley.getByRole("alert").filter({ hasText: "GitHub or this server had a problem." })).toBeVisible()
+  await expect(reach.getByRole("alert")).toContainText("GitHub isn't answering", { timeout: 15_000 })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/git-phone.png", fullPage: true })
+  await press(riley, "Close")
+  await expect(riley).toHaveURL(/\/git$/)
+  await press(riley, "Disconnect")
+  await choose(dialog(riley), "Disconnect")
+  await expect(dialog(riley).getByRole("alert")).toContainText("a copy of the login could still work, for 8 hours at most")
+  await expect(dialog(riley).getByRole("link", { name: "delete it there" })).toHaveAttribute(
+    "href",
+    /\/settings\/apps\/opencode-swarm-1\/advanced$/,
+  )
+  swarm.gitHubIsDown = false
+  await riley.keyboard.press("Escape")
+  await expect(riley.getByRole("button", { name: "Connect GitHub" })).toBeVisible()
+  await riley.setViewportSize({ width: 1280, height: 720 })
+
+  // Alex never learns about it.
+  await alex.goto("/audit")
+  await heading(alex, "Audit log")
+  await expect(alex.getByText(/GitHub|Git connection/)).toHaveCount(0)
+  await go(riley, "Machines")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await riley.getByRole("link", { name: "Personal sandbox" }).click()
+  await press(riley, "Delete")
+  await choose(dialog(riley), "Delete")
+  await heading(riley, "Linux containers")
 })
 
 test("Riley reads a session while its host is offline, and deletes it", async () => {
@@ -1386,7 +1484,7 @@ test("Alex can't remove the only administrator", async () => {
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/sign-ins", "/device"]
+  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/git", "/sign-ins", "/device"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })

@@ -147,6 +147,12 @@ async fn a_host_without_containers_says_so_before_a_session_starts() {
     });
     let shown = home.riley.json(&home.machine).await;
     assert_eq!(shown["noAgents"], Value::Null);
+    // Only a browser can give a sandbox a Git connection.
+    let mut with_git = new.clone();
+    with_git["gitConnectionId"] = connection["id"].clone();
+    let answer = laptop.post("/sessions", with_git).await;
+    let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("web page"), "{reason}");
 
     home.kill_worker().await;
     let nowhere = ("DOCKER_HOST".into(), "unix:///nowhere/docker.sock".into());

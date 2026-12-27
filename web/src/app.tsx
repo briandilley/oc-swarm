@@ -4,6 +4,7 @@ import {
   IconChartBar,
   IconChevronDown,
   IconDevices,
+  IconGitBranch,
   IconHistory,
   IconKey,
   IconLogout,
@@ -21,6 +22,7 @@ import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
 import { ConnectDevice } from "./pages/device"
 import { FilesPage } from "./pages/files"
+import { GitConnections } from "./pages/git"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
@@ -57,6 +59,7 @@ export function App() {
         <Route path="/sessions/:id" element={<SessionPage />} />
         <Route path="/usage" element={<Usage />} />
         <Route path="/ai" element={<AiConnections />} />
+        <Route path="/git" element={<GitConnections />} />
         <Route path="/sign-ins" element={<SignIns />} />
         <Route path="/device" element={<ConnectDevice />} />
         {user.administrator && (
@@ -128,6 +131,9 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
             <Menu.Dropdown>
               <Menu.Item component={Link} to="/ai" leftSection={<IconKey size={16} />}>
                 AI connections
+              </Menu.Item>
+              <Menu.Item component={Link} to="/git" leftSection={<IconGitBranch size={16} />}>
+                Git connections
               </Menu.Item>
               <Menu.Item component={Link} to="/sign-ins" leftSection={<IconDevices size={16} />}>
                 Where you're signed in

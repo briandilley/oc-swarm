@@ -189,7 +189,7 @@ care where you keep such a download.
 
 ### Work with an agent
 
-To work on existing code, enter the address of a public Git repository, and a branch if
+To work on existing code, enter the address of a Git repository, and a branch if
 you don't want its usual one. The sandbox clones it before the agent starts, so the
 machine's image needs Git and `ca-certificates`. `buildpack-deps:stable-scm` has both, and
 `debian:stable` has neither. The Git host also has to be among the sites that the machine's
@@ -198,6 +198,22 @@ again.
 
 The clone has the last 50 commits. An agent that needs more can run
 `git fetch --unshallow`. Submodules and files in Git LFS aren't downloaded.
+
+### Private repositories at GitHub
+
+Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh`
+then work in all your personal sandboxes, also in later ones. GitHub leads you through three
+pages, where you create an app that belongs only to you, allow it to act for you, and choose the
+repositories that it may use. This also works if GitHub can't reach your server.
+
+**Any code in a sandbox that has the connection can read and change all of these
+repositories.** You can turn it off for each sandbox, and a new sandbox for a single session only
+gets it if you say so. A session can still start from a private repository there. The sandbox can
+then read that repository while it copies it, and nothing else.
+
+Pull requests in other people's projects don't work with the connection. Run `gh auth login` in
+the sandbox for those. When you disconnect, the login ends at GitHub too, and the page shows where
+to delete the app.
 
 Agents follow the repository's `AGENTS.md`, and can use the skills in its `.agents/skills`
 and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents, commands,
@@ -299,7 +315,8 @@ that. OpenCode also tells you once when there is another machine to set up. Its 
 work in your own sandbox on the machine. To start one in a new sandbox, use the web page.
 
 If you work in a Git repository, `/swarm-new` offers its address and branch as the starting
-point. The repository has to be public, and an SSH address becomes the `https://` one. Before
+point. For a private one, [connect GitHub](#private-repositories-at-github) first. An SSH address
+becomes the `https://` one. Before
 you start, OpenCode shows what the agent won't get, such as changes you haven't committed or
 pushed. It goes by what your computer last knew about the repository, and doesn't ask the Git
 host. Press Ctrl+R to choose another repository or branch, or an empty folder. Nothing about
