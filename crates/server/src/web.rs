@@ -2,6 +2,7 @@
 //! where host workers connect.
 
 mod account;
+mod ai;
 mod app;
 mod hosts;
 mod machines;
@@ -22,8 +23,8 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, database::Database, hosts::Hosts, identity::Identity, people::People,
-    sandboxes::Sandboxes, worker,
+    access::Access, ai::AiConnections, database::Database, hosts::Hosts, identity::Identity,
+    people::People, sandboxes::Sandboxes, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -33,6 +34,7 @@ const LONGEST_BODY: usize = 64 * 1024;
 #[derive(Clone, FromRef)]
 struct App {
     access: Access,
+    ai: AiConnections,
     cookies: Cookies,
     database: Database,
     hosts: Hosts,
@@ -42,11 +44,18 @@ struct App {
     url: Url,
 }
 
-pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) -> Router {
+pub fn router(
+    database: Database,
+    identity: Identity,
+    hosts: Hosts,
+    ai: AiConnections,
+    url: Url,
+) -> Router {
     let access = Access::new(database.pool.clone(), hosts.clone());
     let app = App {
         sandboxes: Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone()),
         access,
+        ai,
         people: People::new(database.pool.clone(), hosts.clone()),
         cookies: Cookies {
             secure: url.scheme() == "https",
@@ -58,6 +67,7 @@ pub fn router(database: Database, identity: Identity, hosts: Hosts, url: Url) ->
     };
     let api = Router::new()
         .merge(account::router())
+        .merge(ai::router())
         .merge(hosts::router())
         .merge(machines::router())
         .merge(people::router())

@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -21,8 +21,11 @@ export class Swarm {
     swarm.folder = await mkdtemp(join(tmpdir(), "swarm-pages-"))
     const port = await freePort()
     swarm.url = `http://localhost:${port}`
+    const key = join(swarm.folder, "encryption-key")
+    await writeFile(key, "5e".repeat(32))
     const server = swarm.run("swarm-server", [], {
       DATABASE_URL: database,
+      SWARM_ENCRYPTION_KEY_FILE: key,
       SWARM_LISTEN: `127.0.0.1:${port}`,
       SWARM_URL: swarm.url,
     })

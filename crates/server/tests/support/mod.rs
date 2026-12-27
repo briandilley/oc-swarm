@@ -5,15 +5,17 @@ pub mod browser;
 pub mod worker;
 
 use std::{
+    path::Path,
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicU32, Ordering},
     },
     time::Duration,
 };
 
 use sqlx::{Connection, Executor, PgConnection};
+use tempfile::NamedTempFile;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
@@ -77,12 +79,23 @@ impl TestDatabase {
     }
 }
 
+/// The same for all tests, because each has its own database.
+fn encryption_key() -> &'static Path {
+    static KEY: LazyLock<NamedTempFile> = LazyLock::new(|| {
+        let file = NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "5e".repeat(32)).unwrap();
+        file
+    });
+    KEY.path()
+}
+
 pub fn command(database_url: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_swarm-server"));
     command
         .env_clear()
         .env("SWARM_LISTEN", "127.0.0.1:0")
         .env("DATABASE_URL", database_url)
+        .env("SWARM_ENCRYPTION_KEY_FILE", encryption_key())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

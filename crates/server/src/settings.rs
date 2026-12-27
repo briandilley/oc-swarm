@@ -26,6 +26,15 @@ pub struct Settings {
     #[arg(long, env = "SWARM_TLS_KEY", requires = "tls_cert")]
     pub tls_key: Option<PathBuf>,
 
+    /// File containing the key that protects saved secrets, as 64 hexadecimal digits
+    #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
+    pub encryption_key_file: Option<PathBuf>,
+
+    /// Accept a new encryption key because the old one is lost, delete all saved AI
+    /// connections, and stop
+    #[arg(long)]
+    pub replace_encryption_key: bool,
+
     /// PostgreSQL connection URL
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     database_url: String,

@@ -1,0 +1,154 @@
+//! Encrypts the secrets people save. The key stays outside the database, so a copy
+//! of the database alone reveals none of them.
+
+use std::{fs, path::Path};
+
+use anyhow::{Context, anyhow, bail};
+use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
+use sqlx::PgPool;
+
+use crate::audit::{Action, Entry};
+
+/// In case we ever encrypt differently.
+const VERSION: u8 = 1;
+const CHECK: &str = "OpenCode Swarm";
+const HOW_TO_MAKE: &str = "Make one with: openssl rand -hex 32";
+
+/// Something nobody but its owner may learn. Has no `Debug`, so it can't end up in
+/// a log by accident.
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
+    /// Only pass this to the service it belongs to.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+pub struct Vault(RandomizedNonceKey);
+
+impl Vault {
+    pub fn open(path: Option<&Path>) -> anyhow::Result<Self> {
+        let Some(path) = path else {
+            bail!(
+                "set SWARM_ENCRYPTION_KEY_FILE to a file with the key that protects saved \
+                 secrets. {HOW_TO_MAKE}. Keep a backup of it, apart from the database"
+            );
+        };
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("can't read SWARM_ENCRYPTION_KEY_FILE {}", path.display()))?;
+        let key = from_hex(text.trim()).with_context(|| {
+            let path = path.display();
+            format!(
+                "SWARM_ENCRYPTION_KEY_FILE {path} must contain 64 hexadecimal digits. {HOW_TO_MAKE}"
+            )
+        })?;
+        let key = RandomizedNonceKey::new(&AES_256_GCM_SIV, &key);
+        Ok(Self(
+            key.map_err(|_| anyhow!("can't use the encryption key"))?,
+        ))
+    }
+
+    /// `of` says what the secret belongs to. It only decrypts for the same one, so
+    /// nobody can use someone's secret by moving it within the database.
+    pub fn encrypt(&self, secret: &Secret, of: &str) -> anyhow::Result<Vec<u8>> {
+        let mut bytes = secret.0.clone().into_bytes();
+        let nonce = self.0.seal_in_place_append_tag(Aad::from(of), &mut bytes);
+        let nonce = nonce.map_err(|_| anyhow!("can't encrypt"))?;
+        Ok([&[VERSION], nonce.as_ref().as_slice(), &bytes].concat())
+    }
+
+    pub fn decrypt(&self, encrypted: &[u8], of: &str) -> anyhow::Result<Secret> {
+        let open = || {
+            let (nonce, rest) = encrypted
+                .strip_prefix(&[VERSION])?
+                .split_at_checked(NONCE_LEN)?;
+            let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
+            let mut bytes = rest.to_vec();
+            let text = self
+                .0
+                .open_in_place(nonce, Aad::from(of), &mut bytes)
+                .ok()?;
+            Some(Secret(String::from_utf8(text.to_vec()).ok()?))
+        };
+        open().context("a saved secret doesn't match the encryption key")
+    }
+
+    /// Whether this is the key that the database's secrets need. The first key it
+    /// ever sees becomes that key.
+    pub async fn fits(&self, pool: &PgPool) -> anyhow::Result<bool> {
+        let new = self.encrypt(&Secret::new(CHECK), CHECK)?;
+        let check: Vec<u8> = sqlx::query_scalar(
+            "UPDATE installation SET vault_check = coalesce(vault_check, $1) RETURNING vault_check",
+        )
+        .bind(new)
+        .fetch_one(pool)
+        .await?;
+        Ok(self.decrypt(&check, CHECK).is_ok())
+    }
+
+    /// Accepts this key in place of a lost one, and deletes everything that needed it.
+    pub async fn start_over(&self, pool: &PgPool) -> anyhow::Result<()> {
+        let mut change = pool.begin().await?;
+        sqlx::query("UPDATE installation SET vault_check = $1")
+            .bind(self.encrypt(&Secret::new(CHECK), CHECK)?)
+            .execute(&mut *change)
+            .await?;
+        sqlx::query("DELETE FROM ai_connections")
+            .execute(&mut *change)
+            .await?;
+        Entry::new(Action::EncryptionKeyReplaced)
+            .detail("All saved AI connections were deleted")
+            .record(&mut *change)
+            .await?;
+        Ok(change.commit().await?)
+    }
+}
+
+fn from_hex(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut key = [0; 32];
+    for (n, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * n..2 * n + 2], 16).ok()?;
+    }
+    Some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vault(digit: &str) -> Vault {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), digit.repeat(64) + "\n").unwrap();
+        Vault::open(Some(file.path())).unwrap()
+    }
+
+    #[test]
+    fn secrets_only_open_with_the_same_key_and_owner() {
+        let ours = vault("a");
+        let encrypted = ours.encrypt(&Secret::new("sk-secret"), "riley").unwrap();
+        let again = ours.encrypt(&Secret::new("sk-secret"), "riley").unwrap();
+        assert_ne!(encrypted, again);
+        assert_eq!(
+            ours.decrypt(&encrypted, "riley").unwrap().reveal(),
+            "sk-secret"
+        );
+        assert!(ours.decrypt(&encrypted, "alex").is_err());
+        assert!(vault("b").decrypt(&encrypted, "riley").is_err());
+        for n in 0..encrypted.len() {
+            let mut damaged = encrypted.clone();
+            damaged[n] ^= 1;
+            assert!(ours.decrypt(&damaged, "riley").is_err());
+            assert!(ours.decrypt(&encrypted[..n], "riley").is_err());
+        }
+    }
+}

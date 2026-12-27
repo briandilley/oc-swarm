@@ -1,0 +1,368 @@
+//! The AI services people can connect to, and how to check a key with each.
+
+use std::{net::IpAddr, sync::Arc, time::Duration};
+
+use anyhow::{Context, anyhow};
+use reqwest::{Client, StatusCode, redirect};
+use rustls::{ClientConfig, RootCertStore};
+use swarm_protocol::address::is_public;
+use tokio::{net::lookup_host, sync::Semaphore, time::timeout};
+use url::Url;
+
+use crate::vault::Secret;
+
+const LONGEST_KEY: usize = 4096;
+const LONGEST_ADDRESS: usize = 500;
+const TIMEOUT: Duration = Duration::from_secs(15);
+const MOST_CHECKS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(try_from = "String", into = "&'static str")]
+pub enum Provider {
+    Anthropic,
+    OpenAi,
+    OpenRouter,
+    /// Another service that works like OpenAI's.
+    Compatible,
+}
+
+impl Provider {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenRouter => "openrouter",
+            Self::Compatible => "compatible",
+        }
+    }
+}
+
+impl From<Provider> for &'static str {
+    fn from(provider: Provider) -> Self {
+        provider.key()
+    }
+}
+
+impl TryFrom<String> for Provider {
+    type Error = String;
+
+    fn try_from(key: String) -> Result<Self, String> {
+        let all = [
+            Self::Anthropic,
+            Self::OpenAi,
+            Self::OpenRouter,
+            Self::Compatible,
+        ];
+        let found = all.into_iter().find(|provider| provider.key() == key);
+        found.ok_or_else(|| format!("unknown provider {key}"))
+    }
+}
+
+pub struct Service {
+    pub provider: Provider,
+    /// Only for compatible services.
+    pub address: Option<Url>,
+}
+
+impl Service {
+    /// Otherwise says what is wrong, in words to show the person who entered it.
+    pub fn parse(provider: Provider, address: &str) -> Result<Self, &'static str> {
+        let address = match provider {
+            Provider::Compatible => Some(parse_address(address.trim())?),
+            _ => None,
+        };
+        Ok(Self { provider, address })
+    }
+
+    pub fn saved(provider: String, address: Option<String>) -> anyhow::Result<Self> {
+        let provider = Provider::try_from(provider).map_err(|error| anyhow!(error))?;
+        let address = address.map(|address| Url::parse(&address)).transpose()?;
+        Ok(Self { provider, address })
+    }
+
+    /// A free request that only succeeds with a good key.
+    fn question(&self) -> anyhow::Result<Url> {
+        let known = match (self.provider, &self.address) {
+            (Provider::Anthropic, _) => "https://api.anthropic.com/v1/models",
+            (Provider::OpenAi, _) => "https://api.openai.com/v1/models",
+            // Anyone may list its models.
+            (Provider::OpenRouter, _) => "https://openrouter.ai/api/v1/key",
+            (Provider::Compatible, address) => {
+                let address = address.as_ref().context("missing address")?;
+                let address = address.as_str().trim_end_matches('/');
+                return Ok(Url::parse(&format!("{address}/models"))?);
+            }
+        };
+        Ok(Url::parse(known)?)
+    }
+}
+
+fn parse_address(text: &str) -> Result<Url, &'static str> {
+    const EXAMPLE: &str = "Enter the service's full address, such as https://api.example.com/v1.";
+    if text.len() > LONGEST_ADDRESS {
+        return Err("That address is too long.");
+    }
+    let url = Url::parse(text).map_err(|_| EXAMPLE)?;
+    if url.scheme() != "https" {
+        return Err("The address must start with https://, to keep the key private on its way.");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Leave the username and password out of the address.");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("Leave out everything from the ? or # in the address.");
+    }
+    Ok(url)
+}
+
+/// Returns what is wrong with a new key.
+pub fn key_problem(key: &str) -> Option<&'static str> {
+    if key.is_empty() {
+        Some("Enter the key.")
+    } else if key.len() > LONGEST_KEY {
+        Some("That key is too long.")
+    } else if !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        Some("A key has no spaces or special characters. Copy it again.")
+    } else {
+        None
+    }
+}
+
+/// What a service said about a key, in words to show its owner.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Checked {
+    pub works: bool,
+    pub message: String,
+}
+
+impl Checked {
+    fn good(message: &str) -> Self {
+        Self {
+            works: true,
+            message: message.into(),
+        }
+    }
+
+    fn bad(message: impl Into<String>) -> Self {
+        Self {
+            works: false,
+            message: message.into(),
+        }
+    }
+}
+
+/// Never connects to private addresses. People choose where compatible services
+/// are, and must not reach the server's own network that way.
+pub struct Checker {
+    tls: ClientConfig,
+    may_reach: fn(IpAddr) -> bool,
+    places: Semaphore,
+}
+
+impl Checker {
+    pub fn new() -> anyhow::Result<Self> {
+        let roots = webpki_roots::TLS_SERVER_ROOTS.iter().cloned();
+        Self::with(RootCertStore::from_iter(roots), is_public)
+    }
+
+    /// Tests have their own authority, and nothing public to connect to.
+    fn with(roots: RootCertStore, may_reach: fn(IpAddr) -> bool) -> anyhow::Result<Self> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Self {
+            tls,
+            may_reach,
+            places: Semaphore::new(MOST_CHECKS),
+        })
+    }
+
+    pub async fn check(&self, service: &Service, key: &Secret) -> anyhow::Result<Checked> {
+        let url = service.question()?;
+        let host = url.host_str().context("missing host")?.to_owned();
+        let Ok(_place) = self.places.try_acquire() else {
+            return Ok(Checked::bad("The server is busy. Try again shortly."));
+        };
+        let unreachable =
+            || Checked::bad(format!("The server can't reach {host}. Try again later."));
+        // A literal IPv6 address has brackets that a lookup doesn't expect.
+        let name = host.trim_matches(['[', ']']);
+        let lookup = lookup_host((name, url.port_or_known_default().unwrap_or(443)));
+        let Ok(Ok(found)) = timeout(TIMEOUT, lookup).await else {
+            return Ok(unreachable());
+        };
+        let found: Vec<_> = found.collect();
+        if found.is_empty() || !found.iter().all(|address| (self.may_reach)(address.ip())) {
+            let reason = "That service is on a private network, which isn't supported yet.";
+            return Ok(Checked::bad(reason));
+        }
+        let client = Client::builder()
+            .tls_backend_preconfigured(self.tls.clone())
+            .https_only(true)
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            // Only what was checked above, whatever a second lookup would say.
+            .resolve_to_addrs(&host, &found)
+            .timeout(TIMEOUT)
+            .build()?;
+        let ask = async |key: Option<&Secret>| {
+            let request = client.get(url.clone());
+            let request = match (key, service.provider) {
+                (Some(key), Provider::Anthropic) => request
+                    .header("x-api-key", key.reveal())
+                    .header("anthropic-version", "2023-06-01"),
+                (Some(key), _) => request.bearer_auth(key.reveal()),
+                (None, _) => request,
+            };
+            request.send().await.map(|answer| answer.status())
+        };
+        let Ok(status) = ask(Some(key)).await else {
+            return Ok(unreachable());
+        };
+        if service.provider == Provider::Compatible
+            && status.is_success()
+            && ask(None).await.is_ok_and(|status| status.is_success())
+        {
+            return Ok(Checked::good(
+                "The service answers, but it does so without a key too. The key may still be wrong.",
+            ));
+        }
+        Ok(explain(status, &host))
+    }
+}
+
+fn explain(status: StatusCode, host: &str) -> Checked {
+    match status {
+        status if status.is_success() => Checked::good("The key works."),
+        StatusCode::UNAUTHORIZED => Checked::bad(format!("{host} doesn't accept this key.")),
+        StatusCode::FORBIDDEN => Checked::bad(format!(
+            "{host} knows this key but refused the check. See what the key is allowed to do there."
+        )),
+        StatusCode::PAYMENT_REQUIRED => {
+            Checked::bad(format!("This key has no credit left at {host}."))
+        }
+        StatusCode::TOO_MANY_REQUESTS => Checked::bad(format!(
+            "This key reached a limit at {host}. Try again later."
+        )),
+        StatusCode::NOT_FOUND => Checked::bad(format!(
+            "{host} answers, but not like OpenAI's service does. Check the address. It often ends in /v1."
+        )),
+        status if status.is_redirection() => Checked::bad(format!(
+            "{host} points to another address. Enter that one instead."
+        )),
+        status => Checked::bad(format!(
+            "{host} answered with error {}. Try again later.",
+            status.as_u16()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Router, http::HeaderMap, routing::get};
+    use axum_server::tls_rustls::RustlsConfig;
+    use rustls::pki_types::CertificateDer;
+
+    use super::*;
+
+    #[test]
+    fn addresses_must_be_private_on_the_way_and_plain() {
+        let problem = |address| Service::parse(Provider::Compatible, address).err();
+        assert_eq!(problem(" https://api.example.com/v1 "), None);
+        for (address, reason) in [
+            ("", "full address"),
+            ("api.example.com", "full address"),
+            ("http://api.example.com/v1", "https://"),
+            ("https://me:secret@example.com", "password"),
+            ("https://example.com/v1?key=1", "?"),
+        ] {
+            assert!(problem(address).unwrap().contains(reason), "{address}");
+        }
+        // Ignored where we know the address ourselves.
+        assert!(
+            Service::parse(Provider::OpenAi, "http://evil.test")
+                .unwrap()
+                .address
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn checks_a_key_with_the_service() {
+        let pair = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+        let certificate: CertificateDer = pair.cert.der().clone();
+        let tls =
+            RustlsConfig::from_der(vec![certificate.to_vec()], pair.signing_key.serialize_der());
+        let models = async |headers: HeaderMap| match headers.get("authorization") {
+            Some(key) if key == "Bearer good" => StatusCode::OK,
+            Some(key) if key == "Bearer poor" => StatusCode::PAYMENT_REQUIRED,
+            _ => StatusCode::UNAUTHORIZED,
+        };
+        let moved = async || {
+            (
+                StatusCode::FOUND,
+                [("location", "https://localhost/v1/models")],
+            )
+        };
+        let app = Router::new()
+            .route("/v1/models", get(models))
+            .route("/open/models", get(StatusCode::OK))
+            .route("/moved/models", get(moved));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = axum_server::from_tcp_rustls(listener, tls.await.unwrap()).unwrap();
+        tokio::spawn(server.serve(app.into_make_service()));
+
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let checker = Checker::with(roots.clone(), |_| true).unwrap();
+        let check = async |checker: &Checker, path: &str, key: &str| {
+            let address = format!("https://localhost:{port}/{path}");
+            let service = Service::parse(Provider::Compatible, &address).unwrap();
+            checker.check(&service, &Secret::new(key)).await.unwrap()
+        };
+        for (path, key, works, message) in [
+            ("v1", "good", true, "The key works"),
+            ("v1/", "good", true, "The key works"),
+            ("v1", "bad", false, "doesn't accept"),
+            ("v1", "poor", false, "no credit"),
+            ("open", "bad", true, "without a key"),
+            ("moved", "good", false, "another address"),
+            ("wrong", "good", false, "/v1"),
+        ] {
+            let checked = check(&checker, path, key).await;
+            assert_eq!(checked.works, works, "{path} {key}: {checked:?}");
+            assert!(
+                checked.message.contains(message),
+                "{path} {key}: {checked:?}"
+            );
+        }
+        // Doesn't trust just any certificate, or connect to this computer.
+        let strict = Checker::with(RootCertStore::empty(), |_| true).unwrap();
+        assert!(
+            check(&strict, "v1", "good")
+                .await
+                .message
+                .contains("can't reach")
+        );
+        let real = Checker::with(roots, is_public).unwrap();
+        assert!(
+            check(&real, "v1", "good")
+                .await
+                .message
+                .contains("private network")
+        );
+        for literal in ["127.0.0.1", "[::1]", "169.254.169.254", "2130706433"] {
+            let service =
+                Service::parse(Provider::Compatible, &format!("https://{literal}")).unwrap();
+            let checked = real.check(&service, &Secret::new("good")).await.unwrap();
+            assert!(
+                checked.message.contains("private network"),
+                "{literal}: {checked:?}"
+            );
+        }
+    }
+}

@@ -34,6 +34,15 @@ The server is at `http://localhost:8080`, and only this computer can reach it.
 Set `SWARM_PORT` to use another port. After updating the source, run
 `./deploy/start --build`.
 
+**Back up `deploy/secrets/encryption-key`, and keep it apart from database backups.** It
+protects the AI keys people save. Without it they can't be read, not even by you,
+and the server won't start with another one. If you do lose it, this deletes all
+saved AI connections so the server can use a new one:
+
+```sh
+docker compose -p oc-swarm -f deploy/compose.yaml run --rm server --replace-encryption-key
+```
+
 To let other computers connect, put an HTTPS proxy in front and set `SWARM_URL` to
 the address people will use, such as `https://swarm.example`. If you run
 `swarm-server` without Compose, it can serve HTTPS itself. Set `SWARM_TLS_CERT` and

@@ -1,4 +1,5 @@
 mod access;
+mod ai;
 mod audit;
 mod commands;
 mod database;
@@ -8,20 +9,25 @@ mod limits;
 mod name;
 mod password;
 mod people;
+mod providers;
 mod sandboxes;
 mod settings;
 mod token;
+mod vault;
 mod web;
 mod worker;
 
 use std::{
+    future::pending,
     io::{IsTerminal, stdout},
     net::TcpListener,
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 
-use anyhow::Context;
+use ai::AiConnections;
+use anyhow::{Context, bail};
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use clap::Parser;
 use database::Database;
@@ -33,6 +39,7 @@ use tokio::{
     time::sleep,
 };
 use url::Url;
+use vault::Vault;
 
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,7 +53,14 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(stdout().is_terminal())
         .init();
     let settings = Settings::parse();
+    let vault = Arc::new(Vault::open(settings.encryption_key_file.as_deref())?);
     let database = Database::new(settings.database()?);
+    if settings.replace_encryption_key {
+        database.migrate().await?;
+        vault.start_over(&database.pool).await?;
+        println!("The new encryption key is in use. Start the server again without this option.");
+        return Ok(());
+    }
     let identity = Identity::new(database.pool.clone());
     let tls = match (settings.tls_cert, settings.tls_key) {
         (Some(cert), Some(key)) => Some(tls(cert, key).await?),
@@ -57,13 +71,15 @@ async fn main() -> anyhow::Result<()> {
     listener.set_nonblocking(true)?;
     tracing::info!(address = %listener.local_addr()?, "server started");
 
-    tokio::spawn(prepare(
+    let ai = AiConnections::new(database.pool.clone(), vault.clone())?;
+    let prepared = tokio::spawn(prepare(
         database.clone(),
+        vault,
         identity.clone(),
         settings.url.clone(),
     ));
     let hosts = Hosts::new(database.pool.clone());
-    let app = web::router(database.clone(), identity, hosts, settings.url).into_make_service();
+    let app = web::router(database.clone(), identity, hosts, ai, settings.url).into_make_service();
     let handle = Handle::new();
     let stop = stop_requested()?;
     tokio::spawn({
@@ -73,19 +89,27 @@ async fn main() -> anyhow::Result<()> {
             handle.graceful_shutdown(Some(STOP_TIMEOUT));
         }
     });
-    match tls {
-        Some(tls) => {
-            axum_server::from_tcp_rustls(listener, tls)?
-                .handle(handle)
-                .serve(app)
-                .await?;
+    let serve = async {
+        match tls {
+            Some(tls) => {
+                let server = axum_server::from_tcp_rustls(listener, tls)?;
+                server.handle(handle).serve(app).await
+            }
+            None => {
+                let server = axum_server::from_tcp(listener)?;
+                server.handle(handle).serve(app).await
+            }
         }
-        None => {
-            axum_server::from_tcp(listener)?
-                .handle(handle)
-                .serve(app)
-                .await?;
+    };
+    let failed = async {
+        match prepared.await {
+            Ok(Err(error)) => error,
+            _ => pending().await,
         }
+    };
+    tokio::select! {
+        served = serve => served?,
+        error = failed => return Err(error),
     }
     database.pool.close().await;
     tracing::info!("server stopped");
@@ -108,19 +132,39 @@ async fn tls(cert: PathBuf, key: PathBuf) -> anyhow::Result<RustlsConfig> {
     Ok(config)
 }
 
-/// Tries until it succeeds, so the server can start before its database does.
-async fn prepare(database: Database, identity: Identity, url: Url) {
+/// Tries until it succeeds, so the server can start before its database does. Only
+/// fails if trying again can't help.
+async fn prepare(
+    database: Database,
+    vault: Arc<Vault>,
+    identity: Identity,
+    url: Url,
+) -> anyhow::Result<()> {
     loop {
         let result = async {
             database.migrate().await?;
-            print_setup_link(&identity, &url).await
+            if !vault.fits(&database.pool).await? {
+                return Ok(false);
+            }
+            print_setup_link(&identity, &url).await?;
+            anyhow::Ok(true)
         };
-        let Err(error) = result.await else { break };
+        let error = match result.await {
+            Ok(true) => break,
+            Ok(false) => bail!(
+                "SWARM_ENCRYPTION_KEY_FILE has a different key than the one that protects this \
+                 server's saved secrets. Put the original key back, for example from a backup. \
+                 If it is lost, so are the secrets. Then run the server once with \
+                 --replace-encryption-key, which deletes all saved AI connections"
+            ),
+            Err(error) => error,
+        };
         tracing::warn!(%error, "can't prepare the database, trying again");
         sleep(RETRY_EVERY).await;
     }
     database.mark_prepared();
     tracing::info!("database is ready");
+    Ok(())
 }
 
 /// Goes to the console, which only the person running the server can see.

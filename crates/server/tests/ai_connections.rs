@@ -1,0 +1,160 @@
+//! Saving keys for AI services, and keeping them private.
+
+mod support;
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{
+    PATIENCE, Server, TestDatabase,
+    browser::{Browser, add, audit, done, invite, refused, set_up},
+    command,
+};
+use tokio::time::timeout;
+
+const LIST: &str = "/ai-connections";
+const KEY: &str = "sk-ant-SECRET-0123456789";
+
+async fn connect(browser: &Browser, name: &str, provider: &str, address: &str) -> String {
+    let new = json!({ "name": name, "provider": provider, "address": address, "key": KEY });
+    add(browser, LIST, new).await
+}
+
+#[tokio::test]
+async fn riley_manages_private_connections() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let before = audit(&alex).await;
+
+    let work = connect(&riley, "Work", "anthropic", "").await;
+    connect(&riley, "Personal", "anthropic", "").await;
+    connect(&riley, "Router", "openrouter", "").await;
+    connect(&riley, "GPT", "openai", "").await;
+    let other = connect(&riley, "Other", "compatible", "https://127.0.0.1/v1").await;
+    let names = async |browser: &Browser| {
+        let list = browser.json(LIST).await;
+        let names = list.as_array().unwrap().iter();
+        let names = names.map(|one| one["name"].as_str().unwrap().to_owned());
+        names.collect::<Vec<_>>()
+    };
+    let all = names(&riley).await;
+    assert_eq!(all, ["GPT", "Other", "Personal", "Router", "Work"]);
+
+    for (change, reason) in [
+        (json!({ "name": "work" }), "already a connection"),
+        (json!({ "name": " " }), "Enter a name"),
+        (json!({ "key": "" }), "Enter the key"),
+        (json!({ "key": "two words" }), "Copy it again"),
+        (json!({ "key": "x".repeat(5000) }), "too long"),
+        (json!({ "provider": "compatible" }), "full address"),
+        (
+            json!({ "provider": "compatible", "address": "http://a.test" }),
+            "https://",
+        ),
+        (json!({ "provider": "unknown" }), "didn't understand"),
+    ] {
+        let mut new = json!({ "name": "New", "provider": "openai", "key": KEY });
+        new.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let refusal = riley.post(LIST, new).await;
+        let text = refused(refusal, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(text.contains(reason), "{change}: {text}");
+        assert!(!text.contains("SECRET"));
+    }
+
+    done(riley.patch(&work, json!({ "name": "Job" })).await).await;
+    let taken = riley.patch(&work, json!({ "name": "gpt" })).await;
+    refused(taken, StatusCode::UNPROCESSABLE_ENTITY).await;
+
+    // Alex runs the server and still can't find any of it.
+    assert_eq!(alex.json(LIST).await, json!([]));
+    let missing = StatusCode::NOT_FOUND;
+    refused(alex.patch(&work, json!({ "name": "Mine" })).await, missing).await;
+    refused(
+        alex.post(&format!("{work}/check"), Value::Null).await,
+        missing,
+    )
+    .await;
+    refused(alex.delete(&work).await, missing).await;
+    assert_eq!(audit(&alex).await, before);
+    // The same name is free for someone else.
+    connect(&alex, "Job", "openai", "").await;
+
+    // This address belongs to the server itself, which must not be reached.
+    let list = riley.json(LIST).await;
+    let checked = done(riley.post(&format!("{other}/check"), Value::Null).await).await;
+    assert_eq!(checked["works"], false);
+    assert!(
+        checked["message"]
+            .as_str()
+            .unwrap()
+            .contains("private network")
+    );
+
+    // The key is in no answer, log or readable part of the database.
+    assert!(!list.to_string().contains("SECRET"));
+    let rows = "SELECT string_agg(c::text || encode(api_key, 'escape'), ' ') FROM ai_connections c";
+    let rows = database.text(rows).await;
+    assert!(rows.contains("Personal") && !rows.contains("SECRET"));
+    assert!(!server.output().contains("SECRET"));
+
+    done(riley.delete(&work).await).await;
+    refused(riley.delete(&work).await, missing).await;
+    assert_eq!(names(&riley).await, ["GPT", "Other", "Personal", "Router"]);
+    assert_eq!(names(&alex).await, ["Job"]);
+}
+
+#[tokio::test]
+async fn the_server_needs_its_own_encryption_key() {
+    let database = TestDatabase::new().await;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let with_key = |key: &str| {
+        std::fs::write(file.path(), key).unwrap();
+        let mut command = command(&database.url());
+        command.env("SWARM_ENCRYPTION_KEY_FILE", file.path());
+        command
+    };
+    let fails = async |mut command: tokio::process::Command, reason: &str| {
+        let output = timeout(PATIENCE, command.output()).await.unwrap().unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(!output.status.success() && text.contains(reason), "{text}");
+        assert!(!text.contains("abab"), "{text}");
+    };
+    let mut without = with_key("");
+    without.env_remove("SWARM_ENCRYPTION_KEY_FILE");
+    fails(without, "openssl rand -hex 32").await;
+    for wrong in ["", "abab", &"xy".repeat(32), &"ab".repeat(33)] {
+        fails(with_key(wrong), "64 hexadecimal digits").await;
+    }
+    let (good, other) = ("ab".repeat(32), "cd".repeat(32));
+    let server = Server::run(with_key(&format!("{good}\n"))).await;
+    server.wait_for_ready(200).await;
+    server.stop().await;
+    database
+        .run(
+            "WITH riley AS (INSERT INTO users (username, administrator) VALUES ('riley', false) RETURNING id)
+             INSERT INTO ai_connections (id, owner_id, name, provider, api_key)
+             SELECT gen_random_uuid(), id, 'Work', 'openai', '' FROM riley",
+        )
+        .await;
+
+    fails(with_key(&other), "--replace-encryption-key").await;
+    assert_eq!(database.count("ai_connections").await, "1");
+    // The original key still works after someone tried another.
+    let server = Server::run(with_key(&good)).await;
+    server.wait_for_ready(200).await;
+    server.stop().await;
+
+    let mut replace = with_key(&other);
+    let replaced = replace
+        .arg("--replace-encryption-key")
+        .output()
+        .await
+        .unwrap();
+    assert!(replaced.status.success(), "{replaced:?}");
+    assert_eq!(database.count("ai_connections").await, "0");
+    let server = Server::run(with_key(&other)).await;
+    server.wait_for_ready(200).await;
+    server.stop().await;
+    fails(with_key(&good), "different key").await;
+}

@@ -4,6 +4,7 @@ import {
   IconChevronDown,
   IconDevices,
   IconHistory,
+  IconKey,
   IconLogout,
   IconServer,
   IconStack2,
@@ -14,6 +15,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 
 import { client, request, type Status, useApi, useChange } from "./api"
 import { NotFound, Trouble } from "./parts"
+import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { MachinePage, Machines } from "./pages/machines"
@@ -43,6 +45,7 @@ export function App() {
         <Route path="/" element={<Machines administrator={user.administrator} />} />
         <Route path="/machines/:id" element={<MachinePage />} />
         <Route path="/sandboxes/:id" element={<SandboxPage />} />
+        <Route path="/ai" element={<AiConnections />} />
         <Route path="/sign-ins" element={<SignIns />} />
         {user.administrator && (
           <>
@@ -108,6 +111,9 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
               </UnstyledButton>
             </Menu.Target>
             <Menu.Dropdown>
+              <Menu.Item component={Link} to="/ai" leftSection={<IconKey size={16} />}>
+                AI connections
+              </Menu.Item>
               <Menu.Item component={Link} to="/sign-ins" leftSection={<IconDevices size={16} />}>
                 Where you're signed in
               </Menu.Item>

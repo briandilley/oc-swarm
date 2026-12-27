@@ -271,6 +271,39 @@ test("Riley uses a sandbox", async () => {
   await expect(riley.getByText("No sandboxes yet.")).toBeVisible({ timeout: 15_000 })
 })
 
+test("Riley adds an AI connection that nobody else sees", async () => {
+  await press(riley, "Account: riley")
+  await riley.getByRole("menuitem", { name: "AI connections" }).click()
+  await heading(riley, "AI connections")
+  await press(riley, "Add connection")
+  await dialog(riley).getByRole("combobox", { name: "Service" }).click()
+  await riley.getByRole("option", { name: "Other" }).click()
+  await dialog(riley).getByLabel("Address").fill("http://localhost/v1")
+  await dialog(riley).getByRole("textbox", { name: "Name" }).fill("Work")
+  await dialog(riley).getByRole("textbox", { name: "API key" }).fill("sk-secret")
+  await dialog(riley).getByRole("button", { name: "Add and check" }).click()
+  await expect(dialog(riley).getByRole("alert")).toContainText("must start with https://")
+  await riley.waitForTimeout(400) // The dialog fades in.
+  await riley.screenshot({ path: "test-results/add-connection.png" })
+  await dialog(riley).getByLabel("Address").fill("https://localhost/v1")
+  await dialog(riley).getByRole("button", { name: "Add and check" }).click()
+
+  // It is checked right away.
+  const row = riley.getByRole("row", { name: /Work/ })
+  await expect(row.getByText("on a private network")).toBeVisible()
+  await expect(dialog(riley)).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/connections.png" })
+  expect(await riley.content()).not.toContain("sk-secret")
+  await press(riley, "More for Work")
+  await riley.getByRole("menuitem", { name: "Rename" }).click()
+  await fill(riley, "Name", "Job", "Save")
+  await expect(riley.getByRole("cell", { name: "Job", exact: true })).toBeVisible()
+  await press(riley, "More for Job")
+  await riley.getByRole("menuitem", { name: "Disconnect" }).click()
+  await dialog(riley).getByRole("button", { name: "Disconnect" }).click()
+  await expect(riley.getByText("No connections yet.")).toBeVisible()
+})
+
 test("draining shows to users, and removing asks first", async () => {
   await riley.goto("/")
   await press(alex, "Start draining")
@@ -302,7 +335,7 @@ test("Alex can't remove the only administrator", async () => {
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/hosts", "/people", "/audit", "/sign-ins"]
+  const pages = ["/", "/hosts", "/people", "/audit", "/ai", "/sign-ins"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })

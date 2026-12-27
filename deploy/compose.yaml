@@ -10,7 +10,8 @@ services:
       SWARM_URL: ${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}
       DATABASE_URL: postgres://swarm@database/swarm
       DATABASE_PASSWORD_FILE: /run/secrets/database-password
-    secrets: [database-password]
+      SWARM_ENCRYPTION_KEY_FILE: /run/secrets/encryption-key
+    secrets: [database-password, encryption-key]
     # Only this computer can connect. Put an HTTPS proxy in front for others.
     ports: ["127.0.0.1:${SWARM_PORT:-8080}:8080"]
     networks: [database, web]
@@ -40,3 +41,5 @@ volumes:
 secrets:
   database-password:
     file: ./secrets/database-password
+  encryption-key:
+    file: ./secrets/encryption-key

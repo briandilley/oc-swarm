@@ -25,6 +25,7 @@ macro_rules! actions {
 // The stored name comes first. Changing one orphans existing entries.
 actions! {
     InstallationSetUp "installation.set_up" "Set up the server"
+    EncryptionKeyReplaced "installation.encryption_key_replaced" "Replaced the encryption key"
     SignedIn "sign_in.started" "Signed in"
     SignInFailed "sign_in.failed" "Failed to sign in"
     SignedOut "sign_in.signed_out" "Signed out"
