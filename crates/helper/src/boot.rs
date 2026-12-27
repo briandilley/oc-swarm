@@ -49,8 +49,8 @@ const MOST_PROCESSES: u64 = 2048;
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Tells the worker what went wrong and turns the machine off, unless `work` succeeds
-/// by becoming another program.
+/// Does `work`, tells the worker how it went, and turns the machine off. [`boot`] only comes
+/// back if it fails, because it otherwise becomes the helper that stays.
 pub fn start(work: fn() -> io::Result<()>) -> ! {
     let said = match work() {
         Ok(()) => "ready\n".into(),

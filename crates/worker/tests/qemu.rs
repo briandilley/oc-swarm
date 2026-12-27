@@ -69,7 +69,8 @@ async fn machines_are_isolated() {
     assert!(!output.contains("x\n"), "{output}");
     let empty = "ls -A /workspace /home/agent";
     assert_eq!(inside(empty).await, "/home/agent:\n\n/workspace:");
-    assert_eq!(inside("echo $HTTPS_PROXY $HOME").await.lines().count(), 1);
+    let settings = inside("echo \"$HTTPS_PROXY and $HOME\"").await;
+    assert_eq!(settings, "http://127.0.0.1:3128 and /home/agent");
     // Its clock is the host's.
     let time = inside("date +%s").await.parse::<u64>().unwrap();
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();

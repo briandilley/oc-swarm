@@ -16,7 +16,7 @@ use swarm_protocol::archive;
 use tokio::process::Command;
 
 use super::{
-    KIND, PROCESSOR, create_private, find, hardware_problem,
+    PROCESSOR, create_private, find, hardware_problem,
     machine::{Disk, ForTests, Machine, Setup, wait_until_ended},
     user_for,
 };
@@ -108,11 +108,14 @@ pub async fn prepare(
     fs::create_dir(&new)?;
     let result = async {
         let [linux, early, drivers, own] = &PARTS;
-        let mut paths = Vec::new();
-        for (part, name) in [(linux, KERNEL), (early, "early"), (drivers, "all-drivers")] {
-            let path = new.join(name);
-            download(part.path, part.sum, &path).await?;
-            paths.push(path);
+        let (kernel, early_files) = (new.join(KERNEL), new.join("early"));
+        let all_drivers = new.join("all-drivers");
+        for (part, path) in [
+            (linux, &kernel),
+            (early, &early_files),
+            (drivers, &all_drivers),
+        ] {
+            download(part.path, part.sum, path).await?;
         }
         let files = match files {
             Some(files) => files.canonicalize().context("can't find that archive")?,
@@ -122,7 +125,7 @@ pub async fn prepare(
                 path
             }
         };
-        unpack_kernel(&paths[0])?;
+        unpack_kernel(&kernel)?;
 
         println!("Filling the disk");
         let disk = new.join(DISK);
@@ -142,7 +145,7 @@ pub async fn prepare(
         let collected = new.join("collected");
         File::create_new(&collected)?.set_len(64 << 20)?;
         let start = new.join("start");
-        write_start(&start, &paths[1], programs)?;
+        write_start(&start, &early_files, programs)?;
         let lock = new.join("lock");
         File::create_new(&lock)?;
         let disk = |name: &str, path: &Path, writable| Disk {
@@ -153,13 +156,12 @@ pub async fn prepare(
         };
         let setup = Setup {
             qemu,
-            kind: KIND.into(),
             lock: lock.clone(),
-            kernel: paths[0].clone(),
+            kernel: kernel.clone(),
             start,
             work: "fill".into(),
             disks: vec![
-                disk("drivers", &paths[2], false),
+                disk("drivers", &all_drivers, false),
                 disk("files", &files, false),
                 disk("collected", &collected, true),
                 disk("system", &new.join(DISK), true),
@@ -179,7 +181,7 @@ pub async fn prepare(
         // The archive itself ends with a few zeros.
         drivers.truncate(last.context("there are no drivers")? + 4);
         fs::write(new.join(DRIVERS), drivers)?;
-        make_readable(&new.join(KERNEL))?;
+        make_readable(&kernel)?;
 
         let done = new.join("done");
         fs::create_dir(&done)?;

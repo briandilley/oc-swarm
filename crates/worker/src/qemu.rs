@@ -44,13 +44,6 @@ const PROCESSOR: &str = "aarch64";
 const QEMU: &str = "qemu-system-x86_64";
 #[cfg(not(target_arch = "x86_64"))]
 const QEMU: &str = "qemu-system-aarch64";
-/// The smallest computer that QEMU can imitate, with even less in it.
-#[cfg(target_arch = "x86_64")]
-const KIND: &str =
-    "microvm,accel=kvm,acpi=off,pit=off,pic=off,rtc=off,isa-serial=off,x-option-roms=off";
-#[cfg(not(target_arch = "x86_64"))]
-const KIND: &str = "virt,accel=kvm,gic-version=max";
-
 const ABOUT: &str = "about.json";
 /// Everything that is different from the image.
 const CHANGES: &str = "changes";
@@ -210,7 +203,6 @@ impl Qemu {
         image::write_start(&start, &folder.join(image::DRIVERS), &self.programs)?;
         let setup = Setup {
             qemu: find(QEMU).context("QEMU is gone")?,
-            kind: KIND.into(),
             lock,
             kernel: folder.join(image::KERNEL),
             start: start.clone(),

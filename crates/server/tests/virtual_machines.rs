@@ -86,7 +86,7 @@ async fn riley_uses_a_virtual_machine() {
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
     assert_eq!(machines(&state).len(), 1);
-    // Only agents do.
+    // Only agents need them.
     let shown = home.riley.json(&home.machine).await;
     let reason = shown["noAgents"].as_str().unwrap();
     assert!(reason.contains("can't run containers"), "{reason}");

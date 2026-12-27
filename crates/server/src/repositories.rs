@@ -326,8 +326,8 @@ fn explain(code: i32, said: &str, address: &str) -> String {
     let has = |parts: &[&str]| parts.iter().any(|part| said.contains(part));
     if code == NO_GIT {
         "This machine's image has no Git, which cloning needs. Ask an administrator to choose \
-         one that does, such as buildpack-deps:stable-scm for containers. The README explains \
-         how to make it into one for virtual machines. Then start over."
+         an image with Git, such as buildpack-deps:stable-scm. Virtual machines can use it once \
+         it is prepared on the host. The README explains how. Then start over."
             .into()
     } else if code == NOT_EMPTY {
         "There are already files in /workspace, so nothing can be cloned there. They come from \

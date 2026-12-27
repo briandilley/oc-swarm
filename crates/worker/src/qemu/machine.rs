@@ -47,6 +47,12 @@ use tokio::{
 use super::confine::{self, Visible};
 use crate::backend::Activity;
 
+/// The smallest computer that QEMU can imitate, with even less in it.
+#[cfg(target_arch = "x86_64")]
+const KIND: &str =
+    "microvm,accel=kvm,acpi=off,pit=off,pic=off,rtc=off,isa-serial=off,x-option-roms=off";
+#[cfg(not(target_arch = "x86_64"))]
+const KIND: &str = "virt,accel=kvm,gic-version=max";
 /// How long a machine that starts may go without an answer and without writing anything.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a sandbox may take to start, even if it still writes. Only our own programs run
@@ -86,8 +92,6 @@ const MOST_LINES: usize = 50;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Setup {
     pub qemu: PathBuf,
-    /// The name of the kind of computer that QEMU imitates, and settings for it.
-    pub kind: String,
     /// Held for as long as the machine exists.
     pub lock: PathBuf,
     pub kernel: PathBuf,
@@ -595,7 +599,7 @@ fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> 
         "-sandbox",
         "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
         "-machine",
-        &setup.kind,
+        KIND,
         "-cpu",
         CPU,
         "-smp",

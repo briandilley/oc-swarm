@@ -358,8 +358,12 @@ impl Machine {
             Some(first) => &first.problem,
             None => "",
         };
-        let reason = "Agents can't work on this machine, because its host can't run containers.";
-        Some(format!("{reason} {problem}").trim_end().to_owned())
+        let space = if problem.is_empty() { "" } else { " " };
+        Some(format!(
+            "Agents can't work on this machine, because its host can't run containers.{space}\
+             {problem} Choose another machine, or ask an administrator to get Docker running on \
+             this one's host."
+        ))
     }
 }
 
@@ -636,10 +640,9 @@ impl Hosts {
         let Some(old) = lock_machine(&mut change, id).await? else {
             return Ok(Saved::Missing);
         };
-        let offered = backends(&mut change, old.host_id).await?;
         if old.system != system
             && let Some(name) = &old.sandboxes.backend
-            && find_backend(&offered, name, system).is_none()
+            && find_backend(&old.host_backends, name, system).is_none()
         {
             return Ok(Saved::Refused(format!(
                 "Its sandboxes can't run {}. Turn them off first.",
@@ -686,9 +689,9 @@ impl Hosts {
         if machine.sandboxes == *settings {
             return Ok(Saved::Done);
         }
-        let offered = backends(&mut change, machine.host_id).await?;
+        let offered = &machine.host_backends;
         if let Some(name) = &settings.backend {
-            let Some(backend) = find_backend(&offered, name, machine.system) else {
+            let Some(backend) = find_backend(offered, name, machine.system) else {
                 return Ok(Saved::Refused(
                     "This host can't make sandboxes that way for this machine's system.".into(),
                 ));
@@ -717,8 +720,8 @@ impl Hosts {
         .execute(&mut *change)
         .await?;
         let (new, old) = (
-            settings.describe(&offered),
-            machine.sandboxes.describe(&offered),
+            settings.describe(offered),
+            machine.sandboxes.describe(offered),
         );
         Entry::new(Action::MachineSandboxesChanged)
             .by(&by.username)
@@ -1091,14 +1094,6 @@ pub async fn deleted_sandboxes(change: &mut PgConnection, with: Uuid) -> sqlx::R
     })
 }
 
-async fn backends(change: &mut PgConnection, host: Uuid) -> sqlx::Result<Vec<Backend>> {
-    let backends: Option<Json<_>> = sqlx::query_scalar("SELECT backends FROM hosts WHERE id = $1")
-        .bind(host)
-        .fetch_optional(change)
-        .await?;
-    Ok(backends.map(|Json(backends)| backends).unwrap_or_default())
-}
-
 fn find_backend<'a>(offered: &'a [Backend], name: &str, system: System) -> Option<&'a Backend> {
     let mut offered = offered.iter();
     offered.find(|backend| backend.name == name && backend.systems.contains(&system))
@@ -1129,13 +1124,11 @@ pub async fn lock_host_of_machine(
 /// Also holds its host.
 async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
     lock_host_of_machine(change, id).await?;
-    sqlx::query_as(
-        "SELECT *, false AS host_draining, '[]'::jsonb AS host_backends FROM machines
-         WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(change)
-    .await
+    let query = format!("{MACHINE} WHERE m.id = $1 FOR UPDATE OF m");
+    sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .fetch_optional(change)
+        .await
 }
 
 async fn known_host(

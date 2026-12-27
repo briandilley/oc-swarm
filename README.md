@@ -335,8 +335,9 @@ folder, and end the device in the web pages under **Where you're signed in**.
 
 You need Rust with `rustup`, Node 24 or newer and Docker. Run `./check` for formatting, linting
 and tests. Tests of virtual machines only run on Linux with QEMU and `/dev/kvm`. Elsewhere,
-`./check` ends by saying that it skipped them. The tests of sessions and of the plugin run
-twice there. To run one of them with virtual machines yourself, set `SWARM_TEST_BACKEND=qemu`.
+`./check` ends by saying that it skipped them. The tests of sandboxes, sessions and the plugin
+use containers, and there run a second time with virtual machines. To do that yourself for one
+of them, set `SWARM_TEST_BACKEND=qemu`.
 
 The web pages are in `web/`. To see changes as you make them, start the server
 with `./deploy/start`, then run `npm install` and `npm run dev` there, and use Chrome or Firefox.

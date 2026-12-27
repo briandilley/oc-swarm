@@ -24,8 +24,10 @@ backend, with no changes to the server, agent daemon or clients.
 - Backends start as Rust modules built into the host worker. Once Docker and
   one VM backend have settled the interface, separate programs can supply
   backends too. Until then, a new backend needs a pull request or a custom build.
-- Remote sessions work on QEMU with the interface as it was. Nothing in the server, daemon
-  or plugin depends on the kind of sandbox. The same tests run on both backends.
-- One capability was only known to the worker: whether a backend uses container images,
-  which agent daemons need. Backends now also tell the server. It refuses a session on a
-  host where none of those works, before it creates anything.
+- Remote sessions work on QEMU without anything in the server, daemon or plugin that knows
+  the kind of sandbox. The same tests run on both backends.
+- The interface had to grow for QEMU, though. A backend now also says whether it can be used
+  and what to do if not, what it can't prevent on this host, which images it has, and the
+  least memory it needs.
+- It also tells the server whether it uses container images, which agent daemons need. The
+  server refuses a session on a host where none of those works, before it creates anything.

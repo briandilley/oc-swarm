@@ -97,7 +97,6 @@ impl Host {
         File::create(&any).unwrap();
         let setup = Setup {
             qemu: self.program(),
-            kind: "none".into(),
             lock: any.clone(),
             kernel: any.clone(),
             start: any,

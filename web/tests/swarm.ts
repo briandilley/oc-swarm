@@ -114,7 +114,8 @@ export class Swarm {
   async holdNextMachine() {
     const known = new Set(processes().map(({ id }) => id))
     const isNew = ({ id }: Process) => !known.has(id)
-    for (;;) {
+    const deadline = Date.now() + 30_000
+    while (Date.now() < deadline) {
       // First the process that looks after it, which would wake it up again.
       const keeper = processes().find((one) => isNew(one) && one.parent === this.worker?.child.pid && one.command.includes("run-vm"))
       if (keeper) {
@@ -127,6 +128,7 @@ export class Swarm {
       }
       await new Promise((wake) => setTimeout(wake, 5))
     }
+    throw new Error("no virtual machine started")
   }
 
   /** Takes the host offline, as if someone pulled the plug. */
