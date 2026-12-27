@@ -24,6 +24,7 @@ mod own_usage;
 mod password;
 mod people;
 mod picture;
+mod prompt_files;
 mod providers;
 mod redact;
 mod repositories;
@@ -61,6 +62,7 @@ use git::GitConnections;
 use hosts::Hosts;
 use identity::Identity;
 use listen::Listener;
+use prompt_files::PromptFiles;
 use settings::Settings;
 use time::OffsetDateTime;
 use tokio::{
@@ -120,7 +122,7 @@ async fn main() -> anyhow::Result<()> {
     )?;
     let prepare = prepare(
         database.clone(),
-        vault,
+        vault.clone(),
         identity.clone(),
         settings.url.clone(),
         settings.time_zone,
@@ -137,7 +139,9 @@ async fn main() -> anyhow::Result<()> {
         url: settings.url,
         fingerprint,
     };
-    let app = web::router(database.clone(), identity, hosts, ai, git, address).into_make_service();
+    let files = PromptFiles::new(database.pool.clone(), vault);
+    let app = web::router(database.clone(), identity, hosts, ai, git, files, address);
+    let app = app.into_make_service();
     let handle = Handle::new();
     let stop = stop_requested()?;
     tokio::spawn({
@@ -233,7 +237,8 @@ async fn prepare(
                 "SWARM_ENCRYPTION_KEY_FILE has a different key than the one that protects this \
                  server's saved secrets. Put the original key back, for example from a backup. \
                  If it is lost, so are the secrets. Then run the server once with \
-                 --replace-encryption-key, which deletes all saved AI and Git connections"
+                 --replace-encryption-key, which deletes all saved AI and Git connections and \
+                 drops prompts that wait with files"
             ),
             Err(error) => error,
         };

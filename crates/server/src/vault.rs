@@ -7,7 +7,10 @@ use anyhow::{Context, anyhow, bail};
 use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use sqlx::PgPool;
 
-use crate::audit::{Action, Entry};
+use crate::{
+    audit::{Action, Entry},
+    prompt_files,
+};
 
 /// In case we ever encrypt differently.
 const VERSION: u8 = 1;
@@ -58,24 +61,37 @@ impl Vault {
     /// `of` says what the secret belongs to. It only decrypts for the same one, so
     /// nobody can use someone's secret by moving it within the database.
     pub fn encrypt(&self, secret: &Secret, of: &str) -> anyhow::Result<Vec<u8>> {
-        let mut bytes = secret.0.clone().into_bytes();
+        self.encrypt_bytes(secret.0.as_bytes(), of)
+    }
+
+    /// The same for something that isn't text.
+    pub fn encrypt_bytes(&self, secret: &[u8], of: &str) -> anyhow::Result<Vec<u8>> {
+        let mut bytes = secret.to_vec();
         let nonce = self.0.seal_in_place_append_tag(Aad::from(of), &mut bytes);
         let nonce = nonce.map_err(|_| anyhow!("can't encrypt"))?;
         Ok([&[VERSION], nonce.as_ref().as_slice(), &bytes].concat())
     }
 
     pub fn decrypt(&self, encrypted: &[u8], of: &str) -> anyhow::Result<Secret> {
+        let text = String::from_utf8(self.decrypt_bytes(encrypted, of)?);
+        // The error would contain the secret.
+        Ok(Secret(text.ok().context("a saved secret isn't text")?))
+    }
+
+    pub fn decrypt_bytes(&self, encrypted: &[u8], of: &str) -> anyhow::Result<Vec<u8>> {
         let open = || {
             let (nonce, rest) = encrypted
                 .strip_prefix(&[VERSION])?
                 .split_at_checked(NONCE_LEN)?;
             let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
             let mut bytes = rest.to_vec();
-            let text = self
+            let length = self
                 .0
                 .open_in_place(nonce, Aad::from(of), &mut bytes)
-                .ok()?;
-            Some(Secret(String::from_utf8(text.to_vec()).ok()?))
+                .ok()?
+                .len();
+            bytes.truncate(length);
+            Some(bytes)
         };
         open().context("a saved secret doesn't match the encryption key")
     }
@@ -110,8 +126,12 @@ impl Vault {
         ] {
             sqlx::query(query).execute(&mut *change).await?;
         }
+        prompt_files::lose_all(&mut change).await?;
         Entry::new(Action::EncryptionKeyReplaced)
-            .detail("All saved AI and Git connections were deleted")
+            .detail(
+                "All saved AI and Git connections were deleted, and prompts that waited with \
+                 files were dropped",
+            )
             .record(&mut *change)
             .await?;
         Ok(change.commit().await?)

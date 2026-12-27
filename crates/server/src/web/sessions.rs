@@ -22,7 +22,7 @@ use crate::{
     lasting::Lasting,
     repositories::Repository,
     session::Session,
-    sessions::{Answer, Asking, NewSession, Sessions, Shown},
+    sessions::{Answer, Asking, NewPrompt, NewSession, Sessions, Shown},
 };
 
 const LONGEST_MODEL: usize = 200;
@@ -82,6 +82,9 @@ pub struct New {
     ai_connection_id: Uuid,
     model: String,
     text: String,
+    /// Those that were sent before, in this order.
+    #[serde(default)]
+    files: Vec<Uuid>,
     /// What the device calls this prompt, so that sending it again does nothing.
     prompt_id: Option<Uuid>,
     /// Both may be empty.
@@ -111,8 +114,11 @@ pub async fn create(
         git_connection: new.git_connection_id,
         ai_connection: new.ai_connection_id,
         model: model(&new.model)?,
-        text: checked(new.text)?,
-        prompt: new.prompt_id,
+        prompt: NewPrompt {
+            id: new.prompt_id,
+            text: checked(new.text)?,
+            files: new.files,
+        },
         repository: Repository::parse(&new.repository, &new.branch).map_err(Problem::mistake)?,
     };
     let id = sessions.create(&by, &new).await??;
@@ -153,7 +159,9 @@ pub async fn choose_connection(
 #[derive(Deserialize)]
 pub struct Prompt {
     text: String,
-    /// As in a new session.
+    /// Both as in a new session.
+    #[serde(default)]
+    files: Vec<Uuid>,
     id: Option<Uuid>,
 }
 
@@ -163,8 +171,12 @@ pub async fn prompt(
     Ids(id): Ids<Uuid>,
     Body(prompt): Body<Prompt>,
 ) -> Result<StatusCode, Problem> {
-    let text = checked(prompt.text)?;
-    sessions.prompt(&by, id, &text, prompt.id).await??;
+    let prompt = NewPrompt {
+        id: prompt.id,
+        text: checked(prompt.text)?,
+        files: prompt.files,
+    };
+    sessions.prompt(&by, id, &prompt).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 

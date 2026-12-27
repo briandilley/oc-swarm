@@ -73,7 +73,8 @@ If you run `swarm-server` without Compose, `swarm-server --help` lists its setti
 **Back up `deploy/secrets/encryption-key`, and keep it apart from database backups.** It
 protects the AI keys people save. Without it they can't be read, not even by you,
 and the server won't start with another one. If you do lose it, this deletes all
-saved AI connections so the server can use a new one:
+saved AI connections, and drops prompts that still wait with files, so the server can
+use a new one:
 
 ```sh
 docker compose -p oc-swarm -f deploy/compose.yaml run --rm server --replace-encryption-key

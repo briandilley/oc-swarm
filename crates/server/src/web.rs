@@ -12,6 +12,7 @@ mod hosts;
 mod machines;
 mod people;
 mod problem;
+mod prompt_files;
 mod request;
 mod sandboxes;
 mod sessions;
@@ -32,8 +33,8 @@ use url::Url;
 use crate::{
     access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
     devices::Devices, files::Files, git::GitConnections, hosts::Hosts, identity::Identity,
-    lasting::Lasting, people::People, repositories::Clones, sandboxes::Sandboxes,
-    sessions::Sessions, terminals::Terminals, worker,
+    lasting::Lasting, people::People, prompt_files::PromptFiles, repositories::Clones,
+    sandboxes::Sandboxes, sessions::Sessions, terminals::Terminals, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -66,6 +67,7 @@ struct App {
     identity: Identity,
     lasting: Lasting,
     people: People,
+    prompt_files: PromptFiles,
     sandboxes: Sandboxes,
     sessions: Sessions,
     terminals: Terminals,
@@ -78,6 +80,7 @@ pub fn router(
     hosts: Hosts,
     ai: AiConnections,
     git: GitConnections,
+    prompt_files: PromptFiles,
     address: Address,
 ) -> Router {
     let access = Access::new(database.pool.clone(), hosts.clone());
@@ -120,6 +123,7 @@ pub fn router(
         git,
         hosts,
         identity,
+        prompt_files,
         address,
     };
     let api = Router::new()
@@ -133,6 +137,7 @@ pub fn router(
         .merge(hosts::router())
         .merge(machines::router())
         .merge(people::router())
+        .merge(prompt_files::router())
         .merge(sandboxes::router())
         .merge(sessions::router())
         .merge(terminals::router())

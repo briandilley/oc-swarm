@@ -22,6 +22,7 @@ use crate::{
     name::Name,
     own_usage::{self, SessionUsage},
     people::lock_owner,
+    prompt_files,
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes, delete_in},
@@ -39,6 +40,8 @@ pub const AGENT: Need = Need {
 };
 
 const MOST_LISTED: i64 = 200;
+const FILES_MISSING: &str = "The files of this prompt didn't all arrive, so it wasn't sent. Send it \
+     again.";
 
 #[derive(Clone)]
 pub struct Sessions {
@@ -57,10 +60,16 @@ pub struct NewSession {
     pub git_connection: Option<Uuid>,
     pub ai_connection: Uuid,
     pub model: String,
-    pub text: String,
-    /// What a device calls its first prompt, if it said so.
-    pub prompt: Option<Uuid>,
+    pub prompt: NewPrompt,
     pub repository: Option<Repository>,
+}
+
+pub struct NewPrompt {
+    /// What a device calls it, if it said so.
+    pub id: Option<Uuid>,
+    pub text: String,
+    /// Those that arrived before it.
+    pub files: Vec<Uuid>,
 }
 
 /// A prompt that hasn't reached the agent yet.
@@ -238,7 +247,7 @@ impl Sessions {
         by: &SignedIn,
         new: &NewSession,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
-        if let Some(session) = self.with_prompt(by, new.prompt).await? {
+        if let Some(session) = self.with_prompt(by, new.prompt.id).await? {
             return Ok(Ok(session));
         }
         let mut change = self.pool.begin().await?;
@@ -317,11 +326,15 @@ impl Sessions {
         .bind(folder)
         .execute(&mut *change)
         .await?;
-        if !add_prompt(&mut change, id, &new.text, new.prompt).await? {
-            // It arrived twice at the same time.
-            change.rollback().await?;
-            let first = self.with_prompt(by, new.prompt).await?;
-            return Ok(first.ok_or(Denied::Missing));
+        match add_prompt(&mut change, by, id, &new.prompt).await? {
+            Added::New => {}
+            Added::Before => {
+                // It arrived twice at the same time.
+                change.rollback().await?;
+                let first = self.with_prompt(by, new.prompt.id).await?;
+                return Ok(first.ok_or(Denied::Missing));
+            }
+            Added::WithoutFiles => return Ok(Denied::unavailable(FILES_MISSING)),
         }
         change.commit().await?;
         self.sandboxes.hosts.sync(host);
@@ -334,14 +347,13 @@ impl Sessions {
         &self,
         by: &SignedIn,
         id: Uuid,
-        text: &str,
-        prompt: Option<Uuid>,
+        prompt: &NewPrompt,
     ) -> sqlx::Result<Result<(), Denied>> {
         // First, because it may be too late for another one.
-        if self.with_prompt(by, prompt).await? == Some(id) {
+        if self.with_prompt(by, prompt.id).await? == Some(id) {
             return Ok(Ok(()));
         }
-        self.go_on(by, id, Some((text, prompt))).await
+        self.go_on(by, id, Some(prompt)).await
     }
 
     /// Tries again to clone the repository of one of the person's own sessions. The
@@ -354,7 +366,7 @@ impl Sessions {
         &self,
         by: &SignedIn,
         id: Uuid,
-        new: Option<(&str, Option<Uuid>)>,
+        new: Option<&NewPrompt>,
     ) -> sqlx::Result<Result<(), Denied>> {
         let row = match self.find_open(by, id).await? {
             Ok(row) => row,
@@ -411,15 +423,19 @@ impl Sessions {
         .bind(id)
         .execute(&mut *change)
         .await?;
-        if let Some((text, prompt)) = new {
-            if !add_prompt(&mut change, id, text, prompt).await? {
-                // It arrived twice at the same time.
-                change.rollback().await?;
-                let first = self.with_prompt(by, prompt).await?;
-                return Ok(first
-                    .filter(|one| *one == id)
-                    .map(drop)
-                    .ok_or(Denied::Missing));
+        if let Some(prompt) = new {
+            match add_prompt(&mut change, by, id, prompt).await? {
+                Added::New => {}
+                Added::Before => {
+                    // It arrived twice at the same time.
+                    change.rollback().await?;
+                    let first = self.with_prompt(by, prompt.id).await?;
+                    return Ok(first
+                        .filter(|one| *one == id)
+                        .map(drop)
+                        .ok_or(Denied::Missing));
+                }
+                Added::WithoutFiles => return Ok(Denied::unavailable(FILES_MISSING)),
             }
         } else if again.rows_affected() == 0 {
             return Ok(Denied::unavailable("This session isn't waiting for that."));
@@ -868,36 +884,47 @@ pub async fn stop_in(
     Ok(dropped)
 }
 
-/// Returns whether it is new. Roll back if not.
+/// What became of a prompt. Roll back unless it is new.
+enum Added {
+    New,
+    /// One with this ID arrived before.
+    Before,
+    WithoutFiles,
+}
+
 async fn add_prompt(
     change: &mut sqlx::PgConnection,
+    by: &SignedIn,
     session: Uuid,
-    text: &str,
-    id: Option<Uuid>,
-) -> sqlx::Result<bool> {
-    if let Some(id) = id {
-        let new = sqlx::query(
+    new: &NewPrompt,
+) -> sqlx::Result<Added> {
+    if let Some(id) = new.id {
+        let added = sqlx::query(
             "INSERT INTO prompt_ids (id, session_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(session)
         .execute(&mut *change)
         .await?;
-        if new.rows_affected() == 0 {
-            return Ok(false);
+        if added.rows_affected() == 0 {
+            return Ok(Added::Before);
         }
     }
     sqlx::query("UPDATE sessions SET active_at = now(), stopped_because = NULL WHERE id = $1")
         .bind(session)
         .execute(&mut *change)
         .await?;
+    let message = message_id(OffsetDateTime::now_utc(), Uuid::new_v4());
     sqlx::query("INSERT INTO session_prompts (id, session_id, text) VALUES ($1, $2, $3)")
-        .bind(message_id(OffsetDateTime::now_utc(), Uuid::new_v4()))
+        .bind(&message)
         .bind(session)
-        .bind(text)
-        .execute(change)
+        .bind(&new.text)
+        .execute(&mut *change)
         .await?;
-    Ok(true)
+    if !prompt_files::claim(change, by.user_id, &message, &new.files).await? {
+        return Ok(Added::WithoutFiles);
+    }
+    Ok(Added::New)
 }
 
 /// In OpenCode's form, which sorts by time. Choosing it here lets us send a prompt
