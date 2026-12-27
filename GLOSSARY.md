@@ -44,6 +44,8 @@ _Avoid_: Account (unqualified)
 
 **Machine worker**: The service responsible for managing **Sandboxes** and enforcing local limits on one **Machine**.
 
+**Agent daemon**: The process that runs one **User**'s **Agents** on one **Machine** and holds their **Sessions** there. Project code runs in **Sandboxes**, not in the daemon.
+
 **Sandbox backend**: An operator-configured way for a **Machine worker** to create, run, and stop **Sandboxes**.
 
 **Draining**: A **Machine** state that blocks new **Tasks** while allowing running **Tasks** to finish.
@@ -53,6 +55,8 @@ _Avoid_: Account (unqualified)
 **Environment template**: A starting configuration a **User** can customize to create an **Environment**.
 
 **Sandbox**: An isolated execution space on a **Machine** created from an **Environment**.
+
+**Sandbox helper**: The program inside each **Sandbox** that runs commands and handles files for the **Machine worker**. The worker treats its replies as untrusted.
 
 **Effective network policy**: The outbound destinations a **Sandbox** may reach after applying both the **Machine** and **Environment** restrictions and mandatory platform isolation.
 
@@ -111,6 +115,7 @@ _Avoid_: Account (unqualified)
 - One **Git connection** can serve multiple **Environments**. Each has its own **Checkout list**, but the Git host controls **Git connection scope**.
 - A **Machine** can run multiple **Agents** concurrently.
 - A **Model grant** and the **Runner** role are independent. A **Model server** can run on a host outside the **Swarm**.
+- A **Machine worker** manages one **Agent daemon** for each **User** active on its **Machine**.
 - A **Machine** can offer several **Sandbox backends**. The **User** selects the **Machine** based on its **Machine capabilities**.
 - One **Environment** can create many **Sandboxes**. Each **Sandbox** belongs to one **Machine**.
 - Each **Sandbox** belongs to one **User**. Sharing determines who sees live edits; persistence determines what survives a stop.

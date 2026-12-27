@@ -22,6 +22,8 @@ model. Users keep their own accounts, credentials, and workspaces.
 
 - [Interactive walkthroughs](docs/concepts.html) — open `docs/concepts.html`
   locally in a browser to try access rules, sandbox sharing, and task setup.
+- [Server architecture](docs/architecture.md) — the parts, where they run, and
+  the order we plan to build them
 - [Launch requirements](docs/requirements.md) — workflows, security boundaries,
   and open decisions.
 - [OpenCode feasibility tests](docs/research/opencode-feasibility.md) — what

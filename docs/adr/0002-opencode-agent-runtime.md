@@ -14,6 +14,7 @@ isolation and resource limits.
   interactive CLIs such as Claude Code for Max remain separate from managed
   delegation. We will not integrate additional agent runtimes at launch.
 - Prefer a standard OpenCode installation with plugins and public APIs.
-  The server architecture discussion will decide whether to control standalone
-  OpenCode servers through the client API or embed OpenCode with its SDK.
-  Either approach should preserve the user's ability to use a stock client.
+  The working assumption is our own daemon that embeds OpenCode with its SDK
+  and runs commands and files in sandboxes. A [test](../research/opencode-feasibility.md#embedded-daemon-test)
+  supports it, but it stays open to change as we build. The fallback is a stock
+  OpenCode server in each sandbox. Users must still be able to use a stock client.

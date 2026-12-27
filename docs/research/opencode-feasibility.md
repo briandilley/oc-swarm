@@ -14,8 +14,9 @@ dialogs in a single plain `opencode` launch. Only the relay test demonstrated
 native tabs across servers.
 
 **Subsequent decision:** [ADR 0002](../adr/0002-opencode-agent-runtime.md)
-standardizes on OpenCode for all managed agents. How the platform hosts
-OpenCode remains open for the server architecture discussion.
+standardizes on OpenCode for all managed agents. Its working assumption is our
+own daemon built on the OpenCode SDK, supported by the
+[embedded daemon test](#embedded-daemon-test).
 
 ## What to reuse
 
@@ -233,8 +234,8 @@ There are three distinct integration options:
    could let one host route tools to isolated workspaces. The [standard SDK](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/sdk/src/opencode.ts)
    omits `workspaceProviders` from its Promise creation options. The
    [embedded host](https://opencode.ai/docs/build/sdk/) opens no HTTP listener.
-   Stock client compatibility, local execution, and where model calls run
-   all need proof. The [worktree plugin interface](https://opencode.ai/docs/build/plugins/server/#worktrees)
+   The [embedded daemon test](#embedded-daemon-test) confirmed container
+   execution and restart recovery. The [worktree plugin interface](https://opencode.ai/docs/build/plugins/server/#worktrees)
    explicitly covers local directories only.
 
 **Important for queued work:** [upstream SDK tests](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/sdk/test/embedded.test.ts#L522-L621)
@@ -242,6 +243,51 @@ show generation can begin before workspace provisioning completes. Check
 authorization and reserve capacity before admitting a prompt that can start
 inference. Count native sub-agents too, or disable their launch in managed
 tasks until they can be accounted for.
+
+### Embedded daemon test
+
+A throwaway daemon ran `@opencode/sdk` 2.6.7 on Node 24. Its workspace driver
+sent every command through `docker exec` to a container with no network, no
+capabilities and a non-root user. A scripted model on loopback chose the tool
+calls, and the test allowed every tool. Dummy secrets sat in the daemon's
+environment, config and home directory.
+
+| Check | Result |
+| --- | --- |
+| Shell, read, write, edit, grep and glob | Ran in the container |
+| Native sub-agent | Shared the parent's container |
+| Reading or writing daemon files through `local:`, absolute, `~` or `../` paths | Failed; paths resolved inside the container |
+| Dummy secrets | Absent from the shell environment and model messages |
+| MCP server started from config | Ran in the container |
+| Killing and restarting the daemon mid-command | Kept the session and files; marked the command aborted without replaying it |
+| Destroying the workspace | Removed the container |
+
+The test also found behavior our daemon must handle:
+
+- **Project config comes from the daemon's disk.** OpenCode looks for
+  `opencode.json`, `.opencode` and skills at the workspace path on the daemon's
+  own filesystem. The container's copies were ignored. When a matching path
+  existed beside the daemon, its plugin ran inside the daemon and read a dummy
+  secret. Setting `config: { project: false }` prevented this.
+- **That setting also skips the container's `AGENTS.md`.** The daemon can import
+  approved content instead. A session instruction entry supplied `AGENTS.md`,
+  and a daemon-owned plugin supplied a skill, both before the first model call.
+  Importing commands, agents and MCP servers remains untested.
+- **`webfetch` and Code Mode `fetch` use the daemon's network.** Both reached a
+  loopback service despite the container having no network. Denying `webfetch`
+  and `execute` removed both tools. Wrapping the SDK's `fetch` option and
+  `globalThis.fetch` also blocked them. Web search, remote MCP servers and media
+  tools need the same review. Enforce egress outside the process as well.
+- **A daemon crash leaves the interrupted command running.** The driver must
+  stop leftover processes when it reconnects. It must also signal processes
+  inside the container, because stopping `docker exec` does not.
+- **The model receives the daemon's platform details.** It was told the platform
+  was macOS and that the directory was not a Git repository.
+
+The test used one user, one daemon and one container at a time. It did not cover
+concurrent users, resource limits, formatters, language servers, terminals or a
+client connected to the daemon. The SDK opens no listener, so stock
+`opencode --server` cannot attach directly.
 
 ### Isolation and trust
 
@@ -274,7 +320,7 @@ After agreement on server architecture, test in this order:
 3. **Delegation:** run a real bounded task on another sandbox while the local
    client disconnects. Restore one result, verify branch and test evidence,
    handle a direct correction, and enforce agent limits and cancellation.
-   Separately interrupt worker contact and verify the 60-second stop rule.
+   Separately interrupt worker contact and verify the outage limit, including the 60-second default.
 4. **Providers:** verify account selection, sign-in eligibility, revocation,
    limits and zero automatic fallback with each supported method. Check
    streaming and tool calls on all three model server interfaces.

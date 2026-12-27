@@ -11,6 +11,9 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Give each user a separate identity. Keep personal information and configuration
   private from other ordinary users, including in search results, error messages,
   logs, usage reports, and agent discovery.
+- Provide built-in accounts with passkeys or passwords that work without internet
+  access or another service. Let an administrator optionally connect a single
+  sign-on provider through OpenID Connect.
 - Prevent ordinary users from reading, changing, or using anyone else's files,
   sessions, agents, credentials, AI connections, or Git connections.
 - Limit an administrator's view of another user's work to operational details,
@@ -143,9 +146,11 @@ using OpenCode on personal computers and a shared pool of machines. See the
   completed tasks until explicitly stopped, subject to operator limits,
   revocation, or machine failure. Count idle sandboxes against capacity.
 - If a machine worker loses contact with the platform, block new launches
-  immediately. Stop work locally within 60 seconds of the last successful
-  authorization check, even if the machine still has internet access. This
-  bounds the delay for enforcing revocations during an outage. Preserve
+  immediately. Stop work locally once the machine's outage limit has passed
+  since the last successful authorization check, even if the machine still has
+  internet access. The default limit is 60 seconds. An administrator can set a
+  longer limit per machine so restarts and upgrades don't interrupt work. Show
+  that revoked access can take that long to apply during an outage. Preserve
   persistent files and recheck access before allowing work to resume.
 - After a forced stop due to lost contact, release compute and retain the
   disposable sandbox's locked workspace for a recovery window starting at
@@ -419,8 +424,10 @@ and the [setup walkthrough](concepts.html#setup).
 
 ### Operations
 
-- Support multiple sandbox backends. Target ordinary Docker containers,
-  containers using gVisor, and VM-backed execution including QEMU. These can
+- Support multiple sandbox backends through one generic interface, so a new
+  backend can be added without changing the server, agent daemon or clients.
+  Target ordinary Docker containers, containers using gVisor, and VMs through
+  QEMU, VirtualBox and VMware Fusion. These can
   overlap: Docker can use gVisor, and a VM backend can use QEMU. A long-lived
   VM or container registered as a machine can itself host sandboxes when
   it meets the isolation and resource requirements.
@@ -472,8 +479,11 @@ user trust, aggregate-only owner visibility, and trust after ownership changes.
 - Which machines, clients, and agents must be trusted with which data?
 - How should sandboxing apply to local work?
 - Which hosts have suitable GPUs, and what capacity can they spare?
-- Should the platform embed OpenCode with its SDK or control standalone
-  OpenCode servers through the client API?
+- Does our own daemon built on the OpenCode SDK hold up as the runtime host?
+  This is the working assumption after the [embedded daemon test](research/opencode-feasibility.md#embedded-daemon-test),
+  not a final decision. Concurrent users, the client API and full repository
+  settings import remain untested. The fallback is a stock OpenCode server in
+  each sandbox.
 - Can a [plugin view alongside the existing service](research/opencode-feasibility.md#working-alongside-the-local-service)
   provide the full remote workflow inside plain `opencode`, or do we need
   native remote tabs? The [relay test](research/opencode-feasibility.md#independent-server-test)

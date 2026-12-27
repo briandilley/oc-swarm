@@ -1,0 +1,79 @@
+# Server architecture
+
+This page summarizes the agreed design. The linked decisions explain why.
+Nothing here is built yet.
+
+```mermaid
+flowchart TB
+  subgraph device["Alex's laptop"]
+    plugin["OpenCode + our plugin<br/>TypeScript"]
+  end
+  subgraph central["Central server"]
+    server["Server<br/>Rust"] --- db[("PostgreSQL")]
+  end
+  subgraph machine["Machine"]
+    worker["Machine worker<br/>Rust, privileged"]
+    alex["Alex's agent daemon<br/>TypeScript + OpenCode SDK"]
+    riley["Riley's agent daemon"]
+    subgraph s1["Alex's sandbox"]
+      h1["Sandbox helper<br/>Rust"] --- code["Project code"]
+    end
+    s2["Riley's sandbox"]
+  end
+  provider["AI provider"]
+  plugin -->|outbound| server
+  worker -->|outbound| server
+  worker --- alex
+  worker --- riley
+  worker --- h1
+  worker --- s2
+  alex -->|model calls| provider
+```
+
+| Part | Runs | Responsible for | Never does |
+| --- | --- | --- | --- |
+| Plugin | In the user's OpenCode | Showing remote work and sending prompts and approvals | Decide access |
+| Central server | Once per installation | Sign-in, access rules, credentials, task queue, relay, copied history | Run project code |
+| Machine worker | Once per machine | Sandboxes, agent daemons, local limits | Call AI models |
+| Agent daemon | Once per user per machine | OpenCode sessions, model calls, tools | Control sandboxes directly |
+| Sandbox helper | Once per sandbox | Commands, files, process cleanup | Enforce security rules |
+
+## Decisions
+
+- [OpenCode runs every managed agent](adr/0002-opencode-agent-runtime.md).
+  Embedding it through the SDK is a working assumption.
+- [One agent daemon per user on each machine](adr/0003-one-agent-daemon-per-user.md)
+- [Traffic goes through the central server](adr/0004-central-server-relays-traffic.md)
+- [Session history is copied to the server](adr/0005-copy-session-history-to-the-server.md)
+- [The server and worker are written in Rust](adr/0006-rust-server-and-worker.md)
+- [Every sandbox type uses one backend interface](adr/0007-generic-sandbox-backends.md)
+- [The server stores data in PostgreSQL](adr/0008-postgresql-for-the-server.md)
+- [AI credentials go to the agent daemon](adr/0009-send-ai-credentials-to-the-agent-daemon.md)
+
+## First version
+
+The first version covers sign-in and access, machines and sandboxes, and a full
+remote session. Proposed order, where each stage works and is tested before the
+next starts:
+
+1. **Sign in and register a machine.** Alex creates an account, an
+   administrator registers a machine, and the server shows it online. Access
+   checks and audit events exist from the start.
+2. **Run a command in a Docker sandbox.** The server asks the worker to create a
+   sandbox, run a command through the helper and delete it.
+3. **Hold a remote session.** Alex's agent daemon runs a prompt, edits a file in
+   the sandbox and copies the history to the server.
+4. **Use it from plain `opencode`.** The plugin signs in, picks a machine, sends
+   a prompt and shows the reply, diff and approvals.
+5. **Add QEMU.** The same tests pass on a VM without changing the server, daemon
+   or plugin.
+6. **Add Riley.** Two users work on one machine at once, and tests confirm
+   neither can reach the other's sessions, credentials or sandboxes.
+
+## Still open
+
+- The API between the plugin and the agent daemon, relayed by the server
+- Network limits for the agent daemon, since `webfetch` and Code Mode `fetch`
+  [run outside the sandbox](research/opencode-feasibility.md#embedded-daemon-test)
+- Importing a repository's commands, agents and MCP servers safely
+- Backup, upgrade and version compatibility between the parts
