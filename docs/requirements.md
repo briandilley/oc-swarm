@@ -188,10 +188,17 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 ### Sandbox files
 
-- At launch, use Git for file exchange between the user's computer and a
-  remote sandbox. Defer direct uploads, downloads, and user-managed storage
-  volumes. A fixture that must stay out of Git needs a separately approved
-  service or must be created inside the sandbox.
+- Git is the usual way to exchange code between the user's computer and a
+  remote sandbox.
+- The owner of a sandbox can also look through its files on the web page,
+  download files and folders, and upload files such as a screenshot or test
+  data. See [ADR 0029](adr/0029-files-pass-through-the-server.md).
+- Files from a sandbox never run or open as a page on the server's address.
+- Hidden files can contain saved logins. Leave them out until the owner asks
+  for them, and say so.
+- Say if something is missing from a download, or if it was cut off.
+- Changing, renaming, moving and deleting stay with the agent and the
+  terminal. Defer user-managed storage volumes.
 
 ### Development servers and port forwarding
 

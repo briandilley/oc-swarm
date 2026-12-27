@@ -177,6 +177,18 @@ such as `.env`, but those go too, with your sign-ins, installed tools and settin
 can still read those sessions, but they can't go on. To use a changed image or size of the
 machine, reset your sandbox.
 
+### Files
+
+**Files** on the page of a sandbox or a session shows what is in it. You can read text and look
+at pictures there, download files and folders, and upload files of up to 1 GB. A folder arrives
+as one zip file. To change, move or delete files, ask the agent or run a command.
+
+Hidden files can contain saved logins, such as the one of `gh` in your sandbox. The page only
+shows them if you ask, and leaves them out of a folder's download unless you include them. Take
+care where you keep such a download.
+
+### Work with an agent
+
 To work on existing code, enter the address of a public Git repository, and a branch if
 you don't want its usual one. The sandbox clones it before the agent starts, so the
 machine's image needs Git and `ca-certificates`. `buildpack-deps:stable-scm` has both, and

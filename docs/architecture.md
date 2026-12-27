@@ -119,6 +119,34 @@ flowchart TB
   and creates a new one, all in one change. A session that started since the page showed the
   list makes the server refuse, so that nobody loses work they weren't shown.
 
+## How files travel
+
+```mermaid
+sequenceDiagram
+  participant page as Alex's browser
+  participant server as Central server
+  participant helper as Sandbox helper
+  page->>server: Prepare the folder "photos"
+  server->>helper: Count what is in it
+  helper-->>server: 12 files, 1 link, 2 hidden files
+  server-->>page: Ready, and what will be missing
+  page->>server: Download it
+  loop One part at a time
+    helper-->>server: Contents
+    server-->>page: The next part of the zip file
+  end
+  page->>server: Was that all?
+  server-->>page: Yes, or that it was cut off
+```
+
+- The worker only passes on what the server and the helper say. A file or an upload goes the same
+  way, without the first step.
+- The server never saves or logs contents or names. It reads the next part only once the browser
+  took the last one.
+- Whatever watches a person's access, in `lasting.rs`, also ends their downloads and uploads.
+- The page shows text as text and only certain pictures. Nothing from a sandbox opens as a page on
+  the server's address. See [ADR 0029](adr/0029-files-pass-through-the-server.md).
+
 ## How a prompt travels
 
 1. The server saves the prompt, and tells the worker which sandbox and agent daemon it
@@ -382,6 +410,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [The server makes its own certificate](adr/0022-the-server-makes-its-own-certificate.md)
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
+- [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 
 ## First version
 
