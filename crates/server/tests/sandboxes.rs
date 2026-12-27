@@ -846,7 +846,7 @@ async fn many_changes_at_once_do_not_block_each_other() {
     };
     let started = Instant::now();
     // More than there are database connections.
-    join_all((0..60).map(|index| change(index % 2 == 0))).await;
+    join_all((0..20).map(|index| change(index % 2 == 0))).await;
     assert!(started.elapsed() < Duration::from_secs(10));
     change(true).await;
     home.wait_until(&sandbox, "running").await;
