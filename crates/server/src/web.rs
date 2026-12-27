@@ -4,6 +4,7 @@
 mod account;
 mod ai;
 mod app;
+mod claude;
 mod devices;
 mod hosts;
 mod machines;
@@ -25,9 +26,9 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, agents::Agents, ai::AiConnections, database::Database, devices::Devices,
-    hosts::Hosts, identity::Identity, people::People, repositories::Clones, sandboxes::Sandboxes,
-    sessions::Sessions, worker,
+    access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
+    devices::Devices, hosts::Hosts, identity::Identity, people::People, repositories::Clones,
+    sandboxes::Sandboxes, sessions::Sessions, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -49,6 +50,7 @@ struct App {
     access: Access,
     agents: Agents,
     ai: AiConnections,
+    claude: ClaudePlans,
     clones: Clones,
     cookies: Cookies,
     database: Database,
@@ -79,6 +81,12 @@ pub fn router(
             agents.clone(),
             clones.clone(),
         ),
+        claude: ClaudePlans::new(
+            database.pool.clone(),
+            hosts.clone(),
+            agents.clone(),
+            clones.clone(),
+        ),
         clones,
         sandboxes,
         agents,
@@ -97,6 +105,7 @@ pub fn router(
     let api = Router::new()
         .merge(account::router())
         .merge(ai::router())
+        .merge(claude::router())
         .merge(devices::router())
         .nest("/device", devices::device_router())
         .merge(hosts::router())

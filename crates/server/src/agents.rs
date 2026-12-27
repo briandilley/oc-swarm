@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     ai::AiConnections,
+    claude,
     history::{self, drop_prompts, lock_session},
     hosts::Hosts,
     live::Live,
@@ -135,6 +136,14 @@ struct Stopping {
 
 /// The connections a daemon needs, and the models used with each.
 type Needed = Vec<(Uuid, Vec<String>)>;
+
+/// What a daemon was given last.
+#[derive(PartialEq)]
+struct Given {
+    needed: Needed,
+    /// Whether it may use its owner's Claude plan.
+    plan: bool,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -396,6 +405,14 @@ impl Inner {
         let session = entry.remove("session");
         let session = session.and_then(|id| Uuid::parse_str(id.as_str()?).ok());
         let number = entry.remove("n").and_then(|number| number.as_i64());
+        if session.is_none() && entry.get("type") == Some(&json!("plan")) {
+            let mut told = Value::Object(entry);
+            keys.clean(&mut told);
+            claude::heard(&self.pool, agent.id, &told).await?;
+            // Prompts may wait for that.
+            followed.more.notify_one();
+            return Ok(());
+        }
         // Others only say that it is still there.
         let Some(session) = session else {
             return Ok(());
@@ -600,7 +617,7 @@ impl Inner {
         agent: &Agent,
         followed: &Followed,
         keys: &mut Keys,
-        sent: &mut Option<Needed>,
+        sent: &mut Option<Given>,
     ) -> anyhow::Result<()> {
         #[derive(sqlx::FromRow)]
         struct Waiting {
@@ -610,6 +627,7 @@ impl Inner {
             sandbox_id: Uuid,
             ai_connection_id: Uuid,
             model: String,
+            plan: bool,
             first: bool,
         }
         keys.add(self.ai.keys(agent.owner_id).await?);
@@ -620,15 +638,20 @@ impl Inner {
             // It may have run only for this.
             self.hosts.sync(agent.host_id);
         }
+        self.sign_out_of_claude(agent).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.ai_connection_id, s.model,
+                 c.agent_id IS NOT NULL AS plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first
              FROM session_prompts p JOIN sessions s ON s.id = p.session_id
                  JOIN active_sessions a ON a.id = s.id
                  JOIN sandboxes b ON b.id = s.sandbox_id
-             WHERE s.agent_id = $1 AND NOT stopping AND s.ai_connection_id IS NOT NULL
+                 JOIN ai_connections c ON c.id = s.ai_connection_id
+                 LEFT JOIN claude_plans u ON u.id = c.id
+             WHERE s.agent_id = $1 AND NOT stopping
+                 AND (u.id IS NULL OR signed_in AND NOT signing_out AND u.problem = '')
                  AND coalesce(clone, 'done') = 'done'
                  AND b.wanted = 'running' AND b.reported = 'running'
              ORDER BY p.created_at, p.id",
@@ -662,6 +685,7 @@ impl Inner {
                 "sandbox": prompt.sandbox_id,
                 "connection": prompt.ai_connection_id,
                 "model": prompt.model,
+                "plan": prompt.plan,
                 "first": prompt.first,
             });
             let path = format!("sessions/{}/prompts", prompt.session_id);
@@ -682,16 +706,37 @@ impl Inner {
         Ok(())
     }
 
+    /// Has a daemon delete its owner's Claude login, if it has to.
+    async fn sign_out_of_claude(&self, agent: &Agent) -> anyhow::Result<()> {
+        let Some(plan) = claude::to_sign_out(&self.pool, agent.id).await? else {
+            return Ok(());
+        };
+        let status = self.ask(agent, "plan/sign-out", &()).await?.status();
+        if status == StatusCode::TOO_EARLY {
+            // Claude Code tells Anthropic first, which nothing else should wait for.
+            return Ok(());
+        }
+        if !status.is_success() {
+            bail!("it answered with {status} when it had to sign out");
+        }
+        claude::forget(&self.pool, agent.id, plan).await?;
+        self.hosts.sync(agent.host_id);
+        Ok(())
+    }
+
     /// Gives the daemon exactly the keys that its active sessions use, if that changed. One
     /// that only has to stop doesn't get its key back, because it needs none for that.
     async fn send_connections(
         &self,
         agent: &Agent,
         followed: &Followed,
-        sent: &mut Option<Needed>,
+        sent: &mut Option<Given>,
     ) -> anyhow::Result<()> {
         *lock(&followed.held) = None;
-        let has: Vec<Uuid> = sent.iter().flatten().map(|(id, _)| *id).collect();
+        let had = sent.iter().flat_map(|given| &given.needed);
+        let has: Vec<Uuid> = had.map(|(id, _)| *id).collect();
+        let had_plan = sent.as_ref().is_some_and(|given| given.plan);
+        let plan = claude::is_wanted(&self.pool, agent.id, had_plan).await?;
         let needed: Needed = sqlx::query_as(
             "SELECT a.ai_connection_id, array_agg(DISTINCT a.model ORDER BY a.model)
              FROM active_sessions a JOIN sessions s ON s.id = a.id
@@ -705,13 +750,14 @@ impl Inner {
         .await?;
         let ids: Vec<Uuid> = needed.iter().map(|(id, _)| *id).collect();
         let held = Some(ids.iter().copied().collect());
-        if sent.as_ref() == Some(&needed) {
+        let given = Given { needed, plan };
+        if sent.as_ref() == Some(&given) {
             *lock(&followed.held) = held;
             return Ok(());
         }
         let released = self.ai.release(agent.owner_id, &ids).await?;
-        let models: HashMap<_, _> = needed.iter().cloned().collect();
-        let connections: Vec<Value> = released
+        let models: HashMap<_, _> = given.needed.iter().cloned().collect();
+        let services: Vec<Value> = released
             .iter()
             .map(|(id, service, key)| {
                 json!({
@@ -723,11 +769,12 @@ impl Inner {
                 })
             })
             .collect();
-        let answer = self.ask(agent, "connections", &connections).await?;
+        let body = json!({ "services": services, "plan": plan });
+        let answer = self.ask(agent, "connections", &body).await?;
         if !answer.status().is_success() {
             bail!("it refused the AI connections");
         }
-        *sent = Some(needed);
+        *sent = Some(given);
         *lock(&followed.held) = held;
         Ok(())
     }
@@ -827,10 +874,10 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     .fetch_all(pool)
     .await?;
     let services: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "SELECT DISTINCT agent_id, provider, address
-         FROM active_sessions s JOIN agents a ON a.id = agent_id
+        "SELECT DISTINCT s.agent_id, provider, address
+         FROM active_sessions s JOIN agents a ON a.id = s.agent_id
              JOIN ai_connections c ON c.id = ai_connection_id
-         WHERE host_id = $1",
+         WHERE host_id = $1 AND c.agent_id IS NULL",
     )
     .bind(host)
     .fetch_all(pool)
@@ -840,6 +887,21 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         let service = Service::saved(provider, address)?;
         let all = destinations.entry(agent).or_default();
         all.push(service.destination()?);
+    }
+    // Also while signed out, because signing in needs them too.
+    let plans: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT a.id FROM ai_connections c JOIN agents a ON a.id = agent_id
+             JOIN hosts h ON h.id = host_id
+         WHERE host_id = $1 AND claude_plans",
+    )
+    .bind(host)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+    for agent in &plans {
+        let all = destinations.entry(*agent).or_default();
+        all.extend(claude::DESTINATIONS.map(String::from));
     }
     let describe = |row: Row| v1::Sandbox {
         id: row.id.to_string(),
@@ -859,6 +921,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         memory_mb: row.memory_mb.unsigned_abs(),
         agent: Some(v1::Agent {
             destinations: destinations.remove(&row.id).unwrap_or_default(),
+            claude: plans.contains(&row.id),
         }),
     };
     let mut describe = describe;

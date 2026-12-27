@@ -13,7 +13,8 @@ use swarm_protocol::{
     LARGEST_MESSAGE,
     streams::Stream,
     v1::{
-        Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
+        ClaudeCode, Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted,
+        sandbox_report::Status,
     },
 };
 use tokio::{
@@ -27,6 +28,7 @@ use crate::{
     agents::{self, Program},
     backend::{Backend, Condition, Failure, Found, Spec},
     budget::{Budget, Place},
+    claude::Claude,
     links::{Links, NOT_RUNNING, Running},
     meter::Meter,
     network::Network,
@@ -47,6 +49,7 @@ pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
 pub struct Keeper {
     network: Arc<Network>,
     links: Arc<Links>,
+    claude: Arc<Claude>,
     wanted: watch::Sender<Option<Sandboxes>>,
     reports: watch::Receiver<SandboxReports>,
     _work: JoinSet<()>,
@@ -71,6 +74,8 @@ impl Keeper {
         for (name, backend) in &backends {
             work.spawn(meter.clone().measure(name, backend.clone()));
         }
+        let claude = daemon.claude.clone();
+        work.spawn(claude.clone().keep());
         let keep = Work::new(
             backends,
             meter,
@@ -83,6 +88,7 @@ impl Keeper {
         Self {
             network,
             links,
+            claude,
             wanted,
             reports,
             _work: work,
@@ -91,6 +97,7 @@ impl Keeper {
 
     pub fn want(&self, list: Sandboxes) {
         self.network.set_policies(&list);
+        self.claude.want(&list);
         self.wanted.send_replace(Some(list));
     }
 
@@ -119,6 +126,11 @@ impl Keeper {
             }
             _ => Err(NOT_RUNNING.into()),
         }
+    }
+
+    /// Whether agents here can use Claude Code.
+    pub fn claude(&self) -> watch::Receiver<ClaudeCode> {
+        self.claude.state()
     }
 
     /// Changes after every look, even if it found nothing new.

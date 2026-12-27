@@ -3,7 +3,7 @@
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{agents::Agents, hosts::Hosts, stops::Because};
+use crate::{agents::Agents, claude::Usable, hosts::Hosts, stops::Because};
 
 pub const NO_CONNECTION: &str =
     "The AI connection of this session was disconnected. Choose another one to continue.";
@@ -33,6 +33,8 @@ pub struct Session {
     problem: Option<String>,
     /// Why the agent stopped or can't work, unless its owner stopped it, and how to go on.
     stopped_because: Option<String>,
+    /// Whether its owner can choose another AI connection to go on.
+    needs_connection: bool,
     /// Why it can never continue, if so.
     ended_because: Option<&'static str>,
     /// Its machine is, so nothing new arrives.
@@ -88,9 +90,12 @@ pub struct Row {
     pub sandbox_wanted: Option<String>,
     pub sandbox_reported: Option<String>,
     sandbox_problem: Option<String>,
+    plan_id: Option<Uuid>,
+    #[sqlx(flatten)]
+    plan: Usable,
 }
 
-pub const SESSION: &str = "SELECT s.*, host_id,
+pub const SESSION: &str = "SELECT s.*, a.host_id,
         EXISTS (SELECT 1 FROM runners r
             WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id) AS usable,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id) AS waiting,
@@ -99,10 +104,15 @@ pub const SESSION: &str = "SELECT s.*, host_id,
             WHERE q.session_id = s.id AND answer IS NULL) AS asking,
         EXISTS (SELECT 1 FROM session_entries e
             WHERE e.session_id = s.id AND source IS NOT NULL) AS begun,
+        u.id AS plan_id, coalesce(allowed, false) AS allowed,
+        coalesce(signed_in, false) AS signed_in,
+        coalesce(signing_out, false) AS signing_out, limited_until,
+        coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem
-    FROM sessions s LEFT JOIN agents a ON a.id = agent_id
-        LEFT JOIN sandboxes b ON b.id = sandbox_id";
+    FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id
+        LEFT JOIN sandboxes b ON b.id = sandbox_id
+        LEFT JOIN usable_plans u ON u.id = ai_connection_id";
 
 impl Row {
     pub fn ended_because(&self) -> Option<&'static str> {
@@ -121,6 +131,21 @@ impl Row {
         }
     }
 
+    /// Why its Claude plan can't be used right now, if it has one.
+    fn plan_problem(&self) -> Option<String> {
+        self.plan_id?;
+        let limit = || match self.working || self.helping || self.waiting {
+            true => None,
+            false => self.plan.limit(),
+        };
+        self.plan.problem().or_else(limit)
+    }
+
+    /// Its Claude plan, if that can't be used right now.
+    pub fn unusable_plan(&self) -> Option<Uuid> {
+        self.plan_problem().and(self.plan_id)
+    }
+
     /// Why the agent stopped, and how it goes on. While its machine is offline, that is the
     /// next thing to know, and it shows by itself. So does a new prompt that already waits.
     fn stopped_because(&self, online: bool) -> Option<String> {
@@ -132,6 +157,12 @@ impl Row {
         }
         if self.ai_connection_id.is_none() {
             return Some(NO_CONNECTION.into());
+        }
+        // A prompt may wait until this has passed.
+        if let Some(problem) = self.plan_problem()
+            && !(self.waiting && self.plan.refusal().is_none())
+        {
+            return Some(problem);
         }
         let (why, next) = match self.stopped_because? {
             Because::Access => (
@@ -183,6 +214,8 @@ impl Row {
             Some(_) => None,
         };
         let behind = row.is_behind(online, agents);
+        let plan_problem = row.plan_problem();
+        let needs_connection = row.ai_connection_id.is_none() || plan_problem.is_some();
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
             _ if ended_because.is_some() || !row.usable => State::Idle,
@@ -210,7 +243,7 @@ impl Row {
             }
             _ if failed(&row.sandbox_reported) => row.sandbox_problem,
             _ if failed(&row.agent_reported) => row.agent_problem,
-            _ => None,
+            _ => plan_problem,
         };
         Session {
             id: row.id,
@@ -229,6 +262,7 @@ impl Row {
             stopping: row.stopping && row.usable,
             problem,
             stopped_because,
+            needs_connection: ended_because.is_none() && needs_connection,
             ended_because,
             offline: !online && ended_because.is_none() && row.usable,
             behind: behind && row.usable,

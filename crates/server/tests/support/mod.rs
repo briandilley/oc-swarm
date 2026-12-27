@@ -187,6 +187,10 @@ impl Server {
         self.output.wait_for_line(containing).await
     }
 
+    pub fn log(&self) -> String {
+        self.output.text()
+    }
+
     pub async fn status(&self, path: &str) -> u16 {
         let response = reqwest::get(format!("{}{path}", self.url)).await.unwrap();
         response.status().as_u16()

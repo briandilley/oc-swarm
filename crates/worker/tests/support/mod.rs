@@ -5,6 +5,7 @@ use std::{
     fs::{self, File},
     path::PathBuf,
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -16,6 +17,7 @@ use swarm_protocol::{
 use swarm_worker::{
     agents::Program,
     backend::{Backend, Spec},
+    claude::{Claude, Source},
     docker::Docker,
     qemu::{Qemu, image},
 };
@@ -39,7 +41,12 @@ pub fn spec(image: &str) -> Spec {
 pub fn no_agents() -> Program {
     Program {
         folders: Vec::new(),
+        claude: no_claude(),
     }
+}
+
+pub fn no_claude() -> Arc<Claude> {
+    Claude::new(PathBuf::new(), Source::default())
 }
 
 /// Docker on behalf of a host that only this test uses.

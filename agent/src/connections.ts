@@ -20,6 +20,9 @@ const PLACEHOLDER = "kept-by-swarm"
 /** For models that OpenCode knows nothing about. */
 const CAUTIOUS = { context: 128_000, output: 16_000 }
 
+/** How Anthropic's keys and logins start. None should get here, but a program may show one. */
+const LOGIN = /sk-ant-[\w-]{8,}/g
+
 /** Services without keys accept any word, and removing that would damage ordinary texts. */
 const SHORTEST_SECRET = 8
 
@@ -46,7 +49,7 @@ export class Connections {
     const keys = [...this.all.values()].map(({ key }) => key).filter(({ length }) => length >= SHORTEST_SECRET)
     // The longest first, in case it starts with another one.
     for (const key of keys.sort((a, b) => b.length - a.length)) text = text.replaceAll(key, "[key removed]")
-    return text
+    return text.replace(LOGIN, "[login removed]")
   }
 
   readonly plugin: Plugin = {

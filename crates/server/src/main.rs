@@ -3,6 +3,7 @@ mod agents;
 mod ai;
 mod audit;
 mod certificate;
+mod claude;
 mod commands;
 mod database;
 mod devices;

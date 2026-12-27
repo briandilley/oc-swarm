@@ -43,6 +43,8 @@ actions! {
     HostUndrained "host.undrained" "Stopped draining a host"
     HostRevoked "host.revoked" "Revoked a host"
     OutageLimitChanged "host.outage_limit_changed" "Changed a host's outage limit"
+    ClaudePlansAllowed "host.claude_plans_allowed" "Let people use their Claude plans on a host"
+    ClaudePlansStopped "host.claude_plans_stopped" "Turned off Claude plans on a host"
     MachineDrained "machine.drained" "Started draining a machine"
     MachineUndrained "machine.undrained" "Stopped draining a machine"
     HostLimitsChanged "host.limits_changed" "Changed how much of a host sandboxes may take"

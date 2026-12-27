@@ -100,7 +100,7 @@ impl Vault {
             .bind(self.encrypt(&Secret::new(CHECK), CHECK)?)
             .execute(&mut *change)
             .await?;
-        sqlx::query("DELETE FROM ai_connections")
+        sqlx::query("DELETE FROM ai_connections WHERE api_key IS NOT NULL")
             .execute(&mut *change)
             .await?;
         Entry::new(Action::EncryptionKeyReplaced)

@@ -1,20 +1,27 @@
 //! Runs agent daemons. Each has a container like a sandbox, but its program is ours and
 //! it can also reach the sandboxes of the same person.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, pin::pin, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use swarm_protocol::{
     AGENT_PORT,
     streams::{self, Stream},
     v1::{
-        Connect, FilePart, HelperReply, HelperRequest, Run, WriteFile, helper_reply::Body,
+        Connect, End, FilePart, HelperReply, HelperRequest, Run, WriteFile, helper_reply::Body,
         helper_request,
     },
 };
-use tokio::time::{Instant, sleep};
+use tokio::{
+    fs::File,
+    io::{AsyncRead, AsyncReadExt},
+    time::{Instant, sleep},
+};
 
-use crate::links::Links;
+use crate::{
+    claude::{Checked, Claude},
+    links::Links,
+};
 
 /// Anything with a recent Node would do.
 pub const IMAGE: &str = "docker.io/library/node:24-alpine";
@@ -23,6 +30,11 @@ pub const SUFFIX: &str = ".sandbox";
 
 const FILE: &str = "agent-daemon.mjs";
 const PLACE: &str = "/home/agent/.swarm-daemon.mjs";
+/// Where the daemon expects Claude Code. The program comes last, because it looks for that.
+const CLAUDE_PACKAGE: &str = "/home/agent/.swarm-claude/sdk.mjs";
+const CLAUDE_PROGRAM: &str = "/home/agent/.swarm-claude/claude";
+/// Everything that a daemon starts belongs to this, so that nothing outlives it.
+const GROUP: &str = "daemon";
 const PART: usize = 256 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Includes the time a daemon takes to start.
@@ -32,6 +44,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(40);
 #[derive(Clone)]
 pub struct Program {
     pub folders: Vec<PathBuf>,
+    pub claude: Arc<Claude>,
 }
 
 impl Program {
@@ -59,25 +72,22 @@ pub async fn keep_running(links: Arc<Links>, id: String, program: Program) {
 }
 
 async fn run(links: &Arc<Links>, id: &str, program: &Program) -> anyhow::Result<i32> {
-    let ask = async |body| {
-        let mut stream = links.open(id).await.map_err(anyhow::Error::msg)?;
-        streams::write(&mut stream, &HelperRequest { body: Some(body) }).await?;
-        anyhow::Ok(stream)
-    };
+    // An earlier daemon may have ended without ending what it started.
+    end_all(links, id).await?;
     // Every time, because this worker may be newer than what is there.
     let contents = program.read().await?;
-    let path = PLACE.to_owned();
-    let mut stream = ask(helper_request::Body::WriteFile(WriteFile { path })).await?;
-    let mut parts = contents.chunks(PART).peekable();
-    while let Some(part) = parts.next() {
-        let contents = part.to_vec();
-        let last = parts.peek().is_none();
-        streams::write(&mut stream, &FilePart { contents, last }).await?;
-    }
-    if let Some(Body::Problem(problem)) = reply(&mut stream).await? {
-        anyhow::bail!(problem);
-    }
+    write(links, id, PLACE, contents.as_slice()).await?;
+    let mut daemon = pin!(run_daemon(links, id));
+    // Meanwhile, since only some sessions need it.
+    let ended = tokio::select! {
+        ended = &mut daemon => ended,
+        () = add_claude(links, id, &program.claude) => daemon.await,
+    };
+    end_all(links, id).await?;
+    ended
+}
 
+async fn run_daemon(links: &Arc<Links>, id: &str) -> anyhow::Result<i32> {
     let run = Run {
         command: ["node", PLACE].map(String::from).into(),
         folder: "/home/agent".into(),
@@ -88,9 +98,9 @@ async fn run(links: &Arc<Links>, id: &str, program: &Program) -> anyhow::Result<
         ]
         .into(),
         input: false,
-        group: String::new(),
+        group: GROUP.into(),
     };
-    let mut stream = ask(helper_request::Body::Run(run)).await?;
+    let mut stream = ask(links, id, helper_request::Body::Run(run)).await?;
     tracing::info!(agent = id, "started an agent daemon");
     loop {
         match reply(&mut stream).await? {
@@ -106,6 +116,98 @@ async fn run(links: &Arc<Links>, id: &str, program: &Program) -> anyhow::Result<
             _ => anyhow::bail!("unexpected answer from the helper"),
         }
     }
+}
+
+/// Puts Claude Code next to a daemon that needs it, and tries until that works.
+async fn add_claude(links: &Arc<Links>, id: &str, claude: &Claude) {
+    let files = claude.files_for(id).await;
+    let add = async || {
+        for (file, place) in [
+            (&files.package, CLAUDE_PACKAGE),
+            (&files.program, CLAUDE_PROGRAM),
+        ] {
+            if !has(links, id, file, place).await? {
+                write(links, id, place, File::open(&file.path).await?).await?;
+            }
+        }
+        let command = ["chmod", "755", CLAUDE_PROGRAM].map(String::from);
+        run_briefly(links, id, command.into()).await
+    };
+    while let Err(error) = add().await {
+        let reason = format!("{error:#}");
+        tracing::warn!(agent = id, reason, "can't add Claude Code, trying again");
+        sleep(RETRY_AFTER).await;
+    }
+}
+
+/// Whether a daemon's container has exactly this file.
+async fn has(links: &Arc<Links>, id: &str, file: &Checked, place: &str) -> anyhow::Result<bool> {
+    let sum = run_briefly(links, id, ["sha256sum", place].map(String::from).into()).await?;
+    Ok(sum.starts_with(&file.sum))
+}
+
+/// Returns what a small command says. It may fail.
+async fn run_briefly(links: &Arc<Links>, id: &str, command: Vec<String>) -> anyhow::Result<String> {
+    let run = Run {
+        command,
+        folder: "/home/agent".into(),
+        ..Default::default()
+    };
+    let mut stream = ask(links, id, helper_request::Body::Run(run)).await?;
+    let mut said = String::new();
+    loop {
+        match reply(&mut stream).await? {
+            Some(Body::Stdout(text)) => said.push_str(&String::from_utf8_lossy(&text)),
+            Some(Body::Stderr(_)) => {}
+            Some(Body::Exit(_)) => return Ok(said),
+            Some(Body::Problem(problem)) => anyhow::bail!(problem),
+            _ => anyhow::bail!("unexpected answer from the helper"),
+        }
+    }
+}
+
+/// Ends whatever a daemon started, such as Claude Code.
+async fn end_all(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
+    let end = End {
+        groups: vec![GROUP.into()],
+    };
+    let mut stream = ask(links, id, helper_request::Body::End(end)).await?;
+    match reply(&mut stream).await? {
+        Some(Body::Problem(problem)) => anyhow::bail!(problem),
+        _ => Ok(()),
+    }
+}
+
+async fn write(
+    links: &Arc<Links>,
+    id: &str,
+    place: &str,
+    mut from: impl AsyncRead + Unpin,
+) -> anyhow::Result<()> {
+    let path = place.to_owned();
+    let mut stream = ask(
+        links,
+        id,
+        helper_request::Body::WriteFile(WriteFile { path }),
+    )
+    .await?;
+    let mut last = false;
+    while !last {
+        let mut contents = Vec::with_capacity(PART);
+        let limit = PART as u64;
+        last = (&mut from).take(limit).read_to_end(&mut contents).await? < PART;
+        streams::write(&mut stream, &FilePart { contents, last }).await?;
+    }
+    if let Some(Body::Problem(problem)) = reply(&mut stream).await? {
+        anyhow::bail!(problem);
+    }
+    Ok(())
+}
+
+async fn ask(links: &Arc<Links>, id: &str, body: helper_request::Body) -> anyhow::Result<Stream> {
+    let mut stream = links.open(id).await.map_err(anyhow::Error::msg)?;
+    streams::write(&mut stream, &HelperRequest { body: Some(body) }).await?;
+    Ok(stream)
 }
 
 async fn reply(stream: &mut Stream) -> anyhow::Result<Option<Body>> {

@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod backend;
 mod budget;
+pub mod claude;
 pub mod docker;
 pub mod keeper;
 mod links;

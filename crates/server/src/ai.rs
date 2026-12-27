@@ -43,10 +43,11 @@ impl AiConnections {
         })
     }
 
+    /// Those with a key. Claude plans are in [`crate::claude`].
     pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<AiConnection>> {
         sqlx::query_as(
             "SELECT id, name, provider, address, created_at FROM ai_connections
-             WHERE owner_id = $1 ORDER BY lower(name)",
+             WHERE owner_id = $1 AND agent_id IS NULL ORDER BY lower(name)",
         )
         .bind(of.user_id)
         .fetch_all(&self.pool)
@@ -78,13 +79,15 @@ impl AiConnections {
     }
 
     pub async fn rename(&self, by: &SignedIn, id: Uuid, name: &Name) -> sqlx::Result<Saved> {
-        let renamed =
-            sqlx::query("UPDATE ai_connections SET name = $3 WHERE id = $1 AND owner_id = $2")
-                .bind(id)
-                .bind(by.user_id)
-                .bind(name.as_str())
-                .execute(&self.pool)
-                .await;
+        let renamed = sqlx::query(
+            "UPDATE ai_connections SET name = $3
+                 WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .bind(name.as_str())
+        .execute(&self.pool)
+        .await;
         if matches!(&renamed, Ok(done) if done.rows_affected() == 0) {
             return Ok(Saved::Missing);
         }
@@ -126,7 +129,7 @@ impl AiConnections {
     ) -> anyhow::Result<Vec<(Uuid, Service, Secret)>> {
         let found: Vec<(Uuid, String, Option<String>, Vec<u8>)> = sqlx::query_as(
             "SELECT id, provider, address, api_key FROM ai_connections
-             WHERE id = ANY($1) AND owner_id = $2",
+             WHERE id = ANY($1) AND owner_id = $2 AND api_key IS NOT NULL",
         )
         .bind(ids)
         .bind(owner)
@@ -144,7 +147,7 @@ impl AiConnections {
     /// those that ended, while an agent may still repeat them.
     pub async fn keys(&self, owner: Uuid) -> anyhow::Result<Vec<Secret>> {
         let found: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
-            "SELECT id, api_key FROM ai_connections WHERE owner_id = $1
+            "SELECT id, api_key FROM ai_connections WHERE owner_id = $1 AND api_key IS NOT NULL
              UNION SELECT id, api_key FROM ended_ai_keys WHERE owner_id = $1",
         )
         .bind(owner)

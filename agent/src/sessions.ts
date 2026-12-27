@@ -1,13 +1,14 @@
 // One person's sessions on this host.
 
 import type { OpenCode } from "@opencode/sdk/effect"
-import { AbsolutePath, Location, type Session, SessionMessage } from "@opencode/sdk/effect"
+import { AbsolutePath, Location, Model, type Session, SessionMessage } from "@opencode/sdk/effect"
 import { Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Changes, Starts } from "./changes"
+import { type Claude, PROVIDER as CLAUDE } from "./claude"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, toEntry } from "./entries"
 import type { Guidances } from "./guidance"
@@ -23,6 +24,8 @@ export type Prompt = {
   sandbox: string
   connection: string
   model: string
+  /** Whether it uses the person's own Claude plan instead of a connection with a key. */
+  plan: boolean
   /** Whether the server has nothing of this session yet. */
   first: boolean
 }
@@ -99,6 +102,7 @@ export class Sessions {
     folder: string,
     private readonly guidances: Guidances,
     private readonly interrupted: Interrupted,
+    private readonly claude: Claude,
     private readonly redact: (text: string) => string,
     private readonly say: (message: string) => void,
   ) {
@@ -195,6 +199,7 @@ export class Sessions {
   prompt = (id: string, prompt: Prompt): Effect.Effect<"taken" | "gone" | "later", unknown> =>
     Effect.gen({ self: this }, function* () {
       if (yield* this.interrupted.hasToWait(id)) return "later"
+      if (prompt.plan && !this.claude.isReady()) return "later"
       if (!(yield* this.find(sessionID(id)))) {
         if (!prompt.first) return "gone"
         if (!(yield* Effect.promise(() => this.starts.has(id)))) {
@@ -225,7 +230,9 @@ export class Sessions {
     Effect.gen({ self: this }, function* () {
       const { sessions, workspace } = this.opencode
       const session = sessionID(id)
-      const chosen = model(prompt.connection, prompt.model)
+      const chosen = prompt.plan
+        ? Model.Ref.make({ providerID: CLAUDE, id: Model.ID.make(prompt.model) })
+        : model(prompt.connection, prompt.model)
       const found = yield* this.find(session)
       // The agent has read it already. If that was interrupted, this must not start it again.
       if (found && (yield* this.hasRead(session, prompt.id))) {
@@ -269,19 +276,21 @@ export class Sessions {
         // Each session has a sandbox of its own.
         const own = sandboxOf(found?.location.workspaceID) ?? sandbox
         if (found && own) yield* this.end(root, own)
-        if (found) yield* this.forgetOutputs(root)
+        const tree = found ? yield* this.tree(root) : [root]
+        if (found) yield* this.forgetOutputs(tree)
         yield* Effect.promise(() => this.starts.forget(id))
         if (own) yield* Effect.promise(() => this.guidances.forget(own))
         // Last, because it says what else there is.
+        yield* Effect.promise(() => this.claude.forget(tree))
         if (found) yield* sessions.remove({ sessionID: root })
         if (own) yield* workspace.destroy({ workspaceID: workspaceID(own) })
       }),
     )
 
   /** OpenCode keeps these outside of the session, which only says where they are. */
-  private forgetOutputs = (root: Session.ID) =>
+  private forgetOutputs = (tree: Session.ID[]) =>
     Effect.gen({ self: this }, function* () {
-      for (const sessionID of yield* this.tree(root))
+      for (const sessionID of tree)
         yield* Stream.runForEach(this.opencode.experimental.session.log({ sessionID, follow: false }), (event) =>
           Effect.promise(async () => {
             if (!("data" in event)) return

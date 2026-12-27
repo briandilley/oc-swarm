@@ -14,6 +14,8 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::claude::sign_out_without_access;
+
 /// Why the swarm stopped an agent or a sandbox, if its owner didn't.
 #[derive(Clone, Copy, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -31,6 +33,7 @@ pub enum Because {
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
 /// agents that lost their machine or sandbox. Without this, an agent would go on asking its
 /// AI service while its daemon runs for another session.
+/// Also has their Claude logins deleted on hosts where no machine is left to them.
 /// Call this with every change that takes access away, then [`crate::hosts::Hosts::sync_all`].
 /// It also runs before a host gets its list, in case two changes just missed each other.
 pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> {
@@ -69,9 +72,9 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     )
     .bind(stopped)
     .bind(Because::Access)
-    .execute(change)
+    .execute(&mut *change)
     .await?;
-    Ok(())
+    sign_out_without_access(change).await
 }
 
 /// For a host that has stopped everything itself, or is about to.

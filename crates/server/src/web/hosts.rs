@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     access::{Access, Grant, Holder},
+    claude::ClaudePlans,
     hosts::{Host, Hosts, Machine, NetworkSettings, SandboxSettings, System},
     limits::{Limits, TakenView},
     name::Name,
@@ -149,10 +150,18 @@ struct HostChange {
     draining: Option<bool>,
     outage_limit_seconds: Option<i32>,
     limits: Option<Limits>,
+    ai_services: Option<AiServicesChange>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AiServicesChange {
+    claude_plans: Option<bool>,
 }
 
 async fn change(
     State(hosts): State<Hosts>,
+    State(claude): State<ClaudePlans>,
     Administrator(by): Administrator,
     Ids(id): Ids<Uuid>,
     Body(change): Body<HostChange>,
@@ -179,6 +188,11 @@ async fn change(
     }
     if let Some(limits) = change.limits {
         hosts.set_host_limits(&by, id, limits).await?;
+    }
+    if let Some(allowed) = change.ai_services.and_then(|change| change.claude_plans) {
+        // Goes on if the browser leaves.
+        let allowing = tokio::spawn(async move { claude.allow(&by, id, allowed).await });
+        allowing.await.map_err(anyhow::Error::from)??;
     }
     Ok(StatusCode::NO_CONTENT)
 }

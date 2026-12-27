@@ -7,6 +7,8 @@ import http from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
+import { Claude, type Plan } from "./claude"
+import { byHand } from "./claude-files"
 import { type Connection, Connections } from "./connections"
 import { Guidances } from "./guidance"
 import { Refused } from "./helper"
@@ -24,17 +26,22 @@ const ALIVE_EVERY = 5_000
 const TAKEN = { taken: 204, gone: 410, later: 425 }
 const LONGEST_BODY = 16 * 1024 * 1024
 
+// Signing in to a Claude plan is `claude auth login` from Claude Code itself, which a
+// person has to see and answer. This runs it where the agents here find the login.
+if (process.argv[2] === "claude") process.exit(await byHand(process.argv.slice(3), "inherit"))
+
 const connections = new Connections()
 const data = join(homedir(), ".swarm-daemon")
 const guidances = new Guidances(join(data, "guidance"))
 const interrupted = new Interrupted()
 const say = (message: string) => console.error(connections.redact(message))
+const claude = new Claude(say)
 
 const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
   events: { persist: true },
   models: { fetch: false },
-  plugins: [connections.plugin, guidances.plugin, interrupted.plugin],
+  plugins: [connections.plugin, claude.plugin, guidances.plugin, interrupted.plugin],
   workspaceProviders: { sandbox: sandboxes },
   // Nothing from a project may change how the daemon works. What it may tell agents
   // comes from the plugin above.
@@ -64,8 +71,12 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   const [, kind, id, more] = (request.url ?? "").split("/")
   const body = await read(request)
   if (kind === "connections") {
-    await Effect.runPromise(connections.set(body as Connection[]))
+    const { services, plan } = body as { services: Connection[]; plan: boolean }
+    await Effect.runPromise(connections.set(services))
+    await claude.allow(plan)
     response.writeHead(204).end()
+  } else if (kind === "plan" && id === "sign-out") {
+    response.writeHead((await claude.signOut()) ? TAKEN.taken : TAKEN.later).end()
   } else if (kind === "sessions" && id && more === "prompts") {
     const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))
     if (Exit.isFailure(exit)) say(`can't take a prompt: ${exit.cause}`)
@@ -107,7 +118,7 @@ const send = (response: http.ServerResponse, status: number, body: object) =>
 /** Answers with one line of JSON for each entry, until the server leaves. */
 async function follow(sessions: Sessions, after: Positions, response: http.ServerResponse) {
   response.writeHead(200, { "content-type": "application/x-ndjson" }).flushHeaders()
-  const write = (line: Line | { type: "alive" }) => response.write(`${toText(line)}\n`)
+  const write = (line: Line | Plan | { type: "alive" }) => response.write(`${toText(line)}\n`)
   const send = (line: Line) =>
     Effect.suspend(() => {
       if (write(line) || response.destroyed) return Effect.void
@@ -120,9 +131,11 @@ async function follow(sessions: Sessions, after: Positions, response: http.Serve
       })
     })
   const alive = setInterval(() => write({ type: "alive" }), ALIVE_EVERY)
+  const leave = claude.follow(write)
   const left = Effect.callback<void>((resume) => void response.on("close", () => resume(Effect.void)))
   const exit = await Effect.runPromiseExit(Effect.race(Effect.scoped(sessions.follow(after, send)), left))
   clearInterval(alive)
+  leave()
   if (Exit.isFailure(exit)) say(`can't follow sessions: ${exit.cause}`)
   response.end()
 }
@@ -140,7 +153,11 @@ async function read(request: http.IncomingMessage): Promise<unknown> {
 
 // Lives as long as the process.
 const started = await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe()))
-const sessions = new Sessions(started, join(data, "starts"), guidances, interrupted, connections.redact, say)
+// OpenCode loads plugins once a folder needs them. What this deletes may be older than that.
+Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).then((exit) => {
+  if (Exit.isFailure(exit)) say(`can't load plugins: ${exit.cause}`)
+})
+const sessions = new Sessions(started, join(data, "starts"), guidances, interrupted, claude, connections.redact, say)
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.
   say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)

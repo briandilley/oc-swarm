@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+// Stands in for the program of Claude Code in tests, and speaks its protocol as far as
+// OpenCode and Anthropic's package use it. It never connects to Anthropic. The worker
+// installs it in the same way as the real one.
+//
+// What a prompt says decides what happens. See `answer`.
+
+import { randomUUID } from "node:crypto"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import http from "node:http"
+import { join } from "node:path"
+import { createInterface } from "node:readline"
+
+const VERSION = "2.1.301"
+/** Tests look for this everywhere it doesn't belong. */
+const LOGIN = "sk-ant-oat01-stand-in-login-that-must-stay-in-its-folder"
+const MODELS = [
+  { value: "default", displayName: "Default (recommended)" },
+  { value: "opus", displayName: "Opus", supportedEffortLevels: ["low", "high"] },
+  { value: "sonnet", displayName: "Sonnet", supportedEffortLevels: ["low", "high"] },
+]
+
+const config = process.env.CLAUDE_CONFIG_DIR
+if (!config) throw new Error("CLAUDE_CONFIG_DIR is missing")
+const credentials = join(config, ".credentials.json")
+/** Makes it never answer, like one that is too slow. */
+const slow = join(config, "slow")
+/** Makes it end at once. */
+const broken = join(config, "broken")
+
+const args = process.argv.slice(2)
+if (args[0] === "auth") {
+  if (args[1] === "login") writeFileSync(credentials, JSON.stringify({ login: LOGIN, paid: args[2] === "--console" }), { mode: 0o600 })
+  if (args[1] === "logout") rmSync(credentials, { force: true })
+  console.log(existsSync(credentials) ? "Signed in." : "Signed out.")
+  process.exit(0)
+}
+if (existsSync(broken)) process.exit(1)
+for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "PORT"])
+  if (process.env[name]) throw new Error(`${name} doesn't belong here`)
+if (process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC !== "1") throw new Error("optional traffic is on")
+
+const option = (name) => {
+  const found = args.find((one) => one.startsWith(`${name}=`))
+  return found ? found.slice(name.length + 1) : args.includes(name) ? args[args.indexOf(name) + 1] : undefined
+}
+if (option("--tools") !== "" || option("--permission-mode") !== "dontAsk") throw new Error("its own tools are on")
+
+const login = () => (existsSync(credentials) ? JSON.parse(readFileSync(credentials, "utf8")) : undefined)
+const account = () => {
+  const found = login()
+  if (!found) return { tokenSource: "none", apiProvider: "firstParty" }
+  if (found.paid) return { tokenSource: "none", apiKeySource: "/login managed key", apiProvider: "firstParty" }
+  return { tokenSource: "claude.ai", subscriptionType: "max", email: "alex@example.com", apiProvider: "firstParty" }
+}
+
+const session = option("--resume") ?? option("--session-id") ?? randomUUID()
+const keeps = !args.includes("--no-session-persistence")
+const folder = join(config, "projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"))
+const copy = join(folder, `${session}.jsonl`)
+if (option("--resume") && !existsSync(copy)) throw new Error(`No conversation found with session ID: ${session}`)
+const written = () =>
+  existsSync(copy) ? readFileSync(copy, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []
+let last = written().at(-1)?.uuid ?? null
+const heard = written().filter((one) => one.type === "user").map((one) => textOf(one.message.content))
+
+function write(type, uuid, message) {
+  if (!keeps) return
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const line = {
+    parentUuid: last,
+    isSidechain: false,
+    type,
+    uuid,
+    message,
+    sessionId: session,
+    timestamp: new Date().toISOString(),
+    cwd: process.cwd(),
+    userType: "external",
+    version: VERSION,
+  }
+  appendFileSync(copy, `${JSON.stringify(line)}\n`, { mode: 0o600 })
+  last = uuid
+}
+
+function textOf(content) {
+  if (typeof content === "string") return content
+  return content.filter((part) => part.type === "text").at(-1)?.text ?? ""
+}
+
+const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
+const tell = (message) => send({ ...message, session_id: session, uuid: message.uuid ?? randomUUID() })
+
+const waiting = new Map()
+const ask = (request) =>
+  new Promise((resolve) => {
+    const id = randomUUID()
+    waiting.set(id, resolve)
+    send({ type: "control_request", request_id: id, request })
+  })
+const mcp = async (method, params) => {
+  const message = { jsonrpc: "2.0", id: randomUUID(), method, params }
+  const answer = await ask({ subtype: "mcp_message", server_name: "opencode", message })
+  return answer.mcp_response.result
+}
+
+let hooks = {}
+let hasTools = false
+let connected = false
+let model = option("--model") ?? "opus"
+let turn = 0
+let stopWaiting = () => {}
+
+const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+
+/** One reply of the model. */
+function reply(content, stop) {
+  const id = `msg_${randomUUID()}`
+  const event = (event) => tell({ type: "stream_event", parent_tool_use_id: null, event })
+  event({ type: "message_start", message: { id, type: "message", role: "assistant", model, content: [], usage } })
+  const uuid = randomUUID()
+  content.forEach((block, index) => {
+    event({ type: "content_block_start", index, content_block: block.type === "text" ? { type: "text", text: "" } : { ...block, input: {} } })
+    if (block.type === "text") event({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } })
+  })
+  const message = { id, type: "message", role: "assistant", model, content, stop_reason: stop, usage }
+  tell({ type: "assistant", uuid, parent_tool_use_id: null, message })
+  write("assistant", uuid, message)
+  content.forEach((_, index) => event({ type: "content_block_stop", index }))
+  event({ type: "message_delta", delta: { stop_reason: stop }, usage })
+  event({ type: "message_stop" })
+}
+
+const end = (more) =>
+  tell({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    duration_ms: 1,
+    duration_api_ms: 1,
+    num_turns: 1,
+    result: "",
+    stop_reason: "end_turn",
+    total_cost_usd: 0,
+    usage,
+    modelUsage: {},
+    permission_denials: [],
+    ...more,
+  })
+
+function fail(error, text, status) {
+  tell({
+    type: "assistant",
+    parent_tool_use_id: null,
+    error,
+    message: { id: randomUUID(), type: "message", role: "assistant", model: "<synthetic>", content: [{ type: "text", text }], usage },
+  })
+  end({ is_error: true, result: text, api_error_status: status })
+}
+
+async function useTool(name, input) {
+  const full = `mcp__opencode__${name}`
+  const id = `toolu_${randomUUID().replaceAll("-", "")}`
+  reply([{ type: "tool_use", id, name: full, input }], "tool_use")
+  const hook = (event, more) => {
+    const [callback] = hooks[event][0].hookCallbackIds
+    const input = { hook_event_name: event, tool_name: full, tool_use_id: id, session_id: session, ...more }
+    return ask({ subtype: "hook_callback", callback_id: callback, tool_use_id: id, input })
+  }
+  await hook("PreToolUse", { tool_input: input })
+  const result = await mcp("tools/call", { name, arguments: input })
+  await hook("PostToolUse", { tool_input: input, tool_response: result.content })
+  const message = { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: result.content, is_error: result.isError }] }
+  const uuid = randomUUID()
+  tell({ type: "user", uuid, parent_tool_use_id: null, message })
+  write("user", uuid, message)
+  return result.content.map((part) => part.text ?? "").join("\n")
+}
+
+/** What the proxy says about a destination. */
+const reach = (host) =>
+  new Promise((resolve) => {
+    const proxy = new URL(process.env.https_proxy ?? process.env.HTTPS_PROXY)
+    http
+      .request({ host: proxy.hostname, port: proxy.port, method: "CONNECT", path: `${host}:443` })
+      .on("connect", (answer, socket) => {
+        socket.destroy()
+        resolve(answer.statusCode)
+      })
+      .on("error", (error) => resolve(String(error)))
+      .end()
+  })
+
+async function answer(text) {
+  const own = ++turn
+  const isOver = () => own !== turn
+  if (hasTools && !connected) {
+    await mcp("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude", version: VERSION } })
+    await ask({ subtype: "mcp_message", server_name: "opencode", message: { jsonrpc: "2.0", method: "notifications/initialized" } })
+    const { tools } = await mcp("tools/list", {})
+    if (!tools.length) throw new Error("no tools")
+    connected = true
+  }
+  if (isOver()) return
+  tell({
+    type: "system",
+    subtype: "init",
+    claude_code_version: VERSION,
+    cwd: process.cwd(),
+    model,
+    tools: [],
+    mcp_servers: hasTools ? [{ name: "opencode", status: "connected" }] : [],
+    permissionMode: "dontAsk",
+    slash_commands: [],
+    output_style: "default",
+  })
+  const say = (text) => {
+    reply([{ type: "text", text }], "end_turn")
+    end({ result: text })
+  }
+  // OpenCode asks for a title in between, which quotes the prompt.
+  if (!keeps) return say("Work with a plan")
+  if (!login()) return fail("authentication_failed", "Not logged in · Please run /login", 401)
+  // OpenCode puts more above it for subagents, and earlier prompts that got no answer.
+  const line = text.trim().split("\n").at(-1)
+  const [, command = "", rest = ""] = /^claude: ([A-Z]+) ?(.*)/.exec(line) ?? []
+  switch (command) {
+    case "TOOL": {
+      const [, name, input] = /^(\w+) (.*)/.exec(rest)
+      const result = await useTool(name, JSON.parse(input))
+      return isOver() ? undefined : say(`The tool said: ${result}`)
+    }
+    case "WAIT":
+      return new Promise((resolve) => (stopWaiting = resolve))
+    case "LIMIT": {
+      const resetsAt = Math.floor(Date.now() / 1000) + Number(rest)
+      tell({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt, rateLimitType: "five_hour" } })
+      return fail("rate_limit", "You've hit your limit", 429)
+    }
+    case "REFUSE":
+      return fail("authentication_failed", `Invalid login ${LOGIN} · Please run /login`, 401)
+    case "REACH":
+      return say(`${rest}: ${await reach(rest)}`)
+    case "RECALL":
+      return say(`Earlier: ${heard.slice(0, -1).join(" | ")}`)
+  }
+  say(`Claude ${model} heard: ${text}`)
+}
+
+const problem = (error) => {
+  console.error(error)
+  process.exit(1)
+}
+
+createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    const message = JSON.parse(line)
+    if (message.type === "control_response") {
+      const { request_id: id, response, error } = message.response
+      if (error) problem(error)
+      waiting.get(id)?.(response)
+      waiting.delete(id)
+    } else if (message.type === "control_request") {
+      const { request, request_id } = message
+      const respond = (response) => send({ type: "control_response", response: { subtype: "success", request_id, response } })
+      switch (request.subtype) {
+        case "initialize":
+          hooks = request.hooks ?? {}
+          hasTools = (request.sdkMcpServers ?? []).includes("opencode")
+          if (existsSync(slow)) return
+          return respond({ claude_code_version: VERSION, account: account(), models: MODELS, commands: [], agents: [], output_style: "default", available_output_styles: [] })
+        case "set_model":
+          model = request.model
+          return respond({})
+        case "get_context_usage":
+          return respond({ rawMaxTokens: 200_000, maxTokens: 200_000, totalTokens: 0 })
+        case "apply_flag_settings":
+          return respond({})
+        case "interrupt": {
+          const wasBusy = turn > 0 && busy
+          turn += 1
+          busy = false
+          stopWaiting()
+          respond({})
+          if (wasBusy) end({ subtype: "error_during_execution", is_error: true, errors: [], result: undefined })
+          return
+        }
+      }
+      problem(new Error(`unknown request: ${request.subtype}`))
+    } else if (message.type === "user") {
+      const text = textOf(message.message.content)
+      heard.push(text)
+      write("user", message.uuid ?? randomUUID(), message.message)
+      if (busy) return
+      busy = true
+      const own = turn + 1
+      answer(text).then(() => {
+        if (turn === own) busy = false
+      }, problem)
+    }
+  })
+  .on("close", () => process.exit(0))
+let busy = false

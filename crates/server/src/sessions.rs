@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::{Agents, Changes, KeyHolder},
+    claude,
     follower::Follower,
     history::{drop_prompts, lock_session},
     hosts::lock_host_of_machine,
@@ -27,7 +28,7 @@ use crate::{
 };
 
 /// What an agent daemon may use.
-const AGENT: Need = Need {
+pub const AGENT: Need = Need {
     cpu_millis: 1000,
     memory_mb: 1024,
     new: false,
@@ -243,6 +244,9 @@ impl Sessions {
         if connection.is_none() {
             return Ok(Err(Denied::Missing));
         }
+        if let Some(reason) = claude::why_not(&mut change, new.ai_connection, host).await? {
+            return Ok(Err(Denied::Unavailable(reason)));
+        }
         let agent = needs_agent(&mut change, host, by.user_id).await?;
         let name = Name::fixed("Session sandbox");
         let created = self
@@ -350,15 +354,18 @@ impl Sessions {
             return Ok(Err(denied));
         }
         // Disconnecting it holds this row too, so nothing starts after that.
-        let connected: Option<bool> = sqlx::query_scalar(
-            "SELECT ai_connection_id IS NOT NULL FROM sessions WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(&mut *change)
-        .await?;
+        let connected: Option<Option<Uuid>> =
+            sqlx::query_scalar("SELECT ai_connection_id FROM sessions WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *change)
+                .await?;
         match connected {
-            Some(true) => {}
-            Some(false) => return Ok(Denied::unavailable(NO_CONNECTION)),
+            Some(Some(connection)) => {
+                if let Some(reason) = claude::why_not(&mut change, connection, host).await? {
+                    return Ok(Err(Denied::Unavailable(reason)));
+                }
+            }
+            Some(None) => return Ok(Denied::unavailable(NO_CONNECTION)),
             None => return Ok(Err(Denied::Missing)),
         }
         // The agent needs it for a new prompt as well.
@@ -445,8 +452,8 @@ impl Sessions {
     }
 
     /// Has a session go on with another of the person's own AI connections, after the last
-    /// one was disconnected. The agent keeps its conversation and its sandbox, and waits for
-    /// a prompt.
+    /// one was disconnected or if it is a Claude plan that can't be used. The agent keeps
+    /// its conversation and its sandbox, and waits for a prompt.
     pub async fn choose_connection(
         &self,
         by: &SignedIn,
@@ -454,9 +461,10 @@ impl Sessions {
         connection: Uuid,
         model: &str,
     ) -> sqlx::Result<Result<(), Denied>> {
-        if let Err(denied) = self.find_open(by, id).await? {
-            return Ok(Err(denied));
-        }
+        let row = match self.find_open(by, id).await? {
+            Ok(row) => row,
+            Err(denied) => return Ok(Err(denied)),
+        };
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
         let theirs =
@@ -468,14 +476,21 @@ impl Sessions {
         if theirs.is_none() {
             return Ok(Err(Denied::Missing));
         }
+        if let Some(host) = row.host_id
+            && let Some(reason) = claude::why_not(&mut change, connection, host).await?
+        {
+            return Ok(Err(Denied::Unavailable(reason)));
+        }
         let changed = sqlx::query(
             "UPDATE sessions SET ai_connection_id = $3, model = $4
-             WHERE id = $1 AND owner_id = $2 AND ai_connection_id IS NULL",
+             WHERE id = $1 AND owner_id = $2
+                 AND (ai_connection_id IS NULL OR ai_connection_id = $5)",
         )
         .bind(id)
         .bind(by.user_id)
         .bind(connection)
         .bind(model)
+        .bind(row.unusable_plan())
         .execute(&mut *change)
         .await?;
         if changed.rows_affected() == 0 {
@@ -505,34 +520,18 @@ impl Sessions {
         .execute(&mut *change)
         .await?;
         // Before the sessions, so that none starts with it in the meantime.
-        let found =
-            sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 FOR UPDATE")
-                .bind(connection)
-                .bind(by.user_id)
-                .fetch_optional(&mut *change)
-                .await?;
+        let found = sqlx::query(
+            "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL
+                 FOR UPDATE",
+        )
+        .bind(connection)
+        .bind(by.user_id)
+        .fetch_optional(&mut *change)
+        .await?;
         if found.is_none() {
             return Ok(None);
         }
-        // All of them, because deleting it changes all. Only then look at their prompts, or
-        // one that arrives right now would be missed.
-        sqlx::query("SELECT 1 FROM sessions WHERE ai_connection_id = $1 ORDER BY id FOR UPDATE")
-            .bind(connection)
-            .execute(&mut *change)
-            .await?;
-        let using: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM sessions s WHERE ai_connection_id = $1
-                 AND (id IN (SELECT id FROM active_sessions UNION SELECT id FROM open_sessions)
-                     OR clone = 'waiting'
-                     OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
-        )
-        .bind(connection)
-        .fetch_all(&mut *change)
-        .await?;
-        let mut dropped = Vec::new();
-        for id in using {
-            dropped.push((id, stop_in(&mut change, id, DISCONNECTED, &keys).await?));
-        }
+        let dropped = stop_using(&mut change, connection, DISCONNECTED, &keys).await?;
         // All of the person's daemons, because a session that used it may be deleted already.
         let holders: Vec<KeyHolder> = sqlx::query_as(
             "SELECT a.id AS agent, host_id AS host, coalesce((
@@ -548,9 +547,9 @@ impl Sessions {
         .await?;
         sqlx::query(
             "INSERT INTO ended_ai_keys (id, agent_id, owner_id, api_key)
-             SELECT DISTINCT c.id, agent_id, c.owner_id, api_key
+             SELECT DISTINCT c.id, s.agent_id, c.owner_id, api_key
              FROM ai_connections c JOIN sessions s ON s.ai_connection_id = c.id
-             WHERE c.id = $1 AND stopping AND agent_id IS NOT NULL",
+             WHERE c.id = $1 AND stopping AND s.agent_id IS NOT NULL",
         )
         .bind(connection)
         .execute(&mut *change)
@@ -609,10 +608,15 @@ impl Sessions {
             return Ok(false);
         };
         if let Some(agent) = agent {
-            // Its host deletes a daemon that has no other sessions, with all of its files.
+            // Its host deletes a daemon that nothing else needs, with all of its files.
             let last = sqlx::query(
                 "DELETE FROM agents WHERE id = $1
-                     AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)",
+                     AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
+                     -- Unless it certainly has no login, and nobody signs in right now.
+                     AND NOT EXISTS (
+                         SELECT 1 FROM ai_connections JOIN claude_plans USING (id)
+                         WHERE agent_id = $1 AND (login IS DISTINCT FROM false
+                             OR signing_in_until > now()))",
             )
             .bind(agent)
             .execute(&mut *change)
@@ -741,7 +745,7 @@ impl Sessions {
 }
 
 /// What the person's agent daemon takes on this host, unless it runs already.
-async fn needs_agent(
+pub async fn needs_agent(
     change: &mut sqlx::PgConnection,
     host: Uuid,
     owner: Uuid,
@@ -755,6 +759,36 @@ async fn needs_agent(
     .fetch_optional(change)
     .await?;
     Ok(runs.is_none().then_some(AGENT))
+}
+
+/// Ends all work that uses an AI connection, which has to be locked. `not_cloned` is as in
+/// [`stop_in`]. Returns what to show on open pages of each session.
+pub async fn stop_using(
+    change: &mut sqlx::PgConnection,
+    connection: Uuid,
+    not_cloned: &str,
+    keys: &Keys,
+) -> sqlx::Result<Vec<(Uuid, Vec<Update>)>> {
+    // All of them, because deleting it changes all. Only then look at their prompts, or one
+    // that arrives right now would be missed.
+    sqlx::query("SELECT 1 FROM sessions WHERE ai_connection_id = $1 ORDER BY id FOR UPDATE")
+        .bind(connection)
+        .execute(&mut *change)
+        .await?;
+    let using: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM sessions s WHERE ai_connection_id = $1
+             AND (id IN (SELECT id FROM active_sessions UNION SELECT id FROM open_sessions)
+                 OR clone = 'waiting'
+                 OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
+    )
+    .bind(connection)
+    .fetch_all(&mut *change)
+    .await?;
+    let mut dropped = Vec::new();
+    for id in using {
+        dropped.push((id, stop_in(change, id, not_cloned, keys).await?));
+    }
+    Ok(dropped)
 }
 
 /// Ends the work in a session that is locked. `not_cloned` tells its owner why there is no

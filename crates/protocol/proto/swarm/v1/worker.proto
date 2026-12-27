@@ -25,6 +25,7 @@ message WorkerMessage {
     SandboxReports sandbox_reports = 3;
     bytes tunnel = 4;
     Backends backends = 5;
+    ClaudeCode claude_code = 6;
   }
 }
 
@@ -138,6 +139,9 @@ message Sandboxes {
   repeated Machine machines = 2;
   // For all machines together.
   Limits limits = 3;
+  // Whether people may use their own Claude plan here. The worker then downloads
+  // Claude Code from Anthropic.
+  bool claude = 4;
 }
 
 message Machine {
@@ -190,6 +194,15 @@ message Sandbox {
 message Agent {
   // The AI services that it may reach, like in Network.
   repeated string destinations = 1;
+  // Whether its owner uses their Claude plan, so that it needs Claude Code.
+  bool claude = 2;
+}
+
+// Whether agents can use Claude Code. Sent after it changes.
+message ClaudeCode {
+  bool ready = 1;
+  // Why it can't be downloaded, in words that tell an administrator what to do.
+  string problem = 2;
 }
 
 // The state of every sandbox on the server's list. Sent whenever it changes and

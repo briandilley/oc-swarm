@@ -28,6 +28,7 @@ use tokio::{
 
 use crate::{
     agents::Agents,
+    claude::ClaudePlans,
     hosts::{Admission, Hosts},
     repositories::Clones,
     sandboxes::Sandboxes,
@@ -42,6 +43,7 @@ pub async fn connect(
     State(hosts): State<Hosts>,
     State(sandboxes): State<Sandboxes>,
     State(agents): State<Agents>,
+    State(claude): State<ClaudePlans>,
     State(clones): State<Clones>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -49,7 +51,7 @@ pub async fn connect(
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, sandboxes, agents, clones).await {
+            if let Err(error) = serve(socket, hosts, sandboxes, agents, claude, clones).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -60,6 +62,7 @@ async fn serve(
     hosts: Hosts,
     sandboxes: Sandboxes,
     agents: Agents,
+    claude: ClaudePlans,
     clones: Clones,
 ) -> anyhow::Result<()> {
     let mut nonce = [0; 32];
@@ -154,6 +157,7 @@ async fn serve(
                     agents.look(id).await?;
                 }
                 Some(worker_message::Body::Backends(all)) => hosts.offer(id, &all.backends).await?,
+                Some(worker_message::Body::ClaudeCode(told)) => claude.report(id, &told).await?,
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),

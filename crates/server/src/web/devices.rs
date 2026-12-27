@@ -20,6 +20,7 @@ use super::{
 use crate::{
     access::Access,
     ai::AiConnections,
+    claude::{self, ClaudePlans},
     devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
     hosts::Hosts,
     identity::{Identity, SignedIn},
@@ -192,18 +193,29 @@ async fn sign_out(State(identity): State<Identity>, by: SignedIn) -> Result<Stat
 struct Choice {
     id: Uuid,
     name: String,
+    /// The only machines where it works. Missing if that is everywhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machines: Option<Vec<Uuid>>,
 }
 
 async fn ai_connections(
     State(connections): State<AiConnections>,
+    State(claude): State<ClaudePlans>,
     by: SignedIn,
 ) -> Result<Json<Vec<Choice>>, Problem> {
+    let plans = claude.list(&by).await?.into_iter();
+    let plans = plans.filter(|plan| plan.usable).map(|plan| Choice {
+        id: plan.id,
+        name: claude::NAME.into(),
+        machines: Some(plan.machine_ids()),
+    });
     let all = connections.list(&by).await?.into_iter();
     let choices = all.map(|one| Choice {
         id: one.id,
         name: one.name,
+        machines: None,
     });
-    Ok(Json(choices.collect()))
+    Ok(Json(choices.chain(plans).collect()))
 }
 
 #[derive(Deserialize)]

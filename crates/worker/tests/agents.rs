@@ -2,26 +2,52 @@
 
 mod support;
 
-use std::{collections::HashMap, fs, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
+use sha2::{Digest, Sha256};
 use support::{TestDocker, spec};
 use swarm_protocol::v1::{Agent, Machine, Sandbox, Sandboxes, sandbox::Wanted};
 use swarm_worker::{
-    agents::Program, backend::Backend, docker::Docker, keeper::Keeper, network::Network,
+    agents::Program,
+    backend::Backend,
+    claude::{Claude, Source},
+    docker::Docker,
+    keeper::Keeper,
+    network::Network,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
     sync::watch,
     time::{Instant, sleep, timeout},
 };
 
 /// Tells what the proxy answers to a request for the destination in the path.
 const PROGRAM: &str = r#"
+import { execFile, spawn } from "node:child_process"
+import { existsSync, statSync } from "node:fs"
 import http from "node:http"
 const started = Date.now()
 http.createServer((request, response) => {
   if (request.url === "/started") return response.end(String(started))
   if (request.url === "/crash") process.exit(3)
+  // Like Claude Code would be if the daemon ended without ending it.
+  if (request.url === "/leave")
+    spawn("sleep", ["4321"], { detached: true, stdio: "ignore" }).on("spawn", () => response.end("left"))
+  if (request.url === "/claude")
+    return execFile("/home/agent/.swarm-claude/claude", (error, text) => {
+      const size = existsSync("/home/agent/.swarm-claude/sdk.mjs") && statSync("/home/agent/.swarm-claude/sdk.mjs").size
+      response.end(error ? "missing" : `${text}${size > 1e6}`)
+    })
+  if (["/leave", "/claude"].includes(request.url)) return
   const proxy = new URL(process.env.http_proxy)
   const path = request.url.slice(1)
   http.request({ host: proxy.hostname, port: proxy.port, method: "CONNECT", path })
@@ -45,6 +71,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     let (_lock, unlocked) = watch::channel(false);
     let program = Program {
         folders: vec![folder.path().into()],
+        claude: support::no_claude(),
     };
     let keeper = Keeper::start(backends, Network::new(100), unlocked, program);
 
@@ -65,6 +92,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     };
     let service = Agent {
         destinations: vec!["127.0.0.1".into()],
+        claude: false,
     };
     let agent = sandbox("riley", Some(service.clone()));
     let own = sandbox("riley", None);
@@ -77,7 +105,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
             id: "linux".into(),
             ..Default::default()
         }],
-        limits: None,
+        ..Default::default()
     });
 
     // Starting takes a while.
@@ -141,4 +169,129 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     let after = get("started").await;
     assert_ne!(before, after);
     assert!(!after.contains("Error"), "{after}");
+}
+
+const CLAUDE: &str = "#!/bin/sh\necho stand-in\n";
+
+/// Offers the program, and counts how often it was fetched.
+async fn offer_claude() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/claude", listener.local_addr().unwrap());
+    let fetched = Arc::new(AtomicUsize::new(0));
+    let count = fetched.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, Ordering::Relaxed);
+            let _ = client.read(&mut [0; 4096]).await;
+            let length = CLAUDE.len();
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{CLAUDE}"
+            );
+            let _ = client.write_all(answer.as_bytes()).await;
+        }
+    });
+    (address, fetched)
+}
+
+#[tokio::test]
+async fn claude_code_comes_only_when_allowed_and_nothing_of_it_stays_behind() {
+    let docker = TestDocker::new();
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("agent-daemon.mjs"), PROGRAM).unwrap();
+    let (address, fetched) = offer_claude().await;
+    let sum = Sha256::digest(CLAUDE);
+    let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+
+    // A file that isn't the expected one is never used.
+    let source = |sum: &str| Source::default().or_stand_in(Some(format!("{address} {sum}")));
+    let files = folder.path().join("claude-code");
+    let wrong = Claude::new(files.clone(), source(&"0".repeat(64)));
+    let allowed = Sandboxes {
+        claude: true,
+        ..Default::default()
+    };
+    wrong.want(&allowed);
+    let mut state = wrong.state();
+    let keeping = tokio::spawn(wrong.keep());
+    let told = timeout(Duration::from_secs(60), state.changed()).await;
+    told.unwrap().unwrap();
+    let state = state.borrow().clone();
+    assert!(!state.ready);
+    assert!(
+        state.problem.contains("isn't the expected file"),
+        "{state:?}"
+    );
+    keeping.abort();
+    let fetched_before = fetched.load(Ordering::Relaxed);
+
+    let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
+    let backend = Docker::new(&docker.host, vec![helpers.into()]);
+    let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let program = Program {
+        folders: vec![folder.path().into()],
+        claude: Claude::new(files, source(&sum)),
+    };
+    let keeper = Keeper::start(backends, Network::new(100), unlocked, program);
+    let id = spec(support::IMAGE).id;
+    let want = |allowed: bool| {
+        keeper.want(Sandboxes {
+            sandboxes: vec![Sandbox {
+                id: id.clone(),
+                owner_id: "riley".into(),
+                wanted: Wanted::Running.into(),
+                backend: "docker".into(),
+                cpu_millis: 500,
+                memory_mb: 256,
+                agent: Some(Agent {
+                    claude: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            claude: allowed,
+            ..Default::default()
+        });
+    };
+    want(false);
+    let get = async |path: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut stream = loop {
+            match keeper.open_agent(&id, "riley").await {
+                Ok(stream) => break stream,
+                Err(problem) if Instant::now() > deadline => panic!("{problem}"),
+                Err(_) => sleep(Duration::from_millis(200)).await,
+            }
+        };
+        let request = format!("GET /{path} HTTP/1.1\r\nHost: agent\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut answer = String::new();
+        let read = stream.read_to_string(&mut answer);
+        let _ = timeout(Duration::from_secs(30), read).await.unwrap();
+        let body = answer.split_once("\r\n\r\n").map(|(_, body)| body);
+        body.unwrap_or_default().to_owned()
+    };
+    // The daemon runs without it.
+    assert_eq!(get("claude").await, "missing");
+    assert_eq!(fetched.load(Ordering::Relaxed), fetched_before);
+
+    want(true);
+    let arrives = async || {
+        while get("claude").await != "stand-in\ntrue" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), arrives()).await.unwrap();
+    assert!(keeper.claude().borrow().ready);
+    assert_eq!(fetched.load(Ordering::Relaxed), fetched_before + 1);
+
+    let left = async || docker.inside(&id, "ps | grep '[s]leep 4321' | wc -l").await;
+    assert_eq!(get("leave").await, "left");
+    assert_ne!(left().await.trim(), "0");
+    let before = get("started").await;
+    get("crash").await;
+    assert_ne!(before, get("started").await);
+    assert_eq!(left().await.trim(), "0");
 }

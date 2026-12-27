@@ -23,6 +23,7 @@ use swarm_protocol::{address, fingerprint, v1};
 use swarm_worker::{
     agents::Program,
     backend::{Backend, Programs, Readiness},
+    claude::{Claude, Source},
     docker::Docker,
     keeper::{Backends, Keeper, clear_out},
     network::Network,
@@ -217,13 +218,20 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     let network = Network::new(open_files::raise_limit() / 4);
     #[cfg(debug_assertions)]
     let network = stand_ins(network);
+    let source = Source::default();
+    #[cfg(debug_assertions)]
+    let source = source.or_stand_in(std::env::var("SWARM_TEST_CLAUDE").ok());
+    let claude = Claude::new(folder.join("claude-code"), source);
     let backends_of = |host: &str| backends(host, folder);
     let backends = backends_of(host)?;
     let keeper = Arc::new(Keeper::start(
         backends.clone(),
         network,
         lock.watch(),
-        Program { folders: folders() },
+        Program {
+            folders: folders(),
+            claude,
+        },
     ));
     let mut cleaning = JoinSet::new();
     for earlier in &state.settings.earlier_host_ids {

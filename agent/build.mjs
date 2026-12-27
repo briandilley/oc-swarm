@@ -12,7 +12,7 @@ await build({
   // Some packages only bundle well in their newer form.
   mainFields: ["module", "main"],
   loader: { ".proto": "text", ".node": "copy" },
-  alias: { "@anthropic-ai/claude-agent-sdk": "./src/none.ts" },
+  alias: { "@anthropic-ai/claude-agent-sdk": "./src/claude-sdk.ts" },
   banner: { js: 'import{createRequire as __cr}from"node:module";const require=__cr(import.meta.url);' },
   logLevel: "error",
 })

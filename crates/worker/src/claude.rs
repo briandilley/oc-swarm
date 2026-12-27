@@ -1,0 +1,284 @@
+//! Gets Claude Code for the agent daemons of people who use their own Claude plan. It comes
+//! straight from Anthropic, unchanged, and only once an administrator allows such plans
+//! here. Neither Claude Code nor the package that talks to it is part of this project,
+//! because their licenses don't let anyone else pass them on.
+
+use std::{
+    collections::HashSet,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context, bail};
+use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
+use swarm_protocol::v1::{ClaudeCode, Sandboxes};
+use tokio::{fs::File, io::AsyncWriteExt, sync::watch, time::sleep};
+
+/// The one that the version of OpenCode in `agent/package.json` expects. Change both together.
+const VERSION: &str = "2.1.301";
+const SOURCE: &str = "https://downloads.claude.ai/claude-code-releases";
+/// For Alpine Linux, like the daemon's image. From the release's own `manifest.json`.
+#[cfg(target_arch = "x86_64")]
+const PROGRAM: (&str, &str) = (
+    "linux-x64-musl",
+    "081a7219cf075e5c5d2a39796517ae2fa06610d99f3498e7ee5c577f0da687fa",
+);
+#[cfg(target_arch = "aarch64")]
+const PROGRAM: (&str, &str) = (
+    "linux-arm64-musl",
+    "d0a6b24d157d061cd5c406eb4b8f3d4016b646c8802b47babd3625c636e4433d",
+);
+
+/// Anthropic's package for programs that use Claude Code. Needs exactly that version of it.
+const PACKAGE: &str =
+    "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.301.tgz";
+const PACKAGE_SUM: &str = "1cf0f6a61294cb7edd3ef2682828139ba999f7dd263e46d75d4135ddd3a55b05";
+/// The only file of it that the daemon needs.
+const PART: &str = "package/sdk.mjs";
+
+const LARGEST: u64 = 512 << 20;
+/// Without any progress.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// A file for the daemon, and its checksum.
+#[derive(Clone)]
+pub struct Checked {
+    pub path: PathBuf,
+    pub sum: String,
+}
+
+/// Both files, once they are here.
+#[derive(Clone)]
+pub struct Files {
+    pub package: Checked,
+    pub program: Checked,
+}
+
+/// Where the program comes from.
+pub struct Source {
+    address: String,
+    sum: String,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        let (system, sum) = PROGRAM;
+        Self {
+            address: format!("{SOURCE}/{VERSION}/{system}/claude"),
+            sum: sum.into(),
+        }
+    }
+}
+
+impl Source {
+    /// Lets tests of the whole swarm use a program of their own. Takes its address and
+    /// checksum. Never part of a release.
+    #[cfg(debug_assertions)]
+    pub fn or_stand_in(self, setting: Option<String>) -> Self {
+        let setting = setting.unwrap_or_default();
+        match setting.split_once(' ') {
+            Some((address, sum)) => Self {
+                address: address.into(),
+                sum: sum.into(),
+            },
+            None => self,
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Wanted {
+    /// Whether anyone may use a plan on this host.
+    allowed: bool,
+    /// The sandboxes of daemons that need it.
+    agents: HashSet<String>,
+}
+
+pub struct Claude {
+    folder: PathBuf,
+    source: Source,
+    wanted: watch::Sender<Wanted>,
+    files: watch::Sender<Option<Files>>,
+    state: watch::Sender<ClaudeCode>,
+}
+
+impl Claude {
+    pub fn new(folder: PathBuf, source: Source) -> Arc<Self> {
+        Arc::new(Self {
+            folder,
+            source,
+            wanted: watch::Sender::default(),
+            files: watch::Sender::default(),
+            state: watch::Sender::default(),
+        })
+    }
+
+    pub fn want(&self, list: &Sandboxes) {
+        let agents = list.sandboxes.iter().filter(|sandbox| {
+            let agent = sandbox.agent.as_ref();
+            agent.is_some_and(|agent| agent.claude)
+        });
+        let new = Wanted {
+            allowed: list.claude,
+            agents: agents.map(|sandbox| sandbox.id.clone()).collect(),
+        };
+        self.wanted.send_if_modified(|old| {
+            let changed = *old != new;
+            *old = new;
+            changed
+        });
+    }
+
+    /// What administrators see of it.
+    pub fn state(&self) -> watch::Receiver<ClaudeCode> {
+        self.state.subscribe()
+    }
+
+    /// Returns once this daemon needs the files and they are here.
+    pub async fn files_for(&self, agent: &str) -> Files {
+        let mut wanted = self.wanted.subscribe();
+        let mut files = self.files.subscribe();
+        // Neither ever closes, because this has the other end.
+        let _ = wanted
+            .wait_for(|wanted| wanted.allowed && wanted.agents.contains(agent))
+            .await;
+        loop {
+            if let Some(files) = files.borrow_and_update().clone() {
+                return files;
+            }
+            let _ = files.changed().await;
+        }
+    }
+
+    /// Downloads both once they are wanted. Has to run in the background.
+    pub async fn keep(self: Arc<Self>) {
+        let mut wanted = self.wanted.subscribe();
+        loop {
+            let _ = wanted.wait_for(|wanted| wanted.allowed).await;
+            match self.prepare().await {
+                Ok(files) => {
+                    self.files.send_replace(Some(files));
+                    self.state.send_replace(ClaudeCode {
+                        ready: true,
+                        problem: String::new(),
+                    });
+                    return;
+                }
+                Err(error) => {
+                    let problem = format!("{error:#}");
+                    tracing::warn!(problem, "can't get Claude Code, trying again");
+                    self.state.send_replace(ClaudeCode {
+                        ready: false,
+                        problem,
+                    });
+                    sleep(RETRY_AFTER).await;
+                }
+            }
+        }
+    }
+
+    async fn prepare(&self) -> anyhow::Result<Files> {
+        // Older versions go, because each is large.
+        let folder = self.folder.join(VERSION);
+        for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+            if entry.path() != folder {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        fs::create_dir_all(&folder)?;
+        let program = Checked {
+            path: folder.join("claude"),
+            sum: self.source.sum.clone(),
+        };
+        let archive = Checked {
+            path: folder.join("package.tgz"),
+            sum: PACKAGE_SUM.into(),
+        };
+        get(PACKAGE, &archive).await?;
+        get(&self.source.address, &program).await?;
+        let path = folder.join("sdk.mjs");
+        let package = unpack(&archive.path, &path).context("Anthropic's package is damaged")?;
+        Ok(Files { package, program })
+    }
+}
+
+/// Writes one file of the package, which was checked as a whole.
+fn unpack(archive: &Path, to: &Path) -> anyhow::Result<Checked> {
+    let mut archive = tar::Archive::new(GzDecoder::new(fs::File::open(archive)?));
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry.path()?.as_ref() == Path::new(PART) {
+            let mut contents = Vec::new();
+            entry.read_to_end(&mut contents)?;
+            fs::write(to, &contents)?;
+            return Ok(Checked {
+                path: to.into(),
+                sum: hex(&Sha256::digest(&contents)),
+            });
+        }
+    }
+    bail!("{PART} is missing");
+}
+
+/// Downloads a file, unless it is already here.
+async fn get(address: &str, file: &Checked) -> anyhow::Result<()> {
+    if is_here(file).await? {
+        return Ok(());
+    }
+    tracing::info!(address, "downloading for Claude plans");
+    let client = reqwest::Client::builder()
+        // Only a stand-in comes from elsewhere.
+        .https_only(!cfg!(debug_assertions))
+        .read_timeout(DOWNLOAD_TIMEOUT)
+        .build()?;
+    let part = file.path.with_extension("part");
+    let fetch = async {
+        let mut answer = client.get(address).send().await?.error_for_status()?;
+        let mut to = File::create(&part).await?;
+        let (mut sum, mut size) = (Sha256::new(), 0);
+        while let Some(bytes) = answer.chunk().await? {
+            size += bytes.len() as u64;
+            if size > LARGEST {
+                bail!("it is too large");
+            }
+            sum.update(&bytes);
+            to.write_all(&bytes).await?;
+        }
+        to.sync_all().await?;
+        let (found, expected) = (hex(&sum.finalize()), &file.sum);
+        if found != *expected {
+            bail!("it isn't the expected file. Its SHA-256 is {found} instead of {expected}");
+        }
+        Ok(fs::rename(&part, &file.path)?)
+    };
+    let result = fetch.await;
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result.with_context(|| format!("can't download {address}"))
+}
+
+/// Checked again each time the worker starts, since other programs may have changed it.
+async fn is_here(file: &Checked) -> anyhow::Result<bool> {
+    let Checked { path, sum } = file.clone();
+    let check = move || {
+        let Ok(mut file) = fs::File::open(path) else {
+            return false;
+        };
+        let (mut found, mut part) = (Sha256::new(), vec![0; 1 << 20]);
+        while let Ok(length @ 1..) = file.read(&mut part) {
+            found.update(&part[..length]);
+        }
+        hex(&found.finalize()) == sum
+    };
+    Ok(tokio::task::spawn_blocking(check).await?)
+}
+
+fn hex(sum: &[u8]) -> String {
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}

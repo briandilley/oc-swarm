@@ -98,6 +98,7 @@ impl Home {
                 limits: None,
             }],
             limits: None,
+            claude: false,
         });
     }
 

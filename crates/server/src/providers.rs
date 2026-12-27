@@ -119,10 +119,10 @@ impl Service {
 }
 
 /// One that an agent could use.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Model {
-    id: String,
-    name: String,
+    pub id: String,
+    pub name: String,
 }
 
 /// Finds the models in a service's answer. They all copied the form from OpenAI, and
