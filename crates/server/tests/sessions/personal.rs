@@ -163,6 +163,47 @@ async fn sessions_have_their_own_copy_of_the_code_and_share_the_rest() {
 }
 
 #[tokio::test]
+async fn a_session_never_gets_the_guidance_of_another() {
+    let (place, host) = Place::with_git().await;
+    let guidance = |animal: &str| {
+        let skill = format!("---\ndescription: To release\n---\nAsk the {animal}.");
+        (format!("Always greet the {animal}s."), skill)
+    };
+    let sandbox = place.home.set_up_machine().await;
+    let mut sessions = Vec::new();
+    for (name, animal) in [("shop", "penguin"), ("blog", "ostrich")] {
+        let (instructions, skill) = guidance(animal);
+        let files = [
+            ("AGENTS.md", instructions.as_str()),
+            (".agents/skills/release/SKILL.md", skill.as_str()),
+        ];
+        host.commit(name, "main", &files).await;
+        let from = json!({ "repository": format!("https://{}/{name}", git::NAME) });
+        let session = place.start_in(&sandbox, "say: Hello", from).await;
+        turn(&place, &session, 0).await;
+        sessions.push((session, animal));
+    }
+    let plain = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    turn(&place, &plain, 0).await;
+    sessions.push((plain, "nobody"));
+
+    // By now, the daemon knows all of them.
+    for (session, own) in &sessions {
+        let after = latest_in(&place, session).await;
+        let asked = place.asked.all().len();
+        place.prompt(session, "skill: release\nsay: Done").await;
+        allowed_turn(&place, session, after).await;
+        let told = format!("{:?}", place.asked.all().split_off(asked));
+        for animal in ["penguin", "ostrich"] {
+            for text in ["Always greet the", "Ask the"] {
+                let there = told.contains(&format!("{text} {animal}"));
+                assert_eq!(there, animal == *own, "{text} {animal}: {told}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn stopping_a_session_ends_only_its_own_commands() {
     let place = Place::new().await;
     let riley = &place.home.riley;
