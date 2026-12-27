@@ -75,8 +75,19 @@ export class Computer {
   async opened() {
     const file = join(this.home, "opened")
     const pages = await readFile(file, "utf8").catch(() => "")
-    await rm(file, { force: true })
+    if (pages) await rm(file)
     return pages.split("\n").filter(Boolean)
+  }
+
+  /** Waits for the next ones. OpenCode closes its dialog before the browser has even started. */
+  async opens() {
+    const end = Date.now() + PATIENCE
+    for (;;) {
+      const pages = await this.opened()
+      if (pages.length) return pages
+      if (Date.now() > end) throw new Error("the browser never opened")
+      await sleep(50)
+    }
   }
 
   run(...args: string[]) {
