@@ -198,6 +198,17 @@ impl Installation {
         std::mem::take(&mut restore.stdout)
     }
 
+    /// Runs this script before the stand-in for Docker, which is `$real`.
+    pub fn break_docker(&self, script: &str) {
+        let docker = self.path("bin/docker");
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/compose.sh");
+        let _ = fs::remove_file(&docker);
+        let real = real.display();
+        let program = format!("#!/bin/sh\nreal={real}\n{script}\nexec \"$real\" \"$@\"\n");
+        fs::write(&docker, program).unwrap();
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// The next version, which also runs this script when it changes the database at `$url`.
     pub fn next_version(&self, script: &str) {
         let psql = format!("docker exec {} psql -qAtX -U swarm", self.container);

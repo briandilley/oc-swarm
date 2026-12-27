@@ -57,13 +57,14 @@ still there, as swarm_old, and the backup is in $folder."
   exit "$code"
 }
 
+# Left by an upgrade that a power cut ended. Before anything can fail, because going back would
+# take an old one for the server's data.
+sql "DROP DATABASE IF EXISTS swarm_new"
+sql "DROP DATABASE IF EXISTS swarm_old"
 docker tag "$old" "$before"
 trap go_back EXIT
 trap 'exit 1' HUP INT TERM
 compose stop server
-# Left by an upgrade that a power cut ended.
-sql "DROP DATABASE IF EXISTS swarm_new"
-sql "DROP DATABASE IF EXISTS swarm_old"
 # Copies files, which takes half as long as the usual way.
 sql "CREATE DATABASE swarm_new TEMPLATE swarm STRATEGY file_copy"
 (export SWARM_IMAGE="$new" && ask_server -e DATABASE_URL=postgres://swarm@database/swarm_new server migrate)

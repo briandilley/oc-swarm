@@ -100,18 +100,9 @@ async fn a_backup_that_goes_wrong_leaves_nothing_and_keeps_the_old_ones() {
     refuses(&[], "Say where").await;
     refuses(&["deploy/secrets/../backups"], "outside of deploy").await;
     // Half of the database, as if the disk was full.
-    let docker = home.path("bin/docker");
-    let real = fs::read_link(&docker).unwrap();
-    fs::remove_file(&docker).unwrap();
-    let cut = format!(
-        "#!/bin/sh\ncase \"$*\" in *pg_dump*) \"{0}\" \"$@\" | head -c 9000 ;; *) exec \"{0}\" \"$@\" ;; esac\n",
-        real.display()
-    );
-    fs::write(&docker, cut).unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    home.break_docker("case \"$*\" in *pg_dump*) \"$real\" \"$@\" | head -c 9000; exit ;; esac");
     refuses(&["backups"], "damaged").await;
-    fs::remove_file(&docker).unwrap();
-    std::os::unix::fs::symlink(real, &docker).unwrap();
+    home.break_docker("");
 
     let key = home.path("deploy/secrets/encryption-key");
     fs::copy(&key, home.path("backups/key.txt")).unwrap();
@@ -189,6 +180,53 @@ async fn a_failed_upgrade_goes_back_to_the_version_from_before() {
     let upgraded = home.run("upgrade", &["backups"]).await;
     assert!(upgraded.worked, "{}", upgraded.text);
     assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+}
+
+#[tokio::test]
+async fn going_back_never_takes_what_an_interrupted_upgrade_left() {
+    let (home, alex) = Installation::with_alex().await;
+    // Once there, a power cut ended an upgrade right before it deleted this.
+    home.sql("postgres", "CREATE DATABASE swarm_old TEMPLATE template0")
+        .await;
+    add_host(&alex, "Tower").await;
+    // This one fails before it has a copy of its own, and after the server has stopped.
+    home.break_docker("case \"$*\" in *' stop server') \"$real\" \"$@\"; exit 1 ;; esac");
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked, "{}", failed.text);
+    assert!(
+        failed.text.contains("version from before runs again"),
+        "{}",
+        failed.text
+    );
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+
+    home.break_docker("");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+}
+
+/// Lets nothing put the database from before back.
+const NO_WAY_BACK: &str = "case \"$*\" in *'DATABASE swarm_old RENAME'*) exit 1 ;; esac";
+
+#[tokio::test]
+async fn an_upgrade_that_cant_go_back_says_where_everything_is() {
+    let (home, _alex) = Installation::with_alex().await;
+    home.next_version("sql 'CREATE TABLE from_the_next_version ()'");
+    // The new version doesn't start.
+    home.break_docker(&format!(
+        "{NO_WAY_BACK}\ncase \"$*\" in *' up -d') exit 1 ;; esac"
+    ));
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked, "{}", failed.text);
+    let backups = home.path("backups");
+    for words in ["can't be put back", "swarm_old", backups.to_str().unwrap()] {
+        assert!(failed.text.contains(words), "no {words} in {}", failed.text);
+    }
+    assert!(!failed.text.contains("runs again"), "{}", failed.text);
+    let accounts = "SELECT count(*) FROM users";
+    assert_eq!(home.sql("swarm_old", accounts).await, "1");
+    assert_eq!(home.backups().len(), 1);
 }
 
 #[tokio::test]
