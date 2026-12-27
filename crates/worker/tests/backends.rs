@@ -83,9 +83,7 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     assert!(backend.start(id).await.is_err());
 
     let missing = spec("127.0.0.1:1/swarm-no-such-image:1");
-    let Err(Failure::Explained(problem)) = backend.create(&missing).await else {
-        panic!("a missing image should be explained");
-    };
+    let problem = backend.create(&missing).await.unwrap_err().describe();
     assert!(problem.contains("swarm-no-such-image"), "{problem}");
     assert_ne!(
         condition(backend, &missing.id).await,

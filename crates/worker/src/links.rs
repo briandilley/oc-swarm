@@ -20,8 +20,7 @@ use tokio::{
 
 use crate::{
     agents,
-    backend::Backend,
-    keeper::describe,
+    backend::{Backend, Failure, Problems},
     network::{Inside, Network},
 };
 
@@ -34,6 +33,7 @@ pub struct Links {
     /// The latest found running.
     running: watch::Receiver<HashMap<String, Running>>,
     links: Mutex<HashMap<String, Slot>>,
+    problems: Problems,
 }
 
 /// A running sandbox as its backend describes it, whatever the server says.
@@ -60,6 +60,7 @@ impl Links {
             network,
             running,
             links: Mutex::default(),
+            problems: Problems::default(),
         }
     }
 
@@ -100,11 +101,19 @@ impl Links {
     /// Connects to a running sandbox's helper, unless it already is. The sandbox can
     /// only reach the internet while connected.
     pub async fn connect(self: &Arc<Self>, id: &str) -> Result<Opener, String> {
+        let running = self.running(id).ok_or(NOT_RUNNING)?;
+        let connected = self.try_connect(id, running).await;
+        let about = format!("connecting to sandbox {id}");
+        self.problems.note(about, &connected);
+        connected.map_err(|failure| failure.describe())
+    }
+
+    async fn try_connect(self: &Arc<Self>, id: &str, to: Running) -> Result<Opener, Failure> {
         let Running {
             owner,
             backend,
             agent,
-        } = self.running(id).ok_or(NOT_RUNNING)?;
+        } = to;
         let slot = {
             let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
             links.entry(id.into()).or_default().clone()
@@ -116,8 +125,8 @@ impl Links {
             return Ok(link.opener.clone());
         }
         let io = match timeout(CONNECT_TIMEOUT, backend.connect(id)).await {
-            Ok(io) => io.map_err(|failure| describe(&failure))?,
-            Err(_) => return Err("The sandbox isn't answering.".into()),
+            Ok(io) => io?,
+            Err(_) => return Err(Failure::Explained("The sandbox isn't answering.".into())),
         };
         let places = Arc::new(Semaphore::new(SANDBOX_CONNECTIONS));
         let (network, id) = (self.network.clone(), Arc::<str>::from(id));

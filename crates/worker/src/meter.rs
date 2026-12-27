@@ -9,7 +9,7 @@ use std::{
 use swarm_protocol::v1::SandboxUsage;
 use tokio::time::{Instant, sleep};
 
-use crate::backend::{Backend, Failure};
+use crate::backend::{Backend, Failure, Problems};
 
 const MEASURE_EVERY: Duration = Duration::from_secs(5);
 /// Counting files takes work, so do it less often.
@@ -59,8 +59,13 @@ impl Meter {
     }
 
     async fn measure_activity(&self, name: &'static str, backend: &dyn Backend) {
+        let problems = Problems::default();
         loop {
-            match backend.activity().await {
+            let activity = backend.activity().await;
+            if !matches!(activity, Err(Failure::Explained(_) | Failure::Caused(..))) {
+                problems.note(format!("measuring the sandboxes of {name}"), &activity);
+            }
+            match activity {
                 Ok(activity) => {
                     let mut readings = self.lock();
                     readings.retain(|id, one| one.from != name || activity.contains_key(id));
@@ -83,11 +88,9 @@ impl Meter {
                         reading.memory_bytes = activity.memory_bytes;
                     }
                 }
+                Err(Failure::Unexpected(_)) => {}
                 // Reported with each sandbox already.
-                Err(Failure::Explained(_)) => self.lock().retain(|_, one| one.from != name),
-                Err(Failure::Unexpected(error)) => {
-                    tracing::warn!(error = format!("{error:#}"), "can't measure sandboxes");
-                }
+                Err(_) => self.lock().retain(|_, one| one.from != name),
             }
             sleep(MEASURE_EVERY).await;
         }

@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::{
     agents::{self, Program},
-    backend::{Backend, Condition, Failure, Found, Spec},
+    backend::{Backend, Condition, Failure, Found, Problems, Spec},
     budget::{Budget, Place},
     claude::Claude,
     links::{Links, NOT_RUNNING, Running},
@@ -159,6 +159,7 @@ struct Work {
     next_job: u64,
     running: watch::Sender<HashMap<String, Running>>,
     states: BTreeMap<String, State>,
+    problems: Problems,
 }
 
 struct Job {
@@ -225,6 +226,7 @@ impl Work {
             next_job: 0,
             running,
             states: BTreeMap::new(),
+            problems: Problems::default(),
         }
     }
 
@@ -287,16 +289,11 @@ impl Work {
     /// Keeps their files. Tries again at the next look if something goes wrong.
     async fn stop_all(&mut self) {
         self.states.clear();
-        for backend in self.backends.clone().into_values() {
-            let found = match backend.list().await {
-                Ok(found) => found,
-                Err(failure) => {
-                    let problem = describe(&failure);
-                    tracing::error!(problem, "can't stop sandboxes while locked");
-                    continue;
-                }
-            };
-            for Found { id, condition, .. } in found {
+        for (name, backend) in self.backends.clone() {
+            let found = backend.list().await;
+            self.problems.note(listing(name), &found);
+            // Tried again at the next look.
+            for Found { id, condition, .. } in found.unwrap_or_default() {
                 if condition == Condition::Running && !self.busy.contains_key(&id) {
                     tracing::info!(sandbox = id, "stopping a sandbox while locked");
                     let (backend, of) = (backend.clone(), id.clone());
@@ -348,10 +345,9 @@ impl Work {
                 });
             } else if !self.links.is_connected(&id) {
                 let links = self.links.clone();
+                // It logs what goes wrong, and the next look tries again.
                 self.connecting.spawn(async move {
-                    if let Err(problem) = links.connect(&id).await {
-                        tracing::warn!(sandbox = id, problem, "can't connect to a sandbox");
-                    }
+                    let _ = links.connect(&id).await;
                 });
             }
         }
@@ -364,13 +360,14 @@ impl Work {
             return;
         }
         self.busy.remove(&id);
+        self.problems.note(format!("sandbox {id}"), &result);
         let Err(failure) = result else {
             return;
         };
         let mut sandboxes = list.iter().flat_map(|list| &list.sandboxes);
         let wanted = sandboxes.find(|sandbox| sandbox.id == id);
         let wanted = wanted.map_or(Wanted::Unspecified, Sandbox::wanted);
-        self.fail(&id, describe(&failure), wanted);
+        self.fail(&id, failure.describe(), wanted);
     }
 
     /// Creating can take long, because of downloads. So don't finish it for a sandbox
@@ -420,6 +417,9 @@ impl Work {
         let lists = self.backends.clone().into_iter();
         let lists = lists.map(async |(name, backend)| (name, (backend.list().await, backend)));
         let lists: HashMap<_, _> = join_all(lists).await.into_iter().collect();
+        for (name, (list, _)) in &lists {
+            self.problems.note(listing(name), list);
+        }
         let found = lists.values().filter_map(|(list, _)| list.as_ref().ok());
         let found: HashMap<_, _> = found
             .flatten()
@@ -440,7 +440,7 @@ impl Work {
             let (found, backend) = match name.and_then(|name| lists.get(name)) {
                 Some((Ok(found), backend)) => (found, backend.clone()),
                 Some((Err(failure), _)) => {
-                    let mut problem = describe(failure);
+                    let mut problem = failure.describe();
                     if name != Some(sandbox.backend.as_str()) {
                         problem = format!("{NEEDS_CONTAINERS} {problem}");
                     }
@@ -498,12 +498,13 @@ impl Work {
     /// Agent daemons come as a container image. So on a machine whose own backend can't
     /// use one, they run through another backend of this host.
     fn backend_for(&self, sandbox: &Sandbox) -> Option<&'static str> {
-        let fits =
-            |name: &&&str| sandbox.agent.is_none() || self.backends[**name].about().containers;
-        let fitting = || self.backends.keys().filter(fits);
-        let own = fitting().find(|name| **name == sandbox.backend);
-        let others = || fitting().filter(|_| sandbox.agent.is_some()).min();
-        own.or_else(others).copied()
+        let own = self.backends.get_key_value(sandbox.backend.as_str());
+        if sandbox.agent.is_none() || own.is_some_and(|(_, own)| own.about().containers) {
+            return own.map(|(name, _)| *name);
+        }
+        let others = self.backends.iter();
+        let fitting = others.filter(|(_, backend)| backend.about().containers);
+        fitting.map(|(name, _)| *name).min()
     }
 
     fn take(
@@ -598,6 +599,10 @@ impl Work {
     }
 }
 
+fn listing(backend: &str) -> String {
+    format!("listing the sandboxes of {backend}")
+}
+
 fn next_step(sandbox: &Sandbox, found: Option<&Found>) -> Step {
     // Checked here as well, so a mistake in the server can't mix people up.
     if found
@@ -624,28 +629,16 @@ fn next_step(sandbox: &Sandbox, found: Option<&Found>) -> Step {
     }
 }
 
-pub fn describe(failure: &Failure) -> String {
-    match failure {
-        Failure::Explained(problem) => problem.clone(),
-        Failure::Unexpected(error) => {
-            tracing::error!(error = format!("{error:#}"), "a sandbox failed");
-            "Something went wrong on the host. Its worker's log says more.".into()
-        }
-    }
-}
-
 /// Stops all sandboxes of a host that this computer no longer is, or deletes them.
 /// Tries until it succeeds.
 pub async fn clear_out(backends: Backends, delete: bool) {
+    let problems = Problems::default();
     loop {
         let mut done = true;
-        for backend in backends.values() {
+        for (name, backend) in &backends {
             let mut check = |result: Result<(), Failure>| {
-                if let Err(failure) = result {
-                    let problem = describe(&failure);
-                    tracing::warn!(problem, "can't clean up after an earlier host yet");
-                    done = false;
-                }
+                problems.note(format!("clearing {name} after an earlier host"), &result);
+                done &= result.is_ok();
             };
             let found = match backend.list().await {
                 Ok(found) => found,

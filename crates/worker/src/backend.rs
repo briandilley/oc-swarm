@@ -2,7 +2,13 @@
 //! [`Backend`] and run it through the shared tests in `tests/backends.rs`. There is only
 //! one of each for a host, so a backend may keep track of what it runs.
 
-use std::{collections::HashMap, fs, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -154,12 +160,75 @@ pub enum Condition {
 pub enum Failure {
     /// In words to show the sandbox's owner.
     Explained(String),
-    /// For the worker's log.
+    /// The same, and what the worker's log should say.
+    Caused(String, anyhow::Error),
+    /// Only for the worker's log.
     Unexpected(anyhow::Error),
+}
+
+impl Failure {
+    /// In words to show the sandbox's owner.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Explained(problem) | Self::Caused(problem, _) => problem.clone(),
+            Self::Unexpected(_) => {
+                "Something went wrong on the host. Its worker's log says more.".into()
+            }
+        }
+    }
+}
+
+/// Puts what goes wrong in the log. Says it only once for as long as it stays the same,
+/// because most things are tried again every few seconds, and also when it's over.
+#[derive(Default)]
+pub struct Problems(Mutex<HashMap<String, String>>);
+
+impl Problems {
+    /// Returns whether that was new.
+    pub fn note<T>(&self, about: String, result: &Result<T, Failure>) -> bool {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Err(failure) = result else {
+            let was_known = known.remove(&about).is_some();
+            if was_known {
+                tracing::info!(about, "no longer a problem");
+            }
+            return was_known;
+        };
+        let problem = match failure {
+            Failure::Explained(problem) => problem.clone(),
+            Failure::Caused(_, error) | Failure::Unexpected(error) => format!("{error:#}"),
+        };
+        if known.get(&about) == Some(&problem) {
+            return false;
+        }
+        tracing::warn!(about, problem, "something doesn't work");
+        known.insert(about, problem);
+        true
+    }
 }
 
 impl<E: Into<anyhow::Error>> From<E> for Failure {
     fn from(error: E) -> Self {
         Self::Unexpected(error.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::anyhow;
+
+    use super::*;
+
+    #[test]
+    fn problems_are_only_said_when_they_change() {
+        let problems = Problems::default();
+        let note = |result| problems.note("Docker".into(), &result);
+        let failure = |cause: &str| Err(Failure::Caused("It fails".into(), anyhow!("{cause}")));
+        assert!(!note(Ok(())));
+        assert!(note(failure("missing")));
+        assert!(!note(failure("missing")));
+        assert!(note(failure("refused")));
+        assert!(note(Ok(())));
+        assert!(note(failure("refused")));
     }
 }

@@ -1,13 +1,7 @@
 //! Makes sandboxes with Docker. Each one is a container without a network, any
 //! privileges or any of the host's files.
 
-use std::{
-    collections::HashMap,
-    io,
-    path::PathBuf,
-    sync::{Mutex, PoisonError},
-    time::Duration,
-};
+use std::{collections::HashMap, io, path::PathBuf, time::Duration};
 
 use anyhow::{Context, anyhow};
 use async_trait::async_trait;
@@ -32,12 +26,8 @@ use tokio::{
 };
 use tokio_util::io::StreamReader;
 
-use crate::{
-    backend::{
-        About, Activity, Backend, Condition, Failure, Found, Io, Programs, Readiness, Spec,
-        environment,
-    },
-    keeper::describe,
+use crate::backend::{
+    About, Activity, Backend, Condition, Failure, Found, Io, Programs, Readiness, Spec, environment,
 };
 
 const HOST: &str = "swarm.host";
@@ -173,13 +163,13 @@ impl Docker {
         };
         pulled.map_err(|error| {
             let reason = error.to_string();
-            tracing::warn!(image, reason, "can't download an image");
             let missing = ["not found", "manifest unknown", "denied", "unauthorized"];
-            Failure::Explained(if missing.iter().any(|text| reason.contains(text)) {
+            let problem = if missing.iter().any(|text| reason.contains(text)) {
                 format!("The image {image} doesn't exist, or needs a sign-in.")
             } else {
                 format!("The image {image} couldn't be downloaded.")
-            })
+            };
+            Failure::Caused(problem, error.into())
         })
     }
 
@@ -254,7 +244,7 @@ impl Backend for Docker {
     async fn readiness(&self) -> Readiness {
         let problem = self.containers(None).await.err();
         Readiness {
-            problem: problem.as_ref().map(describe),
+            problem: problem.as_ref().map(Failure::describe),
             ..Default::default()
         }
     }
@@ -494,18 +484,10 @@ fn explain(error: Error) -> Failure {
         }
         Error::DockerResponseServerError { .. } => Failure::Unexpected(error.into()),
         Error::RequestTimeoutError => Failure::Explained("Docker isn't answering.".into()),
-        _ => {
-            // Not every time, because some hosts are without it on purpose.
-            static LAST: Mutex<String> = Mutex::new(String::new());
-            let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-            if *last != error.to_string() {
-                *last = error.to_string();
-                tracing::warn!(%error, "can't use Docker");
-            }
-            Failure::Explained(
-                "Docker isn't running on this host, or the worker can't use it.".into(),
-            )
-        }
+        _ => Failure::Caused(
+            "Docker isn't running on this host, or the worker can't use it.".into(),
+            error.into(),
+        ),
     }
 }
 
