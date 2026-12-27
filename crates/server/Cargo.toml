@@ -20,6 +20,9 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 ed25519-dalek = "3.0.0"
 futures-util = { version = "0.3.34", features = ["sink"] }
 getrandom = "0.4.4"
+http-body-util = "0.1.5"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
 prost = "0.14.6"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess", "interpolate-folder-path"] }

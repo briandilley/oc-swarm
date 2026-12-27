@@ -138,6 +138,8 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     let usage = Usage::measure();
     // Before connecting, because it stops everything if the host is locked.
     let network = Network::new(open_files::raise_limit() / 4);
+    #[cfg(debug_assertions)]
+    let network = stand_in(network);
     let keeper = Arc::new(Keeper::start(
         backends(host),
         network,
@@ -200,6 +202,15 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
         sleep(wait.mul_f64(0.5 + random_fraction() / 2.0)).await;
         wait = (wait * 2).min(SLOWEST_RETRY);
     }
+}
+
+/// Takes a name and an address, such as `model.test=127.0.0.1:8000`.
+#[cfg(debug_assertions)]
+fn stand_in(mut network: Network) -> Network {
+    let setting = std::env::var("SWARM_TEST_SERVICE").unwrap_or_default();
+    let parts = setting.split_once('=');
+    network.stand_in = parts.and_then(|(name, address)| Some((name.into(), address.parse().ok()?)));
+    network
 }
 
 /// Where to find the programs that run in sandboxes.

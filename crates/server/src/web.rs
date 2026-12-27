@@ -10,6 +10,7 @@ mod people;
 mod problem;
 mod request;
 mod sandboxes;
+mod sessions;
 
 use axum::{
     Router,
@@ -23,8 +24,8 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, ai::AiConnections, database::Database, hosts::Hosts, identity::Identity,
-    people::People, sandboxes::Sandboxes, worker,
+    access::Access, agents::Agents, ai::AiConnections, database::Database, hosts::Hosts,
+    identity::Identity, people::People, sandboxes::Sandboxes, sessions::Sessions, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -34,6 +35,7 @@ const LONGEST_BODY: usize = 64 * 1024;
 #[derive(Clone, FromRef)]
 struct App {
     access: Access,
+    agents: Agents,
     ai: AiConnections,
     cookies: Cookies,
     database: Database,
@@ -41,6 +43,7 @@ struct App {
     identity: Identity,
     people: People,
     sandboxes: Sandboxes,
+    sessions: Sessions,
     url: Url,
 }
 
@@ -52,8 +55,12 @@ pub fn router(
     url: Url,
 ) -> Router {
     let access = Access::new(database.pool.clone(), hosts.clone());
+    let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
+    let agents = Agents::new(database.pool.clone(), hosts.clone(), ai.clone());
     let app = App {
-        sandboxes: Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone()),
+        sessions: Sessions::new(database.pool.clone(), sandboxes.clone(), agents.clone()),
+        sandboxes,
+        agents,
         access,
         ai,
         people: People::new(database.pool.clone(), hosts.clone()),
@@ -72,6 +79,7 @@ pub fn router(
         .merge(machines::router())
         .merge(people::router())
         .merge(sandboxes::router())
+        .merge(sessions::router())
         .fallback(async || Problem::NOT_FOUND)
         .method_not_allowed_fallback(async || Problem::NOT_FOUND);
     Router::new()

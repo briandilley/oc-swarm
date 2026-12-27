@@ -121,6 +121,13 @@ impl Capacity {
              FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE host_id = ANY($1)",
         )
         .bind(hosts)
+        .fetch_all(&mut *change)
+        .await?;
+        let agents: Vec<(Uuid, i32, i32)> = sqlx::query_as(
+            "SELECT host_id, cpu_millis, memory_mb FROM agents a WHERE host_id = ANY($1)
+                 AND EXISTS (SELECT 1 FROM active_sessions WHERE agent_id = a.id)",
+        )
+        .bind(hosts)
         .fetch_all(change)
         .await?;
 
@@ -152,11 +159,27 @@ impl Capacity {
                         cpu_millis: row.cpu_millis.unsigned_abs(),
                         memory_mb: row.memory_mb.unsigned_abs(),
                         new: false,
+                        agent: false,
                     });
                 }
             }
         }
+        for (host, cpu_millis, memory_mb) in agents {
+            all.add_agent(host, cpu_millis, memory_mb);
+        }
         Ok(all)
+    }
+
+    /// Leaves room for an agent daemon on a host.
+    pub fn add_agent(&mut self, host: Uuid, cpu_millis: i32, memory_mb: i32) {
+        if let Some(host) = self.hosts.get_mut(&host) {
+            host.taken.add(&Need {
+                cpu_millis: cpu_millis.unsigned_abs(),
+                memory_mb: memory_mb.unsigned_abs(),
+                new: false,
+                agent: true,
+            });
+        }
     }
 
     /// Why another sandbox doesn't fit on a machine, if so.

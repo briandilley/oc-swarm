@@ -54,6 +54,10 @@ pub struct Network {
     /// Shared by all sandboxes, on top of what each may have.
     connections: Semaphore,
     lookups: Arc<Semaphore>,
+    /// Lets tests of the whole swarm use an AI service of their own. Never part of a
+    /// release.
+    #[cfg(debug_assertions)]
+    pub stand_in: Option<(String, SocketAddr)>,
 }
 
 struct Sandbox {
@@ -130,6 +134,8 @@ impl Network {
             sandboxes: Mutex::default(),
             connections: Semaphore::new(connections),
             lookups: Arc::new(Semaphore::new(MOST_LOOKUPS)),
+            #[cfg(debug_assertions)]
+            stand_in: None,
         }
     }
 
@@ -271,6 +277,14 @@ impl Network {
             } else {
                 "it isn't an approved destination for this machine."
             });
+        }
+        #[cfg(debug_assertions)]
+        if let Some((of, address)) = &self.stand_in
+            && *of == name
+        {
+            let server = TcpStream::connect(address).await;
+            let failed = |error: io::Error| Problem::Failed(error.to_string());
+            return Ok(Box::new(server.map_err(failed)?));
         }
         let addresses: Vec<SocketAddr> = match host {
             Host::Ipv4(address) => vec![(*address, *port).into()],

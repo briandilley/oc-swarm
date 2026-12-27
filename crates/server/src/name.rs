@@ -17,6 +17,11 @@ impl Name {
         }
     }
 
+    /// For something that the swarm makes by itself.
+    pub fn fixed(name: &'static str) -> Self {
+        Self(name.into())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

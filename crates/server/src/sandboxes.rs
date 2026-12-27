@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     access::{Access, stop_without_access, usable_machine},
+    agents,
     audit::{Action, Entry},
     hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host_of_machine},
     identity::SignedIn,
@@ -230,11 +231,31 @@ impl Sandboxes {
         let mut change = self.pool.begin().await?;
         // First, so that nobody else can take the same place or change the machine.
         lock_host_of_machine(&mut change, machine).await?;
+        let created = self.create_in(&mut change, by, machine, name, None).await?;
+        let (id, machine) = match created {
+            Ok(created) => created,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        change.commit().await?;
+        self.hosts.sync(machine.host_id);
+        Ok(Ok(id))
+    }
+
+    /// As part of a change that has locked the host. `agent` is what an agent daemon
+    /// needs along with it. Tell the host afterward.
+    pub async fn create_in(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        machine: Uuid,
+        name: &Name,
+        agent: Option<(i32, i32)>,
+    ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
         let need = machine.sandboxes.need();
-        if let Some(reason) = self.why_not(&mut change, &machine, &need).await? {
+        if let Some(reason) = self.why_not(change, &machine, &need, agent).await? {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let id: Option<Uuid> = sqlx::query_scalar(
@@ -257,9 +278,7 @@ impl Sandboxes {
             .detail(&format!("Machine {}", machine.name))
             .record(&mut *change)
             .await?;
-        change.commit().await?;
-        self.hosts.sync(machine.host_id);
-        Ok(Ok(id))
+        Ok(Ok((id, machine)))
     }
 
     /// Why a sandbox can't start on a machine, if so.
@@ -268,11 +287,15 @@ impl Sandboxes {
         change: &mut PgConnection,
         machine: &Machine,
         need: &Need,
+        agent: Option<(i32, i32)>,
     ) -> sqlx::Result<Option<String>> {
         if let Some(reason) = self.why_closed(machine) {
             return Ok(Some(reason.into()));
         }
-        let capacity = Capacity::measure(change, &self.hosts, &[machine.host_id]).await?;
+        let mut capacity = Capacity::measure(change, &self.hosts, &[machine.host_id]).await?;
+        if let Some((cpu_millis, memory_mb)) = agent {
+            capacity.add_agent(machine.host_id, cpu_millis, memory_mb);
+        }
         Ok(capacity.refusal(machine, need))
     }
 
@@ -324,10 +347,34 @@ impl Sandboxes {
     ) -> sqlx::Result<Result<(), Denied>> {
         let mut change = self.pool.begin().await?;
         lock_host_of(&mut change, id).await?;
-        let Some(found) = lock(&mut change, by, id).await? else {
+        let changed = self
+            .set_running_in(&mut change, by, id, running, None)
+            .await?;
+        let host = match changed {
+            Ok(host) => host,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        change.commit().await?;
+        self.hosts.sync(host);
+        Ok(Ok(()))
+    }
+
+    /// Like `create_in`, for one that exists. Returns its host.
+    pub async fn set_running_in(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        id: Uuid,
+        running: bool,
+        agent: Option<(i32, i32)>,
+    ) -> sqlx::Result<Result<Uuid, Denied>> {
+        let Some(found) = lock(change, by, id).await? else {
             return Ok(Err(Denied::Missing));
         };
-        if running && found.wanted != "running" {
+        if running && found.wanted == "running" {
+            return Ok(Ok(found.host_id));
+        }
+        if running {
             // Losing access to the machine still allows stopping and deleting.
             let machine = usable_machine(&mut *change, by.user_id, found.machine_id).await?;
             let Some(machine) = machine else {
@@ -337,15 +384,14 @@ impl Sandboxes {
                 cpu_millis: found.cpu_millis.unsigned_abs(),
                 memory_mb: found.memory_mb.unsigned_abs(),
                 new: false,
+                agent: false,
             };
-            if let Some(reason) = self.why_not(&mut change, &machine, &need).await? {
+            if let Some(reason) = self.why_not(change, &machine, &need, agent).await? {
                 return Ok(Err(Denied::Unavailable(reason)));
             }
         }
-        want(&mut change, id, if running { "running" } else { "stopped" }).await?;
-        change.commit().await?;
-        self.hosts.sync(found.host_id);
-        Ok(Ok(()))
+        want(change, id, if running { "running" } else { "stopped" }).await?;
+        Ok(Ok(found.host_id))
     }
 
     /// Deletes one of the person's own sandboxes. Returns whether it existed.
@@ -368,7 +414,7 @@ impl Sandboxes {
     }
 
     /// Everything that should exist on a host. Its worker removes the rest.
-    pub async fn wanted_on(&self, host: Uuid) -> sqlx::Result<v1::Sandboxes> {
+    pub async fn wanted_on(&self, host: Uuid) -> anyhow::Result<v1::Sandboxes> {
         stop_without_access(&self.pool).await?;
         let query = format!("{SANDBOX} WHERE host_id = $1 ORDER BY s.created_at");
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -397,6 +443,7 @@ impl Sandboxes {
             .bind(host)
             .fetch_all(&self.pool)
             .await?;
+        let agents = agents::wanted_on(&self.pool, host).await?;
         let limits: Option<Limits> = sqlx::query_as("SELECT * FROM hosts WHERE id = $1")
             .bind(host)
             .fetch_optional(&self.pool)
@@ -410,7 +457,7 @@ impl Sandboxes {
             limits: Some(machine.limits.into()),
         };
         Ok(v1::Sandboxes {
-            sandboxes: rows.into_iter().map(describe).collect(),
+            sandboxes: rows.into_iter().map(describe).chain(agents).collect(),
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
         })
@@ -447,6 +494,16 @@ impl Sandboxes {
                      has_run = has_run OR $3 = 'running'
                  FROM machines m
                  WHERE s.id = $1 AND m.id = machine_id AND host_id = $2
+                     AND (reported, problem) IS DISTINCT FROM ($3, $4)",
+            )
+            .bind(id)
+            .bind(host)
+            .bind(reported)
+            .bind(&problem)
+            .execute(&self.pool)
+            .await?;
+            sqlx::query(
+                "UPDATE agents SET reported = $3, problem = $4 WHERE id = $1 AND host_id = $2
                      AND (reported, problem) IS DISTINCT FROM ($3, $4)",
             )
             .bind(id)

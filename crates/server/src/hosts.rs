@@ -250,6 +250,7 @@ impl SandboxSettings {
             cpu_millis: self.cpu_millis.unsigned_abs(),
             memory_mb: self.memory_mb.unsigned_abs(),
             new: true,
+            agent: false,
         }
     }
 
@@ -945,6 +946,14 @@ async fn stop_all_on(
     )
     .bind(host)
     .bind(because)
+    .execute(&mut *change)
+    .await?;
+    // Their agents wait for another prompt too, instead of starting again.
+    sqlx::query(
+        "UPDATE sessions SET working = false, active_at = least(active_at, now() - interval '1 day')
+         WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)",
+    )
+    .bind(host)
     .execute(change)
     .await?;
     Ok(())

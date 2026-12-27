@@ -27,6 +27,7 @@ use tokio::{
 };
 
 use crate::{
+    agents::Agents,
     hosts::{Admission, Hosts},
     sandboxes::Sandboxes,
 };
@@ -39,19 +40,25 @@ const SYNC_EVERY: Duration = Duration::from_secs(10);
 pub async fn connect(
     State(hosts): State<Hosts>,
     State(sandboxes): State<Sandboxes>,
+    State(agents): State<Agents>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, sandboxes).await {
+            if let Err(error) = serve(socket, hosts, sandboxes, agents).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
 }
 
-async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> anyhow::Result<()> {
+async fn serve(
+    mut socket: WebSocket,
+    hosts: Hosts,
+    sandboxes: Sandboxes,
+    agents: Agents,
+) -> anyhow::Result<()> {
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce)?;
     let challenge = Challenge {
@@ -140,6 +147,7 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
                 Some(worker_message::Body::SandboxReports(reports)) => {
                     presence.report_sandboxes(&reports);
                     sandboxes.report(id, reports).await?;
+                    agents.look(id).await?;
                 }
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),

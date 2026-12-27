@@ -26,12 +26,16 @@ use super::{Output, PATIENCE, Server, browser::Browser};
 /// A host's folder and the programs that use it.
 pub struct TestHost {
     pub state: TempDir,
+    pub settings: Vec<(String, String)>,
+    pub log: Output,
 }
 
 impl TestHost {
     pub fn new() -> Self {
         Self {
             state: tempfile::tempdir().unwrap(),
+            settings: Vec::new(),
+            log: Output::default(),
         }
     }
 
@@ -43,6 +47,7 @@ impl TestHost {
         command
             .env_clear()
             .env("SWARM_STATE_DIR", self.state.path().join("worker"))
+            .envs(self.settings.iter().cloned())
             .kill_on_drop(true);
         // Where to find Docker.
         for name in ["HOME", "DOCKER_HOST"] {
@@ -112,13 +117,19 @@ pub async fn running_host(
     server: &Server,
     browser: &Browser,
     name: &str,
+    settings: &[(&str, &str)],
 ) -> (String, TestHost, Child) {
     let path = add_host(browser, name).await;
     let code = create_code(browser, &path).await;
-    let host = TestHost::new();
+    let mut host = TestHost::new();
+    let settings = settings.iter();
+    host.settings = settings
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
     let joined = host.join(&server.url, &code, &[]).await;
     assert!(joined.status.success(), "{joined:?}");
-    let worker = host.run();
+    let (worker, log) = host.run_logged();
+    host.log = log;
     browser.wait_until_online(&path, true).await;
     (path, host, worker)
 }

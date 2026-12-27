@@ -154,13 +154,18 @@ async fn run(
         let line = format!("{line}\n");
         Some((line, (!last).then_some(command)))
     });
+    Ok(as_they_happen(lines))
+}
+
+/// An answer that grows with each line.
+pub fn as_they_happen(lines: impl Stream<Item = String> + Send + 'static) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "application/x-ndjson"),
         // Asks proxies such as nginx to pass each line on at once.
         (header::HeaderName::from_static("x-accel-buffering"), "no"),
     ];
     let lines = while_running(lines, STILL_RUNNING).map(Ok::<_, Infallible>);
-    Ok((headers, axum::body::Body::from_stream(lines)).into_response())
+    (headers, axum::body::Body::from_stream(lines)).into_response()
 }
 
 /// Adds a line whenever there was none for this long. That shows whether the browser

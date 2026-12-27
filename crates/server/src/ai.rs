@@ -11,7 +11,7 @@ use crate::{
     hosts::Saved,
     identity::SignedIn,
     name::{Name, name_taken},
-    providers::{Checked, Checker, Provider, Service},
+    providers::{Checked, Checker, Model, Provider, Service},
     vault::{Secret, Vault},
 };
 
@@ -71,7 +71,7 @@ impl AiConnections {
         .bind(name.as_str())
         .bind(service.provider.key())
         .bind(service.address.as_ref().map(|address| address.as_str()))
-        .bind(self.vault.encrypt(key, &belongs_to(id, by))?)
+        .bind(self.vault.encrypt(key, &belongs_to(id, by.user_id))?)
         .execute(&self.pool)
         .await;
         Ok((!name_taken(added)?).then_some(id))
@@ -107,23 +107,50 @@ impl AiConnections {
 
     /// Asks the service whether it accepts the key, without using any paid model.
     pub async fn check(&self, by: &SignedIn, id: Uuid) -> anyhow::Result<Option<Checked>> {
-        let found: Option<(String, Option<String>, Vec<u8>)> = sqlx::query_as(
-            "SELECT provider, address, api_key FROM ai_connections
-             WHERE id = $1 AND owner_id = $2",
-        )
-        .bind(id)
-        .bind(by.user_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((provider, address, key)) = found else {
+        let released = self.release(by.user_id, &[id]).await?;
+        let Some((_, service, key)) = released.first() else {
             return Ok(None);
         };
-        let service = Service::saved(provider, address)?;
-        let key = self.vault.decrypt(&key, &belongs_to(id, by))?;
-        Ok(Some(self.checker.check(&service, &key).await?))
+        Ok(Some(self.checker.check(service, key).await?))
+    }
+
+    /// Asks the service which models the key can use. Otherwise says why it can't.
+    pub async fn models(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+    ) -> anyhow::Result<Option<Result<Vec<Model>, String>>> {
+        let released = self.release(by.user_id, &[id]).await?;
+        let Some((_, service, key)) = released.first() else {
+            return Ok(None);
+        };
+        Ok(Some(self.checker.models(service, key).await?))
+    }
+
+    /// The keys of some of a person's connections. Only for that person's own agents, or
+    /// for the service itself.
+    pub async fn release(
+        &self,
+        owner: Uuid,
+        ids: &[Uuid],
+    ) -> anyhow::Result<Vec<(Uuid, Service, Secret)>> {
+        let found: Vec<(Uuid, String, Option<String>, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, provider, address, api_key FROM ai_connections
+             WHERE id = ANY($1) AND owner_id = $2",
+        )
+        .bind(ids)
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await?;
+        let open = |(id, provider, address, key): (Uuid, String, Option<String>, Vec<u8>)| {
+            let service = Service::saved(provider, address)?;
+            let key = self.vault.decrypt(&key, &belongs_to(id, owner))?;
+            Ok((id, service, key))
+        };
+        found.into_iter().map(open).collect()
     }
 }
 
-fn belongs_to(id: Uuid, owner: &SignedIn) -> String {
-    format!("AI connection {id} of {}", owner.user_id)
+fn belongs_to(id: Uuid, owner: Uuid) -> String {
+    format!("AI connection {id} of {owner}")
 }

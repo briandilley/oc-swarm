@@ -207,7 +207,7 @@ async fn joining_can_be_interrupted_and_only_one_worker_runs() {
     let exit = exit.expect("still waiting").unwrap();
     assert!(exit.success(), "{exit}");
 
-    let (_page, host, _worker) = running_host(&server, &alex, "Tower").await;
+    let (_page, host, _worker) = running_host(&server, &alex, "Tower", &[]).await;
     let second = host.command().arg("run").output().await.unwrap();
     assert!(text(&second).contains("already running"));
 }
@@ -215,7 +215,7 @@ async fn joining_can_be_interrupted_and_only_one_worker_runs() {
 #[tokio::test]
 async fn hosts_report_how_busy_they_are() {
     let (_database, server, alex) = set_up().await;
-    let (page, _host, mut worker) = running_host(&server, &alex, "Tower").await;
+    let (page, _host, mut worker) = running_host(&server, &alex, "Tower", &[]).await;
     let host = alex.wait_for(&page, |host| host["usage"].is_object()).await;
     let usage = &host["usage"];
     assert!(usage["processors"].as_u64().unwrap() > 0);
@@ -298,7 +298,7 @@ async fn incompatible_versions_are_explained() {
 #[tokio::test]
 async fn silent_host_goes_offline_and_returns() {
     let (_database, server, alex) = set_up().await;
-    let (page, _host, worker) = running_host(&server, &alex, "Sleepy").await;
+    let (page, _host, worker) = running_host(&server, &alex, "Sleepy", &[]).await;
     // Frozen, so the connection stays open without anything arriving.
     signal(&worker, "-STOP").await;
     let frozen = Instant::now();
@@ -311,7 +311,7 @@ async fn silent_host_goes_offline_and_returns() {
 #[tokio::test]
 async fn host_returns_after_the_server_restarts() {
     let (database, server, alex) = set_up().await;
-    let (page, _host, _worker) = running_host(&server, &alex, "Tower").await;
+    let (page, _host, _worker) = running_host(&server, &alex, "Tower", &[]).await;
     let address = server.url.strip_prefix("http://").unwrap().to_owned();
     server.stop().await;
 
@@ -325,7 +325,7 @@ async fn host_returns_after_the_server_restarts() {
 #[tokio::test]
 async fn host_can_join_again_after_losing_its_key() {
     let (_database, server, alex) = set_up().await;
-    let (page, _host, _old) = running_host(&server, &alex, "Reinstalled").await;
+    let (page, _host, _old) = running_host(&server, &alex, "Reinstalled", &[]).await;
     let code = create_code(&alex, &page).await;
     let new = TestHost::new();
     assert!(new.join(&server.url, &code, &[]).await.status.success());

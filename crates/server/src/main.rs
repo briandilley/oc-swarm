@@ -1,4 +1,5 @@
 mod access;
+mod agents;
 mod ai;
 mod audit;
 mod commands;
@@ -11,6 +12,7 @@ mod password;
 mod people;
 mod providers;
 mod sandboxes;
+mod sessions;
 mod settings;
 mod token;
 mod vault;

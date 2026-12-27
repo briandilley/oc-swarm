@@ -15,6 +15,8 @@ const LONGEST_KEY: usize = 4096;
 const LONGEST_ADDRESS: usize = 500;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MOST_CHECKS: usize = 8;
+/// Some have hundreds of models and much to say about each.
+const LONGEST_LIST: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(try_from = "String", into = "&'static str")]
@@ -80,6 +82,25 @@ impl Service {
         Ok(Self { provider, address })
     }
 
+    /// The only place that an agent using this service may connect to.
+    pub fn destination(&self) -> anyhow::Result<String> {
+        let url = self.question()?;
+        let host = url.host_str().context("missing host")?;
+        Ok(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.into(),
+        })
+    }
+
+    fn list_of_models(&self) -> anyhow::Result<Url> {
+        Ok(match self.provider {
+            Provider::OpenRouter => Url::parse("https://openrouter.ai/api/v1/models")?,
+            // It otherwise only lists the first few.
+            Provider::Anthropic => Url::parse("https://api.anthropic.com/v1/models?limit=1000")?,
+            _ => self.question()?,
+        })
+    }
+
     /// A free request that only succeeds with a good key.
     fn question(&self) -> anyhow::Result<Url> {
         let known = match (self.provider, &self.address) {
@@ -95,6 +116,64 @@ impl Service {
         };
         Ok(Url::parse(known)?)
     }
+}
+
+/// One that an agent could use.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Model {
+    id: String,
+    name: String,
+}
+
+/// Finds the models in a service's answer. They all copied the form from OpenAI, and
+/// added more to it.
+fn read_models(provider: Provider, answer: &[u8]) -> Option<Vec<Model>> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        data: Vec<Listed>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Listed {
+        id: String,
+        name: Option<String>,
+        display_name: Option<String>,
+        supported_parameters: Option<Vec<String>>,
+    }
+    /// OpenAI doesn't say what its models are for.
+    const OTHER_USES: [&str; 14] = [
+        "audio",
+        "babbage",
+        "dall-e",
+        "davinci",
+        "embedding",
+        "image",
+        "instruct",
+        "live",
+        "moderation",
+        "realtime",
+        "search",
+        "sora",
+        "transcribe",
+        "tts",
+    ];
+    let answer: Answer = serde_json::from_slice(answer).ok()?;
+    let suits = |model: &Listed| {
+        let other = provider == Provider::OpenAi
+            && (model.id.starts_with("whisper")
+                || OTHER_USES.iter().any(|use_| model.id.contains(use_)));
+        let tools = model.supported_parameters.as_ref();
+        !other && tools.is_none_or(|all| all.iter().any(|one| one == "tools"))
+    };
+    let models = answer.data.into_iter().filter(suits).map(|model| Model {
+        name: model
+            .display_name
+            .or(model.name)
+            .unwrap_or_else(|| model.id.clone()),
+        id: model.id,
+    });
+    let mut models: Vec<_> = models.collect();
+    models.sort_by_key(|model| model.name.to_lowercase());
+    Some(models)
 }
 
 fn parse_address(text: &str) -> Result<Url, &'static str> {
@@ -181,45 +260,20 @@ impl Checker {
 
     pub async fn check(&self, service: &Service, key: &Secret) -> anyhow::Result<Checked> {
         let url = service.question()?;
-        let host = url.host_str().context("missing host")?.to_owned();
         let Ok(_place) = self.places.try_acquire() else {
-            return Ok(Checked::bad("The server is busy. Try again shortly."));
+            return Ok(Checked::bad(BUSY));
         };
-        let unreachable =
-            || Checked::bad(format!("The server can't reach {host}. Try again later."));
-        // A literal IPv6 address has brackets that a lookup doesn't expect.
-        let name = host.trim_matches(['[', ']']);
-        let lookup = lookup_host((name, url.port_or_known_default().unwrap_or(443)));
-        let Ok(Ok(found)) = timeout(TIMEOUT, lookup).await else {
-            return Ok(unreachable());
+        let client = match self.connect(&url).await? {
+            Ok(client) => client,
+            Err(problem) => return Ok(Checked::bad(problem)),
         };
-        let found: Vec<_> = found.collect();
-        if found.is_empty() || !found.iter().all(|address| (self.may_reach)(address.ip())) {
-            let reason = "That service is on a private network, which isn't supported yet.";
-            return Ok(Checked::bad(reason));
-        }
-        let client = Client::builder()
-            .tls_backend_preconfigured(self.tls.clone())
-            .https_only(true)
-            .no_proxy()
-            .redirect(redirect::Policy::none())
-            // Only what was checked above, whatever a second lookup would say.
-            .resolve_to_addrs(&host, &found)
-            .timeout(TIMEOUT)
-            .build()?;
+        let host = url.host_str().unwrap_or_default();
         let ask = async |key: Option<&Secret>| {
-            let request = client.get(url.clone());
-            let request = match (key, service.provider) {
-                (Some(key), Provider::Anthropic) => request
-                    .header("x-api-key", key.reveal())
-                    .header("anthropic-version", "2023-06-01"),
-                (Some(key), _) => request.bearer_auth(key.reveal()),
-                (None, _) => request,
-            };
-            request.send().await.map(|answer| answer.status())
+            let answer = ask(&client, &url, service.provider, key).await;
+            answer.map(|answer| answer.status())
         };
         let Ok(status) = ask(Some(key)).await else {
-            return Ok(unreachable());
+            return Ok(Checked::bad(unreachable(host)));
         };
         if service.provider == Provider::Compatible
             && status.is_success()
@@ -229,8 +283,89 @@ impl Checker {
                 "The service answers, but it does so without a key too. The key may still be wrong.",
             ));
         }
-        Ok(explain(status, &host))
+        Ok(explain(status, host))
     }
+
+    /// The models that suit agents. Otherwise says why there is no list.
+    pub async fn models(
+        &self,
+        service: &Service,
+        key: &Secret,
+    ) -> anyhow::Result<Result<Vec<Model>, String>> {
+        let url = service.list_of_models()?;
+        let Ok(_place) = self.places.try_acquire() else {
+            return Ok(Err(BUSY.into()));
+        };
+        let client = match self.connect(&url).await? {
+            Ok(client) => client,
+            Err(problem) => return Ok(Err(problem)),
+        };
+        let host = url.host_str().unwrap_or_default();
+        let Ok(mut answer) = ask(&client, &url, service.provider, Some(key)).await else {
+            return Ok(Err(unreachable(host)));
+        };
+        if !answer.status().is_success() {
+            return Ok(Err(explain(answer.status(), host).message));
+        }
+        let mut list = Vec::new();
+        while let Ok(Some(part)) = answer.chunk().await {
+            list.extend(part);
+            if list.len() > LONGEST_LIST {
+                break;
+            }
+        }
+        let models = read_models(service.provider, &list);
+        Ok(models.ok_or_else(|| format!("{host} doesn't list its models.")))
+    }
+
+    /// Prepares requests to a service, unless it is somewhere they must not go.
+    async fn connect(&self, url: &Url) -> anyhow::Result<Result<Client, String>> {
+        let host = url.host_str().context("missing host")?;
+        // A literal IPv6 address has brackets that a lookup doesn't expect.
+        let name = host.trim_matches(['[', ']']);
+        let lookup = lookup_host((name, url.port_or_known_default().unwrap_or(443)));
+        let Ok(Ok(found)) = timeout(TIMEOUT, lookup).await else {
+            return Ok(Err(unreachable(host)));
+        };
+        let found: Vec<_> = found.collect();
+        if found.is_empty() || !found.iter().all(|address| (self.may_reach)(address.ip())) {
+            let reason = "That service is on a private network, which isn't supported yet.";
+            return Ok(Err(reason.into()));
+        }
+        let client = Client::builder()
+            .tls_backend_preconfigured(self.tls.clone())
+            .https_only(true)
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            // Only what was checked above, whatever a second lookup would say.
+            .resolve_to_addrs(host, &found)
+            .timeout(TIMEOUT)
+            .build()?;
+        Ok(Ok(client))
+    }
+}
+
+const BUSY: &str = "The server is busy. Try again shortly.";
+
+fn unreachable(host: &str) -> String {
+    format!("The server can't reach {host}. Try again later.")
+}
+
+async fn ask(
+    client: &Client,
+    url: &Url,
+    provider: Provider,
+    key: Option<&Secret>,
+) -> reqwest::Result<reqwest::Response> {
+    let request = client.get(url.clone());
+    let request = match (key, provider) {
+        (Some(key), Provider::Anthropic) => request
+            .header("x-api-key", key.reveal())
+            .header("anthropic-version", "2023-06-01"),
+        (Some(key), _) => request.bearer_auth(key.reveal()),
+        (None, _) => request,
+    };
+    request.send().await
 }
 
 fn explain(status: StatusCode, host: &str) -> Checked {
@@ -287,6 +422,29 @@ mod tests {
                 .address
                 .is_none()
         );
+    }
+
+    #[test]
+    fn lists_only_models_that_suit_agents() {
+        let names = |provider, answer: &str| {
+            let models = read_models(provider, answer.as_bytes())?;
+            Some(
+                models
+                    .into_iter()
+                    .map(|model| model.name)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let openai = r#"{"data": [{"id": "gpt-6"}, {"id": "gpt-6-realtime"}, {"id": "whisper-1"},
+            {"id": "text-embedding-3"}, {"id": "gpt-5"}]}"#;
+        assert_eq!(names(Provider::OpenAi, openai).unwrap(), ["gpt-5", "gpt-6"]);
+        let router = r#"{"data": [
+            {"id": "a/one", "name": "One", "supported_parameters": ["tools"]},
+            {"id": "a/two", "name": "Two", "supported_parameters": ["seed"]}]}"#;
+        assert_eq!(names(Provider::OpenRouter, router).unwrap(), ["One"]);
+        let anthropic = r#"{"data": [{"id": "claude-x", "display_name": "Claude X"}]}"#;
+        assert_eq!(names(Provider::Anthropic, anthropic).unwrap(), ["Claude X"]);
+        assert_eq!(names(Provider::Compatible, "<html>"), None);
     }
 
     #[tokio::test]

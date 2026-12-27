@@ -10,6 +10,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::{
+    hosts::Hosts,
     identity::SignedIn,
     sandboxes::{Denied, Sandboxes},
 };
@@ -17,6 +18,7 @@ use crate::{
 /// Longer than the worker takes to give up on a sandbox.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 
+const LOST_HOST: &str = "The connection to this machine was lost. Try again.";
 const LOST: &str = "The connection to the sandbox was lost, so the command was stopped.";
 
 /// A running command. Dropping it stops the command and everything it started.
@@ -57,22 +59,6 @@ impl Sandboxes {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
-        let unavailable = |reason: &str| Ok(Denied::unavailable(reason));
-        let Some(opener) = self.hosts.opener(host) else {
-            return unavailable("This machine is offline.");
-        };
-        let mut stream = match opener.open().await {
-            Ok(stream) => stream,
-            Err(CantOpen::Busy) => {
-                return unavailable("This machine is doing too much. Try again.");
-            }
-            Err(CantOpen::Closed) => return unavailable("This machine is offline."),
-        };
-        let open = OpenSandbox {
-            sandbox_id: id.to_string(),
-            owner_id: by.user_id.to_string(),
-            agent: false,
-        };
         let run = Run {
             command: vec!["sh".into(), "-c".into(), command.into()],
             folder: String::new(),
@@ -82,20 +68,14 @@ impl Sandboxes {
         let request = HelperRequest {
             body: Some(helper_request::Body::Run(run)),
         };
-        let start = async {
-            streams::write(&mut stream, &open).await?;
-            let opened: Opened = streams::read(&mut stream).await?;
-            if opened.problem.is_empty() {
-                streams::write(&mut stream, &request).await?;
-            }
-            io::Result::Ok(opened.problem)
-        };
-        match timeout(OPEN_TIMEOUT, start).await {
-            Ok(Ok(problem)) if problem.is_empty() => Ok(Ok(Command(stream))),
-            Ok(Ok(problem)) => Ok(Err(Denied::Unavailable(problem))),
-            Ok(Err(_)) => unavailable("The connection to this machine was lost. Try again."),
-            Err(_) => unavailable("The sandbox isn't answering."),
-        }
+        let opened = self.hosts.open_sandbox(host, id, by.user_id, false).await;
+        Ok(match opened {
+            Ok(mut stream) => match streams::write(&mut stream, &request).await {
+                Ok(()) => Ok(Command(stream)),
+                Err(_) => Denied::unavailable(LOST_HOST),
+            },
+            Err(problem) => Err(Denied::Unavailable(problem)),
+        })
     }
 
     /// The host of a sandbox that this person may run things in right now.
@@ -112,5 +92,39 @@ impl Sandboxes {
             return Ok(Denied::unavailable("This sandbox isn't running."));
         }
         Ok(Ok(machine.host_id))
+    }
+}
+
+impl Hosts {
+    /// Opens a stream to the helper in a sandbox, or to an agent daemon. Otherwise says
+    /// why not, in words to show the owner.
+    pub async fn open_sandbox(
+        &self,
+        host: Uuid,
+        id: Uuid,
+        owner: Uuid,
+        agent: bool,
+    ) -> Result<Stream, String> {
+        let opener = self.opener(host).ok_or("This machine is offline.")?;
+        let mut stream = opener.open().await.map_err(|problem| match problem {
+            CantOpen::Busy => "This machine is doing too much. Try again.",
+            CantOpen::Closed => "This machine is offline.",
+        })?;
+        let open = OpenSandbox {
+            sandbox_id: id.to_string(),
+            owner_id: owner.to_string(),
+            agent,
+        };
+        let start = async {
+            streams::write(&mut stream, &open).await?;
+            let opened: Opened = streams::read(&mut stream).await?;
+            io::Result::Ok(opened.problem)
+        };
+        match timeout(OPEN_TIMEOUT, start).await {
+            Ok(Ok(problem)) if problem.is_empty() => Ok(stream),
+            Ok(Ok(problem)) => Err(problem),
+            Ok(Err(_)) => Err(LOST_HOST.into()),
+            Err(_) => Err("The sandbox isn't answering.".into()),
+        }
     }
 }

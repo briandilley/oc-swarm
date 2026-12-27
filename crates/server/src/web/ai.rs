@@ -17,7 +17,7 @@ use crate::{
     ai::{AiConnection, AiConnections},
     identity::SignedIn,
     name::Name,
-    providers::{Checked, Provider, Service, key_problem},
+    providers::{Checked, Model, Provider, Service, key_problem},
     vault::Secret,
 };
 
@@ -26,6 +26,7 @@ pub fn router() -> Router<App> {
         .route("/ai-connections", get(list).post(add))
         .route("/ai-connections/{id}", patch(rename).delete(disconnect))
         .route("/ai-connections/{id}/check", post(check))
+        .route("/ai-connections/{id}/models", get(models))
 }
 
 async fn list(
@@ -102,4 +103,14 @@ async fn check(
 ) -> Result<Json<Checked>, Problem> {
     let checked = connections.check(&by, id).await?;
     Ok(Json(checked.ok_or(Problem::NOT_FOUND)?))
+}
+
+async fn models(
+    State(connections): State<AiConnections>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<Vec<Model>>, Problem> {
+    let models = connections.models(&by, id).await?;
+    let models = models.ok_or(Problem::NOT_FOUND)?;
+    Ok(Json(models.map_err(Problem::conflict)?))
 }

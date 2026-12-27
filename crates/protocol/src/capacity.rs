@@ -25,6 +25,8 @@ pub struct Need {
     pub memory_mb: u32,
     /// It doesn't exist yet, so it also needs storage.
     pub new: bool,
+    /// It holds an agent daemon, which isn't counted among running sandboxes.
+    pub agent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +61,7 @@ impl Reached {
 
 impl Taken {
     pub fn add(&mut self, need: &Need) {
-        self.running += 1;
+        self.running += u64::from(!need.agent);
         self.cpu_millis += u64::from(need.cpu_millis);
         self.memory_mb += u64::from(need.memory_mb);
     }
@@ -119,6 +121,7 @@ mod tests {
             cpu_millis: 1000,
             memory_mb: 1024,
             new: true,
+            agent: false,
         };
         let taken = Taken {
             running: 2,

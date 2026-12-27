@@ -128,6 +128,7 @@ fn need(sandbox: &Sandbox, new: bool) -> Need {
         cpu_millis: sandbox.cpu_millis,
         memory_mb: sandbox.memory_mb,
         new,
+        agent: sandbox.agent.is_some(),
     }
 }
 
