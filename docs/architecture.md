@@ -411,6 +411,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
+- [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
 
 ## First version
 

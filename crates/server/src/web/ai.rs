@@ -53,17 +53,23 @@ struct Added {
     id: Uuid,
 }
 
+/// Every new key has to pass this, wherever it comes from.
+pub fn check_new(name: &str, key: &Secret) -> Result<(Name, Secret), Problem> {
+    let name = Name::parse(name).map_err(Problem::mistake)?;
+    let key = Secret::new(key.reveal().trim());
+    match key_problem(key.reveal()) {
+        Some(mistake) => Err(Problem::mistake(mistake)),
+        None => Ok((name, key)),
+    }
+}
+
 async fn add(
     State(connections): State<AiConnections>,
     by: SignedIn,
     Body(new): Body<NewConnection>,
 ) -> Result<Json<Added>, Problem> {
-    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
     let service = Service::parse(new.provider, &new.address).map_err(Problem::mistake)?;
-    let key = Secret::new(new.key.reveal().trim());
-    if let Some(mistake) = key_problem(key.reveal()) {
-        return Err(Problem::mistake(mistake));
-    }
+    let (name, key) = check_new(&new.name, &new.key)?;
     match connections.add(&by, &name, &service, &key).await? {
         Some(id) => Ok(Json(Added { id })),
         None => Err(Problem::name_taken("connection", name.as_str())),

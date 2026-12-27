@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -30,8 +30,19 @@ pub struct AiConnection {
     #[sqlx(try_from = "String")]
     provider: Provider,
     address: Option<String>,
+    /// What the device called itself that added it, or nothing for a browser.
+    device: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
+}
+
+/// What became of a connection that a device wants to add.
+pub enum Added {
+    /// Now, or when the device sent the same before.
+    Done,
+    NameTaken,
+    /// The person has this key already, as a connection with this name.
+    Known(String),
 }
 
 impl AiConnections {
@@ -46,7 +57,7 @@ impl AiConnections {
     /// Those with a key. Claude plans are in [`crate::claude`].
     pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<AiConnection>> {
         sqlx::query_as(
-            "SELECT id, name, provider, address, created_at FROM ai_connections
+            "SELECT id, name, provider, address, device, created_at FROM ai_connections
              WHERE owner_id = $1 AND agent_id IS NULL ORDER BY lower(name)",
         )
         .bind(of.user_id)
@@ -63,9 +74,66 @@ impl AiConnections {
         key: &Secret,
     ) -> anyhow::Result<Option<Uuid>> {
         let id = Uuid::new_v4();
+        let mut connection = self.pool.acquire().await?;
+        let taken = self
+            .insert(&mut connection, by, id, name, service, key)
+            .await?;
+        Ok((!taken).then_some(id))
+    }
+
+    /// The same for a device, which chose the ID. If its connection broke, it can't know
+    /// whether this arrived, so sending it again must not add another one.
+    pub async fn add_once(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        name: &Name,
+        service: &Service,
+        key: &Secret,
+    ) -> anyhow::Result<Added> {
+        let mut change = self.pool.begin().await?;
+        // Their devices take turns.
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+            .bind(by.user_id)
+            .execute(&mut *change)
+            .await?;
+        let theirs: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, name, api_key FROM ai_connections
+             WHERE owner_id = $1 AND provider = $2 AND api_key IS NOT NULL",
+        )
+        .bind(by.user_id)
+        .bind(service.provider.key())
+        .fetch_all(&mut *change)
+        .await?;
+        if theirs.iter().any(|(known, ..)| *known == id) {
+            return Ok(Added::Done);
+        }
+        for (known, name, saved) in theirs {
+            let saved = self.vault.decrypt(&saved, &belongs_to(known, by.user_id))?;
+            if saved.reveal() == key.reveal() {
+                return Ok(Added::Known(name));
+            }
+        }
+        if self.insert(&mut change, by, id, name, service, key).await? {
+            return Ok(Added::NameTaken);
+        }
+        change.commit().await?;
+        Ok(Added::Done)
+    }
+
+    /// Says whether the name was taken instead.
+    async fn insert(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        id: Uuid,
+        name: &Name,
+        service: &Service,
+        key: &Secret,
+    ) -> anyhow::Result<bool> {
         let added = sqlx::query(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, address, api_key)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO ai_connections (id, owner_id, name, provider, address, api_key, device)
+             VALUES ($1, $2, $3, $4, $5, $6, (SELECT device FROM sign_ins WHERE id = $7))",
         )
         .bind(id)
         .bind(by.user_id)
@@ -73,9 +141,10 @@ impl AiConnections {
         .bind(service.provider.key())
         .bind(service.address.as_ref().map(|address| address.as_str()))
         .bind(self.vault.encrypt(key, &belongs_to(id, by.user_id))?)
-        .execute(&self.pool)
+        .bind(by.id)
+        .execute(change)
         .await;
-        Ok((!name_taken(added)?).then_some(id))
+        Ok(name_taken(added)?)
     }
 
     pub async fn rename(&self, by: &SignedIn, id: Uuid, name: &Name) -> sqlx::Result<Saved> {

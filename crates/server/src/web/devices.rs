@@ -19,13 +19,15 @@ use super::{
 };
 use crate::{
     access::Access,
-    ai::AiConnections,
+    ai::{Added, AiConnections},
     claude::{self, ClaudePlans},
     devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
     hosts::Hosts,
     identity::{Identity, SignedIn},
+    providers::{Provider, Service},
     sandboxes::Sandboxes,
     token::Token,
+    vault::Secret,
 };
 
 /// How often a device should ask whether it was approved.
@@ -42,8 +44,9 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// what it shows has to get a `kind`, because devices never allow a kind they don't know.
 ///
 /// 1 is what devices spoke before they sent a number. 2 added IDs for prompts. 3 added personal
-/// sandboxes. A device that doesn't name one still gets a new sandbox for each session.
-const VERSION: u16 = 3;
+/// sandboxes. A device that doesn't name one still gets a new sandbox for each session. 4 lets
+/// devices add AI connections.
+const VERSION: u16 = 4;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;
@@ -70,8 +73,8 @@ async fn check_version(request: Request, next: Next) -> Response {
 
 /// Everything a device can use. A device keeps its token in a file, where other
 /// programs of the same person can read it, so leave out anything that manages the
-/// swarm, AI keys, sign-ins, passwords or other devices. These requests never use
-/// cookies. When a device can do more, the page where people approve it has to say so,
+/// swarm, sign-ins, passwords or other devices, or that shows, changes or removes AI
+/// keys. A device can only add one. These requests never use cookies. When a device can do more, the page where people approve it has to say so,
 /// and those from before must be approved again.
 pub fn device_router() -> Router<App> {
     let sessions = Router::new()
@@ -98,7 +101,7 @@ pub fn device_router() -> Router<App> {
         .route("/start", post(start))
         .route("/token", post(token))
         .route("/machines", get(list_machines))
-        .route("/ai-connections", get(ai_connections))
+        .route("/ai-connections", get(ai_connections).post(add_connection))
         .route("/ai-connections/{id}/models", get(ai::models))
         .merge(sessions)
         .layer(middleware::from_fn(check_version))
@@ -217,6 +220,41 @@ async fn ai_connections(
         machines: None,
     });
     Ok(Json(choices.chain(plans).collect()))
+}
+
+#[derive(Deserialize)]
+struct NewConnection {
+    /// Chosen by the device, so that sending it again adds nothing else.
+    id: Uuid,
+    name: String,
+    provider: String,
+    key: Secret,
+}
+
+/// Only for services whose address the server knows itself. Whoever has the device's token
+/// could otherwise have a person's agents send their work to an address of their own.
+async fn add_connection(
+    State(connections): State<AiConnections>,
+    by: SignedIn,
+    Body(new): Body<NewConnection>,
+) -> Result<StatusCode, Problem> {
+    let provider = Provider::try_from(new.provider).ok();
+    let provider = provider.filter(|provider| *provider != Provider::Compatible);
+    let provider = provider.ok_or(Problem::mistake(
+        "Devices can't add a key for this service. Add it on the web page, under AI connections.",
+    ))?;
+    let service = Service::parse(provider, "").map_err(Problem::mistake)?;
+    let (name, key) = ai::check_new(&new.name, &new.key)?;
+    match connections
+        .add_once(&by, new.id, &name, &service, &key)
+        .await?
+    {
+        Added::Done => Ok(StatusCode::NO_CONTENT),
+        Added::NameTaken => Err(Problem::name_taken("connection", name.as_str())),
+        Added::Known(name) => Err(Problem::mistake(format!(
+            "You already added this key. Its connection is called {name}."
+        ))),
+    }
 }
 
 #[derive(Deserialize)]

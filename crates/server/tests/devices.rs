@@ -425,6 +425,7 @@ async fn a_device_token_works_nowhere_else() {
             (Method::GET, "/machines"),
             (Method::GET, "/sessions"),
             (Method::GET, "/ai-connections"),
+            (Method::POST, "/ai-connections"),
             (Method::POST, "/sign-out"),
         ];
         if !listed.contains(&(method.clone(), path)) {
@@ -446,6 +447,90 @@ async fn connect_ai(by: &Browser, name: &str) -> String {
     });
     let added = done(by.post("/ai-connections", new).await).await;
     added["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_device_adds_an_ai_connection_once() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let laptop = Device::signed_in(&server, &riley, "Riley's laptop").await;
+    let other = Device::signed_in(&server, &alex, "Alex's laptop").await;
+    let before = audit(&alex).await;
+    let path = "/ai-connections";
+    let new = |id: Uuid, change: Value| {
+        let mut new = json!({ "id": id, "name": "Work", "provider": "anthropic", "key": KEY });
+        let fields = new.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        new
+    };
+
+    // Each time as if the answer had got lost, also all at once.
+    let work = Uuid::new_v4();
+    let send = || laptop.post(path, new(work, json!({})));
+    let sent = tokio::join!(send(), send(), send(), send());
+    for answer in [sent.0, sent.1, sent.2, sent.3, send().await] {
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    }
+    let list = riley.json(path).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["id"], json!(work));
+    assert_eq!(list[0]["device"], "Riley's laptop");
+
+    let id = Uuid::new_v4();
+    for (change, reason) in [
+        (json!({ "name": "Again" }), "is called Work"),
+        (json!({ "key": "sk-other", "name": "work" }), "already a"),
+        (json!({ "key": "sk-other", "name": " " }), "Enter a name"),
+        (json!({ "key": "" }), "Enter the key"),
+        (json!({ "key": "planted 01234" }), "Copy it again"),
+        (json!({ "key": "planted".repeat(999) }), "too long"),
+        (json!({ "provider": "claude-plan" }), "on the web page"),
+        (json!({ "provider": "groq" }), "on the web page"),
+        (
+            json!({ "provider": "compatible", "address": "https://model.test/v1" }),
+            "on the web page",
+        ),
+        (json!({ "key": ["planted"] }), "didn't understand"),
+    ] {
+        let refusal = laptop.post(path, new(id, change.clone())).await;
+        let text = refused(refusal, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(text.contains(reason), "{change}: {text}");
+        assert!(!text.contains("planted"), "{text}");
+    }
+
+    // Nobody learns anything about someone else's, and the same key is new to them.
+    let taken = other.post(path, new(work, json!({ "name": "Mine" }))).await;
+    assert!(taken.status().is_client_error());
+    assert_eq!(alex.json(path).await, json!([]));
+    let mine = other.post(path, new(id, json!({ "name": "Work" }))).await;
+    assert_eq!(mine.status(), StatusCode::NO_CONTENT);
+    assert_eq!(audit(&alex).await, before);
+
+    // That is all that a device can do with one.
+    for (method, rest) in [
+        (Method::PATCH, ""),
+        (Method::DELETE, ""),
+        (Method::GET, ""),
+        (Method::POST, "/check"),
+    ] {
+        let url = format!("{}{path}/{work}{rest}", laptop.url);
+        let request = laptop.client.request(method.clone(), url);
+        let request = request.json(&json!({ "name": "Mine" }));
+        let answer = request.bearer_auth(&laptop.token).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{method} {rest}");
+    }
+    let seen = done(laptop.get(path).await).await;
+    assert_eq!(seen, json!([{ "id": work, "name": "Work" }]));
+
+    // It stays without the device, and still says where it came from.
+    done(laptop.post("/sign-out", Value::Null).await).await;
+    assert_eq!(riley.json(path).await, list);
+    connect_ai(&riley, "From the browser").await;
+    assert_eq!(riley.json(path).await[0]["device"], Value::Null);
+    let rows = "SELECT string_agg(c::text || encode(api_key, 'escape'), ' ') FROM ai_connections c";
+    let rows = database.text(rows).await;
+    assert!(rows.contains("Riley's laptop") && !rows.contains("planted"));
+    assert!(!server.output().contains("planted"));
 }
 
 /// Everything else about sessions is the same as in the web pages.
@@ -692,15 +777,22 @@ async fn the_server_and_devices_say_which_version_they_speak() {
     };
     // One without a number is from before there was one. Newer ones know themselves which
     // servers are too old for them.
-    for version in [None, Some("1"), Some("2"), Some("3"), Some("999")] {
+    for version in [
+        None,
+        Some("1"),
+        Some("2"),
+        Some("3"),
+        Some("4"),
+        Some("999"),
+    ] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "3");
+        assert_eq!(answer.headers()["swarm-device-version"], "4");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "3");
+            assert_eq!(answer.headers()["swarm-device-version"], "4");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }
