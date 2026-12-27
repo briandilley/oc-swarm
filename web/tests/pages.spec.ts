@@ -226,7 +226,12 @@ test("Riley uses a sandbox", async () => {
   await fill(alex, "Running sandboxes", "1", "Save")
   const limits = alex.getByRole("region", { name: "Limits" })
   await expect(limits.getByText("1 of 1, 0 free")).toBeVisible()
-  await expect(riley.getByText("This machine has reached its running sandbox limit.")).toBeVisible({ timeout: 10_000 })
+  // Both sections say why.
+  for (const name of ["Your sandbox", "Other sandboxes"]) {
+    const section = riley.getByRole("region", { name })
+    await expect(section.getByText("This machine has reached its running sandbox limit.")).toBeVisible({ timeout: 10_000 })
+  }
+  await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeDisabled()
   await expect(riley.getByRole("button", { name: "Create sandbox" })).toBeDisabled()
   await riley.screenshot({ path: "test-results/full.png" })
   await press(alex, "Change limits")
@@ -616,9 +621,19 @@ test("Riley sets up a machine, works there and resets it", async () => {
 
   await go(riley, "Machines")
   await riley.getByRole("link", { name: "Linux containers" }).click()
+  // Nobody can look into it while it is stopped, but starting it helps.
   await press(riley, "Stop Personal sandbox")
   await expect(dialog(riley)).toContainText("for all your sessions on this machine")
+  await choose(dialog(riley), "Stop")
+  await expect(own.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 30_000 })
+  await press(riley, "Reset Personal sandbox")
+  await expect(dialog(riley)).toContainText("Start it first to see what isn't saved.", { timeout: 30_000 })
+  await expect(dialog(riley).getByRole("cell", { name: "Unknown" })).toHaveCount(2)
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/reset-stopped.png" })
   await choose(dialog(riley), "Cancel")
+  await press(riley, "Start Personal sandbox")
+  await expect(own.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
   await press(riley, "Reset Personal sandbox")
   await expect(dialog(riley)).toContainText("also those that Git ignores, such as .env")
   await expect(dialog(riley)).toContainText("such as sign-ins, installed tools and settings")

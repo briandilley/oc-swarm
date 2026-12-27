@@ -64,7 +64,11 @@ impl Browser {
     }
 
     pub async fn delete(&self, path: &str) -> Response {
-        self.send(Method::DELETE, path, Value::Null).await
+        let request = self
+            .client
+            .delete(format!("{}/api{path}", self.url))
+            .header("sec-fetch-site", "same-origin");
+        request.send().await.unwrap()
     }
 
     /// Reloads something until it is as expected.

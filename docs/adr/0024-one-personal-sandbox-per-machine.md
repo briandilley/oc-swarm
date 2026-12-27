@@ -48,7 +48,8 @@ they can still start a session in a new sandbox of its own.
   `node_modules` would hide the rest. Some of them, such as `.env`, exist nowhere else, so the
   page always says that they go too. It says the same of everything outside the sessions'
   folders, such as sign-ins, installed tools and settings. The sessions stay readable, but can't
-  go on, because their files are gone.
+  go on, because their files are gone. Deleting the sandbox without a new one works the same way.
+  Both name the sessions that the person saw, and the server refuses if there are others by now.
 - A reset ends all work in the sandbox first. A prompt or an answer that arrives at the same
   moment is refused with the reason, or taken back.
 - AI keys and Claude logins stay in the agent daemon, as in

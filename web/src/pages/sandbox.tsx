@@ -55,7 +55,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
               size="xs"
               color="red"
               variant="light"
-              onClick={() => askToDelete(sandbox, () => remove.mutate(), away)}
+              onClick={() => askToDelete(sandbox, machine, () => remove.mutate(), away)}
             >
               Delete
             </Button>

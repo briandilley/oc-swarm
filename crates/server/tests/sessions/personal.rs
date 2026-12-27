@@ -510,7 +510,8 @@ async fn resetting_says_what_is_lost_and_keeps_the_conversations() {
     let made: Value = made.json().await.unwrap();
     let new = format!("/sandboxes/{}", made["id"].as_str().unwrap());
     assert_ne!(new, sandbox);
-    if prompted.status() != StatusCode::NO_CONTENT {
+    let accepted = prompted.status() == StatusCode::NO_CONTENT;
+    if !accepted {
         let reason = refused(prompted, StatusCode::CONFLICT).await;
         assert!(reason.contains("reset or deleted"), "{reason}");
     }
@@ -544,7 +545,19 @@ async fn resetting_says_what_is_lost_and_keeps_the_conversations() {
     let read = |entries: &[Value]| of(entries, "dropped").len();
     let entries = until(&place, &working, 0, |all| !of(all, "ready").is_empty()).await;
     assert_eq!(read(&entries), 1, "{entries:?}");
-    assert_eq!(place.asked.all().len(), asked);
+    // No agent took another step. A prompt that came before the reset may have begun its first.
+    let later: Vec<_> = place.asked.all().split_off(asked);
+    let later: Vec<_> = later.iter().map(|(_, one)| &one["messages"]).collect();
+    let begins = |messages: &&Value| {
+        let last = messages.as_array().unwrap().last().unwrap();
+        last["role"] == "user" && last["content"].to_string().contains("sleep 4244")
+    };
+    println!(
+        "prompt accepted: {accepted}, asked about it: {}",
+        later.len()
+    );
+    assert!(later.len() <= usize::from(accepted), "{later:?}");
+    assert!(later.iter().all(begins), "{later:?}");
 
     // Sessions start in the new one, and the old ones can go.
     let next = place
@@ -556,7 +569,7 @@ async fn resetting_says_what_is_lost_and_keeps_the_conversations() {
     assert_eq!(place.changes(&next).await, json!(["x"]));
 
     // Deleting it without a new one ends its sessions in the same way.
-    done(riley.delete(&new).await).await;
+    done(delete_shown(&place, &new, &[&next]).await).await;
     let shown = riley.json(&next).await;
     assert!(shown["endedBecause"].is_string());
     assert_eq!(riley.json(&place.home.machine).await["personal"], json!([]));
@@ -717,8 +730,83 @@ async fn a_revoked_host_keeps_no_one_from_deleting_their_sandbox() {
     let set_up = format!("{}/set-up", place.home.machine);
     let same = done(riley.post(&set_up, json!({})).await).await;
     assert_eq!(same["id"], id(&sandbox));
-    done(riley.delete(&sandbox).await).await;
+    done(delete_shown(&place, &sandbox, &[&session]).await).await;
     assert!(riley.json(&session).await["endedBecause"].is_string());
+}
+
+/// Deletes a personal sandbox after its owner saw these sessions.
+async fn delete_shown(place: &Place, sandbox: &str, shown: &[&str]) -> reqwest::Response {
+    let shown: Vec<_> = shown.iter().map(|one| id(one)).collect();
+    let body = json!({ "sessions": shown });
+    let riley = &place.home.riley;
+    riley.send(reqwest::Method::DELETE, sandbox, body).await
+}
+
+#[tokio::test]
+async fn deleting_a_personal_sandbox_needs_what_its_owner_saw() {
+    let mut place = Place::new().await;
+    let sandbox = place.home.set_up_machine().await;
+    let seen = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    turn(&place, &seen, 0).await;
+    // Starts while the page shows the list.
+    let work = "write: notes.txt x\nshell: sleep 4241\nsay: Never";
+    let unseen = place.start_in(&sandbox, work, json!({})).await;
+    let question = asks(&place, &unseen, 0).await;
+    allow(&place, &unseen, &question).await;
+    wait_for_sleeping(&place, &sandbox, "1").await;
+
+    // Nobody can leave that out, and nothing happened.
+    let blind = place.home.riley.delete(&sandbox).await;
+    let blind = refused(blind, StatusCode::CONFLICT).await;
+    assert!(blind.contains("see which"), "{blind}");
+    let early = delete_shown(&place, &sandbox, &[&seen]).await;
+    let early = refused(early, StatusCode::CONFLICT).await;
+    assert!(early.contains("Another session started"), "{early}");
+    let broken = json!({ "sessions": "all" });
+    let broken = place
+        .home
+        .riley
+        .send(reqwest::Method::DELETE, &sandbox, broken);
+    assert!(broken.await.status().is_client_error());
+    assert_eq!(sleeping(&place, &sandbox).await, "1");
+    for session in [&seen, &unseen] {
+        let shown = place.home.riley.json(session).await;
+        assert_eq!(shown["endedBecause"], Value::Null);
+    }
+
+    // Someone who lost the machine sees the same list, and can still delete it.
+    let me = person(&place.home.alex, "riley").await;
+    let access = async |place: &Place, given: bool| {
+        set_access(&place.home.alex, &place.home.settings, &me, given).await;
+    };
+    access(&place, false).await;
+    place.home.wait_until(&sandbox, "stopped").await;
+    let blind = place.home.riley.delete(&sandbox).await;
+    refused(blind, StatusCode::CONFLICT).await;
+    let listed = place.home.riley.json(&format!("{sandbox}/sessions")).await;
+    let listed: Vec<_> = listed.as_array().unwrap().iter().collect();
+    assert_eq!(listed.len(), 2);
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|one| one["id"].as_str().unwrap())
+        .collect();
+    done(delete_shown(&place, &sandbox, &listed).await).await;
+    // Without access, it is only in the list of all their sandboxes.
+    let gone = |all: &Value| !all.to_string().contains(id(&sandbox));
+    place.home.riley.wait_for("/sandboxes", gone).await;
+
+    // So can someone whose host is offline.
+    access(&place, true).await;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    turn(&place, &session, 0).await;
+    place.home.kill_worker().await;
+    let early = delete_shown(&place, &sandbox, &[]).await;
+    refused(early, StatusCode::CONFLICT).await;
+    done(delete_shown(&place, &sandbox, &[&session]).await).await;
+    assert!(place.home.riley.json(&session).await["endedBecause"].is_string());
+    place.home.start_worker_again().await;
+    place.home.wait_until_gone(&sandbox).await;
 }
 
 /// Undoes the migration that added personal sandboxes, for a server that wasn't updated yet.

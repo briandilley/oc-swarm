@@ -27,6 +27,17 @@ const GONE: &str = "The sandbox was reset or deleted before the repository was c
 const MORE: &str = "Another session started in this sandbox since you opened this. Look at the \
      list again.";
 
+const NOT_SHOWN: &str = "Several sessions can work in this sandbox. Reload the page to see which \
+     before you delete it.";
+
+/// What becomes of a sandbox after everything in it ended.
+#[derive(Clone, Copy)]
+enum Then {
+    /// Its owner gets a new personal one.
+    Renew,
+    Leave,
+}
+
 /// A session that can't go on without its sandbox.
 #[derive(serde::Serialize)]
 pub struct Affected {
@@ -116,22 +127,29 @@ impl Sessions {
         sandbox: Uuid,
         shown: &[Uuid],
     ) -> anyhow::Result<Result<Uuid, Denied>> {
-        let new = self.replace(by, sandbox, Some(shown)).await?;
+        let new = self.end(by, sandbox, Some(shown), Then::Renew).await?;
         Ok(new.and_then(|new| new.ok_or(Denied::Missing)))
     }
 
-    /// Deletes one of the person's own sandboxes. Returns whether it existed.
-    pub async fn delete_sandbox(&self, by: &SignedIn, sandbox: Uuid) -> anyhow::Result<bool> {
-        Ok(self.replace(by, sandbox, None).await?.is_ok())
-    }
-
-    /// Ends all work in a sandbox and deletes it. Makes a new one if `shown` says what the
-    /// person knows. All of it happens at once, or nothing does.
-    async fn replace(
+    /// Deletes one of the person's own sandboxes. A personal one needs to know what they were
+    /// `shown`, as for [`Self::reset`].
+    pub async fn delete_sandbox(
         &self,
         by: &SignedIn,
         sandbox: Uuid,
         shown: Option<&[Uuid]>,
+    ) -> anyhow::Result<Result<(), Denied>> {
+        let ended = self.end(by, sandbox, shown, Then::Leave).await?;
+        Ok(ended.map(|_| ()))
+    }
+
+    /// Ends all work in a sandbox and deletes it. All of it happens at once, or nothing does.
+    async fn end(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        shown: Option<&[Uuid]>,
+        then: Then,
     ) -> anyhow::Result<Result<Option<Uuid>, Denied>> {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
@@ -154,17 +172,23 @@ impl Sessions {
         .bind(sandbox)
         .fetch_optional(&mut *change)
         .await?;
-        if personal.is_none() || shown.is_some() && personal == Some(false) {
-            return Ok(Err(Denied::Missing));
-        }
+        let personal = match (personal, then) {
+            (None, _) | (Some(false), Then::Renew) => return Ok(Err(Denied::Missing)),
+            (Some(personal), _) => personal,
+        };
         let sessions: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM sessions WHERE sandbox_id = $1 ORDER BY id FOR UPDATE",
         )
         .bind(sandbox)
         .fetch_all(&mut *change)
         .await?;
-        if shown.is_some_and(|shown| sessions.iter().any(|one| !shown.contains(one))) {
-            return Ok(Denied::unavailable(MORE));
+        if personal {
+            let Some(shown) = shown else {
+                return Ok(Denied::unavailable(NOT_SHOWN));
+            };
+            if sessions.iter().any(|one| !shown.contains(one)) {
+                return Ok(Denied::unavailable(MORE));
+            }
         }
         let mut dropped = Vec::new();
         for id in sessions {
@@ -173,8 +197,8 @@ impl Sessions {
         let Some(host) = delete_in(&mut change, by, sandbox).await? else {
             return Ok(Err(Denied::Missing));
         };
-        let new = match shown {
-            Some(_) => match self.sandboxes.set_up_in(&mut change, by, machine).await? {
+        let new = match then {
+            Then::Renew => match self.sandboxes.set_up_in(&mut change, by, machine).await? {
                 Ok((new, _)) => Some(new),
                 // The sandbox itself is there, so it must be the machine.
                 Err(Denied::Missing) => {
@@ -182,7 +206,7 @@ impl Sessions {
                 }
                 Err(denied) => return Ok(Err(denied)),
             },
-            None => None,
+            Then::Leave => None,
         };
         change.commit().await?;
         for (id, dropped) in dropped {

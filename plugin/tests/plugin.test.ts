@@ -1530,7 +1530,7 @@ test("Alex hears of a machine once, sets it up on the web page and works there",
     terminal = await laptop.opencode()
     await terminal.neverShows("Set up Spare", sleep(8_000))
     await terminal.close()
-    await alex("DELETE", `/sandboxes/${sandboxId}`)
+    await alex("DELETE", `/sandboxes/${sandboxId}`, { sessions: [id] })
   } finally {
     await alex("DELETE", `${settings}/access/person-${person}`)
   }

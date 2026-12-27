@@ -90,8 +90,14 @@ export function LeftSandboxes({ machines }: { machines: Machine[] }) {
 }
 
 /** Asks first. Whoever shares it with several sessions sees which. */
-export function askToDelete(sandbox: Sandbox, remove: () => void, done?: () => void) {
-  if (sandbox.personal) return void openForm("Delete your sandbox?", <GoesAway sandbox={sandbox} done={done} />)
+export function askToDelete(
+  sandbox: Sandbox,
+  machine: Machine | undefined,
+  remove: () => void,
+  done?: () => void,
+) {
+  if (sandbox.personal)
+    return void openForm("Delete your sandbox?", <GoesAway sandbox={sandbox} machine={machine} done={done} />)
   confirm({
     title: `Delete ${sandbox.name}?`,
     text: "This also deletes all files in it.",
@@ -108,7 +114,7 @@ function DeleteSandbox({ sandbox }: { sandbox: Sandbox }) {
       color="red"
       variant="light"
       aria-label={`Delete ${sandbox.name}`}
-      onClick={() => askToDelete(sandbox, () => remove.mutate())}
+      onClick={() => askToDelete(sandbox, undefined, () => remove.mutate())}
     >
       Delete
     </Button>
@@ -143,7 +149,7 @@ function PersonalSandbox({ machine, sandboxes, setUp }: { machine: Machine; sand
         <Group>
           {setUp}
           <Text size="sm" c="dimmed">
-            {machine.unavailable ? "This can't be set up right now." : "You only do this once. OpenCode then offers this machine."}
+            {machine.unavailable ?? "You only do this once. OpenCode then offers this machine."}
           </Text>
         </Group>
       )}
@@ -217,6 +223,13 @@ function SandboxList({ machine, sandboxes }: { machine: Machine; sandboxes: Sand
   )
 }
 
+function canStart(sandbox: Sandbox, machine: Machine | undefined) {
+  if (!machine) return false
+  // A personal one may still have its place on a machine where nothing new fits.
+  const personal = machine.personal.find(({ id }) => id === sandbox.id)
+  return !(personal ?? machine).unavailable
+}
+
 /** Without a machine, the person lost access to it, and can only stop the sandbox. */
 export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Machine | undefined }) {
   const run = useChange((running: boolean) => request("PATCH", `/sandboxes/${sandbox.id}`, { running }))
@@ -234,7 +247,7 @@ export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Mac
     <Button
       size="xs"
       variant="default"
-      disabled={stopped && Boolean(machine ? machine.unavailable : true)}
+      disabled={stopped && !canStart(sandbox, machine)}
       aria-label={`${stopped ? "Start" : "Stop"} ${sandbox.name}`}
       onClick={press}
     >
@@ -251,7 +264,7 @@ export function ResetButton({ sandbox, machine, done }: { sandbox: Sandbox; mach
       variant="light"
       disabled={machine.state !== "online"}
       aria-label={`Reset ${sandbox.name}`}
-      onClick={() => openForm("Reset your sandbox?", <GoesAway sandbox={sandbox} reset done={done} />)}
+      onClick={() => openForm("Reset your sandbox?", <GoesAway sandbox={sandbox} machine={machine} reset done={done} />)}
     >
       Reset
     </Button>
@@ -259,7 +272,13 @@ export function ResetButton({ sandbox, machine, done }: { sandbox: Sandbox; mach
 }
 
 /** Shows what goes with a personal sandbox before the person decides. */
-export function GoesAway({ sandbox, reset, done }: { sandbox: Sandbox; reset?: boolean; done?: (id: string) => void }) {
+function GoesAway(props: {
+  sandbox: Sandbox
+  machine: Machine | undefined
+  reset?: boolean
+  done?: ((id: string) => void) | undefined
+}) {
+  const { sandbox, machine, reset, done } = props
   const affected = useQuery({
     queryKey: [`/sandboxes/${sandbox.id}/sessions`],
     queryFn: () => request<Affected[]>("GET", `/sandboxes/${sandbox.id}/sessions`),
@@ -270,8 +289,10 @@ export function GoesAway({ sandbox, reset, done }: { sandbox: Sandbox; reset?: b
   const go = useChange(
     async () => {
       const path = `/sandboxes/${sandbox.id}`
-      if (!reset) return request<undefined>("DELETE", path)
-      return request<{ id: string }>("POST", `${path}/reset`, { sessions: affected.data?.map(({ id }) => id) })
+      // The server refuses if there are more by now.
+      const shown = { sessions: affected.data?.map(({ id }) => id) }
+      if (!reset) return request<undefined>("DELETE", path, shown)
+      return request<{ id: string }>("POST", `${path}/reset`, shown)
     },
     {
       quiet: true,
@@ -320,6 +341,7 @@ export function GoesAway({ sandbox, reset, done }: { sandbox: Sandbox; reset?: b
           <Text size="xs" c="dimmed">
             This is what Git in the sandbox says. It doesn't count files that Git ignores.
           </Text>
+          {affected.data.some(({ unsaved }) => !unsaved) && <Text size="sm">{whyUnknown(sandbox, machine)}</Text>}
         </>
       )}
       {affected.data?.length === 0 && <Text size="sm">No session works in it.</Text>}
@@ -355,6 +377,14 @@ export function GoesAway({ sandbox, reset, done }: { sandbox: Sandbox; reset?: b
       </Group>
     </Stack>
   )
+}
+
+/** Why the list can't say what isn't saved, and what helps. */
+function whyUnknown(sandbox: Sandbox, machine: Machine | undefined) {
+  if (machine?.state === "offline") return "This machine is offline, so nobody can tell at the moment what isn't saved."
+  if (sandbox.state === "running") return "Git couldn't tell for every session. The sandbox may not have it."
+  if (canStart(sandbox, machine)) return "Your sandbox isn't running. Start it first to see what isn't saved."
+  return "Your sandbox isn't running and can't be started now, so nobody can tell what isn't saved."
 }
 
 function unsavedIn({ unsaved }: Affected) {

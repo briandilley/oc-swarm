@@ -116,16 +116,22 @@ impl From<Denied> for Problem {
     }
 }
 
+/// The sessions that the person saw before they decided.
+#[derive(Deserialize)]
+struct Shown {
+    sessions: Vec<Uuid>,
+}
+
+/// A personal sandbox needs what the person saw. Others have one session at most.
 async fn remove(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
+    shown: Option<Body<Shown>>,
 ) -> Result<StatusCode, Problem> {
-    if sessions.delete_sandbox(&by, id).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(Problem::NOT_FOUND)
-    }
+    let shown = shown.map(|Body(shown)| shown.sessions);
+    sessions.delete_sandbox(&by, id, shown.as_deref()).await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// What can't go on without this sandbox. May take a while, because it looks at their files.
@@ -138,19 +144,13 @@ async fn affected(
     Ok(Json(affected.ok_or(Problem::NOT_FOUND)?))
 }
 
-#[derive(Deserialize)]
-struct Reset {
-    /// Those that the person saw before they decided.
-    sessions: Vec<Uuid>,
-}
-
 async fn reset(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-    Body(reset): Body<Reset>,
+    Body(shown): Body<Shown>,
 ) -> Result<Json<Added>, Problem> {
-    let id = sessions.reset(&by, id, &reset.sessions).await??;
+    let id = sessions.reset(&by, id, &shown.sessions).await??;
     Ok(Json(Added { id }))
 }
 
