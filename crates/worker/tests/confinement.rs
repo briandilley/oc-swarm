@@ -27,7 +27,7 @@ use rustix::{
     thread::{sched_getaffinity, sched_setaffinity},
 };
 use support::layers;
-use swarm_worker::qemu::Setup;
+use swarm_worker::qemu::{ForTests, Setup};
 use tempfile::TempDir;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_swarm-worker");
@@ -105,9 +105,8 @@ impl Host {
             disks: Vec::new(),
             cpu_millis: 1000,
             memory_mb: 128,
-            keep_free_bytes: 0,
             user: 1_900_000_000,
-            disk_speed: None,
+            for_tests: ForTests::default(),
         };
         let (_worker, connection) = UnixStream::pair().unwrap();
         let _forgotten = forgotten();

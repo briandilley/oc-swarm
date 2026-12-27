@@ -6,10 +6,12 @@
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions},
-    io::{self, Read as _, Write as _},
+    io::{self, Read as _, Seek as _, Write as _},
+    net::Shutdown,
     os::{
-        fd::{AsRawFd, OwnedFd},
+        fd::{AsFd as _, AsRawFd, OwnedFd},
         unix::{
+            fs::MetadataExt as _,
             net::UnixStream as Pair,
             process::{CommandExt, ExitStatusExt},
         },
@@ -55,6 +57,17 @@ const LAST_WORDS_TIMEOUT: Duration = Duration::from_secs(5);
 /// A file next to the lock. It exists from when a machine starts until it has saved
 /// everything, so that also a power cut doesn't go unnoticed.
 pub const UNSAVED: &str = "unsaved";
+/// With less space than this on the computer's disk, machines that still fill it are turned
+/// off, and none are started. It is also what the others need to save their files.
+const KEEP_FREE: u64 = 2 << 30;
+/// With less than this, machines that save their files wait. A disk without any space would
+/// damage the files of everyone.
+const LEAST_FREE: u64 = 512 << 20;
+/// How much more space a machine may take during a shortage. Linux writes a little even if
+/// nothing happens.
+const STILL_FILLS: u64 = 16 << 20;
+/// What the helper does in a machine that is a sandbox.
+pub const BOOT: &str = "boot";
 /// Like the period of the limits that Linux has for containers.
 const CPU_PERIOD: Duration = Duration::from_millis(100);
 /// How often to look at a machine that uses all it may.
@@ -81,12 +94,64 @@ pub struct Setup {
     pub disks: Vec<Disk>,
     pub cpu_millis: u32,
     pub memory_mb: u32,
-    /// The machine ends once this computer's disk has less space than this.
-    pub keep_free_bytes: u64,
     /// The user that QEMU runs as if the worker is root.
     pub user: u32,
-    /// The most bytes a second that it can save. Only for tests of slow disks.
+    pub for_tests: ForTests,
+}
+
+/// What tests change.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ForTests {
+    /// The most bytes a second that a machine can save.
     pub disk_speed: Option<u64>,
+    /// A file that says how many bytes are free.
+    pub free_space: Option<PathBuf>,
+    /// How long a machine may take to save its files.
+    pub save_timeout: Option<Duration>,
+}
+
+impl ForTests {
+    pub fn from_environment() -> Self {
+        let setting = |name: &str| std::env::var(name).ok().filter(|_| cfg!(debug_assertions));
+        Self {
+            disk_speed: setting("SWARM_TEST_DISK_SPEED").and_then(|speed| speed.parse().ok()),
+            free_space: setting("SWARM_TEST_FREE_SPACE").map(Into::into),
+            save_timeout: None,
+        }
+    }
+}
+
+/// The space on the computer's disk. Can still be asked when no files can be opened.
+pub struct Space {
+    disk: File,
+    /// Says something else in tests.
+    said: Option<File>,
+}
+
+impl Space {
+    /// Of the disk that has this file.
+    pub fn around(file: &Path, for_tests: &ForTests) -> io::Result<Self> {
+        let said = for_tests.free_space.as_ref();
+        Ok(Self {
+            disk: File::open(file)?,
+            said: said.map(File::open).transpose()?,
+        })
+    }
+
+    pub fn is_short(&self) -> anyhow::Result<bool> {
+        Ok(self.free()? < KEEP_FREE)
+    }
+
+    fn free(&self) -> anyhow::Result<u64> {
+        if let Some(mut said) = self.said.as_ref() {
+            let mut text = String::new();
+            said.rewind()?;
+            said.read_to_string(&mut text)?;
+            return Ok(text.trim().parse()?);
+        }
+        let space = fstatvfs(&self.disk)?;
+        Ok(space.f_bavail * space.f_frsize)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -286,6 +351,7 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
     let writable = setup.disks.iter().filter(|disk| disk.writable);
     let saved: Result<Vec<_>, _> = writable.map(|disk| File::open(&disk.path)).collect();
     let saved = saved.context("can't open a disk")?;
+    let space = Space::around(&setup.lock, &setup.for_tests)?;
 
     let mut passed = Passed::default();
     let arguments = arguments(&setup, &mut passed)?;
@@ -329,15 +395,16 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
         enter.uid(setup.user).gid(confine::group(setup.user)?);
     }
     let qemu = enter.spawn().context("can't start QEMU")?;
-    // Only QEMU has these from now on, so the worker notices when it ends.
-    dup2_stdin(File::open("/dev/null")?)?;
     drop(passed);
     let status = Status {
         process: qemu.id(),
         processes,
         saved,
+        space,
+        connection: Pair::from(io::stdin().as_fd().try_clone_to_owned()?),
     };
-    watch(qemu, &status, &setup, &lock)?;
+    dup2_stdin(File::open("/dev/null")?)?;
+    watch(qemu, &status, &setup)?;
     // It only turns itself off after it has saved everything.
     match unlinkat(&folder, UNSAVED, AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => Ok(()),
@@ -345,13 +412,16 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
     }
 }
 
-/// What can be seen of QEMU from the process beside it, which has no other files left.
+/// What the process beside QEMU can see and do, because it has no other files left.
 struct Status {
     process: u32,
     /// The folder where Linux says how each process does.
     processes: File,
     /// The disks that the machine can change.
     saved: Vec<File>,
+    space: Space,
+    /// The machine's connection to the worker. It turns itself off when this closes.
+    connection: Pair,
 }
 
 impl Status {
@@ -374,6 +444,12 @@ impl Status {
         times
             .filter_map(|disk| disk.metadata().ok()?.modified().ok())
             .max()
+    }
+
+    /// How much space its disks take on this computer.
+    fn size(&self) -> u64 {
+        let disks = self.saved.iter().filter_map(|disk| disk.metadata().ok());
+        disks.map(|disk| disk.blocks() * 512).sum()
     }
 
     /// Whether it waits for this computer's own disk. That can take long at the very end, when
@@ -399,6 +475,8 @@ impl Status {
 /// A machine that turns itself off.
 struct Leaving {
     since: Instant,
+    /// How much space it took then.
+    size: u64,
     last_progress: Instant,
     last_saved: Option<SystemTime>,
 }
@@ -407,19 +485,30 @@ impl Leaving {
     fn new(status: &Status) -> Self {
         Self {
             since: Instant::now(),
+            size: status.size(),
             last_progress: Instant::now(),
             last_saved: status.last_saved(),
         }
     }
 
-    /// It gets the time it needs, unless it hangs or never finishes.
-    fn is_overdue(&mut self, status: &Status) -> bool {
+    /// Whether others need the space that is left more than this one. What it still has to
+    /// save was in its memory, so nobody loses files because it writes more than that.
+    fn has_to_wait(&self, status: &Status, setup: &Setup) -> anyhow::Result<bool> {
+        let free = status.space.free()?;
+        let most = self.size + (u64::from(setup.memory_mb) << 20);
+        Ok(free < LEAST_FREE || free < KEEP_FREE && status.size() > most)
+    }
+
+    /// It gets the time it needs, unless it hangs or never finishes. Waiting doesn't count
+    /// as hanging, but the limit on its processors does, because a machine that only
+    /// computes doesn't save anything.
+    fn is_overdue(&mut self, status: &Status, waits: bool, most: Duration) -> bool {
         let last_saved = status.last_saved();
-        if last_saved != self.last_saved || status.waits_for_disk().unwrap_or(false) {
+        if waits || last_saved != self.last_saved || status.waits_for_disk().unwrap_or(false) {
             self.last_saved = last_saved;
             self.last_progress = Instant::now();
         }
-        self.last_progress.elapsed() > QUIET_TIMEOUT || self.since.elapsed() > SAVE_TIMEOUT
+        self.last_progress.elapsed() > QUIET_TIMEOUT || self.since.elapsed() > most
     }
 }
 
@@ -526,7 +615,7 @@ fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> 
             format = format!("qcow2,backing={name}-base");
         }
         open(&disk.path, disk.writable, &name)?;
-        let speed = setup.disk_speed.filter(|_| disk.writable);
+        let speed = setup.for_tests.disk_speed.filter(|_| disk.writable);
         if disk.base.is_some() {
             let raw =
                 format!("driver=raw,node-name={name}-base,file={name}-base-file,read-only=on");
@@ -576,8 +665,9 @@ const CPU: &str = "host,-vmx,-svm,pmu=off";
 #[cfg(not(target_arch = "x86_64"))]
 const CPU: &str = "host,pmu=off";
 
-/// Watches over QEMU until it ends. The lock is next to the machine's disk.
-fn watch(mut qemu: Child, status: &Status, setup: &Setup, lock: &File) -> anyhow::Result<()> {
+/// Watches over QEMU until it ends. The limits also count while the machine turns itself
+/// off, because nothing inside has to do that.
+fn watch(mut qemu: Child, status: &Status, setup: &Setup) -> anyhow::Result<()> {
     let process = Pid::from_child(&qemu);
     let mut output = io::stdout();
     writeln!(output, "{}", qemu.id())?;
@@ -589,23 +679,23 @@ fn watch(mut qemu: Child, status: &Status, setup: &Setup, lock: &File) -> anyhow
     let mut before = (Instant::now(), Duration::ZERO);
     let mut paused = false;
     let mut leaving: Option<Leaving> = None;
+    // How large it was when the computer's disk got short of space.
+    let mut before_shortage = None;
+    let save_timeout = setup.for_tests.save_timeout.unwrap_or(SAVE_TIMEOUT);
+    // Whether the worker has left. That is always reported at once.
+    let has_left = |wait: Duration| {
+        let mut worker = [PollFd::new(&output, PollFlags::empty())];
+        let wait = wait.try_into().ok();
+        poll(&mut worker, wait.as_ref()).is_ok_and(|ready| ready > 0)
+    };
     loop {
         if let Some(ended) = qemu.try_wait()? {
             return match (ended.code(), ended.signal()) {
-                (Some(0), _) if leaving.is_some() => Ok(()),
+                (Some(0), _) if leaving.is_some() || has_left(Duration::ZERO) => Ok(()),
                 (Some(0), _) => Err(anyhow!("a virtual machine ended by itself")),
                 (_, Some(signal)) => Err(anyhow!("QEMU was ended by signal {signal}")),
                 _ => Err(anyhow!("QEMU failed")),
             };
-        }
-        if let Some(leaving) = &mut leaving {
-            if leaving.is_overdue(status) {
-                qemu.kill()?;
-                qemu.wait()?;
-                bail!("ended a virtual machine that didn't finish saving its files");
-            }
-            thread::sleep(LOOK_EVERY);
-            continue;
         }
 
         // Missing if it has just ended.
@@ -613,31 +703,47 @@ fn watch(mut qemu: Child, status: &Status, setup: &Setup, lock: &File) -> anyhow
         left += allowed(now.0 - before.0).as_secs_f64();
         left = left.min(most) - now.1.saturating_sub(before.1).as_secs_f64();
         before = now;
-        if paused != (left < 0.0) {
-            paused = !paused;
-            // This can't reach another process, because QEMU keeps its number until
-            // this one has noticed its end.
-            let signal = if paused { Signal::STOP } else { Signal::CONT };
-            kill_process(process, signal)?;
-        }
-        let free = fstatvfs(lock)?;
-        if free.f_bavail * free.f_frsize < setup.keep_free_bytes {
-            qemu.kill()?;
-            qemu.wait()?;
-            bail!("ended a virtual machine, because this computer's disk is almost full");
+
+        let mut waits = false;
+        if let Some(leaving) = &mut leaving {
+            waits = leaving.has_to_wait(status, setup)?;
+            if leaving.is_overdue(status, waits, save_timeout) {
+                qemu.kill()?;
+                qemu.wait()?;
+                bail!("ended a virtual machine that didn't finish saving its files");
+            }
+        } else if status.space.is_short()? {
+            let size = status.size();
+            if size > *before_shortage.get_or_insert(size) + STILL_FILLS {
+                if setup.work != BOOT {
+                    // Nobody needs an image that is only half made.
+                    qemu.kill()?;
+                    qemu.wait()?;
+                    bail!("this computer's disk is almost full");
+                }
+                eprintln!("turning off a virtual machine, because it fills this computer's disk");
+                status.connection.shutdown(Shutdown::Both)?;
+                leaving = Some(Leaving::new(status));
+            }
+        } else {
+            before_shortage = None;
         }
 
-        let wait = if left < most / 2.0 {
+        let pause = waits || left < 0.0;
+        if paused != pause {
+            paused = pause;
+            // This can't reach another process, because QEMU keeps its number until this one
+            // has noticed its end.
+            kill_process(process, if paused { Signal::STOP } else { Signal::CONT })?;
+        }
+        if leaving.is_some() {
+            thread::sleep(LOOK_EVERY);
+        } else if has_left(if left < most / 2.0 {
             LOOK_EVERY
         } else {
             CPU_PERIOD
-        };
-        // Returns early once the worker has left, because that is always reported.
-        let mut worker = [PollFd::new(&output, PollFlags::empty())];
-        if poll(&mut worker, Some(&wait.try_into()?)).is_ok_and(|ready| ready > 0) {
+        }) {
             leaving = Some(Leaving::new(status));
-            // It needs to run to turn itself off.
-            kill_process(process, Signal::CONT)?;
         }
     }
 }

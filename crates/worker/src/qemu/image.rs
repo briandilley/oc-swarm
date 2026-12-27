@@ -17,8 +17,8 @@ use tokio::process::Command;
 
 use super::{
     KIND, PROCESSOR, create_private, find, hardware_problem,
-    machine::{Disk, Machine, Setup, wait_until_ended},
-    test_disk_speed, user_for,
+    machine::{Disk, ForTests, Machine, Setup, wait_until_ended},
+    user_for,
 };
 use crate::backend::Programs;
 
@@ -166,9 +166,8 @@ pub async fn prepare(
             ],
             cpu_millis: 1000,
             memory_mb: MEMORY_MB,
-            keep_free_bytes: super::KEEP_FREE,
             user: user_for(name),
-            disk_speed: test_disk_speed(),
+            for_tests: ForTests::from_environment(),
         };
         // It has finished once it answers.
         drop(Machine::start(worker, &setup).await?);

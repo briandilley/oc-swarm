@@ -18,8 +18,8 @@ use std::{
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 pub use confine::Layers;
-use machine::{Disk, Machine, UNSAVED, is_in_use, wait_until_ended};
-pub use machine::{Setup, check, enter, keep};
+use machine::{BOOT, Disk, Machine, Space, UNSAVED, is_in_use, wait_until_ended};
+pub use machine::{ForTests, Setup, check, enter, keep};
 use rustix::process::getuid;
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
@@ -33,8 +33,6 @@ use crate::backend::{
 };
 
 const KVM: &str = "/dev/kvm";
-/// Leaves this much of the host's disk to everything else.
-pub const KEEP_FREE: u64 = 2 << 30;
 /// Linux itself needs most of this.
 const LEAST_MEMORY_MB: u32 = 128;
 
@@ -72,9 +70,7 @@ pub struct Qemu {
     worker: PathBuf,
     programs: Programs,
     machines: Mutex<HashMap<String, Arc<Machine>>>,
-    pub keep_free_bytes: u64,
-    /// The most bytes a second that a sandbox can save, for tests.
-    pub disk_speed: Option<u64>,
+    pub for_tests: ForTests,
 }
 
 /// What a sandbox was made with.
@@ -95,8 +91,7 @@ impl Qemu {
             worker,
             programs: Programs(helpers),
             machines: Mutex::default(),
-            keep_free_bytes: KEEP_FREE,
-            disk_speed: test_disk_speed(),
+            for_tests: ForTests::from_environment(),
         };
         if let Err(error) = qemu.finish_removing() {
             tracing::warn!(%error, "can't remove what is left of old sandboxes");
@@ -195,13 +190,12 @@ impl Qemu {
                 "A virtual machine needs at least {LEAST_MEMORY_MB} MB of memory."
             )));
         }
-        let space = rustix::fs::statvfs(folder)?;
-        if space.f_bavail * space.f_frsize < self.keep_free_bytes {
-            return Err(Failure::Explained(
-                "This host's disk is almost full.".into(),
-            ));
-        }
         let lock = folder.join(ABOUT);
+        if Space::around(&lock, &self.for_tests)?.is_short()? {
+            let problem = "This host's disk is almost full, so this sandbox can't run right now. \
+                It starts by itself once there is room again.";
+            return Err(Failure::Explained(problem.into()));
+        }
         if !wait_until_ended(&lock).await {
             return Err(Failure::Explained("This sandbox is still stopping.".into()));
         }
@@ -220,7 +214,7 @@ impl Qemu {
             lock,
             kernel: folder.join(image::KERNEL),
             start: start.clone(),
-            work: "boot".into(),
+            work: BOOT.into(),
             disks: vec![Disk {
                 name: "system".into(),
                 path: folder.join(CHANGES),
@@ -229,9 +223,8 @@ impl Qemu {
             }],
             cpu_millis: made.cpu_millis,
             memory_mb: made.memory_mb,
-            keep_free_bytes: self.keep_free_bytes,
             user: user_for(id),
-            disk_speed: self.disk_speed,
+            for_tests: self.for_tests.clone(),
         };
         let machine = Machine::start(&self.worker, &setup).await;
         fs::remove_file(start)?;
@@ -455,12 +448,6 @@ pub async fn wait_until_saved(folder: &Path) {
     for lock in locks {
         wait_until_ended(&lock).await;
     }
-}
-
-/// How fast a disk seems to be in tests of this program.
-fn test_disk_speed() -> Option<u64> {
-    let speed = std::env::var("SWARM_TEST_DISK_SPEED").ok()?;
-    speed.parse().ok().filter(|_| cfg!(debug_assertions))
 }
 
 fn made(folder: &Path) -> anyhow::Result<Made> {

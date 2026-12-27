@@ -5,17 +5,19 @@ mod support;
 
 use std::{
     fs,
+    os::unix::fs::{FileExt, MetadataExt},
     path::Path,
     process::Command,
     time::{Duration, Instant},
 };
 
-use rustix::fs::statvfs;
-use support::{Helper, TestQemu, layers, prepare, spec};
+use support::{Helper, IMAGE, TestQemu, layers, prepare, spec};
+use swarm_protocol::archive;
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Spec},
-    qemu::image,
+    qemu::{Qemu, image},
 };
+use tempfile::NamedTempFile;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -108,7 +110,7 @@ async fn machines_are_isolated() {
 
 /// A sandbox on a slow disk, with this much left to save.
 async fn unsaved(qemu: &mut TestQemu) -> Spec {
-    qemu.backend.disk_speed = Some(5 * MB);
+    qemu.backend.for_tests.disk_speed = Some(5 * MB);
     let mut sandbox = spec(image::NAME);
     // Linux only keeps a part of its memory full of files that aren't saved.
     sandbox.memory_mb = 1024;
@@ -283,7 +285,7 @@ async fn machines_stay_within_limits() {
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn machines_cannot_fill_the_hosts_disk() {
-    let mut qemu = TestQemu::new();
+    let qemu = TestQemu::new();
     let state = qemu.folder.parent().unwrap().to_str().unwrap().to_owned();
     prepare(&["--state-dir", &state, "--name", "small", "--disk-gb", "1"]);
     assert_eq!(
@@ -317,36 +319,189 @@ async fn machines_cannot_fill_the_hosts_disk() {
         sleep(Duration::from_millis(100)).await;
     }
     assert!(now < 100 * MB, "{now}");
+}
 
-    // The host is about to run out of space.
-    let free = || {
-        let space = statvfs(&qemu.folder).unwrap();
-        space.f_bavail * space.f_frsize
+/// How much space the host seems to have.
+struct FreeSpace(NamedTempFile);
+
+impl FreeSpace {
+    fn of(qemu: &mut TestQemu) -> Self {
+        let space = Self(NamedTempFile::new().unwrap());
+        space.set(100_000 * MB);
+        qemu.backend.for_tests.free_space = Some(space.0.path().into());
+        space
+    }
+
+    /// Always of the same length, so that nobody reads half of it.
+    fn set(&self, bytes: u64) {
+        let bytes = format!("{bytes:020}");
+        self.0.as_file().write_all_at(bytes.as_bytes(), 0).unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn a_full_disk_only_ends_who_still_fills_it() {
+    let mut qemu = TestQemu::new();
+    let space = FreeSpace::of(&mut qemu);
+    let (idle, busy) = (spec(image::NAME), spec(image::NAME));
+    for sandbox in [&idle, &busy] {
+        qemu.backend.create(sandbox).await.unwrap();
+    }
+    let found = async |of: &Spec| {
+        let mut all = qemu.backend.list().await.unwrap().into_iter();
+        all.find(|found| found.id == of.id).unwrap()
     };
-    let limit = free() - 300 * MB;
-    qemu.backend.stop(id).await.unwrap();
-    qemu.backend.keep_free_bytes = limit;
-    qemu.backend.start(id).await.unwrap();
-    let helper = Helper::connect(&qemu.backend, id).await;
-    let _filling = helper.start("cat /dev/urandom > /workspace/large").await;
-    let ended = async || {
-        let all = qemu.backend.list().await.unwrap();
-        all[0].condition == Condition::Stopped
-    };
+    let write = "head -c 20000000 /dev/urandom > large; sha256sum large > sum; echo written";
+    for sandbox in [&idle, &busy] {
+        assert_eq!(qemu.inside(&sandbox.id, write).await, "written");
+    }
+    let processes = [&idle, &busy].map(|sandbox| process_of(sandbox).unwrap());
+    let helper = Helper::connect(&qemu.backend, &busy.id).await;
+    let _filling = helper.start("cat /dev/urandom > more").await;
+
+    space.set(1900 * MB);
     let started = Instant::now();
-    while !ended().await {
-        assert!(started.elapsed() < Duration::from_secs(60));
+    while found(&busy).await.condition != Condition::Stopped {
+        assert!(started.elapsed() < Duration::from_secs(30));
         sleep(Duration::from_millis(100)).await;
     }
-    // Others may have made space again.
-    qemu.backend.keep_free_bytes = u64::MAX;
-    let Err(Failure::Explained(problem)) = qemu.backend.start(id).await else {
+    // It was turned off in order.
+    assert_eq!(found(&busy).await.problem, None);
+    let Err(Failure::Explained(problem)) = qemu.backend.start(&busy.id).await else {
         panic!("there is no space");
     };
     assert!(problem.contains("almost full"), "{problem}");
-    qemu.backend.keep_free_bytes = 0;
+    // This one only had a little left to write.
+    assert_eq!(found(&idle).await.condition, Condition::Running);
+    assert_eq!(process_of(&idle).as_ref(), Some(&processes[0]));
+    let check = "sha256sum -c sum";
+    assert_eq!(qemu.inside(&idle.id, check).await, "large: OK");
+
+    space.set(100_000 * MB);
+    qemu.backend.start(&busy.id).await.unwrap();
+    assert_eq!(qemu.inside(&busy.id, check).await, "large: OK");
+}
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn saving_waits_for_space() {
+    let mut qemu = TestQemu::new();
+    let space = FreeSpace::of(&mut qemu);
+    let sandbox = unsaved(&mut qemu).await;
+    let id = &sandbox.id;
+    let used = async || qemu.backend.disk_use().await.unwrap()[id];
+    let shortage = async {
+        while used().await < 50 * MB {
+            sleep(Duration::from_millis(20)).await;
+        }
+        space.set(400 * MB);
+        sleep(Duration::from_secs(1)).await;
+        let before = used().await;
+        // Longer than a machine may do nothing.
+        sleep(Duration::from_secs(12)).await;
+        assert_eq!(used().await, before);
+        let found = qemu.backend.list().await.unwrap().remove(0);
+        assert_eq!(found.condition, Condition::Stopping);
+        space.set(100_000 * MB);
+    };
+    let (stopped, ()) = tokio::join!(qemu.backend.stop(id), shortage);
+    stopped.unwrap();
     qemu.backend.start(id).await.unwrap();
-    assert_eq!(qemu.inside(id, "cat /workspace/file").await, "kept");
+    assert_eq!(qemu.inside(id, "sha256sum -c sum").await, "large: OK");
+}
+
+/// Takes the place of our helper, and ignores that it should turn the machine off.
+const TAKEN_OVER: &str = "#!/busybox sh
+b=/busybox
+$b mount -t devtmpfs none /dev
+for driver in /drivers/*; do $b insmod $driver; done
+while ! [ -b /dev/vda ] || ! $b ls /dev | $b grep -q vport; do $b sleep 0.1; done
+echo ready > /dev/$($b ls /dev | $b grep vport)
+while true; do :; done &
+while true; do $b dd if=/dev/zero of=/dev/vda bs=1M; done
+";
+
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn whoever_takes_over_a_machine_keeps_to_its_limits_to_the_end() {
+    let mut qemu = TestQemu::new();
+    let sandbox = spec(image::NAME);
+    let id = &sandbox.id;
+    qemu.backend.create(&sandbox).await.unwrap();
+    qemu.backend.stop(id).await.unwrap();
+
+    // Linux starts what comes last, and the drivers come first.
+    let folder = qemu.folder.join("sandboxes").join(&qemu.host).join(id);
+    let drivers = folder.join("drivers");
+    let mut start = fs::read(&drivers).unwrap();
+    start.resize(start.len().next_multiple_of(4), 0);
+    let library = format!("lib/ld-musl-{}.so.1", std::env::consts::ARCH);
+    archive::add(&mut start, "lib", archive::FOLDER, (0, 0), &[]).unwrap();
+    for (from, to) in [("bin/busybox", "busybox"), (&library, &library)] {
+        let docker = ["run", "--rm", IMAGE, "cat", &format!("/{from}")];
+        let read = Command::new("docker").args(docker).output().unwrap();
+        assert!(read.status.success(), "{read:?}");
+        archive::add(&mut start, to, archive::PROGRAM, (0, 0), &read.stdout).unwrap();
+    }
+    archive::finish(&mut start).unwrap();
+    // The file itself belongs to the image.
+    fs::remove_file(&drivers).unwrap();
+    fs::write(&drivers, start).unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    for (name, contents) in [("swarm-helper", TAKEN_OVER), ("rg", "")] {
+        let name = format!("{name}-{}", std::env::consts::ARCH);
+        fs::write(programs.path().join(name), contents).unwrap();
+    }
+    let worker = env!("CARGO_BIN_EXE_swarm-worker").into();
+    let programs = vec![programs.path().into()];
+    qemu.backend = Qemu::new(qemu.folder.clone(), &qemu.host, worker, programs);
+    let space = FreeSpace::of(&mut qemu);
+    qemu.backend.for_tests.disk_speed = Some(50 * MB);
+    qemu.backend.for_tests.save_timeout = Some(Duration::from_secs(12));
+    qemu.backend.start(id).await.unwrap();
+
+    let process = process_of(&sandbox).unwrap();
+    let cpu_time = || {
+        let stat = fs::read_to_string(format!("{process}/stat")).unwrap();
+        let (_, fields) = stat.rsplit_once(')').unwrap();
+        let fields = fields.split_whitespace().skip(11).take(2);
+        let ticks: f64 = fields.map(|ticks| ticks.parse::<f64>().unwrap()).sum();
+        ticks / rustix::param::clock_ticks_per_second() as f64
+    };
+    let changes = folder.join("changes");
+    let size = || fs::metadata(&changes).unwrap().blocks() * 512;
+    let attack = async {
+        while qemu.backend.list().await.unwrap()[0].condition != Condition::Stopping {
+            sleep(Duration::from_millis(10)).await;
+        }
+        // It may use half a processor.
+        let (started, before) = (Instant::now(), (cpu_time(), size()));
+        sleep(Duration::from_secs(3)).await;
+        let used = (cpu_time() - before.0) / started.elapsed().as_secs_f64();
+        assert!((0.3..0.6).contains(&used), "{used}");
+        assert!(size() > before.1 + 20 * MB, "it doesn't write");
+
+        // From now on, it takes the last space there is.
+        let total = 2100 * MB + size();
+        let mut least = u64::MAX;
+        while process_of(&sandbox).is_some() {
+            least = total - size();
+            space.set(least);
+            sleep(Duration::from_millis(5)).await;
+        }
+        // It had already written more than what its memory holds, so it has to wait as soon
+        // as others need the space.
+        assert!((2000 * MB..2048 * MB).contains(&least), "{least}");
+    };
+    let started = Instant::now();
+    let (stopped, ()) = tokio::join!(qemu.backend.stop(id), attack);
+    stopped.unwrap();
+    let took = started.elapsed().as_secs();
+    assert!((11..20).contains(&took), "{took}");
+    let found = qemu.backend.list().await.unwrap().remove(0);
+    assert_eq!(found.condition, Condition::Stopped);
+    assert!(found.problem.unwrap().contains("may be missing"));
 }
 
 #[tokio::test]

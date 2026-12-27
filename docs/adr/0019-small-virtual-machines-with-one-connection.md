@@ -31,7 +31,7 @@ files, so replacing an image doesn't affect it.
 ## Limits
 
 A process of ours sits between the worker and QEMU. It pauses QEMU when it has used its
-share of the processor, and ends it when the host's disk is almost full.
+share of the processor, and turns it off if it fills up the host's disk.
 
 ## Saving files
 
@@ -41,11 +41,33 @@ busy disk may need minutes. The process next to QEMU sees whether it still saves
 After ten seconds without that, or ten minutes in total, it ends the machine. The page says
 that it's still saving.
 
+Nothing inside has to turn itself off, so the limits for the processor and the disk count
+until the end. Code that has taken over the whole machine can therefore go on for ten minutes
+after someone stopped it or lost access. It has no network then, because the worker has let
+go of its only connection.
+
 A mark in the sandbox's folder says that not everything is saved yet. It's there from the
 start until the machine has turned itself off, so it also stays after a crash or a power cut.
 The page then says that the newest files may be missing. A worker that is asked to end waits
 for its machines too, because the whole computer may be turned off next. Only a sandbox that
 is being deleted ends at once.
+
+## A full disk
+
+Sandboxes can together store more than the host's disk has room for. If it filled up, every
+machine would get errors while it writes, and could lose files. So there are two marks:
+
+- With less than 2 GB left, a machine that still takes more space is turned off in order, and
+  no other one can start. Its owner reads why, and it starts by itself once there is room.
+  Machines that only write a little go on, because the shortage isn't their fault.
+- While it saves its files during a shortage, a machine may take as much more space as it has
+  memory, because it can't have more than that left to save. Then it's paused until there is
+  room, and so is every machine that saves files while less than 512 MB are left. This
+  doesn't count as hanging, but the ten minutes still end it, and its owner hears that files
+  may be missing.
+
+Something else on the host can still fill the disk. We could only prevent that by reserving
+the whole space for each sandbox, which would leave room for only a few.
 
 ## If project code takes over QEMU
 
