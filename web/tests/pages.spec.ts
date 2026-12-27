@@ -1191,7 +1191,8 @@ async function device(path: string, body?: object, token = "") {
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     ...(body ? { body: JSON.stringify(body) } : {}),
   })
-  return { status: response.status, answer: await response.json() }
+  const text = await response.text()
+  return { status: response.status, answer: text && JSON.parse(text) }
 }
 
 test("Riley connects a device", async () => {
@@ -1235,6 +1236,8 @@ test("Riley connects a device", async () => {
   await expect(riley.getByRole("status")).toContainText("Allowed")
   const { token } = (await device("/token", { secret: laptop.secret })).answer
   expect((await device("/machines", undefined, token)).status).toBe(200)
+  const key = { id: crypto.randomUUID(), name: "From the laptop", provider: "openai", key: "sk-secret" }
+  expect((await device("/ai-connections", key, token)).status).toBe(204)
 
   await press(riley, "Connect another device")
   const { answer: stranger } = await device("/start", { name: "Not mine" })
@@ -1252,6 +1255,15 @@ test("Riley connects a device", async () => {
   await press(riley, "Sign out Riley's laptop img srcx")
   await expect(riley.getByText("Riley's laptop img srcx")).toHaveCount(0)
   expect((await device("/machines", undefined, token)).status).toBe(401)
+
+  // What it added stays, and says where it came from.
+  await riley.goto("/ai")
+  await expect(riley.getByRole("row", { name: /From the laptop.*From OpenCode on Riley's laptop img srcx/ })).toBeVisible()
+  await riley.screenshot({ path: "test-results/connection-from-device.png" })
+  await press(riley, "More for From the laptop")
+  await riley.getByRole("menuitem", { name: "Disconnect" }).click()
+  await dialog(riley).getByRole("button", { name: "Disconnect" }).click()
+  await expect(riley.getByText("From the laptop", { exact: true })).toHaveCount(0)
 })
 
 test("the page for connecting a device waits until Riley signs in", async ({ browser }) => {

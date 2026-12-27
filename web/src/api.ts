@@ -182,7 +182,15 @@ export type SignIn = {
 }
 export type Provider = "anthropic" | "openai" | "openrouter" | "compatible"
 /** The person's own. The server never sends the key back. */
-export type AiConnection = { id: string; name: string; provider: Provider; address: string | null; createdAt: string }
+export type AiConnection = {
+  id: string
+  name: string
+  provider: Provider
+  address: string | null
+  /** What the device called itself that added it, or null for a browser. */
+  device: string | null
+  createdAt: string
+}
 /** The person's own Claude login on one host. It can be used like an AI connection. */
 export type ClaudePlan = {
   id: string

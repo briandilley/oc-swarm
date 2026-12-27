@@ -151,7 +151,7 @@ function Plan({ plan }: { plan: ClaudePlan }) {
 }
 
 function Connection({ connection, isNew }: { connection: AiConnection; isNew: boolean }) {
-  const { name, provider, address } = connection
+  const { name, provider, address, device } = connection
   const path = `/ai-connections/${connection.id}`
   const check = useMutation<{ works: boolean; message: string }, Error>({
     mutationFn: () => request("POST", `${path}/check`),
@@ -197,8 +197,13 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
     <Table.Tr>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{address ?? service?.label}</Table.Td>
-      <Table.Td>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>
         <When at={connection.createdAt} />
+        {device && (
+          <Text size="sm" c="dimmed">
+            From OpenCode on {device}
+          </Text>
+        )}
       </Table.Td>
       <Table.Td maw={260}>
         <Result check={check} />
