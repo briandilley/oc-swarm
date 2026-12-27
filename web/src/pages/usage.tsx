@@ -1,15 +1,16 @@
-import { Anchor, Box, Group, SegmentedControl, Stack, Table, Text } from "@mantine/core"
+import { Anchor, Box, Button, Group, SegmentedControl, Stack, Table, Text } from "@mantine/core"
 import { useState } from "react"
 import { Link } from "react-router"
 
 import { type PersonUsage, type UsageDay, type UsageTotals, useApi, type Used } from "../api"
 import { Empty, List, Loaded, Page, Section } from "../parts"
 
+const PLAN = "claude-plan"
 const SERVICES: Record<string, string> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
   openrouter: "OpenRouter",
-  "claude-plan": "Claude plan",
+  [PLAN]: "Claude plan",
   other: "Other service",
 }
 const serviceLabel = (service: string) => SERVICES[service] ?? "Not known"
@@ -39,7 +40,9 @@ const dollars = (amount: number) => {
   if (amount < 0.01) return "under $0.01"
   return amount.toLocaleString(undefined, { style: "currency", currency: "USD" })
 }
-const cost = ({ cost }: Pick<Used, "cost">) => (cost === null ? "–" : dollars(cost))
+/** With "or more" if some of it has no known price. */
+const cost = ({ cost, unpriced }: Pick<Used, "cost" | "unpriced">) =>
+  cost === null ? "–" : dollars(cost) + (unpriced ? " or more" : "")
 
 const add = (all: Used[]): Used =>
   all.reduce(
@@ -82,7 +85,13 @@ function Bars({ days }: { days: { day: string; tokens: number }[] }) {
       <Text size="xs" c="dimmed" mb={4}>
         Up to {number(most)} tokens a day
       </Text>
-      <Group gap={2} h={96} align="flex-end" wrap="nowrap" style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
+      <Group
+        gap={2}
+        h={96}
+        align="flex-end"
+        wrap="nowrap"
+        style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}
+      >
         {days.map(({ day, tokens }) => (
           <Box
             key={day}
@@ -106,15 +115,25 @@ function Bars({ days }: { days: { day: string; tokens: number }[] }) {
   )
 }
 
-export function About({ used, noPrice }: { used: Used; noPrice?: string }) {
-  if (used.cost === null) return <>{number(tokensOf(used))} tokens. {noPrice ?? "No cost is known."}</>
+/** All of it in one sentence, which says what the cost leaves out. */
+function Sum({ days }: { days: UsageDay[] }) {
+  const used = add(days)
+  const leftOut = [
+    days.some(({ service }) => service === PLAN) && "Claude plans",
+    used.unpriced && "models that have no known price",
+  ].filter(Boolean)
+  if (used.cost === null) return <Text>{number(tokensOf(used))} tokens. No cost is known.</Text>
   return (
-    <>
+    <Text>
       {number(tokensOf(used))} tokens, an estimated {dollars(used.cost)}
-      {used.unpriced && ", without models that have no known price"}.
-    </>
+      {leftOut.length > 0 && ` without ${leftOut.join(" and ")}`}.
+    </Text>
   )
 }
+
+const ABOUT_COSTS =
+  "Costs are estimates with the prices of that day. They leave out models that have no known price, and Claude " +
+  "plans, which aren't billed for tokens. Claude plans also report less input than they really used."
 
 /** Adds up what has the same label. */
 function sumBy(days: UsageDay[], label: (day: UsageDay) => string) {
@@ -138,14 +157,13 @@ const TokenCells = ({ used }: { used: Used }) => (
 /** Exactly what administrators see about one person, for them and for the person. */
 export function Totals({ totals }: { totals: UsageTotals }) {
   const { days, from, to } = totals
+  const [each, setEach] = useState(false)
   if (days.length === 0) return <Empty>Nothing was used in this time.</Empty>
   const tokens = new Map(sumBy(days, ({ day }) => day).map((one) => [one.day, tokensOf(one)]))
   const models = sumBy(days, ({ service, model }) => `${service} ${model}`).sort((a, b) => tokensOf(b) - tokensOf(a))
   return (
     <Stack>
-      <Text>
-        <About used={add(days)} />
-      </Text>
+      <Sum days={days} />
       <Bars days={daysBetween(from, to).map((day) => ({ day, tokens: tokens.get(day) ?? 0 }))} />
       <div role="group" aria-label="By model">
         <List head={["AI service", "Model", ...TOKENS]} minWidth={860}>
@@ -158,21 +176,31 @@ export function Totals({ totals }: { totals: UsageTotals }) {
           ))}
         </List>
       </div>
-      <div role="group" aria-label="By day">
-        <List head={["Day", "AI service", "Model", ...TOKENS]} minWidth={940}>
-          {days.map((one) => (
-            <Table.Tr key={`${one.day} ${one.service} ${one.model}`}>
-              <Table.Td style={{ whiteSpace: "nowrap" }}>{dayLabel(one.day)}</Table.Td>
-              <Table.Td>{serviceLabel(one.service)}</Table.Td>
-              <Table.Td style={{ overflowWrap: "anywhere" }}>{modelLabel(one)}</Table.Td>
-              <TokenCells used={one} />
-            </Table.Tr>
-          ))}
-        </List>
-      </div>
+      <Button
+        variant="default"
+        size="xs"
+        aria-expanded={each}
+        onClick={() => setEach(!each)}
+        style={{ alignSelf: "start" }}
+      >
+        {each ? "Hide each day" : "Show each day"}
+      </Button>
+      {each && (
+        <div role="group" aria-label="By day">
+          <List head={["Day", "AI service", "Model", ...TOKENS]} minWidth={940}>
+            {days.map((one) => (
+              <Table.Tr key={`${one.day} ${one.service} ${one.model}`}>
+                <Table.Td style={{ whiteSpace: "nowrap" }}>{dayLabel(one.day)}</Table.Td>
+                <Table.Td>{serviceLabel(one.service)}</Table.Td>
+                <Table.Td style={{ overflowWrap: "anywhere" }}>{modelLabel(one)}</Table.Td>
+                <TokenCells used={one} />
+              </Table.Tr>
+            ))}
+          </List>
+        </div>
+      )}
       <Text size="sm" c="dimmed">
-        Costs are estimates with the prices of that day. Claude plans have none, because they aren't billed for tokens.
-        Days begin at midnight in the time zone {totals.timeZone}. Today is missing until it is over.
+        {ABOUT_COSTS} Days begin at midnight in the time zone {totals.timeZone}. Today is missing until it is over.
       </Text>
     </Stack>
   )
@@ -231,18 +259,23 @@ export function UsageOfEveryone() {
     >
       <Loaded query={everyone}>
         {(people) => (
-          <List head={["Person", ...TOKENS]} minWidth={800}>
-            {people.map((person) => (
-              <Table.Tr key={person.id}>
-                <Table.Td>
-                  <Anchor component={Link} to={`/people/${person.id}`}>
-                    {person.username}
-                  </Anchor>
-                </Table.Td>
-                <TokenCells used={person} />
-              </Table.Tr>
-            ))}
-          </List>
+          <>
+            <List head={["Person", ...TOKENS]} minWidth={800}>
+              {people.map((person) => (
+                <Table.Tr key={person.id}>
+                  <Table.Td>
+                    <Anchor component={Link} to={`/people/${person.id}`}>
+                      {person.username}
+                    </Anchor>
+                  </Table.Td>
+                  <TokenCells used={person} />
+                </Table.Tr>
+              ))}
+            </List>
+            <Text size="sm" c="dimmed" mt="md">
+              {ABOUT_COSTS}
+            </Text>
+          </>
         )}
       </Loaded>
     </Page>
