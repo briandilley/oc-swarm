@@ -178,6 +178,50 @@ async fn riley_creates_stops_and_deletes_a_private_sandbox() {
 }
 
 #[tokio::test]
+async fn usage_is_shown_for_each_sandbox_and_machine() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let idle = home.create("Idle").await;
+    let busy = home.create("Busy").await;
+    home.wait_until(&idle, "running").await;
+    home.wait_until(&busy, "running").await;
+    let container = home.container(&busy).await;
+    docker(&["exec", "-d", &container, "sh", "-c", "yes > /dev/null"]).await;
+
+    // It wants a whole processor and may have half.
+    let working = |sandbox: &Value| sandbox["usage"]["cpuMillis"].as_u64() > Some(300);
+    let seen = home.riley.wait_for(&busy, working).await;
+    assert!(seen["usage"]["cpuMillis"].as_u64().unwrap() < 700);
+    assert!(seen["usage"]["memoryBytes"].as_u64().unwrap() < 128 << 20);
+    let quiet = home.riley.json(&idle).await;
+    assert!(quiet["usage"]["cpuMillis"].as_u64().unwrap() < 100);
+
+    let both = |machine: &Value| {
+        machine["usage"]["cpuMillis"].as_u64() > Some(300)
+            && machine["usage"]["diskBytes"].as_u64() > Some(0)
+    };
+    let machine = home.alex.wait_for(&home.settings, both).await;
+    assert_eq!(machine["usage"]["sandboxes"], 2);
+    assert_eq!(machine["usage"]["running"], 2);
+    let host = home.alex.json(&home.host).await;
+    assert!(both(&host["machines"][0]));
+    // People don't learn what a machine's other users are doing.
+    assert!(home.riley.json(&home.machine).await["usage"].is_null());
+
+    done(home.riley.patch(&busy, json!({ "running": false })).await).await;
+    let rested = |sandbox: &Value| {
+        sandbox["state"] == "stopped"
+            && sandbox["usage"]["memoryBytes"] == 0
+            && sandbox["usage"]["diskBytes"].is_u64()
+    };
+    home.riley.wait_for(&busy, rested).await;
+    home.worker.kill().await.unwrap();
+    home.alex.wait_until_online(&home.host, false).await;
+    assert!(home.riley.json(&idle).await["usage"].is_null());
+    assert!(home.alex.json(&home.settings).await["usage"].is_null());
+}
+
+#[tokio::test]
 async fn sandboxes_match_the_list_after_interruptions() {
     let mut home = Home::new().await;
     home.use_image(IMAGE).await;

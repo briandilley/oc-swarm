@@ -1,6 +1,8 @@
 //! The sandboxes people have on each machine. The database says what should
 //! exist. Each connected worker gets that list, makes it so and reports back.
 
+use std::collections::HashMap;
+
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::v1::{self, SandboxReports, sandbox::Wanted, sandbox_report::Status};
 use time::OffsetDateTime;
@@ -9,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     access::Access,
     audit::{Action, Entry},
-    hosts::{Hosts, Machine},
+    hosts::{Hosts, Machine, SandboxUsage},
     identity::SignedIn,
     name::Name,
 };
@@ -35,6 +37,19 @@ pub struct Sandbox {
     image: String,
     cpu_millis: i32,
     memory_mb: i32,
+    /// Missing while its host is offline, and shortly after it starts.
+    usage: Option<SandboxUsage>,
+}
+
+/// What all sandboxes on one machine are using together.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineUsage {
+    sandboxes: u32,
+    running: u32,
+    cpu_millis: u64,
+    memory_bytes: u64,
+    disk_bytes: u64,
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -52,6 +67,7 @@ enum State {
 struct Row {
     id: Uuid,
     machine_id: Uuid,
+    host_id: Uuid,
     owner_id: Uuid,
     name: String,
     created_at: OffsetDateTime,
@@ -65,8 +81,11 @@ struct Row {
     has_run: bool,
 }
 
-impl From<Row> for Sandbox {
-    fn from(row: Row) -> Self {
+const SANDBOX: &str = "SELECT s.*, host_id FROM sandboxes s JOIN machines m ON m.id = machine_id";
+
+impl Row {
+    fn describe(self, hosts: &Hosts) -> Sandbox {
+        let row = self;
         let state = match (row.wanted.as_str(), row.reported.as_deref()) {
             (_, Some("failed")) => State::Failed,
             ("deleted", _) => State::Deleting,
@@ -75,7 +94,9 @@ impl From<Row> for Sandbox {
             (_, Some("stopped")) => State::Stopped,
             _ => State::Stopping,
         };
-        Self {
+        let usage = hosts.sandbox_usage(row.host_id);
+        Sandbox {
+            usage: usage.and_then(|usage| usage.get(&row.id).copied()),
             id: row.id,
             machine_id: row.machine_id,
             name: row.name,
@@ -108,26 +129,61 @@ impl Sandboxes {
 
     /// The person's own sandboxes on one machine, newest first.
     pub async fn list(&self, of: &SignedIn, machine: Uuid) -> sqlx::Result<Vec<Sandbox>> {
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT * FROM sandboxes WHERE owner_id = $1 AND machine_id = $2
-             ORDER BY created_at DESC",
-        )
-        .bind(of.user_id)
-        .bind(machine)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(Sandbox::from).collect())
+        let query =
+            format!("{SANDBOX} WHERE owner_id = $1 AND machine_id = $2 ORDER BY s.created_at DESC");
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(of.user_id)
+            .bind(machine)
+            .fetch_all(&self.pool)
+            .await?;
+        let describe = |row: Row| row.describe(&self.hosts);
+        Ok(rows.into_iter().map(describe).collect())
     }
 
     /// Finds one of the person's own sandboxes.
     pub async fn get(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Sandbox>> {
-        let row: Option<Row> =
-            sqlx::query_as("SELECT * FROM sandboxes WHERE id = $1 AND owner_id = $2")
-                .bind(id)
-                .bind(of.user_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.map(Sandbox::from))
+        let query = format!("{SANDBOX} WHERE s.id = $1 AND owner_id = $2");
+        let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .bind(of.user_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|row| row.describe(&self.hosts)))
+    }
+
+    /// What each of these machines is using. Leaves out those that are offline.
+    pub async fn usage(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, MachineUsage>> {
+        let mut total = HashMap::new();
+        let mut measured = HashMap::new();
+        for machine in machines {
+            if let Some(usage) = self.hosts.sandbox_usage(machine.host_id) {
+                total.insert(machine.id, MachineUsage::default());
+                measured.extend(usage);
+            }
+        }
+        let online: Vec<Uuid> = total.keys().copied().collect();
+        let sandboxes: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+            "SELECT id, machine_id, coalesce(reported = 'running', false) FROM sandboxes
+             WHERE machine_id = ANY($1)",
+        )
+        .bind(online)
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, machine, running) in sandboxes {
+            let machine = total.entry(machine).or_default();
+            machine.sandboxes += 1;
+            machine.running += u32::from(running);
+            if let Some(usage) = measured.get(&id) {
+                let add = |total: &mut u64, more: u64| *total = total.saturating_add(more);
+                add(&mut machine.cpu_millis, usage.cpu_millis.into());
+                add(&mut machine.memory_bytes, usage.memory_bytes);
+                add(
+                    &mut machine.disk_bytes,
+                    usage.disk_bytes.unwrap_or_default(),
+                );
+            }
+        }
+        Ok(total)
     }
 
     pub async fn create(&self, by: &SignedIn, machine: Uuid, name: &Name) -> sqlx::Result<Created> {
@@ -222,12 +278,11 @@ impl Sandboxes {
 
     /// Everything that should exist on a host. Its worker removes the rest.
     pub async fn wanted_on(&self, host: Uuid) -> sqlx::Result<v1::Sandboxes> {
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT s.* FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE host_id = $1",
-        )
-        .bind(host)
-        .fetch_all(&self.pool)
-        .await?;
+        let query = format!("{SANDBOX} WHERE host_id = $1");
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(host)
+            .fetch_all(&self.pool)
+            .await?;
         let describe = |row: Row| v1::Sandbox {
             id: row.id.to_string(),
             owner_id: row.owner_id.to_string(),

@@ -20,6 +20,7 @@ use crate::{
     access::{Access, Grant, Holder},
     hosts::{Host, Hosts, Machine, SandboxSettings, System},
     name::Name,
+    sandboxes::{MachineUsage, Sandboxes},
 };
 
 /// In seconds. The database enforces the same range.
@@ -48,7 +49,27 @@ pub fn router() -> Router<App> {
 struct HostView {
     #[serde(flatten)]
     host: Host,
+    machines: Vec<MachineView>,
+}
+
+#[derive(Serialize)]
+struct MachineView {
+    #[serde(flatten)]
+    machine: Machine,
+    /// Missing while its host is offline.
+    usage: Option<MachineUsage>,
+}
+
+async fn with_usage(
     machines: Vec<Machine>,
+    sandboxes: &Sandboxes,
+) -> Result<Vec<MachineView>, Problem> {
+    let usage = sandboxes.usage(&machines).await?;
+    let view = |machine: Machine| MachineView {
+        usage: usage.get(&machine.id).copied(),
+        machine,
+    };
+    Ok(machines.into_iter().map(view).collect())
 }
 
 #[derive(Serialize)]
@@ -67,13 +88,14 @@ fn name(text: &str) -> Result<Name, Problem> {
 
 async fn list(
     State(hosts): State<Hosts>,
+    State(sandboxes): State<Sandboxes>,
     Administrator(_): Administrator,
 ) -> Result<Json<Vec<HostView>>, Problem> {
     let all = hosts.list().await?;
-    let mut machines = hosts.machines().await?;
+    let mut machines = with_usage(hosts.machines().await?, &sandboxes).await?;
     let view = |host: Host| HostView {
         machines: machines
-            .extract_if(.., |machine| machine.host_id == host.id)
+            .extract_if(.., |view| view.machine.host_id == host.id)
             .collect(),
         host,
     };
@@ -82,12 +104,14 @@ async fn list(
 
 async fn show(
     State(hosts): State<Hosts>,
+    State(sandboxes): State<Sandboxes>,
     Administrator(_): Administrator,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<HostView>, Problem> {
     let host = hosts.get(id).await?.ok_or(Problem::NOT_FOUND)?;
     let mut machines = hosts.machines().await?;
     machines.retain(|machine| machine.host_id == id);
+    let machines = with_usage(machines, &sandboxes).await?;
     Ok(Json(HostView { host, machines }))
 }
 
@@ -197,7 +221,7 @@ async fn add_machine(
 #[derive(Serialize)]
 struct MachineSettings {
     #[serde(flatten)]
-    machine: Machine,
+    machine: MachineView,
     host: Host,
     access: Vec<Grant>,
 }
@@ -205,6 +229,7 @@ struct MachineSettings {
 async fn show_machine(
     State(hosts): State<Hosts>,
     State(access): State<Access>,
+    State(sandboxes): State<Sandboxes>,
     Administrator(_): Administrator,
     Ids((host, id)): Ids<(Uuid, Uuid)>,
 ) -> Result<Json<MachineSettings>, Problem> {
@@ -212,8 +237,9 @@ async fn show_machine(
     if machine.host_id != host {
         return Err(Problem::NOT_FOUND);
     }
+    let mut machines = with_usage(vec![machine], &sandboxes).await?;
     Ok(Json(MachineSettings {
-        machine,
+        machine: machines.pop().ok_or(Problem::NOT_FOUND)?,
         host: hosts.get(host).await?.ok_or(Problem::NOT_FOUND)?,
         access: access.grants(id).await?,
     }))

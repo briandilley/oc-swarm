@@ -197,7 +197,8 @@ export const When = ({ at }: { at: string | Date }) => (
 
 const percent = (used: number, total: number) => (total > 0 ? Math.round((used / total) * 100) : 0)
 
-const bytes = (amount: number) => {
+export const bytes = (amount: number) => {
+  if (amount < 1024 ** 3) return `${Math.round(amount / 1024 ** 2)} MB`
   const gigabytes = amount / 1024 ** 3
   const [value, unit] = gigabytes >= 1000 ? [gigabytes / 1024, "TB"] : [gigabytes, "GB"]
   return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`

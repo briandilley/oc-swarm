@@ -14,13 +14,13 @@ use bollard::{
     },
     query_parameters::{
         CreateContainerOptions, CreateImageOptions, InspectImageOptions, ListContainersOptions,
-        RemoveContainerOptions, StopContainerOptions, UploadToContainerOptions,
+        RemoveContainerOptions, StatsOptions, StopContainerOptions, UploadToContainerOptions,
     },
 };
-use futures_util::TryStreamExt;
+use futures_util::{TryStreamExt, future::try_join_all};
 use tokio::{sync::OnceCell, time::timeout};
 
-use crate::backend::{Backend, Condition, Failure, Found, Spec};
+use crate::backend::{Activity, Backend, Condition, Failure, Found, Spec};
 
 const HOST: &str = "swarm.host";
 const SANDBOX: &str = "swarm.sandbox";
@@ -57,9 +57,22 @@ impl Docker {
     }
 
     async fn containers(&self, more: Option<String>) -> Result<Vec<ContainerSummary>, Failure> {
+        let list = self.sized_containers(more, false);
+        match timeout(ANSWER_TIMEOUT, list).await {
+            Ok(list) => list,
+            Err(_) => Err(Failure::Explained("Docker isn't answering.".into())),
+        }
+    }
+
+    async fn sized_containers(
+        &self,
+        more: Option<String>,
+        size: bool,
+    ) -> Result<Vec<ContainerSummary>, Failure> {
         let labels = [Some(format!("{HOST}={}", self.host)), more];
         let options = ListContainersOptions {
             all: true,
+            size,
             filters: Some(HashMap::from([(
                 "label".into(),
                 labels.into_iter().flatten().collect(),
@@ -67,10 +80,35 @@ impl Docker {
             ..Default::default()
         };
         let list = self.api().await?.list_containers(Some(options));
-        match timeout(ANSWER_TIMEOUT, list).await {
-            Ok(list) => list.map_err(explain),
-            Err(_) => Err(Failure::Explained("Docker isn't answering.".into())),
-        }
+        list.await.map_err(explain)
+    }
+
+    async fn activity_of(&self, container: &str) -> Result<Option<Activity>, Failure> {
+        let options = StatsOptions {
+            stream: false,
+            one_shot: true,
+        };
+        let mut stats = Box::pin(self.api().await?.stats(container, Some(options)));
+        let stats = match stats.try_next().await {
+            Ok(stats) => stats,
+            // Deleted just now.
+            Err(Error::DockerResponseServerError {
+                status_code: 404 | 409,
+                ..
+            }) => None,
+            Err(error) => return Err(explain(error)),
+        };
+        Ok(stats.and_then(|stats| {
+            let memory = stats.memory_stats?;
+            // Named differently by the older and newer Linux limits.
+            let details = memory.stats.unwrap_or_default();
+            let cached = ["inactive_file", "total_inactive_file"].map(|name| details.get(name));
+            let cached = cached.into_iter().flatten().next().copied();
+            Some(Activity {
+                cpu_time: Duration::from_nanos(stats.cpu_stats?.cpu_usage?.total_usage?),
+                memory_bytes: memory.usage?.saturating_sub(cached.unwrap_or_default()),
+            })
+        }))
     }
 
     /// Docker's own ID for a sandbox. Never one that something else made.
@@ -272,6 +310,37 @@ impl Backend for Docker {
             Err(error) => Err(explain(error)),
         }
     }
+
+    async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
+        let containers = self.containers(None).await?;
+        let measure = async |container: ContainerSummary| {
+            let (Some(sandbox), Some(id)) = (sandbox_id(&container), &container.id) else {
+                return Ok(None);
+            };
+            let running = container.state == Some(State::RUNNING);
+            let activity = if running {
+                self.activity_of(id).await?
+            } else {
+                None
+            };
+            Ok(Some((sandbox, activity)))
+        };
+        let all: Result<Vec<_>, Failure> = try_join_all(containers.into_iter().map(measure)).await;
+        Ok(all?.into_iter().flatten().collect())
+    }
+
+    async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
+        let containers = self.sized_containers(None, true).await?;
+        let size = |container: ContainerSummary| {
+            let bytes = container.size_rw.unwrap_or_default();
+            Some((sandbox_id(&container)?, bytes.unsigned_abs()))
+        };
+        Ok(containers.into_iter().filter_map(size).collect())
+    }
+}
+
+fn sandbox_id(container: &ContainerSummary) -> Option<String> {
+    container.labels.as_ref()?.get(SANDBOX).cloned()
 }
 
 /// Without a tag, Docker would download every version of an image.

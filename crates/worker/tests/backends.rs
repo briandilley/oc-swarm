@@ -45,6 +45,12 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     assert_eq!(backend.list().await.unwrap(), [found]);
     backend.start(id).await.unwrap();
 
+    let activity = async |id: &str| *backend.activity().await.unwrap().get(id).unwrap();
+    let before = activity(id).await.unwrap();
+    assert!(before.memory_bytes > 0 && before.memory_bytes < 128 << 20);
+    let after = activity(id).await.unwrap();
+    assert!(after.cpu_time >= before.cpu_time);
+
     let second = spec(image);
     backend.create(&second).await.unwrap();
     let started = Instant::now();
@@ -55,6 +61,8 @@ async fn behaves(backend: &dyn Backend, other: &dyn Backend, image: &str) {
     );
     backend.stop(id).await.unwrap();
     assert_eq!(condition(backend, id).await, Some(Condition::Stopped));
+    assert!(activity(id).await.is_none());
+    assert!(backend.disk_use().await.unwrap().contains_key(id));
     let unaffected = condition(backend, &second.id).await;
     assert_eq!(unaffected, Some(Condition::Running));
     backend.start(id).await.unwrap();
@@ -179,6 +187,10 @@ async fn docker_isolates_sandboxes() {
     inside("(sleep 0.1 &) ; kill -9 1").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(inside("grep -l 'State:.Z' /proc/[0-9]*/status").await, "");
+
+    inside("head -c 20000000 /dev/urandom > /workspace/large").await;
+    let size = docker.backend.disk_use().await.unwrap()[&sandbox.id];
+    assert!((20_000_000..30_000_000).contains(&size), "{size}");
 
     // Files outlive a stop, and programs don't.
     inside("echo kept > /workspace/file; sleep 1000 >/dev/null 2>&1 &").await;

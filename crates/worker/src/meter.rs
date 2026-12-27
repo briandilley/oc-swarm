@@ -1,0 +1,114 @@
+//! Measures what each sandbox is using.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use swarm_protocol::v1::SandboxUsage;
+use tokio::time::{Instant, sleep};
+
+use crate::backend::{Backend, Failure};
+
+const MEASURE_EVERY: Duration = Duration::from_secs(5);
+/// Counting files takes work, so do it less often.
+const MEASURE_DISK_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Default)]
+pub struct Meter(Arc<Mutex<HashMap<String, Reading>>>);
+
+#[derive(Default)]
+struct Reading {
+    /// Total processor time so far, and when that was read.
+    cpu_time: Option<(Duration, Instant)>,
+    /// Missing until there are two readings to compare.
+    cpu_millis: Option<u32>,
+    memory_bytes: u64,
+    disk_bytes: Option<u64>,
+}
+
+impl Meter {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Reading>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn latest(&self, id: &str) -> Option<SandboxUsage> {
+        let readings = self.lock();
+        let reading = readings.get(id)?;
+        Some(SandboxUsage {
+            cpu_millis: reading.cpu_millis?,
+            memory_bytes: reading.memory_bytes,
+            disk_bytes: reading.disk_bytes,
+        })
+    }
+
+    /// Runs until dropped.
+    pub async fn measure(self, backend: Arc<dyn Backend>) {
+        tokio::join!(
+            self.measure_activity(&*backend),
+            self.measure_disk(&*backend)
+        );
+    }
+
+    async fn measure_activity(&self, backend: &dyn Backend) {
+        loop {
+            match backend.activity().await {
+                Ok(activity) => {
+                    let mut readings = self.lock();
+                    readings.retain(|id, _| activity.contains_key(id));
+                    for (id, activity) in activity {
+                        let reading = readings.entry(id).or_default();
+                        let Some(activity) = activity else {
+                            // Stopped, so it only uses disk space.
+                            reading.cpu_time = None;
+                            reading.cpu_millis = Some(0);
+                            reading.memory_bytes = 0;
+                            continue;
+                        };
+                        let now = Instant::now();
+                        if let Some((before, at)) = reading.cpu_time {
+                            reading.cpu_millis =
+                                Some(rate(activity.cpu_time.saturating_sub(before), now - at));
+                        }
+                        reading.cpu_time = Some((activity.cpu_time, now));
+                        reading.memory_bytes = activity.memory_bytes;
+                    }
+                }
+                // Reported with each sandbox already.
+                Err(Failure::Explained(_)) => self.lock().clear(),
+                Err(Failure::Unexpected(error)) => {
+                    tracing::warn!(error = format!("{error:#}"), "can't measure sandboxes");
+                }
+            }
+            sleep(MEASURE_EVERY).await;
+        }
+    }
+
+    async fn measure_disk(&self, backend: &dyn Backend) {
+        let mut last: Option<Instant> = None;
+        loop {
+            sleep(MEASURE_EVERY).await;
+            let new = self.lock().values().any(|one| one.disk_bytes.is_none());
+            let due = last.is_none_or(|last| last.elapsed() >= MEASURE_DISK_EVERY);
+            if !(new || due && !self.lock().is_empty()) {
+                continue;
+            }
+            last = Some(Instant::now());
+            if let Ok(sizes) = backend.disk_use().await {
+                let mut readings = self.lock();
+                for (id, bytes) in sizes {
+                    if let Some(reading) = readings.get_mut(&id) {
+                        reading.disk_bytes = Some(bytes);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Processor time used per second, where 1000 is one whole processor.
+fn rate(used: Duration, over: Duration) -> u32 {
+    let millis = used.as_millis() * 1000 / over.as_millis().max(1);
+    u32::try_from(millis).unwrap_or(u32::MAX)
+}

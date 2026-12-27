@@ -9,7 +9,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
     PROTOCOL_VERSION, proof,
-    v1::{HostUsage, WorkerHello, rejected::Reason},
+    v1::{HostUsage, SandboxReport, SandboxReports, WorkerHello, rejected::Reason},
 };
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -510,6 +510,12 @@ impl Hosts {
         Ok(())
     }
 
+    /// What each sandbox on a host is using, or nothing while it is offline.
+    pub fn sandbox_usage(&self, host: Uuid) -> Option<HashMap<Uuid, SandboxUsage>> {
+        let connected = self.connected.lock();
+        Some(connected.get(&host)?.sandboxes.clone())
+    }
+
     /// Sends a host its list of sandboxes, because it changed.
     pub fn sync(&self, host: Uuid) {
         self.connected.sync(host);
@@ -812,10 +818,20 @@ fn shorten(text: &str) -> String {
 #[derive(Clone, Default)]
 struct Connected(Arc<Mutex<HashMap<Uuid, Connection>>>);
 
+/// What a host says one sandbox is using.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxUsage {
+    pub cpu_millis: u32,
+    pub memory_bytes: u64,
+    pub disk_bytes: Option<u64>,
+}
+
 struct Connection {
     /// Asks the connection to send the list of sandboxes. Dropping this ends it.
     sender: mpsc::Sender<()>,
     usage: Option<Usage>,
+    sandboxes: HashMap<Uuid, SandboxUsage>,
 }
 
 impl Connected {
@@ -855,6 +871,7 @@ impl Connected {
         let connection = Connection {
             sender,
             usage: None,
+            sandboxes: HashMap::new(),
         };
         self.lock().insert(host, connection);
         (presence, receiver)
@@ -875,6 +892,24 @@ impl Presence {
             && self.is(current)
         {
             current.usage = Some(usage.into());
+        }
+    }
+
+    pub fn report_sandboxes(&self, reports: &SandboxReports) {
+        let usage = |report: &SandboxReport| {
+            let usage = report.usage?;
+            let usage = SandboxUsage {
+                cpu_millis: usage.cpu_millis,
+                memory_bytes: usage.memory_bytes,
+                disk_bytes: usage.disk_bytes,
+            };
+            Some((Uuid::parse_str(&report.id).ok()?, usage))
+        };
+        let mut connected = self.connected.lock();
+        if let Some(current) = connected.get_mut(&self.host)
+            && self.is(current)
+        {
+            current.sandboxes = reports.reports.iter().filter_map(usage).collect();
         }
     }
 

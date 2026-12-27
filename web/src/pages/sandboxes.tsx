@@ -2,7 +2,7 @@ import { Badge, Button, Group, Loader, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
 
 import { client, type Machine, request, type Sandbox, useApi, useChange } from "../api"
-import { confirm, Empty, List, Loaded, NameForm, openForm, Section, When } from "../parts"
+import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, When } from "../parts"
 
 const STATES: Record<Sandbox["state"], { label: string; color: string; changing?: boolean }> = {
   starting: { label: "Starting", color: "blue", changing: true },
@@ -32,6 +32,23 @@ function State({ sandbox, offline }: { sandbox: Sandbox; offline: boolean }) {
           {sandbox.problem}
         </Text>
       )}
+    </>
+  )
+}
+
+/** CPU and memory are shares of what the sandbox may use. */
+function UsageCells({ sandbox }: { sandbox: Sandbox }) {
+  const { usage, state } = sandbox
+  const running = usage && state === "running"
+  return (
+    <>
+      <Table.Td>{running && <Gauge compact label="CPU" used={usage.cpuMillis} total={sandbox.cpuMillis} />}</Table.Td>
+      <Table.Td>
+        {running && <Gauge compact label="Memory" used={usage.memoryBytes} total={sandbox.memoryMb * 1024 ** 2} />}
+      </Table.Td>
+      <Table.Td style={{ whiteSpace: "nowrap" }}>
+        {typeof usage?.diskBytes === "number" && bytes(usage.diskBytes)}
+      </Table.Td>
     </>
   )
 }
@@ -75,7 +92,7 @@ export function Sandboxes({ machine }: { machine: Machine }) {
           all.length === 0 ? (
             <Empty>No sandboxes yet.</Empty>
           ) : (
-            <List head={["Name", "Status", "Created", ""]} minWidth={560}>
+            <List head={["Name", "Status", "CPU", "Memory", "Disk", "Created", ""]} minWidth={760}>
               {all.map((sandbox) => {
                 const stopped = sandbox.state === "stopped" || sandbox.state === "failed"
                 return (
@@ -89,6 +106,7 @@ export function Sandboxes({ machine }: { machine: Machine }) {
                     <Table.Td>
                       <State sandbox={sandbox} offline={machine.state === "offline"} />
                     </Table.Td>
+                    <UsageCells sandbox={sandbox} />
                     <Table.Td>
                       <When at={sandbox.createdAt} />
                     </Table.Td>

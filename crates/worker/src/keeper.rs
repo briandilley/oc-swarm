@@ -17,7 +17,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::backend::{Backend, Condition, Failure, Found, Spec};
+use crate::{
+    backend::{Backend, Condition, Failure, Found, Spec},
+    meter::Meter,
+};
 
 /// Notices sandboxes that stopped or vanished by themselves.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
@@ -39,7 +42,11 @@ impl Keeper {
         let (wanted, list) = watch::channel(None);
         let (sender, reports) = watch::channel(SandboxReports::default());
         let mut work = JoinSet::new();
-        work.spawn(Work::new(backends).keep(list, sender));
+        let meter = Meter::default();
+        for backend in backends.values() {
+            work.spawn(meter.clone().measure(backend.clone()));
+        }
+        work.spawn(Work::new(backends, meter).keep(list, sender));
         Self {
             wanted,
             reports,
@@ -59,6 +66,7 @@ impl Keeper {
 
 struct Work {
     backends: Backends,
+    meter: Meter,
     running: JoinSet<(String, Result<(), Failure>)>,
     /// Sandboxes that `running` is changing right now.
     busy: HashSet<String>,
@@ -83,9 +91,10 @@ enum Step {
 }
 
 impl Work {
-    fn new(backends: Backends) -> Self {
+    fn new(backends: Backends, meter: Meter) -> Self {
         Self {
             backends,
+            meter,
             running: JoinSet::new(),
             busy: HashSet::new(),
             states: BTreeMap::new(),
@@ -242,6 +251,7 @@ impl Work {
             id: id.clone(),
             status: state.status.into(),
             problem: state.problem.clone(),
+            usage: self.meter.latest(id),
         };
         SandboxReports {
             reports: self.states.iter().map(describe).collect(),

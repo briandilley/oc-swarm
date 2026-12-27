@@ -1,6 +1,8 @@
 //! What every way of making sandboxes has in common. To add one, implement
 //! [`Backend`] and run it through the shared tests in `tests/backends.rs`.
 
+use std::{collections::HashMap, time::Duration};
+
 use async_trait::async_trait;
 
 #[async_trait]
@@ -22,6 +24,20 @@ pub trait Backend: Send + Sync {
 
     /// Removes a sandbox and its files. Does nothing if there isn't one.
     async fn delete(&self, id: &str) -> Result<(), Failure>;
+
+    /// What each sandbox is doing, or nothing for those that aren't running.
+    async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure>;
+
+    /// How many bytes each sandbox takes on disk besides its image. Can be slow.
+    async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure>;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Activity {
+    /// The processor time used since it started.
+    pub cpu_time: Duration,
+    /// Leaves out files kept in memory only to read them faster.
+    pub memory_bytes: u64,
 }
 
 /// A sandbox to create. Inside, programs run as an ordinary user without any way

@@ -22,6 +22,7 @@ import {
   type Host,
   type HostWithMachines,
   type MachineSettings,
+  type MachineUsage,
   type Person,
   request,
   type System,
@@ -32,6 +33,7 @@ import {
   useChange,
 } from "../api"
 import {
+  bytes,
   confirm,
   Empty,
   Facts,
@@ -154,6 +156,55 @@ function UsageCells({ usage }: { usage: Usage | null }) {
   )
 }
 
+const running = ({ running, sandboxes }: MachineUsage) => `${running} of ${sandboxes} running`
+
+function MachineUsageCells({ usage, host }: { usage: MachineUsage | null; host: Usage | null }) {
+  return (
+    <>
+      <Table.Td>{usage && (usage.sandboxes ? running(usage) : "None")}</Table.Td>
+      <Table.Td>
+        {usage && host && <Gauge compact label="CPU" used={usage.cpuMillis} total={host.processors * 1000} />}
+      </Table.Td>
+      <Table.Td>
+        {usage && host && <Gauge compact label="Memory" used={usage.memoryBytes} total={host.memoryBytes} />}
+      </Table.Td>
+      <Table.Td>{usage && bytes(usage.diskBytes)}</Table.Td>
+    </>
+  )
+}
+
+function MachineResources({ usage, host }: { usage: MachineUsage; host: Usage }) {
+  return (
+    <Section title="Resources" about="What the sandboxes here use together, as a share of the whole host.">
+      <Stack>
+        <Gauge
+          label="CPU"
+          used={usage.cpuMillis}
+          total={host.processors * 1000}
+          about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${host.processors} processors`}
+        />
+        <Gauge label="Memory" used={usage.memoryBytes} total={host.memoryBytes} />
+        <Group justify="space-between">
+          <Text size="sm" fw={500}>
+            Disk
+          </Text>
+          <Text size="sm" c="dimmed">
+            {bytes(usage.diskBytes)} besides images
+          </Text>
+        </Group>
+        <Group justify="space-between">
+          <Text size="sm" fw={500}>
+            Sandboxes
+          </Text>
+          <Text size="sm" c="dimmed">
+            {usage.sandboxes ? running(usage) : "None"}
+          </Text>
+        </Group>
+      </Stack>
+    </Section>
+  )
+}
+
 function Resources({ usage }: { usage: Usage }) {
   return (
     <Section title="Resources" about="What the whole computer is using, including work outside the swarm.">
@@ -257,7 +308,7 @@ function HostDetails({ host }: { host: HostWithMachines }) {
 
       <Section
         title="Machines"
-        about="Machines are what people pick to run their work."
+        about="Machines are what people pick to run their work. CPU and memory are shares of the whole host."
         action={
           <Button
             size="xs"
@@ -276,7 +327,7 @@ function HostDetails({ host }: { host: HostWithMachines }) {
         {host.machines.length === 0 ? (
           <Empty>No machines yet.</Empty>
         ) : (
-          <List head={["Machine", "System", ""]}>
+          <List head={["Machine", "System", "Sandboxes", "CPU", "Memory", "Disk", ""]} minWidth={680}>
             {host.machines.map((machine) => (
               <Table.Tr key={machine.id}>
                 <Table.Td>
@@ -285,6 +336,7 @@ function HostDetails({ host }: { host: HostWithMachines }) {
                   </Anchor>
                 </Table.Td>
                 <Table.Td>{systemLabel(machine.system)}</Table.Td>
+                <MachineUsageCells usage={machine.usage} host={host.usage} />
                 <Table.Td ta="right">{machine.draining && <Draining />}</Table.Td>
               </Table.Tr>
             ))}
@@ -567,6 +619,8 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
           ["System", systemLabel(machine.system)],
         ]}
       />
+
+      {machine.usage && host.usage && <MachineResources usage={machine.usage} host={host.usage} />}
 
       <Section title="Who can use it" about="Being an administrator doesn't give access by itself.">
         {machine.access.length === 0 ? (

@@ -122,6 +122,7 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
                     send(&mut socket, server_message::Body::Authorized(authorized)).await?;
                 }
                 Some(worker_message::Body::SandboxReports(reports)) => {
+                    presence.report_sandboxes(&reports);
                     sandboxes.report(id, reports).await?;
                 }
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),

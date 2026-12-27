@@ -20,6 +20,17 @@ export type Sandbox = {
   state: "starting" | "running" | "stopping" | "stopped" | "deleting" | "failed"
   problem: string
   image: string
+  cpuMillis: number
+  memoryMb: number
+  usage: { cpuMillis: number; memoryBytes: number; diskBytes: number | null } | null
+}
+/** What all sandboxes on a machine use together. Missing while its host is offline. */
+export type MachineUsage = {
+  sandboxes: number
+  running: number
+  cpuMillis: number
+  memoryBytes: number
+  diskBytes: number
 }
 export type SandboxSettings = { backend: "docker" | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {
@@ -29,6 +40,7 @@ export type MachineSetup = {
   system: System
   draining: boolean
   hostDraining: boolean
+  usage: MachineUsage | null
 } & SandboxSettings
 export type Host = {
   id: string

@@ -3,3 +3,4 @@
 pub mod backend;
 pub mod docker;
 pub mod keeper;
+mod meter;

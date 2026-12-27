@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process"
+import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import { mkdtemp, rm } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -10,6 +10,7 @@ const programs = new URL("../../target/debug/", import.meta.url).pathname
 export class Swarm {
   private readonly running: ChildProcess[] = []
   private folder = ""
+  private host = ""
   url = ""
   setupLink = ""
 
@@ -36,7 +37,8 @@ export class Swarm {
   }
 
   /** Joins a host with a code and keeps its worker running. */
-  async joinHost(code: string) {
+  async joinHost(id: string, code: string) {
+    this.host = id
     const env: Record<string, string> = { SWARM_STATE_DIR: join(this.folder, "worker") }
     // Where to find Docker.
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
@@ -49,6 +51,10 @@ export class Swarm {
 
   async stop() {
     for (const child of this.running) child.kill()
+    // A failed test may leave sandboxes behind.
+    const list = ["ps", "-aq", "--filter", `label=swarm.host=${this.host}`]
+    const left = this.host ? execFileSync("docker", list, { encoding: "utf8" }).split("\n").filter(Boolean) : []
+    if (left.length) execFileSync("docker", ["rm", "-f", ...left])
     await rm(this.folder, { recursive: true, force: true })
   }
 }

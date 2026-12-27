@@ -141,4 +141,14 @@ message SandboxReport {
   Status status = 2;
   // Why it failed, in words to show its owner.
   string problem = 3;
+  // Missing until the worker has measured it.
+  SandboxUsage usage = 4;
+}
+
+message SandboxUsage {
+  // 1000 is one whole processor.
+  uint32 cpu_millis = 1;
+  uint64 memory_bytes = 2;
+  // What it added to its image. Measured less often than the rest.
+  optional uint64 disk_bytes = 3;
 }
