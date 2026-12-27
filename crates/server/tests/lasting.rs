@@ -7,7 +7,7 @@ use std::time::Duration;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
-    PATIENCE, TestDatabase,
+    TestDatabase,
     browser::{Browser, PASSWORD, choice, create_link, done, person, set_access, set_up_on},
     home::{Home, id},
     link::Link,
@@ -117,20 +117,26 @@ async fn commands_go_on_while_the_database_restarts() {
     let sandbox = ready(&home, "Tests").await;
     let account = person(&home.alex, "riley").await;
 
+    let other = ready(&home, "Other").await;
     let mut one = command(&home.riley, &sandbox).await;
+    let database = &home.database;
     let restart = async {
         // The check after 10 seconds finds no database.
-        sleep(Duration::from_secs(9)).await;
+        sleep(Duration::from_secs(7)).await;
         link.up.send(false).unwrap();
-        sleep(Duration::from_secs(3)).await;
+        sleep(Duration::from_secs(1)).await;
+        // The host can't hear of this before the database is back.
+        let stop = "UPDATE sandboxes SET wanted = 'stopped' WHERE name = 'Other'";
+        database.run(stop).await;
+        sleep(Duration::from_secs(4)).await;
         link.up.send(true).unwrap();
         home.server.wait_for_ready(200).await;
-        sleep(Duration::from_secs(1)).await;
+        home.wait_until(&other, "stopped").await;
     };
     let goes_on = async {
         loop {
-            // It may pause, because the host's heartbeat waits for the database.
-            let more = timeout(PATIENCE, one.chunk()).await.expect("it stopped");
+            // Nor does it have to wait.
+            let more = timeout(AT_ONCE, one.chunk()).await.expect("it paused");
             assert!(more.unwrap().is_some(), "it ended");
         }
     };
@@ -138,6 +144,8 @@ async fn commands_go_on_while_the_database_restarts() {
         () = restart => {}
         () = goes_on => {}
     }
+    let log = home.worker_files.log.text();
+    assert_eq!(log.matches("online host").count(), 1, "{log}");
 
     let since = Instant::now();
     set_access(&home.alex, &home.settings, &account, false).await;

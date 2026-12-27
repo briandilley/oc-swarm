@@ -605,7 +605,7 @@ impl Sandboxes {
     }
 
     /// Records what a host found. It can only speak for its own machines.
-    pub async fn report(&self, host: Uuid, reports: SandboxReports) -> sqlx::Result<()> {
+    pub async fn report(&self, host: Uuid, reports: &SandboxReports) -> sqlx::Result<()> {
         let mut reports: Vec<_> = reports.reports.iter().collect();
         // Everyone locks sandboxes in this order.
         reports.sort_by_key(|report| Uuid::parse_str(&report.id).ok());

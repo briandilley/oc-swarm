@@ -6,12 +6,15 @@ use ed25519_dalek::SigningKey;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    PATIENCE, Server,
-    browser::{Browser, add_machine, audit, done, person, refused, set_access, set_up},
+    PATIENCE, Server, TestDatabase,
+    browser::{Browser, add_machine, audit, done, person, refused, set_access, set_up, set_up_on},
     command,
+    link::Link,
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
-use swarm_protocol::v1::{rejected::Reason, server_message};
+use swarm_protocol::v1::{
+    Backend, Backends, ClaudeCode, Heartbeat, rejected::Reason, server_message, worker_message,
+};
 use tokio::time::{Instant, sleep, timeout};
 
 async fn joined(server: &Server, alex: &Browser, page: &str) -> TestHost {
@@ -250,4 +253,145 @@ async fn outage_limit_changes_are_audited() {
     let change = "Changed a host's outage limit";
     let expected = ["alex", change, "Home server", "300 seconds. Was 60 seconds"];
     assert_eq!(events.last().unwrap(), &expected);
+}
+
+/// A host whose worker is this test, on a server that can lose its database.
+struct Watched {
+    database: TestDatabase,
+    link: Link,
+    _server: Server,
+    alex: Browser,
+    host: String,
+    worker: FakeWorker,
+}
+
+impl Watched {
+    async fn new() -> Self {
+        let database = TestDatabase::new().await;
+        let link = Link::new(true).await;
+        let (server, alex) = set_up_on(&database.url_through(&link.address)).await;
+        let host = add_host(&alex, "Home server").await;
+        let code = create_code(&alex, &host).await;
+        let mut worker = FakeWorker::connect(&server).await;
+        let hello = worker.hello(&SigningKey::from_bytes(&[7; 32]), &code);
+        worker.introduce(hello).await.unwrap();
+        let mut new = Self {
+            database,
+            link,
+            _server: server,
+            alex,
+            host,
+            worker,
+        };
+        new.beat(1).await;
+        assert_eq!(new.confirmed().await, 1);
+        new
+    }
+
+    async fn beat(&mut self, number: u64) {
+        let usage = None;
+        let heartbeat = Heartbeat { number, usage };
+        let body = worker_message::Body::Heartbeat(heartbeat);
+        self.worker.send(body).await;
+    }
+
+    /// Which heartbeat the server answers next.
+    async fn confirmed(&mut self) -> u64 {
+        match self.worker.receive().await {
+            Some(server_message::Body::Authorized(authorized)) => authorized.heartbeat_number,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Nothing may allow the host to work on while nobody can check that.
+    async fn hears_nothing(&mut self, seconds: u64) {
+        let heard = timeout(Duration::from_secs(seconds), self.worker.receive()).await;
+        assert!(heard.is_err(), "{heard:?}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_a_host_says_gets_lost_while_the_database_is_away() {
+    let mut all = Watched::new().await;
+    all.link.up.send(false).unwrap();
+    for (number, backend) in [(2, "old"), (3, "new")] {
+        all.beat(number).await;
+        let backend = Backend {
+            name: backend.into(),
+            ..Default::default()
+        };
+        let backends = vec![backend];
+        let backends = worker_message::Body::Backends(Backends { backends });
+        all.worker.send(backends).await;
+        let claude = ClaudeCode {
+            ready: number == 3,
+            ..Default::default()
+        };
+        let claude = worker_message::Body::ClaudeCode(claude);
+        all.worker.send(claude).await;
+        // Longer than one try takes.
+        all.hears_nothing(4).await;
+    }
+    all.link.up.send(true).unwrap();
+    // Only the newest, over the same connection.
+    assert_eq!(all.confirmed().await, 3);
+    let saved = async {
+        loop {
+            let query = "SELECT backends::text || ' ' || claude_ready FROM hosts";
+            let saved = all.database.text(query).await;
+            if saved.contains("new") && saved.ends_with(" true") {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), saved).await.unwrap();
+    all.beat(4).await;
+    assert_eq!(all.confirmed().await, 4);
+    all.alex.wait_until_online(&all.host, true).await;
+}
+
+#[tokio::test]
+async fn a_host_that_was_removed_during_an_outage_is_refused_after_it() {
+    let mut all = Watched::new().await;
+    all.link.up.send(false).unwrap();
+    all.beat(2).await;
+    let revoke = "UPDATE hosts SET public_key = NULL, revoked = true";
+    all.database.run(revoke).await;
+    all.hears_nothing(2).await;
+    all.link.up.send(true).unwrap();
+    let answer = all.worker.receive().await;
+    let refused = matches!(answer, Some(server_message::Body::Rejected(_)));
+    assert!(refused, "{answer:?}");
+}
+
+#[tokio::test]
+async fn other_problems_with_the_database_still_end_the_connection() {
+    let mut all = Watched::new().await;
+    let broken = "ALTER TABLE hosts RENAME last_seen_at TO other";
+    all.database.run(broken).await;
+    all.beat(2).await;
+    assert_eq!(all.worker.receive().await, None);
+}
+
+#[tokio::test]
+async fn a_host_locks_when_only_the_database_is_away() {
+    let database = TestDatabase::new().await;
+    let link = Link::new(true).await;
+    let (server, alex) = set_up_on(&database.url_through(&link.address)).await;
+    let host = add_host(&alex, "Short").await;
+    set_limit(&alex, &host, 10).await;
+    let worker = joined(&server, &alex, &host).await;
+    let (_worker, log) = worker.run_logged();
+    log.wait_for_line("unlocked").await;
+    alex.wait_until_online(&host, true).await;
+    let since = Instant::now();
+    link.up.send(false).unwrap();
+    log.wait_for_line(" locked").await;
+    // The last check was up to one heartbeat before.
+    let locked_after = since.elapsed().as_secs_f64();
+    assert!((4.0..11.0).contains(&locked_after), "{locked_after}");
+    link.up.send(true).unwrap();
+    log.clear();
+    log.wait_for_line("unlocked").await;
 }

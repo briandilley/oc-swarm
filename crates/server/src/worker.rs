@@ -1,6 +1,9 @@
 //! The server's end of each host worker's connection.
 
-use std::time::Duration;
+use std::{
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use anyhow::{Context, anyhow, bail};
 use axum::{
@@ -17,18 +20,19 @@ use swarm_protocol::{
     HOST_QUESTIONS, HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
     streams::{self, End, Tunnel},
     v1::{
-        Authorized, Challenge, Rejected, ServerMessage, Welcome, WorkerMessage, rejected::Reason,
-        server_message, worker_message,
+        Authorized, Backends, Challenge, ClaudeCode, Rejected, SandboxReports, ServerMessage,
+        Welcome, WorkerMessage, rejected::Reason, server_message, worker_message,
     },
 };
 use tokio::{
-    sync::mpsc,
-    time::{interval, timeout},
+    sync::{Notify, mpsc},
+    time::{interval, sleep, timeout},
 };
 
 use crate::{
     agents::Agents,
     claude::ClaudePlans,
+    database::is_away,
     git::GitConnections,
     hosts::{Admission, Hosts},
     repositories::Clones,
@@ -39,6 +43,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Workers send a heartbeat every 5 seconds.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
 const SYNC_EVERY: Duration = Duration::from_secs(10);
+/// While the database is away.
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 pub async fn connect(
     State(hosts): State<Hosts>,
@@ -116,28 +122,78 @@ async fn serve(
 
     let (mut sink, mut frames) = socket.split();
     let (answer, mut answers) = mpsc::channel(16);
-    // Reading never waits for writing, or both sides could wait for each other.
+    let (list, mut lists) = mpsc::channel(1);
+    let unsaved = Unsaved::default();
+    // Reading and writing never wait for each other, or both sides could. They don't wait for the
+    // database either, which would also hold up everything that people do on this host.
     let writing = async {
-        // Repeated in case the host itself changed something.
-        let mut sync = interval(SYNC_EVERY);
         loop {
             let body = tokio::select! {
                 biased;
                 Some(authorized) = answers.recv() => server_message::Body::Authorized(authorized),
-                change = changed.recv() => {
-                    if change.is_none() {
-                        // It connected again, or no longer belongs to the swarm.
-                        let belongs = hosts.check_in(id, &hello.public_key).await?.is_some();
-                        return Ok(if belongs { Ending::Closed } else { Ending::Removed });
-                    }
-                    server_message::Body::Sandboxes(sandboxes.wanted_on(id).await?)
-                }
-                _ = sync.tick() => {
-                    server_message::Body::Sandboxes(sandboxes.wanted_on(id).await?)
-                }
+                Some(wanted) = lists.recv() => server_message::Body::Sandboxes(wanted),
                 Some(bytes) = leaving.recv() => server_message::Body::Tunnel(bytes.into()),
             };
             send(&mut sink, body).await?;
+        }
+    };
+    let listing = async {
+        // Repeated in case the host itself changed something.
+        let mut sync = interval(SYNC_EVERY);
+        let mut missed = false;
+        loop {
+            tokio::select! {
+                change = changed.recv() => if change.is_none() {
+                    // It connected again, or no longer belongs to the swarm.
+                    let belongs = hosts.check_in(id, &hello.public_key).await?.is_some();
+                    return Ok(if belongs { Ending::Closed } else { Ending::Removed });
+                },
+                _ = sync.tick() => {}
+                () = sleep(TRY_AGAIN_AFTER), if missed => {}
+            }
+            let wanted = unless_away(sandboxes.wanted_on(id).await)?;
+            missed = wanted.is_none();
+            if let Some(wanted) = wanted {
+                list.send(wanted).await?;
+            }
+        }
+    };
+    let saving = async {
+        loop {
+            let Some(next) = unsaved.next() else {
+                unsaved.more.notified().await;
+                continue;
+            };
+            let saved = match &next {
+                News::Heartbeat(number) => match hosts.check_in(id, &hello.public_key).await {
+                    Ok(None) => return Ok(Ending::Removed),
+                    // Only ever sent after the database confirmed it, because the host may work
+                    // on for as long as this says.
+                    Ok(Some(outage_limit_seconds)) => {
+                        let authorized = Authorized {
+                            heartbeat_number: *number,
+                            outage_limit_seconds,
+                        };
+                        let queued = answer.try_send(authorized);
+                        queued.context("the worker stopped reading")?;
+                        Ok(())
+                    }
+                    Err(error) => Err(error.into()),
+                },
+                News::Reports(reports) => sandboxes.report(id, reports).await.map_err(Into::into),
+                News::Look => async {
+                    clones.look(id).await?;
+                    agents.look(id).await
+                }
+                .await
+                .map_err(Into::into),
+                News::Backends(all) => hosts.offer(id, &all.backends).await.map_err(Into::into),
+                News::Claude(told) => claude.report(id, told).await.map_err(Into::into),
+            };
+            if unless_away(saved)?.is_none() {
+                unsaved.keep(next);
+                sleep(TRY_AGAIN_AFTER).await;
+            }
         }
     };
     let reading = async {
@@ -145,27 +201,17 @@ async fn serve(
             let message = timeout(SILENCE_TIMEOUT, receive(&mut frames)).await;
             match message.context("no heartbeat")?? {
                 Some(worker_message::Body::Heartbeat(heartbeat)) => {
-                    let Some(limit) = hosts.check_in(id, &hello.public_key).await? else {
-                        return Ok(Ending::Removed);
-                    };
                     if let Some(usage) = heartbeat.usage {
                         presence.report(usage);
                     }
-                    let authorized = Authorized {
-                        heartbeat_number: heartbeat.number,
-                        outage_limit_seconds: limit,
-                    };
-                    let queued = answer.try_send(authorized);
-                    queued.context("the worker stopped reading")?;
+                    unsaved.add(News::Heartbeat(heartbeat.number));
                 }
                 Some(worker_message::Body::SandboxReports(reports)) => {
                     presence.report_sandboxes(&reports);
-                    sandboxes.report(id, reports).await?;
-                    clones.look(id).await?;
-                    agents.look(id).await?;
+                    unsaved.add(News::Reports(reports));
                 }
-                Some(worker_message::Body::Backends(all)) => hosts.offer(id, &all.backends).await?,
-                Some(worker_message::Body::ClaudeCode(told)) => claude.report(id, &told).await?,
+                Some(worker_message::Body::Backends(all)) => unsaved.add(News::Backends(all)),
+                Some(worker_message::Body::ClaudeCode(told)) => unsaved.add(News::Claude(told)),
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
@@ -175,6 +221,8 @@ async fn serve(
     };
     let end: anyhow::Result<Ending> = tokio::select! {
         end = writing => end,
+        end = listing => end,
+        end = saving => end,
         end = reading => end,
         () = requests => Err(anyhow!("the worker sent something damaged")),
         never = agents.delete_late(id) => match never {},
@@ -186,6 +234,72 @@ async fn serve(
             reject(&mut sink, reason).await
         }
         Ending::Closed => Ok(()),
+    }
+}
+
+/// Something a worker said that isn't saved yet.
+enum News {
+    Heartbeat(u64),
+    Reports(SandboxReports),
+    /// Whether something can go on after a report.
+    Look,
+    Backends(Backends),
+    Claude(ClaudeCode),
+}
+
+/// The newest of each kind. Workers say most of it only once per connection, so it stays here while
+/// the database is away.
+#[derive(Default)]
+struct Unsaved {
+    news: Mutex<[Option<News>; 5]>,
+    more: Notify,
+}
+
+impl Unsaved {
+    fn all(&self) -> MutexGuard<'_, [Option<News>; 5]> {
+        self.news.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, news: News) {
+        let place = news.place();
+        self.all()[place] = Some(news);
+        self.more.notify_one();
+    }
+
+    /// For something that couldn't be saved, unless there is something newer by now.
+    fn keep(&self, news: News) {
+        let place = news.place();
+        self.all()[place].get_or_insert(news);
+    }
+
+    /// Heartbeats first, because the host locks itself without an answer.
+    fn next(&self) -> Option<News> {
+        let next = self.all().iter_mut().find_map(Option::take);
+        if let Some(News::Reports(_)) = next {
+            self.add(News::Look);
+        }
+        next
+    }
+}
+
+impl News {
+    fn place(&self) -> usize {
+        match self {
+            Self::Heartbeat(_) => 0,
+            Self::Reports(_) => 1,
+            Self::Look => 2,
+            Self::Backends(_) => 3,
+            Self::Claude(_) => 4,
+        }
+    }
+}
+
+/// Returns nothing if the database is away. Any other error ends the connection.
+fn unless_away<T>(result: anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+    match result {
+        Ok(done) => Ok(Some(done)),
+        Err(error) if error.downcast_ref().is_some_and(is_away) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

@@ -14,6 +14,18 @@ use tokio::time::timeout;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Whether a query failed only because the database is away, for example while it restarts.
+pub fn is_away(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => true,
+        // It says that it stops, ended suddenly, or is still starting.
+        sqlx::Error::Database(error) => {
+            matches!(error.code().as_deref(), Some("57P01" | "57P02" | "57P03"))
+        }
+        _ => false,
+    }
+}
+
 /// The server's database, which may be unavailable at any time.
 #[derive(Clone)]
 pub struct Database {
