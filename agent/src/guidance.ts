@@ -7,11 +7,11 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { AbsolutePath, Skill } from "@opencode/sdk/effect"
 import { Effect } from "effect"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { parse } from "yaml"
 
 import type { Start } from "./changes"
-import { sandboxOf, WORKSPACE } from "./ids"
+import { directoryOf, type Place, sandboxOf, WORKSPACE } from "./ids"
 
 type Guidance = { instructions?: string; skills: SkillText[] }
 type SkillText = { id: string; name: string; description?: string; hidden: boolean; path: string; content: string }
@@ -28,45 +28,48 @@ export class Guidances {
   constructor(private readonly folder: string) {}
 
   /** Keeps what a workspace said when it started, for whenever OpenCode loads it. */
-  record = async (sandbox: string, start: Start) => {
+  record = async (place: Place, start: Start) => {
+    const top = directoryOf(place)
     const instructions = await start.read(INSTRUCTIONS)
     const skills = new Map<string, SkillText>()
     for (const path of start.paths) {
       const id = SKILL.exec(path)?.[1]
       if (!id || skills.has(id) || skills.size === MOST_SKILLS) continue
       const text = await start.read(path)
-      if (text) skills.set(id, toSkill(id, path, text))
+      if (text) skills.set(id, toSkill(id, top, path, text))
     }
     const guidance: Guidance = {
-      ...(instructions?.trim() ? { instructions: cut(instructions, INSTRUCTIONS) } : {}),
+      ...(instructions?.trim() ? { instructions: cut(instructions, `${top}/${INSTRUCTIONS}`) } : {}),
       skills: [...skills.values()],
     }
     await mkdir(this.folder, { recursive: true })
-    const file = this.file(sandbox)
+    const file = this.file(place)
     await writeFile(`${file}.part`, JSON.stringify(guidance))
     await rename(`${file}.part`, file)
   }
 
-  forget = async (sandbox: string) => {
-    for (const file of [this.file(sandbox), `${this.file(sandbox)}.part`]) await rm(file, { force: true })
+  forget = async (place: Place) => {
+    for (const file of [this.file(place), `${this.file(place)}.part`]) await rm(file, { force: true })
   }
 
-  private file = (sandbox: string) => join(this.folder, `${sandbox}.json`)
+  private file = ({ sandbox, folder }: Place) => join(this.folder, `${folder ?? sandbox}.json`)
 
-  private read = async (sandbox: string): Promise<Guidance> => {
+  private read = async (place: Place): Promise<Guidance> => {
     // Sessions from before this existed have none.
-    const text = await readFile(this.file(sandbox), "utf8").catch(() => undefined)
+    const text = await readFile(this.file(place), "utf8").catch(() => undefined)
     return text === undefined ? { skills: [] } : JSON.parse(text)
   }
 
-  /** OpenCode loads it once for each workspace, and again after a restart. */
+  /** OpenCode loads it once for each folder that a session works in, and again after a restart. */
   readonly plugin: Plugin = {
     id: "swarm-guidance",
     effect: (context) =>
       Effect.gen({ self: this }, function* () {
-        const sandbox = sandboxOf(context.location.workspaceID)
+        const { directory, workspaceID } = context.location
+        const sandbox = sandboxOf(workspaceID)
+        const folder = directory === WORKSPACE ? null : basename(directory)
         const { instructions, skills } = sandbox
-          ? yield* Effect.promise(() => this.read(sandbox))
+          ? yield* Effect.promise(() => this.read({ sandbox, folder }))
           : { instructions: undefined, skills: [] }
         yield* context.skill.transform((editor) => {
           // OpenCode's own are about using OpenCode, which agents here can't.
@@ -82,7 +85,7 @@ export class Guidances {
             })
         })
         if (!instructions) return
-        const text = `Instructions from: ${WORKSPACE}/${INSTRUCTIONS}\n${instructions}`
+        const text = `Instructions from: ${directory}/${INSTRUCTIONS}\n${instructions}`
         // Subagents get them as well.
         yield* context.session.hook("context", (event) => Effect.sync(() => void event.system.push({ type: "text", text })))
       }),
@@ -91,9 +94,10 @@ export class Guidances {
 
 /** The rest stays in the sandbox, where the agent can read it. */
 const cut = (text: string, path: string) =>
-  text.length > LONGEST_TEXT ? `${text.slice(0, LONGEST_TEXT)}\n[The rest is in ${WORKSPACE}/${path}.]` : text
+  text.length > LONGEST_TEXT ? `${text.slice(0, LONGEST_TEXT)}\n[The rest is in ${path}.]` : text
 
-function toSkill(id: string, path: string, text: string): SkillText {
+function toSkill(id: string, top: string, file: string, text: string): SkillText {
+  const path = `${top}/${file}`
   const [whole, head = ""] = /^\ufeff?---\r?\n([^]*?)\r?\n---[^\S\n]*(?:\r?\n|$)/.exec(text) ?? [""]
   const fields = readHead(head)
   // They are listed one below the other, so each has to stay on its line.
@@ -105,7 +109,7 @@ function toSkill(id: string, path: string, text: string): SkillText {
     name: line(fields.name, 64) || id,
     ...(description ? { description } : {}),
     hidden: fields["disable-model-invocation"] === true,
-    path: `${WORKSPACE}/${path}`,
+    path,
     content: cut(text.slice(whole.length), path),
   }
 }

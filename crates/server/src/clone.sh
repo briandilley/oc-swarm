@@ -1,10 +1,13 @@
 # Clones the repository $1 into the workspace, from the branch $2 if there is one. Runs in
-# the sandbox, where nothing else has happened yet.
+# the sandbox. If the session shares that with others, it makes the folder $3 for it. If not,
+# nothing else has happened there yet.
 
-# An earlier try may still be ending, if the connection to it was lost.
+# An earlier try may still be ending, if the connection to it was lost. In a shared sandbox,
+# others may clone at the same time, so this looks for the session at the start of the value.
+session=${3:+${SWARM_CLONE%.*}.}
 earlier() {
   for process in /proc/[0-9]*; do
-    grep -qa '^SWARM_CLONE=\|.SWARM_CLONE=' "$process/environ" &&
+    grep -qa "^SWARM_CLONE=$session\|.SWARM_CLONE=$session" "$process/environ" &&
       ! grep -qa "SWARM_CLONE=$SWARM_CLONE" "$process/environ" &&
       echo "${process#/proc/}"
   done 2>/dev/null
@@ -17,14 +20,20 @@ done
 command -v git >/dev/null || exit 90
 cd /workspace || exit
 empty() { rm -rf -- ..?* .[!.]* *; }
-# Only there if an earlier try was interrupted, or if nobody heard that it was done.
-started="$HOME/.swarm-clone"
-if [ -e "$started" ]; then
-  empty
-elif [ -n "$(ls -A)" ]; then
-  exit 91
+started=
+if [ -n "$3" ]; then
+  # Only an earlier try could have made it, because the agent waits for this.
+  rm -rf -- "$3" && mkdir -- "$3" && cd -- "$3" || exit
+else
+  # Only there if an earlier try was interrupted, or if nobody heard that it was done.
+  started="$HOME/.swarm-clone"
+  if [ -e "$started" ]; then
+    empty
+  elif [ -n "$(ls -A)" ]; then
+    exit 91
+  fi
+  : >"$started" || exit
 fi
-: >"$started" || exit
 
 # No file may be larger than 2 GB, in blocks of 512 bytes.
 ulimit -f 4194304 2>/dev/null
@@ -36,6 +45,6 @@ git -c credential.helper= -c core.hooksPath=/dev/null -c submodule.recurse=false
 result=$?
 if [ $result != 0 ]; then
   empty
-  rm -f "$started"
+  [ -z "$started" ] || rm -f "$started"
 fi
 exit $result

@@ -5,8 +5,17 @@ import { Session, Workspace } from "@opencode/sdk/effect"
 const SESSION = "ses_"
 const WORKSPACE_ID = "wrk_"
 
-/** Where agents work in every sandbox. */
+/** Where agents work in every sandbox, or where their folders are. */
 export const WORKSPACE = "/workspace"
+
+/** Where a session works. */
+export type Place = {
+  sandbox: string
+  /** Of the session, if it shares the sandbox with others. Named by the server. */
+  folder: string | null
+}
+
+export const directoryOf = ({ folder }: Pick<Place, "folder">) => (folder ? `${WORKSPACE}/${folder}` : WORKSPACE)
 
 export const sessionID = (id: string) => Session.ID.make(SESSION + id)
 export const idOf = (sessionID: string) => sessionID.slice(SESSION.length)
@@ -14,6 +23,6 @@ export const idOf = (sessionID: string) => sessionID.slice(SESSION.length)
 /** Whether the server knows this session. Those of subagents have IDs that OpenCode chose. */
 export const isOurs = (sessionID: string) => idOf(sessionID).includes("-")
 
-/** Each session has a sandbox of its own, which is a workspace to OpenCode. */
+/** A sandbox is a workspace to OpenCode, also if several sessions have folders in it. */
 export const workspaceID = (sandbox: string) => Workspace.ID.make(WORKSPACE_ID + sandbox)
 export const sandboxOf = (workspaceID: string | undefined) => workspaceID?.slice(WORKSPACE_ID.length)

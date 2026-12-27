@@ -66,6 +66,8 @@ pub struct Row {
     pub machine_id: Option<Uuid>,
     pub machine_name: String,
     pub sandbox_id: Option<Uuid>,
+    /// Where it works, if it shares that sandbox with others.
+    pub folder: Option<String>,
     ai_connection_id: Option<Uuid>,
     model: String,
     repository: Option<String>,

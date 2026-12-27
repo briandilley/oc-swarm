@@ -1,4 +1,4 @@
-// What changed in a sandbox since its session started. OpenCode can only compare files
+// What changed where a session works since it started. OpenCode can only compare files
 // on its own computer, and an image may not have Git. So this keeps a copy of how the
 // workspace started, here, where the agent's commands can't change it.
 
@@ -6,8 +6,8 @@ import { structuredPatch } from "diff"
 import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join, posix } from "node:path"
 
-import { type File, listFiles, readFile as readFromSandbox, Refused } from "./helper"
-import { WORKSPACE } from "./ids"
+import { type File, listFiles, makeFolder, readFile as readFromSandbox, Refused } from "./helper"
+import { directoryOf, type Place } from "./ids"
 
 /** `patch` is missing if `note` says why. */
 export type Change = {
@@ -74,10 +74,10 @@ export class Starts {
    * Remembers how the workspace of a session is now, which can take minutes. Returns nothing
    * if that has begun already. If this daemon ends before it is done, it starts over.
    */
-  record = (session: string, sandbox: string): Promise<void> | undefined => {
+  record = (session: string, place: Place): Promise<void> | undefined => {
     if (this.recording.has(session)) return undefined
     const end = new AbortController()
-    const work = this.copy(session, sandbox, end.signal).finally(() => this.recording.delete(session))
+    const work = this.copy(session, place, end.signal).finally(() => this.recording.delete(session))
     this.recording.set(session, { work, end })
     return work
   }
@@ -95,7 +95,7 @@ export class Starts {
     return text === undefined ? undefined : JSON.parse(text)
   }
 
-  private async copy(session: string, sandbox: string, signal: AbortSignal) {
+  private async copy(session: string, place: Place, signal: AbortSignal) {
     const folder = join(this.folder, session)
     // Left from an earlier attempt.
     await rm(folder, { recursive: true, force: true })
@@ -104,8 +104,10 @@ export class Starts {
     const links = new Map<string, string>()
     let problem: string | undefined
     let kept = 0
+    // There already, if the server cloned a repository into it.
+    if (place.folder) await makeFolder(place)
     try {
-      for await (const { path, link, version, contents } of listFiles(sandbox, LARGEST, signal)) {
+      for await (const { path, link, version, contents } of listFiles(place, LARGEST, signal)) {
         signal.throwIfAborted()
         if (!version) continue
         files.set(path, version)
@@ -130,14 +132,15 @@ export class Starts {
   }
 
   /** Only knows what was in the workspace, so a link can't lead anywhere else. */
-  at = async (session: string): Promise<Start> => {
+  at = async (session: string, folder: string | null): Promise<Start> => {
+    const top = directoryOf({ folder })
     const { files, links = {} } = (await this.read(session)) ?? { files: {} }
     const [versions, targets] = [new Map(Object.entries(files)), new Map(Object.entries(links))]
     return {
       paths: [...versions.keys()],
       read: async (path) => {
         for (let count = 0; targets.has(path) && count < MOST_LINKS; count++)
-          path = posix.relative(WORKSPACE, posix.resolve(WORKSPACE, posix.dirname(path), targets.get(path) ?? ""))
+          path = posix.relative(top, posix.resolve(top, posix.dirname(path), targets.get(path) ?? ""))
         const version = versions.get(path)
         const contents = version && !targets.has(path) ? await this.kept(session, version) : undefined
         return contents && text(contents)
@@ -146,14 +149,14 @@ export class Starts {
   }
 
   /** Fails with `Refused` if they can't be compared. */
-  changes = async (session: string, sandbox: string): Promise<Changes> => {
+  changes = async (session: string, place: Place): Promise<Changes> => {
     // Sessions from before starts were recorded began with an empty workspace.
     const start = (await this.read(session)) ?? { files: {} }
     if (start.problem) throw new Refused(start.problem)
     const before = new Map(Object.entries(start.files))
     const now = new Map<string, File>()
     let ignored = 0
-    for await (const file of listFiles(sandbox)) {
+    for await (const file of listFiles(place)) {
       // Those that were there at the start count even if something ignores them now.
       if (file.version || before.has(file.path)) now.set(file.path, file)
       else ignored += 1
@@ -170,7 +173,7 @@ export class Starts {
       const version = before.get(path)
       const file = now.get(path)
       const old = version === undefined ? Buffer.alloc(0) : await this.kept(session, version)
-      const contents = !file ? Buffer.alloc(0) : file.link ? file.contents : await read(sandbox, file)
+      const contents = !file ? Buffer.alloc(0) : file.link ? file.contents : await read(place, file)
       if (file && version !== undefined && !file.version && old && contents?.equals(old)) continue
       const change = compare(old, contents, Math.min(LONGEST_COMPARE, deadline - Date.now()))
       if ((change.patch?.length ?? 0) > Math.min(LONGEST_PATCH, room)) {
@@ -190,8 +193,8 @@ export class Starts {
 
 const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
-const read = (sandbox: string, { path, bytes }: File) =>
-  bytes > LARGEST ? undefined : readFromSandbox(sandbox, path, LARGEST)
+const read = (place: Place, { path, bytes }: File) =>
+  bytes > LARGEST ? undefined : readFromSandbox(place, path, LARGEST)
 
 type Compared = Pick<Change, "added" | "removed" | "patch" | "note">
 

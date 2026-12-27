@@ -150,6 +150,7 @@ struct Job {
     owner: Uuid,
     address: String,
     branch: Option<String>,
+    folder: Option<String>,
 }
 
 enum End {
@@ -182,7 +183,7 @@ impl Clones {
     pub async fn look(&self, host: Uuid) -> sqlx::Result<()> {
         let jobs: Vec<Job> = sqlx::query_as(
             "SELECT s.id AS session, b.id AS sandbox, s.owner_id AS owner,
-                 repository AS address, branch
+                 repository AS address, branch, folder
              FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
                  JOIN machines m ON m.id = b.machine_id
              WHERE host_id = $1 AND clone = 'waiting' AND wanted = 'running'
@@ -224,6 +225,7 @@ impl Inner {
     }
 
     async fn fetch(&self, host: Uuid, job: &Job) -> anyhow::Result<()> {
+        let attempt = format!("{}.{}", job.session, Uuid::new_v4());
         let run = Run {
             command: [
                 "sh",
@@ -232,12 +234,13 @@ impl Inner {
                 "clone",
                 &job.address,
                 job.branch.as_deref().unwrap_or_default(),
+                job.folder.as_deref().unwrap_or_default(),
             ]
             .map(String::from)
             .into(),
             folder: String::new(),
             environment: [
-                ("SWARM_CLONE", Uuid::new_v4().to_string().as_str()),
+                ("SWARM_CLONE", attempt.as_str()),
                 ("GIT_ALLOW_PROTOCOL", "https"),
                 ("GIT_TERMINAL_PROMPT", "0"),
                 ("GIT_ASKPASS", ""),

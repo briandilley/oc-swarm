@@ -335,6 +335,33 @@ impl Sandboxes {
         Ok(all)
     }
 
+    /// Makes a personal sandbox ready for a new session, as part of a change that has locked
+    /// the host. `agent` is as in [`Self::create_in`].
+    pub async fn enter_in(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        machine: Uuid,
+        id: Uuid,
+        agent: Option<Need>,
+    ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
+        let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
+            return Ok(Err(Denied::Missing));
+        };
+        let found = lock(change, by, id).await?;
+        if !found.is_some_and(|found| found.personal && found.machine_id == machine.id) {
+            return Ok(Denied::unavailable(
+                "Your sandbox on this machine was reset or deleted. Choose the machine again.",
+            ));
+        }
+        // Also if it runs already, because a session is new work.
+        if let Some(reason) = self.why_closed(&machine) {
+            return Ok(Denied::unavailable(reason));
+        }
+        let started = self.set_running_in(change, by, id, true, agent).await?;
+        Ok(started.map(|_| (id, machine)))
+    }
+
     /// As part of a change that has locked the host. `agent` is what an agent daemon
     /// needs along with it. Tell the host afterward. A second personal one fails.
     pub async fn create_in(
@@ -621,6 +648,7 @@ struct Found {
     machine_id: Uuid,
     machine_name: String,
     host_id: Uuid,
+    personal: bool,
     wanted: String,
     cpu_millis: i32,
     memory_mb: i32,
@@ -659,7 +687,7 @@ async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<
 /// Finds one of the person's own sandboxes, unless it is already being deleted.
 async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Found>> {
     sqlx::query_as(
-        "SELECT machine_id, m.name AS machine_name, host_id, wanted,
+        "SELECT machine_id, m.name AS machine_name, host_id, personal, wanted,
              s.cpu_millis, s.memory_mb
          FROM sandboxes s JOIN machines m ON m.id = machine_id
          WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR UPDATE OF s",

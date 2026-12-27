@@ -11,6 +11,30 @@ impl Home {
     }
 }
 
+impl Place {
+    /// Starts a session in a personal sandbox, with more of what a new one can have.
+    async fn start_in(&self, sandbox: &str, prompt: &str, more: Value) -> String {
+        let mut new = self.new_session(prompt);
+        new["sandboxId"] = id(sandbox).into();
+        let fields = more.as_object().unwrap().clone();
+        new.as_object_mut().unwrap().extend(fields);
+        let added = done(self.home.riley.post("/sessions", new).await).await;
+        format!("/sessions/{}", added["id"].as_str().unwrap())
+    }
+
+    async fn changes(&self, session: &str) -> Value {
+        let path = format!("{session}/changes");
+        let changes = done(self.home.riley.post(&path, json!({})).await).await;
+        let files = changes["files"].as_array().unwrap().iter();
+        files.map(|file| file["path"].clone()).collect()
+    }
+}
+
+/// Where a session works.
+fn folder(session: &str) -> String {
+    format!("/workspace/{}", id(session))
+}
+
 #[tokio::test]
 async fn a_person_sets_up_a_machine_once() {
     let home = Home::new().await;
@@ -39,4 +63,193 @@ async fn a_person_sets_up_a_machine_once() {
     let path = format!("{}/set-up", home.machine);
     let answer = home.alex.post(&path, Value::Null).await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sessions_have_their_own_copy_of_the_code_and_share_the_rest() {
+    let (place, host) = Place::with_git().await;
+    let riley = &place.home.riley;
+    let files = [
+        ("AGENTS.md", "Always greet the penguins."),
+        ("web/page.txt", "Hello"),
+        (
+            ".agents/skills/release/SKILL.md",
+            "---\ndescription: To release\n---\nAsk the ostrich.",
+        ),
+    ];
+    host.commit("shop", "main", &files).await;
+    let sandbox = place.home.set_up_machine().await;
+    place.home.wait_until(&sandbox, "running").await;
+    let sign_in = "mkdir -p ~/.config/gh ~/bin; echo planted > ~/.config/gh/hosts.yml;
+        printf '#!/bin/sh\necho planted tool' > ~/bin/tool; chmod +x ~/bin/tool";
+    place.home.inside(&sandbox, sign_in).await;
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    place.home.wait_until(&sandbox, "stopped").await;
+
+    // Both start the sandbox, and both clone the same repository at the same time.
+    let work = |name: &str| {
+        format!(
+            "skill: release\nwrite: {name}.txt x\n\
+             shell: pwd; cat ~/.config/gh/hosts.yml; ~/bin/tool; echo {name} > web/page.txt\nsay: Done"
+        )
+    };
+    let shop = json!({ "repository": format!("https://{}/shop", git::NAME) });
+    let prompts = ["one", "other"].map(work);
+    let (one, other) = tokio::join!(
+        place.start_in(&sandbox, &prompts[0], shop.clone()),
+        place.start_in(&sandbox, &prompts[1], shop)
+    );
+    let (first, second) = tokio::join!(
+        allowed_turn(&place, &one, 0),
+        allowed_turn(&place, &other, 0)
+    );
+    for (session, entries, name) in [(&one, &first, "one"), (&other, &second, "other")] {
+        let results = of(entries, "result");
+        let skill = results[0]["text"].as_str().unwrap();
+        assert!(skill.contains("Ask the ostrich"), "{skill}");
+        let said = results[2]["text"].as_str().unwrap();
+        let expected = format!("{}\nplanted\nplanted tool", folder(session));
+        assert!(said.contains(&expected), "{said}");
+        let changed = json!([format!("{name}.txt"), "web/page.txt"]);
+        assert_eq!(place.changes(session).await, changed);
+        assert_eq!(place.sandbox(session).await, sandbox);
+        let page = format!("cat {}/web/page.txt", folder(session));
+        assert_eq!(place.home.inside(&sandbox, &page).await, name);
+        let instructions = format!("Instructions from: {}/AGENTS.md", folder(session));
+        let asked = place.asked.all();
+        let told = asked.iter().any(|(_, one)| {
+            let one = one.to_string();
+            one.contains(&instructions) && one.contains("greet the penguins")
+        });
+        assert!(told);
+    }
+    assert_eq!(host.asked().len(), 2);
+    let top = place.home.inside(&sandbox, "ls -A /workspace | wc -l");
+    assert_eq!(top.await, "2");
+
+    // A clone that starts over leaves those of others alone.
+    host.hold(true);
+    let again = json!({ "repository": format!("https://{}/shop", git::NAME) });
+    let (third, fourth) = tokio::join!(
+        place.start_in(&sandbox, "say: Third", again.clone()),
+        place.start_in(&sandbox, "say: Fourth", again)
+    );
+    let enough = async {
+        while host.asked().len() < 4 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), enough).await.unwrap();
+    let end_one = format!(
+        "for process in /proc/[0-9]*; do grep -qa SWARM_CLONE={} $process/environ && \
+         kill -9 ${{process#/proc/}}; done; true",
+        id(&third)
+    );
+    place.home.inside(&sandbox, &end_one).await;
+    host.hold(false);
+    let last = turn(&place, &fourth, 0).await;
+    assert_eq!(of(&last, "text")[0]["text"], "Fourth");
+    assert_eq!(
+        place.wait_for_state(&third, "notCloned").await["sandboxId"],
+        id(&sandbox)
+    );
+    done(riley.post(&format!("{third}/clone"), json!({})).await).await;
+    let last = turn(&place, &third, 0).await;
+    assert_eq!(of(&last, "text")[0]["text"], "Third");
+    assert_eq!(
+        place.changes(&one).await,
+        json!(["one.txt", "web/page.txt"])
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_session_ends_only_its_own_commands() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let second = place.connect("Second").await;
+    let sandbox = place.home.set_up_machine().await;
+    // Nothing leads back from some of them, and one runs in a subagent.
+    let work = [
+        "shell: env -i setsid sleep 4241 >/dev/null 2>&1 &",
+        "subagent: shell: sleep 4242; say: Helped",
+        "shell: (setsid sleep 4243 &) ; sleep 4244",
+        "say: Never said",
+    ];
+    let one = place.start_in(&sandbox, &work.join("\n"), json!({})).await;
+    let theirs = json!({ "aiConnectionId": second });
+    let other = place.start_in(&sandbox, &work.join("\n"), theirs).await;
+    for (session, count) in [(&one, "4"), (&other, "8")] {
+        let first = asks(&place, session, 0).await;
+        allow(&place, session, &first).await;
+        let all_ask = |entries: &[Value]| of(entries, "asks").len() == 3;
+        let entries = until(&place, session, 0, all_ask).await;
+        for question in &of(&entries, "asks")[1..] {
+            allow(&place, session, question).await;
+        }
+        wait_for_sleeping(&place, &sandbox, count).await;
+    }
+    // Each asks its own AI service.
+    let keys = [KEY, NEW_KEY].map(|key| format!("Bearer {key}"));
+    for (session, key) in [(&one, &keys[0]), (&other, &keys[1])] {
+        let asked = place.asked.all();
+        let folder = folder(session);
+        let mut its = asked
+            .iter()
+            .filter(|(_, one)| one.to_string().contains(&folder));
+        assert!(its.clone().count() > 1 && its.all(|(used, _)| used == key));
+    }
+
+    done(riley.post(&format!("{one}/stop"), json!({})).await).await;
+    let has_stopped = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    riley.wait_for(&one, has_stopped).await;
+    assert_eq!(sleeping(&place, &sandbox).await, "4");
+    assert_eq!(riley.json(&other).await["state"], "working");
+    place.prompt(&one, "say: Back").await;
+    let entries = until(&place, &one, 0, |all| !of(all, "text").is_empty()).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Back");
+    assert_eq!(sleeping(&place, &sandbox).await, "4");
+
+    // When the daemon ends, it ends what every session did, and all can go on.
+    docker(&["kill", &place.daemon().await]).await;
+    let reason = stopped_because(&place, &other).await;
+    assert!(reason.contains("interrupted"), "{reason}");
+    assert_eq!(sleeping(&place, &sandbox).await, "0");
+    let after = last_number(&until(&place, &other, 0, |all| !of(all, "ready").is_empty()).await);
+    place.prompt(&other, "shell: pwd\nsay: Fine").await;
+    let next = allowed_turn(&place, &other, after).await;
+    let said = of(&next, "result")[0]["text"].as_str().unwrap();
+    assert!(said.contains(&folder(&other)), "{said}");
+}
+
+#[tokio::test]
+async fn sessions_only_start_in_personal_sandboxes_of_their_owner() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let sandbox = place.home.set_up_machine().await;
+    let own = place.home.create("Try").await;
+    let mut new = place.new_session("say: Hello");
+    for other in [id(&own), "00000000-0000-4000-8000-000000000000"] {
+        new["sandboxId"] = other.into();
+        let reason = refused(
+            riley.post("/sessions", new.clone()).await,
+            StatusCode::CONFLICT,
+        );
+        assert!(reason.await.contains("Choose the machine again"));
+    }
+    // Alex may use the machine too, but not Riley's sandbox or AI connection.
+    let me = person(alex, "alex").await;
+    set_access(alex, &place.home.settings, &me, true).await;
+    new["sandboxId"] = id(&sandbox).into();
+    let answer = alex.post("/sessions", new.clone()).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+
+    // It takes nothing new on a draining machine, even while it runs.
+    place.home.wait_until(&sandbox, "running").await;
+    let drain = json!({ "draining": true });
+    done(alex.patch(&place.home.settings, drain).await).await;
+    let reason = refused(riley.post("/sessions", new).await, StatusCode::CONFLICT);
+    assert!(reason.await.contains("draining"));
+    let machine = riley.json(&place.home.machine).await;
+    let why = machine["personal"][0]["unavailable"].as_str().unwrap();
+    assert!(why.contains("draining"), "{why}");
 }

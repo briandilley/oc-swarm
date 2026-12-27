@@ -47,6 +47,9 @@ pub struct Sessions {
 
 pub struct NewSession {
     pub machine: Uuid,
+    /// One of the person's own personal sandboxes there, which the session shares with their
+    /// others. Without it, the session gets a new sandbox of its own.
+    pub sandbox: Option<Uuid>,
     pub ai_connection: Uuid,
     pub model: String,
     pub text: String,
@@ -220,8 +223,7 @@ impl Sessions {
         .await
     }
 
-    /// Creates a session with a sandbox of its own. Returns its ID, also if its first prompt
-    /// arrived before.
+    /// Creates a session. Returns its ID, also if its first prompt arrived before.
     pub async fn create(
         &self,
         by: &SignedIn,
@@ -248,29 +250,40 @@ impl Sessions {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let agent = needs_agent(&mut change, host, by.user_id).await?;
-        let name = Name::fixed("Session sandbox");
-        let created = self
-            .sandboxes
-            .create_in(&mut change, by, new.machine, &name, false, agent)
-            .await?;
-        let (sandbox, machine) = match created {
-            Ok(created) => created,
+        let ready = match new.sandbox {
+            Some(personal) => {
+                self.sandboxes
+                    .enter_in(&mut change, by, new.machine, personal, agent)
+                    .await?
+            }
+            None => {
+                let name = Name::fixed("Session sandbox");
+                self.sandboxes
+                    .create_in(&mut change, by, new.machine, &name, false, agent)
+                    .await?
+            }
+        };
+        let (sandbox, machine) = match ready {
+            Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
         if let Some(reason) = machine.why_no_agents() {
             return Ok(Err(Denied::Unavailable(reason)));
         }
-        let id: Uuid = sqlx::query_scalar(
+        let id = Uuid::new_v4();
+        // Nobody else can choose the name of the folder.
+        let folder = new.sandbox.map(|_| id.to_string());
+        sqlx::query(
             "WITH agent AS (
                  INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb)
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (host_id, owner_id) DO UPDATE SET backend = agents.backend
                  RETURNING id)
-             INSERT INTO sessions (owner_id, agent_id, machine_id, machine_name, sandbox_id,
-                 ai_connection_id, model, repository, branch, clone)
-             SELECT $2, id, $6, $7, $8, $9, $10, $11, $12,
+             INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id,
+                 folder, ai_connection_id, model, repository, branch, clone)
+             SELECT $13, $2, id, $6, $7, $8, $14, $9, $10, $11, $12,
                  CASE WHEN $11 IS NOT NULL THEN 'waiting' END
-             FROM agent RETURNING id",
+             FROM agent",
         )
         .bind(host)
         .bind(by.user_id)
@@ -284,7 +297,9 @@ impl Sessions {
         .bind(&new.model)
         .bind(new.repository.as_ref().map(|one| &one.address))
         .bind(new.repository.as_ref().and_then(|one| one.branch.as_ref()))
-        .fetch_one(&mut *change)
+        .bind(id)
+        .bind(folder)
+        .execute(&mut *change)
         .await?;
         if !add_prompt(&mut change, id, &new.text, new.prompt).await? {
             // It arrived twice at the same time.
@@ -573,8 +588,8 @@ impl Sessions {
         ))
     }
 
-    /// Deletes one of the person's own sessions, along with its sandbox. What its host has
-    /// goes once that is connected. Returns whether it existed.
+    /// Deletes one of the person's own sessions, along with its sandbox if it had one of its
+    /// own. What its host has goes once that is connected. Returns whether it existed.
     pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
@@ -596,15 +611,15 @@ impl Sessions {
         .bind(id)
         .execute(&mut *change)
         .await?;
-        let deleted: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        let deleted: Option<(Option<Uuid>, Option<Uuid>, Option<String>)> = sqlx::query_as(
             "DELETE FROM sessions WHERE id = $1 AND owner_id = $2
-             RETURNING agent_id, sandbox_id",
+             RETURNING agent_id, sandbox_id, folder",
         )
         .bind(id)
         .bind(by.user_id)
         .fetch_optional(&mut *change)
         .await?;
-        let Some((agent, sandbox)) = deleted else {
+        let Some((agent, sandbox, folder)) = deleted else {
             return Ok(false);
         };
         if let Some(agent) = agent {
@@ -623,23 +638,21 @@ impl Sessions {
             .await?;
             if last.rows_affected() == 0 {
                 sqlx::query(
-                    "INSERT INTO deleted_sessions (id, agent_id, sandbox_id) VALUES ($1, $2, $3)",
+                    "INSERT INTO deleted_sessions (id, agent_id, sandbox_id, folder)
+                     VALUES ($1, $2, $3, $4)",
                 )
                 .bind(id)
                 .bind(agent)
                 .bind(sandbox)
+                .bind(&folder)
                 .execute(&mut *change)
                 .await?;
             }
         }
-        if let Some(sandbox) = sandbox {
-            let shared = sqlx::query("SELECT 1 FROM sessions WHERE sandbox_id = $1 LIMIT 1")
-                .bind(sandbox)
-                .fetch_optional(&mut *change)
-                .await?;
-            if shared.is_none() {
-                delete_in(&mut change, by, sandbox).await?;
-            }
+        if let Some(sandbox) = sandbox
+            && folder.is_none()
+        {
+            delete_in(&mut change, by, sandbox).await?;
         }
         change.commit().await?;
         self.clones.stop(id);
@@ -720,7 +733,8 @@ impl Sessions {
         if asleep {
             self.sandboxes.hosts.sync(host);
         }
-        Ok(match self.agents.changes(id, sandbox).await {
+        let folder = row.folder.as_deref();
+        Ok(match self.agents.changes(id, sandbox, folder).await {
             Ok(changes) => changes.map_err(Denied::Unavailable),
             Err(error) => {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "can't compare");

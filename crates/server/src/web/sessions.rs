@@ -73,6 +73,9 @@ pub async fn show(
 #[serde(rename_all = "camelCase")]
 pub struct New {
     machine_id: Uuid,
+    /// A personal sandbox to share, or nothing for a new one, as devices always mean it that
+    /// don't know this.
+    sandbox_id: Option<Uuid>,
     ai_connection_id: Uuid,
     model: String,
     text: String,
@@ -97,6 +100,7 @@ pub async fn create(
 ) -> Result<Json<Added>, Problem> {
     let new = NewSession {
         machine: new.machine_id,
+        sandbox: new.sandbox_id,
         ai_connection: new.ai_connection_id,
         model: model(&new.model)?,
         text: checked(new.text)?,

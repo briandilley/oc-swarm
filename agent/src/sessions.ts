@@ -12,16 +12,15 @@ import { type Claude, PROVIDER as CLAUDE } from "./claude"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, toEntry } from "./entries"
 import type { Guidances } from "./guidance"
-import { idOf, sandboxOf, sessionID, WORKSPACE, workspaceID } from "./ids"
+import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
 import type { Interrupted } from "./interrupted"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
 import { type Writes, Writing } from "./writing"
 
-export type Prompt = {
+export type Prompt = Place & {
   id: string
   text: string
-  sandbox: string
   connection: string
   model: string
   /** Whether it uses the person's own Claude plan instead of a connection with a key. */
@@ -49,6 +48,7 @@ export type Stopped = {
 export type Remove = {
   /** Missing if it is already gone. */
   sandbox: string | null
+  folder: string | null
 }
 
 export type Line =
@@ -205,7 +205,7 @@ export class Sessions {
         if (!(yield* Effect.promise(() => this.starts.has(id)))) {
           // Right before, or the copy of a session that was just deleted would stay.
           if (this.removed.has(id)) return "gone"
-          this.copy(id, prompt.sandbox)
+          this.copy(id, prompt)
           return "later"
         }
       }
@@ -214,8 +214,8 @@ export class Sessions {
     })
 
   /** Copies the workspace of a new session, and says so once that is done. */
-  private copy(id: string, sandbox: string) {
-    const work = this.starts.record(id, sandbox)
+  private copy(id: string, { sandbox, folder }: Place) {
+    const work = this.starts.record(id, { sandbox, folder })
     if (!work) return
     // There is nothing of this session here yet, so its owner can already stop it.
     this.follower?.tell({ session: id, type: "synced" })
@@ -240,14 +240,15 @@ export class Sessions {
         return true
       }
       if (!found) {
-        const start = yield* Effect.promise(() => this.starts.at(id))
-        yield* Effect.promise(() => this.guidances.record(prompt.sandbox, start))
+        const start = yield* Effect.promise(() => this.starts.at(id, prompt.folder))
+        yield* Effect.promise(() => this.guidances.record(prompt, start))
+        // Another session may have done so before, and may be at work there. It notices nothing.
         const attached = yield* workspace.attach({
           id: workspaceID(prompt.sandbox),
           provider: PROVIDER,
           binding: { sandbox: prompt.sandbox },
         })
-        const location = Location.Ref.make({ directory: AbsolutePath.make(WORKSPACE), workspaceID: attached })
+        const location = Location.Ref.make({ directory: AbsolutePath.make(directoryOf(prompt)), workspaceID: attached })
         yield* sessions.create({ id: session, location, model: chosen })
       } else {
         if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID)
@@ -265,7 +266,7 @@ export class Sessions {
    * Stops a session and deletes everything that this host has of it, except its sandbox.
    * Can be repeated if it was interrupted.
    */
-  remove = (id: string, { sandbox }: Remove) =>
+  remove = (id: string, { sandbox, folder }: Remove) =>
     this.alone(
       id,
       Effect.gen({ self: this }, function* () {
@@ -273,17 +274,17 @@ export class Sessions {
         const root = sessionID(id)
         this.removed.add(id)
         const found = yield* this.find(root)
-        // Each session has a sandbox of its own.
-        const own = sandboxOf(found?.location.workspaceID) ?? sandbox
-        if (found && own) yield* this.end(root, own)
+        const last = sandboxOf(found?.location.workspaceID) ?? sandbox
+        if (found && last) yield* this.end(root, last)
         const tree = found ? yield* this.tree(root) : [root]
         if (found) yield* this.forgetOutputs(tree)
         yield* Effect.promise(() => this.starts.forget(id))
-        if (own) yield* Effect.promise(() => this.guidances.forget(own))
+        if (last) yield* Effect.promise(() => this.guidances.forget({ sandbox: last, folder }))
         // Last, because it says what else there is.
         yield* Effect.promise(() => this.claude.forget(tree))
         if (found) yield* sessions.remove({ sessionID: root })
-        if (own) yield* workspace.destroy({ workspaceID: workspaceID(own) })
+        // Other sessions use the rest of a sandbox that they share.
+        if (last && !folder) yield* workspace.destroy({ workspaceID: workspaceID(last) })
       }),
     )
 
@@ -300,7 +301,7 @@ export class Sessions {
         )
     })
 
-  changes = (id: string, sandbox: string): Promise<Changes> => this.starts.changes(id, sandbox)
+  changes = (id: string, place: Place): Promise<Changes> => this.starts.changes(id, place)
 
   /** Ends what the agent does, and forgets prompts that it hasn't read. */
   stop = (id: string, { sandbox, prompts, after }: Stop) =>

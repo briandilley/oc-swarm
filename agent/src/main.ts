@@ -12,6 +12,7 @@ import { byHand } from "./claude-files"
 import { type Connection, Connections } from "./connections"
 import { Guidances } from "./guidance"
 import { Refused } from "./helper"
+import type { Place } from "./ids"
 import { Interrupted } from "./interrupted"
 import type { Reply } from "./questions"
 import { sandboxes } from "./sandbox"
@@ -90,8 +91,7 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     await Effect.runPromise(sessions.remove(id, body as Remove))
     response.writeHead(204).end()
   } else if (kind === "sessions" && id && more === "changes") {
-    const { sandbox } = body as { sandbox: string }
-    const changes = await sessions.changes(id, sandbox).catch((error) => {
+    const changes = await sessions.changes(id, body as Place).catch((error) => {
       if (error instanceof Refused) return error
       throw error
     })

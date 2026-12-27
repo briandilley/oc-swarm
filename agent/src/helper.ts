@@ -6,6 +6,7 @@ import net from "node:net"
 import protobuf from "protobufjs"
 
 import definitions from "../../crates/protocol/proto/swarm/v1/sandbox.proto"
+import { directoryOf, type Place } from "./ids"
 
 const { root } = protobuf.parse(definitions)
 const HelperRequest = root.lookupType("swarm.v1.HelperRequest")
@@ -89,6 +90,17 @@ export async function run(sandbox: string, run: Run): Promise<Running> {
   }
 }
 
+/** Makes the folder of a session, unless it is there already. */
+export async function makeFolder(place: Place) {
+  const command = ["mkdir", "-p", directoryOf(place)]
+  const { replies } = await run(place.sandbox, { command, folder: "", environment: {}, input: false, group: "" })
+  let said = ""
+  for await (const { stderr, exit, problem } of replies) {
+    if (stderr) said += Buffer.from(stderr).toString()
+    if (problem !== undefined || exit) throw new Error(problem ?? said)
+  }
+}
+
 /** Ends all commands of these groups, and everything they started, however they did that. */
 export async function endGroups(sandbox: string, groups: string[]) {
   const { socket, replies } = await ask(sandbox, { end: { groups } })
@@ -100,9 +112,9 @@ export async function endGroups(sandbox: string, groups: string[]) {
   }
 }
 
-/** Every file in the workspace. Those up to `withContents` bytes come with their contents. */
-export async function* listFiles(sandbox: string, withContents = 0, signal?: AbortSignal): AsyncGenerator<File> {
-  const { socket, replies } = await ask(sandbox, { listFiles: { path: "", withContents } }, signal)
+/** Every file where a session works. Those up to `withContents` bytes come with their contents. */
+export async function* listFiles(place: Place, withContents = 0, signal?: AbortSignal): AsyncGenerator<File> {
+  const { socket, replies } = await ask(place.sandbox, { listFiles: { path: directoryOf(place), withContents } }, signal)
   socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
   let count = 0
   let size = 0
@@ -128,8 +140,8 @@ export async function* listFiles(sandbox: string, withContents = 0, signal?: Abo
 }
 
 /** Returns nothing if it is larger, or can't be read. */
-export async function readFile(sandbox: string, path: string, largest: number): Promise<Buffer | undefined> {
-  const { socket, replies } = await ask(sandbox, { readFile: { path } })
+export async function readFile(place: Place, path: string, largest: number): Promise<Buffer | undefined> {
+  const { socket, replies } = await ask(place.sandbox, { readFile: { path: `${directoryOf(place)}/${path}` } })
   socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
   try {
     const parts: Uint8Array[] = []

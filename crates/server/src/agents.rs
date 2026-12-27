@@ -223,6 +223,7 @@ impl Agents {
         &self,
         session: Uuid,
         sandbox: Uuid,
+        folder: Option<&str>,
     ) -> anyhow::Result<Result<Changes, String>> {
         let agent: Agent = sqlx::query_as(
             "SELECT a.id, host_id, a.owner_id FROM agents a JOIN sessions s ON agent_id = a.id
@@ -232,7 +233,7 @@ impl Agents {
         .fetch_one(&self.0.pool)
         .await?;
         let path = format!("sessions/{session}/changes");
-        let body = json!({ "sandbox": sandbox });
+        let body = json!({ "sandbox": sandbox, "folder": folder });
         let ask = async {
             // It may still have to start.
             let answer = loop {
@@ -351,13 +352,13 @@ impl Inner {
     /// Has a daemon delete its part of sessions that are gone here. Those that fail stay
     /// for the next time.
     async fn delete(&self, agent: &Agent) {
-        let deleted = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
-            "SELECT id, sandbox_id FROM deleted_sessions WHERE agent_id = $1",
+        let deleted = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<String>)>(
+            "SELECT id, sandbox_id, folder FROM deleted_sessions WHERE agent_id = $1",
         );
         let deleted = deleted.bind(agent.id).fetch_all(&self.pool).await;
         let mut done = false;
-        for (session, sandbox) in deleted.unwrap_or_default() {
-            match self.delete_one(agent, session, sandbox).await {
+        for (session, sandbox, folder) in deleted.unwrap_or_default() {
+            match self.delete_one(agent, session, sandbox, folder).await {
                 Ok(()) => done = true,
                 Err(error) => {
                     let error = format!("{error:#}");
@@ -376,9 +377,10 @@ impl Inner {
         agent: &Agent,
         session: Uuid,
         sandbox: Option<Uuid>,
+        folder: Option<String>,
     ) -> anyhow::Result<()> {
         let path = format!("sessions/{session}/remove");
-        let body = json!({ "sandbox": sandbox });
+        let body = json!({ "sandbox": sandbox, "folder": folder });
         let status = self.ask(agent, &path, &body).await?.status();
         if !status.is_success() {
             bail!("it answered with {status}");
@@ -625,6 +627,7 @@ impl Inner {
             session_id: Uuid,
             text: String,
             sandbox_id: Uuid,
+            folder: Option<String>,
             ai_connection_id: Uuid,
             model: String,
             plan: bool,
@@ -641,7 +644,7 @@ impl Inner {
         self.sign_out_of_claude(agent).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
-            "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.ai_connection_id, s.model,
+            "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
                  c.agent_id IS NOT NULL AS plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first
@@ -683,6 +686,7 @@ impl Inner {
                 "id": prompt.id,
                 "text": prompt.text,
                 "sandbox": prompt.sandbox_id,
+                "folder": prompt.folder,
                 "connection": prompt.ai_connection_id,
                 "model": prompt.model,
                 "plan": prompt.plan,
