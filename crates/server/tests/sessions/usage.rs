@@ -589,7 +589,7 @@ async fn deleting_a_session_keeps_its_numbers() {
 async fn counting_never_holds_up_a_deletion() {
     let daemon = changed_daemon(LIAR);
     let folder = daemon.path().to_str().unwrap();
-    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let mut place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
     let kept = place.start("say: Kept").await;
     turn(&place, &kept, 0).await;
     let start = async || {
@@ -644,8 +644,36 @@ async fn counting_never_holds_up_a_deletion() {
     sleep(Duration::from_secs(12)).await;
     assert_eq!(database.count("deleted_sessions").await, "1");
     let later = "UPDATE deleted_sessions SET waits_since = waits_since - interval '6 minutes'";
+
+    // Even that can take too long or fail. The host stays connected, and can connect again.
+    let refuse = async |problem: &str| {
+        let refuse = format!(
+            "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN {problem}; RETURN NEW; END $$"
+        );
+        database.run(&refuse).await;
+    };
+    refuse("PERFORM pg_sleep(60)").await;
     database.run(later).await;
+    let on_change = "CREATE TRIGGER refuse BEFORE UPDATE ON deleted_sessions
+         FOR EACH ROW EXECUTE FUNCTION refuse()";
+    database.run(on_change).await;
+    let lost = "offline, connecting again";
+    sleep(Duration::from_secs(30)).await;
+    refuse("RAISE deadlock_detected").await;
+    sleep(Duration::from_secs(12)).await;
+    let log = place.home.worker_files.log.text();
+    assert!(log.contains("online") && !log.contains(lost), "{log}");
+    assert_eq!(database.count("deleted_sessions").await, "1");
+    place.home.kill_worker().await;
+    place.home.start_worker_again().await;
+    let database = &place.home.database;
+    database
+        .run("DROP TRIGGER refuse ON deleted_sessions")
+        .await;
     place.daemon_is_gone().await;
     assert_eq!(database.count("deleted_sessions").await, "0");
+    let log = place.home.worker_files.log.text();
+    assert!(!log.contains(lost), "{log}");
     place.nothing_points_to(&kept).await;
 }

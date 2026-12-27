@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    convert::Infallible,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -61,6 +62,7 @@ const LONGEST_COUNT_OF_DELETED: Duration = Duration::from_secs(10);
 const MINUTES_TO_COUNT: i32 = 3;
 /// And after this, a daemon that has nothing else to do goes, even if it never answered.
 const MINUTES_TO_DELETE: i32 = 5;
+const GIVE_UP_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
@@ -309,15 +311,30 @@ impl Agents {
         Ok(Ok(serde_json::from_slice(&body)?))
     }
 
-    /// Deletes daemons of a connected host that only have deleted sessions, but can't count or
-    /// delete those. Nothing of a session may stay because of its numbers.
-    pub async fn give_up(&self, host: Uuid) -> sqlx::Result<()> {
+    /// While a host is connected, deletes its daemons that only have deleted sessions, but can't
+    /// count or delete those. Nothing of a session may stay because of its numbers. Problems
+    /// with that never end the connection.
+    pub async fn delete_late(&self, host: Uuid) -> Infallible {
+        let mut again = interval(GIVE_UP_EVERY);
+        loop {
+            again.tick().await;
+            if let Err(error) = self.give_up(host).await {
+                tracing::warn!(%host, %error, "couldn't delete agent daemons that don't answer");
+            }
+        }
+    }
+
+    async fn give_up(&self, host: Uuid) -> sqlx::Result<()> {
         let late = "SELECT DISTINCT agent_id FROM deleted_sessions JOIN agents a ON a.id = agent_id
              WHERE host_id = $1 AND uncounted AND waits_since < now() - make_interval(mins => $2)";
         let late = sqlx::query_scalar(late).bind(host).bind(MINUTES_TO_DELETE);
         let late: Vec<Uuid> = late.fetch_all(&self.0.pool).await?;
         for agent in late {
             let mut change = self.0.pool.begin().await?;
+            // The host's heartbeats wait for this change.
+            sqlx::query("SET LOCAL statement_timeout = '2s'")
+                .execute(&mut *change)
+                .await?;
             lock_host(&mut change, host).await?;
             sqlx::query("UPDATE deleted_sessions SET uncounted = false WHERE agent_id = $1")
                 .bind(agent)
@@ -325,6 +342,7 @@ impl Agents {
                 .await?;
             let gone = delete_unneeded(&mut change, agent).await?;
             change.commit().await?;
+            self.0.hosts.sync(host);
             tracing::warn!(%agent, gone, "an agent daemon didn't say in time what deleted sessions used");
         }
         Ok(())

@@ -6,7 +6,7 @@ use std::{
 };
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use sqlx::{PgConnection, PgPool, types::Json};
+use sqlx::{Connection as _, PgConnection, PgPool, types::Json};
 use swarm_protocol::{
     PROTOCOL_VERSION,
     capacity::Need,
@@ -1152,14 +1152,23 @@ async fn admit_known(
     if hello.locked {
         stop_all_on(change, id, Because::Outage).await?;
     }
-    // Their daemons can only delete them from now on.
-    sqlx::query(
+    // Their daemons can only delete them from now on. That is only about numbers, so a problem
+    // with it doesn't turn the host away.
+    let mut waiting = change.begin().await?;
+    let waits = sqlx::query(
         "UPDATE deleted_sessions SET waits_since = now()
          WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)",
     )
     .bind(id)
-    .execute(&mut *change)
-    .await?;
+    .execute(&mut *waiting)
+    .await;
+    match waits {
+        Ok(_) => waiting.commit().await?,
+        Err(error) => {
+            waiting.rollback().await?;
+            tracing::warn!(host = %name, %error, "couldn't give deleted sessions more time");
+        }
+    }
     // Until the server has caught up, their daemons have to run, and no key is forgotten.
     sqlx::query(
         "UPDATE sessions SET behind = true WHERE id IN (

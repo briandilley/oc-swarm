@@ -125,7 +125,6 @@ async fn serve(
                     server_message::Body::Sandboxes(sandboxes.wanted_on(id).await?)
                 }
                 _ = sync.tick() => {
-                    agents.give_up(id).await?;
                     server_message::Body::Sandboxes(sandboxes.wanted_on(id).await?)
                 }
                 Some(bytes) = leaving.recv() => server_message::Body::Tunnel(bytes.into()),
@@ -170,6 +169,7 @@ async fn serve(
         end = writing => end,
         end = reading => end,
         () = requests => Err(anyhow!("the worker sent something damaged")),
+        never = agents.delete_late(id) => match never {},
     };
     tracing::info!(%host, "host offline");
     match end? {
