@@ -541,6 +541,7 @@ that is newer than the server is refused, so the server always goes first.
 - [Every sandbox type uses one backend interface](adr/0007-generic-sandbox-backends.md)
 - [Each sandbox request has its own stream](adr/0013-separate-streams-for-sandbox-requests.md)
 - [Sandboxes have no network and use a proxy](adr/0014-sandboxes-have-no-network.md)
+- [Machines can have a normal network](adr/0026-machines-can-have-a-normal-network.md)
 - [The server stores data in PostgreSQL](adr/0008-postgresql-for-the-server.md)
 - [Administrators manage the swarm in web settings](adr/0010-manage-the-swarm-in-web-settings.md)
 - [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)

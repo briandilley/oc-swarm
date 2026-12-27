@@ -1,5 +1,9 @@
 # Sandboxes have no network and use a proxy
 
+[ADR 0026](0026-machines-can-have-a-normal-network.md) makes this one of two choices for each
+machine. Everything here is about machines whose sandboxes connect through the proxy, and
+about agent daemons.
+
 A sandbox has no network interface. The helper inside offers an HTTP proxy on
 `127.0.0.1:3128` and passes its connections to the host worker, which decides what
 they may reach. Environment variables point programs to the proxy.

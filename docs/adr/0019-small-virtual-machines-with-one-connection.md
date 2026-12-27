@@ -5,7 +5,9 @@ share the host's Linux, so one mistake in it can open the host to project code. 
 machine puts the processor's own separation in between.
 
 Each one has only a disk, a connection to the host worker and a way to give memory back.
-It has no network card, screen or shared folder. Our helper is its first process, and
+It has no network card, screen or shared folder. With the normal network
+([ADR 0026](0026-machines-can-have-a-normal-network.md)), programs inside connect through that
+one connection too. Our helper is its first process, and
 nothing else runs until the worker asks for it. It needs the processor's help through
 KVM. Without that QEMU would be many times slower, so the worker says what is missing
 instead.

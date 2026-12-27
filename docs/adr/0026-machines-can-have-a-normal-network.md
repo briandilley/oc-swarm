@@ -1,0 +1,108 @@
+# Machines can have a normal network
+
+Without a network, sandboxes are safest, but many tools don't work or need extra settings
+([ADR 0014](0014-sandboxes-have-no-network.md)). So an administrator now chooses for each
+machine how its sandboxes connect:
+
+- **Normal network:** like any program on the host. Project code can then also reach other
+  devices at home and services on the host.
+- **Through the proxy:** as before. Never to the home network or the host.
+
+There is no default. Nothing can run on a new machine until someone has chosen, because
+either choice surprises whoever expected the other one. Machines from before keep the
+proxy. This changes ADR 0014, which knew only the proxy, and
+[ADR 0019](0019-small-virtual-machines-with-one-connection.md), which gave virtual machines no network.
+
+## What stays closed with a normal network
+
+- **Other sandboxes and agent daemons.** Each sandbox is kept apart from all others.
+- **Services that only the host itself should reach**, because they listen on `127.0.0.1`.
+  Docker decides this by itself, and Docker Desktop lets sandboxes reach them. The page
+  says so where it's the case.
+- **Agent daemons' own connections.** They hold the logins, so they never get a network, and
+  still only reach AI services through the proxy, whatever their owner's machine uses.
+
+Nothing listens on the addresses of the host or the home network because of this.
+
+## Docker
+
+All sandboxes of a host share one Docker network with connections between containers turned
+off. A network for each sandbox wouldn't keep them apart any better, and Docker has room
+for only about thirty by default, for everything on the host together.
+
+Docker enforces this with firewall rules, and its settings can turn those off without
+saying so. So the worker doesn't trust the version or the settings, and tries it with two
+containers that only live for a few seconds. It does that before it first offers the normal
+network, and again when Docker restarts, its settings change or the network is new. If the
+two can reach each other, this host can't have the normal network, and the page says why
+and what to change. If they can reach the host's `127.0.0.1`, the page warns, also before
+someone chooses.
+
+Sandboxes on one network could pretend to be its gateway, which takes a right that they
+don't have, not even as root.
+
+A new container always starts without a network, and every start sets the one that is
+chosen now before anything runs. Between leaving one network and joining the other, a
+container has none, so nothing opens if the worker ends at that moment.
+
+## Virtual machines
+
+They still have no network card, and QEMU gets no new rights. Our helper, which is the
+first process inside, offers Linux a network device and takes what programs send there. It
+handles TCP itself, with a small library (`smoltcp`). The worker only gets "connect to this
+address and port" on the connection that exists anyway, and makes the real connections.
+
+The usual alternative is a program such as `passt` next to QEMU. It would have to be
+installed on every host, and it reads packets from untrusted code while it has all the
+network rights of the worker's user. Here, that happens inside the virtual machine, and a
+mistake there opens nothing.
+
+The worker treats every request as hostile. It refuses the host's own addresses
+(`127.0.0.0/8` and `0.0.0.0/8`), those of rented servers for their credentials
+(`169.254.0.0/16` and a few others), multicast and broadcast, and the sandboxes that Docker
+runs next to it. A virtual machine can have 256 connections at the same time, and more wait
+for their turn. That also limits what the worker keeps in memory for it.
+
+Names are looked up by the host's own name servers. Nothing listens for a sandbox, so
+nothing can connect to one.
+
+## Switching
+
+Files stay either way.
+
+- **To the proxy:** at once. The worker stops every sandbox that has the normal network and
+  starts it again with the proxy. What runs in it ends.
+- **To the normal network:** at each sandbox's next start, because opening isn't urgent and
+  a restart would end someone's work. Its page says so until then.
+
+A host says which network each sandbox really has. The page calls a switch to the proxy done
+only once none has the normal network any more. While a host is offline nobody can know that,
+so the page doesn't claim it.
+
+## When the worker is gone
+
+A host that loses contact with the server stops its sandboxes after the outage limit. The
+worker does that, so it only works while there is a worker. Virtual machines end with
+theirs. Docker's containers go on without one, which was harmless while they couldn't reach
+anything.
+
+So the worker has to be started again after it ends, for whatever reason, and then applies
+the limit itself. The README says how. For a worker that runs without a service manager, a
+small process of ours waits until the limit has passed, and then stops the containers that
+have a normal network. It does nothing if a worker is back.
+
+## Consequences
+
+- There is only IPv4, and virtual machines can't ping. Programs find the other addresses of
+  a name without a delay, because the sandbox has none of its own for IPv6.
+- Docker can't keep sandboxes away from `169.254.169.254`, where a rented server gets its own
+  credentials. Blocking that would need root on the host. The worker tries whether something
+  answers there and warns. Such a host should use virtual machines or the proxy.
+- Containers can look up the names of others on their network. Those only consist of random
+  IDs.
+- Existing images for virtual machines lack a driver. `swarm-worker prepare-image` has to run
+  once more, and until then a machine with that image can only use the proxy.
+- The worker sees where a virtual machine connects, but keeps no record. The list of blocked
+  connections only exists with the proxy.
+- Whoever takes over a virtual machine completely can reach the same as project code in it.
+- A machine that runs directly on the host will always have the normal network.
