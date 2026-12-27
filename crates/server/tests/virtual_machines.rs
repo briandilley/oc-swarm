@@ -2,12 +2,13 @@
 
 mod support;
 
-use std::{fs, path::Path, time::Duration};
+use std::{fs, time::Duration};
 
 use axum::{Router, routing::get};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
+    backend::machines,
     browser::{done, refused},
     commands::Running,
     home::{Home, id},
@@ -15,23 +16,6 @@ use support::{
 use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 
 const IMAGE: &str = "alpine-3.25.1";
-
-/// How many machines run for a worker, found by the files they have open.
-fn machines(state: &Path) -> usize {
-    let all = fs::read_dir("/proc").unwrap().flatten();
-    let has_file = |process: &fs::DirEntry| {
-        let program = fs::read_link(process.path().join("exe")).unwrap_or_default();
-        let opened = fs::read_dir(process.path().join("fd"))
-            .into_iter()
-            .flatten();
-        let mut opened = opened
-            .flatten()
-            .filter_map(|fd| fs::read_link(fd.path()).ok());
-        program.to_string_lossy().contains("qemu-system")
-            && opened.any(|file| file.starts_with(state))
-    };
-    all.filter(has_file).count()
-}
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
@@ -79,7 +63,7 @@ async fn riley_uses_a_virtual_machine() {
 
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
-    assert_eq!(machines(&state), 1);
+    assert_eq!(machines(&state).len(), 1);
     let run = async |script: &str| {
         let command = Running::start(&home.riley, &sandbox, script).await;
         command.output().await
@@ -117,17 +101,17 @@ async fn riley_uses_a_virtual_machine() {
     run("echo kept > file; sync").await;
     home.worker.kill().await.unwrap();
     for _ in 0..80 {
-        if machines(&state) == 0 {
+        if machines(&state).is_empty() {
             break;
         }
         sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(machines(&state), 0);
+    assert_eq!(machines(&state).len(), 0);
     home.alex.wait_until_online(&home.host, false).await;
     home.worker = home.worker_files.run();
     home.alex.wait_until_online(&home.host, true).await;
     for _ in 0..200 {
-        if machines(&state) == 1 {
+        if machines(&state).len() == 1 {
             break;
         }
         sleep(Duration::from_millis(100)).await;
@@ -153,12 +137,12 @@ async fn riley_uses_a_virtual_machine() {
     )
     .await;
     home.wait_until(&sandbox, "stopped").await;
-    assert_eq!(machines(&state), 0);
+    assert_eq!(machines(&state).len(), 0);
     done(home.riley.patch(&sandbox, json!({ "running": true })).await).await;
     home.wait_until(&sandbox, "running").await;
     done(home.riley.delete(&sandbox).await).await;
     home.wait_until_gone(&sandbox).await;
-    assert_eq!(machines(&state), 0);
+    assert_eq!(machines(&state).len(), 0);
     let left = state.join("worker/qemu/sandboxes").join(id(&home.host));
     assert_eq!(fs::read_dir(left).unwrap().count(), 0);
 }

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Makes an image for virtual machines with the same files as one for containers, unless
+# an earlier test did, and prints its name. All tests share them.
+set -eu
+target=$(cd "$(dirname "$0")/../../../../target" && pwd)
+state=$target/qemu-test
+name=test-$(docker image inspect -f '{{.Id}}' "$1" | cut -d : -f 2 | cut -c 1-12)
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock 9
+if ! [ -d "$state/qemu/images/$name" ]; then
+  container=$(docker create "$1" true)
+  docker export "$container" | gzip -1 >"$state/files.tar.gz"
+  docker rm "$container" >/dev/null
+  "$target/debug/swarm-worker" --state-dir "$state" prepare-image \
+    --name "$name" --files "$state/files.tar.gz" --disk-gb 2 >&2
+  rm "$state/files.tar.gz"
+fi
+echo "$name"

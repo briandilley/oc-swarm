@@ -1,14 +1,20 @@
 //! Everything that sandboxes need: people, a host and a machine.
 
-use std::process::Stdio;
+use std::{process::Stdio, time::Duration};
 
+use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tokio::process::{Child, Command};
+use tokio::{
+    process::{Child, Command},
+    time::{sleep, timeout},
+};
 
 use super::{
     Server, TestDatabase,
+    backend::{machines, on_qemu, sandboxes},
     browser::{Browser, add_machine, done, invite, set_access, set_up},
     command,
+    commands::Running,
     worker::{TestHost, running_host},
 };
 
@@ -78,11 +84,21 @@ impl Home {
     }
 
     pub async fn use_image(&self, image: &str) {
-        let settings = json!({
-            "backend": "docker", "image": image, "cpuMillis": 500, "memoryMb": 128
-        });
-        let change = json!({ "sandboxes": settings });
-        done(self.alex.patch(&self.settings, change).await).await;
+        self.use_image_for(&self.settings, image).await;
+    }
+
+    pub async fn use_image_for(&self, settings: &str, image: &str) {
+        let sandboxes = sandboxes(image).await;
+        let has_image = |host: &Value| {
+            let mut backends = host["backends"].as_array().unwrap().iter();
+            let backend = backends.find(|one| one["name"] == sandboxes["backend"]);
+            let images = backend.unwrap()["images"].as_array().unwrap();
+            // Containers can have any image.
+            !on_qemu() || images.contains(&sandboxes["image"])
+        };
+        self.alex.wait_for(&self.host, has_image).await;
+        let change = json!({ "sandboxes": sandboxes });
+        done(self.alex.patch(settings, change).await).await;
     }
 
     pub async fn create(&self, name: &str) -> String {
@@ -111,6 +127,52 @@ impl Home {
     pub async fn container(&self, sandbox: &str) -> String {
         let label = format!("swarm.sandbox={}", id(sandbox));
         self.containers(&label).await
+    }
+
+    /// Runs a script in Riley's sandbox and returns what it prints, whatever runs the
+    /// sandbox. Waits for one that is only just back.
+    pub async fn inside(&self, sandbox: &str, script: &str) -> String {
+        let path = format!("{sandbox}/commands");
+        let answers = async {
+            let body = json!({ "command": "true" });
+            while self.riley.post(&path, body.clone()).await.status() != StatusCode::OK {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), answers).await.unwrap();
+        let command = Running::start(&self.riley, sandbox, script).await;
+        command.output().await.trim().to_owned()
+    }
+
+    /// Ends a sandbox the way a power cut does.
+    pub async fn kill_sandbox(&self, sandbox: &str) {
+        if on_qemu() {
+            for machine in self.machines(sandbox) {
+                let killed = Command::new("kill").args(["-9", &machine]).status().await;
+                assert!(killed.unwrap().success());
+            }
+        } else {
+            docker(&["kill", &self.container(sandbox).await]).await;
+        }
+    }
+
+    /// The virtual machines that run a sandbox, or all of them.
+    pub fn machines(&self, sandbox: &str) -> Vec<String> {
+        let all = self.worker_files.state.path().join("worker/qemu/sandboxes");
+        machines(&all.join(id(&self.host)).join(id(sandbox)))
+    }
+
+    /// Waits until this host has no sandbox or agent daemon that runs.
+    pub async fn wait_until_nothing_runs(&self) {
+        let running = format!("label=swarm.host={}", id(&self.host));
+        let none = async {
+            while !docker(&["ps", "-q", "--filter", &running]).await.is_empty()
+                || !self.machines("").is_empty()
+            {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), none).await.unwrap();
     }
 }
 

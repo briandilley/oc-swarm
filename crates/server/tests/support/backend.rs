@@ -1,0 +1,75 @@
+//! What runs the sandboxes in tests: containers, or virtual machines with
+//! `SWARM_TEST_BACKEND=qemu`.
+
+use std::{fs, os::unix::fs::symlink, path::Path};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::process::Command;
+
+/// Where the images of virtual machines are, which all tests share.
+const SHARED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/qemu-test");
+
+pub fn on_qemu() -> bool {
+    match std::env::var("SWARM_TEST_BACKEND").as_deref() {
+        Err(_) | Ok("docker") => false,
+        Ok("qemu") => true,
+        Ok(other) => panic!("there are no tests for {other}"),
+    }
+}
+
+/// A folder for a host. Sandboxes have links to their image, so it is on the same disk.
+pub fn state_folder() -> TempDir {
+    if !on_qemu() {
+        return tempfile::tempdir().unwrap();
+    }
+    let images = Path::new(SHARED).join("qemu/images");
+    fs::create_dir_all(&images).unwrap();
+    let state = tempfile::tempdir_in(SHARED).unwrap();
+    let own = state.path().join("worker/qemu");
+    fs::create_dir_all(&own).unwrap();
+    symlink(images.canonicalize().unwrap(), own.join("images")).unwrap();
+    state
+}
+
+/// Settings for sandboxes with the files of a container image.
+pub async fn sandboxes(image: &str) -> Value {
+    if on_qemu() {
+        // Linux itself needs a part of the memory.
+        json!({
+            "backend": "qemu", "image": machine_image(image).await,
+            "cpuMillis": 500, "memoryMb": 192
+        })
+    } else {
+        json!({ "backend": "docker", "image": image, "cpuMillis": 500, "memoryMb": 128 })
+    }
+}
+
+async fn machine_image(image: &str) -> String {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/machine-image.sh"
+    );
+    let made = Command::new(script).arg(image).output().await.unwrap();
+    assert!(made.status.success(), "{made:?}");
+    String::from_utf8(made.stdout).unwrap().trim().to_owned()
+}
+
+/// The processes of the virtual machines that have a file open in this folder.
+pub fn machines(folder: &Path) -> Vec<String> {
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let has_file = |process: &fs::DirEntry| {
+        let program = fs::read_link(process.path().join("exe")).unwrap_or_default();
+        let opened = fs::read_dir(process.path().join("fd"))
+            .into_iter()
+            .flatten();
+        let mut opened = opened
+            .flatten()
+            .filter_map(|fd| fs::read_link(fd.path()).ok());
+        program.to_string_lossy().contains("qemu-system")
+            && opened.any(|file| file.starts_with(folder))
+    };
+    all.filter(has_file)
+        .map(|process| process.file_name().into_string().unwrap())
+        .collect()
+}

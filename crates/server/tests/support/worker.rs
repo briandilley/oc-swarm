@@ -21,7 +21,7 @@ use tokio::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
 
-use super::{Output, PATIENCE, Server, browser::Browser};
+use super::{Output, PATIENCE, Server, backend::state_folder, browser::Browser};
 
 /// A host's folder and the programs that use it.
 pub struct TestHost {
@@ -33,7 +33,7 @@ pub struct TestHost {
 impl TestHost {
     pub fn new() -> Self {
         Self {
-            state: tempfile::tempdir().unwrap(),
+            state: state_folder(),
             settings: Vec::new(),
             log: Output::default(),
         }
