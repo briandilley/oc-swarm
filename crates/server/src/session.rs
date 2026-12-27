@@ -19,6 +19,8 @@ pub struct Session {
     sandbox_id: Option<Uuid>,
     /// Whether other sessions work in that too, each in its own folder.
     shares_sandbox: bool,
+    /// Where it works in there.
+    folder: String,
     ai_connection_id: Option<Uuid>,
     model: String,
     /// What it started from, unless that was an empty folder.
@@ -260,6 +262,10 @@ impl Row {
             machine_name: row.machine_name,
             sandbox_id: row.sandbox_id,
             shares_sandbox: row.folder.is_some(),
+            folder: match row.folder {
+                Some(folder) => format!("/workspace/{folder}"),
+                None => "/workspace".into(),
+            },
             ai_connection_id: row.ai_connection_id,
             model: row.model,
             repository: row.repository,

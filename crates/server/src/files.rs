@@ -101,7 +101,11 @@ struct Pack {
 }
 
 #[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase", tag = "state")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "state"
+)]
 pub enum Progress {
     Ready,
     /// How much of the files was sent, before the zip made it smaller.
@@ -110,6 +114,8 @@ pub enum Progress {
     },
     Done {
         bytes: u64,
+        /// What isn't in it or isn't complete. That can be more than when it was counted.
+        left_out: usize,
     },
     CutOff {
         problem: String,
@@ -476,7 +482,10 @@ impl Files {
             let work = pack_all(asked, &top, pack.leaves_hidden, progress, &to);
             let sent = files.while_allowed(&by, sandbox, work).await;
             shown.last = match &sent {
-                Ok(bytes) => Progress::Done { bytes: *bytes },
+                Ok((bytes, left_out)) => Progress::Done {
+                    bytes: *bytes,
+                    left_out: *left_out,
+                },
                 Err(problem) => Progress::CutOff {
                     problem: problem.clone(),
                 },
@@ -711,19 +720,20 @@ impl Drop for Shown {
 }
 
 /// Sends a whole folder as a zip. Returns how large the files in it were.
+/// Returns how many bytes of files it sent, and how much it had to leave out.
 async fn pack_all(
     mut asked: Asked,
     top: &[u8],
     leaves_hidden: bool,
     progress: impl Fn(u64),
     to: &To,
-) -> std::result::Result<u64, String> {
+) -> std::result::Result<(u64, usize), String> {
     let mut names = Names::new(top);
     let mut zip = Zip::default();
     // Small files share a part.
     let mut out = Vec::new();
     let (mut count, mut total, mut left) = (0, 0, 0);
-    let (mut note, mut more) = (String::new(), 0);
+    let (mut note, mut left_out, mut more) = (String::new(), 0, 0);
     loop {
         match asked.next().await? {
             Body::Found(entry) => {
@@ -760,6 +770,7 @@ async fn pack_all(
                 out.extend(zip.add(&part));
             }
             Body::LeftOut(one) => {
+                left_out += 1;
                 if note.len() < LARGEST_NOTE {
                     let _ = writeln!(note, "{}: {}", visible(&one.path), why(&one));
                 } else {
@@ -797,7 +808,7 @@ async fn pack_all(
     }
     out.extend(zip.finish());
     to.send(out).await?;
-    Ok(total)
+    Ok((total, left_out))
 }
 
 /// Why something isn't in a download, for its owner.

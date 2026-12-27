@@ -256,6 +256,9 @@ async fn riley_downloads_a_folder() {
     let path = format!("{downloads}/{}", ready["id"].as_str().unwrap());
     let progress = format!("{path}/progress");
     assert_eq!(riley.json(&progress).await["state"], "ready");
+    // Nobody could say this before the download.
+    home.inside(&sandbox, "ln -s nowhere app/late; echo made")
+        .await;
     let answer = riley.get(&path).await;
     let save = "attachment; filename=\"app.zip\"; filename*=UTF-8''app%2Ezip";
     assert_eq!(header(&answer, "content-disposition"), save);
@@ -263,7 +266,8 @@ async fn riley_downloads_a_folder() {
     let state = riley
         .wait_for(&progress, |state| state["state"] != "running")
         .await;
-    assert_eq!(state, json!({ "state": "done", "bytes": ready["bytes"] }));
+    let sent = json!({ "state": "done", "bytes": ready["bytes"], "leftOut": 2 });
+    assert_eq!(state, sent);
 
     // Another program unpacks the same files.
     done(upload(riley, &sandbox, "path=&name=app.zip", zip).await).await;

@@ -113,6 +113,7 @@ async fn sessions_have_their_own_copy_of_the_code_and_share_the_rest() {
         let changed = json!([format!("{name}.txt"), "web/page.txt"]);
         assert_eq!(place.changes(session).await, changed);
         assert_eq!(place.sandbox(session).await, sandbox);
+        assert_eq!(riley.json(session).await["folder"], folder(session));
         let page = format!("cat {}/web/page.txt", folder(session));
         assert_eq!(place.home.inside(&sandbox, &page).await, name);
         let instructions = format!("Instructions from: {}/AGENTS.md", folder(session));
@@ -887,10 +888,9 @@ async fn sessions_from_before_keep_their_own_sandboxes() {
 
     let riley = &place.home.riley;
     riley.wait_for(&asking, |one| one["offline"] == false).await;
-    assert_eq!(
-        place.wait_for_state(&working, "working").await["sharesSandbox"],
-        false
-    );
+    let seen = place.wait_for_state(&working, "working").await;
+    assert_eq!(seen["sharesSandbox"], false);
+    assert_eq!(seen["folder"], "/workspace");
     assert_eq!(sleeping(&place, &busy).await, "1");
     allow(&place, &asking, &question).await;
     let entries = turn(&place, &asking, 0).await;
