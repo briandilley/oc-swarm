@@ -1,5 +1,7 @@
 //! The pages where administrators manage hosts and machines.
 
+use std::ops::RangeInclusive;
+
 use axum::{
     Form, Router,
     extract::{Path, State},
@@ -21,12 +23,19 @@ use crate::{
     people::People,
 };
 
-pub fn router() -> Router<App> {
+/// In seconds. The database enforces the same range.
+pub const OUTAGE_LIMITS: RangeInclusive<i32> = 10..=86_400;
+
+pub(super) fn router() -> Router<App> {
     Router::new()
         .route("/hosts", get(list).post(add))
         .route("/hosts/{id}", get(show).post(rename))
         .route("/hosts/{id}/remove", post(remove))
         .route("/hosts/{id}/code", post(create_code))
+        .route("/hosts/{id}/revoke", post(revoke))
+        .route("/hosts/{id}/drain", post(drain_host))
+        .route("/hosts/{id}/outage-limit", post(set_outage_limit))
+        .route("/hosts/{id}/machines/{machine}/drain", post(drain_machine))
         .route("/hosts/{id}/machines", post(add_machine))
         .route(
             "/hosts/{id}/machines/{machine}",
@@ -135,6 +144,69 @@ async fn remove(
 ) -> Reply {
     hosts.remove(&by, id).await.map_err(failed)?;
     Ok(Redirect::to("/hosts").into_response())
+}
+
+async fn revoke(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Path(id): Path<Uuid>,
+) -> Reply {
+    hosts.revoke(&by, id).await.map_err(failed)?;
+    Ok(to_host(id))
+}
+
+#[derive(Deserialize)]
+struct DrainForm {
+    draining: bool,
+}
+
+async fn drain_host(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Path(id): Path<Uuid>,
+    Form(form): Form<DrainForm>,
+) -> Reply {
+    hosts
+        .drain_host(&by, id, form.draining)
+        .await
+        .map_err(failed)?;
+    Ok(to_host(id))
+}
+
+async fn drain_machine(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Path((id, machine)): Path<(Uuid, Uuid)>,
+    Form(form): Form<DrainForm>,
+) -> Reply {
+    hosts
+        .drain_machine(&by, machine, form.draining)
+        .await
+        .map_err(failed)?;
+    Ok(to_machine(id, machine))
+}
+
+#[derive(Deserialize)]
+struct OutageLimitForm {
+    seconds: String,
+}
+
+async fn set_outage_limit(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Path(id): Path<Uuid>,
+    Form(form): Form<OutageLimitForm>,
+) -> Reply {
+    let seconds = form.seconds.trim().parse().ok();
+    let Some(seconds) = seconds.filter(|seconds| OUTAGE_LIMITS.contains(seconds)) else {
+        let mistake = "Choose an outage limit between 10 seconds and 86400, which is a day.";
+        return host_page(&hosts, &by, id, Some(mistake)).await;
+    };
+    hosts
+        .set_outage_limit(&by, id, seconds)
+        .await
+        .map_err(failed)?;
+    Ok(to_host(id))
 }
 
 async fn create_code(

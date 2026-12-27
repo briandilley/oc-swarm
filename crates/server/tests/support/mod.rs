@@ -15,7 +15,7 @@ use std::{
 
 use sqlx::{Connection, Executor, PgConnection};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
     time::{sleep, timeout},
 };
@@ -89,9 +89,56 @@ pub fn command(database_url: &str) -> Command {
     command
 }
 
+/// What a running program has printed so far.
+#[derive(Clone, Default)]
+pub struct Output(Arc<Mutex<String>>);
+
+impl Output {
+    pub fn follow(stream: impl AsyncRead + Unpin + Send + 'static) -> Self {
+        let output = Self::default();
+        let seen = output.0.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stream).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut seen = seen.lock().unwrap();
+                seen.push_str(&line);
+                seen.push('\n');
+            }
+        });
+        output
+    }
+
+    pub fn text(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub async fn wait_for_line(&self, containing: &str) -> String {
+        timeout(PATIENCE, async {
+            loop {
+                let found = self
+                    .text()
+                    .lines()
+                    .find(|line| line.contains(containing))
+                    .map(str::to_owned);
+                if let Some(line) = found {
+                    return line;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never printed {containing:?}:\n{}", self.text()))
+    }
+
+    /// Forgets what was printed, to wait for something to be printed again.
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
 pub struct Server {
     process: Child,
-    output: Arc<Mutex<String>>,
+    output: Output,
     pub url: String,
 }
 
@@ -102,16 +149,7 @@ impl Server {
 
     pub async fn run(mut command: Command) -> Self {
         let mut process = command.stderr(Stdio::inherit()).spawn().unwrap();
-        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
-        let output = Arc::<Mutex<String>>::default();
-        let seen = output.clone();
-        tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                let mut seen = seen.lock().unwrap();
-                seen.push_str(&line);
-                seen.push('\n');
-            }
-        });
+        let output = Output::follow(process.stdout.take().unwrap());
         let mut server = Self {
             process,
             output,
@@ -125,25 +163,11 @@ impl Server {
 
     /// Everything the server has printed so far.
     pub fn output(&self) -> String {
-        self.output.lock().unwrap().clone()
+        self.output.text()
     }
 
     pub async fn wait_for_line(&self, containing: &str) -> String {
-        timeout(PATIENCE, async {
-            loop {
-                let found = self
-                    .output()
-                    .lines()
-                    .find(|line| line.contains(containing))
-                    .map(str::to_owned);
-                if let Some(line) = found {
-                    return line;
-                }
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("never printed {containing:?}:\n{}", self.output()))
+        self.output.wait_for_line(containing).await
     }
 
     pub async fn status(&self, path: &str) -> u16 {

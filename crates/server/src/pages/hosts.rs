@@ -1,4 +1,5 @@
 use maud::{Html, html};
+use time::Duration;
 use url::Url;
 
 use super::{alert, moment, name_field, online, page};
@@ -7,18 +8,35 @@ use crate::{
     hosts::{Host, Machine, System},
     identity::SignedIn,
     token::Token,
+    web::hosts::OUTAGE_LIMITS,
 };
 
 fn status(host: &Host) -> Html {
     html! {
         @if host.online {
             (online(true))
+            @if host.draining { ", draining" }
         } @else if host.outdated {
             span.offline { "Needs an update" }
+        } @else if host.revoked {
+            span.offline { "Revoked" }
         } @else if !host.joined {
             span.offline { "Not joined yet" }
         } @else {
             (online(false))
+        }
+    }
+}
+
+fn drain(here: &str, draining: bool, effect: &str) -> Html {
+    html! {
+        details {
+            summary { "Drain" @if draining { span.note { "On" } } }
+            p { "Prepare for maintenance. " (effect) }
+            form method="post" action={ (here) "/drain" } {
+                input type="hidden" name="draining" value=(!draining);
+                button.quiet { @if draining { "Stop draining" } @else { "Start draining" } }
+            }
         }
     }
 }
@@ -89,6 +107,8 @@ pub fn show(
                 dt { "Worker version" } dd { (host.worker_version) }
                 @if let (false, Some(at)) = (host.online, host.last_seen_at) {
                     dt { "Last seen" } dd { (moment(at)) }
+                    dt { "Work stopped by" }
+                    dd { (moment(at + Duration::seconds(host.outage_limit_seconds.into()))) }
                 }
             }
         }
@@ -106,7 +126,10 @@ pub fn show(
                     @for machine in machines {
                         tr {
                             td { a href={ (here) "/machines/" (machine.id) } { (machine.name) } }
-                            td { (machine.system.label()) }
+                            td {
+                                (machine.system.label())
+                                @if machine.draining { ", draining" }
+                            }
                         }
                     }
                 }
@@ -119,6 +142,23 @@ pub fn show(
         }
 
         h2 { "Host settings" }
+        (drain(&here, host.draining, "Its machines take no new work, and running work can finish."))
+        details {
+            summary { "Outage limit" span.note { (host.outage_limit_seconds) " seconds" } }
+            p {
+                "If this host loses contact with the server, its work keeps running for this long "
+                "and then stops. A longer limit rides out restarts, but access you remove during "
+                "an outage can take that long to apply."
+            }
+            form.row method="post" action={ (here) "/outage-limit" } {
+                label {
+                    "Seconds"
+                    input name="seconds" type="number" required value=(host.outage_limit_seconds)
+                        min=(OUTAGE_LIMITS.start()) max=(OUTAGE_LIMITS.end());
+                }
+                button { "Save" }
+            }
+        }
         details {
             summary { "Rename" }
             form.row method="post" action=(here) {
@@ -135,6 +175,18 @@ pub fn show(
                 }
                 form method="post" action={ (here) "/code" } {
                     button.quiet { "Create a new code" }
+                }
+            }
+        }
+        @if host.joined {
+            details {
+                summary { "Revoke" }
+                p {
+                    "Use this if the host was lost or stolen. It is disconnected at once and can "
+                    "only return with a new code. Its machines and their access stay as they are."
+                }
+                form method="post" action={ (here) "/revoke" } {
+                    button.quiet { "Revoke " (host.name) }
                 }
             }
         }
@@ -207,6 +259,7 @@ pub fn machine(
         }
 
         h2 { "Settings" }
+        (drain(&here, machine.draining, "It takes no new work, and running work can finish."))
         details {
             summary { "Name and system" }
             form.row method="post" action=(here) {

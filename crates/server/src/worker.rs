@@ -15,8 +15,8 @@ use prost::Message;
 use swarm_protocol::{
     LARGEST_MESSAGE, PROTOCOL_VERSION,
     v1::{
-        Challenge, Heartbeat, Rejected, ServerMessage, Welcome, WorkerMessage, server_message,
-        worker_message,
+        Authorized, Challenge, Rejected, ServerMessage, Welcome, WorkerMessage, rejected::Reason,
+        server_message, worker_message,
     },
 };
 use tokio::time::timeout;
@@ -52,19 +52,21 @@ async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
         _ => return Ok(()),
     };
 
-    let (id, host) = match hosts.admit(&hello, &nonce).await? {
-        Admission::Welcome { id, name } => (id, name),
-        Admission::Refused(reason) => {
-            let rejected = Rejected {
-                reason: reason.into(),
-                protocol_version: PROTOCOL_VERSION,
-            };
-            return send(&mut socket, server_message::Body::Rejected(rejected)).await;
-        }
+    let (id, host, limit) = match hosts.admit(&hello, &nonce).await? {
+        Admission::Welcome {
+            id,
+            name,
+            outage_limit_seconds,
+        } => (id, name, outage_limit_seconds),
+        Admission::Refused(reason) => return reject(&mut socket, reason).await,
     };
     let (_presence, mut outgoing) = hosts.connect(id);
     let welcome = Welcome {
         host_name: host.clone(),
+        authorized: Some(Authorized {
+            heartbeat_number: 0,
+            outage_limit_seconds: limit,
+        }),
     };
     send(&mut socket, server_message::Body::Welcome(welcome)).await?;
     tracing::info!(%host, "host online");
@@ -73,17 +75,27 @@ async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
         loop {
             tokio::select! {
                 message = outgoing.recv() => {
-                    // Closed when the host was removed or connected again.
-                    let Some(ServerMessage { body: Some(body) }) = message else { return Ok(()) };
-                    send(&mut socket, body).await?;
+                    if let Some(ServerMessage { body: Some(body) }) = message {
+                        send(&mut socket, body).await?;
+                    } else {
+                        // It connected again, or no longer belongs to the swarm.
+                        if hosts.check_in(id, &hello.public_key).await?.is_none() {
+                            reject(&mut socket, Reason::UnknownHost).await?;
+                        }
+                        return Ok(());
+                    }
                 }
                 message = timeout(SILENCE_TIMEOUT, receive(&mut socket)) => {
                     match message.context("no heartbeat")?? {
-                        Some(worker_message::Body::Heartbeat(_)) => {
-                            if !hosts.check_in(id, &hello.public_key).await? {
-                                return Ok(());
-                            }
-                            send(&mut socket, server_message::Body::Heartbeat(Heartbeat {})).await?;
+                        Some(worker_message::Body::Heartbeat(heartbeat)) => {
+                            let Some(limit) = hosts.check_in(id, &hello.public_key).await? else {
+                                return reject(&mut socket, Reason::UnknownHost).await;
+                            };
+                            let authorized = Authorized {
+                                heartbeat_number: heartbeat.number,
+                                outage_limit_seconds: limit,
+                            };
+                            send(&mut socket, server_message::Body::Authorized(authorized)).await?;
                         }
                         Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
                         None => return Ok(()),
@@ -95,6 +107,14 @@ async fn serve(mut socket: WebSocket, hosts: Hosts) -> anyhow::Result<()> {
     .await;
     tracing::info!(%host, "host offline");
     result
+}
+
+async fn reject(socket: &mut WebSocket, reason: Reason) -> anyhow::Result<()> {
+    let rejected = Rejected {
+        reason: reason.into(),
+        protocol_version: PROTOCOL_VERSION,
+    };
+    send(socket, server_message::Body::Rejected(rejected)).await
 }
 
 async fn send(socket: &mut WebSocket, body: server_message::Body) -> anyhow::Result<()> {

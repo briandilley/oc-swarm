@@ -11,7 +11,7 @@ message ServerMessage {
     Challenge challenge = 1;
     Welcome welcome = 2;
     Rejected rejected = 3;
-    Heartbeat heartbeat = 4;
+    Authorized authorized = 4;
   }
 }
 
@@ -42,8 +42,10 @@ message WorkerHello {
 
 message Welcome {
   string host_name = 1;
+  Authorized authorized = 2;
 }
 
+// The server disconnects after sending this. It can come at any time.
 message Rejected {
   enum Reason {
     REASON_UNSPECIFIED = 0;
@@ -51,12 +53,21 @@ message Rejected {
     REASON_CODE_INVALID = 2;
     REASON_UNKNOWN_HOST = 3;
     REASON_BAD_SIGNATURE = 4;
+    REASON_KEY_RETIRED = 5;
   }
   Reason reason = 1;
   // The version the server speaks, so the worker can say which side is older.
   uint32 protocol_version = 2;
 }
 
-// Sent by the worker every few seconds. The server answers only after checking
-// that the host still belongs to the swarm.
-message Heartbeat {}
+// Sent by the worker every few seconds.
+message Heartbeat {
+  uint64 number = 1;
+}
+
+// The server's answer, sent only after checking that the host still belongs to
+// the swarm. The host may work until this long after it asked.
+message Authorized {
+  uint64 heartbeat_number = 1;
+  uint32 outage_limit_seconds = 2;
+}

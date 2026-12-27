@@ -32,16 +32,32 @@ pub struct MachineView {
     pub id: Uuid,
     pub name: String,
     pub system: &'static str,
-    pub online: bool,
+    pub state: MachineState,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MachineState {
+    Online,
+    /// Work there can finish, but nothing new can start.
+    Draining,
+    Offline,
 }
 
 impl MachineView {
     fn new(machine: Machine, hosts: &Hosts) -> Self {
+        let state = if !hosts.is_online(machine.host_id) {
+            MachineState::Offline
+        } else if !machine.takes_new_work() {
+            MachineState::Draining
+        } else {
+            MachineState::Online
+        };
         Self {
             id: machine.id,
             name: machine.name,
             system: machine.system.key(),
-            online: hosts.is_online(machine.host_id),
+            state,
         }
     }
 }

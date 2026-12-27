@@ -99,6 +99,25 @@ pub async fn invite(server: &Server, administrator: &Browser, username: &str) ->
     browser
 }
 
+/// Adds a machine to a host and returns its settings page's path.
+pub async fn add_machine(administrator: &Browser, host: &str, name: &str, system: &str) -> String {
+    let form = [("name", name), ("system", system)];
+    administrator.post(&format!("{host}/machines"), &form).await;
+    find_link(administrator, host, name).await
+}
+
+/// Gives a person access to a machine, or takes it away.
+pub async fn set_access(administrator: &Browser, machine: &str, username: &str, granted: bool) {
+    let person = find_link(administrator, "/people", username).await;
+    let holder = person.replace("/people/", "person-");
+    let granted = granted.to_string();
+    let form = [("holder", holder.as_str()), ("granted", &granted)];
+    let done = administrator
+        .post(&format!("{machine}/access"), &form)
+        .await;
+    assert_eq!(redirect(&done), machine);
+}
+
 /// Creates a sign-in link and returns its path.
 pub async fn create_link(administrator: &Browser, person: &str) -> String {
     let page = administrator.post(&format!("{person}/link"), &[]).await;

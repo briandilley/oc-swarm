@@ -1,6 +1,6 @@
 //! Turns browser requests into calls to the other modules.
 
-mod hosts;
+pub mod hosts;
 pub mod machines;
 mod people;
 

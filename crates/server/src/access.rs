@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry},
-    hosts::Machine,
+    hosts::{MACHINE, Machine},
     identity::SignedIn,
 };
 
@@ -66,25 +66,24 @@ impl Access {
 
     /// The machines this person may use. They shouldn't learn of any others.
     pub async fn machines(&self, user: Uuid) -> sqlx::Result<Vec<Machine>> {
-        sqlx::query_as(
-            "SELECT id, host_id, name, system FROM machines JOIN runners ON machine_id = id
-             WHERE user_id = $1 ORDER BY lower(name)",
-        )
-        .bind(user)
-        .fetch_all(&self.pool)
-        .await
+        let query = format!(
+            "{MACHINE} JOIN runners ON machine_id = m.id WHERE user_id = $1 ORDER BY lower(m.name)"
+        );
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(user)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Finds a machine, if this person may use it.
     pub async fn machine(&self, user: Uuid, id: Uuid) -> sqlx::Result<Option<Machine>> {
-        sqlx::query_as(
-            "SELECT id, host_id, name, system FROM machines JOIN runners ON machine_id = id
-             WHERE user_id = $1 AND id = $2",
-        )
-        .bind(user)
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
+        let query =
+            format!("{MACHINE} JOIN runners ON machine_id = m.id WHERE user_id = $1 AND m.id = $2");
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(user)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// Who has the Runner role on a machine, people first.

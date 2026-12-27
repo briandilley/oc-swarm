@@ -10,7 +10,7 @@ use support::{
     command,
     worker::{FakeWorker, TestHost, add_host, create_code, running_host, signal},
 };
-use swarm_protocol::v1::rejected::Reason;
+use swarm_protocol::v1::{rejected::Reason, server_message};
 use tokio::{process::Command, time::Instant};
 
 fn text(output: &std::process::Output) -> String {
@@ -337,6 +337,8 @@ async fn removed_host_is_disconnected() {
     let hello = worker.hello(&key, &code);
     assert_eq!(worker.introduce(hello).await, Ok(()));
     alex.post(&format!("{page}/remove"), &[]).await;
+    let told = worker.receive().await;
+    assert!(matches!(told, Some(server_message::Body::Rejected(_))));
     assert!(worker.receive().await.is_none());
     let mut worker = FakeWorker::connect(&server).await;
     let hello = worker.hello(&key, "");

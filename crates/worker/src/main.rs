@@ -1,4 +1,5 @@
 mod connection;
+mod lock;
 mod state;
 
 use std::{
@@ -10,6 +11,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use connection::Failure;
+use lock::Lock;
 use state::{Joining, State};
 use swarm_protocol::address;
 use tokio::{
@@ -86,7 +88,7 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
     if code.is_empty() {
         bail!("enter the code from the host's page in web settings");
     }
-    match connection::open(joining.state(), code).await {
+    match connection::open(joining.state(), code, &Lock::new()).await {
         Ok((_, host)) => {
             joining.finish()?;
             println!("This host joined the swarm as {host}.");
@@ -101,21 +103,24 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
 }
 
 async fn run(state: State) -> anyhow::Result<()> {
+    let lock = Lock::new();
     let mut wait = FIRST_RETRY;
     loop {
-        match connection::open(&state, "").await {
+        let failure = match connection::open(&state, "", &lock).await {
             Ok((connection, host)) => {
                 tracing::info!(%host, "online");
                 wait = FIRST_RETRY;
-                let error = connection.stay().await;
-                tracing::warn!(error = format!("{error:#}"), "offline, connecting again");
+                connection.stay(&lock).await
             }
-            Err(Failure::Rejected(reason)) => {
+            Err(failure) => failure,
+        };
+        match failure {
+            Failure::Rejected(reason) => {
                 tracing::error!("{reason}");
                 wait = REJECTED_RETRY;
             }
-            Err(Failure::Lost(error)) => {
-                tracing::warn!(error = format!("{error:#}"), "can't reach the server");
+            Failure::Lost(error) => {
+                tracing::warn!(error = format!("{error:#}"), "offline, connecting again");
             }
         }
         // Spread out, so that hosts don't all return at once after an outage.

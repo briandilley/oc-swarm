@@ -1,6 +1,6 @@
 //! The worker's end of its connection to the server.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use anyhow::{Context, anyhow, bail};
 use ed25519_dalek::Signer;
@@ -13,8 +13,8 @@ use rustls::{
 use swarm_protocol::{
     LARGEST_MESSAGE, PROTOCOL_VERSION, WORKER_PATH, proof,
     v1::{
-        Heartbeat, ServerMessage, WorkerHello, WorkerMessage, rejected::Reason, server_message,
-        worker_message,
+        Authorized, Heartbeat, Rejected, ServerMessage, WorkerHello, WorkerMessage,
+        rejected::Reason, server_message, worker_message,
     },
 };
 use tokio::{
@@ -26,7 +26,10 @@ use tokio_tungstenite::{
     tungstenite::{Message as Frame, protocol::WebSocketConfig},
 };
 
-use crate::state::{Settings, State};
+use crate::{
+    lock::{Lock, Moment},
+    state::{Settings, State},
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
@@ -48,7 +51,7 @@ pub struct Connection(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 /// Connects and proves who this host is. Returns the host's name as well. The
 /// code is empty unless the host is joining.
-pub async fn open(state: &State, code: &str) -> Result<(Connection, String), Failure> {
+pub async fn open(state: &State, code: &str, lock: &Lock) -> Result<(Connection, String), Failure> {
     let mut url = state.settings.server.join(WORKER_PATH)?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
@@ -76,33 +79,47 @@ pub async fn open(state: &State, code: &str) -> Result<(Connection, String), Fai
         signature: signature.to_bytes().into(),
         code: code.into(),
     };
+    let asked_at = Moment::now();
     connection.send(worker_message::Body::Hello(hello)).await?;
     match connection.receive().await? {
-        server_message::Body::Welcome(welcome) => Ok((connection, welcome.host_name)),
-        server_message::Body::Rejected(rejected) => Err(Failure::Rejected(explain(
-            rejected.reason(),
-            rejected.protocol_version,
-        ))),
+        server_message::Body::Welcome(welcome) => {
+            let authorized = welcome.authorized.context("incomplete welcome")?;
+            lock.authorized(asked_at, limit(&authorized));
+            Ok((connection, welcome.host_name))
+        }
+        server_message::Body::Rejected(rejected) => Err(refused(lock, &rejected)),
         _ => Err(anyhow!("unexpected answer from the server").into()),
     }
 }
 
 impl Connection {
     /// Keeps the host online. Returns why the connection ended.
-    pub async fn stay(mut self) -> anyhow::Error {
+    pub async fn stay(mut self, lock: &Lock) -> Failure {
         let mut heartbeat = interval(HEARTBEAT_EVERY);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_heard = Instant::now();
+        let mut number = 0;
+        let mut unanswered = VecDeque::new();
         loop {
             let result = tokio::select! {
                 _ = heartbeat.tick() => {
-                    self.send(worker_message::Body::Heartbeat(Heartbeat {})).await
+                    number += 1;
+                    unanswered.push_back((number, Moment::now()));
+                    self.send(worker_message::Body::Heartbeat(Heartbeat { number })).await
                 }
                 message = self.next() => match message {
-                    Ok(_) => {
+                    Ok(server_message::Body::Authorized(authorized)) => {
                         last_heard = Instant::now();
+                        while let Some((number, asked_at)) = unanswered.pop_front() {
+                            if number == authorized.heartbeat_number {
+                                lock.authorized(asked_at, limit(&authorized));
+                                break;
+                            }
+                        }
                         Ok(())
                     }
+                    Ok(server_message::Body::Rejected(rejected)) => return refused(lock, &rejected),
+                    Ok(_) => Err(anyhow!("unexpected message from the server")),
                     Err(error) => Err(error),
                 },
                 () = sleep_until(last_heard + SILENCE_TIMEOUT) => {
@@ -110,7 +127,7 @@ impl Connection {
                 }
             };
             if let Err(error) = result {
-                return error;
+                return error.into();
             }
         }
     }
@@ -147,6 +164,15 @@ impl Connection {
     }
 }
 
+fn limit(authorized: &Authorized) -> Duration {
+    Duration::from_secs(authorized.outage_limit_seconds.into())
+}
+
+fn refused(lock: &Lock, rejected: &Rejected) -> Failure {
+    lock.refused();
+    Failure::Rejected(explain(rejected.reason(), rejected.protocol_version))
+}
+
 fn explain(reason: Reason, server_version: u32) -> &'static str {
     match reason {
         Reason::ProtocolVersion if server_version > PROTOCOL_VERSION => {
@@ -160,6 +186,7 @@ fn explain(reason: Reason, server_version: u32) -> &'static str {
             "the server doesn't know this host. An administrator may have removed it. \
              To join again, create a code in web settings and run: swarm-worker join <server address>"
         }
+        Reason::KeyRetired => "this host's key was revoked. Join again with a new code",
         Reason::BadSignature | Reason::Unspecified => "the server refused this host",
     }
 }

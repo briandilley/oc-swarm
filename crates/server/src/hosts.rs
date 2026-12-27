@@ -37,6 +37,9 @@ pub struct Host {
     pub worker_version: String,
     pub last_seen_at: Option<OffsetDateTime>,
     pub outdated: bool,
+    pub draining: bool,
+    pub revoked: bool,
+    pub outage_limit_seconds: i32,
     #[sqlx(skip)]
     pub online: bool,
 }
@@ -48,7 +51,19 @@ pub struct Machine {
     pub name: String,
     #[sqlx(try_from = "String")]
     pub system: System,
+    pub draining: bool,
+    pub host_draining: bool,
 }
+
+impl Machine {
+    pub fn takes_new_work(&self) -> bool {
+        !self.draining && !self.host_draining
+    }
+}
+
+pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
+        h.draining AS host_draining
+    FROM machines m JOIN hosts h ON h.id = host_id";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -99,12 +114,16 @@ pub enum Saved {
 
 /// The answer to a worker that wants to connect.
 pub enum Admission {
-    Welcome { id: Uuid, name: String },
+    Welcome {
+        id: Uuid,
+        name: String,
+        outage_limit_seconds: u32,
+    },
     Refused(Reason),
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, outdated FROM hosts";
+    last_seen_at, outdated, draining, revoked, outage_limit_seconds FROM hosts";
 
 impl Hosts {
     pub fn new(pool: PgPool) -> Self {
@@ -138,7 +157,8 @@ impl Hosts {
     }
 
     pub async fn machine(&self, id: Uuid) -> sqlx::Result<Option<Machine>> {
-        sqlx::query_as("SELECT id, host_id, name, system FROM machines WHERE id = $1")
+        let query = format!("{MACHINE} WHERE m.id = $1");
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -149,7 +169,8 @@ impl Hosts {
     }
 
     pub async fn machines(&self) -> sqlx::Result<Vec<Machine>> {
-        sqlx::query_as("SELECT id, host_id, name, system FROM machines ORDER BY lower(name)")
+        let query = format!("{MACHINE} ORDER BY lower(m.name)");
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
             .fetch_all(&self.pool)
             .await
     }
@@ -371,12 +392,20 @@ impl Hosts {
                 return self.refuse(None, Reason::UnknownHost).await;
             }
             None => {
+                let retired = "SELECT EXISTS (SELECT 1 FROM retired_keys WHERE public_key = $1)";
+                if sqlx::query_scalar(retired)
+                    .bind(&hello.public_key)
+                    .fetch_one(&mut *change)
+                    .await?
+                {
+                    return self.refuse(None, Reason::KeyRetired).await;
+                }
                 let host: Option<(Uuid, String)> = sqlx::query_as(
                     "WITH used AS (
                          DELETE FROM host_codes WHERE token_hash = $1 AND expires_at > now()
                          RETURNING host_id
                      )
-                     UPDATE hosts SET public_key = $2 FROM used WHERE id = used.host_id
+                     UPDATE hosts SET public_key = $2, revoked = false FROM used WHERE id = used.host_id
                      RETURNING id, name",
                 )
                 .bind(Token::received(&hello.code).hash())
@@ -393,18 +422,22 @@ impl Hosts {
                 (id, name)
             }
         };
-        sqlx::query(
+        let outage_limit: i32 = sqlx::query_scalar(
             "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
                  outdated = false
-             WHERE id = $1",
+             WHERE id = $1 RETURNING outage_limit_seconds",
         )
         .bind(id)
         .bind(shorten(&hello.platform))
         .bind(shorten(&hello.worker_version))
-        .execute(&mut *change)
+        .fetch_one(&mut *change)
         .await?;
         change.commit().await?;
-        Ok(Admission::Welcome { id, name })
+        Ok(Admission::Welcome {
+            id,
+            name,
+            outage_limit_seconds: outage_limit.unsigned_abs(),
+        })
     }
 
     async fn refuse(&self, host: Option<&str>, reason: Reason) -> sqlx::Result<Admission> {
@@ -412,6 +445,7 @@ impl Hosts {
             Reason::ProtocolVersion => "Its worker and the server have incompatible versions",
             Reason::CodeInvalid => "The code was wrong, used or expired",
             Reason::UnknownHost => "Its key isn't registered",
+            Reason::KeyRetired => "Its key was revoked or replaced",
             Reason::BadSignature | Reason::Unspecified => "It couldn't prove its identity",
         };
         let entry = Entry::new(Action::HostRefused).detail(detail);
@@ -426,15 +460,117 @@ impl Hosts {
         self.connected.add(id)
     }
 
-    /// Confirms that a connected host still belongs to the swarm.
-    pub async fn check_in(&self, id: Uuid, public_key: &[u8]) -> sqlx::Result<bool> {
-        let updated =
-            sqlx::query("UPDATE hosts SET last_seen_at = now() WHERE id = $1 AND public_key = $2")
+    /// Confirms that a connected host still belongs to the swarm, and returns its
+    /// outage limit in seconds.
+    pub async fn check_in(&self, id: Uuid, public_key: &[u8]) -> sqlx::Result<Option<u32>> {
+        let limit: Option<i32> = sqlx::query_scalar(
+            "UPDATE hosts SET last_seen_at = now() WHERE id = $1 AND public_key = $2
+             RETURNING outage_limit_seconds",
+        )
+        .bind(id)
+        .bind(public_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(limit.map(i32::unsigned_abs))
+    }
+
+    /// Withdraws a host's identity, for example because it was stolen.
+    pub async fn revoke(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, id).await? else {
+            return Ok(());
+        };
+        sqlx::query("DELETE FROM host_codes WHERE host_id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        sqlx::query("UPDATE hosts SET public_key = NULL, revoked = true WHERE id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        Entry::new(Action::HostRevoked)
+            .by(&by.username)
+            .about(&name)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.connected.disconnect(id);
+        Ok(())
+    }
+
+    pub async fn set_outage_limit(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        seconds: i32,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let host: Option<(String, i32)> =
+            sqlx::query_as("SELECT name, outage_limit_seconds FROM hosts WHERE id = $1 FOR UPDATE")
                 .bind(id)
-                .bind(public_key)
-                .execute(&self.pool)
+                .fetch_optional(&mut *change)
                 .await?;
-        Ok(updated.rows_affected() == 1)
+        let Some((name, old)) = host.filter(|(_, old)| *old != seconds) else {
+            return Ok(());
+        };
+        sqlx::query("UPDATE hosts SET outage_limit_seconds = $2 WHERE id = $1")
+            .bind(id)
+            .bind(seconds)
+            .execute(&mut *change)
+            .await?;
+        Entry::new(Action::OutageLimitChanged)
+            .by(&by.username)
+            .about(&name)
+            .detail(&format!("{seconds} seconds. Was {old} seconds"))
+            .record(&mut *change)
+            .await?;
+        change.commit().await
+    }
+
+    pub async fn drain_host(&self, by: &SignedIn, id: Uuid, draining: bool) -> sqlx::Result<()> {
+        let action = if draining {
+            Action::HostDrained
+        } else {
+            Action::HostUndrained
+        };
+        let query =
+            "UPDATE hosts SET draining = $2 WHERE id = $1 AND draining <> $2 RETURNING name";
+        self.drain(by, id, draining, query, action).await
+    }
+
+    pub async fn drain_machine(&self, by: &SignedIn, id: Uuid, draining: bool) -> sqlx::Result<()> {
+        let action = if draining {
+            Action::MachineDrained
+        } else {
+            Action::MachineUndrained
+        };
+        let query =
+            "UPDATE machines SET draining = $2 WHERE id = $1 AND draining <> $2 RETURNING name";
+        self.drain(by, id, draining, query, action).await
+    }
+
+    async fn drain(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        draining: bool,
+        query: &'static str,
+        action: Action,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let name: Option<String> = sqlx::query_scalar(query)
+            .bind(id)
+            .bind(draining)
+            .fetch_optional(&mut *change)
+            .await?;
+        if let Some(name) = name {
+            Entry::new(action)
+                .by(&by.username)
+                .about(&name)
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await
     }
 }
 
@@ -447,10 +583,13 @@ async fn lock_host(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<S
 }
 
 async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
-    sqlx::query_as("SELECT id, host_id, name, system FROM machines WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(change)
-        .await
+    sqlx::query_as(
+        "SELECT id, host_id, name, system, draining, false AS host_draining
+         FROM machines WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(change)
+    .await
 }
 
 fn signature_matches(hello: &WorkerHello, nonce: &[u8]) -> bool {

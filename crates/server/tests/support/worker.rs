@@ -1,9 +1,6 @@
 //! The real host worker program, and a stand-in that can misbehave.
 
-use std::{
-    path::PathBuf,
-    process::{Output, Stdio},
-};
+use std::{path::PathBuf, process::Stdio};
 
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
@@ -23,7 +20,7 @@ use tokio::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
 
-use super::{PATIENCE, Server, browser::Browser};
+use super::{Output, PATIENCE, Server, browser::Browser};
 
 /// A host's folder and the programs that use it.
 pub struct TestHost {
@@ -49,7 +46,7 @@ impl TestHost {
         command
     }
 
-    pub async fn join(&self, server: &str, code: &str, more: &[&str]) -> Output {
+    pub async fn join(&self, server: &str, code: &str, more: &[&str]) -> std::process::Output {
         let mut join = self
             .command()
             .args(["join", server])
@@ -67,6 +64,18 @@ impl TestHost {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    /// Runs the worker and also returns its log.
+    pub fn run_logged(&self) -> (Child, Output) {
+        let mut worker = self
+            .command()
+            .arg("run")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = Output::follow(worker.stderr.take().unwrap());
+        (worker, log)
     }
 
     pub fn run(&self) -> Child {
