@@ -26,6 +26,22 @@ pub struct Settings {
     #[arg(long, env = "SWARM_TLS_KEY", requires = "tls_cert")]
     pub tls_key: Option<PathBuf>,
 
+    /// Names and addresses of this server, separated by commas. It then makes a certificate
+    /// for them itself, unless there is one from someone else
+    #[arg(
+        long,
+        env = "SWARM_CERTIFICATE_NAMES",
+        value_delimiter = ',',
+        requires = "certificate_key_file",
+        conflicts_with = "tls_cert"
+    )]
+    pub certificate_names: Vec<String>,
+
+    /// File containing the key of the certificate that the server makes itself, as 64
+    /// hexadecimal digits
+    #[arg(long, env = "SWARM_CERTIFICATE_KEY_FILE")]
+    pub certificate_key_file: Option<PathBuf>,
+
     /// File containing the key that protects saved secrets, as 64 hexadecimal digits
     #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
     pub encryption_key_file: Option<PathBuf>,

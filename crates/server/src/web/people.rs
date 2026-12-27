@@ -7,11 +7,10 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
-use url::Url;
 use uuid::Uuid;
 
 use super::{
-    App, Problem,
+    Address, App, Problem,
     account::USERNAME_RULES,
     request::{Administrator, Body, Ids},
 };
@@ -120,14 +119,14 @@ struct Link {
 
 async fn create_link(
     State(people): State<People>,
-    State(url): State<Url>,
+    State(address): State<Address>,
     Administrator(by): Administrator,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<Link>, Problem> {
     let link = people.create_link(&by, id).await?;
     let link = link.ok_or(Problem::NOT_FOUND)?;
     Ok(Json(Link {
-        link: format!("{url}setup/{}", link.reveal()),
+        link: format!("{}setup/{}", address.url, link.reveal()),
     }))
 }
 

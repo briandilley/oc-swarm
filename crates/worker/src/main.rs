@@ -1,6 +1,7 @@
 mod connection;
 mod lock;
 mod open_files;
+mod pinned;
 mod state;
 mod usage;
 
@@ -18,7 +19,7 @@ use clap::{Parser, Subcommand};
 use connection::Failure;
 use lock::{Lock, Record};
 use state::{Joining, State};
-use swarm_protocol::{address, v1};
+use swarm_protocol::{address, fingerprint, v1};
 use swarm_worker::{
     agents::Program,
     backend::{Backend, Programs, Readiness},
@@ -67,6 +68,11 @@ enum Command {
         /// Certificate file to trust, if the server's isn't from a public authority
         #[arg(long)]
         ca_file: Option<PathBuf>,
+
+        /// Fingerprint of a server that made its certificate itself. The command on the
+        /// host's page in web settings has it
+        #[arg(long, value_parser = fingerprint::parse, conflicts_with = "ca_file")]
+        fingerprint: Option<String>,
     },
     /// Stay connected to the swarm this host joined
     Run,
@@ -114,7 +120,11 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
         .init();
     let work = async {
         match settings.command {
-            Command::Join { server, ca_file } => join(settings.state_dir, server, ca_file).await,
+            Command::Join {
+                server,
+                ca_file,
+                fingerprint,
+            } => join(settings.state_dir, server, ca_file, fingerprint).await,
             Command::Run => {
                 let state = State::load(&settings.state_dir)?;
                 let _only = state::claim(&settings.state_dir)?;
@@ -144,8 +154,17 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
     }
 }
 
-async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow::Result<()> {
-    let joining = Joining::start(&folder, server, ca_file.as_deref())?;
+async fn join(
+    folder: PathBuf,
+    server: Url,
+    ca_file: Option<PathBuf>,
+    fingerprint: Option<String>,
+) -> anyhow::Result<()> {
+    let (server, fingerprint) = match connection::moved(&server).await {
+        Some((server, known)) => (server, Some(known)),
+        None => (server, fingerprint),
+    };
+    let joining = Joining::start(&folder, server, ca_file.as_deref(), fingerprint)?;
     // Read from input, because other programs can see a command's arguments.
     if stdin().is_terminal() {
         eprint!("Code from the server's web settings: ");
@@ -167,7 +186,15 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
             bail!(reason)
         }
         Err(Failure::Removed) => bail!("an administrator removed this host. Try again"),
-        Err(Failure::Lost(error)) => Err(error).context("can't reach the server"),
+        Err(Failure::Lost(error)) => {
+            let unknown = format!("{error:#}").contains("invalid peer certificate");
+            Err(error).context(if unknown {
+                "can't trust the server's certificate. Run the whole command from the host's page \
+                 in web settings, which says how to recognize the server"
+            } else {
+                "can't reach the server"
+            })
+        }
     }
 }
 
@@ -252,6 +279,13 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
                 wait = REJECTED_RETRY;
             }
             Failure::Lost(error) => {
+                if let Some((server, known)) = connection::moved(&state.settings.server).await {
+                    tracing::info!(%server, "the server uses HTTPS now");
+                    state::move_server(folder, &server, &known)?;
+                    state.settings.server = server;
+                    state.settings.fingerprint = Some(known);
+                    continue;
+                }
                 tracing::warn!(error = format!("{error:#}"), "offline, connecting again");
             }
         }

@@ -9,11 +9,10 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
-use url::Url;
 use uuid::Uuid;
 
 use super::{
-    App, Problem,
+    Address, App, Problem,
     request::{Administrator, Body, Ids},
 };
 use crate::{
@@ -211,15 +210,19 @@ struct JoinCode {
 
 async fn create_code(
     State(hosts): State<Hosts>,
-    State(url): State<Url>,
+    State(address): State<Address>,
     Administrator(by): Administrator,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<JoinCode>, Problem> {
     let code = hosts.create_code(&by, id).await?;
-    let server = url.as_str().trim_end_matches('/');
+    let server = address.url.as_str().trim_end_matches('/');
+    let mut command = format!("swarm-worker join {server}");
+    if let Some(fingerprint) = address.fingerprint {
+        command.push_str(&format!(" --fingerprint {fingerprint}"));
+    }
     Ok(Json(JoinCode {
         code: code.ok_or(Problem::NOT_FOUND)?.reveal().to_owned(),
-        command: format!("swarm-worker join {server}"),
+        command,
     }))
 }
 

@@ -15,7 +15,7 @@ use rustls::{
     pki_types::{CertificateDer, pem::PemObject},
 };
 use swarm_protocol::{
-    HOST_REQUESTS, LARGEST_FROM_SERVER, PROTOCOL_VERSION, WORKER_PATH, proof,
+    HOST_REQUESTS, LARGEST_FROM_SERVER, PROTOCOL_VERSION, WORKER_PATH, fingerprint, proof,
     streams::{self, End, Tunnel},
     v1::{
         Authorized, Backend, Backends, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage,
@@ -34,8 +34,11 @@ use tokio_tungstenite::{
     tungstenite::{self, Message as Frame, protocol::WebSocketConfig},
 };
 
+use url::Url;
+
 use crate::{
     lock::{Lock, Moment},
+    pinned::Pinned,
     state::{Settings, State},
     usage::Usage,
 };
@@ -62,6 +65,26 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
 }
 
 pub struct Connection(Socket);
+
+/// Where the server is now, and its fingerprint, if it is on this computer and stopped using
+/// plain HTTP. Nobody can change that answer on its way, as they could from another computer.
+pub async fn moved(server: &Url) -> Option<(Url, String)> {
+    if server.scheme() != "http" {
+        return None;
+    }
+    let mut url = server.join(WORKER_PATH).ok()?;
+    url.set_scheme("ws").ok()?;
+    let connect = tokio_tungstenite::connect_async(url.as_str());
+    let Ok(Err(tungstenite::Error::Http(answer))) = timeout(CONNECT_TIMEOUT, connect).await else {
+        return None;
+    };
+    let known = answer.headers().get(fingerprint::HEADER)?.to_str().ok()?;
+    let mut url = server.clone();
+    // Without a port, plain HTTP had 80.
+    url.set_port(server.port_or_known_default()).ok()?;
+    url.set_scheme("https").ok()?;
+    Some((url, fingerprint::parse(known).ok()?))
+}
 
 /// Connects and proves who this host is. The code is empty unless the host is
 /// joining.
@@ -334,10 +357,16 @@ fn tls(settings: &Settings) -> anyhow::Result<ClientConfig> {
         }
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    Ok(ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+    let config = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()?;
+    let config = match &settings.fingerprint {
+        // Called dangerous because it replaces the usual checks. This one is stricter.
+        Some(known) => config
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned::new(known, provider))),
+        None => config.with_root_certificates(roots),
+    };
+    Ok(config.with_no_client_auth())
 }
 
 #[cfg(test)]

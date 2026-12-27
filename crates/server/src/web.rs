@@ -36,6 +36,14 @@ const LONGEST_BODY: usize = 64 * 1024;
 /// Where devices send their requests.
 const DEVICE_PATH: &str = "/api/device/";
 
+/// How to reach this server from elsewhere.
+#[derive(Clone)]
+pub struct Address {
+    pub url: Url,
+    /// What to recognize it by, if it made its certificate itself.
+    pub fingerprint: Option<String>,
+}
+
 #[derive(Clone, FromRef)]
 struct App {
     access: Access,
@@ -50,7 +58,7 @@ struct App {
     people: People,
     sandboxes: Sandboxes,
     sessions: Sessions,
-    url: Url,
+    address: Address,
 }
 
 pub fn router(
@@ -58,7 +66,7 @@ pub fn router(
     identity: Identity,
     hosts: Hosts,
     ai: AiConnections,
-    url: Url,
+    address: Address,
 ) -> Router {
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
@@ -79,12 +87,12 @@ pub fn router(
         devices: Devices::new(database.pool.clone()),
         people: People::new(database.pool.clone(), hosts.clone()),
         cookies: Cookies {
-            secure: url.scheme() == "https",
+            secure: address.url.scheme() == "https",
         },
         database,
         hosts,
         identity,
-        url,
+        address,
     };
     let api = Router::new()
         .merge(account::router())

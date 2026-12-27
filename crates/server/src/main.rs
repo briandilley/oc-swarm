@@ -2,6 +2,7 @@ mod access;
 mod agents;
 mod ai;
 mod audit;
+mod certificate;
 mod commands;
 mod database;
 mod devices;
@@ -10,6 +11,7 @@ mod history;
 mod hosts;
 mod identity;
 mod limits;
+mod listen;
 mod live;
 mod name;
 mod password;
@@ -39,11 +41,14 @@ use std::{
 use ai::AiConnections;
 use anyhow::{Context, bail};
 use axum_server::{Handle, tls_rustls::RustlsConfig};
+use certificate::OwnCertificate;
 use clap::Parser;
 use database::Database;
 use hosts::Hosts;
 use identity::Identity;
+use listen::Listener;
 use settings::Settings;
+use time::OffsetDateTime;
 use tokio::{
     signal::unix::{SignalKind, signal},
     time::sleep,
@@ -72,10 +77,19 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let identity = Identity::new(database.pool.clone());
-    let tls = match (settings.tls_cert, settings.tls_key) {
-        (Some(cert), Some(key)) => Some(tls(cert, key).await?),
+    let own = match &settings.certificate_key_file {
+        Some(key) if !settings.certificate_names.is_empty() => {
+            Some(OwnCertificate::open(key, &settings.certificate_names)?)
+        }
         _ => None,
     };
+    let fingerprint = own.as_ref().map(OwnCertificate::fingerprint);
+    let tls = match (own, settings.tls_cert, settings.tls_key) {
+        (Some(own), ..) => Some(own_tls(own)?),
+        (None, Some(cert), Some(key)) => Some(tls(cert, key).await?),
+        _ => None,
+    };
+    let tls = tls.map(|tls| Listener::new(tls, settings.url.clone(), fingerprint.clone()));
     let listener = TcpListener::bind(settings.listen)
         .with_context(|| format!("can't listen on {}", settings.listen))?;
     listener.set_nonblocking(true)?;
@@ -89,7 +103,11 @@ async fn main() -> anyhow::Result<()> {
         settings.url.clone(),
     ));
     let hosts = Hosts::new(database.pool.clone());
-    let app = web::router(database.clone(), identity, hosts, ai, settings.url).into_make_service();
+    let address = web::Address {
+        url: settings.url,
+        fingerprint,
+    };
+    let app = web::router(database.clone(), identity, hosts, ai, address).into_make_service();
     let handle = Handle::new();
     let stop = stop_requested()?;
     tokio::spawn({
@@ -102,7 +120,7 @@ async fn main() -> anyhow::Result<()> {
     let serve = async {
         match tls {
             Some(tls) => {
-                let server = axum_server::from_tcp_rustls(listener, tls)?;
+                let server = axum_server::from_tcp(listener)?.acceptor(tls);
                 server.handle(handle).serve(app).await
             }
             None => {
@@ -136,6 +154,23 @@ async fn tls(cert: PathBuf, key: PathBuf) -> anyhow::Result<RustlsConfig> {
             sleep(RELOAD_CERTIFICATE_EVERY).await;
             if let Err(error) = reload.reload_from_pem_file(&cert, &key).await {
                 tracing::warn!(%error, "can't reload the certificate, keeping the old one");
+            }
+        }
+    });
+    Ok(config)
+}
+
+/// Makes a certificate now, and a new one before it ends.
+fn own_tls(own: OwnCertificate) -> anyhow::Result<RustlsConfig> {
+    let make = move || own.config(OffsetDateTime::now_utc()).map(Arc::new);
+    let config = RustlsConfig::from_config(make()?);
+    let renewed = config.clone();
+    tokio::spawn(async move {
+        loop {
+            sleep(RELOAD_CERTIFICATE_EVERY).await;
+            match make() {
+                Ok(new) => renewed.reload_from_config(new),
+                Err(error) => tracing::warn!(%error, "can't renew the certificate"),
             }
         }
     });

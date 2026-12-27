@@ -22,11 +22,14 @@ pub struct State {
     pub settings: Settings,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub server: Url,
     /// Certificates to trust besides the public authorities, as PEM text.
     pub trusted: Option<String>,
+    /// Recognizes a server that made its certificate itself. No other one is accepted then.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
     /// The server's ID for this host. Missing until it has joined.
     pub host_id: Option<String>,
     /// What it was before it joined again, as long as something may be left of that.
@@ -55,6 +58,14 @@ impl State {
     }
 }
 
+/// The server is on this computer and now uses HTTPS, with a certificate it made itself.
+pub fn move_server(folder: &Path, server: &Url, fingerprint: &str) -> anyhow::Result<()> {
+    let mut state = State::load(folder)?;
+    state.settings.server = server.clone();
+    state.settings.fingerprint = Some(fingerprint.to_owned());
+    state.save(folder)
+}
+
 /// Nothing is left of an earlier host any more.
 pub fn forget_earlier(folder: &Path, host_id: &str) -> anyhow::Result<()> {
     let mut state = State::load(folder)?;
@@ -71,7 +82,12 @@ pub struct Joining {
 }
 
 impl Joining {
-    pub fn start(folder: &Path, server: Url, ca_file: Option<&Path>) -> anyhow::Result<Self> {
+    pub fn start(
+        folder: &Path,
+        server: Url,
+        ca_file: Option<&Path>,
+        fingerprint: Option<String>,
+    ) -> anyhow::Result<Self> {
         let trusted = ca_file
             .map(|path| {
                 fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))
@@ -80,6 +96,7 @@ impl Joining {
         let settings = Settings {
             server,
             trusted,
+            fingerprint,
             host_id: None,
             earlier_host_ids: Vec::new(),
         };

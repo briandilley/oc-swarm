@@ -1,0 +1,365 @@
+//! A server that other computers reach, with a certificate that it made itself.
+
+mod support;
+
+use std::{fs, path::PathBuf};
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use reqwest::{Client, redirect::Policy, tls::TlsInfo};
+use serde_json::Value;
+use support::{
+    Server, TestDatabase,
+    browser::{Browser, PASSWORD, choice, done, setup_path},
+    command,
+    worker::{TestHost, add_host, create_code},
+};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    process::Command,
+};
+
+const NAMES: &str = "localhost,home-server.local,127.0.0.1,192.168.1.20";
+
+/// What someone keeps to run a server: its database, and its certificate's key.
+struct Installation {
+    database: TestDatabase,
+    files: TempDir,
+}
+
+impl Installation {
+    async fn new() -> Self {
+        let new = Self {
+            database: TestDatabase::new().await,
+            files: tempfile::tempdir().unwrap(),
+        };
+        new.replace_key("a1");
+        new
+    }
+
+    fn key(&self) -> PathBuf {
+        self.files.path().join("certificate-key")
+    }
+
+    /// As if someone else ran the server from then on.
+    fn replace_key(&self, byte: &str) {
+        fs::write(self.key(), byte.repeat(32)).unwrap();
+    }
+
+    fn command(&self, names: &str, listen: &str) -> Command {
+        let mut command = command(&self.database.url());
+        command
+            .env("SWARM_LISTEN", listen)
+            .env("SWARM_URL", "https://192.168.1.20:8080")
+            .env("SWARM_CERTIFICATE_NAMES", names)
+            .env("SWARM_CERTIFICATE_KEY_FILE", self.key());
+        command
+    }
+
+    async fn start(&self, names: &str, listen: &str) -> Server {
+        started(self.command(names, listen)).await
+    }
+}
+
+async fn started(command: Command) -> Server {
+    let mut server = Server::run(command).await;
+    server.wait_for_line("database is ready").await;
+    server.url = server.url.replace("http://127.0.0.1", "https://localhost");
+    server
+}
+
+fn port(server: &Server) -> &str {
+    server.url.rsplit(':').next().unwrap()
+}
+
+/// A person who went on after their browser's warning.
+fn browser(server: &Server) -> Browser {
+    let client = Client::builder()
+        .cookie_store(true)
+        .redirect(Policy::none())
+        .tls_danger_accept_invalid_certs(true)
+        .tls_info(true)
+        .build()
+        .unwrap();
+    Browser {
+        client,
+        url: server.url.clone(),
+    }
+}
+
+async fn set_up(server: &Server) -> Browser {
+    let alex = browser(server);
+    let path = setup_path(server).await;
+    done(alex.post(&path, choice("alex", PASSWORD)).await).await;
+    alex
+}
+
+/// The certificate that a client gets who looks for this name or address.
+async fn certificate(server: &Server, name: &str) -> Vec<u8> {
+    let url = format!("https://{name}:{}/live", port(server));
+    let answer = browser(server).client.get(url).send().await.unwrap();
+    let info: &TlsInfo = answer.extensions().get().unwrap();
+    info.peer_certificate().unwrap().to_vec()
+}
+
+/// Whether another program that trusts only this certificate accepts the server.
+async fn trusts(server: &Server, certificate: &[u8], name: &str) -> bool {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let text = BASE64_STANDARD.encode(certificate);
+    let lines: Vec<_> = text.as_bytes().chunks(64).collect();
+    let lines = String::from_utf8(lines.join(&b'\n')).unwrap();
+    let pem = format!("-----BEGIN CERTIFICATE-----\n{lines}\n-----END CERTIFICATE-----\n");
+    fs::write(file.path(), pem).unwrap();
+    let port = port(server);
+    let curl = Command::new("curl")
+        .args(["-sS", "--noproxy", "*", "--cacert"])
+        .arg(file.path())
+        .args(["--connect-to", &format!("::127.0.0.1:{port}")])
+        .arg(format!("https://{name}:{port}/live"))
+        .output();
+    curl.await.unwrap().status.success()
+}
+
+async fn fingerprint_of(server: &Server) -> String {
+    let status = browser(server).json("/status").await;
+    status["fingerprint"].as_str().unwrap().to_owned()
+}
+
+fn text(output: &std::process::Output) -> String {
+    String::from_utf8([&*output.stdout, &*output.stderr].concat()).unwrap()
+}
+
+#[tokio::test]
+async fn makes_a_certificate_that_stays_the_same() {
+    let home = Installation::new().await;
+    let server = home.start(NAMES, "127.0.0.1:0").await;
+    let by_name = certificate(&server, "localhost").await;
+    let by_address = certificate(&server, "127.0.0.1").await;
+    for (trusted, name, works) in [
+        (&by_name, "localhost", true),
+        (&by_name, "home-server.local", true),
+        (&by_name, "other.local", false),
+        (&by_address, "127.0.0.1", true),
+        (&by_address, "192.168.1.20", true),
+        (&by_address, "192.168.1.21", false),
+    ] {
+        assert_eq!(trusts(&server, trusted, name).await, works, "{name}");
+    }
+    let known = fingerprint_of(&server).await;
+    server.stop().await;
+
+    // Another address, after a restart.
+    let moved = NAMES.replace(".20", ".21");
+    let server = home.start(&moved, "127.0.0.1:0").await;
+    assert_eq!(fingerprint_of(&server).await, known);
+    assert_eq!(certificate(&server, "localhost").await, by_name);
+    let new = certificate(&server, "127.0.0.1").await;
+    assert_ne!(new, by_address);
+    assert!(trusts(&server, &new, "192.168.1.21").await);
+    server.stop().await;
+
+    let server = home.start(NAMES, "127.0.0.1:0").await;
+    assert_eq!(certificate(&server, "127.0.0.1").await, by_address);
+    server.stop().await;
+
+    home.replace_key("b2");
+    let server = home.start(NAMES, "127.0.0.1:0").await;
+    assert_ne!(fingerprint_of(&server).await, known);
+}
+
+#[tokio::test]
+async fn hosts_join_with_the_shown_command_and_accept_no_other_server() {
+    let home = Installation::new().await;
+    let server = home.start(NAMES, "127.0.0.1:0").await;
+    let listen = format!("127.0.0.1:{}", port(&server));
+    let alex = set_up(&server).await;
+    let page = add_host(&alex, "Studio").await;
+    let shown = done(alex.post(&format!("{page}/code"), Value::Null).await).await;
+    let words = shown["command"].as_str().unwrap();
+    let known = fingerprint_of(&server).await;
+    let whole = format!("swarm-worker join https://192.168.1.20:8080 --fingerprint {known}");
+    assert_eq!(words, whole);
+    let code = shown["code"].as_str().unwrap();
+
+    let host = TestHost::new();
+    let output = host.join(&server.url, code, &[]).await;
+    assert!(text(&output).contains("Run the whole command"));
+    let other = "0".repeat(64);
+    let output = host
+        .join(&server.url, code, &["--fingerprint", &other])
+        .await;
+    assert!(!output.status.success());
+    assert!(text(&output).contains("another server answers there"));
+    let output = host
+        .join(&server.url, code, &["--fingerprint", "12:34"])
+        .await;
+    assert!(text(&output).contains("copy the whole fingerprint"));
+    // The code still works, because the host never sent it.
+    let output = host
+        .join(&server.url, code, &["--fingerprint", &known])
+        .await;
+    assert!(output.status.success(), "{}", text(&output));
+    let (_worker, log) = host.run_logged();
+    alex.wait_until_online(&page, true).await;
+    server.stop().await;
+
+    // Someone else has the address, with everything but the key.
+    home.replace_key("b2");
+    let server = home.start(NAMES, &listen).await;
+    log.wait_for_line("another server answers there").await;
+    let other = browser(&server);
+    done(other.sign_in("alex", PASSWORD).await).await;
+    assert_eq!(other.json(&page).await["online"], false);
+    server.stop().await;
+
+    // Names, addresses and certificates may all change if the key doesn't.
+    home.replace_key("a1");
+    let server = home.start("elsewhere.local,10.0.0.7", &listen).await;
+    let alex = browser(&server);
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    alex.wait_until_online(&page, true).await;
+}
+
+/// Sends plain HTTP and returns the whole answer.
+async fn plain(server: &Server, request: &str) -> String {
+    let address = format!("127.0.0.1:{}", port(server));
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+#[tokio::test]
+async fn plain_http_only_leads_to_https() {
+    let home = Installation::new().await;
+    let server = home.start(NAMES, "127.0.0.1:0").await;
+    let known = fingerprint_of(&server).await;
+    let setup = setup_path(&server).await;
+    let chosen = choice("mallory", PASSWORD).to_string();
+    let sizes = format!(
+        "Content-Type: application/json\r\nContent-Length: {}",
+        chosen.len()
+    );
+    let same = format!("Sec-Fetch-Site: same-origin\r\n{sizes}\r\n\r\n{chosen}");
+    let leads_to = |place: &str| {
+        format!(
+            "HTTP/1.1 303 See Other\r\nLocation: {place}\r\nswarm-fingerprint: {known}\r\n\
+             Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    };
+    for host in [
+        "192.168.1.20:8080",
+        "home-server.local:8080",
+        "localhost:8080",
+    ] {
+        for start in [
+            "GET / HTTP/1.1",
+            "GET /ready HTTP/1.1",
+            "GET /api/status HTTP/1.1",
+            "GET /worker HTTP/1.1",
+            "GET /assets/../secrets HTTP/1.1",
+            &format!("GET /api{setup} HTTP/1.1"),
+        ] {
+            let answer = plain(&server, &format!("{start}\r\nHost: {host}\r\n\r\n")).await;
+            assert_eq!(answer, leads_to(&format!("https://{host}/")), "{start}");
+        }
+        for path in [&*setup, "/sign-in", "/device/start"] {
+            let request = format!("POST /api{path} HTTP/1.1\r\nHost: {host}\r\n{same}");
+            let answer = plain(&server, &request).await;
+            assert_eq!(answer, leads_to(&format!("https://{host}/")), "{path}");
+        }
+    }
+    let nowhere = plain(&server, "GET / HTTP/1.0\r\n\r\n").await;
+    assert_eq!(nowhere, leads_to("https://192.168.1.20:8080/"));
+    for table in ["users", "sign_ins", "sign_in_attempts", "device_requests"] {
+        assert_eq!(home.database.count(table).await, "0", "{table}");
+    }
+    // The link still works where it belongs.
+    set_up(&server).await;
+}
+
+#[tokio::test]
+async fn hosts_on_the_same_computer_follow_the_server_to_https() {
+    let home = Installation::new().await;
+    // As before this server made certificates.
+    let before = command(&home.database.url());
+    let mut server = Server::run(before).await;
+    server.wait_for_line("database is ready").await;
+    server.url = server.url.replace("127.0.0.1", "localhost");
+    let listen = format!("127.0.0.1:{}", port(&server));
+    let alex = Browser::new(&server, "");
+    let path = setup_path(&server).await;
+    done(alex.post(&path, choice("alex", PASSWORD)).await).await;
+    let page = add_host(&alex, "This computer").await;
+    let host = TestHost::new();
+    let code = create_code(&alex, &page).await;
+    assert!(host.join(&server.url, &code, &[]).await.status.success());
+    let (mut worker, _) = host.run_logged();
+    alex.wait_until_online(&page, true).await;
+    server.stop().await;
+
+    let server = home.start(NAMES, &listen).await;
+    let alex = browser(&server);
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    alex.wait_until_online(&page, true).await;
+    // It remembers, so from now on nobody can pretend to be the server without its key.
+    let settings = fs::read(host.state.path().join("worker/settings.json")).unwrap();
+    let settings: Value = serde_json::from_slice(&settings).unwrap();
+    assert_eq!(settings["server"], format!("{}/", server.url));
+    assert_eq!(settings["fingerprint"], fingerprint_of(&server).await);
+    worker.kill().await.unwrap();
+
+    // Another host here can join with either address.
+    let page = add_host(&alex, "Again").await;
+    let code = create_code(&alex, &page).await;
+    let again = TestHost::new();
+    let address = server.url.replace("https", "http");
+    assert!(again.join(&address, &code, &[]).await.status.success());
+    let (_worker, _) = again.run_logged();
+    alex.wait_until_online(&page, true).await;
+}
+
+#[tokio::test]
+async fn limited_to_this_computer_it_takes_both() {
+    let home = Installation::new().await;
+    let mut local = home.command(NAMES, "127.0.0.1:0");
+    local.env("SWARM_URL", "http://localhost:8080");
+    let server = started(local).await;
+    let alex = set_up(&server).await;
+    // Whoever connected while the network could reach it stays connected.
+    assert!(alex.is_signed_in().await);
+    let mut here = Browser::new(&server, "");
+    here.url = server.url.replace("https", "http");
+    done(here.sign_in("alex", PASSWORD).await).await;
+    assert!(here.is_signed_in().await);
+    let request = "GET /api/status HTTP/1.1\r\nHost: 192.168.1.20\r\nConnection: close\r\n\r\n";
+    assert!(plain(&server, request).await.starts_with("HTTP/1.1 421"));
+}
+
+#[tokio::test]
+async fn explains_bad_certificate_settings() {
+    let home = Installation::new().await;
+    let fails = async |name: &str, value: Option<&str>, reason: &str| {
+        let mut command = home.command(NAMES, "127.0.0.1:0");
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+        let output = command.output().await.unwrap();
+        assert!(!output.status.success());
+        assert!(text(&output).contains(reason), "{}", text(&output));
+    };
+    const KEY: &str = "SWARM_CERTIFICATE_KEY_FILE";
+    fails(KEY, None, "--certificate-key-file").await;
+    fails(KEY, Some("/nonexistent"), "/nonexistent").await;
+    fails("SWARM_CERTIFICATE_NAMES", Some("a b"), "\"a b\"").await;
+    home.replace_key("zz");
+    fails(
+        "SWARM_URL",
+        Some("https://swarm.example"),
+        "64 hexadecimal digits",
+    )
+    .await;
+}

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    App, Cookies, Problem,
+    Address, App, Cookies, Problem,
     request::{Administrator, Body, Ids},
 };
 use crate::{
@@ -47,6 +47,8 @@ pub fn router() -> Router<App> {
 struct Status {
     /// Whether an administrator exists yet.
     set_up: bool,
+    /// What to recognize this server by, if browsers don't know its certificate.
+    fingerprint: Option<String>,
     user: Option<User>,
 }
 
@@ -58,10 +60,12 @@ struct User {
 
 async fn status(
     State(identity): State<Identity>,
+    State(address): State<Address>,
     signed_in: Result<SignedIn, Problem>,
 ) -> Result<Json<Status>, Problem> {
     Ok(Json(Status {
         set_up: identity.is_set_up().await?,
+        fingerprint: address.fingerprint,
         user: signed_in.ok().map(|signed_in| User {
             username: signed_in.username,
             administrator: signed_in.administrator,
