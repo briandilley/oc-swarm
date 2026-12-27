@@ -22,6 +22,12 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Only a session's owner can read its transcript, or learn that the session exists.
   Administrators can't, not even redacted or audited. Transcripts can contain source
   snippets.
+- Show administrators what each person's agents used, as totals by day, AI service and model:
+  tokens and an estimated cost. So they learn which AI services someone uses, and how much.
+  They never see sessions, how many there are, their titles, repositories, machines, commands or
+  times of day. Show a service under a person's own address only as "Other service". Everyone
+  sees on their own usage page exactly what administrators see about them.
+- Never limit anyone by these numbers, because they come from people's own agent daemons.
 - Administrators cannot start, resume, or retry work as another user, use another
   user's AI or Git connections, or reveal stored credentials through the application.
   The deployment trusts host administrators with root access.
