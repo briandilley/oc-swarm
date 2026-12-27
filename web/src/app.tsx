@@ -20,6 +20,7 @@ import { NotFound, Trouble } from "./parts"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
 import { ConnectDevice } from "./pages/device"
+import { FilesPage } from "./pages/files"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
@@ -50,6 +51,7 @@ export function App() {
         <Route path="/" element={<Machines administrator={user.administrator} />} />
         <Route path="/machines/:id" element={<MachinePage />} />
         <Route path="/sandboxes/:id" element={<SandboxPage />} />
+        <Route path="/sandboxes/:id/files" element={<FilesPage />} />
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/sessions/new" element={<NewSession />} />
         <Route path="/sessions/:id" element={<SessionPage />} />

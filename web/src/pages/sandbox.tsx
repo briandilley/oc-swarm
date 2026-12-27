@@ -15,10 +15,11 @@ import {
   TextInput,
 } from "@mantine/core"
 import { type ReactNode, useEffect, useRef, useState } from "react"
-import { useNavigate, useParams } from "react-router"
+import { Link, useNavigate, useParams } from "react-router"
 
 import { type Machine, type NetworkSettings, request, type Sandbox, useApi, useChange } from "../api"
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
+import { filesPage } from "../files"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
 
@@ -47,6 +48,9 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
       action={
         sandbox.state !== "deleting" && (
           <Group gap="xs">
+            <Button size="xs" variant="default" component={Link} to={filesPage(sandbox.id)}>
+              Files
+            </Button>
             <RunButton sandbox={sandbox} machine={machine} />
             {sandbox.personal && machine && (
               <ResetButton sandbox={sandbox} machine={machine} done={(id) => navigate(`/sandboxes/${id}`)} />

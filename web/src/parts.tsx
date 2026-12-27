@@ -48,7 +48,7 @@ export function Page(props: {
             </Breadcrumbs>
           )}
           <Group justify="space-between" align="center">
-            <Title order={1} size="h2">
+            <Title order={1} size="h2" style={{ overflowWrap: "anywhere" }}>
               {props.title}
             </Title>
             {props.action}
@@ -202,6 +202,12 @@ export const bytes = (amount: number) => {
   const gigabytes = amount / 1024 ** 3
   const [value, unit] = gigabytes >= 1000 ? [gigabytes / 1024, "TB"] : [gigabytes, "GB"]
   return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`
+}
+
+/** The same for files, which can be small. */
+export const size = (amount: number) => {
+  if (amount < 1024) return amount === 1 ? "1 byte" : `${amount} bytes`
+  return amount < 1024 ** 2 ? `${Math.round(amount / 1024)} KB` : bytes(amount)
 }
 
 /** How full something is. Stands out when little is left. */

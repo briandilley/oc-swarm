@@ -35,6 +35,7 @@ import {
 import { missed } from "../../../plugin/src/conversation"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
+import { filesPage } from "../files"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
@@ -491,7 +492,21 @@ function Talk({ session }: { session: OpenSession }) {
       action={
         <Group gap="xs">
           <SessionState session={session} />
-          {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && <ChangesButton session={session} />}
+          {!session.endedBecause && !["cloning", "notCloned"].includes(session.state) && (
+            <>
+              {session.sandboxId && (
+                <Button
+                  size="xs"
+                  variant="default"
+                  component={Link}
+                  to={filesPage(session.sandboxId, session.folder, session.id)}
+                >
+                  Files
+                </Button>
+              )}
+              <ChangesButton session={session} />
+            </>
+          )}
           <DeleteButton session={session} />
         </Group>
       }

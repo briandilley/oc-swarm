@@ -1,12 +1,14 @@
-import { Alert, Badge, Box, Button, Drawer, Group, Loader, Stack, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Box, Button, Drawer, Group, Loader, Stack, Text } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import { IconFileDiff, IconFileMinus, IconFilePlus } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
 import { useState } from "react"
+import { Link } from "react-router"
 
 import { instead, KINDS, leftOut, notShown } from "../../../plugin/src/changes"
 import { inLine, visible } from "../../../plugin/src/text"
 import { type ChangedFile, type Changes, request, type Session } from "../api"
+import { filesPage, inFolder } from "../files"
 import { Expandable } from "./session-items"
 
 const LINES_AT_ONCE = 1_000
@@ -49,19 +51,19 @@ export function ChangesButton({ session }: { session: Session }) {
               {compare.error.message}
             </Alert>
           )}
-          {compare.data ? <Files changes={compare.data} /> : compare.isPending && <Loader size="sm" aria-label="Loading" />}
+          {compare.data ? <Files session={session} changes={compare.data} /> : compare.isPending && <Loader size="sm" aria-label="Loading" />}
         </Stack>
       </Drawer>
     </>
   )
 }
 
-function Files({ changes: { files, more, ignored } }: { changes: Changes }) {
+function Files({ session, changes: { files, more, ignored } }: { session: Session; changes: Changes }) {
   return (
     <>
       {files.length === 0 && <Text>Nothing changed.</Text>}
       {files.map((file) => (
-        <FileView key={file.path} file={file} />
+        <FileView key={file.path} session={session} file={file} />
       ))}
       {more > 0 && <Text size="sm">{notShown(more, "Open the sandbox")}</Text>}
       {ignored > 0 && (
@@ -79,7 +81,7 @@ const LOOKS = {
   deleted: { color: "red", icon: IconFileMinus },
 }
 
-function FileView({ file }: { file: ChangedFile }) {
+function FileView({ session, file }: { session: Session; file: ChangedFile }) {
   const { color, icon: Icon } = LOOKS[file.kind]
   return (
     <Expandable
@@ -110,6 +112,14 @@ function FileView({ file }: { file: ChangedFile }) {
     >
       <Text size="xs" c="dimmed" px="sm" pt="xs" style={{ overflowWrap: "anywhere" }}>
         {inLine(file.path)}
+        {file.kind !== "deleted" && session.sandboxId && (
+          <>
+            {" · "}
+            <Anchor component={Link} to={filesPage(session.sandboxId, inFolder(session.folder, file.path), session.id)}>
+              Open file
+            </Anchor>
+          </>
+        )}
       </Text>
       {file.patch ? (
         <Patch patch={file.patch} />

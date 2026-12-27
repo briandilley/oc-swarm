@@ -212,6 +212,8 @@ export type Session = {
   sandboxId: string | null
   /** Whether other sessions work in that too, each in its own folder. */
   sharesSandbox: boolean
+  /** Where it works in there. */
+  folder: string
   aiConnectionId: string | null
   model: string
   /** What it started from, unless that was an empty folder. */

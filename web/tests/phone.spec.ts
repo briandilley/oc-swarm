@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+
 import { devices, expect, test } from "@playwright/test"
 
 import { Swarm } from "./swarm"
@@ -80,6 +82,38 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
     swarm.finishReply()
     await expect(page.getByText("The first half and the second", { exact: true })).toBeVisible()
     await page.screenshot({ path: "test-results/phone-session.png" })
+
+    // Files, both ways.
+    await page.getByRole("link", { name: "Files", exact: true }).click()
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("button", { name: "Upload files" }).tap(),
+    ])
+    const text = "const greeting = 'hello' // from the phone, with more words than fit on one line of it\n"
+    await chooser.setFiles({ name: "a-long-name-without-any-place-to-break-it.ts", mimeType: "text/plain", buffer: Buffer.from(text) })
+    const table = page.getByRole("table", { name: "Files" })
+    await expect(table.getByRole("link")).toHaveText(["a-long-name-without-any-place-to-break-it.ts"])
+    const fits = async () =>
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    await fits()
+    await page.screenshot({ path: "test-results/phone-files.png" })
+    const save = async (press: () => Promise<void>) => {
+      const [download] = await Promise.all([page.waitForEvent("download"), press()])
+      return readFile(await download.path())
+    }
+    await page.getByRole("button", { name: "Download folder" }).tap()
+    await expect(dialog).toContainText("1 file, 87 bytes, as one zip file.")
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: "test-results/phone-download.png" })
+    const zip = await save(() => dialog.getByRole("link", { name: "Download" }).tap())
+    expect(zip.subarray(0, 2).toString()).toBe("PK")
+    await expect(dialog.getByRole("status")).toHaveText("The server has sent all of it.")
+    await dialog.getByRole("button", { name: "Close" }).tap()
+    await table.getByRole("link").tap()
+    await expect(page.getByLabel("Contents")).toContainText("from the phone")
+    await fits()
+    await page.screenshot({ path: "test-results/phone-file.png" })
+    expect((await save(() => page.getByRole("link", { name: "Download" }).tap())).toString()).toBe(text)
   } finally {
     await swarm.stop()
     await context.close()

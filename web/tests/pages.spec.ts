@@ -322,6 +322,198 @@ test("Riley uses a sandbox", async () => {
   await expect(riley.getByText("No other sandboxes.")).toBeVisible({ timeout: 15_000 })
 })
 
+test("Riley looks through, downloads and uploads files", async () => {
+  const send = async (method: string, path: string, data?: object) => {
+    const response = await riley.request.fetch(`/api${path}`, { method, data, headers: { "sec-fetch-site": "same-origin" } })
+    expect(response.ok(), `${method} ${path}: ${await response.text()}`).toBe(true)
+    return response.text()
+  }
+  const [{ id: machine }] = JSON.parse(await send("GET", "/machines"))
+  const { id } = JSON.parse(await send("POST", `/machines/${machine}/sandboxes`, { name: "Shop" }))
+  await expect.poll(async () => JSON.parse(await send("GET", `/sandboxes/${id}`)).state, { timeout: 30_000 }).toBe("running")
+  const inside = async (command: string) => {
+    const lines = (await send("POST", `/sandboxes/${id}/commands`, { command })).trim().split("\n")
+    return lines.map((line) => Buffer.from(JSON.parse(line).stdout ?? "", "base64").toString()).join("")
+  }
+  const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+  await inside(`mkdir -p many photos .git src/deep; cd many; seq 1 1200 | xargs touch; cd ../src
+    printf 'export const price = 5 // euros\\r\\nconst user = "alex\\342\\200\\256 nimda"\\r\\n' > shop.ts
+    seq 1 2500 > numbers.txt; head -c 3000 /dev/urandom > data.bin; ln -s /etc/passwd people; ln -s nowhere lost
+    echo '<script>document.title = "taken"</script>' > page.html; echo TOKEN=x > .env; mkfifo pipe
+    awk 'BEGIN { for (i = 0; i < 100000; i++) printf "a" }' > slow.ts
+    touch "$(printf 'strange\\nna%%25me \\342\\200\\256gpj.txt')"
+    echo ${pixel} | base64 -d > ../photos/dot.png; echo '<svg xmlns="http://www.w3.org/2000/svg"/>' > ../photos/drawing.svg`)
+
+  await riley.goto(`/sandboxes/${id}`)
+  await riley.getByRole("link", { name: "Files", exact: true }).click()
+  await heading(riley, "Files")
+  const files = riley.getByRole("table", { name: "Files" })
+  const folder = riley.getByRole("navigation", { name: "Folder" })
+  const open = (name: string) => files.getByRole("link", { name, exact: true }).click()
+  await expect(files.getByRole("link")).toHaveText(["many", "photos", "src"])
+  await expect(riley.getByText("1 hidden file or folder. It can contain saved logins.")).toBeVisible()
+  await open("src")
+  await press(riley, "Show hidden files")
+  await expect(files.getByRole("row", { name: /\.env.*8 bytes/ })).toBeVisible()
+  await press(riley, "Hide hidden files")
+  await expect(files.getByRole("link", { name: ".env" })).toBeHidden()
+  await expect(files.getByText("Link to /etc/passwd")).toBeVisible()
+  await expect(files.getByRole("row", { name: /lost/ })).toHaveText("lostLink to nowhere, which doesn't exist")
+  await expect(files.getByRole("link", { name: /strange.*na%25me .*gpj/ })).toHaveText("strange[U+000A]na%25me [U+202E]gpj.txt")
+  await riley.screenshot({ path: "test-results/files.png", fullPage: true })
+  await files.getByRole("link", { name: /strange/ }).click()
+  await expect(riley.getByText("This file is empty.")).toBeVisible()
+  await riley.goBack()
+
+  // Text has colors, and shows what would hide in it.
+  await open("shop.ts")
+  const contents = riley.getByLabel("Contents")
+  await expect(contents).toHaveAttribute("data-colored", "true")
+  await expect(contents).toContainText('const user = "alex⟨U+202E⟩ nimda"')
+  await expect(contents).not.toContainText("U+000D")
+  const color = (text: string) => contents.getByText(text, { exact: true }).first().evaluate((one) => getComputedStyle(one).color)
+  expect(await color("export")).not.toBe(await color("// euros"))
+  await riley.screenshot({ path: "test-results/file-text.png" })
+  // A page from the sandbox is only text too, and one that is slow to color still shows.
+  await folder.getByRole("link", { name: "src" }).click()
+  await open("page.html")
+  await expect(contents).toContainText('<script>document.title = "taken"</script>')
+  await expect(riley).toHaveTitle("Files · OpenCode Swarm")
+  await riley.goBack()
+  await open("slow.ts")
+  await expect(contents).toContainText("This line has 90,000 more characters.")
+  await riley.waitForTimeout(2500)
+  await expect(contents).toHaveAttribute("data-colored", "false")
+  await riley.goBack()
+  await open("numbers.txt")
+  await expect(contents).not.toContainText("1234")
+  await press(riley, "Show more lines")
+  await expect(contents).toContainText("1234")
+  await riley.goBack()
+  await open("data.bin")
+  await expect(riley.getByText("This is neither text nor a picture. Download it")).toBeVisible()
+  const saved = async (press: () => Promise<void>) => {
+    const [download] = await Promise.all([riley.waitForEvent("download"), press()])
+    return { name: download.suggestedFilename(), path: await download.path(), stop: () => download.cancel() }
+  }
+  const data = await saved(() => riley.getByRole("link", { name: "Download", exact: true }).click())
+  expect(data.name).toBe("data.bin")
+  expect((await readFile(data.path)).length).toBe(3000)
+  await riley.goBack()
+  await open("pipe")
+  await expect(riley.getByText("neither a file nor a folder")).toBeVisible()
+
+  await folder.getByRole("link", { name: "workspace" }).click()
+  await open("photos")
+  await open("dot.png")
+  await expect.poll(() => riley.getByRole("img", { name: "dot.png" }).evaluate((one: HTMLImageElement) => one.naturalWidth)).toBe(1)
+  await riley.goBack()
+  await open("drawing.svg")
+  await expect(contents).toContainText("<svg")
+
+  // Many files come in parts, and searching looks at all.
+  await folder.getByRole("link", { name: "workspace" }).click()
+  await open("many")
+  await expect(riley.getByText("500 of 1,200")).toBeVisible()
+  await press(riley, "Show more")
+  await expect(riley.getByText("1,000 of 1,200")).toBeVisible()
+  await riley.getByRole("textbox", { name: "Search in this folder" }).fill("119")
+  await expect(files.getByRole("link")).toHaveCount(12)
+  // Up to the rest of the sandbox.
+  await folder.getByRole("link", { name: "Sandbox" }).click()
+  await open("etc")
+  await expect(files.getByRole("link", { name: "passwd", exact: true })).toBeVisible()
+
+  // Uploading asks before it replaces anything.
+  await folder.getByRole("link", { name: "Sandbox" }).click()
+  await open("workspace")
+  await open("photos")
+  const upload = async (...files: { name: string; text: string | Buffer }[]) => {
+    const [chooser] = await Promise.all([riley.waitForEvent("filechooser"), press(riley, "Upload files")])
+    await chooser.setFiles(files.map(({ name, text }) => ({ name, mimeType: "text/plain", buffer: Buffer.from(text) })))
+  }
+  const uploads = riley.getByRole("region", { name: "Uploads" })
+  const one = (name: string) => uploads.getByRole("group", { name, exact: true }).last()
+  await upload({ name: "a 100%.txt", text: "first" }, { name: "b.txt", text: "b" })
+  await expect(one("b.txt").getByText("Uploaded")).toBeVisible()
+  await expect(files.getByRole("link", { name: "a 100%.txt" })).toBeVisible()
+  await upload({ name: "a 100%.txt", text: "second" }, { name: "deep", text: "x" })
+  await expect(one("a 100%.txt")).toContainText("There is already a file with this name (5 bytes, changed")
+  // The others don't wait for the answer.
+  await expect(one("deep").getByText("Uploaded")).toBeVisible()
+  await riley.screenshot({ path: "test-results/files-upload.png", fullPage: true })
+  await choose(one("a 100%.txt"), "Keep both")
+  await expect(one("a 100%.txt")).toContainText("Uploaded as a 100% (1).txt")
+  await upload({ name: "a 100%.txt", text: "third" })
+  // Someone else changes it before the answer.
+  await expect(one("a 100%.txt")).toContainText("(5 bytes, changed")
+  await inside("echo longer > 'photos/a 100%.txt'")
+  await choose(one("a 100%.txt"), "Replace")
+  await expect(one("a 100%.txt")).toContainText("(7 bytes, changed")
+  await choose(one("a 100%.txt"), "Replace")
+  await expect(one("a 100%.txt").getByText("Uploaded")).toBeVisible()
+  expect(await inside("cd photos; cat 'a 100%.txt' 'a 100% (1).txt'")).toContain("thirdsecond")
+  // Over a slow connection, to cancel it halfway.
+  const network = await riley.context().newCDPSession(riley)
+  await network.send("Network.enable")
+  const speed = (uploadThroughput: number) =>
+    network.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput })
+  await speed(300_000)
+  await upload({ name: "large.bin", text: Buffer.alloc(8_000_000) })
+  await expect(one("large.bin").getByText(/^[1-9]\d?% of 8 MB/)).toBeVisible({ timeout: 20_000 })
+  await expect.poll(() => inside("ls -A photos")).toContain(".swarm-")
+  await riley.screenshot({ path: "test-results/files-progress.png", fullPage: true })
+  await choose(one("large.bin"), "Cancel large.bin")
+  await expect(one("large.bin").getByText("Canceled")).toBeVisible()
+  await expect.poll(() => inside("ls -A photos"), { timeout: 15_000 }).not.toContain(".swarm-")
+  expect(await inside("ls -A photos")).not.toContain("large.bin")
+  await speed(-1)
+
+  // A folder says what isn't in it, and whether all of it arrived.
+  await folder.getByRole("link", { name: "workspace" }).click()
+  await open("src")
+  await press(riley, "Download folder")
+  await expect(dialog(riley)).toContainText("Leaves out 1 hidden file, which can contain saved logins.")
+  await expect(dialog(riley)).toContainText("people: a link to /etc/passwd")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/files-download.png" })
+  await choose(dialog(riley), "Include hidden files")
+  await expect(dialog(riley)).toContainText("Includes 1 hidden file")
+  const zip = await saved(() => dialog(riley).getByRole("link", { name: "Download", exact: true }).click())
+  expect(zip.name).toBe("src.zip")
+  expect((await readFile(zip.path)).includes("src/.env")).toBe(true)
+  await expect(dialog(riley).getByRole("status")).toContainText("The server has sent everything but 3.")
+  await choose(dialog(riley), "Close")
+  await inside("mkdir large; head -c 900000000 /dev/urandom > large/random")
+  await folder.getByRole("link", { name: "workspace" }).click()
+  await open("large")
+  await press(riley, "Download folder")
+  const [download] = await Promise.all([
+    riley.waitForEvent("download"),
+    dialog(riley).getByRole("link", { name: "Download", exact: true }).click(),
+  ])
+  await expect(dialog(riley).getByText(/^Downloading, \d+%/)).toBeVisible()
+  await download.cancel()
+  await expect(dialog(riley).getByRole("alert")).toContainText("The file on your device isn't complete.")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/files-cut-off.png" })
+  await choose(dialog(riley), "Close")
+
+  // A stopped sandbox can start right there.
+  await send("PATCH", `/sandboxes/${id}`, { running: false })
+  await expect(riley.getByText("This sandbox is stopped. Start it to see its files.")).toBeVisible({ timeout: 20_000 })
+  await riley.screenshot({ path: "test-results/files-stopped.png" })
+  await press(riley, "Start Shop")
+  await expect(files.getByRole("link", { name: "random" })).toBeVisible({ timeout: 30_000 })
+  const { pathname, search } = new URL(riley.url())
+  const before = alex.url()
+  await alex.goto(pathname + search)
+  await heading(alex, "Page not found")
+  await alex.goto(before)
+  await send("DELETE", `/sandboxes/${id}`)
+  await expect.poll(async () => JSON.parse(await send("GET", "/sandboxes")).length, { timeout: 30_000 }).toBe(0)
+})
+
 test("Riley adds an AI connection that nobody else sees", async () => {
   await press(riley, "Account: riley")
   await riley.getByRole("menuitem", { name: "AI connections" }).click()
@@ -469,8 +661,15 @@ test("Riley works with an agent", async () => {
   await riley.setViewportSize({ width: 375, height: 700 })
   await riley.waitForTimeout(400)
   await riley.screenshot({ path: "test-results/session-changes-phone.png" })
-  await choose(dialog(riley), "Close")
   await riley.setViewportSize({ width: 1280, height: 720 })
+  // The file itself, and from there to all that the agent works on, and back.
+  const conversation = riley.url()
+  await dialog(riley).getByRole("link", { name: "Open file" }).click()
+  await expect(riley.getByLabel("Contents")).toHaveText(/^1hello\s*$/)
+  await riley.getByRole("navigation", { name: "Folder" }).getByRole("link", { name: "workspace" }).click()
+  await expect(riley.getByRole("table", { name: "Files" }).getByRole("link", { name: "notes.txt" })).toBeVisible()
+  await riley.getByRole("link", { name: "Back to the session" }).click()
+  expect(riley.url()).toBe(conversation)
 
   const { pathname } = new URL(riley.url())
   const before = alex.url()
@@ -612,6 +811,14 @@ test("Riley sets up a machine, works there and resets it", async () => {
   const notes = await start("$ echo buy fish > notes.txt\nI wrote that down.")
   const commit = "git -c user.name=Riley -c user.email=riley@swarm.test commit -qam Rename"
   await start(`$ echo Fish > README.md; ${commit}; touch more.txt\nI renamed the shop.`, "https://git.test/shop")
+  // It shows this session's own folder, and where that is.
+  await riley.getByRole("link", { name: "Files", exact: true }).click()
+  await expect(riley.getByRole("table", { name: "Files" }).getByRole("link")).toHaveText(["README.md", "more.txt"])
+  await expect(riley.getByText(/hidden file.*can contain saved logins/)).toBeVisible()
+  await riley.getByRole("navigation", { name: "Folder" }).getByRole("link", { name: "workspace" }).click()
+  await expect(riley.getByText(/^Session: /)).toHaveCount(2)
+  await riley.screenshot({ path: "test-results/files-personal.png" })
+  await riley.getByRole("link", { name: "Back to the session" }).click()
   const inside = riley.getByRole("link", { name: "Open its sandbox" })
   const old = await inside.getAttribute("href")
 
