@@ -358,3 +358,7 @@ with `./deploy/start`, then run `npm install` and `npm run dev` there, and use C
 OpenCode Swarm is an independent project. The existing
 [`opencode-swarm` npm package](https://www.npmjs.com/package/opencode-swarm)
 belongs to a different project.
+
+## License
+
+OpenCode Swarm has the [MIT license](LICENSE).
