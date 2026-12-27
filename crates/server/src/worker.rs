@@ -286,8 +286,10 @@ impl News {
     fn place(&self) -> usize {
         match self {
             Self::Heartbeat(_) => 0,
-            Self::Reports(_) => 1,
-            Self::Look => 2,
+            // Before the next report, or a busy host could put it off forever. Agents hear this way
+            // that they have to stop.
+            Self::Look => 1,
+            Self::Reports(_) => 2,
             Self::Backends(_) => 3,
             Self::Claude(_) => 4,
         }
