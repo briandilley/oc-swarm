@@ -23,7 +23,8 @@ use std::{
 
 use rustix::{
     io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd},
-    process::{Pid, Signal, kill_process},
+    process::{Pid, Signal, kill_process, setpriority_process},
+    thread::{sched_getaffinity, sched_setaffinity},
 };
 use support::layers;
 use swarm_worker::qemu::Setup;
@@ -152,7 +153,7 @@ fn results(output: &[u8]) -> BTreeMap<String, String> {
     found
 }
 
-const ROUTES: usize = 16;
+const ROUTES: usize = 18;
 /// Too high a number to be anything else.
 const FORGOTTEN: i32 = 500;
 
@@ -255,6 +256,12 @@ fn taken_over() {
             Pid::from_raw(process).unwrap(),
             Signal::WINCH,
         )?)
+    });
+    let other = Pid::from_raw(process);
+    attempt("priority", &|| Ok(setpriority_process(other, 5)?));
+    attempt("processors", &|| {
+        let own = sched_getaffinity(None)?;
+        Ok(sched_setaffinity(other, &own)?)
     });
     attempt("process", &|| {
         fs::read(format!("/proc/{process}/environ"))?;

@@ -272,6 +272,14 @@ mod linux {
         libc::SYS_process_madvise,
         libc::SYS_process_mrelease,
         libc::SYS_kcmp,
+        // Which process goes first, and on which processors. QEMU has an option of its own
+        // to go without these.
+        libc::SYS_setpriority,
+        libc::SYS_sched_setscheduler,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setattr,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_ioprio_set,
         libc::SYS_shmget,
         libc::SYS_shmat,
         libc::SYS_shmctl,

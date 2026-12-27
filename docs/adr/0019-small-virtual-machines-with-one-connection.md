@@ -56,7 +56,7 @@ without the others:
 
 | Layer | Where it works | What it closes |
 | --- | --- | --- |
-| A filter for system calls | On every Linux, also without root | New connections of every kind, signals, other processes and their memory |
+| A filter for system calls | On every Linux, also without root | New connections of every kind, signals, other processes, their memory and their priority |
 | Landlock's rules | From Linux 5.13 on, if it is turned on | Files. Newer versions add TCP (6.7), signals and abstract sockets (6.12), Unix sockets (7.1) and UDP (7.2) |
 | Namespaces | If the worker is root, or the host allows user namespaces | Everything above, because the host's files, networks and processes don't exist there |
 
