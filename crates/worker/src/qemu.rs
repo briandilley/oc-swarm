@@ -21,6 +21,7 @@ pub use confine::Layers;
 use rustix::process::getuid;
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
+    NO_PROXY,
     streams::{self, CantOpen},
     v1::{NetworkKind, Run},
 };
@@ -28,9 +29,12 @@ use tokio::process::Command;
 use virtual_machine::{BOOT, Disk, Space, UNSAVED, VirtualMachine, is_in_use, wait_until_ended};
 pub use virtual_machine::{ForTests, Setup, check, enter, keep};
 
-use crate::backend::{
-    About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Programs,
-    Readiness, Spec, proxy_variables,
+use crate::{
+    backend::{
+        About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Programs,
+        Readiness, Spec, proxy_variables,
+    },
+    outside::Outside,
 };
 
 const KVM: &str = "/dev/kvm";
@@ -65,6 +69,7 @@ pub struct Qemu {
     programs: Programs,
     running: Mutex<HashMap<String, Arc<VirtualMachine>>>,
     pub for_tests: ForTests,
+    outside: Arc<Outside>,
 }
 
 /// What a sandbox was made with.
@@ -77,8 +82,15 @@ struct Made {
 }
 
 impl Qemu {
-    /// Only ever touches sandboxes it made for this host.
-    pub fn new(folder: PathBuf, host: &str, worker: PathBuf, helpers: Vec<PathBuf>) -> Self {
+    /// Only ever touches sandboxes it made for this host. Those with the normal network
+    /// connect through `outside`.
+    pub fn new(
+        folder: PathBuf,
+        host: &str,
+        worker: PathBuf,
+        helpers: Vec<PathBuf>,
+        outside: Arc<Outside>,
+    ) -> Self {
         let qemu = Self {
             folder,
             host: host.into(),
@@ -86,6 +98,7 @@ impl Qemu {
             programs: Programs(helpers),
             running: Mutex::default(),
             for_tests: ForTests::from_environment(),
+            outside,
         };
         if let Err(error) = qemu.finish_removing() {
             tracing::warn!(%error, "can't remove what is left of old sandboxes");
@@ -172,7 +185,7 @@ impl Qemu {
     }
 
     /// Starts a sandbox's virtual machine, once an earlier one has ended.
-    async fn run(&self, id: &str, folder: &Path) -> Result<(), Failure> {
+    async fn run(&self, id: &str, folder: &Path, network: NetworkKind) -> Result<(), Failure> {
         let made = made(folder)?;
         if available_parallelism()
             .is_ok_and(|most| made.cpu_millis.div_ceil(1000) as usize > most.get())
@@ -194,6 +207,17 @@ impl Qemu {
         if !wait_until_ended(&lock).await {
             return Err(Failure::Explained("This sandbox is still stopping.".into()));
         }
+        let normal = network == NetworkKind::Normal;
+        if normal
+            && !folder.join(image::NETWORK).exists()
+            && !image::add_network(&self.folder, folder)?
+        {
+            return Err(Failure::Explained(
+                "This sandbox's image is too old for the normal network. An administrator can \
+                 change that on the host with: swarm-worker prepare-image"
+                    .into(),
+            ));
+        }
         // It starts either way, and its owner hears about it.
         let lost = folder.join(LOST);
         if folder.join(UNSAVED).exists() {
@@ -209,6 +233,7 @@ impl Qemu {
             kernel: folder.join(image::KERNEL),
             start: start.clone(),
             work: BOOT.into(),
+            network: normal,
             disks: vec![Disk {
                 name: "system".into(),
                 path: folder.join(CHANGES),
@@ -220,7 +245,7 @@ impl Qemu {
             user: user_for(id),
             for_tests: self.for_tests.clone(),
         };
-        let started = VirtualMachine::start(&self.worker, &setup).await;
+        let started = VirtualMachine::start(&self.worker, &setup, self.outside.clone()).await;
         fs::remove_file(start)?;
         self.running().insert(id.into(), Arc::new(started?));
         Ok(())
@@ -254,9 +279,8 @@ impl Backend for Qemu {
             problem: problem.or(missing),
             warning,
             images,
-            normal_network: NormalNetwork::problem(
-                "Virtual machines can't have the normal network yet.",
-            ),
+            normal_network: NormalNetwork::default(),
+            proxy_only_images: image::without_network(&self.folder),
         }
     }
 
@@ -278,7 +302,14 @@ impl Backend for Qemu {
             let folder = self.sandbox(&id)?;
             let made = made(&folder)?;
             let has = |name: &str| folder.join(name).exists();
-            let (condition, lost) = if self.virtual_machine(&id).is_some() {
+            let running = self.virtual_machine(&id);
+            let network = match &running {
+                Some(running) if running.normal_network => NetworkKind::Normal,
+                Some(_) => NetworkKind::Proxy,
+                // Its connections ended along with the worker's side of them.
+                None => NetworkKind::Unspecified,
+            };
+            let (condition, lost) = if running.is_some() {
                 (Condition::Running, has(LOST))
             } else if !has(READY) {
                 (Condition::Incomplete, false)
@@ -292,10 +323,7 @@ impl Backend for Qemu {
                 id,
                 owner: made.owner,
                 machine: made.machine,
-                network: match condition {
-                    Condition::Running => NetworkKind::Proxy,
-                    _ => NetworkKind::Unspecified,
-                },
+                network,
                 condition,
                 problem: lost.then_some(MAY_BE_LOST),
             });
@@ -332,6 +360,9 @@ impl Backend for Qemu {
         for part in [image::KERNEL, image::DRIVERS, image::DISK] {
             fs::hard_link(image.join(part), folder.join(part))?;
         }
+        if image.join(image::NETWORK).exists() {
+            File::create(folder.join(image::NETWORK))?;
+        }
         let made = Command::new(find("qemu-img").context("qemu-img is gone")?)
             .args(["create", "-q", "-f", "qcow2", "-F", "raw"])
             .args(["-b", image::DISK, CHANGES])
@@ -350,12 +381,12 @@ impl Backend for Qemu {
         for changed in [Some(folder.as_path()), folder.parent()] {
             File::open(changed.context("no folder")?)?.sync_all()?;
         }
-        self.run(&sandbox.id, &folder).await?;
+        self.run(&sandbox.id, &folder, sandbox.network).await?;
         first.0 = None;
         Ok(())
     }
 
-    async fn start(&self, id: &str, _: NetworkKind) -> Result<(), Failure> {
+    async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure> {
         let folder = self.existing(id)?;
         if self.virtual_machine(id).is_some() {
             return Ok(());
@@ -363,7 +394,7 @@ impl Backend for Qemu {
         if let Some(problem) = hardware_problem() {
             return Err(Failure::Explained(problem));
         }
-        self.run(id, &folder).await
+        self.run(id, &folder, network).await
     }
 
     async fn stop(&self, id: &str) -> Result<(), Failure> {
@@ -408,13 +439,19 @@ impl Backend for Qemu {
         })?;
         // Its helper came with the virtual machine, so it is always this worker's version.
         let path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-        let environment = proxy_variables()
-            .into_iter()
-            .chain([(HOME.0, HOME.1.into()), ("PATH", path.into())]);
+        let normal = running.normal_network;
+        let mut environment = vec![(HOME.0, HOME.1.into()), ("PATH", path.into())];
+        let mut command = vec!["/.swarm/helper".into(), "serve".into()];
+        if normal {
+            command.push(NO_PROXY.into());
+        } else {
+            environment.extend(proxy_variables());
+        }
         let serve = Run {
-            command: ["/.swarm/helper", "serve"].map(String::from).into(),
+            command,
             folder: "/workspace".into(),
             environment: environment
+                .into_iter()
                 .map(|(name, value)| (name.into(), value))
                 .collect(),
             input: true,

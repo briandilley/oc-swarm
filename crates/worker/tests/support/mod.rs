@@ -22,6 +22,7 @@ use swarm_worker::{
     backend::{Backend, Spec},
     claude::{Claude, Source},
     docker::Docker,
+    outside::Outside,
     qemu::{Layers, Qemu, image},
 };
 use tokio::{process::Command, task::JoinSet, time::timeout};
@@ -129,8 +130,14 @@ impl TestQemu {
     }
 
     pub fn with(host: &str, folder: PathBuf) -> Self {
+        Self::connected(host, folder, Outside::new(0))
+    }
+
+    /// With sandboxes that may have the normal network.
+    pub fn connected(host: &str, folder: PathBuf, outside: Outside) -> Self {
         let worker = env!("CARGO_BIN_EXE_swarm-worker");
-        let backend = Qemu::new(folder.clone(), host, worker.into(), helpers());
+        let outside = Arc::new(outside);
+        let backend = Qemu::new(folder.clone(), host, worker.into(), helpers(), outside);
         Self {
             host: host.into(),
             folder,
@@ -180,7 +187,13 @@ impl TestSandboxes {
         if on_qemu() {
             let qemu = TestQemu::new();
             let worker = env!("CARGO_BIN_EXE_swarm-worker");
-            let backend = Qemu::new(qemu.folder.clone(), &qemu.host, worker.into(), helpers());
+            let backend = Qemu::new(
+                qemu.folder.clone(),
+                &qemu.host,
+                worker.into(),
+                helpers(),
+                Arc::new(Outside::new(0)),
+            );
             Self {
                 name: "qemu",
                 image: image::NAME,

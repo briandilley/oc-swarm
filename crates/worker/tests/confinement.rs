@@ -110,6 +110,7 @@ impl Host {
             kernel: any.clone(),
             start: any,
             work: String::new(),
+            network: false,
             disks: Vec::new(),
             cpu_millis: 1000,
             memory_mb: 128,

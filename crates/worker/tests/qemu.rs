@@ -9,6 +9,7 @@ use std::{
     os::unix::fs::{FileExt, MetadataExt},
     path::Path,
     process::Command,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,6 +17,7 @@ use support::{Helper, IMAGE, PROXY, TestQemu, layers, prepare, spec};
 use swarm_protocol::archive;
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Spec},
+    outside::Outside,
     qemu::{Qemu, image},
 };
 use tempfile::NamedTempFile;
@@ -543,7 +545,13 @@ async fn whoever_takes_over_a_virtual_machine_keeps_to_its_limits_to_the_end() {
     }
     let worker = env!("CARGO_BIN_EXE_swarm-worker").into();
     let programs = vec![programs.path().into()];
-    qemu.backend = Qemu::new(qemu.folder.clone(), &qemu.host, worker, programs);
+    qemu.backend = Qemu::new(
+        qemu.folder.clone(),
+        &qemu.host,
+        worker,
+        programs,
+        Arc::new(Outside::new(0)),
+    );
     let space = FreeSpace::of(&mut qemu);
     qemu.backend.for_tests.disk_speed = Some(50 * MB);
     qemu.backend.for_tests.save_timeout = Some(Duration::from_secs(12));

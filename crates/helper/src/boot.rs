@@ -5,6 +5,7 @@
 use std::{
     ffi::CStr,
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
+    future::pending,
     io::{self, BufRead, BufReader, ErrorKind, Read, Seek, Write},
     os::unix::{
         fs::{PermissionsExt, chown, symlink},
@@ -21,13 +22,12 @@ use rustix::{
     fs::{sync, syncfs},
     io::Errno,
     mount::{MountFlags, mount, mount_move, mount_remount},
-    net::{AddressFamily, RecvFlags, SendFlags, SocketType, netlink::SocketAddrNetlink},
     process::{Resource, Rlimit, Signal, WaitOptions, chroot, setrlimit, wait},
     system::{RebootCommand, init_module, reboot, sethostname},
     thread::set_no_new_privs,
 };
 use swarm_protocol::{
-    GIT_SETTINGS, VM_CONNECTIONS, archive,
+    GIT_SETTINGS, VM_CONNECTIONS, VM_NETWORK_CONNECTIONS, archive,
     streams::{self, End, Stream},
     v1::Run,
 };
@@ -37,7 +37,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-use crate::commands::signal_all;
+use crate::{commands::signal_all, network};
 
 /// Where the disk goes until it becomes the whole system.
 const ROOT: &str = "/root";
@@ -117,14 +117,17 @@ pub fn boot() -> io::Result<()> {
     enter(".")?;
     sethostname(b"sandbox")?;
     turn_on_loopback()?;
-    Err(Command::new(HELPER).arg("virtual-machine").exec())
+    // Linux passes on what the worker wants, after `boot` itself.
+    let wanted = std::env::args_os().skip(2);
+    let mut helper = Command::new(HELPER);
+    Err(helper.arg("virtual-machine").args(wanted).exec())
 }
 
 /// Puts a system on an empty disk, and collects the drivers that `boot` needs. Runs
 /// with Alpine's own files around it, instead of on the host, because what it unpacks
 /// may come from anywhere.
 pub fn fill() -> io::Result<()> {
-    const NEEDED: [&str; 4] = ["virtio_mmio", "virtio_blk", "virtio_balloon", "ext4"];
+    const NEEDED: [&str; 5] = ["virtio_mmio", "virtio_blk", "virtio_balloon", "ext4", "tun"];
     const ALL_DRIVERS: &str = "/all-drivers";
     mount_basics()?;
     let version = fs::read_to_string("/proc/sys/kernel/osrelease")?;
@@ -213,7 +216,7 @@ pub fn fill() -> io::Result<()> {
 }
 
 /// Runs what the worker asks for, until it leaves.
-pub async fn virtual_machine() -> io::Result<()> {
+pub async fn virtual_machine(with_network: bool) -> io::Result<()> {
     // So that nobody inside can become root.
     set_no_new_privs(true)?;
     let most = Some(MOST_PROCESSES);
@@ -223,6 +226,7 @@ pub async fn virtual_machine() -> io::Result<()> {
     };
     setrlimit(Resource::Nproc, limit)?;
     let mut child_ended = signal(SignalKind::child())?;
+    let device = with_network.then(network::create).transpose()?;
     let port = open_port()?;
     // Reads and writes wait on threads of their own, because Linux doesn't reliably say
     // when more has arrived here.
@@ -232,17 +236,24 @@ pub async fn virtual_machine() -> io::Result<()> {
     );
     port.write_all(b"ready\n").await?;
     port.flush().await?;
-    let end = End::Far(VM_CONNECTIONS, 0);
-    let (_, serving) = streams::connect(port, end, async |stream| {
+    let end = End::Far(VM_CONNECTIONS, VM_NETWORK_CONNECTIONS);
+    let (opener, serving) = streams::connect(port, end, async |stream| {
         // Fails if whoever asked has left.
         let _ = run(stream).await;
     });
-    tokio::pin!(serving);
+    let network = async {
+        match device {
+            Some(device) => network::run(device, opener).await,
+            None => pending().await,
+        }
+    };
+    tokio::pin!(serving, network);
     loop {
         while let Ok(Some(_)) = wait(WaitOptions::NOHANG) {}
         tokio::select! {
             _ = child_ended.recv() => {}
             () = &mut serving => break,
+            ended = &mut network => return ended,
         }
     }
     turn_off()
@@ -397,27 +408,6 @@ fn enter(folder: &str) -> io::Result<()> {
 /// Turns on the network that only this virtual machine can see. Linux then also gives it the
 /// address 127.0.0.1.
 fn turn_on_loopback() -> io::Result<()> {
-    const NEW_LINK: u16 = 16;
-    const REQUEST_AND_ACKNOWLEDGE: u16 = 1 | 4;
     const LOOPBACK: u32 = 1;
-    const UP: u32 = 1;
-    let mut message = Vec::new();
-    message.extend(32_u32.to_ne_bytes());
-    message.extend(NEW_LINK.to_ne_bytes());
-    message.extend(REQUEST_AND_ACKNOWLEDGE.to_ne_bytes());
-    // Its number and sender, then the kind of address and of device, which don't matter.
-    message.extend([0; 12]);
-    for field in [LOOPBACK, UP, UP] {
-        message.extend(field.to_ne_bytes());
-    }
-    let socket = rustix::net::socket(AddressFamily::NETLINK, SocketType::RAW, None)?;
-    let kernel = SocketAddrNetlink::new(0, 0);
-    rustix::net::sendto(&socket, &message, SendFlags::empty(), &kernel)?;
-    let mut answer = [0; 128];
-    let (length, _) = rustix::net::recv(&socket, &mut answer[..], RecvFlags::empty())?;
-    // An error number follows the header, or 0.
-    match answer[..length].get(16..20) {
-        Some([0, 0, 0, 0]) => Ok(()),
-        _ => Err(io::Error::other("the loopback network can't be turned on")),
-    }
+    network::turn_on(LOOPBACK, None)
 }

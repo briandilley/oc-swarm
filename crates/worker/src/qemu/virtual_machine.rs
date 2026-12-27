@@ -17,7 +17,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -33,7 +33,7 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
-    VM_CONNECTIONS,
+    VM_CONNECTIONS, VM_NETWORK_CONNECTIONS,
     streams::{self, End, Opener},
 };
 use tokio::{
@@ -44,7 +44,10 @@ use tokio::{
 };
 
 use super::confine::{self, Visible};
-use crate::backend::Activity;
+use crate::{
+    backend::Activity,
+    outside::{Outside, Places},
+};
 
 /// The smallest computer that QEMU can imitate, with even less in it.
 #[cfg(target_arch = "x86_64")]
@@ -99,6 +102,8 @@ pub struct Setup {
     pub start: PathBuf,
     /// What the helper does in there.
     pub work: String,
+    /// Whether it has the normal network.
+    pub network: bool,
     pub disks: Vec<Disk>,
     pub cpu_millis: u32,
     pub memory_mb: u32,
@@ -178,6 +183,7 @@ pub struct Disk {
 /// A virtual machine that answered. Ends when dropped.
 pub struct VirtualMachine {
     pub opener: Opener,
+    pub normal_network: bool,
     process: u32,
     memory_bytes: u64,
     watcher: Mutex<tokio::process::Child>,
@@ -186,7 +192,12 @@ pub struct VirtualMachine {
 
 impl VirtualMachine {
     /// Starts a virtual machine and waits until its helper answers. `program` is the worker.
-    pub async fn start(program: &Path, setup: &Setup) -> anyhow::Result<Self> {
+    /// Connections only go anywhere if it has the normal network.
+    pub async fn start(
+        program: &Path,
+        setup: &Setup,
+        outside: Arc<Outside>,
+    ) -> anyhow::Result<Self> {
         let (ours, theirs) = Pair::pair()?;
         ours.set_nonblocking(true)?;
         let mut ours = UnixStream::from_std(ours)?;
@@ -230,8 +241,17 @@ impl VirtualMachine {
         if answer != "ready" {
             bail!("the virtual machine can't start: {answer}");
         }
-        let end = End::Near(VM_CONNECTIONS, 0);
-        let (opener, connection) = streams::connect(ours, end, streams::refuse);
+        let end = End::Near(VM_CONNECTIONS, VM_NETWORK_CONNECTIONS);
+        let (places, allowed) = (Places::default(), setup.network);
+        let connect = move |stream| {
+            let (outside, places) = (outside.clone(), places.clone());
+            async move {
+                if allowed {
+                    outside.serve(places, stream).await;
+                }
+            }
+        };
+        let (opener, connection) = streams::connect(ours, end, connect);
         work.spawn(async move {
             // Its watcher notices when this closes.
             let _until_then = output;
@@ -239,6 +259,7 @@ impl VirtualMachine {
         });
         Ok(Self {
             opener,
+            normal_network: setup.network,
             process: process.trim().parse().context("no process")?,
             memory_bytes: u64::from(setup.memory_mb) << 20,
             watcher: Mutex::new(watcher),
@@ -584,15 +605,16 @@ impl Passed {
 }
 
 /// The virtual machine has disks, a connection to the worker, and a way to give memory back.
-/// There is no network, screen or anything else that isn't listed here.
+/// There is no network card, screen or anything else that isn't listed here.
 fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> {
     // Looking for a clock that isn't there would take a second. Free memory goes back in
     // pieces of 128 KB, because Linux keeps 32 of them, and normally they are far larger.
-    // It passes on the last word to the helper.
+    // It passes on the last words to the helper.
     let line = format!(
         "quiet panic=-1 reboot=t initcall_blacklist=cmos_init \
-         page_reporting.page_reporting_order=5 {}",
-        setup.work
+         page_reporting.page_reporting_order=5 {}{}",
+        setup.work,
+        if setup.network { " network" } else { "" },
     );
     let mut opened = |path| {
         let number = passed.add(path, false)?;

@@ -29,6 +29,7 @@ use swarm_worker::{
     docker::Docker,
     keeper::{Backends, Keeper, clear_out},
     network::Network,
+    outside::Outside,
     qemu::{self, Qemu, image},
 };
 use tokio::{
@@ -267,14 +268,16 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
     let lock = Lock::new(Record::new(folder.join("last-answer")));
     let usage = Usage::measure();
     // Before connecting, because it stops everything if the host is locked.
-    let network = Network::new(open_files::raise_limit() / 4);
+    let most_connections = open_files::raise_limit() / 4;
+    let network = Network::new(most_connections);
     #[cfg(debug_assertions)]
     let network = stand_ins(network);
     let source = Source::default();
     #[cfg(debug_assertions)]
     let source = source.or_stand_in(std::env::var("SWARM_TEST_CLAUDE").ok());
     let claude = Claude::new(folder.join("claude-code"), source);
-    let backends_of = |host: &str| backends(host, folder);
+    let outside = Arc::new(Outside::new(most_connections));
+    let backends_of = |host: &str| backends(host, folder, &outside);
     let backends = backends_of(host)?;
     let keeper = Arc::new(Keeper::start(
         backends.clone(),
@@ -387,13 +390,19 @@ fn virtual_machines(folder: &Path) -> PathBuf {
     folder.join("qemu")
 }
 
-fn backends(host: &str, folder: &Path) -> anyhow::Result<Backends> {
+fn backends(host: &str, folder: &Path, outside: &Arc<Outside>) -> anyhow::Result<Backends> {
     let guard = Guard::new(folder.into(), host);
     let docker = Docker::new(host, folders()).guarded_by(move || guard.keep());
     let docker: Arc<dyn Backend> = Arc::new(docker);
     // Also where it can't work, because it says why.
     let worker = std::env::current_exe()?;
-    let qemu = Arc::new(Qemu::new(virtual_machines(folder), host, worker, folders()));
+    let qemu = Arc::new(Qemu::new(
+        virtual_machines(folder),
+        host,
+        worker,
+        folders(),
+        outside.clone(),
+    ));
     Ok(HashMap::from([("docker", docker), ("qemu", qemu)]))
 }
 

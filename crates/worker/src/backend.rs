@@ -80,6 +80,8 @@ pub struct Readiness {
     /// The images to choose from. Empty if it downloads whatever it is asked for.
     pub images: Vec<String>,
     pub normal_network: NormalNetwork,
+    /// Those of the images that are too old for the normal network.
+    pub proxy_only_images: Vec<String>,
 }
 
 /// Whether sandboxes can have the normal network on this host.

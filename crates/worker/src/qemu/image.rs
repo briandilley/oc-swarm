@@ -6,6 +6,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -19,12 +20,14 @@ use super::{
     PROCESSOR, create_private, find, hardware_problem, user_for,
     virtual_machine::{Disk, ForTests, Setup, VirtualMachine, wait_until_ended},
 };
-use crate::backend::Programs;
+use crate::{backend::Programs, outside::Outside};
 
 pub const NAME: &str = "alpine-3.25.1";
 pub const KERNEL: &str = "kernel";
 pub const DRIVERS: &str = "drivers";
 pub const DISK: &str = "disk";
+/// Says that the drivers include the one for the normal network. Older images lack it.
+pub const NETWORK: &str = "network";
 
 const SOURCE: &str = "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases";
 const LARGEST: usize = 256 << 20;
@@ -159,6 +162,7 @@ pub async fn prepare(
             kernel: kernel.clone(),
             start,
             work: "fill".into(),
+            network: false,
             disks: vec![
                 disk("drivers", &all_drivers, false),
                 disk("files", &files, false),
@@ -171,7 +175,7 @@ pub async fn prepare(
             for_tests: ForTests::from_environment(),
         };
         // It has finished once it answers.
-        drop(VirtualMachine::start(worker, &setup).await?);
+        drop(VirtualMachine::start(worker, &setup, Arc::new(Outside::new(0))).await?);
         if !wait_until_ended(&lock).await {
             bail!("the virtual machine doesn't end");
         }
@@ -188,6 +192,7 @@ pub async fn prepare(
             File::open(new.join(part))?.sync_all()?;
             fs::rename(new.join(part), done.join(part))?;
         }
+        File::create(done.join(NETWORK))?;
         // Sandboxes have links of their own to the old one's files.
         let place = images.join(name);
         if place.exists() {
@@ -284,6 +289,33 @@ pub fn list(folder: &Path) -> Vec<String> {
     names.retain(|name| super::is_name(name));
     names.sort();
     names
+}
+
+/// The images whose sandboxes can only use the proxy.
+pub fn without_network(folder: &Path) -> Vec<String> {
+    let has = |name: &String| folder.join("images").join(name).join(NETWORK).exists();
+    list(folder).into_iter().filter(|name| !has(name)).collect()
+}
+
+/// Gives a sandbox the drivers of a newer image with exactly the same Linux. Its files stay
+/// as they are. Returns whether there was one.
+pub fn add_network(folder: &Path, sandbox: &Path) -> anyhow::Result<bool> {
+    let kernel = fs::read(sandbox.join(KERNEL))?;
+    for name in list(folder) {
+        let image = folder.join("images").join(name);
+        if !image.join(NETWORK).exists() || fs::read(image.join(KERNEL))? != kernel {
+            continue;
+        }
+        let new = sandbox.join("new-drivers");
+        if new.exists() {
+            fs::remove_file(&new)?;
+        }
+        fs::hard_link(image.join(DRIVERS), &new)?;
+        fs::rename(new, sandbox.join(DRIVERS))?;
+        File::create(sandbox.join(NETWORK))?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Where an image is, if there is one.

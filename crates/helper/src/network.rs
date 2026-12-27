@@ -1,0 +1,660 @@
+//! The normal network of a virtual machine. Programs inside use it like any other. What
+//! they send arrives here instead of at a network card. This makes connections of it, and
+//! the worker makes the real ones, which it may also refuse.
+
+use std::{
+    collections::HashMap,
+    fs,
+    future::{pending, poll_fn},
+    io::{self, ErrorKind},
+    mem,
+    net::{Ipv4Addr, SocketAddrV4},
+    os::fd::AsRawFd,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use rustix::net::{
+    AddressFamily, RecvFlags, SendFlags, SocketType, netlink::SocketAddrNetlink, recv, sendto,
+    socket,
+};
+use smoltcp::{
+    iface::{Config, Interface, PollResult, SocketHandle, SocketSet},
+    phy::{self, ChecksumCapabilities, Device, DeviceCapabilities, Medium, TunTapInterface},
+    socket::tcp::{self, RecvError, State},
+    time::Instant,
+    wire::{
+        HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr,
+        TcpPacket, UdpPacket, UdpRepr,
+    },
+};
+use swarm_protocol::{
+    NAME_SERVER,
+    parts::{LARGEST_PART, pass_on, read_part, write_part},
+    streams::{self, CantOpen, Opener, Stream},
+    v1::{Dial, Dialed},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf, split, unix::AsyncFd},
+    sync::{Notify, mpsc},
+    task::yield_now,
+    time::{sleep, timeout},
+};
+
+const NAME: &str = "net0";
+/// Neither exists on any real network.
+const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+/// The largest there is. So no packet ever has to be split, and few are needed.
+const LARGEST_PACKET: usize = 65_535;
+/// How much each direction of a connection may hold. Memory is only used once it's needed.
+const BUFFER: usize = 128 * 1024;
+/// How many packets to take before others get their turn.
+const AT_ONCE: usize = 32;
+/// How many datagrams may wait. More get lost, as on any network.
+const MOST_WAITING: usize = 64;
+/// How long a program that asked for a connection may take to notice that it has one.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often to ask whether a program that has stopped sending is still there. Linux itself
+/// forgets its connection a minute after it ended.
+const GONE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Makes the network that programs see, and leads everything there that isn't for the
+/// virtual machine itself.
+pub fn create() -> io::Result<TunTapInterface> {
+    let device = TunTapInterface::new(NAME, Medium::Ip)?;
+    // There is no way to the internet with IPv6, so programs shouldn't try.
+    fs::write(format!("/proc/sys/net/ipv6/conf/{NAME}/disable_ipv6"), "1")?;
+    let index = fs::read_to_string(format!("/sys/class/net/{NAME}/ifindex"))?;
+    let index: u32 = index.trim().parse().map_err(io::Error::other)?;
+    turn_on(index, Some(LARGEST_PACKET as u32))?;
+    add_address(index)?;
+    add_route(index)?;
+    fs::write("/etc/resolv.conf", format!("nameserver {NAME_SERVER}\n"))?;
+    // It still has the size from before.
+    let larger = TunTapInterface::from_fd(device.as_raw_fd(), Medium::Ip, LARGEST_PACKET)?;
+    // Now belongs to the other one.
+    mem::forget(device);
+    Ok(larger)
+}
+
+/// Every connection, and who to tell when one changes.
+#[derive(Clone)]
+struct Connections {
+    all: Arc<Mutex<All>>,
+    changed: Arc<Notify>,
+}
+
+struct All {
+    sockets: SocketSet<'static>,
+    /// Those that nobody needs any more, but that may still have something to say.
+    leaving: Vec<SocketHandle>,
+}
+
+impl Connections {
+    fn lock(&self) -> MutexGuard<'_, All> {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Between which addresses datagrams go: the program's, and the other one.
+type Pair = (SocketAddrV4, SocketAddrV4);
+
+/// Works for as long as the virtual machine does.
+pub async fn run(device: TunTapInterface, opener: Opener) -> io::Result<()> {
+    #[expect(
+        deprecated,
+        reason = "the other way is unsafe, for files that close too early. This one never does"
+    )]
+    let mut device = AsyncFd::new(device)?;
+    let now = Instant::now();
+    let mut interface = Interface::new(
+        Config::new(HardwareAddress::Ip),
+        &mut Taken(None, device.get_mut()),
+        now,
+    );
+    // Takes packets for every address.
+    interface.set_any_ip(true);
+    interface.update_ip_addrs(|addresses| {
+        let _ = addresses.push(IpCidr::new(IpAddress::Ipv4(ADDRESS), 32));
+    });
+    let _ = interface.routes_mut().add_default_ipv4_route(ADDRESS);
+    let connections = Connections {
+        all: Arc::new(Mutex::new(All {
+            sockets: SocketSet::new(Vec::new()),
+            leaving: Vec::new(),
+        })),
+        changed: Arc::default(),
+    };
+    let (answers, mut answered) = mpsc::channel::<Vec<u8>>(MOST_WAITING);
+    let mut flows = Flows {
+        all: HashMap::new(),
+        answers,
+        opener: opener.clone(),
+    };
+    let mut first = None;
+    loop {
+        let mut taken = 0;
+        let next = {
+            let mut all = connections.lock();
+            let now = Instant::now();
+            while taken < AT_ONCE
+                && let Some(packet) = first.take().or_else(|| receive(device.get_mut()))
+            {
+                taken += 1;
+                match Arrived::read(&packet) {
+                    Some(Arrived::Datagram(pair, contents)) => flows.pass_on(pair, contents),
+                    Some(Arrived::Connection { from, to, new }) => {
+                        if new && let Some(handle) = all.add(from, to) {
+                            let connections = connections.clone();
+                            let connection = Connection {
+                                connections,
+                                handle,
+                                in_order: false,
+                                silent: false,
+                            };
+                            tokio::spawn(connect(connection, to, opener.clone()));
+                        }
+                        let mut device = Taken(Some(packet), device.get_mut());
+                        interface.poll_ingress_single(now, &mut device, &mut all.sockets);
+                    }
+                    None => {}
+                }
+            }
+            let mut device = Taken(None, device.get_mut());
+            while interface.poll_egress(now, &mut device, &mut all.sockets) != PollResult::None {}
+            all.clean_up();
+            interface.poll_delay(now, &all.sockets)
+        };
+        if taken == AT_ONCE {
+            yield_now().await;
+            continue;
+        }
+        let wait = async {
+            match next {
+                Some(next) => sleep(next.into()).await,
+                None => pending().await,
+            }
+        };
+        tokio::select! {
+            ready = device.readable_mut() => {
+                let mut ready = ready?;
+                first = receive(ready.get_inner_mut());
+                if first.is_none() {
+                    // Doesn't forget a packet that has come since.
+                    ready.clear_ready();
+                }
+            }
+            Some(packet) = answered.recv() => send(device.get_mut(), &packet),
+            () = connections.changed.notified() => {}
+            () = wait => {}
+        }
+    }
+}
+
+fn receive(device: &mut TunTapInterface) -> Option<Vec<u8>> {
+    let (packet, _) = device.receive(Instant::now())?;
+    Some(phy::RxToken::consume(packet, <[u8]>::to_vec))
+}
+
+fn send(device: &mut TunTapInterface, packet: &[u8]) {
+    if let Some(place) = device.transmit(Instant::now()) {
+        phy::TxToken::consume(place, packet.len(), |to| to.copy_from_slice(packet));
+    }
+}
+
+/// Offers one packet that was already taken from a device, and sends with that device.
+struct Taken<'a>(Option<Vec<u8>>, &'a mut TunTapInterface);
+
+struct Packet(Vec<u8>);
+
+impl phy::RxToken for Packet {
+    fn consume<R, F: FnOnce(&[u8]) -> R>(self, read: F) -> R {
+        read(&self.0)
+    }
+}
+
+impl Device for Taken<'_> {
+    type RxToken<'a>
+        = Packet
+    where
+        Self: 'a;
+    type TxToken<'a>
+        = <TunTapInterface as Device>::TxToken<'a>
+    where
+        Self: 'a;
+
+    fn receive(&mut self, now: Instant) -> Option<(Packet, Self::TxToken<'_>)> {
+        let packet = self.0.take()?;
+        Some((Packet(packet), self.1.transmit(now)?))
+    }
+
+    fn transmit(&mut self, now: Instant) -> Option<Self::TxToken<'_>> {
+        self.1.transmit(now)
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        self.1.capabilities()
+    }
+}
+
+/// What a program sent.
+enum Arrived<'a> {
+    Datagram(Pair, &'a [u8]),
+    Connection {
+        from: SocketAddrV4,
+        to: SocketAddrV4,
+        /// Whether it asks for a new one.
+        new: bool,
+    },
+}
+
+impl<'a> Arrived<'a> {
+    /// Returns nothing for anything else, such as a ping.
+    fn read(packet: &'a [u8]) -> Option<Self> {
+        let packet = Ipv4Packet::new_checked(packet).ok()?;
+        if packet.more_frags() || packet.frag_offset() != 0 {
+            return None;
+        }
+        let (from, to) = (packet.src_addr(), packet.dst_addr());
+        match packet.next_header() {
+            IpProtocol::Udp => {
+                let datagram = UdpPacket::new_checked(packet.payload()).ok()?;
+                let pair = (
+                    SocketAddrV4::new(from, datagram.src_port()),
+                    SocketAddrV4::new(to, datagram.dst_port()),
+                );
+                Some(Self::Datagram(pair, datagram.payload()))
+            }
+            IpProtocol::Tcp => {
+                let part = TcpPacket::new_checked(packet.payload()).ok()?;
+                Some(Self::Connection {
+                    from: SocketAddrV4::new(from, part.src_port()),
+                    to: SocketAddrV4::new(to, part.dst_port()),
+                    new: part.syn() && !part.ack(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Everyone who exchanges datagrams.
+struct Flows {
+    all: HashMap<Pair, mpsc::Sender<Vec<u8>>>,
+    /// Whole packets for the programs here.
+    answers: mpsc::Sender<Vec<u8>>,
+    opener: Opener,
+}
+
+impl Flows {
+    fn pass_on(&mut self, pair: Pair, contents: &[u8]) {
+        // Would mean the end.
+        if contents.is_empty() {
+            return;
+        }
+        if self.all.get(&pair).is_none_or(mpsc::Sender::is_closed) {
+            self.all.retain(|_, flow| !flow.is_closed());
+            let (flow, waiting) = mpsc::channel(MOST_WAITING);
+            let (opener, answers) = (self.opener.clone(), self.answers.clone());
+            tokio::spawn(async move {
+                // Whoever sent it only notices that no answer comes.
+                let _ = exchange(pair, waiting, answers, opener).await;
+            });
+            self.all.insert(pair, flow);
+        }
+        let _ = self.all[&pair].try_send(contents.into());
+    }
+}
+
+/// Passes datagrams on until the worker ends it, because none came for a while.
+async fn exchange(
+    (program, other): Pair,
+    mut waiting: mpsc::Receiver<Vec<u8>>,
+    answers: mpsc::Sender<Vec<u8>>,
+    opener: Opener,
+) -> io::Result<()> {
+    let (mut from, mut to) = split(dial(&opener, other, true).await?);
+    let leaving = async {
+        let mut part = vec![0; 2 + LARGEST_PART];
+        while let Some(datagram) = waiting.recv().await {
+            part[2..2 + datagram.len()].copy_from_slice(&datagram);
+            write_part(&mut to, &mut part, datagram.len()).await?;
+        }
+        Ok(())
+    };
+    let arriving = async {
+        let mut part = vec![0; LARGEST_PART];
+        loop {
+            let length = read_part(&mut from, &mut part).await?;
+            if length == 0 {
+                return Ok(());
+            }
+            if let Some(packet) = answer(other, program, &part[..length]) {
+                let _ = answers.send(packet).await;
+            }
+        }
+    };
+    tokio::select! {
+        ended = leaving => ended,
+        ended = arriving => ended,
+    }
+}
+
+/// Returns nothing if it is too large for a packet.
+fn answer(from: SocketAddrV4, to: SocketAddrV4, contents: &[u8]) -> Option<Vec<u8>> {
+    let datagram = UdpRepr {
+        src_port: from.port(),
+        dst_port: to.port(),
+    };
+    let length = datagram.header_len() + contents.len();
+    let around = Ipv4Repr {
+        src_addr: *from.ip(),
+        dst_addr: *to.ip(),
+        next_header: IpProtocol::Udp,
+        payload_len: length,
+        hop_limit: 64,
+    };
+    if around.buffer_len() + length > LARGEST_PACKET {
+        return None;
+    }
+    let checks = ChecksumCapabilities::default();
+    let mut packet = vec![0; around.buffer_len() + length];
+    around.emit(&mut Ipv4Packet::new_unchecked(&mut packet), &checks);
+    datagram.emit(
+        &mut UdpPacket::new_unchecked(&mut packet[around.buffer_len()..]),
+        &IpAddress::Ipv4(*from.ip()),
+        &IpAddress::Ipv4(*to.ip()),
+        contents.len(),
+        |to| to.copy_from_slice(contents),
+        &checks,
+    );
+    Some(packet)
+}
+
+/// Has the worker connect to an address.
+async fn dial(opener: &Opener, to: SocketAddrV4, datagrams: bool) -> io::Result<Stream> {
+    let mut stream = opener.open().await.map_err(|error| match error {
+        CantOpen::Busy => ErrorKind::ResourceBusy,
+        CantOpen::Closed => ErrorKind::ConnectionRefused,
+    })?;
+    let dial = Dial {
+        address: to.ip().to_bits(),
+        port: to.port().into(),
+        datagrams,
+    };
+    streams::write(&mut stream, &dial).await?;
+    let answer: Dialed = streams::read(&mut stream).await?;
+    if answer.connected {
+        Ok(stream)
+    } else {
+        Err(ErrorKind::ConnectionRefused.into())
+    }
+}
+
+/// Lets the program wait until the worker has a connection. Only then does it get one, or
+/// hears that there is none.
+async fn connect(mut connection: Connection, to: SocketAddrV4, opener: Opener) {
+    let stream = match dial(&opener, to, false).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            // Linux asks again after a moment, so the program waits for its turn.
+            connection.silent = error.kind() == ErrorKind::ResourceBusy;
+            return;
+        }
+    };
+    let accepted = timeout(ANSWER_TIMEOUT, connection.accept()).await;
+    if !matches!(accepted, Ok(Ok(()))) {
+        return;
+    }
+    let gone = connection.gone();
+    if pass_on(stream, &mut connection, gone).await.is_ok() {
+        connection.in_order = true;
+    }
+}
+
+impl All {
+    /// Returns nothing for a program that only asks again.
+    fn add(&mut self, from: SocketAddrV4, to: SocketAddrV4) -> Option<SocketHandle> {
+        let (from, to) = (IpEndpoint::from(from), IpEndpoint::from(to));
+        for (_, socket) in self.sockets.iter_mut() {
+            let smoltcp::socket::Socket::Tcp(socket) = socket;
+            if socket.is_listening() {
+                // Its program gave up before it was connected. This would take the next one.
+                socket.abort();
+            } else if socket.remote_endpoint() == Some(from)
+                && socket.local_endpoint() == Some(to)
+                && socket.state() != State::TimeWait
+            {
+                return None;
+            }
+        }
+        let buffer = || tcp::SocketBuffer::new(vec![0; BUFFER]);
+        let mut socket = tcp::Socket::new(buffer(), buffer());
+        // Nothing here is far away, so nothing is gained by waiting for more.
+        socket.set_nagle_enabled(false);
+        socket.set_ack_delay(None);
+        socket.pause_synack(true);
+        socket.listen(to).ok()?;
+        Some(self.sockets.add(socket))
+    }
+
+    /// Forgets those that have said everything.
+    fn clean_up(&mut self) {
+        let sockets = &mut self.sockets;
+        self.leaving.retain(|&handle| {
+            let socket = sockets.get::<tcp::Socket>(handle);
+            let done = socket.state() == State::Closed && socket.remote_endpoint().is_none();
+            if done {
+                sockets.remove(handle);
+            }
+            !done
+        });
+    }
+}
+
+/// A program's connection, which ends here.
+struct Connection {
+    connections: Connections,
+    handle: SocketHandle,
+    /// Whether both sides have said that they are done. The program otherwise hears that it
+    /// was cut off.
+    in_order: bool,
+    /// Whether the program hears nothing at all.
+    silent: bool,
+}
+
+impl Connection {
+    fn change<T>(&self, change: impl FnOnce(&mut tcp::Socket<'static>) -> T) -> T {
+        let result = change(self.connections.lock().sockets.get_mut(self.handle));
+        self.connections.changed.notify_one();
+        result
+    }
+
+    async fn accept(&mut self) -> io::Result<()> {
+        self.change(|socket| socket.pause_synack(false));
+        poll_fn(|cx| {
+            let mut all = self.connections.lock();
+            let socket: &mut tcp::Socket = all.sockets.get_mut(self.handle);
+            match socket.state() {
+                State::SynReceived => {
+                    socket.register_send_waker(cx.waker());
+                    Poll::Pending
+                }
+                State::Listen | State::Closed => {
+                    Poll::Ready(Err(ErrorKind::ConnectionReset.into()))
+                }
+                _ => Poll::Ready(Ok(())),
+            }
+        })
+        .await
+    }
+
+    /// Asks Linux from time to time whether it still knows this connection. Only for one
+    /// whose program has stopped sending, which it also does when it ends.
+    fn gone(&self) -> impl Future<Output = ()> + use<> {
+        let (connections, handle) = (self.connections.clone(), self.handle);
+        async move {
+            let asks = Some(GONE_INTERVAL.into());
+            let start = |all: &mut All| {
+                let socket: &mut tcp::Socket = all.sockets.get_mut(handle);
+                socket.set_keep_alive(asks);
+            };
+            start(&mut connections.lock());
+            connections.changed.notify_one();
+            poll_fn(|cx| {
+                let mut all = connections.lock();
+                let socket: &mut tcp::Socket = all.sockets.get_mut(handle);
+                if socket.state() == State::Closed {
+                    return Poll::Ready(());
+                }
+                socket.register_recv_waker(cx.waker());
+                Poll::Pending
+            })
+            .await;
+        }
+    }
+}
+
+impl AsyncRead for Connection {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.change(|socket| {
+            match socket.recv_slice(buffer.initialize_unfilled()) {
+                Ok(0) => {
+                    socket.register_recv_waker(cx.waker());
+                    return Poll::Pending;
+                }
+                Ok(length) => buffer.advance(length),
+                Err(RecvError::Finished) => {}
+                Err(RecvError::InvalidState) => {
+                    return Poll::Ready(Err(ErrorKind::ConnectionReset.into()));
+                }
+            }
+            Poll::Ready(Ok(()))
+        })
+    }
+}
+
+impl AsyncWrite for Connection {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.change(|socket| match socket.send_slice(bytes) {
+            Ok(0) => {
+                socket.register_send_waker(cx.waker());
+                Poll::Pending
+            }
+            Ok(length) => Poll::Ready(Ok(length)),
+            Err(_) => Poll::Ready(Err(ErrorKind::BrokenPipe.into())),
+        })
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.change(tcp::Socket::close);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.silent {
+            self.connections.lock().sockets.remove(self.handle);
+            return;
+        }
+        if !self.in_order {
+            self.change(tcp::Socket::abort);
+        }
+        self.connections.lock().leaving.push(self.handle);
+        self.connections.changed.notify_one();
+    }
+}
+
+/// Turns on a network device of this virtual machine, and may change how large its packets
+/// can be.
+pub fn turn_on(index: u32, largest_packet: Option<u32>) -> io::Result<()> {
+    const NEW_LINK: u16 = 16;
+    const LARGEST: u16 = 4;
+    const UP: u32 = 1;
+    // The kinds of address and of device don't matter.
+    let mut body = vec![0; 4];
+    for field in [index, UP, UP] {
+        body.extend(field.to_ne_bytes());
+    }
+    if let Some(largest) = largest_packet {
+        add_field(&mut body, LARGEST, largest.to_ne_bytes());
+    }
+    ask_linux(NEW_LINK, 0, &body)
+}
+
+fn add_address(index: u32) -> io::Result<()> {
+    const NEW_ADDRESS: u16 = 20;
+    const OWN: u16 = 2;
+    let mut body = vec![AddressFamily::INET.as_raw() as u8, 32, 0, 0];
+    body.extend(index.to_ne_bytes());
+    add_field(&mut body, OWN, ADDRESS.octets());
+    ask_linux(NEW_ADDRESS, NEW, &body)
+}
+
+/// For every address that isn't the virtual machine's own.
+fn add_route(index: u32) -> io::Result<()> {
+    const NEW_ROUTE: u16 = 24;
+    const DEVICE: u16 = 4;
+    const MAIN_TABLE: u8 = 254;
+    const BY_HAND: u8 = 4;
+    const DIRECT: u8 = 253;
+    const ORDINARY: u8 = 1;
+    let family = AddressFamily::INET.as_raw() as u8;
+    let mut body = vec![family, 0, 0, 0, MAIN_TABLE, BY_HAND, DIRECT, ORDINARY];
+    body.extend([0; 4]);
+    add_field(&mut body, DEVICE, index.to_ne_bytes());
+    ask_linux(NEW_ROUTE, NEW, &body)
+}
+
+fn add_field(body: &mut Vec<u8>, kind: u16, value: [u8; 4]) {
+    body.extend(8_u16.to_ne_bytes());
+    body.extend(kind.to_ne_bytes());
+    body.extend(value);
+}
+
+const NEW: u16 = 0x400;
+
+/// Changes something about this virtual machine's networks.
+fn ask_linux(what: u16, how: u16, body: &[u8]) -> io::Result<()> {
+    const REQUEST_AND_ACKNOWLEDGE: u16 = 1 | 4;
+    let mut message = Vec::new();
+    message.extend((16 + body.len() as u32).to_ne_bytes());
+    message.extend(what.to_ne_bytes());
+    message.extend((how | REQUEST_AND_ACKNOWLEDGE).to_ne_bytes());
+    // Its number and sender, which don't matter.
+    message.extend([0; 8]);
+    message.extend(body);
+    let socket = socket(AddressFamily::NETLINK, SocketType::RAW, None)?;
+    sendto(
+        &socket,
+        &message,
+        SendFlags::empty(),
+        &SocketAddrNetlink::new(0, 0),
+    )?;
+    let mut answer = [0; 256];
+    let (length, _) = recv(&socket, &mut answer[..], RecvFlags::empty())?;
+    // An error number follows the header, or 0. Errors are negative.
+    match answer[..length].get(16..20) {
+        Some(&[0, 0, 0, 0]) => Ok(()),
+        Some(&[a, b, c, d]) => {
+            let error = i32::from_ne_bytes([a, b, c, d]);
+            Err(io::Error::from_raw_os_error(-error))
+        }
+        _ => Err(io::Error::other("Linux doesn't answer about the network")),
+    }
+}
