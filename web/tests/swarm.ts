@@ -102,11 +102,19 @@ export class Swarm {
     this.worker = { child: this.run("swarm-worker", ["run"], env), env }
   }
 
-  /** Settings for sandboxes with the files of a container image. */
-  sandboxes(image: string, cpuMillis = 500, memoryMb = 192) {
-    return onQemu
-      ? { backend: "qemu", image: machineImage(image), cpuMillis, memoryMb }
-      : { backend: "docker", image, cpuMillis, memoryMb }
+  /** Settings for sandboxes with the files of a container image. Returns once the host offers
+   * it, because its worker only looks for new images every few seconds. */
+  async sandboxes(image: string, cpuMillis = 500, memoryMb = 192) {
+    if (!onQemu) return { backend: "docker", image, cpuMillis, memoryMb }
+    const name = machineImage(image)
+    const offer = JSON.stringify([{ name: "qemu", images: [name] }])
+    const offered = `SELECT count(*) FROM hosts WHERE id = '${this.host}' AND backends @> '${offer}'`
+    const deadline = Date.now() + 30_000
+    while (this.database(offered) !== "1") {
+      if (Date.now() > deadline) throw new Error(`the host doesn't offer ${name}`)
+      await new Promise((wake) => setTimeout(wake, 200))
+    }
+    return { backend: "qemu", image: name, cpuMillis, memoryMb }
   }
 
   /** Has the next virtual machine stand still as it starts, like on a very busy host.
@@ -236,13 +244,14 @@ export class Swarm {
     return (this.gitHost.address() as AddressInfo).port
   }
 
-  /** Changes something in the database that nobody can change on the pages. */
-  database(change: string) {
+  /** Changes something in the database that nobody can change on the pages, or reads it. */
+  database(query: string) {
     const { port, pathname } = new URL(this.databaseUrl)
     const all = execFileSync("docker", ["ps", "--format", "{{.ID}} {{.Ports}}"], { encoding: "utf8" }).split("\n")
     const container = all.find((line) => line.includes(`:${port}->`))?.split(" ")[0]
     if (!container) throw new Error("PostgreSQL isn't running in Docker")
-    execFileSync("docker", ["exec", container, "psql", "-qU", "postgres", "-d", pathname.slice(1), "-c", change])
+    const psql = ["psql", "-qAtU", "postgres", "-d", pathname.slice(1), "-c", query]
+    return execFileSync("docker", ["exec", container, ...psql], { encoding: "utf8" }).trim()
   }
 
   async stop() {

@@ -139,7 +139,7 @@ before(async () => {
   while (!(await alex("GET", `/hosts/${host}`)).online) await new Promise((wake) => setTimeout(wake, 100))
   const { machines } = await alex("GET", `/hosts/${host}`)
   machine = machines.find(({ name }: { name: string }) => name === "Linux containers").id
-  const sandboxes = swarm.sandboxes("alpine:3.20")
+  const sandboxes = await swarm.sandboxes("alpine:3.20")
   await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes })
   await alex("POST", `/machines/${machine}/set-up`)
   // Riley uses the same machine.
@@ -1486,7 +1486,7 @@ test("Alex hears of a machine once, sets it up on the web page and works there",
   const { machines } = await alex("GET", `/hosts/${host}`)
   const spare = machines.find(({ name }: { name: string }) => name === "Spare").id
   const settings = `/hosts/${host}/machines/${spare}`
-  await alex("PATCH", settings, { sandboxes: swarm.sandboxes("alpine:3.20") })
+  await alex("PATCH", settings, { sandboxes: await swarm.sandboxes("alpine:3.20") })
   await alex("PUT", `${settings}/access/person-${person}`)
   try {
     let terminal = await laptop.opencode()
@@ -1685,7 +1685,7 @@ async function cloneHere(name: string, address: string, branch = "main") {
 test("a remote agent starts from the repository that Alex works in", async () => {
   const [{ id: host }] = await alex("GET", "/hosts")
   const change = async (image: string, network: object) => {
-    const sandboxes = swarm.sandboxes(image, 1000, 256)
+    const sandboxes = await swarm.sandboxes(image, 1000, 256)
     await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network })
     // Only a new sandbox gets the image.
     const { personal } = await alex("GET", `/machines/${machine}`)
