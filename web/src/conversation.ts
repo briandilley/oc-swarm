@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 
-import { open, Problem } from "./api"
+import { type Answer, open, Problem } from "./api"
 import { batches } from "./lines"
 
 /** What happened in a session, in order. The server keeps those with a number. */
@@ -14,6 +14,11 @@ type Entry = { number?: number } & (
   | { type: "tool"; id: string; name: string }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
+  /** The agent never read this prompt, because its owner stopped it. */
+  | { type: "dropped"; id: string }
+  | ({ type: "asks"; tool: string } & Asked)
+  /** Answered, or the agent doesn't wait for it any more. */
+  | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
   /** The next part of a text that is still being written. */
   | { type: "more"; id: string; text: string }
   /** Everything from before has arrived. */
@@ -21,6 +26,24 @@ type Entry = { number?: number } & (
 )
 /** Quiet sessions say from time to time that the connection still works. */
 type Line = Entry | { running: true }
+
+/** Something the agent only does once its owner allows it. */
+type Asked = {
+  id: string
+  name: string
+  /** Exactly what it will do. */
+  input: Record<string, unknown>
+  /** What it may do without asking if this is allowed for the session. */
+  similar: string[]
+  subagent: boolean
+}
+export type Question = Asked & {
+  kind: "question"
+  /** The tool that waits, if it isn't a subagent's. */
+  tool: string
+  settled?: Settled
+}
+export type Settled = { answer: Answer | "none"; reason?: string }
 
 export type Tool = {
   kind: "tool"
@@ -30,11 +53,14 @@ export type Tool = {
   result?: { failed: boolean; text: string }
   /** The turn ended before it did. */
   left?: true
+  /** Whether it waits for its owner to allow it, or what they answered. */
+  asked?: "waiting" | Settled | undefined
 }
 export type Item =
-  | { kind: "prompt"; id: string; text: string }
+  | { kind: "prompt"; id: string; text: string; dropped?: true }
   | { kind: "text" | "thinking"; id: string; text: string; writing: boolean }
   | Tool
+  | Question
   | { kind: "retry"; id: string; problem: string }
   | { kind: "ended"; id: string; problem?: string }
 
@@ -111,6 +137,11 @@ function add(before: Conversation, entries: Entry[]): Conversation {
     const tool = items[index]
     if (tool?.kind === "tool") items[index] = { ...tool, ...more }
   }
+  // It may arrive before the tool that it is about.
+  const askedFor = (tool: string) => {
+    const question = items.findLast((item) => item.kind === "question" && item.tool === tool)
+    return question?.kind === "question" ? (question.settled ?? "waiting") : undefined
+  }
   for (const entry of entries) {
     if (entry.type === "ready") {
       ready = true
@@ -157,8 +188,30 @@ function add(before: Conversation, entries: Entry[]): Conversation {
         break
       }
       case "tool":
-        items.push({ kind: "tool", id: entry.id, name: entry.name })
+        items.push({ kind: "tool", id: entry.id, name: entry.name, asked: askedFor(entry.id) })
         break
+      case "dropped": {
+        const index = find(entry.id)
+        const prompt = items[index]
+        if (prompt?.kind === "prompt") items[index] = { ...prompt, dropped: true }
+        break
+      }
+      case "asks": {
+        const { type: _, ...question } = entry
+        items.push({ ...question, kind: "question" })
+        changeTool(entry.tool, { asked: "waiting" })
+        break
+      }
+      case "settled": {
+        const index = find(entry.id)
+        const question = items[index]
+        if (question?.kind !== "question") break
+        const { answer, reason } = entry
+        const settled = reason ? { answer, reason } : { answer }
+        items[index] = { ...question, settled }
+        changeTool(question.tool, { asked: settled })
+        break
+      }
       case "input":
         changeTool(entry.id, { input: entry.input })
         break

@@ -15,8 +15,29 @@ export type Entry =
   | { type: "tool"; id: string; name: string }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
+  /** A prompt was taken back before the agent read it. */
+  | { type: "dropped"; id: string }
 
-const LONGEST_TEXT = 100_000
+/** Something the agent only does once its owner allows it. */
+export type Question = {
+  type: "asks"
+  id: string
+  /** The tool that waits. A subagent's tools aren't part of the session. */
+  tool: string
+  name: string
+  /** Exactly what the tool will do. */
+  input: unknown
+  /** What it may do without asking if this is allowed for the session. */
+  similar: string[]
+  subagent: boolean
+}
+
+/** Its owner answered, or the agent doesn't wait for it any more. */
+export type Settled = { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
+
+export type Answer = "once" | "session" | "refuse"
+
+export const LONGEST_TEXT = 100_000
 
 const cut = (text: string) => (text.length > LONGEST_TEXT ? `${text.slice(0, LONGEST_TEXT)}\n[cut]` : text)
 
@@ -25,7 +46,7 @@ export const textID = (type: "text" | "thinking", data: { assistantMessageID: st
   `${type}-${data.assistantMessageID}-${data.ordinal}`
 
 /** Services may use the same ID again in another reply. */
-const toolID = (data: { assistantMessageID: string; id: string }) => `${data.assistantMessageID}-${data.id}`
+export const toolID = (data: { assistantMessageID: string; id: string }) => `${data.assistantMessageID}-${data.id}`
 
 type Contents = readonly ({ type: "text"; text: string } | { type: "file"; name?: string | undefined })[]
 
@@ -38,6 +59,8 @@ export function toEntry(event: ExperimentalSessionLogOutput): Entry | undefined 
       const { inboxID, item } = event.data
       return item.type === "user" ? { type: "prompt", id: inboxID, text: cut(item.payload.text) } : undefined
     }
+    case "session.inbox.cancelled":
+      return { type: "dropped", id: event.data.inboxID }
     case "session.renamed":
       return { type: "title", title: event.data.title.slice(0, 200) }
     case "session.execution.started":

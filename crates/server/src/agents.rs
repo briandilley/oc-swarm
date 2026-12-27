@@ -9,16 +9,16 @@ use std::{
 
 use anyhow::{Context, bail};
 use axum::body::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, Response, StatusCode, body::Incoming, client::conn::http1, header};
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use swarm_protocol::v1::{self, sandbox::Wanted};
 use tokio::{
     sync::{Notify, broadcast},
-    time::{Instant, interval, timeout},
+    time::{Instant, interval, sleep, timeout},
 };
 use uuid::Uuid;
 
@@ -30,6 +30,10 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Finds what nobody announced, such as a sandbox that is ready now.
 const DELIVER_EVERY: Duration = Duration::from_secs(2);
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
+/// Comparing a large workspace takes time, and so does starting a daemon for it.
+const CHANGES_TIMEOUT: Duration = Duration::from_secs(90);
+const LARGEST_CHANGES: usize = 32 * 1024 * 1024;
+const LONGEST_ID: usize = 200;
 /// How far a page may fall behind before it has to load the rest again.
 const MOST_WAITING: usize = 1024;
 
@@ -52,6 +56,36 @@ pub struct Update {
     /// Missing for parts of a text that is still being written.
     pub number: Option<i64>,
     pub entry: Value,
+}
+
+/// What is different in a sandbox since its session started. The daemon compares, but
+/// everything in here comes from the sandbox.
+#[derive(serde::Deserialize, Serialize)]
+pub struct Changes {
+    files: Vec<ChangedFile>,
+    /// How many more files changed.
+    more: u64,
+    /// How many files `.gitignore` leaves out.
+    ignored: u64,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct ChangedFile {
+    path: String,
+    kind: ChangeKind,
+    added: u64,
+    removed: u64,
+    /// Lines that start with `+`, `-`, a space or `@@`. Missing if the note says why.
+    patch: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ChangeKind {
+    New,
+    Changed,
+    Deleted,
 }
 
 #[derive(Clone, sqlx::FromRow)]
@@ -86,6 +120,53 @@ impl Agents {
         updates
             .or_insert_with(|| broadcast::channel(MOST_WAITING).0)
             .subscribe()
+    }
+
+    /// Shows new entries on open pages. Save them first.
+    pub fn tell(&self, session: Uuid, added: impl IntoIterator<Item = Update>) {
+        for update in added {
+            self.0.tell(session, update);
+        }
+    }
+
+    /// Compares the workspace of a session with how it started, or says why it can't.
+    pub async fn changes(
+        &self,
+        session: Uuid,
+        sandbox: Uuid,
+    ) -> anyhow::Result<Result<Changes, String>> {
+        let agent: Agent = sqlx::query_as(
+            "SELECT a.id, host_id, a.owner_id FROM agents a JOIN sessions s ON agent_id = a.id
+             WHERE s.id = $1",
+        )
+        .bind(session)
+        .fetch_one(&self.0.pool)
+        .await?;
+        let path = format!("sessions/{session}/changes");
+        let body = json!({ "sandbox": sandbox });
+        let ask = async {
+            // It may still have to start.
+            let answer = loop {
+                match self.0.send(&agent, &path, &body).await {
+                    Ok(answer) => break answer,
+                    Err(_) => sleep(Duration::from_secs(1)).await,
+                }
+            };
+            let status = answer.status();
+            Ok::<_, anyhow::Error>((status, read(answer, LARGEST_CHANGES).await?))
+        };
+        let (status, body) = timeout(CHANGES_TIMEOUT, ask)
+            .await
+            .context("comparing took too long")??;
+        if status == StatusCode::CONFLICT {
+            let answer: Value = serde_json::from_slice(&body)?;
+            let problem = answer["problem"].as_str().unwrap_or_default();
+            return Ok(Err(problem.chars().take(300).collect()));
+        }
+        if status != StatusCode::OK {
+            bail!("it answered with {status}");
+        }
+        Ok(Ok(serde_json::from_slice(&body)?))
     }
 
     /// Connects to every daemon that runs on a host, and delivers what waits for it.
@@ -123,7 +204,7 @@ impl Inner {
         let mut sent = Needed::new();
         self.send_connections(agent, &mut sent).await?;
         let positions: Vec<(Uuid, i64)> = sqlx::query_as(
-            "SELECT id, coalesce((SELECT max(number) FROM session_entries WHERE session_id = s.id), 0)
+            "SELECT id, coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
              FROM sessions s WHERE agent_id = $1 AND NOT lost",
         )
         .bind(agent.id)
@@ -185,22 +266,95 @@ impl Inner {
         }
         let mut entry = Value::Object(entry);
         clean(&mut entry);
-        if let Some(number) = number
-            && !self.store(session, number, &entry).await?
-        {
-            return Ok(());
-        }
-        let mut watched = lock(&self.watched);
-        if let Some(updates) = watched.get(&session)
-            && updates.send(Update { number, entry }).is_err()
-        {
-            watched.remove(&session);
+        let added = match (number, entry["type"].as_str().unwrap_or_default()) {
+            (Some(number), _) => self.store(session, number, entry).await?,
+            (None, "helping") => {
+                sqlx::query("UPDATE sessions SET active_at = now(), helping = $2 WHERE id = $1 AND helping <> $2")
+                    .bind(session)
+                    .bind(entry["helping"] == true)
+                    .execute(&self.pool)
+                    .await?;
+                Vec::new()
+            }
+            (None, "asks" | "settled" | "asking") => self.question(session, entry).await?,
+            // Parts of a text. All of it follows.
+            (None, "more") => vec![Update {
+                number: None,
+                entry,
+            }],
+            _ => Vec::new(),
+        };
+        for update in added {
+            self.tell(session, update);
         }
         Ok(())
     }
 
-    /// Returns whether it was new.
-    async fn store(&self, session: Uuid, number: i64, entry: &Value) -> sqlx::Result<bool> {
+    fn tell(&self, session: Uuid, update: Update) {
+        let mut watched = lock(&self.watched);
+        if let Some(updates) = watched.get(&session)
+            && updates.send(update).is_err()
+        {
+            watched.remove(&session);
+        }
+    }
+
+    /// Keeps what an agent asks, and what became of it. A daemon that restarted doesn't
+    /// know its questions any more, so nobody can answer them.
+    async fn question(&self, session: Uuid, entry: Value) -> sqlx::Result<Vec<Update>> {
+        let mut change = self.pool.begin().await?;
+        lock_session(&mut change, session).await?;
+        let id = entry["id"].as_str().unwrap_or_default().to_owned();
+        let mut added = Vec::new();
+        match entry["type"].as_str() {
+            Some("asks") if !id.is_empty() && id.len() <= LONGEST_ID => {
+                let new = sqlx::query(
+                    "INSERT INTO session_questions (session_id, id) VALUES ($1, $2)
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(session)
+                .bind(&id)
+                .execute(&mut *change)
+                .await?;
+                if new.rows_affected() == 1 {
+                    added.extend(add_entry(&mut change, session, None, entry).await?);
+                }
+            }
+            Some("settled") => {
+                let open =
+                    sqlx::query("DELETE FROM session_questions WHERE session_id = $1 AND id = $2")
+                        .bind(session)
+                        .bind(&id)
+                        .execute(&mut *change)
+                        .await?;
+                if open.rows_affected() == 1 {
+                    added.extend(add_entry(&mut change, session, None, entry).await?);
+                }
+            }
+            Some("asking") => {
+                let ids = entry["ids"].as_array().into_iter().flatten();
+                let ids: Vec<&str> = ids.filter_map(Value::as_str).collect();
+                let gone: Vec<String> = sqlx::query_scalar(
+                    "DELETE FROM session_questions WHERE session_id = $1 AND NOT id = ANY($2)
+                     RETURNING id",
+                )
+                .bind(session)
+                .bind(ids)
+                .fetch_all(&mut *change)
+                .await?;
+                for id in gone {
+                    let entry = json!({ "type": "settled", "id": id, "answer": "none" });
+                    added.extend(add_entry(&mut change, session, None, entry).await?);
+                }
+            }
+            _ => {}
+        }
+        change.commit().await?;
+        Ok(added)
+    }
+
+    /// Returns it if it was new.
+    async fn store(&self, session: Uuid, source: i64, entry: Value) -> sqlx::Result<Vec<Update>> {
         let text = |field: &str| entry[field].as_str().unwrap_or_default();
         let mut change = self.pool.begin().await?;
         let kind = text("type");
@@ -220,15 +374,8 @@ impl Inner {
         .execute(&mut *change)
         .await?;
         if exists.rows_affected() == 0 {
-            return Ok(false);
+            return Ok(Vec::new());
         }
-        let added =
-            sqlx::query("INSERT INTO session_entries VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
-                .bind(session)
-                .bind(number)
-                .bind(entry)
-                .execute(&mut *change)
-                .await?;
         if kind == "prompt" {
             sqlx::query("DELETE FROM session_prompts WHERE id = $1 AND session_id = $2")
                 .bind(text("id"))
@@ -236,8 +383,70 @@ impl Inner {
                 .execute(&mut *change)
                 .await?;
         }
+        let added = add_entry(&mut change, session, Some(source), entry).await?;
         change.commit().await?;
-        Ok(added.rows_affected() == 1)
+        Ok(added.into_iter().collect())
+    }
+
+    /// Stops agents whose owners want that. Comes before anything newer is delivered, so
+    /// doing it again can't stop more than they meant.
+    async fn deliver_stops(&self, agent: &Agent) -> anyhow::Result<()> {
+        #[derive(serde::Deserialize)]
+        struct Stopped {
+            missing: Vec<String>,
+        }
+        let stopping: Vec<(Uuid, Option<Uuid>, Vec<String>)> = sqlx::query_as(
+            "SELECT id, sandbox_id,
+                 ARRAY(SELECT id FROM session_prompts p WHERE p.session_id = s.id AND sent)
+             FROM sessions s WHERE agent_id = $1 AND stopping AND NOT lost",
+        )
+        .bind(agent.id)
+        .fetch_all(&self.pool)
+        .await?;
+        for (session, sandbox, prompts) in stopping {
+            let body = json!({ "sandbox": sandbox, "prompts": prompts });
+            let path = format!("sessions/{session}/stop");
+            let answer = self.ask(agent, &path, &body).await?;
+            if !answer.status().is_success() {
+                bail!("it answered a stop with {}", answer.status());
+            }
+            let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
+            let Stopped { missing } = serde_json::from_slice(&answer)?;
+            let mut change = self.pool.begin().await?;
+            lock_session(&mut change, session).await?;
+            sqlx::query("UPDATE sessions SET stopping = false WHERE id = $1")
+                .bind(session)
+                .execute(&mut *change)
+                .await?;
+            let dropped = drop_prompts(&mut change, session, &missing).await?;
+            change.commit().await?;
+            for update in dropped {
+                self.tell(session, update);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends answers again until the daemon says that the question is settled. It ignores
+    /// those that it had before.
+    async fn deliver_answers(&self, agent: &Agent) -> anyhow::Result<()> {
+        let answers: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+            "SELECT session_id, q.id, answer, reason
+             FROM session_questions q JOIN sessions s ON s.id = session_id
+             WHERE agent_id = $1 AND answer IS NOT NULL",
+        )
+        .bind(agent.id)
+        .fetch_all(&self.pool)
+        .await?;
+        for (session, id, answer, reason) in answers {
+            let body = json!({ "id": id, "answer": answer, "reason": reason });
+            let path = format!("sessions/{session}/answers");
+            let status = self.ask(agent, &path, &body).await?.status();
+            if !status.is_success() {
+                bail!("it took an answer with {status}");
+            }
+        }
+        Ok(())
     }
 
     /// Sends the prompts whose sandboxes are ready. Until they come back as entries they
@@ -254,19 +463,30 @@ impl Inner {
             first: bool,
         }
         self.send_connections(agent, sent).await?;
+        self.deliver_stops(agent).await?;
+        self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.ai_connection_id, s.model,
-                 NOT EXISTS (SELECT 1 FROM session_entries e WHERE e.session_id = s.id) AS first
+                 NOT EXISTS (SELECT 1 FROM session_entries e
+                     WHERE e.session_id = s.id AND source IS NOT NULL) AS first
              FROM session_prompts p JOIN sessions s ON s.id = p.session_id
                  JOIN active_sessions a ON a.id = s.id
                  JOIN sandboxes b ON b.id = s.sandbox_id
-             WHERE s.agent_id = $1 AND b.wanted = 'running' AND b.reported = 'running'
+             WHERE s.agent_id = $1 AND NOT stopping AND b.wanted = 'running' AND b.reported = 'running'
              ORDER BY p.created_at, p.id",
         )
         .bind(agent.id)
         .fetch_all(&self.pool)
         .await?;
         for prompt in waiting {
+            // Its owner may have just taken it back.
+            let still = sqlx::query("UPDATE session_prompts SET sent = true WHERE id = $1")
+                .bind(&prompt.id)
+                .execute(&self.pool)
+                .await?;
+            if still.rows_affected() == 0 {
+                continue;
+            }
             let body = json!({
                 "id": prompt.id,
                 "text": prompt.text,
@@ -280,14 +500,19 @@ impl Inner {
                 StatusCode::NO_CONTENT => {}
                 StatusCode::GONE => {
                     let mut change = self.pool.begin().await?;
-                    sqlx::query("UPDATE sessions SET lost = true, working = false WHERE id = $1")
+                    sqlx::query("UPDATE sessions SET lost = true, working = false, helping = false WHERE id = $1")
                         .bind(prompt.session_id)
                         .execute(&mut *change)
                         .await?;
-                    sqlx::query("DELETE FROM session_prompts WHERE session_id = $1")
-                        .bind(prompt.session_id)
-                        .execute(&mut *change)
-                        .await?;
+                    for query in [
+                        "DELETE FROM session_prompts WHERE session_id = $1",
+                        "DELETE FROM session_questions WHERE session_id = $1",
+                    ] {
+                        sqlx::query(query)
+                            .bind(prompt.session_id)
+                            .execute(&mut *change)
+                            .await?;
+                    }
                     change.commit().await?;
                 }
                 status => bail!("it answered a prompt with {status}"),
@@ -338,6 +563,16 @@ impl Inner {
         path: &str,
         body: &impl Serialize,
     ) -> anyhow::Result<Response<Incoming>> {
+        let answer = timeout(ANSWER_TIMEOUT, self.send(agent, path, body)).await;
+        answer.context("it isn't answering")?
+    }
+
+    async fn send(
+        &self,
+        agent: &Agent,
+        path: &str,
+        body: &impl Serialize,
+    ) -> anyhow::Result<Response<Incoming>> {
         let stream = self
             .hosts
             .open_sandbox(agent.host_id, agent.id, agent.owner_id, true)
@@ -347,15 +582,77 @@ impl Inner {
         let request = Request::post(format!("/{path}"))
             .header(header::HOST, "agent")
             .body(Full::new(body))?;
-        let answer = async {
-            let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
-            // Ends along with the answer.
-            tokio::spawn(connection);
-            sender.send_request(request).await
-        };
-        let answer = timeout(ANSWER_TIMEOUT, answer).await;
-        Ok(answer.context("it isn't answering")??)
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
+        // Ends along with the answer.
+        tokio::spawn(connection);
+        Ok(sender.send_request(request).await?)
     }
+}
+
+async fn read(answer: Response<Incoming>, most: usize) -> anyhow::Result<Bytes> {
+    let body = Limited::new(answer.into_body(), most).collect().await;
+    Ok(body.map_err(anyhow::Error::from_boxed)?.to_bytes())
+}
+
+/// Entries get their numbers one after the other while this is locked.
+pub async fn lock_session(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(session)
+        .execute(change)
+        .await?;
+    Ok(())
+}
+
+/// Saves an entry of a session that is locked, unless it has this one already. Show it
+/// on open pages afterward.
+async fn add_entry(
+    change: &mut PgConnection,
+    session: Uuid,
+    source: Option<i64>,
+    entry: Value,
+) -> sqlx::Result<Option<Update>> {
+    let number: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO session_entries (session_id, number, source, entry)
+         SELECT $1, coalesce(max(number), 0) + 1, $2, $3 FROM session_entries
+         WHERE session_id = $1
+         ON CONFLICT (session_id, source) DO NOTHING RETURNING number",
+    )
+    .bind(session)
+    .bind(source)
+    .bind(&entry)
+    .fetch_optional(change)
+    .await?;
+    Ok(number.map(|number| Update {
+        number: Some(number),
+        entry,
+    }))
+}
+
+/// Takes back prompts of a session that is locked, but keeps showing them.
+pub async fn drop_prompts(
+    change: &mut PgConnection,
+    session: Uuid,
+    ids: &[String],
+) -> sqlx::Result<Vec<Update>> {
+    let mut dropped: Vec<(String, String)> = sqlx::query_as(
+        "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2) RETURNING id, text",
+    )
+    .bind(session)
+    .bind(ids)
+    .fetch_all(&mut *change)
+    .await?;
+    // They sort by time.
+    dropped.sort();
+    let mut added = Vec::new();
+    for (id, text) in dropped {
+        for entry in [
+            json!({ "type": "prompt", "id": id, "text": text }),
+            json!({ "type": "dropped", "id": id }),
+        ] {
+            added.extend(add_entry(change, session, None, entry).await?);
+        }
+    }
+    Ok(added)
 }
 
 /// Reads an answer line by line. Loses nothing if interrupted.

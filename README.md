@@ -5,8 +5,7 @@ Run coding agents on machines you control from one [OpenCode](https://opencode.a
 **Status: early development.** You can start the central server, invite
 people, join hosts, choose who may use each machine, and work with agents in
 Docker sandboxes on them. You do all of that in the server's web pages. From OpenCode
-you can only see your machines so far, and agents don't ask before they act in their
-sandbox.
+you can only see your machines so far.
 
 ## How it would work
 
@@ -80,6 +79,16 @@ Add an AI connection with your own API key, from the menu under your name. Then 
 a session: choose a machine, the connection, a model and what the agent should do. Each
 session gets a sandbox of its own, and the agent's commands and files stay in there.
 You can close the browser while it works.
+
+An agent reads and changes files in its sandbox by itself, but asks before it runs a
+command. You see exactly what would run, and can allow it once, allow it and similar
+commands for the rest of the session, or refuse. Give a reason when you refuse, and the
+agent tries something else. Without one, it stops. It waits for you however long that
+takes.
+
+Send another prompt while the agent works to correct it. It reads that before its next
+step. **Stop** ends what it does, with every command it started. **Show changes** compares
+the files in the sandbox with how they were when the session started.
 
 Your agents run apart from their sandboxes, in a container on the host that can only
 reach the AI services you chose. It holds your key in memory while you use it, and stops

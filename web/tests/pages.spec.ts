@@ -1,4 +1,4 @@
-import { type Browser, expect, type Page, test } from "@playwright/test"
+import { type Browser, expect, type Locator, type Page, test } from "@playwright/test"
 
 import { Swarm } from "./swarm"
 
@@ -30,6 +30,7 @@ async function press(page: Page, name: string) {
   await expect(dialog(page)).toHaveCount(0)
   await page.getByRole("button", { name, exact: true }).click()
 }
+const choose = (within: Locator, name: string) => within.getByRole("button", { name, exact: true }).click()
 const go = (page: Page, name: string) =>
   page.getByRole("navigation").getByRole("link", { name, exact: true }).click()
 const heading = (page: Page, name: string) => expect(page.getByRole("heading", { name, level: 1 })).toBeVisible()
@@ -336,6 +337,15 @@ test("Riley works with an agent", async () => {
   const talk = riley.getByRole("log", { name: "Conversation" })
   const replies = talk.getByRole("article", { name: "Reply" })
   await expect(talk.getByRole("article", { name: "Your prompt" })).toHaveCount(1)
+  // It asks before it runs anything, and shows exactly what.
+  const asked = talk.getByRole("region", { name: "The agent asks" })
+  await expect(asked.getByLabel("Details").first()).toHaveText("uname; echo hello > notes.txt", { timeout: 60_000 })
+  await expect(riley.getByText("Needs your answer")).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-approval.png", fullPage: true })
+  await choose(asked, "Allow once")
+  await expect(asked).toContainText("cat missing.txt", { timeout: 15_000 })
+  await choose(asked, "Allow for this session")
   await expect(replies).toHaveText("This is Linux, and I wrote", { timeout: 60_000 })
   await expect(talk.getByText("Working", { exact: true })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-working.png", fullPage: true })
@@ -368,6 +378,49 @@ test("Riley works with an agent", async () => {
   expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await riley.setViewportSize({ width: 1280, height: 720 })
 
+  // Refusing with a reason lets it go on.
+  const prompt = riley.getByRole("textbox", { name: "Prompt" })
+  await prompt.fill("$ rm -rf /workspace # \u202e safe\nThen I left them.")
+  await press(riley, "Send")
+  await expect(asked).toContainText("rm -rf /workspace # ⟨U+202E⟩ safe", { timeout: 15_000 })
+  await choose(asked, "Refuse")
+  await asked.getByRole("textbox", { name: "Reason" }).fill("I still need those files.")
+  await choose(asked, "Refuse")
+  await expect(replies).toHaveCount(3, { timeout: 15_000 })
+  await expect(talk.getByText("You refused this:")).toContainText("I still need those files.")
+  await expect(asked).toBeHidden()
+  await riley.waitForTimeout(300)
+  await expect(talk.getByRole("button", { name: /rm -rf.*Refused/ })).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-refused.png" })
+
+  // Stopping also takes back what the agent hasn't read.
+  await prompt.fill("$ touch started; sleep 600\nNever said")
+  await press(riley, "Send")
+  await choose(asked, "Allow once")
+  await expect(talk.getByText("Working", { exact: true })).toBeVisible()
+  await prompt.fill("Rather do something else")
+  await press(riley, "Send")
+  await expect(talk.getByRole("article", { name: "Your prompt" })).toHaveCount(5)
+  await press(riley, "Stop")
+  await expect(talk.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 20_000 })
+  await expect(talk.getByText("The agent didn't read this, because you stopped it")).toBeVisible()
+  await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await expect(riley.getByRole("button", { name: "Stop", exact: true })).toBeHidden()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-stopped.png" })
+
+  await press(riley, "Show changes")
+  await expect(dialog(riley).getByRole("button", { name: /notes\.txt.*New/ })).toBeVisible({ timeout: 20_000 })
+  await dialog(riley).getByRole("button", { name: /notes\.txt/ }).click()
+  await expect(dialog(riley).getByLabel("Changed lines")).toHaveText("+hello")
+  await riley.waitForTimeout(400)
+  await riley.screenshot({ path: "test-results/session-changes.png" })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(400)
+  await riley.screenshot({ path: "test-results/session-changes-phone.png" })
+  await choose(dialog(riley), "Close")
+  await riley.setViewportSize({ width: 1280, height: 720 })
+
   const { pathname } = new URL(riley.url())
   const before = alex.url()
   await alex.goto(pathname)
@@ -383,7 +436,7 @@ test("Riley works with an agent", async () => {
   await riley.screenshot({ path: "test-results/sessions.png" })
   await riley.getByRole("link", { name: "Checking the kernel" }).click()
   await expect(riley.getByText("Its sandbox was deleted, so this session can't continue.")).toBeVisible()
-  await expect(replies).toHaveCount(2)
+  await expect(replies).toHaveCount(3)
 })
 
 /** What OpenCode with our plugin sends. */

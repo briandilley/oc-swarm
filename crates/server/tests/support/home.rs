@@ -8,6 +8,7 @@ use tokio::process::{Child, Command};
 use super::{
     Server, TestDatabase,
     browser::{Browser, add_machine, done, invite, set_access, set_up},
+    command,
     worker::{TestHost, running_host},
 };
 
@@ -49,6 +50,17 @@ impl Home {
             settings,
             machine,
         }
+    }
+
+    /// At the same address, so that everyone finds it again.
+    pub async fn restart_server(&mut self) {
+        let address = self.server.url.replace("http://", "");
+        self.server.process.kill().await.unwrap();
+        let mut command = command(&self.database.url());
+        command.env("SWARM_LISTEN", address);
+        self.server = Server::run(command).await;
+        self.server.wait_for_ready(200).await;
+        self.alex.wait_until_online(&self.host, true).await;
     }
 
     pub async fn use_image(&self, image: &str) {

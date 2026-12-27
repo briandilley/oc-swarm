@@ -8,11 +8,15 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Connection, Connections } from "./connections"
+import { Refused } from "./helper"
+import type { Reply } from "./questions"
 import { sandboxes } from "./sandbox"
-import { type Line, type Positions, type Prompt, Sessions } from "./sessions"
+import { type Line, type Positions, type Prompt, Sessions, type Stop } from "./sessions"
 
 /** Everything else is refused, including tools that newer versions add. */
-const TOOLS = ["edit", "glob", "grep", "read", "shell", "subagent", "write"]
+const TOOLS = ["edit", "glob", "grep", "read", "subagent", "write"]
+/** Its owner decides each time. Even in a sandbox, commands can send files elsewhere. */
+const ASK_FIRST = "shell"
 const ALIVE_EVERY = 5_000
 const LONGEST_BODY = 16 * 1024 * 1024
 
@@ -37,6 +41,7 @@ const opencode = OpenCode.create({
         { action: "*", resource: "*", effect: "deny" },
         // They only work inside the sandbox, so any path there is fine.
         ...[...TOOLS, "external_directory"].map((action) => ({ action, resource: "*", effect: "allow" })),
+        { action: ASK_FIRST, resource: "*", effect: "ask" },
       ],
     }),
   },
@@ -58,12 +63,29 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))
     if (Exit.isFailure(exit)) say(`can't take a prompt: ${exit.cause}`)
     response.writeHead(Exit.isFailure(exit) ? 500 : exit.value ? 204 : 410).end()
+  } else if (kind === "sessions" && id && more === "answers") {
+    await Effect.runPromise(sessions.answer(id, body as Reply))
+    response.writeHead(204).end()
+  } else if (kind === "sessions" && id && more === "stop") {
+    const missing = await Effect.runPromise(sessions.stop(id, body as Stop))
+    send(response, 200, { missing })
+  } else if (kind === "sessions" && id && more === "changes") {
+    const { sandbox } = body as { sandbox: string }
+    const changes = await sessions.changes(id, sandbox).catch((error) => {
+      if (error instanceof Refused) return error
+      throw error
+    })
+    if (changes instanceof Refused) send(response, 409, { problem: changes.message })
+    else send(response, 200, changes)
   } else if (kind === "follow") {
     await follow(sessions, body as Positions, response)
   } else {
     response.writeHead(404).end()
   }
 }
+
+const send = (response: http.ServerResponse, status: number, body: object) =>
+  response.writeHead(status, { "content-type": "application/json" }).end(connections.redact(JSON.stringify(body)))
 
 /** Answers with one line of JSON for each entry, until the server leaves. */
 async function follow(sessions: Sessions, after: Positions, response: http.ServerResponse) {
@@ -100,7 +122,13 @@ async function read(request: http.IncomingMessage): Promise<unknown> {
 }
 
 // Lives as long as the process.
-const sessions = new Sessions(await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe())))
+const started = await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe()))
+const sessions = new Sessions(started, join(data, "starts"), say)
+Effect.runPromiseExit(sessions.watch()).then((exit) => {
+  // Agents would wait for answers forever. The worker starts this again.
+  say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)
+  process.exit(1)
+})
 const server = http.createServer((request, response) => {
   serve(sessions, request, response).catch((error) => {
     say(`failed request: ${error}`)

@@ -53,7 +53,8 @@ async fn answer(
     let done = messages[last..].iter();
     let done = done.filter(|message| message["role"] == "tool").count();
     let step = if question["tools"].is_array() {
-        text.lines().nth(done).unwrap_or("say: Nothing left")
+        let mut steps = text.lines().filter(|line| line.contains(": "));
+        steps.nth(done).unwrap_or("say: Nothing left")
     } else {
         "say: A fitting title"
     };
@@ -66,6 +67,10 @@ async fn answer(
         "shell" => json!({ "command": rest }),
         "read" => json!({ "path": rest }),
         "webfetch" => json!({ "url": rest }),
+        // Its own steps are separated by a semicolon.
+        "subagent" => json!({
+            "agent": "general", "description": "Helps", "prompt": rest.replace("; ", "\n")
+        }),
         "write" => {
             let (path, content) = rest.split_once(' ').unwrap();
             json!({ "path": path, "content": content })
@@ -177,6 +182,19 @@ async fn turn(place: &Place, session: &str, after: i64) -> Vec<Value> {
 }
 
 async fn turns(place: &Place, session: &str, after: i64, count: usize) -> Vec<Value> {
+    until(place, session, after, |entries| {
+        of(entries, "ended").len() == count
+    })
+    .await
+}
+
+/// Reads entries after one of them, until there are enough.
+async fn until(
+    place: &Place,
+    session: &str,
+    after: i64,
+    enough: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
     let browser = &place.home.riley;
     let path = format!("{session}/entries?after={after}");
     let mut answer = browser.get(&path).await;
@@ -192,7 +210,7 @@ async fn turns(place: &Place, session: &str, after: i64, count: usize) -> Vec<Va
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap());
             let entries: Vec<Value> = entries.collect();
-            if of(&entries, "ended").len() == count {
+            if enough(&entries) {
                 return entries;
             }
         }
@@ -207,6 +225,42 @@ async fn turns(place: &Place, session: &str, after: i64, count: usize) -> Vec<Va
             String::from_utf8_lossy(&text),
             place.home.worker_files.log.text()
         ),
+    }
+}
+
+/// Waits until the agent asks something, and returns that.
+async fn asks(place: &Place, session: &str, after: i64) -> Value {
+    let entries = until(place, session, after, |entries| {
+        !of(entries, "asks").is_empty()
+    });
+    of(&entries.await, "asks")[0].clone()
+}
+
+fn path(session: &str, question: &Value) -> String {
+    format!("{session}/questions/{}", question["id"].as_str().unwrap())
+}
+
+/// Reads up to the end of a turn, and allows everything on the way.
+async fn allowed_turn(place: &Place, session: &str, after: i64) -> Vec<Value> {
+    let mut seen = after;
+    loop {
+        let entries = until(place, session, seen, |entries| {
+            !of(entries, "asks").is_empty() || !of(entries, "ended").is_empty()
+        })
+        .await;
+        let Some(question) = of(&entries, "asks").first().copied() else {
+            return turn(place, session, after).await;
+        };
+        seen = question["number"].as_i64().unwrap();
+        let answer = json!({ "answer": "once" });
+        done(
+            place
+                .home
+                .riley
+                .post(&path(session, question), answer)
+                .await,
+        )
+        .await;
     }
 }
 
@@ -232,7 +286,7 @@ async fn an_agent_works_in_a_sandbox_and_keeps_its_session() {
             "write: notes.txt from the agent\nshell: cat notes.txt; pwd; exit 3\nsay: All done now",
         )
         .await;
-    let first = turn(&place, &session, 0).await;
+    let first = allowed_turn(&place, &session, 0).await;
     assert_eq!(of(&first, "prompt").len(), 1);
     let tools: Vec<_> = of(&first, "tool")
         .iter()
@@ -245,12 +299,6 @@ async fn an_agent_works_in_a_sandbox_and_keeps_its_session() {
         "{output}"
     );
     assert_eq!(of(&first, "text")[0]["text"], "All done now");
-    // The parts add up to the same text, if they arrived while reading.
-    let parts: String = of(&first, "more")
-        .iter()
-        .map(|more| more["text"].as_str().unwrap())
-        .collect();
-    assert_eq!(parts, "All done now");
     let numbers: Vec<_> = first
         .iter()
         .filter_map(|entry| entry["number"].as_i64())
@@ -272,6 +320,12 @@ async fn an_agent_works_in_a_sandbox_and_keeps_its_session() {
     place.prompt(&session, "say: Still here").await;
     let second = turn(&place, &session, after).await;
     assert_eq!(of(&second, "text")[0]["text"], "Still here");
+    // The parts add up to the same text, if they arrived while reading.
+    let parts: String = of(&second, "more")
+        .iter()
+        .map(|more| more["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(parts, "Still here");
     let (_, question) = place.asked.all().pop().unwrap();
     assert!(question.to_string().contains("from the agent"));
     // Reopening shows everything once.
@@ -316,7 +370,7 @@ async fn an_agent_works_in_a_sandbox_and_keeps_its_session() {
     place
         .prompt(&session, "shell: cat notes.txt\nsay: Back again")
         .await;
-    let third = turn(&place, &session, last_number(&second)).await;
+    let third = allowed_turn(&place, &session, last_number(&second)).await;
     assert_eq!(of(&third, "text")[0]["text"], "Back again");
     assert_eq!(place.daemon().await, daemon);
 
@@ -349,7 +403,7 @@ async fn a_daemon_keeps_keys_and_project_code_apart() {
         "say: Done",
     ];
     let session = place.start(&prompt.join("\n")).await;
-    let first = turn(&place, &session, 0).await;
+    let first = allowed_turn(&place, &session, 0).await;
     let fetched = of(&first, "result")[2];
     assert_eq!(fetched["failed"], true, "{fetched}");
     // Loads the project again, now with its plugin and settings.
@@ -428,4 +482,378 @@ async fn a_daemon_keeps_keys_and_project_code_apart() {
     assert!(worker.contains("from an agent daemon"));
     let logs = worker + &place.home.server.output();
     assert!(!logs.contains(KEY));
+}
+
+#[tokio::test]
+async fn an_agent_asks_before_it_runs_commands() {
+    let mut place = Place::new().await;
+    let prompt = [
+        "shell: echo one > a.txt; echo two > b.txt",
+        "shell: mkdir -p x && touch x/one",
+        "shell: mkdir -p x && touch x/two",
+        "shell: touch x/$(rm -rf x)",
+        "say: Then not",
+        "shell: rm a.txt",
+        "say: Never said",
+    ];
+    let session = place.start(&prompt[..5].join("\n")).await;
+    let first = asks(&place, &session, 0).await;
+    // Exactly what will run, not just the parts that OpenCode recognized.
+    let command = "echo one > a.txt; echo two > b.txt";
+    assert_eq!(first["input"]["command"], command, "{first}");
+    assert_eq!(place.home.riley.json(&session).await["state"], "asking");
+    let sandbox = place.home.riley.json(&session).await["sandboxId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let container = place.home.container(&sandbox).await;
+    let files = async || docker(&["exec", &container, "ls", "/workspace"]).await;
+    assert_eq!(files().await, "");
+
+    // Nobody else can tell that it exists, not even an administrator.
+    let alex = &place.home.alex;
+    let answers = [
+        path(&session, &first),
+        format!("{session}/stop"),
+        format!("{session}/changes"),
+    ];
+    for path in answers {
+        let missing = path.replace(id(&session), "00000000-0000-4000-8000-000000000000");
+        let body = json!({ "answer": "once" });
+        let theirs = alex.post(&path, body.clone()).await;
+        let none = place.home.riley.post(&missing, body).await;
+        assert_eq!(theirs.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(theirs.text().await.unwrap(), none.text().await.unwrap());
+    }
+
+    // It waits however long that takes, also while the server is away.
+    let daemon = place.daemon().await;
+    let is_running = async || docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await;
+    let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+    place.home.database.run(idle).await;
+    place.home.restart_server().await;
+    sleep(Duration::from_secs(8)).await;
+    assert_eq!(is_running().await, "true");
+    let entries = until(&place, &session, 0, |entries| {
+        !of(entries, "asks").is_empty()
+    });
+    let entries = entries.await;
+    assert_eq!(of(&entries, "asks"), [&first]);
+    assert!(of(&entries, "settled").is_empty());
+
+    let riley = &place.home.riley;
+    let answer =
+        async |question: &Value, answer: Value| riley.post(&path(&session, question), answer).await;
+    done(answer(&first, json!({ "answer": "once" })).await).await;
+    let again = answer(&first, json!({ "answer": "refuse" })).await;
+    assert!(
+        refused(again, StatusCode::CONFLICT)
+            .await
+            .contains("already answered")
+    );
+    let second = asks(&place, &session, first["number"].as_i64().unwrap()).await;
+    assert_eq!(files().await, "a.txt\nb.txt");
+
+    // Similar ones run without asking from now on, and others still ask.
+    assert_ne!(second["similar"], json!([]));
+    done(answer(&second, json!({ "answer": "session" })).await).await;
+    let third = asks(&place, &session, second["number"].as_i64().unwrap()).await;
+    // Hiding one in another that is allowed doesn't help.
+    assert_eq!(third["input"]["command"], "touch x/$(rm -rf x)");
+    let made = docker(&["exec", &container, "ls", "/workspace/x"]).await;
+    assert_eq!(made, "one\ntwo");
+
+    // With a reason, the agent goes on and knows why.
+    let refusal = json!({ "answer": "refuse", "reason": "Keep that folder." });
+    done(answer(&third, refusal).await).await;
+    let turn_one = turn(&place, &session, 0).await;
+    let settled: Vec<_> = of(&turn_one, "settled")
+        .iter()
+        .map(|settled| (settled["answer"].clone(), settled["reason"].clone()))
+        .collect();
+    assert_eq!(
+        settled,
+        [
+            (json!("once"), Value::Null),
+            (json!("session"), Value::Null),
+            (json!("refuse"), json!("Keep that folder.")),
+        ]
+    );
+    assert_eq!(of(&turn_one, "text")[0]["text"], "Then not");
+    let (_, question) = place.asked.all().pop().unwrap();
+    assert!(question.to_string().contains("Keep that folder."));
+
+    // Without one, it stops.
+    place.prompt(&session, &prompt[5..].join("\n")).await;
+    let after = last_number(&turn_one);
+    let fourth = asks(&place, &session, after).await;
+    done(answer(&fourth, json!({ "answer": "refuse" })).await).await;
+    let turn_two = turn(&place, &session, after).await;
+    assert!(of(&turn_two, "text").is_empty());
+    assert_eq!(files().await, "a.txt\nb.txt\nx");
+    riley
+        .wait_for(&session, |session| session["state"] == "idle")
+        .await;
+
+    // What was allowed doesn't count in another session.
+    let other = place.start("shell: mkdir -p y\nsay: Done").await;
+    let fifth = asks(&place, &other, 0).await;
+
+    // A daemon that restarts forgets its questions, so nobody can answer them any more.
+    docker(&["kill", &daemon]).await;
+    let closed = until(&place, &other, 0, |entries| {
+        !of(entries, "settled").is_empty()
+    });
+    assert_eq!(of(&closed.await, "settled")[0]["answer"], "none");
+    let late = riley
+        .post(&path(&other, &fifth), json!({ "answer": "once" }))
+        .await;
+    assert_eq!(late.status(), StatusCode::CONFLICT);
+    // OpenCode goes on by itself, and tells the agent that the command didn't run.
+    let went_on = turn(&place, &other, 0).await;
+    assert_eq!(of(&went_on, "result")[0]["failed"], true);
+    place.prompt(&other, "say: Still usable").await;
+    let last = turn(&place, &other, last_number(&went_on)).await;
+    assert_eq!(of(&last, "text")[0]["text"], "Still usable");
+}
+
+#[tokio::test]
+async fn stopping_and_correcting_an_agent() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let prompt = [
+        "subagent: shell: sleep 4242; say: Helped",
+        "shell: (setsid sleep 4243 &) ; trap '' TERM; sleep 4244",
+        "say: Never said",
+    ];
+    let session = place.start(&prompt.join("\n")).await;
+    // One of them belongs to the subagent.
+    let entries = until(&place, &session, 0, |entries| {
+        of(entries, "asks").len() == 2
+    });
+    let entries = entries.await;
+    let questions = of(&entries, "asks");
+    let subagents: Vec<_> = questions
+        .iter()
+        .filter(|question| question["subagent"] == true)
+        .collect();
+    assert_eq!(subagents.len(), 1, "{questions:?}");
+    assert_eq!(subagents[0]["input"]["command"], "sleep 4242");
+    for question in questions {
+        let answer = json!({ "answer": "once" });
+        done(riley.post(&path(&session, question), answer).await).await;
+    }
+    let sandbox = riley.json(&session).await["sandboxId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let container = place.home.container(&sandbox).await;
+    let sleeping = async || {
+        let find = "ps -o args | grep -c '^sleep 424'; true";
+        docker(&["exec", &container, "sh", "-c", find]).await
+    };
+    let all_run = async {
+        while sleeping().await != "3" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), all_run).await.unwrap();
+
+    // Arrives, but the agent only reads it once the command ends.
+    place.prompt(&session, "say: Never read").await;
+    sleep(Duration::from_secs(3)).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let stopped = until(&place, &session, 0, |entries| {
+        !of(entries, "ended").is_empty() && !of(entries, "dropped").is_empty()
+    });
+    let stopped = stopped.await;
+    assert!(of(&stopped, "text").is_empty(), "{stopped:?}");
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    let shown = riley.wait_for(&session, is_idle).await;
+    assert_eq!(shown["waiting"], json!([]));
+    assert_eq!(sleeping().await, "0");
+    // Nothing wakes it again, such as a word from the subagent.
+    let asked = place.asked.all().len();
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(place.asked.all().len(), asked);
+
+    let latest = async || {
+        let latest = "SELECT max(number)::text FROM session_entries";
+        place.home.database.text(latest).await.parse().unwrap()
+    };
+    let shown = turn(&place, &session, 0).await;
+    assert_eq!(latest().await, last_number(&shown));
+
+    // Also a subagent that works longer than the agent itself.
+    let after = latest().await;
+    let prompt = "subagent: shell: sleep 4246; say: Helped\nsay: It works on that";
+    place.prompt(&session, prompt).await;
+    turn(&place, &session, after).await;
+    let question = asks(&place, &session, after).await;
+    let answer = json!({ "answer": "once" });
+    done(riley.post(&path(&session, &question), answer).await).await;
+    riley
+        .wait_for(&session, |session| session["state"] == "working")
+        .await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    riley.wait_for(&session, is_idle).await;
+    assert_eq!(sleeping().await, "0");
+    sleep(Duration::from_secs(2)).await;
+    riley.wait_for(&session, is_idle).await;
+
+    // Also while it waits for an answer.
+    let after = latest().await;
+    place.prompt(&session, "shell: sleep 4245").await;
+    asks(&place, &session, after).await;
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
+    let settled = until(&place, &session, after, |entries| {
+        !of(entries, "settled").is_empty()
+    });
+    assert_eq!(of(&settled.await, "settled")[0]["answer"], "none");
+    riley.wait_for(&session, is_idle).await;
+
+    // It goes on, and hears a correction before its next step.
+    let after = latest().await;
+    let prompt = "shell: until [ -e go ]; do sleep 0.1; done\nsay: The old way";
+    place.prompt(&session, prompt).await;
+    let question = asks(&place, &session, after).await;
+    done(
+        riley
+            .post(&path(&session, &question), json!({ "answer": "once" }))
+            .await,
+    )
+    .await;
+    place.prompt(&session, "say: The new way").await;
+    sleep(Duration::from_secs(3)).await;
+    docker(&["exec", &container, "touch", "/workspace/go"]).await;
+    let corrected = turn(&place, &session, question["number"].as_i64().unwrap()).await;
+    let texts: Vec<_> = of(&corrected, "text")
+        .iter()
+        .map(|text| text["text"].clone())
+        .collect();
+    assert_eq!(texts, ["The new way"]);
+}
+
+/// An image that isn't empty where agents work. It has no Git, like many others.
+async fn image_with_files() -> &'static str {
+    let name = "swarm-test-files";
+    let make = r#"cd /workspace && printf 'one\ntwo\nthree\n' > changed.txt &&
+        echo same > same.txt && echo gone > gone.txt && echo secret > hidden.txt &&
+        printf 'made/\n' > .gitignore && head -c 600000 /dev/zero | tr '\0' a > large.txt && chmod a+w * .gitignore"#;
+    let script = format!("mkdir /workspace && {}", make.replace('\n', " "));
+    let build = format!("printf '%s\\n' 'FROM {IMAGE}' \"RUN $0\" | docker build -q -t {name} -");
+    let built = tokio::process::Command::new("sh")
+        .args(["-c", &build, &script])
+        .output()
+        .await
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    name
+}
+
+#[tokio::test]
+async fn an_owner_sees_what_changed() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    place.home.use_image(image_with_files().await).await;
+    let session = place.start("say: Hello").await;
+    let first = turn(&place, &session, 0).await;
+    let path = format!("{session}/changes");
+    let changes = async || done(riley.post(&path, json!({})).await).await;
+    let none = json!({ "files": [], "more": 0, "ignored": 0 });
+    assert_eq!(changes().await, none);
+
+    let prompt = [
+        "write: src/new.html <script>alert(1)</script>",
+        "shell: sed -i s/two/2/ changed.txt; rm gone.txt; echo x >> large.txt; ln -s /etc/passwd link; printf 'a\\0b' > data.bin; mkdir made .git; touch made/x .git/config; echo changed > hidden.txt; echo hidden.txt >> .gitignore",
+        "say: Done",
+    ];
+    place.prompt(&session, &prompt.join("\n")).await;
+    allowed_turn(&place, &session, last_number(&first)).await;
+    let changed = changes().await;
+    let shown: Vec<_> = changed["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            let text = |field: &str| file[field].as_str().unwrap_or_default().to_owned();
+            (text("path"), text("kind"), text("patch"))
+        })
+        .collect();
+    let expected = [
+        (
+            ".gitignore",
+            "changed",
+            "@@ -1,1 +1,2 @@\n made/\n+hidden.txt",
+        ),
+        (
+            "changed.txt",
+            "changed",
+            "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three",
+        ),
+        ("data.bin", "new", ""),
+        ("gone.txt", "deleted", "-gone"),
+        // Nothing hides by being ignored later.
+        (
+            "hidden.txt",
+            "changed",
+            "@@ -1,1 +1,1 @@\n-secret\n+changed",
+        ),
+        ("large.txt", "changed", ""),
+        // Where it points, and not what is there.
+        ("link", "new", "+/etc/passwd\n\\ No newline at end of file"),
+        (
+            "src/new.html",
+            "new",
+            "+<script>alert(1)</script>\n\\ No newline at end of file",
+        ),
+    ]
+    .map(|(path, kind, patch)| (path.to_owned(), kind.to_owned(), patch.to_owned()));
+    assert_eq!(shown, expected);
+    assert_eq!(changed["ignored"], 1);
+    let file = |path: &str| {
+        let mut files = changed["files"].as_array().unwrap().iter();
+        files.find(|file| file["path"] == path).unwrap()
+    };
+    let counts = |path: &str| [file(path)["added"].clone(), file(path)["removed"].clone()];
+    assert_eq!(counts("changed.txt"), [1, 1]);
+    for path in ["data.bin", "large.txt"] {
+        assert!(file(path)["note"].is_string(), "{path}");
+    }
+
+    // Too many files are cut, and the rest is counted.
+    let shown = riley.json(&session).await;
+    let sandbox = shown["sandboxId"].as_str().unwrap().to_owned();
+    let container = place.home.container(&sandbox).await;
+    let many = "mkdir deep && for n in $(seq 400); do echo $n > deep/$n; done";
+    docker(&["exec", "-w", "/workspace", &container, "sh", "-c", many]).await;
+    let cut = changes().await;
+    assert_eq!(cut["files"].as_array().unwrap().len(), 300);
+    assert_eq!(cut["more"], 108);
+    assert!(
+        cut["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "gone.txt")
+    );
+
+    // Looking starts a daemon that stopped, which still knows how the files were.
+    let daemon = place.daemon().await;
+    let is_running = async || docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await;
+    let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+    place.home.database.run(idle).await;
+    let stopped = async {
+        while is_running().await == "true" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), stopped).await.unwrap();
+    assert_eq!(changes().await["more"], 108);
+
+    // But not a sandbox that its owner stopped.
+    let sandbox = format!("/sandboxes/{sandbox}");
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    let reason = refused(riley.post(&path, json!({})).await, StatusCode::CONFLICT);
+    assert!(reason.await.contains("isn't running"));
 }

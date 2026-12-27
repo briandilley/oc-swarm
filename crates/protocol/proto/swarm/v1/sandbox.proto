@@ -34,6 +34,7 @@ message HelperRequest {
     ListFolder list_folder = 4;
     Remove remove = 5;
     Connect connect = 6;
+    ListFiles list_files = 7;
   }
 }
 
@@ -73,6 +74,14 @@ message ListFolder {
   string path = 1;
 }
 
+// Lists every file in a folder and in the folders below it. Leaves out what Git keeps
+// for itself.
+message ListFiles {
+  string path = 1;
+  // Files up to this many bytes come with their contents.
+  uint32 with_contents = 2;
+}
+
 message Remove {
   string path = 1;
   // Needed for a folder that isn't empty.
@@ -86,6 +95,7 @@ message HelperReply {
     bytes stderr = 2;
     bytes contents = 3;
     Entries entries = 4;
+    File file = 8;
 
     // One of these comes last.
     // The exit code, or 128 plus the number of the signal that ended it.
@@ -97,6 +107,18 @@ message HelperReply {
 }
 
 message Done {}
+
+message File {
+  // From the folder that was listed.
+  string path = 1;
+  // A file or a link. Others are left out.
+  Entry.Kind kind = 2;
+  uint64 bytes = 3;
+  // Differs once the file does. Empty if `.gitignore` leaves the file out.
+  bytes version = 4;
+  // For a link, where it points.
+  optional bytes contents = 5;
+}
 
 message Entries {
   repeated Entry entries = 1;

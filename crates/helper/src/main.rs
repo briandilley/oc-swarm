@@ -104,6 +104,9 @@ async fn handle(mut stream: Stream) {
         Some(Body::ReadFile(read)) => files::read(&read.path, &mut replies).await,
         Some(Body::WriteFile(write)) => files::write(&write.path, &mut from).await,
         Some(Body::ListFolder(list)) => files::list(&list.path, &mut replies).await,
+        Some(Body::ListFiles(list)) => {
+            files::list_all(&list.path, list.with_contents, &mut replies).await
+        }
         Some(Body::Remove(remove)) => files::remove(&remove.path, remove.recursive).await,
         Some(Body::Connect(_)) | None => {
             Err(Stop::Problem("This sandbox is too old for that.".into()))

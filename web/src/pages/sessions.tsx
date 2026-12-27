@@ -20,6 +20,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 
 import {
   type AiConnection,
+  client,
   type Machine,
   type Model,
   type OpenSession,
@@ -28,9 +29,11 @@ import {
   useApi,
   useChange,
 } from "../api"
-import { useConversation } from "../conversation"
+import { type Question, useConversation } from "../conversation"
 import { Empty, List, Loaded, Page, When } from "../parts"
+import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
+import { QuestionCard } from "./session-questions"
 
 const LONGEST_PROMPT = 100_000
 
@@ -39,6 +42,7 @@ const titleOf = ({ title }: Session) => title || "New session"
 const STATES: Record<Session["state"], { label: string; color: string }> = {
   starting: { label: "Starting", color: "blue" },
   working: { label: "Working", color: "blue" },
+  asking: { label: "Needs your answer", color: "yellow" },
   idle: { label: "Ready", color: "green" },
 }
 
@@ -55,9 +59,10 @@ function SessionState({ session }: { session: Session }) {
         Waiting
       </Badge>
     )
-  const { label, color } = STATES[session.state]
+  const { label, color } = session.stopping ? { label: "Stopping", color: "gray" } : STATES[session.state]
+  const moves = session.stopping || session.state === "starting" || session.state === "working"
   return (
-    <Badge variant="light" color={color} leftSection={session.state !== "idle" && <Loader size={10} color={color} />}>
+    <Badge variant="light" color={color} leftSection={moves && <Loader size={10} color={color} />}>
       {label}
     </Badge>
   )
@@ -298,13 +303,24 @@ export function SessionPage() {
 function Talk({ session }: { session: OpenSession }) {
   const { items, working, ready, connected } = useConversation(session.id)
   const waiting = session.waiting.filter(({ id }) => !items.some((item) => item.id === id))
+  const questions = items.filter((item): item is Question => item.kind === "question" && !item.settled)
+  // What the server knows about the session changed along with this.
+  useEffect(() => {
+    if (ready) client.invalidateQueries({ queryKey: [`/sessions/${session.id}`] })
+  }, [working, questions.length, ready])
   const end = useFollowedEnd([items, waiting.length, ready])
-  const busy = working && !session.endedBecause
+  // Helpers may work longer than the agent itself.
+  const busy = (working || session.state === "working") && !session.endedBecause
   return (
     <Page
       title={titleOf(session)}
       up={[{ to: "/sessions", label: "Sessions" }]}
-      action={<SessionState session={session} />}
+      action={
+        <Group gap="xs">
+          <SessionState session={session} />
+          {!session.endedBecause && <ChangesButton session={session} />}
+        </Group>
+      }
       about={
         <>
           {session.model} on {session.machineName}
@@ -327,10 +343,20 @@ function Talk({ session }: { session: OpenSession }) {
         {waiting.map(({ id, text }) => (
           <Prompt key={id} text={text} waiting />
         ))}
+        {/* Last, so that nobody has to look for them. */}
+        {questions.map((question) => (
+          <QuestionCard
+            key={question.id}
+            question={question}
+            session={session}
+            answered={session.answered.find(({ id }) => id === question.id)?.answer}
+          />
+        ))}
         {session.problem ? (
           <Alert color="yellow">{session.problem}</Alert>
         ) : (
-          (busy || waiting.length > 0) && (
+          (busy || waiting.length > 0) &&
+          questions.length === 0 && (
             <Group gap="xs" c="dimmed">
               <Loader size="xs" type="dots" />
               <Text size="sm">{busy ? "Working" : "Getting the agent and its sandbox ready"}</Text>
@@ -345,7 +371,7 @@ function Talk({ session }: { session: OpenSession }) {
             The connection to the server was lost. Trying again. The agent keeps working.
           </Alert>
         )}
-        {session.endedBecause ? <Ended session={session} /> : <Composer session={session} />}
+        {session.endedBecause ? <Ended session={session} /> : <Composer session={session} busy={busy || waiting.length > 0 || questions.length > 0} />}
       </Box>
     </Page>
   )
@@ -364,12 +390,13 @@ function Ended({ session }: { session: Session }) {
   )
 }
 
-function Composer({ session }: { session: Session }) {
+function Composer({ session, busy }: { session: Session; busy: boolean }) {
   const [text, setText] = useState("")
   const prompt = useChange((text: string) => request("POST", `/sessions/${session.id}/prompts`, { text }), {
     quiet: true,
     done: () => setText(""),
   })
+  const stop = useChange(() => request("POST", `/sessions/${session.id}/stop`))
   const send = () => {
     if (text.trim() && !prompt.isPending) prompt.mutate(text)
   }
@@ -386,7 +413,7 @@ function Composer({ session }: { session: Session }) {
       <Group align="flex-end" gap="xs" wrap="nowrap">
         <Textarea
           aria-label="Prompt"
-          placeholder="Ask for something else"
+          placeholder={busy ? "Correct the agent while it works" : "Ask for something else"}
           variant="unstyled"
           value={text}
           onChange={(event) => setText(event.currentTarget.value)}
@@ -398,6 +425,11 @@ function Composer({ session }: { session: Session }) {
           style={{ flex: 1 }}
           px="xs"
         />
+        {(busy || session.stopping) && (
+          <Button variant="light" color="red" onClick={() => stop.mutate()} loading={stop.isPending || session.stopping}>
+            Stop
+          </Button>
+        )}
         <Button type="submit" disabled={!text.trim()} loading={prompt.isPending}>
           Send
         </Button>

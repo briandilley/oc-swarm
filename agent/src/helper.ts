@@ -11,6 +11,12 @@ const { root } = protobuf.parse(definitions)
 const HelperRequest = root.lookupType("swarm.v1.HelperRequest")
 const HelperReply = root.lookupType("swarm.v1.HelperReply")
 const FilePart = root.lookupType("swarm.v1.FilePart")
+const MOST_FILES = 100_000
+/** Of a list of files, in bytes, besides contents that were asked for. */
+const LARGEST_LIST = 64 * 1024 * 1024
+/** While looking at files, in milliseconds. */
+const LONGEST_SILENCE = 30_000
+const LINK = root.lookupEnum("swarm.v1.Entry.Kind").values.KIND_LINK
 
 const LARGEST_MESSAGE = 1024 * 1024
 const LONGEST_HEAD = 16 * 1024
@@ -25,6 +31,22 @@ export type Run = {
 }
 
 export type Reply = { stdout?: Uint8Array; stderr?: Uint8Array; exit?: number; problem?: string }
+type AnyReply = Reply & { contents?: Uint8Array; file?: FileReply; done?: object }
+type FileReply = { path: string; kind: number; bytes: number | bigint; version: Uint8Array; contents?: Uint8Array }
+
+export type File = {
+  /** From the folder that was listed. */
+  path: string
+  link: boolean
+  bytes: number
+  /** Differs once the file does. Empty if `.gitignore` leaves the file out. */
+  version: string
+  /** For a link, where it points. */
+  contents: Buffer | undefined
+}
+
+/** What the helper itself can't or won't do, in words for the sandbox's owner. */
+export class Refused extends Error {}
 
 /** Closing it stops the command. */
 export type Running = {
@@ -34,7 +56,8 @@ export type Running = {
   close: () => void
 }
 
-export async function run(sandbox: string, run: Run): Promise<Running> {
+/** Sends a request, and returns what is needed to go on with it. */
+async function ask(sandbox: string, request: object) {
   const { socket, bytes } = await connect(sandbox)
   const write = (type: protobuf.Type, message: object) => {
     const body = type.encode(type.create(message)).finish()
@@ -45,9 +68,14 @@ export async function run(sandbox: string, run: Run): Promise<Running> {
       socket.write(frame, (error) => (error ? reject(error) : resolve())),
     )
   }
-  await write(HelperRequest, { run })
+  await write(HelperRequest, request)
+  return { socket, write, replies: replies(bytes) }
+}
+
+export async function run(sandbox: string, run: Run): Promise<Running> {
+  const { socket, write, replies } = await ask(sandbox, { run })
   return {
-    replies: replies(bytes),
+    replies,
     send: async (contents, last) => {
       for (let start = 0; start + PART < contents.length; start += PART) {
         await write(FilePart, { contents: contents.subarray(start, start + PART), last: false })
@@ -59,18 +87,65 @@ export async function run(sandbox: string, run: Run): Promise<Running> {
   }
 }
 
+/** Every file in the workspace. Those up to `withContents` bytes come with their contents. */
+export async function* listFiles(sandbox: string, withContents = 0): AsyncGenerator<File> {
+  const { socket, replies } = await ask(sandbox, { listFiles: { path: "", withContents } })
+  socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
+  let count = 0
+  let size = 0
+  try {
+    for await (const { file, problem } of replies) {
+      if (problem !== undefined) throw new Refused(problem)
+      if (!file) continue
+      size += file.path.length + file.version.length + (withContents ? 0 : (file.contents?.length ?? 0))
+      // The helper keeps to this, but it runs where the agent does.
+      if (++count > MOST_FILES || size > LARGEST_LIST) throw new Error("The sandbox sent something damaged.")
+      yield {
+        path: file.path,
+        link: file.kind === LINK,
+        bytes: Number(file.bytes),
+        version: Buffer.from(file.version).toString("hex"),
+        // Reading it from the object itself skips the default, which is empty.
+        contents: Object.hasOwn(file, "contents") && file.contents ? Buffer.from(file.contents) : undefined,
+      }
+    }
+  } finally {
+    socket.destroy()
+  }
+}
+
+/** Returns nothing if it is larger, or can't be read. */
+export async function readFile(sandbox: string, path: string, largest: number): Promise<Buffer | undefined> {
+  const { socket, replies } = await ask(sandbox, { readFile: { path } })
+  socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
+  try {
+    const parts: Uint8Array[] = []
+    let size = 0
+    for await (const { contents, problem } of replies) {
+      if (problem !== undefined) return undefined
+      if (!contents) continue
+      size += contents.length
+      if (size > largest) return undefined
+      parts.push(contents)
+    }
+    return Buffer.concat(parts)
+  } finally {
+    socket.destroy()
+  }
+}
+
 type Bytes = {
   /** Fails if the connection ends first. */
   take: (length: number) => Promise<Buffer>
 }
 
-async function* replies(bytes: Bytes): AsyncGenerator<Reply> {
+async function* replies(bytes: Bytes): AsyncGenerator<AnyReply> {
   while (true) {
     const length = (await bytes.take(4)).readUInt32BE()
     if (length > LARGEST_MESSAGE) throw new Error("The sandbox sent something damaged.")
-    const reply = HelperReply.decode(await bytes.take(length)) as protobuf.Message & Reply & { body?: string }
-    yield { [String(reply.body)]: reply[reply.body as keyof Reply] }
-    if (reply.body === "exit" || reply.body === "problem") return
+    const reply = HelperReply.decode(await bytes.take(length)) as protobuf.Message & AnyReply & { body?: string }
+    yield { [String(reply.body)]: reply[reply.body as keyof AnyReply] }
+    if (["exit", "done", "problem"].includes(String(reply.body))) return
   }
 }
 

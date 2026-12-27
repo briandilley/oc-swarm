@@ -129,14 +129,37 @@ export type Session = {
   model: string
   createdAt: string
   activeAt: string
-  state: "starting" | "working" | "idle"
+  state: "starting" | "working" | "asking" | "idle"
+  /** Its owner stopped it, and the agent hears that soon. */
+  stopping: boolean
   /** What keeps the agent from working right now. */
   problem: string | null
   /** Why it can never continue, if so. */
   endedBecause: string | null
 }
-/** With the prompts that haven't reached the agent yet. */
-export type OpenSession = Session & { waiting: { id: string; text: string }[] }
+/** With the prompts and answers that haven't reached the agent yet. */
+export type OpenSession = Session & {
+  waiting: { id: string; text: string }[]
+  answered: { id: string; answer: Answer }[]
+}
+export type Answer = "once" | "session" | "refuse"
+/** What is different in a sandbox since its session started. */
+export type Changes = {
+  files: ChangedFile[]
+  /** How many more files changed. */
+  more: number
+  /** How many files `.gitignore` leaves out. */
+  ignored: number
+}
+export type ChangedFile = {
+  path: string
+  kind: "new" | "changed" | "deleted"
+  added: number
+  removed: number
+  /** Missing if the note says why. */
+  patch: string | null
+  note: string | null
+}
 export type AuditEvent = {
   id: number
   at: string

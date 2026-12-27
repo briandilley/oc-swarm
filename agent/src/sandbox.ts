@@ -125,6 +125,17 @@ class Output {
   }
 }
 
+/** Ends what these sessions left running in the background, which no command waits for. */
+export async function endLeftovers(sandbox: string, sessions: string[]) {
+  // OpenCode gives every command this variable, and so does each to what it starts.
+  const find = `grep -qa ${sessions.map((id) => `-e OPENCODE_SESSION_ID=${id}`).join(" ")} "$process/environ"`
+  const each = (signal: string) =>
+    `for process in /proc/[0-9]*; do ${find} && kill -${signal} "\${process#/proc/}"; done 2>/dev/null`
+  const command = ["sh", "-c", `${each("TERM")}; sleep 0.5; ${each("KILL")}; ${each("KILL")}; true`]
+  const { replies } = await run(sandbox, { command, folder: WORKSPACE, environment: {}, input: false })
+  for await (const { problem } of replies) if (problem) throw new Error(problem)
+}
+
 const drained = (stream: PassThrough) =>
   new Promise<void>((resolve) => {
     const done = () => {

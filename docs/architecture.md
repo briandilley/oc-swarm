@@ -54,7 +54,21 @@ to one of them.
 4. The server follows the daemon's log. It saves every numbered entry, then passes it on
    to open pages. A page that reconnects asks for what comes after its last entry.
 5. The daemon stops when none of the user's sessions there were active for 15 minutes. It
-   keeps the sessions, and the next prompt starts it again.
+   keeps the sessions, and the next prompt starts it again. It stays while an agent or one
+   of its subagents works or waits for an answer.
+
+## How an approval travels
+
+1. OpenCode asks before it runs a command. The daemon tells the server exactly what would
+   run, and the server saves that as an entry of the session.
+2. The owner's answer is saved too, and sent to the daemon until it says that the question
+   is settled. It uses only the first answer.
+3. Each time the server connects, the daemon says which questions are still open. The
+   server closes all others, because a daemon that restarted has forgotten them. The agent
+   hears that its command didn't run, and may ask again.
+
+Stopping works the same way: the server saves it and repeats it until the daemon confirms.
+Prompts that the agent hasn't read are taken back.
 
 ## How OpenCode connects
 
@@ -88,7 +102,9 @@ answers what is listed there. Web pages use the rest of `/api/` with a cookie.
 - [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)
 - [AI credentials go to the agent daemon](adr/0009-send-ai-credentials-to-the-agent-daemon.md)
 - [Agent daemons run like sandboxes](adr/0015-agent-daemons-run-like-sandboxes.md)
+- [Agents ask before they run commands](adr/0016-agents-ask-before-they-run-commands.md)
 - [Devices sign in with a code and use only what is listed](adr/0017-devices-sign-in-with-a-code.md)
+- [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 
 ## First version
 

@@ -1,0 +1,128 @@
+import { Badge, Box, Button, Code, Group, Loader, Paper, Stack, Text, Textarea, Title } from "@mantine/core"
+import { useState } from "react"
+
+import { type Answer, request, type Session, useChange } from "../api"
+import type { Question } from "../conversation"
+import { visible } from "../parts"
+import { Output, Inputs } from "./session-items"
+
+const LONGEST_REASON = 2_000
+
+/** Something the agent only does once its owner allows it. Shows exactly what that is. */
+export function QuestionCard(props: { question: Question; session: Session; answered?: Answer }) {
+  const { question, session, answered } = props
+  const [refusing, setRefusing] = useState(false)
+  const [reason, setReason] = useState("")
+  const answer = useChange(
+    (answer: { answer: Answer; reason?: string }) =>
+      request("POST", `/sessions/${session.id}/questions/${encodeURIComponent(question.id)}`, answer),
+    { quiet: true },
+  )
+  const { command, ...rest } = question.input
+  const runs = question.name === "shell" && typeof command === "string"
+  return (
+    <Paper
+      withBorder
+      component="section"
+      aria-label="The agent asks"
+      style={{ borderColor: "var(--mantine-color-yellow-outline)" }}
+    >
+      <Stack gap="xs" p="sm">
+        <Group gap="xs">
+          <Title order={2} size="h5">
+            {question.subagent ? "A helper of the agent" : "The agent"} wants to{" "}
+            {runs ? "run this" : `use “${question.name}”`}
+          </Title>
+          {question.subagent && (
+            <Badge variant="light" color="gray">
+              Helper
+            </Badge>
+          )}
+        </Group>
+        <Box bg="var(--mantine-color-default-hover)" style={{ borderRadius: "var(--mantine-radius-default)" }}>
+          {runs && <Output>{command}</Output>}
+          <Inputs input={runs ? rest : question.input} />
+        </Box>
+        {session.endedBecause || session.stopping ? (
+          <Text size="sm" c="dimmed">
+            Nobody can answer this any more.
+          </Text>
+        ) : answered ? (
+          <Group gap="xs" c="dimmed">
+            <Loader size="xs" type="dots" />
+            <Text size="sm">Sending your answer</Text>
+          </Group>
+        ) : refusing ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault()
+              answer.mutate({ answer: "refuse", reason })
+            }}
+          >
+            <Textarea
+              label="Reason"
+              description="The agent reads it and tries something else. Without one, it stops."
+              value={reason}
+              onChange={(event) => setReason(event.currentTarget.value)}
+              maxLength={LONGEST_REASON}
+              autosize
+              maxRows={6}
+              data-autofocus
+              autoFocus
+            />
+            <Group gap="xs" mt="xs">
+              <Button type="submit" size="xs" color="red" loading={answer.isPending}>
+                Refuse
+              </Button>
+              <Button size="xs" variant="default" onClick={() => setRefusing(false)}>
+                Back
+              </Button>
+            </Group>
+          </form>
+        ) : (
+          <>
+            <Group gap="xs">
+              <Button size="xs" loading={answer.isPending} onClick={() => answer.mutate({ answer: "once" })}>
+                Allow once
+              </Button>
+              {question.similar.length > 0 && (
+                <Button
+                  size="xs"
+                  variant="light"
+                  disabled={answer.isPending}
+                  onClick={() => answer.mutate({ answer: "session" })}
+                >
+                  Allow for this session
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="light"
+                color="red"
+                disabled={answer.isPending}
+                onClick={() => setRefusing(true)}
+              >
+                Refuse
+              </Button>
+            </Group>
+            {question.similar.length > 0 && (
+              <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+                For this session also allows anything like{" "}
+                {question.similar.map((pattern) => (
+                  <Code key={pattern} mr={4}>
+                    {visible(pattern)}
+                  </Code>
+                ))}
+              </Text>
+            )}
+          </>
+        )}
+        {answer.error && (
+          <Text c="red" size="sm" role="alert">
+            {answer.error.message}
+          </Text>
+        )}
+      </Stack>
+    </Paper>
+  )
+}

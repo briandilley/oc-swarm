@@ -2,24 +2,35 @@
 //! this can't reach anything they couldn't.
 
 use std::{
-    io::{self, ErrorKind},
+    collections::HashSet,
+    io::{self, ErrorKind, Read},
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use ignore::WalkBuilder;
+use sha2::{Digest, Sha256};
 use swarm_protocol::{
     streams::{self, Stream},
-    v1::{Entries, Entry, FilePart, entry::Kind, helper_reply::Body},
+    v1::{self, Entries, Entry, FilePart, entry::Kind, helper_reply::Body},
 };
 use tokio::{
     fs::{self, File, OpenOptions},
     io::{AsyncReadExt, AsyncWriteExt, ReadHalf},
+    sync::mpsc,
+    task::spawn_blocking,
 };
 
 use crate::{DONE, Replies, Stop, WORKSPACE};
 
 const PART: usize = 64 * 1024;
 const ENTRIES_AT_ONCE: usize = 200;
+const MOST_FILES: usize = 100_000;
+/// Has to fit in one message.
+const LARGEST_CONTENTS: u32 = 512 * 1024;
+/// Larger files are compared by their size and time, because reading them takes long.
+const LARGEST_READ: u64 = 32 * 1024 * 1024;
 
 pub async fn read(path: &str, replies: &mut Replies) -> Result<Body, Stop> {
     let failed = |error: io::Error| explain(&error, path);
@@ -123,6 +134,107 @@ pub async fn list(path: &str, replies: &mut Replies) -> Result<Body, Stop> {
         replies.send(Body::Entries(Entries { entries })).await?;
     }
     Ok(DONE)
+}
+
+pub async fn list_all(path: &str, with_contents: u32, replies: &mut Replies) -> Result<Body, Stop> {
+    let folder = absolute(path);
+    let found = fs::metadata(&folder).await;
+    if !found.map_err(|error| explain(&error, path))?.is_dir() {
+        return Err(Stop::Problem(format!("{path} isn't a folder.")));
+    }
+    let largest = with_contents.min(LARGEST_CONTENTS).into();
+    let (to, mut files) = mpsc::channel(1);
+    // Elsewhere, because other requests shouldn't wait for it.
+    let walk = spawn_blocking(move || walk(&folder, largest, &to));
+    while let Some(file) = files.recv().await {
+        replies.send(Body::File(file)).await?;
+    }
+    match walk.await {
+        Ok(true) => Ok(DONE),
+        _ => Err(Stop::Problem(format!(
+            "There are more than {MOST_FILES} files, which are too many to compare."
+        ))),
+    }
+}
+
+/// Returns whether that was all. Also stops if nobody listens any more.
+fn walk(folder: &Path, largest: u64, to: &mpsc::Sender<v1::File>) -> bool {
+    let files = |git_ignore| {
+        WalkBuilder::new(folder)
+            .standard_filters(false)
+            .git_ignore(git_ignore)
+            .require_git(false)
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .build()
+            .flatten()
+            .filter_map(|entry| {
+                let found = entry.path().symlink_metadata().ok()?;
+                let kind = if found.is_file() {
+                    Kind::File
+                } else if found.is_symlink() {
+                    Kind::Link
+                } else {
+                    return None;
+                };
+                Some((entry.into_path(), found, kind))
+            })
+    };
+    let describe = |path: &Path, bytes, kind: Kind| v1::File {
+        path: path
+            .strip_prefix(folder)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned(),
+        kind: kind.into(),
+        bytes,
+        ..Default::default()
+    };
+    let mut listed = HashSet::new();
+    for (path, found, kind) in files(true) {
+        let mut file = describe(&path, found.len(), kind);
+        let contents = match kind {
+            Kind::Link => std::fs::read_link(&path)
+                .ok()
+                .map(|to| to.as_os_str().as_bytes().to_vec()),
+            // It may have grown since.
+            _ if found.len() <= LARGEST_READ => std::fs::File::open(&path).ok().and_then(|file| {
+                let mut contents = Vec::new();
+                file.take(LARGEST_READ).read_to_end(&mut contents).ok()?;
+                Some(contents)
+            }),
+            _ => None,
+        };
+        file.version = match &contents {
+            Some(contents) => Sha256::digest(contents),
+            None => {
+                let (seconds, nanos) = (found.mtime(), found.mtime_nsec());
+                Sha256::digest(format!("{} {seconds} {nanos}", found.len()))
+            }
+        }
+        .to_vec();
+        let limit = if kind == Kind::Link {
+            PART as u64
+        } else {
+            largest
+        };
+        file.contents = contents.filter(|contents| contents.len() as u64 <= limit);
+        listed.insert(path);
+        if listed.len() > MOST_FILES || to.blocking_send(file).is_err() {
+            return false;
+        }
+    }
+    let mut count = listed.len();
+    for (path, found, kind) in files(false) {
+        if listed.contains(&path) {
+            continue;
+        }
+        count += 1;
+        let file = describe(&path, found.len(), kind);
+        if count > MOST_FILES || to.blocking_send(file).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 pub async fn remove(path: &str, recursive: bool) -> Result<Body, Stop> {

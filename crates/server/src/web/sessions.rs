@@ -17,12 +17,14 @@ use super::{
     sandboxes::as_they_happen,
 };
 use crate::{
+    agents::Changes,
     identity::{Identity, SignedIn},
-    sessions::{NewSession, Session, Sessions, Waiting},
+    sessions::{Answer, NewSession, Session, Sessions, Shown},
 };
 
 const LONGEST_MODEL: usize = 200;
 const LONGEST_PROMPT: usize = 100_000;
+const LONGEST_REASON: usize = 2_000;
 /// Leaves room for characters that take more than one byte.
 const LONGEST_BODY: usize = 8 * LONGEST_PROMPT;
 
@@ -31,6 +33,9 @@ pub fn router() -> Router<App> {
         .route("/sessions", get(list).post(create))
         .route("/sessions/{id}", get(show))
         .route("/sessions/{id}/prompts", post(prompt))
+        .route("/sessions/{id}/questions/{question}", post(answer))
+        .route("/sessions/{id}/stop", post(stop))
+        .route("/sessions/{id}/changes", post(changes))
         .route("/sessions/{id}/entries", get(follow))
         .layer(DefaultBodyLimit::max(LONGEST_BODY))
 }
@@ -42,21 +47,14 @@ async fn list(
     Ok(Json(sessions.list(&by).await?))
 }
 
-#[derive(Serialize)]
-struct Shown {
-    #[serde(flatten)]
-    session: Session,
-    /// Prompts that haven't reached the agent yet.
-    waiting: Vec<Waiting>,
-}
-
 async fn show(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<Shown>, Problem> {
-    let (session, waiting) = sessions.get(&by, id).await?.ok_or(Problem::NOT_FOUND)?;
-    Ok(Json(Shown { session, waiting }))
+    Ok(Json(
+        sessions.get(&by, id).await?.ok_or(Problem::NOT_FOUND)?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -118,6 +116,53 @@ fn checked(text: String) -> Result<String, Problem> {
         return Err(Problem::mistake("That prompt is too long."));
     }
     Ok(text)
+}
+
+#[derive(Deserialize)]
+struct NewAnswer {
+    answer: Answer,
+    /// Why it was refused. The agent sees it and goes on, but stops without one.
+    #[serde(default)]
+    reason: String,
+}
+
+async fn answer(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids((id, question)): Ids<(Uuid, String)>,
+    Body(new): Body<NewAnswer>,
+) -> Result<StatusCode, Problem> {
+    if question.contains('\0') {
+        return Err(Problem::NOT_FOUND);
+    }
+    let reason = match new.answer {
+        Answer::Refuse => new.reason.trim(),
+        _ => "",
+    };
+    if reason.chars().count() > LONGEST_REASON || reason.contains('\0') {
+        return Err(Problem::mistake("That reason is too long."));
+    }
+    let answered = sessions.answer(&by, id, &question, new.answer, reason);
+    answered.await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn stop(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    sessions.stop(&by, id).await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Not a `GET`, because it may start the agent daemon.
+async fn changes(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<Changes>, Problem> {
+    Ok(Json(sessions.changes(&by, id).await??))
 }
 
 #[derive(Deserialize)]

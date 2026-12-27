@@ -28,13 +28,14 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import type { Item, Tool } from "../conversation"
+import type { Item, Settled, Tool } from "../conversation"
+import { visible } from "../parts"
 
 /** Something in a conversation. */
 export const ItemView = memo(function ItemView({ item }: { item: Item }) {
   switch (item.kind) {
     case "prompt":
-      return <Prompt text={item.text} />
+      return <Prompt text={item.text} dropped={item.dropped} />
     case "text":
       return <Reply text={item.text} />
     case "thinking":
@@ -45,6 +46,10 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
       )
     case "tool":
       return <ToolView tool={item} />
+    case "question":
+      // The agent's own are part of its tools.
+      if (!item.subagent || !item.settled) return null
+      return <Answered settled={item.settled} about={item.input.command ?? item.name} />
     case "retry":
       return (
         <Alert color="yellow" title="The AI service had a problem. Trying again.">
@@ -64,7 +69,36 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
   }
 })
 
-export function Prompt({ text, waiting }: { text: string; waiting?: boolean }) {
+const ANSWERS = {
+  once: "You allowed this once",
+  session: "You allowed this for the session",
+  refuse: "You refused this",
+  none: "This didn't need an answer any more",
+}
+
+/** What became of something the agent asked. */
+function Answered({ settled, about }: { settled: Settled; about?: unknown }) {
+  return (
+    <Text size="sm" c="dimmed" px="sm" py={4} component="div" style={{ overflowWrap: "anywhere" }}>
+      {ANSWERS[settled.answer]}
+      {settled.reason && (
+        <>
+          :{" "}
+          <Text span inherit c="var(--mantine-color-text)">
+            {settled.reason}
+          </Text>
+        </>
+      )}
+      {about !== undefined && (
+        <Text span ff="monospace" fz="xs" lineClamp={2}>
+          {visible(String(about))}
+        </Text>
+      )}
+    </Text>
+  )
+}
+
+export function Prompt({ text, waiting, dropped }: { text: string; waiting?: boolean; dropped?: true | undefined }) {
   return (
     <Stack component="article" aria-label="Your prompt" align="flex-end" gap={4}>
       <Paper bg="var(--mantine-primary-color-light)" px="md" py="sm" maw="85%">
@@ -73,6 +107,11 @@ export function Prompt({ text, waiting }: { text: string; waiting?: boolean }) {
       {waiting && (
         <Text size="xs" c="dimmed">
           Not delivered yet
+        </Text>
+      )}
+      {dropped && (
+        <Text size="xs" c="dimmed">
+          The agent didn't read this, because you stopped it
         </Text>
       )}
     </Stack>
@@ -109,8 +148,9 @@ function Reply({ text }: { text: string }) {
   )
 }
 
-const Output = ({ children, error }: { children: string; error?: boolean }) => (
-  <ScrollArea.Autosize mah={360} viewportProps={{ tabIndex: 0, "aria-label": "Details" }}>
+/** Always says when there is more to scroll to, because someone may decide about it. */
+export const Output = ({ children, error }: { children: string; error?: boolean }) => (
+  <ScrollArea.Autosize mah={360} type="auto" viewportProps={{ tabIndex: 0, "aria-label": "Details" }}>
     <Box
       component="pre"
       ff="monospace"
@@ -121,13 +161,24 @@ const Output = ({ children, error }: { children: string; error?: boolean }) => (
       c={error ? "var(--mantine-color-red-text)" : undefined}
       style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
     >
-      {children}
+      {visible(children)}
     </Box>
   </ScrollArea.Autosize>
 )
 
+/** Everything a tool was asked to do. */
+export const Inputs = ({ input }: { input: Record<string, unknown> }) =>
+  Object.entries(input).map(([name, value]) => (
+    <Box key={name}>
+      <Text size="xs" c="dimmed" px="sm" pt="xs">
+        {visible(name)}
+      </Text>
+      <Output>{typeof value === "string" ? value : JSON.stringify(value, null, 2)}</Output>
+    </Box>
+  ))
+
 /** One line that shows more when pressed. */
-function Expandable(props: { icon: ReactNode; label: ReactNode; busy: boolean; badge?: ReactNode; children?: ReactNode }) {
+export function Expandable(props: { icon: ReactNode; label: ReactNode; busy: boolean; badge?: ReactNode; children?: ReactNode }) {
   const [open, { toggle }] = useDisclosure()
   return (
     <Paper withBorder>
@@ -168,7 +219,13 @@ function ToolView({ tool }: { tool: Tool }) {
   // The line above may be cut off, so show long commands again.
   if (typeof subject === "string" && subject.length < 60 && !subject.includes("\n")) delete input[about]
   const failed = tool.result?.failed
-  return (
+  const settled = tool.asked === "waiting" ? undefined : tool.asked
+  const badge = (label: string, color: string) => (
+    <Badge variant="light" color={color}>
+      {label}
+    </Badge>
+  )
+  const row = (
     <Expandable
       icon={<Icon size={16} />}
       label={
@@ -176,28 +233,23 @@ function ToolView({ tool }: { tool: Tool }) {
           {label}{" "}
           {typeof subject === "string" && (
             <Text span inherit ff="monospace" fz="xs">
-              {subject}
+              {visible(subject)}
             </Text>
           )}
         </>
       }
-      busy={!tool.result && !tool.left}
+      busy={!tool.result && !tool.left && tool.asked !== "waiting"}
       badge={
-        (failed || tool.left) && (
-          <Badge variant="light" color={failed ? "red" : "gray"}>
-            {failed ? "Failed" : "Interrupted"}
-          </Badge>
-        )
+        tool.asked === "waiting"
+          ? badge("Asks first", "yellow")
+          : settled?.answer === "refuse"
+            ? badge("Refused", "gray")
+            : failed
+              ? badge("Failed", "red")
+              : tool.left && badge("Interrupted", "gray")
       }
     >
-      {Object.entries(input).map(([name, value]) => (
-        <Box key={name}>
-          <Text size="xs" c="dimmed" px="sm" pt="xs">
-            {name}
-          </Text>
-          <Output>{typeof value === "string" ? value : JSON.stringify(value, null, 2)}</Output>
-        </Box>
-      ))}
+      <Inputs input={input} />
       {tool.result && (
         <>
           <Text size="xs" c="dimmed" px="sm" pt="xs">
@@ -207,5 +259,12 @@ function ToolView({ tool }: { tool: Tool }) {
         </>
       )}
     </Expandable>
+  )
+  if (!settled) return row
+  return (
+    <div>
+      {row}
+      <Answered settled={settled} />
+    </div>
   )
 }

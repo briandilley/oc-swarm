@@ -101,6 +101,10 @@ _Avoid_: Host
 
 **Session**: A conversation with an **Agent** that includes prompts, responses, and approvals.
 
+**Approval**: The answer of a **Session**'s owner to something its **Agent** asks before it acts. It counts once or for the rest of the **Session**.
+
+**Starting point**: How the files in a **Session**'s workspace were before its **Agent** did anything. The changes that a person reviews are the differences from it.
+
 **Session transcript**: The record of prompts, replies, and tool output in a **Session**.
 
 **Remote session**: A **Session** with an **Agent** on a selected remote **Machine**.

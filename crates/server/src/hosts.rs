@@ -950,7 +950,8 @@ async fn stop_all_on(
     .await?;
     // Their agents wait for another prompt too, instead of starting again.
     sqlx::query(
-        "UPDATE sessions SET working = false, active_at = least(active_at, now() - interval '1 day')
+        "UPDATE sessions SET working = false, helping = false,
+             active_at = least(active_at, now() - interval '1 day')
          WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)",
     )
     .bind(host)
