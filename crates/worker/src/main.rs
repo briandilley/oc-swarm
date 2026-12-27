@@ -77,6 +77,12 @@ enum Command {
     },
     /// Stay connected to the swarm this host joined
     Run,
+    /// Find the same server at another address, such as after it moved to another computer
+    Move {
+        /// The server's new address
+        #[arg(value_parser = address::parse)]
+        server: Url,
+    },
     /// Download Alpine Linux and make an image of it for virtual machines
     PrepareImage {
         /// What to call the image on a machine's settings page
@@ -135,6 +141,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 let _only = state::claim(&settings.state_dir)?;
                 run(state, &settings.state_dir).await
             }
+            Command::Move { server } => move_to(&settings.state_dir, server).await,
             Command::PrepareImage {
                 name,
                 files,
@@ -215,6 +222,22 @@ async fn join(
             })
         }
     }
+}
+
+/// Only saves the address if a server with the known certificate answers there.
+async fn move_to(folder: &Path, server: Url) -> anyhow::Result<()> {
+    let mut settings = State::load(folder)?.settings;
+    settings.server = server;
+    connection::greet(&settings).await.context(
+        "this host's server doesn't answer there, so nothing was changed. If the server has \
+         another certificate now, join again with a new code from the host's page",
+    )?;
+    state::move_server(folder, &settings.server, settings.fingerprint)?;
+    println!(
+        "This host now connects to {}. If its worker runs, it notices by itself.",
+        settings.server
+    );
+    Ok(())
 }
 
 /// Waits on a thread of its own, so that Ctrl-C still works.
@@ -307,12 +330,18 @@ async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
             Failure::Lost(error) => {
                 if let Some((server, known)) = connection::moved(&state.settings.server).await {
                     tracing::info!(%server, "the server uses HTTPS now");
-                    state::move_server(folder, &server, &known)?;
+                    state::move_server(folder, &server, Some(known.clone()))?;
                     state.settings.server = server;
                     state.settings.fingerprint = Some(known);
                     continue;
                 }
                 tracing::warn!(error = format!("{error:#}"), "offline, connecting again");
+                // Someone may have entered another address meanwhile.
+                if let Ok(saved) = State::load(folder)
+                    && saved.settings.host_id == state.settings.host_id
+                {
+                    state.settings.server = saved.settings.server;
+                }
             }
         }
         // Spread out, so that hosts don't all return at once after an outage.

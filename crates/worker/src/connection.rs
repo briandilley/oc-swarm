@@ -19,8 +19,9 @@ use swarm_protocol::{
     proof,
     streams::{self, End, Tunnel},
     v1::{
-        Authorized, Backend, Backends, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage,
-        Welcome, WorkerHello, WorkerMessage, rejected::Reason, server_message, worker_message,
+        Authorized, Backend, Backends, Challenge, Heartbeat, OpenSandbox, Opened, Rejected,
+        ServerMessage, Welcome, WorkerHello, WorkerMessage, rejected::Reason, server_message,
+        worker_message,
     },
 };
 use swarm_worker::keeper::Keeper;
@@ -87,22 +88,17 @@ pub async fn moved(server: &Url) -> Option<(Url, String)> {
     Some((url, fingerprint::parse(known).ok()?))
 }
 
-/// Connects and proves who this host is. The code is empty unless the host is
-/// joining.
-pub async fn open(
-    state: &State,
-    code: &str,
-    lock: &Lock,
-    backends: &watch::Receiver<Vec<Backend>>,
-) -> Result<(Connection, Welcome), Failure> {
-    let mut url = state.settings.server.join(WORKER_PATH)?;
+/// Connects to the server and returns its first message. Fails if it has another fingerprint
+/// than the one that this host knows.
+pub async fn greet(settings: &Settings) -> anyhow::Result<(Connection, Challenge)> {
+    let mut url = settings.server.join(WORKER_PATH)?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
         .map_err(|()| anyhow!("the server address is invalid"))?;
     let limits = WebSocketConfig::default()
         .max_message_size(Some(LARGEST_FROM_SERVER))
         .max_frame_size(Some(LARGEST_FROM_SERVER));
-    let tls = Connector::Rustls(Arc::new(tls(&state.settings)?));
+    let tls = Connector::Rustls(Arc::new(tls(settings)?));
     // Sends small messages at once instead of waiting to fill a packet.
     let no_delay = true;
     let connect = connect_async_tls_with_config(url.as_str(), Some(limits), no_delay, Some(tls));
@@ -111,9 +107,21 @@ pub async fn open(
         .context("no answer")??;
     let mut connection = Connection(socket);
 
-    let server_message::Body::Challenge(challenge) = connection.receive().await? else {
-        return Err(anyhow!("this isn't an OpenCode Swarm server").into());
-    };
+    match connection.receive().await? {
+        server_message::Body::Challenge(challenge) => Ok((connection, challenge)),
+        _ => bail!("this isn't an OpenCode Swarm server"),
+    }
+}
+
+/// Connects and proves who this host is. The code is empty unless the host is
+/// joining.
+pub async fn open(
+    state: &State,
+    code: &str,
+    lock: &Lock,
+    backends: &watch::Receiver<Vec<Backend>>,
+) -> Result<(Connection, Welcome), Failure> {
+    let (mut connection, challenge) = greet(&state.settings).await?;
     let public_key = state.key.verifying_key().to_bytes();
     let signature = state.key.sign(&proof(&challenge.nonce, &public_key));
     let locked = lock.is_locked();

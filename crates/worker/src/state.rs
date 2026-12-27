@@ -58,11 +58,11 @@ impl State {
     }
 }
 
-/// The server is on this computer and now uses HTTPS, with a certificate it made itself.
-pub fn move_server(folder: &Path, server: &Url, fingerprint: &str) -> anyhow::Result<()> {
+/// The same server is somewhere else now.
+pub fn move_server(folder: &Path, server: &Url, fingerprint: Option<String>) -> anyhow::Result<()> {
     let mut state = State::load(folder)?;
     state.settings.server = server.clone();
-    state.settings.fingerprint = Some(fingerprint.to_owned());
+    state.settings.fingerprint = fingerprint;
     state.save(folder)
 }
 

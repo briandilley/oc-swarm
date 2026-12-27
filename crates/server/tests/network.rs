@@ -441,3 +441,52 @@ async fn explains_bad_certificate_settings() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_host_follows_its_server_to_another_address_but_no_other_server() {
+    let home = Installation::new().await;
+    let server = home.start(NAMES, "127.0.0.1:0").await;
+    let first = format!("127.0.0.1:{}", port(&server));
+    let alex = set_up(&server).await;
+    let page = add_host(&alex, "Studio").await;
+    let code = create_code(&alex, &page).await;
+    let known = fingerprint_of(&server).await;
+    let host = TestHost::new();
+    let more = ["--fingerprint", &known];
+    let joined = host.join(&server.url, &code, &more).await;
+    assert!(joined.status.success());
+    let (_worker, _log) = host.run_logged();
+    alex.wait_until_online(&page, true).await;
+    let settings = || fs::read(host.state.path().join("worker/settings.json")).unwrap();
+    let before = settings();
+    let go_to = async |url: &str| {
+        let output = host.command().args(["move", url]).output().await;
+        output.unwrap()
+    };
+
+    let stranger = Installation::new().await;
+    stranger.replace_key("b2");
+    let other = stranger.start(NAMES, "127.0.0.1:0").await;
+    let refused = go_to(&other.url).await;
+    assert!(!refused.status.success());
+    assert!(text(&refused).contains("another server answers there"));
+    let nowhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = nowhere.local_addr().unwrap().port();
+    let refused = go_to(&format!("https://localhost:{nowhere}")).await;
+    assert!(!refused.status.success());
+    assert!(text(&refused).contains("nothing was changed"));
+    // The worker still knows the old address, and goes back there after an outage.
+    assert!(settings() == before);
+    server.stop().await;
+    let server = home.start(NAMES, &first).await;
+    alex.wait_until_online(&page, true).await;
+    server.stop().await;
+
+    // On another port, as if it was another computer. The worker keeps running.
+    let server = home.start(NAMES, "127.0.0.1:0").await;
+    let moved = go_to(&server.url).await;
+    assert!(moved.status.success(), "{}", text(&moved));
+    let alex = browser(&server);
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    alex.wait_until_online(&page, true).await;
+}
