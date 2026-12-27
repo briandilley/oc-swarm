@@ -289,6 +289,22 @@ concurrent users, resource limits, formatters, language servers, terminals or a
 client connected to the daemon. The SDK opens no listener, so stock
 `opencode --server` cannot attach directly.
 
+### Custom command runner test
+
+A second throwaway daemon on 2.6.7 sent commands through a runner of our own, to a
+container with no network. A scripted model on loopback chose the tool calls.
+
+- **A runner that starts one command is enough.** It needs a folder, environment,
+  input, output and exit code. OpenCode built its file tools on that, using `sh` and
+  `stat`. Shell, write and read worked in a plain `alpine:3.20` container. Search needs
+  `ripgrep` there, which wasn't tested.
+- **A session hook can add the AI key.** The `http.request` hook set the header on each
+  model request, including the one for the title. The service received the key, and it
+  was absent from the daemon's database.
+- **The daemon fits in one file.** `esbuild` made an 11 MB file that ran without
+  `node_modules`. The optional Claude Agent SDK had to be replaced with an empty module.
+- **It used about 500 MB of memory**, including the scripted model in the same process.
+
 ### Isolation and trust
 
 The [standalone server](https://opencode.ai/docs/cli/web/#authentication)

@@ -60,6 +60,7 @@ to one of them.
 - [Administrators manage the swarm in web settings](adr/0010-manage-the-swarm-in-web-settings.md)
 - [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)
 - [AI credentials go to the agent daemon](adr/0009-send-ai-credentials-to-the-agent-daemon.md)
+- [Agent daemons run like sandboxes](adr/0015-agent-daemons-run-like-sandboxes.md)
 
 ## First version
 
@@ -84,7 +85,5 @@ next starts:
 ## Still open
 
 - The API between the plugin and the agent daemon, relayed by the server
-- Network limits for the agent daemon, since `webfetch` and Code Mode `fetch`
-  [run outside the sandbox](research/opencode-feasibility.md#embedded-daemon-test)
 - Importing a repository's commands, agents and MCP servers safely
 - Backup, upgrade and version compatibility between the parts
