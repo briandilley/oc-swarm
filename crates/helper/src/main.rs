@@ -15,7 +15,7 @@ use swarm_protocol::{
     v1::{Connect, Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
 use tokio::{
-    io::{AsyncWriteExt, WriteHalf, copy_bidirectional, join, split, stdin, stdout},
+    io::{AsyncWriteExt, WriteHalf, copy, copy_bidirectional, join, sink, split, stdin, stdout},
     net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
     time::sleep,
@@ -127,6 +127,8 @@ async fn handle(mut stream: Stream) {
     };
     if replies.send(last).await.is_ok() {
         let _ = replies.0.shutdown().await;
+        // Whoever asked may still be sending, and only reads the answer after that.
+        let _ = copy(&mut from, &mut sink()).await;
     }
 }
 

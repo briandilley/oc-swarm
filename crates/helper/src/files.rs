@@ -72,6 +72,8 @@ pub async fn write(path: &str, from: &mut ReadHalf<Stream>) -> Result<Body, Stop
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
     let name = format!(".swarm-{}-{number}", std::process::id());
     let unfinished = Unfinished(folder.join(name));
+    // Only there if the sandbox stopped halfway, when another helper had this number.
+    let _ = fs::remove_file(&unfinished.0).await;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

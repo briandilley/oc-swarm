@@ -246,6 +246,19 @@ async fn files_can_be_changed() {
     sleep(Duration::from_millis(200)).await;
     assert_eq!(sandbox.read("run").await, b"new\n");
 
+    // Nor does one that can't be written. Whoever sends it hears why, however large it is.
+    let refused = sandbox.write("a", &[&large, &large, &large, b"end"]).await;
+    assert_eq!(refused, Some(Body::Problem("a is a folder.".into())));
+
+    // A sandbox that stopped halfway leaves something, and its next helper may have the
+    // same process number.
+    let leave = "cd /workspace; helper=$(pgrep -f '[h]elper serve'); \
+        for number in $(seq 0 20); do echo left > .swarm-$helper-$number; done";
+    sandbox.inside(leave).await;
+    assert!(done(sandbox.write("run", &[b"new\n"]).await));
+    assert_eq!(sandbox.read("run").await, b"new\n");
+    sandbox.inside("rm /workspace/.swarm-*").await;
+
     let list = async |path: &str| {
         let request = Request::ListFolder(ListFolder { path: path.into() });
         let mut stream = sandbox.helper.ask(request).await;
