@@ -208,6 +208,15 @@ On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. If
 disconnected its AI connection, Ctrl+O chooses another one. Send another prompt at any time to
 correct the agent.
 
+You can close the laptop or change networks at any time, and a short restart of the server
+does no harm either. Agents keep working. OpenCode says when the connection is lost, tries again by itself, and then shows
+everything that happened, once. If it breaks while you send a prompt or an answer, OpenCode
+finds out whether that arrived. If it didn't, your text is still there for you to send.
+Nothing is sent later without you.
+
+To continue on another computer, connect OpenCode there in the same way. Both can stay open,
+next to your browser, and all of them show the same session.
+
 OpenCode can also show a system notification while you use another window. Turn that on for
 OpenCode and the swarm together, in the same `cli.json`:
 
@@ -218,9 +227,22 @@ OpenCode and the swarm together, in the same `cli.json`:
 `/swarm-sign-out` disconnects. After an update of the server, you may have to approve
 OpenCode again, because it can do more than before.
 
+Update the plugin along with the server: get the new version of this repository, then restart
+OpenCode. Small differences do no harm. If the two are too different to work together,
+OpenCode says which one to update.
+
 You can also end it in the server's web pages, under **Where you're signed in**. The
-plugin keeps its token in `~/.local/share/oc-swarm`, which only your account on the
-computer can read. To remove the plugin, sign out and delete the line again.
+plugin keeps its token in `~/.local/share/oc-swarm`, or in `oc-swarm` under `XDG_DATA_HOME`
+if you set that. Only your account on the computer can read it.
+
+### Remove the plugin
+
+1. Run `/swarm-sign-out`. That ends the token and deletes it from this computer.
+2. Delete the plugin's line from `cli.json`. OpenCode and your local sessions are then as they
+   were before, and your remote sessions stay in the server's web pages.
+
+If you deleted the line first, the token is still in `~/.local/share/oc-swarm`. Delete that
+folder, and end the device in the web pages under **Where you're signed in**.
 
 ## Work on the code
 

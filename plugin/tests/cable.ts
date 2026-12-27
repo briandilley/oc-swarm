@@ -1,0 +1,70 @@
+import { type AddressInfo, connect, createServer, type Socket } from "node:net"
+
+type Line = { client: Socket; server: Socket; dead: boolean }
+
+/** What is between OpenCode and the server. It can fail in the ways that a network does. */
+export class Cable {
+  private readonly to: URL
+  private readonly lines = new Set<Line>()
+  private readonly listener = createServer((client) => this.join(client))
+  /** Whether it passes things on to the server, and back. */
+  private works = { there: true, back: true }
+  private port = 0
+
+  private constructor(to: URL) {
+    this.to = to
+  }
+
+  static async to(address: string) {
+    const cable = new Cable(new URL(address))
+    await cable.plugIn()
+    return cable
+  }
+
+  get url() {
+    return `http://localhost:${this.port}`
+  }
+
+  private join(client: Socket) {
+    const line = { client, server: connect(Number(this.to.port), "127.0.0.1"), dead: false }
+    this.lines.add(line)
+    client.on("data", (data) => !line.dead && this.works.there && line.server.write(data))
+    line.server.on("data", (data) => !line.dead && this.works.back && client.write(data))
+    client.on("error", () => {}).on("close", () => {
+      this.lines.delete(line)
+      line.server.destroy()
+    })
+    // Nobody hears about it if the way back doesn't work.
+    line.server.on("error", () => {}).on("close", () => !line.dead && this.works.back && client.end())
+  }
+
+  /** Nothing arrives any more, and no connection ends. */
+  silence = () => void (this.works = { there: false, back: false })
+  /** Requests arrive, but no answers. */
+  loseAnswers = () => void (this.works = { there: true, back: false })
+
+  /** As in another network: only new connections work, and older ones stay silent. */
+  change() {
+    for (const line of this.lines) line.dead = true
+    this.works = { there: true, back: true }
+  }
+
+  /** Ends every connection and refuses new ones, as while a server restarts. */
+  async unplug() {
+    const closed = new Promise((done) => this.listener.close(done))
+    for (const { client } of this.lines) client.destroy()
+    await closed
+  }
+
+  plugIn = () => new Promise<void>((ready) => {
+    this.listener.listen(this.port, "127.0.0.1", () => {
+      this.port = (this.listener.address() as AddressInfo).port
+      this.works = { there: true, back: true }
+      ready()
+    })
+  })
+
+  async stop() {
+    if (this.listener.listening) await this.unplug()
+  }
+}

@@ -2,7 +2,7 @@ import { type MarkdownInlineHook, SyntaxStyle } from "@opentui/core"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 
-import { ANSWERS, type Item, type Settled, type Tool } from "./conversation.ts"
+import { answerOf, type Item, type Settled, type Tool } from "./conversation.ts"
 import { Notice, type Tone, useTone } from "./parts.tsx"
 
 const FEW_LINES = 8
@@ -80,7 +80,7 @@ export function Answered(props: { settled: Settled; about?: string }) {
   return (
     <box flexDirection="column" flexShrink={0}>
       <text fg={context.theme.text.muted}>
-        {ANSWERS[props.settled.answer]}
+        {answerOf(props.settled)}
         {props.settled.reason && `: ${props.settled.reason}`}
       </text>
       <Show when={props.about}>

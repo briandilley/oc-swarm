@@ -45,6 +45,8 @@ pub struct NewSession {
     pub ai_connection: Uuid,
     pub model: String,
     pub text: String,
+    /// What a device calls its first prompt, if it said so.
+    pub prompt: Option<Uuid>,
     pub repository: Option<Repository>,
 }
 
@@ -71,7 +73,7 @@ pub struct Session {
     /// What keeps the agent from working right now.
     problem: Option<String>,
     /// Why the agent stopped or can't work, unless its owner stopped it, and how to go on.
-    stopped_because: Option<&'static str>,
+    stopped_because: Option<String>,
     /// Why it can never continue, if so.
     ended_because: Option<&'static str>,
     /// Its machine is, so nothing new arrives.
@@ -159,34 +161,41 @@ impl Row {
         }
     }
 
-    /// Someone without access to the machine only learns that.
-    fn stopped_because(&self) -> Option<&'static str> {
+    /// Why the agent stopped, and how it goes on. While its machine is offline, that is the
+    /// next thing to know, and it shows by itself. So does a new prompt that already waits.
+    fn stopped_because(&self, online: bool) -> Option<String> {
+        // Someone without access to the machine only learns that.
         if !self.usable {
-            return Some(
-                "You can't use this machine any more. The agent can continue once you have access \
-                 again.",
-            );
+            let why = "You can't use this machine any more. The agent can continue once you have \
+                       access again.";
+            return Some(why.into());
         }
         if self.ai_connection_id.is_none() {
-            return Some(NO_CONNECTION);
+            return Some(NO_CONNECTION.into());
         }
-        Some(match self.stopped_because.as_deref()? {
-            "access" => {
-                "The agent stopped because you lost access to its machine. You have it again, so \
-                 send a prompt to continue."
-            }
-            "revoked" => {
-                "The agent stopped because an administrator disconnected its machine. It can \
-                 continue once that is connected again."
-            }
-            "restart" => {
+        let (why, next) = match self.stopped_because.as_deref()? {
+            "access" => (
+                "The agent stopped because you lost access to its machine.",
+                "You have it again, so send a prompt to continue.",
+            ),
+            "revoked" => (
+                "The agent stopped because an administrator disconnected its machine.",
+                "It is connected again, so send a prompt to continue.",
+            ),
+            "restart" => (
                 "The agent was interrupted and had to be started again. Nothing it was doing goes \
-                 on by itself. Send a prompt to continue."
-            }
-            _ => {
-                "The agent stopped because its machine lost contact with the server or restarted. \
-                 Send a prompt to continue."
-            }
+                 on by itself.",
+                "Send a prompt to continue.",
+            ),
+            _ => (
+                "The agent stopped because its machine lost contact with the server or restarted.",
+                "Send a prompt to continue.",
+            ),
+        };
+        Some(if online && !self.waiting {
+            format!("{why} {next}")
+        } else {
+            why.into()
         })
     }
 
@@ -208,11 +217,11 @@ impl Row {
     fn describe(self, hosts: &Hosts, agents: &Agents) -> Session {
         let row = self;
         let ended_because = row.ended_because();
+        let online = row.usable && row.host_id.is_some_and(|host| hosts.is_online(host));
         let stopped_because = match ended_because {
-            None => row.stopped_because(),
+            None => row.stopped_because(online),
             Some(_) => None,
         };
-        let online = row.usable && row.host_id.is_some_and(|host| hosts.is_online(host));
         let behind = row.is_behind(online, agents);
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
@@ -402,12 +411,35 @@ impl Sessions {
         Ok(questions.into_iter().map(describe).collect())
     }
 
-    /// Creates a session with a sandbox of its own. Returns its ID.
+    /// Which of the person's own sessions got a prompt with this ID.
+    pub async fn with_prompt(
+        &self,
+        of: &SignedIn,
+        prompt: Option<Uuid>,
+    ) -> sqlx::Result<Option<Uuid>> {
+        let Some(prompt) = prompt else {
+            return Ok(None);
+        };
+        sqlx::query_scalar(
+            "SELECT s.id FROM prompt_ids p JOIN sessions s ON s.id = session_id
+             WHERE p.id = $1 AND owner_id = $2",
+        )
+        .bind(prompt)
+        .bind(of.user_id)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Creates a session with a sandbox of its own. Returns its ID, also if its first prompt
+    /// arrived before.
     pub async fn create(
         &self,
         by: &SignedIn,
         new: &NewSession,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
+        if let Some(session) = self.with_prompt(by, new.prompt).await? {
+            return Ok(Ok(session));
+        }
         let mut change = self.pool.begin().await?;
         let Some(host) = lock_host_of_machine(&mut change, new.machine).await? else {
             return Ok(Err(Denied::Missing));
@@ -457,20 +489,31 @@ impl Sessions {
         .bind(new.repository.as_ref().and_then(|one| one.branch.as_ref()))
         .fetch_one(&mut *change)
         .await?;
-        add_prompt(&mut change, id, &new.text).await?;
+        if !add_prompt(&mut change, id, &new.text, new.prompt).await? {
+            // It arrived twice at the same time.
+            change.rollback().await?;
+            let first = self.with_prompt(by, new.prompt).await?;
+            return Ok(first.ok_or(Denied::Missing));
+        }
         change.commit().await?;
         self.sandboxes.hosts.sync(host);
         Ok(Ok(id))
     }
 
-    /// Continues one of the person's own sessions. It starts its sandbox if needed.
+    /// Continues one of the person's own sessions. It starts its sandbox if needed. Does
+    /// nothing if a prompt with the same ID arrived before.
     pub async fn prompt(
         &self,
         by: &SignedIn,
         id: Uuid,
         text: &str,
+        prompt: Option<Uuid>,
     ) -> sqlx::Result<Result<(), Denied>> {
-        self.go_on(by, id, Some(text)).await
+        // First, because it may be too late for another one.
+        if self.with_prompt(by, prompt).await? == Some(id) {
+            return Ok(Ok(()));
+        }
+        self.go_on(by, id, Some((text, prompt))).await
     }
 
     /// Tries again to clone the repository of one of the person's own sessions. The
@@ -483,7 +526,7 @@ impl Sessions {
         &self,
         by: &SignedIn,
         id: Uuid,
-        text: Option<&str>,
+        new: Option<(&str, Option<Uuid>)>,
     ) -> sqlx::Result<Result<(), Denied>> {
         let Some(row) = self.find(by, id).await? else {
             return Ok(Err(Denied::Missing));
@@ -536,12 +579,18 @@ impl Sessions {
         .bind(id)
         .execute(&mut *change)
         .await?;
-        match text {
-            Some(text) => add_prompt(&mut change, id, text).await?,
-            None if again.rows_affected() == 0 => {
-                return Ok(Denied::unavailable("This session isn't waiting for that."));
+        if let Some((text, prompt)) = new {
+            if !add_prompt(&mut change, id, text, prompt).await? {
+                // It arrived twice at the same time.
+                change.rollback().await?;
+                let first = self.with_prompt(by, prompt).await?;
+                return Ok(first
+                    .filter(|one| *one == id)
+                    .map(drop)
+                    .ok_or(Denied::Missing));
             }
-            None => {}
+        } else if again.rows_affected() == 0 {
+            return Ok(Denied::unavailable("This session isn't waiting for that."));
         }
         change.commit().await?;
         self.sandboxes.hosts.sync(host);
@@ -1074,11 +1123,25 @@ async fn stop_in(
     Ok(dropped)
 }
 
+/// Returns whether it is new. Roll back if not.
 async fn add_prompt(
     change: &mut sqlx::PgConnection,
     session: Uuid,
     text: &str,
-) -> sqlx::Result<()> {
+    id: Option<Uuid>,
+) -> sqlx::Result<bool> {
+    if let Some(id) = id {
+        let new = sqlx::query(
+            "INSERT INTO prompt_ids (id, session_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(session)
+        .execute(&mut *change)
+        .await?;
+        if new.rows_affected() == 0 {
+            return Ok(false);
+        }
+    }
     sqlx::query("UPDATE sessions SET active_at = now(), stopped_because = NULL WHERE id = $1")
         .bind(session)
         .execute(&mut *change)
@@ -1089,7 +1152,7 @@ async fn add_prompt(
         .bind(text)
         .execute(change)
         .await?;
-    Ok(())
+    Ok(true)
 }
 
 /// In OpenCode's form, which sorts by time. Choosing it here lets us send a prompt

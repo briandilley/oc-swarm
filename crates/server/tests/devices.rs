@@ -12,6 +12,7 @@ use support::{
     worker::add_host,
 };
 use tokio::time::{Duration, timeout};
+use uuid::Uuid;
 
 /// OpenCode with our plugin on someone's computer. It sends no cookies, and nothing
 /// that says where a request came from.
@@ -533,6 +534,124 @@ async fn a_device_works_only_with_its_owners_sessions() {
     done(laptop.post("/sign-out", Value::Null).await).await;
     let ended = async { while let Ok(Some(_)) = following.chunk().await {} };
     timeout(Duration::from_secs(20), ended).await.unwrap();
+}
+
+/// A device that lost the connection while it sent something can't know whether that arrived.
+#[tokio::test]
+async fn a_prompt_that_is_sent_again_counts_once() {
+    let home = Home::new().await;
+    home.use_image("alpine:3.20").await;
+    let connection = connect_ai(&home.riley, "Work").await;
+    let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
+    set_access(
+        &home.alex,
+        &home.settings,
+        &person(&home.alex, "alex").await,
+        true,
+    )
+    .await;
+    let theirs = connect_ai(&home.alex, "Alex's").await;
+    let other = Device::signed_in(&home.server, &home.alex, "Alex's laptop").await;
+    let new = |connection: &str, prompt: &str| {
+        json!({
+            "machineId": id(&home.machine), "aiConnectionId": connection,
+            "model": "test-model", "text": "Look around", "promptId": prompt
+        })
+    };
+    let (first, second) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let arrived = |prompt: &str| format!("/prompts/{prompt}");
+    let missing = laptop.get(&arrived(&first)).await.status();
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+
+    // Also when both arrive together.
+    let create = || async { done(laptop.post("/sessions", new(&connection, &first)).await).await };
+    let started = tokio::join!(create(), create(), create());
+    assert!(started.0 == started.1 && started.1 == started.2);
+    assert_eq!(create().await, started.0);
+    let listed = done(laptop.get("/sessions").await).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let session = started.0["id"].clone();
+    let told = done(laptop.get(&arrived(&first)).await).await;
+    assert_eq!(told, json!({ "sessionId": session }));
+
+    let path = format!("/sessions/{}", session.as_str().unwrap());
+    let prompts = format!("{path}/prompts");
+    let body = json!({ "text": "And there", "id": second });
+    let send = || async { done(laptop.post(&prompts, body.clone()).await).await };
+    tokio::join!(send(), send(), send());
+    // Even if it is too late for another one.
+    let sandbox = sandbox_of(&home.riley, &path).await;
+    done(home.riley.delete(&sandbox).await).await;
+    send().await;
+    let late = laptop.post(&prompts, json!({ "text": "Another" })).await;
+    refused(late, StatusCode::CONFLICT).await;
+    let shown = done(laptop.get(&path).await).await;
+    let waiting: Vec<_> = shown["waiting"].as_array().unwrap().iter().collect();
+    let texts: Vec<_> = waiting.iter().map(|one| &one["text"]).collect();
+    assert_eq!(texts, ["Look around", "And there"]);
+
+    // Nobody else learns about them, or can take their place.
+    let theirs_too = other.get(&arrived(&first)).await.status();
+    assert_eq!(theirs_too, StatusCode::NOT_FOUND);
+    let taken = other.post("/sessions", new(&theirs, &first)).await;
+    refused(taken, StatusCode::NOT_FOUND).await;
+    assert_eq!(done(other.get("/sessions").await).await, json!([]));
+    for wrong in ["none", ""] {
+        let sent = laptop.post("/sessions", new(&connection, wrong)).await;
+        refused(sent, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+}
+
+async fn sandbox_of(by: &Browser, session: &str) -> String {
+    let shown = by.json(session).await;
+    format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn the_server_and_devices_say_which_version_they_speak() {
+    let (_database, server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+    let ask = |method: Method, path: &str, version: Option<&'static str>| {
+        let url = format!("{}{path}", laptop.url);
+        let mut request = laptop
+            .client
+            .request(method, url)
+            .bearer_auth(&laptop.token);
+        if let Some(version) = version {
+            request = request.header("swarm-device-version", version);
+        }
+        async move { request.send().await.unwrap() }
+    };
+    // One without a number is from before there was one. Newer ones know themselves which
+    // servers are too old for them.
+    for version in [None, Some("1"), Some("2"), Some("999")] {
+        let answer = ask(Method::GET, "/machines", version).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
+        assert_eq!(answer.headers()["swarm-device-version"], "2");
+    }
+    for version in ["0", "", "-1", "two", "99999999999"] {
+        for path in ["/machines", "/sessions", "/questions"] {
+            let answer = ask(Method::GET, path, Some(version)).await;
+            assert_eq!(answer.headers()["swarm-device-version"], "2");
+            let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
+            assert!(reason.contains("Update the plugin"), "{reason}");
+        }
+    }
+    // Whatever it asks for.
+    let nothing = Uuid::nil();
+    for (method, path) in [
+        (Method::POST, "/sessions".into()),
+        (Method::GET, format!("/prompts/{nothing}")),
+        (Method::POST, format!("/sessions/{nothing}/prompts")),
+        (Method::POST, format!("/sessions/{nothing}/questions/q")),
+        (Method::POST, format!("/sessions/{nothing}/ai-connection")),
+    ] {
+        let answer = ask(method, &path, Some("0")).await;
+        assert_eq!(answer.status(), StatusCode::UPGRADE_REQUIRED, "{path}");
+    }
+    // It can still leave.
+    done(ask(Method::POST, "/sign-out", Some("0")).await).await;
+    assert!(!laptop.works().await);
 }
 
 /// Devices from before can do more now than their owner agreed to.

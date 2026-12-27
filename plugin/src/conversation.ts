@@ -1,6 +1,8 @@
 // What happened in a remote session, turned into something to show. The server's web pages
 // use this file too, so it only needs what every browser has.
 
+import { type Link, Pace } from "./link.ts"
+
 /** What the person decided about something the agent asked. */
 export type Answer = "once" | "session" | "refuse"
 
@@ -17,7 +19,8 @@ export type Entry = { number?: number } & (
   | { type: "result"; id: string; failed: boolean; text: string }
   /** The agent stopped before it read this prompt. */
   | { type: "dropped"; id: string }
-  | ({ type: "asks"; tool: string } & Asked)
+  /** One of another kind than now needs more than allowing or refusing what it shows. */
+  | ({ type: "asks"; tool: string; kind?: string } & Asked)
   /** Answered, or the agent doesn't wait for it any more. */
   | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
   /** All texts that are still being written, as far as they are. */
@@ -44,6 +47,8 @@ export type Question = Asked & {
   kind: "question"
   /** The tool that waits, if it isn't a subagent's. */
   tool: string
+  /** This version doesn't know what it means, so nobody can allow it here. */
+  unknown?: true
   settled?: Settled
 }
 export type Settled = { answer: Answer | "none"; reason?: string }
@@ -56,6 +61,23 @@ export const ANSWERS: Record<Settled["answer"], string> = {
   none: "This didn't need an answer any more",
 }
 
+/** What to say about an answer, also if a newer version gave it. */
+export const answerOf = ({ answer }: Settled) => (Object.hasOwn(ANSWERS, answer) ? ANSWERS[answer] : "This was answered")
+
+/** Says when there may be more than the page shows, as in a session that the server sent. */
+export function missed(session: { offline: boolean; behind: boolean; endedBecause: string | null }) {
+  const { offline, behind, endedBecause } = session
+  if (endedBecause) return behind ? { text: "The end of this conversation may be missing." } : undefined
+  if (offline)
+    return {
+      title: "This machine is offline",
+      text: behind
+        ? "The agent may have done more than you see here. The rest appears once the machine is back."
+        : "You see everything that arrived before. The session can continue once the machine is back.",
+    }
+  return behind ? { text: "The newest part of this conversation is still on its way." } : undefined
+}
+
 /** Everything a tool was asked to do, each with its name. */
 export const inputs = (input: Record<string, unknown>) =>
   Object.entries(input).map(([name, value]): [name: string, text: string] => [
@@ -64,10 +86,11 @@ export const inputs = (input: Record<string, unknown>) =>
   ])
 
 /** What an agent wants to do. The command and the inputs together are all of it. */
-export function wanted({ name, input, subagent }: Question) {
+export function wanted({ name, input, subagent, unknown }: Question) {
   const { command, ...rest } = input
   const runs = name === "shell" && typeof command === "string"
   const who = subagent ? "A helper of the agent" : "The agent"
+  if (unknown) return { title: `${who} asks something`, command: undefined, inputs: inputs(input) }
   return {
     title: `${who} wants to ${runs ? "run this" : `use “${name}”`}`,
     command: runs ? command : undefined,
@@ -99,55 +122,100 @@ export type Conversation = {
   working: boolean
   /** Everything from before is here. */
   ready: boolean
-  connected: boolean
 }
 
-export const EMPTY: Conversation = { items: [], working: false, ready: false, connected: true }
-/** The server says something at least every 15 seconds. */
+export const EMPTY: Conversation = { items: [], working: false, ready: false }
+/** The server answers at once, and then says something at least every 15 seconds. */
+const OPENING = 10_000
 const SILENCE = 40_000
-const LONGEST_WAIT = 10_000
+const SOON = 250
+const LONGEST_WAIT = 15_000
+/** Refusals that pass, such as while the server or the plugin gets its update. */
+const PASSES = [408, 426, 429]
+
+/** The texts that each type of entry needs. Others come from a newer server or are damaged,
+ * and are left out. */
+const NEEDS: Record<Entry["type"], string[]> = {
+  prompt: ["id", "text"],
+  title: ["title"],
+  started: [],
+  ended: [],
+  retry: ["problem"],
+  text: ["id", "text"],
+  thinking: ["id", "text"],
+  tool: ["id", "name"],
+  input: ["id"],
+  result: ["id", "text"],
+  dropped: ["id"],
+  asks: ["id", "name"],
+  settled: ["id", "answer"],
+  writing: [],
+  more: ["id", "text"],
+  ready: [],
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+const isText = (value: unknown) => typeof value === "string"
+
+function isEntry(line: unknown): line is Entry {
+  if (!isRecord(line) || typeof line.type !== "string" || !Object.hasOwn(NEEDS, line.type)) return false
+  if (line.type === "writing" && !(Array.isArray(line.texts) && line.texts.every((one) => isRecord(one) && isText(one.id) && isText(one.text))))
+    return false
+  return NEEDS[line.type as Entry["type"]].every((name) => isText(line[name]))
+}
 
 /**
  * Follows a session until the person leaves it, and continues where it was after losing the
  * connection. `open` asks the server for everything after an entry.
  */
 export async function follow(
-  open: (after: number, signal: AbortSignal) => Promise<AsyncIterable<Line[]>>,
+  open: (after: number, signal: AbortSignal) => Promise<AsyncIterable<unknown[]>>,
+  link: Link,
   left: AbortSignal,
   change: (update: (conversation: Conversation) => Conversation) => void,
 ) {
   let after = 0
-  let wait = 0
+  const pace = new Pace(link, SOON, LONGEST_WAIT)
   while (!left.aborted) {
     const quiet = new AbortController()
-    let timer = setTimeout(() => quiet.abort(), SILENCE)
+    const stream = link.follow(() => quiet.abort())
+    let timer = setTimeout(() => quiet.abort(), OPENING)
+    const started = Date.now()
+    let heard = false
+    let status = 0
     try {
-      const signal = AbortSignal.any([left, quiet.signal])
-      const batches = await open(after, signal)
-      // What is still being written follows again, and may not go on from here.
-      change((all) => ({ ...all, connected: true, items: all.items.filter((item) => !isWriting(item)) }))
-      for await (const lines of batches) {
+      for await (const lines of await open(after, AbortSignal.any([left, quiet.signal]))) {
         clearTimeout(timer)
         timer = setTimeout(() => quiet.abort(), SILENCE)
-        wait = 0
-        const entries = lines.filter((line): line is Entry => "type" in line)
-        after = entries.reduce((last, { number }) => Math.max(last, number ?? 0), after)
-        if (entries.length) change((all) => add(all, entries))
+        stream.heard()
+        link.reached()
+        const entries = lines.filter(isEntry).filter(({ number }) => {
+          if (typeof number !== "number") return true
+          const isNew = number > after
+          after = Math.max(after, number)
+          return isNew
+        })
+        // What is still being written follows again, and may not go on from here.
+        const again = !heard
+        heard = true
+        if (entries.length || again) change((all) => add(again ? withoutWriting(all) : all, entries))
       }
     } catch (error) {
       // Trying again won't help. The rest of the page explains what is wrong.
-      const status = (error as { status?: number }).status ?? 0
-      if (status >= 400 && status < 500) return
+      status = (error as { status?: number }).status ?? 0
+      if (status >= 400 && status < 500 && !PASSES.includes(status)) return
     } finally {
       clearTimeout(timer)
+      stream.over()
     }
     if (left.aborted) return
-    // Ending once is normal, such as when the server restarts.
-    if (wait) change((all) => ({ ...all, connected: false }))
-    await new Promise((resolve) => setTimeout(resolve, wait))
-    wait = Math.min(Math.max(wait * 2, 500), LONGEST_WAIT)
+    if (status === 0 || status >= 500) link.failed(heard ? Date.now() : started)
+    await pace.rest(heard, left)
   }
 }
+
+const withoutWriting = (all: Conversation) => ({ ...all, items: all.items.filter((item) => !isWriting(item)) })
 
 type Text = Extract<Item, { kind: "text" | "thinking" }>
 
@@ -245,8 +313,14 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       }
       case "asks": {
-        const { type: _, ...question } = entry
-        items.push({ ...question, kind: "question" })
+        const { type: _, kind, ...question } = entry
+        const { input, similar } = question
+        const known = kind === undefined && isRecord(input) && Array.isArray(similar) && similar.every(isText)
+        items.push(
+          known
+            ? { ...question, kind: "question" }
+            : { ...question, input: isRecord(input) ? input : {}, similar: [], kind: "question", unknown: true },
+        )
         changeTool(entry.tool, { asked: "waiting" })
         break
       }

@@ -1,15 +1,17 @@
 import type { Context, Destination } from "@opencode/plugin/tui/context"
+import { randomUUID } from "node:crypto"
 import { hostname } from "node:os"
-import { setTimeout as sleep } from "node:timers/promises"
 import { createSignal } from "solid-js"
 
 import { type Account, forget, load, prepare, save } from "./account.ts"
 import type { Answer } from "./conversation.ts"
+import { Link, Pace } from "./link.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
   type Access,
   aiConnections,
   answer,
+  arrived,
   type Asking,
   type Choice,
   create,
@@ -20,9 +22,11 @@ import {
   parseAddress,
   Problem,
   progress,
+  prompt,
   questions,
   reconnect,
   type Session,
+  session,
   sessions,
   signOut,
   start,
@@ -43,6 +47,16 @@ const SLOW = 1_000
  * most while the server doesn't answer. */
 const OFTEN = 5_000
 const SELDOM = 60_000
+/** The same while the person waits for something. */
+const LONGEST_WAIT = 15_000
+
+const NOT_SENT = "The connection was lost before this was sent. Press enter to send it."
+const NOT_ANSWERED = "The connection was lost before your answer arrived, so the agent still waits for it."
+/** Isn't from the server, and won't pass by itself. */
+const NEVER_ARRIVED = 499
+
+/** What `unsure` calls the choice of another AI connection. */
+export const choiceIn = (session: string) => `${session} connection`
 
 const LOOKING = "Looking at your local repository…"
 const EMPTY_SANDBOX: Repository = { address: "", branch: "" }
@@ -65,8 +79,14 @@ type Waiting = Started & {
   shown: boolean
 }
 
+/** A prompt on its way to the server. */
+type Sending = { text: string; done: Promise<void> }
+
 export class Swarm {
   private readonly context: Context
+  /** The connection to the server, and whether it was lost for longer than a moment. */
+  readonly link: Link
+  readonly lost: () => boolean
   private readonly stopped = new AbortController()
   private waiting?: Waiting
   /** Where the person was before one of our pages. */
@@ -81,6 +101,16 @@ export class Swarm {
   private readonly setDraft: (draft: Draft | undefined) => void
   /** What the person typed but didn't send, by session. */
   readonly unsent = new Map<string, string>()
+  /** Prompts on their way, by session. */
+  private readonly prompts: () => ReadonlyMap<string, Sending>
+  private readonly setPrompts: (prompts: ReadonlyMap<string, Sending>) => void
+  /** What was sent last and may not have arrived, with its ID, by session. Sending exactly
+   * that again counts once. */
+  private readonly tried = new Map<string, { what: string; id: string }>()
+  /** What was on its way when the connection was lost, until it is known whether it arrived:
+   * a session, a question in one, or a choice for one. */
+  readonly unsure: () => ReadonlySet<string>
+  private readonly setUnsure: (unsure: ReadonlySet<string>) => void
   /** What agents wait for the person to answer. */
   readonly asking: () => Asking[]
   private readonly setAsking: (asking: Asking[]) => void
@@ -93,15 +123,44 @@ export class Swarm {
   private readonly sending = new Set<string>()
   /** Grows when questions were settled here. A list from before that is out of date. */
   private settledTimes = 0
+  /** Whether the person heard that something needs an update. */
+  private toldUpdate = false
 
   constructor(context: Context) {
     this.context = context
+    const [lost, setLost] = createSignal(false)
+    this.lost = lost
+    this.link = new Link(setLost)
+    ;[this.unsure, this.setUnsure] = createSignal<ReadonlySet<string>>(new Set())
+    ;[this.prompts, this.setPrompts] = createSignal<ReadonlyMap<string, Sending>>(new Map())
     ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
     ;[this.shown, this.setShown] = createSignal("")
     ;[this.draft, this.setDraft] = createSignal<Draft>()
   }
 
-  stop = () => this.stopped.abort()
+  /** Notices from now on what makes it worth trying again: the computer woke up, or the
+   * person does something. */
+  begins() {
+    const { renderer } = this.context
+    const { hurry } = this
+    renderer.keyInput.on("keypress", hurry)
+    renderer.on("focus", hurry)
+    this.stopped.signal.addEventListener("abort", () => {
+      renderer.keyInput.off("keypress", hurry)
+      renderer.off("focus", hurry)
+    })
+    this.link.watchClock(this.stopped.signal)
+    void this.watch()
+  }
+
+  private hurry = () => this.link.hurry()
+
+  /** Leaves nothing of ours on the screen. */
+  stop = () => {
+    this.stopped.abort()
+    if (this.waiting?.shown) this.context.ui.dialog.clear()
+    this.leave()
+  }
 
   /** Shows the remote sessions, or signs in first. */
   open = () => this.signedInFirst(() => this.showSessions())
@@ -139,23 +198,113 @@ export class Swarm {
       const earlier = await this.patiently(this.ask(sessions))
       const connection = await this.chooseConnection(earlier)
       const model = connection && (await this.chooseModel(connection, earlier))
-      if (model) await this.ask((access) => reconnect(access, id, connection.id, model))
+      if (!model) return
+      try {
+        // Another device may have chosen one too. The server takes the first.
+        const now = await this.once(
+          choiceIn(id),
+          async (access) => (await reconnect(access, id, connection.id, model), connection.id),
+          async (access) => (await session(access, id)).aiConnectionId ?? undefined,
+          "The connection was lost before your choice arrived, so nothing changed.",
+        )
+        if (now !== connection.id) throw new Problem("Another one was chosen for this session meanwhile.", NEVER_ARRIVED)
+      } catch (error) {
+        if (!(error instanceof Problem) || isSignedOut(error)) throw error
+        this.context.ui.toast.show({ title: `${connection.name} wasn't chosen`, message: error.message, variant: "error" })
+      }
     })
 
   /** Starts the session that was prepared, and shows it. */
   async begin({ machine, connection, model, repository }: Draft, text: string) {
-    const asked: NewSession = { machineId: machine.id, aiConnectionId: connection.id, model, text }
+    const asked: Omit<NewSession, "promptId"> = { machineId: machine.id, aiConnectionId: connection.id, model, text }
     if (repository) Object.assign(asked, { repository: repository.address, branch: repository.branch })
+    // Sending it twice must not start two agents.
+    const promptId = this.idFor("", JSON.stringify(asked))
+    const id = await this.once(
+      "",
+      async (access) => (await create(access, { ...asked, promptId })).id,
+      (access) => arrived(access, promptId),
+      "The connection was lost before the session started. Press enter to start it.",
+    )
+    this.tried.delete("")
+    if (this.here()) return this.openSession(id)
+    // The person went back to local work meanwhile, so leave them there.
+    this.latest = id
+    this.context.ui.toast.show({ message: "The remote session started. Run /swarm to see it.", variant: "success" })
+  }
+
+  /** Sends a prompt to a session. Goes on if the person leaves its page. */
+  prompt(session: string, text: string) {
+    const send = async () => {
+      const id = this.idFor(session, text)
+      try {
+        await this.once(
+          session,
+          async (access) => (await prompt(access, session, id, text), true),
+          async (access) => (await arrived(access, id)) !== undefined || undefined,
+          NOT_SENT,
+        )
+        this.tried.delete(session)
+        if (this.unsent.get(session) === text) this.unsent.delete(session)
+      } catch (error) {
+        if (this.shown() !== session && !this.stopped.signal.aborted)
+          this.context.ui.toast.show({ message: "A prompt to a remote agent wasn't sent. Run /swarm to see it.", variant: "warning" })
+        throw error
+      } finally {
+        this.setPrompts(new Map([...this.prompts()].filter(([one]) => one !== session)))
+      }
+    }
+    const done = send()
+    this.setPrompts(new Map(this.prompts()).set(session, { text, done }))
+    return done
+  }
+
+  /** The prompt that is on its way to a session, if any. */
+  onItsWay = (session: string) => this.prompts().get(session)
+
+  /** The ID that this had when it was sent before, or a new one. */
+  private idFor(session: string, what: string) {
+    const before = this.tried.get(session)
+    if (before?.what === what) return before.id
+    const id = randomUUID()
+    this.tried.set(session, { what, id })
+    return id
+  }
+
+  /**
+   * Sends something that must not count twice. If the connection breaks meanwhile, nobody
+   * knows whether it arrived, so this asks the server once that can be reached. It never
+   * sends anything again by itself, because the person may have changed their mind by then.
+   */
+  private async once<T>(
+    what: string,
+    send: (access: Access) => Promise<T>,
+    /** What it would have answered, or nothing if it didn't arrive. */
+    find: (access: Access) => Promise<T | undefined>,
+    missing: string,
+  ): Promise<T> {
     try {
-      const { id } = await this.ask((access) => create(access, asked))
-      if (this.here()) return this.openSession(id)
-      // The person went back to local work meanwhile, so leave them there.
-      this.latest = id
-      this.context.ui.toast.show({ message: "The remote session started. Run /swarm to see it.", variant: "success" })
+      return await this.ask(send)
     } catch (error) {
-      if (!(error instanceof Problem) || error.status !== 0) throw error
-      // Sending it twice would start two agents.
-      throw new Problem(`${error.message} It may have started anyway, so look at your remote sessions first.`)
+      if (!(error instanceof Problem) || !error.passes) throw error
+    }
+    const { signal } = this.stopped
+    const pace = new Pace(this.link, 0, LONGEST_WAIT)
+    this.setUnsure(new Set([...this.unsure(), what]))
+    try {
+      for (;;) {
+        await pace.rest(false, signal)
+        signal.throwIfAborted()
+        try {
+          const found = await this.ask(find)
+          if (found !== undefined) return found
+          throw new Problem(missing, NEVER_ARRIVED)
+        } catch (error) {
+          if (!(error instanceof Problem) || !error.passes) throw error
+        }
+      }
+    } finally {
+      this.setUnsure(new Set([...this.unsure()].filter((one) => one !== what)))
     }
   }
 
@@ -201,7 +350,16 @@ export class Swarm {
     if (this.sending.has(key)) throw new Problem("Your earlier answer is still on its way.")
     this.sending.add(key)
     try {
-      await this.ask((access) => answer(access, session, question, decision, reason))
+      await this.once(
+        key,
+        async (access) => (await answer(access, session, question, decision, reason), true),
+        async (access) => {
+          const waits = (await questions(access)).some((one) => one.sessionId === session && one.id === question)
+          // Otherwise the conversation says who answered what.
+          return waits ? undefined : true
+        },
+        NOT_ANSWERED,
+      )
       this.settled(session, (id) => id === question)
     } finally {
       this.sending.delete(key)
@@ -224,36 +382,42 @@ export class Swarm {
 
   /**
    * Notices when an agent waits for the person, also while they work locally. Asks for one
-   * small list at a time. Nobody asked for this, so it never says that something is wrong.
+   * small list at a time. Nobody asked for this, so it doesn't say when the server is away.
    */
   async watch() {
     const { signal } = this.stopped
-    let wait = OFTEN
+    const pace = new Pace(this.link, OFTEN, SELDOM)
+    let worked = true
     let refused = ""
     while (!signal.aborted) {
       // First, so that OpenCode can start.
-      await sleep(wait, undefined, { signal }).catch(() => {})
+      await pace.rest(worked, signal)
       const account = await load()
       if (signal.aborted) return
+      worked = true
       if (!account || account.token === refused) {
         this.setAsking([])
-        wait = OFTEN
         continue
       }
       try {
-        this.tellAbout(await this.look(account, signal))
-        wait = OFTEN
+        this.tellAbout(await this.request(account, (access) => this.look(access, signal)))
       } catch (error) {
-        if (!isSignedOut(error)) {
-          wait = Math.min(wait * 2, SELDOM)
-          continue
-        }
+        worked = false
+        if (error instanceof Problem && error.needsUpdate) this.tellUpdate(error)
+        if (!isSignedOut(error)) continue
         // The next command says so, and offers to sign in again.
         refused = account.token
         this.setAsking([])
-        wait = OFTEN
+        worked = true
       }
     }
+  }
+
+  /** Once, because nobody hears of waiting agents until then. */
+  private tellUpdate({ message }: Problem) {
+    if (this.toldUpdate) return
+    this.toldUpdate = true
+    this.context.ui.toast.show({ title: "The swarm needs an update", message, variant: "warning" })
   }
 
   /** Once for each question, in the way the person chose for OpenCode's own. */
@@ -285,10 +449,28 @@ export class Swarm {
     if (!account) throw new Problem("This device isn't signed in to a swarm. Run /swarm to sign in.", 401)
     this.server = account.server
     try {
-      return await request(account)
+      return await this.request(account, request)
     } catch (error) {
       if (isSignedOut(error)) void this.explain(() => this.signedOut(account))
       throw error
+    }
+  }
+
+  /** Has the link learn from what becomes of a request. */
+  private async request<T>(account: Account, request: (access: Access) => Promise<T>): Promise<T> {
+    const started = Date.now()
+    const renewed = new AbortController()
+    const stream = this.link.follow(() => renewed.abort())
+    try {
+      const answer = await request({ ...account, renewed: renewed.signal })
+      this.link.reached()
+      return answer
+    } catch (error) {
+      if (error instanceof Problem && error.passes) this.link.failed(started)
+      else this.link.reached()
+      throw error
+    } finally {
+      stream.over()
     }
   }
 
@@ -481,6 +663,8 @@ export class Swarm {
     this.latest = ""
     this.setDraft(undefined)
     this.unsent.clear()
+    this.tried.clear()
+    this.toldUpdate = false
     this.setAsking([])
     this.told.clear()
   }
@@ -533,13 +717,19 @@ export class Swarm {
   /** Asks the server until the person has decided. */
   private async wait(waiting: Waiting) {
     const deadline = Date.now() + waiting.expiresInSeconds * 1000
+    const pace = new Pace(this.link, waiting.askEverySeconds * 1000, LONGEST_WAIT)
+    const { signal } = this.stopped
+    let worked = true
     try {
       while (Date.now() < deadline) {
-        await sleep(waiting.askEverySeconds * 1000, undefined, { signal: this.stopped.signal })
+        await pace.rest(worked, signal)
+        signal.throwIfAborted()
         const answer = await progress(waiting.server, waiting.secret).catch((error) => {
-          if (error instanceof Problem && error.passes) return { state: "waiting" as const }
+          if (error instanceof Problem && error.passes) return undefined
           throw error
         })
+        worked = answer !== undefined
+        if (!answer) continue
         if (answer.state === "waiting") continue
         this.waiting = undefined
         if (answer.state === "approved") return await this.signedIn(waiting, answer)

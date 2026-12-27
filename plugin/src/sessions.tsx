@@ -3,7 +3,7 @@ import type { PanelInput } from "@opencode/plugin/tui/context"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, Show } from "solid-js"
 
-import { Keys, Notice, stateOf, useCurrent, useTone } from "./parts.tsx"
+import { Keys, Lost, Notice, stateOf, useCurrent, useTone } from "./parts.tsx"
 import { sessions } from "./server.ts"
 import type { Swarm } from "./swarm.ts"
 import { titleOf } from "./text.ts"
@@ -13,7 +13,7 @@ export function Sessions(props: { swarm: Swarm; panel?: PanelInput }) {
   const { swarm } = props
   const context = usePlugin()
   const tone = useTone()
-  const { current } = useCurrent(() => swarm.ask(sessions), 5, swarm.known)
+  const { current } = useCurrent(swarm.link, () => swarm.ask(sessions), 5, swarm.known)
   const [chosen, setChosen] = createSignal(swarm.latest)
   let list: ScrollBoxRenderable | undefined
 
@@ -44,7 +44,7 @@ export function Sessions(props: { swarm: Swarm; panel?: PanelInput }) {
       <text fg={context.theme.text.base} flexShrink={0}>
         <b>Remote sessions</b>
       </text>
-      <Show when={current.problem}>
+      <Show when={current.problem} fallback={<Lost swarm={swarm} />}>
         {(problem) => (
           <Notice tone="warning">
             <text fg={context.theme.text.base}>{problem()}</text>

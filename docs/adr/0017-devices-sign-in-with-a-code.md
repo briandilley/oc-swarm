@@ -36,6 +36,10 @@ session. The answer is for one exact command, and OpenCode shows all of it first
   text changes too, and devices approved before must be approved again.
   A migration ends them, as it did when sessions and later approvals were added. Cloning a
   session's repository again didn't need that, because it only repeats what Alex asked for.
+  Neither did asking whether one of Alex's prompts arrived.
+- Devices and the server update at different times, so both say which version they speak and
+  refuse one that is too old. An old plugin must never allow a question that it can't fully
+  show, so it leaves alone every kind of question it doesn't know.
 - While OpenCode is open, the plugin asks every few seconds whether an agent waits for Alex.
   That counts as using the device.
 - Codes last ten minutes and work once. A person can enter ten wrong ones in ten minutes.

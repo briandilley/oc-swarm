@@ -5,8 +5,16 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Changes } from "./changes.ts"
-import type { Answer, Line } from "./conversation.ts"
+import type { Answer } from "./conversation.ts"
 import { safe } from "./text.ts"
+
+/** What this plugin and its server say to each other, as a number that both send. `VERSION`
+ * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
+export const VERSION = 2
+/** Older servers don't have what this needs: they would deliver a prompt twice. */
+const OLDEST_SERVER = 2
+const VERSION_HEADER = "swarm-device-version"
+const TOO_OLD = 426
 
 const PATIENCE = 10_000
 /** The server asks the AI service first. */
@@ -19,7 +27,12 @@ const LONGEST_LINE = 4_000_000
 const PAUSE = 16
 
 /** Where this device is signed in, and as whom. */
-export type Access = { server: string; token: string }
+export type Access = {
+  server: string
+  token: string
+  /** Ends when there is reason to ask for something again instead of waiting for it. */
+  renewed?: AbortSignal
+}
 
 export type Machine = {
   id: string
@@ -50,6 +63,10 @@ export type Session = {
   stoppedBecause: string | null
   /** Why it can never continue, if so. */
   endedBecause: string | null
+  /** Its machine is, so nothing new arrives. */
+  offline: boolean
+  /** The agent may have done more than the server knows about. */
+  behind: boolean
 }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {
@@ -63,6 +80,8 @@ export type NewSession = {
   aiConnectionId: string
   model: string
   text: string
+  /** Chosen here, so that sending it again starts nothing else. */
+  promptId: string
   repository?: string
   branch?: string
 }
@@ -82,6 +101,10 @@ export class Problem extends Error {
   /** Whether the same request may work later. */
   get passes() {
     return this.status === 0 || this.status >= 500
+  }
+  /** Whether the plugin or the server needs an update first. */
+  get needsUpdate() {
+    return this.status === TOO_OLD
   }
 }
 
@@ -107,7 +130,7 @@ function isThisComputer(address: string) {
 export const start = (server: string, name: string) => ask<Started>({ server }, "POST", "/start", { body: { name } })
 export const progress = (server: string, secret: string) =>
   ask<Progress>({ server }, "POST", "/token", { body: { secret } })
-export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out")
+export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out", { anyVersion: true })
 
 export const machines = (access: Access) => ask<Machine[]>(access, "GET", "/machines")
 export const aiConnections = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections")
@@ -119,8 +142,18 @@ export const models = (access: Access, connection: string) =>
 export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sessions")
 export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })
-export const prompt = (access: Access, id: string, text: string) =>
-  ask<void>(access, "POST", `${at(id)}/prompts`, { body: { text } })
+/** The server takes each ID only once, however often it arrives. */
+export const prompt = (access: Access, session: string, id: string, text: string) =>
+  ask<void>(access, "POST", `${at(session)}/prompts`, { body: { id, text } })
+/** The session that has the prompt with this ID, if it arrived. */
+export const arrived = (access: Access, prompt: string) =>
+  ask<{ sessionId: string }>(access, "GET", `/prompts/${encodeURIComponent(prompt)}`).then(
+    ({ sessionId }) => sessionId,
+    (error) => {
+      if (error instanceof Problem && error.status === 404) return undefined
+      throw error
+    },
+  )
 
 /** Replaces an AI connection that was disconnected. */
 export const reconnect = (access: Access, id: string, aiConnectionId: string, model: string) =>
@@ -140,27 +173,40 @@ export const changes = (access: Access, id: string) =>
 export async function entries(access: Access, id: string, after: number, signal: AbortSignal) {
   const response = await send(access, "GET", `${at(id)}/entries?after=${after}`, { signal })
   if (!response.ok) throw refusal(response, await read(access, response))
+  checkVersion(access, response)
   return lines(response)
 }
 
 const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
-type To = { server: string; token?: string }
+type To = { server: string; token?: string; renewed?: AbortSignal | undefined }
 type Options = { body?: object; signal?: AbortSignal | undefined }
+type Asked = Options & { patience?: number; anyVersion?: true }
 
-async function ask<T>(to: To, method: string, path: string, options: Options & { patience?: number } = {}) {
+async function ask<T>(to: To, method: string, path: string, options: Asked = {}) {
   const tooLong = AbortSignal.timeout(options.patience ?? PATIENCE)
   const signal = options.signal ? AbortSignal.any([options.signal, tooLong]) : tooLong
   const response = await send(to, method, path, { ...options, signal })
   const answer = await read(to, response)
   if (!response.ok) throw refusal(response, answer)
+  if (!options.anyVersion) checkVersion(to, response)
   return answer as T
 }
 
-async function send({ server, token }: To, method: string, path: string, { body, signal }: Options) {
-  const headers: Record<string, string> = {}
+/** The server refuses plugins that are too old for it. This is the other way around. */
+function checkVersion({ server }: To, { headers }: Response) {
+  // Servers from before the first number don't send one.
+  if (Number(headers.get(VERSION_HEADER) ?? 1) >= OLDEST_SERVER) return
+  const reason = "is too old for the swarm's plugin in this OpenCode. Ask its administrator to update the server."
+  throw new Problem(`${server} ${reason}`, TOO_OLD)
+}
+
+async function send({ server, token, renewed }: To, method: string, path: string, { body, signal }: Options) {
+  const headers: Record<string, string> = { [VERSION_HEADER]: String(VERSION) }
   if (token) headers.authorization = `Bearer ${token}`
   if (body) headers["content-type"] = "application/json"
+  // Only for reading. Anything else may have arrived already.
+  const ends = [signal, method === "GET" ? renewed : undefined].filter((one) => one !== undefined)
   try {
     return await fetch(`${server}/api/device${path}`, {
       method,
@@ -168,7 +214,7 @@ async function send({ server, token }: To, method: string, path: string, { body,
       body: body && JSON.stringify(body),
       // Following one could send the token somewhere else.
       redirect: "error",
-      signal,
+      signal: AbortSignal.any(ends),
     })
   } catch {
     throw unreachable(server)
@@ -192,7 +238,7 @@ function refusal(response: Response, answer: unknown) {
 }
 
 /** Reads lines of JSON as they arrive, some at a time. */
-async function* lines(response: Response): AsyncGenerator<Line[]> {
+async function* lines(response: Response): AsyncGenerator<unknown[]> {
   const reader = response.body?.getReader()
   if (!reader) return
   const decoder = new TextDecoder()
@@ -206,7 +252,7 @@ async function* lines(response: Response): AsyncGenerator<Line[]> {
       await reader.cancel()
       throw new Problem("The server gave an unexpected answer.")
     }
-    if (whole.length) yield whole.map((line) => safe(JSON.parse(line)) as Line)
+    if (whole.length) yield whole.map((line) => safe(JSON.parse(line)))
     await sleep(PAUSE)
   }
 }

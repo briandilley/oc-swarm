@@ -163,7 +163,7 @@ until the daemon confirms. Prompts that the agent hasn't read are taken back.
 
 The plugin runs in OpenCode's terminal interface, next to the user's local work. It
 starts no service and opens no port. Until the user signs in with `/swarm`, it contacts
-nothing. After that, it asks every five seconds whether an agent waits for an answer, and
+nothing. After that, it asks every few seconds whether an agent waits for an answer, and
 less often while the server doesn't reply. It never waits for that, so a server that is
 offline can't slow OpenCode down.
 
@@ -196,6 +196,44 @@ The plugin only shows what it receives. It takes control sequences out of every 
 never runs or opens anything because of one. Commands and changed files stay exact, with hidden
 characters made visible. How entries become a conversation is the same code in the plugin and
 the web pages, in `plugin/src/conversation.ts`. So are the words for questions and changes.
+
+## How OpenCode returns after a disconnect
+
+- Everything in the plugin that talks to the server shares one view of the connection, in
+  `plugin/src/link.ts`. Web pages use the same code for the session they show. Attempts get
+  rarer, up to every 15 to 30 seconds, or 90 in the background. Each waits a bit longer by
+  chance, so that not all clients return at once. They start over when the person presses a
+  key, when the computer wakes up, and when any request gets through.
+- An interruption shows once it has lasted six seconds, so a restart of the server doesn't.
+- A connection can also go silent without ending. A request without an answer in ten seconds
+  counts as lost, and so does a session's stream that says nothing for 40. The server says
+  something every 15. When something gets through again, whatever heard nothing since the
+  trouble began is asked for again, because another network leaves old connections silent.
+- After sleeping, timers are late and old connections are often gone. The plugin notices that
+  by the clock, asks for everything again at once, and starts counting the six seconds anew.
+- A session continues after the last entry that the plugin has. It takes each number once,
+  and drops unfinished text, which the server sends again.
+- The plugin gives each prompt an ID, also the first one of a new session. The server keeps
+  those IDs and takes each only once. If the connection breaks while something is sent, the
+  plugin asks the server whether it arrived, and tells the person if it didn't. It never sends
+  a prompt or an answer again by itself, because the person may have changed their mind.
+  Choosing another AI connection works in the same way. If the session stopped, ended or lost
+  its AI connection meanwhile, a prompt that didn't arrive stays on the page.
+
+## Which versions work together
+
+The plugin and the server send a number with everything they say to each other, in the header
+`swarm-device-version`. It is `VERSION` in `crates/server/src/web/devices.rs`, which says when
+to raise it, and in `plugin/src/server.ts`. A test compares the two. It has nothing to do with
+`PROTOCOL_VERSION`, which the server and its hosts use.
+
+- Each side knows the oldest version of the other that it works with. The server refuses older
+  plugins, and the plugin stops using older servers. Both say which one to update. A plugin
+  that sends no number has version 1. Signing out works with every version.
+- New addresses, fields and types of entries don't need a new number, because the other side
+  ignores what it doesn't know.
+- A question that isn't only about allowing or refusing what it shows needs a `kind`. A plugin
+  that doesn't know the kind shows the question, but nobody can answer it there.
 
 ## Decisions
 
@@ -245,4 +283,4 @@ next starts:
 
 - The API between the plugin and the agent daemon, relayed by the server
 - Importing a repository's commands, agents and MCP servers safely
-- Backup, upgrade and version compatibility between the parts
+- Backup and upgrade

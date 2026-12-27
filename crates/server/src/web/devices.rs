@@ -2,8 +2,10 @@
 
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, State},
-    http::StatusCode,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,42 @@ use crate::{
 /// How often a device should ask whether it was approved.
 const ASK_EVERY_SECONDS: u32 = 3;
 
+/// What this server and its devices say to each other, as a number that both send with
+/// everything in the header below. `VERSION` in `plugin/src/server.ts` is always the same.
+/// It has nothing to do with `PROTOCOL_VERSION`, which hosts use.
+///
+/// Raise it when the other side, as it was until now, would get something wrong. That is
+/// when something it uses goes away or means something else, or when one side starts to
+/// need something new. Don't raise it for new addresses, fields or types of entries that
+/// the other side can ignore. A question that needs more than allowing or refusing exactly
+/// what it shows has to get a `kind`, because devices never allow a kind they don't know.
+///
+/// 1 is what devices spoke before they sent a number. 2 added IDs for prompts.
+const VERSION: u16 = 2;
+/// Older devices are refused. Raise it only when they can't work any more. The plugin says
+/// in the same way which servers are too old for it.
+const OLDEST_DEVICE: u16 = 1;
+const VERSION_HEADER: &str = "swarm-device-version";
+
+/// Refuses devices that are too old, in words that every version of them shows.
+async fn check_version(request: Request, next: Next) -> Response {
+    let speaks = request.headers().get(VERSION_HEADER);
+    let speaks = speaks.map_or(Some(1), |version| version.to_str().ok()?.parse().ok());
+    let mut response = if speaks.is_some_and(|version: u16| version >= OLDEST_DEVICE) {
+        next.run(request).await
+    } else {
+        Problem::new(
+            StatusCode::UPGRADE_REQUIRED,
+            "The swarm's plugin in OpenCode is too old for this server. Update the plugin, \
+             then restart OpenCode.",
+        )
+        .into_response()
+    };
+    let headers = response.headers_mut();
+    headers.insert(VERSION_HEADER, HeaderValue::from(VERSION));
+    response
+}
+
 /// Everything a device can use. A device keeps its token in a file, where other
 /// programs of the same person can read it, so leave out anything that manages the
 /// swarm, AI keys, sign-ins, passwords or other devices. These requests never use
@@ -34,6 +72,7 @@ pub fn device_router() -> Router<App> {
         .route("/sessions", get(sessions::list).post(sessions::create))
         .route("/sessions/{id}", get(sessions::show))
         .route("/sessions/{id}/prompts", post(sessions::prompt))
+        .route("/prompts/{id}", get(sessions::arrived))
         .route("/sessions/{id}/entries", get(sessions::follow))
         .route("/questions", get(sessions::asking))
         .route(
@@ -52,11 +91,13 @@ pub fn device_router() -> Router<App> {
     Router::new()
         .route("/start", post(start))
         .route("/token", post(token))
-        .route("/sign-out", post(sign_out))
         .route("/machines", get(machines::list))
         .route("/ai-connections", get(ai_connections))
         .route("/ai-connections/{id}/models", get(ai::models))
         .merge(sessions)
+        .layer(middleware::from_fn(check_version))
+        // Everyone can leave, however old their device is.
+        .route("/sign-out", post(sign_out))
         .layer(Extension(FromDevice))
 }
 

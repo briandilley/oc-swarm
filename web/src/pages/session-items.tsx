@@ -28,7 +28,7 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import { ANSWERS, inputs } from "../../../plugin/src/conversation"
+import { answerOf, inputs } from "../../../plugin/src/conversation"
 import { inLine, visible } from "../../../plugin/src/text"
 import type { Item, Settled, Tool } from "../conversation"
 
@@ -74,7 +74,7 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
 function Answered({ settled, about }: { settled: Settled; about?: unknown }) {
   return (
     <Text size="sm" c="dimmed" px="sm" py={4} component="div" style={{ overflowWrap: "anywhere" }}>
-      {ANSWERS[settled.answer]}
+      {answerOf(settled)}
       {settled.reason && (
         <>
           :{" "}

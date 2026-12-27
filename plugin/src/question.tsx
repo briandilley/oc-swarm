@@ -18,6 +18,8 @@ export function QuestionView(props: {
   question: Question
   session: OpenSession | undefined
   send: (answer: Answer, reason: string) => Promise<void>
+  /** Whether the connection was lost while answering, so nobody knows yet if that arrived. */
+  unsure: boolean
   /** Shows another question that waits in this session, if there is one. */
   next: (() => void) | undefined
   /** Back to the conversation. */
@@ -60,7 +62,7 @@ export function QuestionView(props: {
   const about = () => wanted(props.question)
   const answered = () => props.session?.answered.find(({ id }) => id === props.question.id)
   const over = () => props.session?.endedBecause || props.session?.stoppedBecause || props.session?.stopping
-  const open = () => ready() && !props.question.settled && !answered() && !over()
+  const open = () => ready() && !props.question.settled && !props.question.unknown && !answered() && !over() && !props.unsure
 
   const send = async (answer: Answer, reason: string) => {
     if (!open() || sending()) return
@@ -173,10 +175,25 @@ export function QuestionView(props: {
           </box>
         </Show>
       </Readable>
-      <Show when={problem()}>{(problem) => <text fg={tone("error")} flexShrink={0}>{problem()}</text>}</Show>
+      {/* What went wrong before is no longer true once the agent stopped. */}
+      <Show when={!over() && problem()}>
+        {(problem) => <text fg={tone("error")} flexShrink={0}>{problem()}</text>}
+      </Show>
       <Switch>
+        {/* First, because it may have arrived before the agent stopped. */}
+        <Match when={props.unsure}>
+          <text fg={tone("warning")} flexShrink={0}>
+            The connection was lost while your answer was sent. Finding out whether it arrived…
+          </text>
+        </Match>
         <Match when={over()}>
           <text fg={context.theme.text.muted} flexShrink={0}>Nobody can answer this any more.</text>
+        </Match>
+        <Match when={props.question.unknown}>
+          <text fg={tone("warning")} flexShrink={0}>
+            This version of the plugin doesn't know what this means, so you can't answer it here. Update the
+            plugin, or answer in the server's web pages.
+          </text>
         </Match>
         <Match when={answered() || sending()}>
           <text fg={context.theme.text.muted} flexShrink={0}>Sending your answer…</text>

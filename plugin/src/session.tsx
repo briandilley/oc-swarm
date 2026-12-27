@@ -3,12 +3,12 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
-import { ANSWERS, type Conversation, EMPTY, follow, newest, type Question, wanted } from "./conversation.ts"
+import { ANSWERS, type Conversation, EMPTY, follow, missed, newest, type Question, wanted } from "./conversation.ts"
 import { ItemView, Prompt, useReplyStyle } from "./items.tsx"
-import { Composer, Keys, Notice, reasonOf, stateOf, useCurrent, useTone } from "./parts.tsx"
+import { Composer, Keys, Lost, Notice, reasonOf, stateOf, useCurrent, useTone } from "./parts.tsx"
 import { QuestionView } from "./question.tsx"
-import { clone, entries, prompt, session as load, stop } from "./server.ts"
-import { type Draft, placeOf, type Swarm } from "./swarm.ts"
+import { clone, entries, Problem, session as load, stop } from "./server.ts"
+import { choiceIn, type Draft, placeOf, type Swarm } from "./swarm.ts"
 import { titleOf } from "./text.ts"
 
 /** Long sessions would slow OpenCode down, and local work with it. */
@@ -59,6 +59,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
               text={swarm.unsent.get("") ?? ""}
               keep={(text) => swarm.unsent.set("", text)}
               send={(text) => swarm.begin(draft(), text)}
+              unsure={swarm.unsure().has("")}
               ready={(it) => (focus = it)}
             />
           </>
@@ -145,7 +146,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   const context = usePlugin()
   const tone = useTone()
   const style = useReplyStyle()
-  const { current, refresh } = useCurrent(() => swarm.ask((access) => load(access, id)), 2)
+  const { current, refresh } = useCurrent(swarm.link, () => swarm.ask((access) => load(access, id)), 2)
   const [talk, setTalk] = createStore<Conversation & { cut?: boolean }>({ ...EMPTY, items: [] })
   /** The question to answer. Its view stays when someone else does, so that no key ends up in
    * the conversation. */
@@ -158,6 +159,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   let cut = false
   void follow(
     (after, signal) => swarm.ask((access) => entries(access, id, after, signal)),
+    swarm.link,
     left.signal,
     (change) => {
       if (left.signal.aborted) return
@@ -184,6 +186,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   const stopped = () => current.value?.endedBecause ?? current.value?.stoppedBecause
   const busy = () => (talk.working || current.value?.state === "working") && !stopped()
   const needsConnection = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
+  const choosing = () => swarm.unsure().has(choiceIn(id))
   const notCloned = () => current.value?.state === "notCloned" && !current.value.endedBecause
   const hasFiles = () => !["cloning", "notCloned"].includes(current.value?.state ?? "")
   const canStop = () =>
@@ -192,7 +195,10 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
     try {
       await swarm.ask((access) => stop(access, id))
     } catch (error) {
-      context.ui.toast.show({ title: "The agent wasn't stopped", message: reasonOf(error), variant: "error" })
+      // It may have arrived. Stopping again does no harm.
+      const unsure = error instanceof Problem && error.passes
+      const title = unsure ? "The agent may not have stopped" : "The agent wasn't stopped"
+      context.ui.toast.show({ title, message: reasonOf(error), variant: "error" })
     }
     await refresh()
   }
@@ -233,7 +239,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
       {
         bind: "ctrl+o",
         title: "Choose another AI connection",
-        enabled: needsConnection(),
+        enabled: needsConnection() && !choosing(),
         run: () => void swarm.reconnect(id).then(refresh),
       },
       { bind: "ctrl+r", title: "Clone the repository again", enabled: notCloned(), run: () => void cloneAgain() },
@@ -252,6 +258,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   const unanswered = (question: Question) => {
     if (current.value?.stopping || stopped()) return "Nobody can answer this any more."
     if (isAnswered(question)) return "Sending your answer…"
+    if (question.unknown) return "This version of the plugin can't show it. Press ctrl+y to see what to do."
     return "Press ctrl+y to see all of it and answer."
   }
   const answers = () => (
@@ -273,6 +280,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             await swarm.answer(id, question, answer, reason)
             await refresh()
           }}
+          unsure={swarm.unsure().has(`${id}/${question}`)}
           next={next()}
           back={() => setAnswering("")}
         />
@@ -296,6 +304,13 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
           )}
         </Show>
       </box>
+      <Show when={current.problem} fallback={<Lost swarm={swarm} stopped={Boolean(stopped())} />}>
+        {(problem) => (
+          <Notice tone="warning">
+            <text fg={context.theme.text.base}>{problem()}</text>
+          </Notice>
+        )}
+      </Show>
       <Show when={!answering()} fallback={answers()}>
         <scrollbox
           ref={(it) => (view = it)}
@@ -321,10 +336,22 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
               </Notice>
             )}
           </For>
+          <Show when={talk.ready && current.value && missed(current.value)}>
+            {(missed) => (
+              <Notice tone="warning">
+                <Show when={missed().title}>
+                  <text fg={context.theme.text.base}>
+                    <b>{missed().title}</b>
+                  </text>
+                </Show>
+                <text fg={context.theme.text.base}>{missed().text}</text>
+              </Notice>
+            )}
+          </Show>
           <Show
-            when={current.value?.problem}
+            when={!current.value?.offline && current.value?.problem}
             fallback={
-              <Show when={(busy() || (waiting().length > 0 && !stopped())) && questions().length === 0}>
+              <Show when={(busy() || (waiting().length > 0 && !stopped())) && questions().length === 0 && !current.value?.offline}>
                 <text fg={context.theme.text.muted}>
                   {busy()
                     ? "Working…"
@@ -350,34 +377,37 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             )}
           </Show>
         </scrollbox>
-        <Show when={!talk.connected || current.problem}>
-          <Notice tone="warning">
-            <text fg={context.theme.text.base}>
-              {current.problem ?? "The connection to the server was lost. Trying again. The agent keeps working."}
-            </text>
-          </Notice>
-        </Show>
         <Show when={stopped()}>
           <Notice tone="muted">
             <text fg={context.theme.text.base}>{stopped()}</text>
           </Notice>
         </Show>
-        <Show when={!current.value?.endedBecause && !needsConnection()}>
+        <Show when={choosing()}>
+          <text fg={tone("warning")} flexShrink={0}>
+            The connection was lost while you chose another AI connection. Finding out whether that arrived…
+          </text>
+        </Show>
+        <Show
+          when={!current.value?.endedBecause && !needsConnection()}
+          fallback={<Unsent swarm={swarm} id={id} back={needsConnection()} />}
+        >
           <Composer
             placeholder={busy() ? "Correct the agent while it works" : "Ask for something else"}
             sending="Sending…"
             text={swarm.unsent.get(id) ?? ""}
             keep={(text) => swarm.unsent.set(id, text)}
             send={async (text) => {
-              await swarm.ask((access) => prompt(access, id, text))
+              await swarm.prompt(id, text)
               await refresh()
             }}
+            before={swarm.onItsWay(id)}
+            unsure={swarm.unsure().has(id)}
           />
         </Show>
         <Keys
           keys={[
             ...(questions().length ? [["ctrl+y", "answer"] as [string, string]] : []),
-            needsConnection() ? ["ctrl+o", "choose AI connection"] : ["enter", "send"],
+            ...(choosing() ? [] : [(needsConnection() ? ["ctrl+o", "choose AI connection"] : ["enter", "send"]) as [string, string]]),
             ...(canStop() ? [["ctrl+s", "stop"] as [string, string]] : []),
             ...(notCloned() ? [["ctrl+r", "try again"] as [string, string]] : []),
             ...(hasFiles() ? [["ctrl+g", "changes"] as [string, string]] : []),
@@ -387,6 +417,34 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
         />
       </Show>
     </box>
+  )
+}
+
+/** What became of a prompt while nobody can send one, because its session ended or lost its AI
+ * connection meanwhile. */
+function Unsent(props: { swarm: Swarm; id: string; /** Whether they can send it later. */ back: boolean }) {
+  const context = usePlugin()
+  const tone = useTone()
+  // Looks again once a prompt isn't on its way any more.
+  const text = () => (props.swarm.onItsWay(props.id) ? "" : (props.swarm.unsent.get(props.id) ?? "").trim())
+  return (
+    <Show
+      when={!props.swarm.unsure().has(props.id)}
+      fallback={
+        <text fg={tone("warning")} flexShrink={0}>
+          The connection was lost while your prompt was sent. Finding out whether it arrived…
+        </text>
+      }
+    >
+      <Show when={text()}>
+        <Notice tone="warning">
+          <text fg={context.theme.text.base}>
+            This wasn't sent.{props.back ? " You can send it once you chose another AI connection." : ""}
+          </text>
+          <text fg={context.theme.text.muted} wrapMode="char">{beginning(text())}</text>
+        </Notice>
+      </Show>
+    </Show>
   )
 }
 

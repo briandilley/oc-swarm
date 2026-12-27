@@ -30,6 +30,7 @@ import {
   useApi,
   useChange,
 } from "../api"
+import { missed } from "../../../plugin/src/conversation"
 import { type Question, useConversation } from "../conversation"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { ChangesButton } from "./session-changes"
@@ -460,17 +461,14 @@ function Talk({ session }: { session: OpenSession }) {
 
 /** Says so when there may be more than the page shows. */
 function Missed({ session }: { session: Session }) {
-  if (session.endedBecause)
-    return session.behind && <Alert color="yellow">The end of this conversation may be missing.</Alert>
-  if (session.offline)
-    return (
-      <Alert color="yellow" title="This machine is offline">
-        {session.behind
-          ? "The agent may have done more than you see here. The rest appears once the machine is back."
-          : "You see everything that arrived before. The session can continue once the machine is back."}
+  const what = missed(session)
+  return (
+    what && (
+      <Alert color="yellow" title={what.title}>
+        {what.text}
       </Alert>
     )
-  return session.behind && <Alert color="yellow">The newest part of this conversation is still on its way.</Alert>
+  )
 }
 
 function DeleteButton({ session }: { session: Session }) {

@@ -31,12 +31,15 @@ const SETTINGS = {
 export class Computer {
   readonly home: string
   readonly account: string
+  /** Where OpenCode learns about plugins. */
+  readonly settings: string
   private readonly env: Record<string, string>
   private readonly open: Terminal[] = []
 
   private constructor(home: string) {
     this.home = home
     this.account = join(home, ".local/share/oc-swarm/device.json")
+    this.settings = join(home, ".config/opencode/cli.json")
     this.env = {
       HOME: home,
       TMPDIR: home,
@@ -54,7 +57,7 @@ export class Computer {
     await mkdir(config, { recursive: true })
     // What someone gets from the repository, without anything installed.
     for (const part of ["package.json", "src"]) await cp(join(plugin, part), join(computer.home, "plugin", part), { recursive: true })
-    await writeFile(join(config, "cli.json"), JSON.stringify({
+    await writeFile(computer.settings, JSON.stringify({
       plugins: [join(computer.home, "plugin")],
       attention: { notifications: true },
     }))
@@ -131,12 +134,33 @@ export class Terminal {
     return lines.join("\n")
   }
 
+  /** Everything on the screen in one line, however it is broken there, without bars. */
+  line = () => this.text().replace(/[\s█▀▄│┃]+/g, " ")
+
+  /** How often the screen shows a text. */
+  count = (text: string) => this.line().split(text).length - 1
+
+  /** Watches the screen until something is done, and fails if it ever shows a text. */
+  async neverShows(text: string, meanwhile: Promise<unknown>) {
+    let over = false
+    void meanwhile.catch(() => {}).then(() => (over = true))
+    while (!over) {
+      if (this.line().includes(text)) throw new Error(`the screen shows ${text}:\n${this.text()}`)
+      await sleep(20)
+    }
+    await meanwhile
+  }
+
+  /** Closes the laptop, which stops every program on it, and opens it again. */
+  sleeps = () => process.kill(this.program.pid, "SIGSTOP")
+  wakes = () => process.kill(this.program.pid, "SIGCONT")
+
   /** Waits until the screen has a text, ignoring how the lines are broken. */
   async shows(expected: string | RegExp, patience = PATIENCE): Promise<RegExpMatchArray> {
     const pattern = typeof expected === "string" ? new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) : expected
     const deadline = Date.now() + patience
     for (;;) {
-      const found = this.text().replace(/\s+/g, " ").match(pattern)
+      const found = this.line().match(pattern)
       if (found) return found
       if (Date.now() > deadline) throw new Error(`the screen never showed ${pattern}:\n${this.text()}`)
       await sleep(50)

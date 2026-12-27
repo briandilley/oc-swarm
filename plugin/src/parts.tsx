@@ -2,11 +2,15 @@
 
 import type { BoxRenderable, MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { usePlugin } from "@opencode/plugin/tui"
-import { setTimeout as sleep } from "node:timers/promises"
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
+import { type Link, Pace } from "./link.ts"
 import { Problem, type Session } from "./server.ts"
+import type { Swarm } from "./swarm.ts"
+
+/** How long to wait at most while the server doesn't answer, in milliseconds. */
+const LONGEST_WAIT = 20_000
 
 export type Tone = "muted" | "info" | "success" | "warning" | "error"
 
@@ -18,6 +22,7 @@ export function useTone() {
 /** The same words as in the server's web pages. */
 export function stateOf(session: Session): { label: string; tone: Tone } {
   if (session.endedBecause) return { label: "Ended", tone: "muted" }
+  if (session.offline) return { label: "Offline", tone: "muted" }
   if (session.state === "notCloned") return { label: "Not cloned", tone: "error" }
   if (session.problem) return { label: "Waiting", tone: "warning" }
   if (session.stopping) return { label: "Stopping", tone: "muted" }
@@ -31,8 +36,11 @@ export function stateOf(session: Session): { label: string; tone: Tone } {
       return { label: "Working", tone: "info" }
     case "asking":
       return { label: "Needs your answer", tone: "warning" }
-    default:
+    case "idle":
       return { label: "Ready", tone: "success" }
+    default:
+      // From a newer server.
+      return { label: "Unknown", tone: "muted" }
   }
 }
 
@@ -42,8 +50,9 @@ export const reasonOf = (error: unknown) => (error instanceof Error ? error.mess
 const explained = (error: unknown) =>
   error instanceof Problem && error.passes ? `${error.message} Trying again.` : reasonOf(error)
 
-/** Loads something and keeps it current while it is shown. */
-export function useCurrent<T>(load: () => Promise<T>, seconds: number, first?: T) {
+/** Loads something and keeps it current while it is shown. If that fails for a while,
+ * `Lost` says so. The problem here is one that won't pass, or that there is nothing yet. */
+export function useCurrent<T>(link: Link, load: () => Promise<T>, seconds: number, first?: T) {
   const [current, setCurrent] = createStore<{ value?: T; problem?: string }>({ value: first })
   const left = new AbortController()
   onCleanup(() => left.abort())
@@ -52,15 +61,16 @@ export function useCurrent<T>(load: () => Promise<T>, seconds: number, first?: T
       const value = await load()
       // Changes only what is different, so the rest of the screen stays as it is.
       if (!left.signal.aborted) setCurrent(reconcile({ value }))
+      return true
     } catch (error) {
-      if (!left.signal.aborted) setCurrent("problem", explained(error))
+      const passes = error instanceof Problem && error.passes
+      if (!left.signal.aborted && !(passes && current.value)) setCurrent("problem", explained(error))
+      return false
     }
   }
   const keep = async () => {
-    while (!left.signal.aborted) {
-      await refresh()
-      await sleep(seconds * 1000, undefined, { signal: left.signal }).catch(() => {})
-    }
+    const pace = new Pace(link, seconds * 1000, LONGEST_WAIT)
+    while (!left.signal.aborted) await pace.rest(await refresh(), left.signal)
   }
   void keep()
   return { current, refresh }
@@ -89,6 +99,21 @@ export function Notice(props: { tone: Tone; children: JSX.Element }) {
     <box border={["left"]} borderColor={tone(props.tone)} paddingLeft={1} flexDirection="column" flexShrink={0}>
       {props.children}
     </box>
+  )
+}
+
+/** Says that what is on the screen may be old, and that this changes nothing for the agents. */
+export function Lost(props: { swarm: Swarm; /** Whether the agent here does nothing. */ stopped?: boolean }) {
+  const context = usePlugin()
+  return (
+    <Show when={props.swarm.lost()}>
+      <Notice tone="warning">
+        <text fg={context.theme.text.base}>The connection to the server was lost. Trying again.</text>
+        <text fg={context.theme.text.muted}>
+          {props.stopped ? "What is new" : "Agents keep working. What they did meanwhile"} appears here once it is back.
+        </text>
+      </Notice>
+    </Show>
   )
 }
 
@@ -184,6 +209,10 @@ export function Composer(props: {
   text: string
   keep: (text: string) => void
   send: (text: string) => Promise<void>
+  /** One from an earlier visit that is still on its way. */
+  before?: { text: string; done: Promise<void> } | undefined
+  /** Whether the connection was lost while sending, so that nobody knows yet if it arrived. */
+  unsure?: boolean
   /** Hands out a way to go on typing, because several dialogs in a row lose the place. */
   ready?: (focus: () => void) => void
 }) {
@@ -192,14 +221,18 @@ export function Composer(props: {
   const [sending, setSending] = createSignal(false)
   const [problem, setProblem] = createSignal<string>()
   let input: TextareaRenderable | undefined
-  const send = async () => {
+  const send = () => {
     const text = input?.plainText ?? ""
     if ((!text.trim() && !props.optional) || sending()) return
+    void wait(text, props.send(text))
+  }
+  const wait = async (text: string, done: Promise<void>) => {
     setSending(true)
     setProblem()
     try {
-      await props.send(text)
-      props.keep("")
+      await done
+      // They may have written something else meanwhile.
+      if (props.text === text) props.keep("")
       if (input && !input.isDestroyed && input.plainText === text) input.clear()
     } catch (error) {
       setProblem(reasonOf(error))
@@ -212,10 +245,14 @@ export function Composer(props: {
   onMount(() => {
     focus()
     props.ready?.(focus)
+    if (props.before) void wait(props.before.text, props.before.done)
   })
   return (
     <box flexDirection="column" flexShrink={0}>
       <Show when={problem()}>{(problem) => <text fg={tone("error")}>{problem()}</text>}</Show>
+      <Show when={props.unsure}>
+        <text fg={tone("warning")}>The connection was lost while this was sent. Finding out whether it arrived…</text>
+      </Show>
       <box
         border={["left"]}
         borderColor={context.theme.text.feedback.info.base}

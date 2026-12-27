@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
-import { createServer as createWebServer } from "node:http"
+import { createServer as createWebServer, type RequestListener } from "node:http"
 import { type AddressInfo, createServer, type Socket } from "node:net"
 import { dirname, join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
@@ -10,8 +10,9 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { Swarm } from "../../web/tests/swarm.ts"
 import { inParts } from "../src/changes.ts"
 import { add, EMPTY, newest } from "../src/conversation.ts"
-import { machines, parseAddress } from "../src/server.ts"
+import { machines, parseAddress, VERSION } from "../src/server.ts"
 import { inLine, plain, safe } from "../src/text.ts"
+import { Cable } from "./cable.ts"
 import { Computer, freePort, type Terminal } from "./terminal.ts"
 
 let swarm: Swarm
@@ -74,8 +75,8 @@ async function connectAi(person: typeof alex, name: string) {
 let shared: Promise<string> | undefined
 const work = () => (shared ??= connectAi(alex, "Work"))
 
-async function signIn(terminal: Terminal) {
-  await alex("POST", "/device-requests/answer", { code: await askForCode(terminal), approve: true })
+async function signIn(terminal: Terminal, address = swarm.url) {
+  await alex("POST", "/device-requests/answer", { code: await askForCode(terminal, address), approve: true })
   await terminal.shows("Remote sessions")
   await terminal.hides("Your code is")
 }
@@ -84,14 +85,21 @@ const devices = async () =>
   (await alex("GET", "/sign-ins")).filter((one: { device: string | null }) => one.device !== null)
 
 /** Starts signing in, and returns the code that OpenCode shows. */
-async function askForCode(terminal: Terminal) {
+async function askForCode(terminal: Terminal, server = swarm.url) {
   await terminal.command("/swarm")
   await terminal.shows("Enter the address of the server.")
-  await terminal.command(swarm.url)
+  await terminal.command(server)
   const [, code, address] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4}) .*Open (\S+) in your browser/)
-  assert.equal(address, `${swarm.url}/device`)
+  assert.equal(address, `${server}/device`)
   return code
 }
+
+/** A server that does what a test needs at the right moment. */
+const standIn = (handle: RequestListener) =>
+  createWebServer((request, response) => {
+    response.setHeader("swarm-device-version", VERSION)
+    handle(request, response)
+  })
 
 /** As if Alex had signed in to another server before. */
 async function signedInTo(port: number) {
@@ -146,7 +154,11 @@ beforeEach(async () => {
   await rm(dirname(laptop.account), { recursive: true, force: true })
   // A failed test may leave an agent that waits.
   for (const { id, state } of await alex("GET", "/sessions"))
-    if (state !== "idle") await alex("POST", `/sessions/${id}/stop`)
+    if (state !== "idle") {
+      await alex("POST", `/sessions/${id}/stop`)
+      // Its end would make it the latest session.
+      await until(id, (now) => now.state === "idle" && !now.stopping)
+    }
 })
 
 test("only encrypted addresses are used, except on this computer", () => {
@@ -469,7 +481,7 @@ test("a question is noticed during local work, and only answered on purpose", as
   await terminal.type("ght asr")
   await terminal.shows("half a thought asr")
   // Longer than it takes to ask again.
-  await sleep(6_000)
+  await sleep(8_500)
   await terminal.shows("half a thought asr")
   const { answered, state } = await look(session)
   assert.deepEqual([answered, state], [[], "asking"])
@@ -646,12 +658,461 @@ test("Alex goes on with another AI connection", async () => {
   await terminal.close()
 })
 
+/** Does something while the connection to the server is broken in some way. */
+async function through(run: (cable: Cable) => Promise<void>) {
+  const cable = await Cable.to(swarm.url)
+  try {
+    await run(cable)
+  } finally {
+    await cable.stop()
+  }
+}
+
+const LOST = "The connection to the server was lost."
+
+/** Waits until the server says this about a session. */
+async function until(session: string, is: (now: any) => boolean) {
+  for (const deadline = Date.now() + 90_000; ; await sleep(200)) {
+    const now = await look(session)
+    if (is(now)) return
+    if (Date.now() > deadline) throw new Error(`still ${JSON.stringify(now)}`)
+  }
+}
+
+test("Alex returns after the connection was lost, and everything is there once", () => through(async (cable) => {
+  const session = await startSession(await work(), "Once upon ... a time")
+  const terminal = await laptop.opencode()
+  await worksLocally(terminal)
+  await signIn(terminal, cable.url)
+  await terminal.enter()
+  await terminal.shows(/Once upon(?! a)/, 90_000)
+
+  // Such as while the server restarts. Nobody has to see that.
+  await terminal.neverShows(LOST, (async () => {
+    await cable.unplug()
+    await sleep(2_500)
+    await cable.plugIn()
+    await sleep(3_000)
+  })())
+  assert.equal(terminal.count("Once upon"), 2)
+
+  // In the middle of a text, nothing arrives any more, and no connection ends.
+  cable.silence()
+  await terminal.shows(LOST)
+  await terminal.shows("Agents keep working.")
+  await terminal.capture("connection-lost")
+  swarm.finishReply()
+  await until(session, ({ state }) => state === "idle")
+  await alex("POST", `/sessions/${session}/prompts`, { text: "$ echo missed\n$ echo later\nAll of it is here" })
+  await allow(session)
+  await until(session, ({ state }) => state === "asking")
+  // Local work doesn't notice.
+  await terminal.escape()
+  await terminal.type("!")
+  await terminal.command("echo still-$((40 + 4))")
+  await terminal.shows("still-44")
+  assert.doesNotMatch(terminal.line(), /connection|needs your answer/)
+  await terminal.command("/swarm")
+  await terminal.shows("Can't reach")
+  await terminal.enter()
+
+  // The laptop has another network now. Its old connections stay silent.
+  cable.change()
+  await terminal.shows("A remote agent needs your answer", 25_000)
+  assert.equal(terminal.notifications().length, 0)
+  await terminal.control("y")
+  await terminal.shows(/The agent wants to run this .*echo later/)
+  await sleep(700)
+  await terminal.escape()
+  await terminal.shows(/Run echo missed You allowed this once missed .*Run echo later Asks first/)
+  for (const [text, times] of [["Once upon a time", 1], ["Run echo missed", 1], ["Run echo later", 1], ["The agent wants to run", 1], [LOST, 0]] as const)
+    assert.equal(terminal.count(text), times, `${text}\n${terminal.text()}`)
+  await terminal.capture("connection-back")
+  await terminal.control("y")
+  await decide(terminal, "a")
+  await terminal.shows(/All of it is here .*Ask for something else/)
+  await terminal.shows(/● Ready/)
+}))
+
+test("what is on its way when an agent stops or loses its AI connection has a true end", () => through(async (cable) => {
+  const spare = await connectAi(alex, "Spare too")
+  const lost = await connectAi(alex, "Lost too")
+  const session = await startSession(lost, "$ echo stopped")
+  const terminal = await laptop.opencode()
+  await signIn(terminal, cable.url)
+  await terminal.enter()
+  await terminal.shows("The agent wants to run this", 90_000)
+
+  // The agent stops while an answer gets lost.
+  await terminal.control("y")
+  await terminal.shows("Allow once")
+  await sleep(700)
+  cable.silence()
+  await terminal.type("a")
+  await terminal.shows("The connection was lost while your answer was sent.")
+  await alex("POST", `/sessions/${session}/stop`)
+  await until(session, ({ state, stopping }) => state === "idle" && !stopping)
+  cable.change()
+  const settled = terminal.shows(/Run echo stopped Failed This didn't need an answer any more .*Ask for something else/)
+  await terminal.neverShows("the agent still waits for it", settled)
+
+  // The AI connection goes while a prompt gets lost.
+  cable.silence()
+  await terminal.command("Hello penguins")
+  await terminal.shows("The connection was lost while this was sent.")
+  await alex("DELETE", `/ai-connections/${lost}`)
+  cable.change()
+  await terminal.shows(/disconnected\. Choose another one to continue\. .*This wasn't sent\. You can send it once you chose another AI connection\. Hello penguins/)
+  assert.doesNotMatch(terminal.line(), /Press enter to send it|Finding out/)
+  await terminal.capture("prompt-without-connection")
+
+  const choose = async () => {
+    await terminal.control("o")
+    await terminal.shows("Which AI connection should it use?")
+    await terminal.command("Spare too")
+    await terminal.shows("Model for Spare too")
+  }
+  // The choice gets lost, then only the answer to it.
+  await choose()
+  cable.silence()
+  await terminal.command("other-model")
+  await terminal.shows("The connection was lost while you chose another AI connection.")
+  cable.change()
+  await terminal.shows(/Spare too wasn't chosen .*before your choice arrived, so nothing changed\./)
+  await terminal.shows("ctrl+o choose AI connection")
+  assert.equal((await look(session)).aiConnectionId, null)
+  await choose()
+  cable.loseAnswers()
+  await terminal.command("other-model")
+  await terminal.shows("The connection was lost while you chose another AI connection.")
+  cable.change()
+  // What Alex typed is back, and still nothing was sent without them.
+  await terminal.shows(/● Ready .* other-model .*Hello penguins enter send/)
+  assert.doesNotMatch(terminal.line(), /wasn't sent|Choose another one|Finding out/)
+  const { aiConnectionId, model, waiting } = await look(session)
+  assert.deepEqual([aiConnectionId, model, waiting], [spare, "other-model", []])
+  await terminal.enter()
+  await terminal.shows(/Hello penguins Hello penguins .*Ask for something else/, 60_000)
+  assert.equal(terminal.count("Hello penguins"), 2)
+}))
+
+test("a laptop that was closed shows what happened as soon as it opens", () => through(async (cable) => {
+  const session = await startSession(await work(), "Before ... it closed")
+  const terminal = await laptop.opencode()
+  await signIn(terminal, cable.url)
+  await terminal.enter()
+  await terminal.shows(/Before(?! it| \.)/, 90_000)
+  terminal.sleeps()
+  swarm.finishReply()
+  await until(session, ({ state }) => state === "idle")
+  await alex("POST", `/sessions/${session}/prompts`, { text: "$ echo asleep\nDone" })
+  await until(session, ({ state }) => state === "asking")
+  await sleep(15_000)
+  cable.change()
+  terminal.wakes()
+  const back = terminal.shows(/Before it closed .*The agent wants to run this .*echo asleep/, 12_000)
+  await terminal.neverShows(LOST, back)
+  await terminal.capture("awake")
+  assert.equal(terminal.count("Before it closed"), 1)
+  assert.equal(terminal.count("The agent wants to run this"), 1)
+}))
+
+test("nothing is sent twice or lost when the connection breaks meanwhile", () => through(async (cable) => {
+  const session = await startSession(await work(), "Ready")
+  const terminal = await laptop.opencode()
+  await signIn(terminal, cable.url)
+  await terminal.enter()
+  await terminal.shows(/● Ready/, 90_000)
+  const prompts = async () => {
+    const { body } = await alex.send("GET", `/sessions/${session}/entries?after=0`)
+    let text = ""
+    for await (const part of body!.pipeThrough(new TextDecoderStream())) if ((text += part).includes('"ready"')) break
+    return text.split("\n").filter((line) => line.includes('"type":"prompt"')).map((line) => JSON.parse(line).text)
+  }
+  const unsure = "The connection was lost while this was sent. Finding out whether it arrived"
+
+  // It arrives, and only the answer is lost.
+  cable.loseAnswers()
+  await terminal.command("First")
+  await terminal.shows(unsure)
+  await terminal.capture("prompt-unsure")
+  // Alex can look elsewhere meanwhile.
+  await terminal.escape()
+  await terminal.shows("Ask anything")
+  await until(session, ({ state, waiting }) => state === "idle" && !waiting.length)
+  cable.change()
+  await terminal.command("/swarm")
+  await terminal.shows("Remote sessions")
+  await terminal.enter()
+  await terminal.shows(/First .*Ask for something else/)
+  assert.deepEqual(await prompts(), ["Ready", "First"])
+
+  // It never arrives. Nothing sends it later without Alex.
+  cable.silence()
+  await terminal.command("Second")
+  await terminal.shows(unsure)
+  cable.change()
+  await terminal.shows("The connection was lost before this was sent. Press enter to send it.")
+  await terminal.capture("prompt-not-sent")
+  await sleep(3_000)
+  assert.deepEqual(await prompts(), ["Ready", "First"])
+  await terminal.enter()
+  await terminal.shows(/Second .*Second .*Ask for something else/)
+  assert.deepEqual(await prompts(), ["Ready", "First", "Second"])
+
+  // The same for answers.
+  await terminal.type("$ echo one\n")
+  await terminal.type("$ echo two")
+  await terminal.enter()
+  await terminal.shows("The agent wants to run this", 90_000)
+  await terminal.control("y")
+  await terminal.shows(/echo one .*Allow once/)
+  await sleep(700)
+  cable.loseAnswers()
+  await terminal.type("a")
+  await terminal.shows("The connection was lost while your answer was sent.")
+  await until(session, ({ state }) => state === "asking")
+  cable.change()
+  await terminal.shows(/Run echo one You allowed this once .*The agent wants to run this .*echo two/)
+  await terminal.control("y")
+  await terminal.shows(/echo two .*Allow once/)
+  await sleep(700)
+  cable.silence()
+  await terminal.type("a")
+  await terminal.shows("The connection was lost while your answer was sent.")
+  cable.change()
+  await terminal.shows("The connection was lost before your answer arrived, so the agent still waits for it.")
+  await terminal.shows("Allow once")
+  assert.equal((await look(session)).state, "asking")
+  await decide(terminal, "a")
+  await terminal.shows(/Run echo two You allowed this once two/)
+}))
+
+test("two devices and a browser show the same session, and any of them can continue it", async () => {
+  const desktop = await Computer.start()
+  try {
+    const session = await startSession(await work(), "$ echo first", "One is done")
+    // Other tests leave some behind.
+    const before = (await devices()).length
+    const [here, there] = [await laptop.opencode(), await desktop.opencode()]
+    for (const terminal of [here, there]) {
+      await signIn(terminal)
+      await terminal.enter()
+      await terminal.shows(/The agent wants to run this .*echo first/, 90_000)
+    }
+    assert.equal((await devices()).length, before + 2)
+    // Alex opened the question here, and answers it there.
+    await here.control("y")
+    await here.shows(/echo first .*Allow once/)
+    await there.control("y")
+    await decide(there, "a")
+    await here.shows("You allowed this once esc conversation")
+    await here.escape()
+    const both = async (pattern: RegExp) => {
+      for (const terminal of [here, there]) await terminal.shows(pattern)
+    }
+    await both(/Run echo first You allowed this once first .*One is done .*Ask for something else/)
+
+    // Each of them goes on, and so does the browser.
+    await there.command("From the desktop")
+    await both(/From the desktop .*From the desktop .*Ask for something else/)
+    await here.command("From the laptop")
+    await both(/From the laptop .*From the laptop .*Ask for something else/)
+    await alex("POST", `/sessions/${session}/prompts`, { text: "From the browser" })
+    await both(/From the browser .*From the browser .*Ask for something else/)
+    for (const terminal of [here, there]) {
+      await terminal.shows(/● Ready/)
+      assert.equal(terminal.count("From the desktop"), 2)
+      assert.equal(terminal.count("From the laptop"), 2)
+      assert.equal(terminal.count("From the browser"), 2)
+    }
+    const conversation = (terminal: Terminal) => terminal.line().replace(/^.*● Ready/, "")
+    assert.equal(conversation(here), conversation(there))
+    await here.capture("two-devices-laptop")
+    await there.capture("two-devices-desktop")
+
+    // Closing one changes nothing for the other.
+    await here.close()
+    await there.command("Still here")
+    await there.shows(/Still here .*Still here .*Ask for something else/)
+  } finally {
+    await desktop.stop()
+  }
+})
+
+test("a session says when its machine is offline, and whether there may be more", async () => {
+  await startSession(await work(), "Penguins live ... in the south.")
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.enter()
+  await terminal.shows(/Penguins live(?! \.| in)/, 90_000)
+  await swarm.stopWorker()
+  try {
+    await terminal.shows(/● Offline .*This machine is offline The agent may have done more than you see here/, 60_000)
+    assert.doesNotMatch(terminal.line(), /Working…|connection to the server/)
+    await terminal.capture("offline")
+    await terminal.tab()
+    await terminal.shows(/● Offline · Linux containers/)
+  } finally {
+    swarm.startWorker()
+  }
+  await terminal.enter()
+  await terminal.hides("This machine is offline")
+  // Its worker started again, which always stops an agent that was at work.
+  await terminal.shows(/● Stopped .*Nothing it was doing goes on by itself\. Send a prompt to continue\./, 60_000)
+  await terminal.hides("still on its way")
+  assert.doesNotMatch(terminal.line(), /may have done more|offline|Working…/)
+  assert.equal(terminal.count("Send a prompt to continue."), 1)
+  swarm.finishReply()
+  await terminal.capture("interrupted")
+})
+
+test("a plugin and a server that are too different say which one to update", async () => {
+  // The plugin and the server have the same number.
+  const { headers } = await fetch(`${swarm.url}/api/device/machines`)
+  assert.equal(headers.get("swarm-device-version"), String(VERSION))
+
+  // A server from before there was a number. This plugin would send it prompts twice.
+  const asked = new Set<string>()
+  const old = createWebServer((request, response) => {
+    asked.add(`${request.method} ${request.url}`)
+    response.end("[]")
+  })
+  await new Promise<void>((ready) => old.listen(0, "127.0.0.1", ready))
+  try {
+    await signedInTo((old.address() as AddressInfo).port)
+    const terminal = await laptop.opencode()
+    await terminal.shows("The swarm needs an update")
+    await terminal.command("/swarm")
+    await terminal.shows(/The swarm isn't available .*is too old for the swarm's plugin in this OpenCode\. .*update the server\./)
+    await terminal.capture("server-too-old")
+    await terminal.enter()
+    await terminal.hides("The swarm isn't available")
+    await worksLocally(terminal)
+    await terminal.command("/swarm-sign-out")
+    await terminal.shows("Sign out of the swarm?")
+    await terminal.enter()
+    await terminal.shows("Signed out of the swarm.")
+    assert.ok([...asked].every((one) => /GET|sign-out/.test(one)), [...asked].join())
+    await terminal.close()
+  } finally {
+    old.closeAllConnections()
+    old.close()
+  }
+
+  // A plugin that the real server doesn't work with any more.
+  const source = join(laptop.home, "plugin/src/server.ts")
+  const now = await readFile(source, "utf8")
+  await writeFile(source, now.replace(`export const VERSION = ${VERSION}`, "export const VERSION = 0"))
+  try {
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm")
+    await terminal.shows("Enter the address of the server.")
+    await terminal.command(swarm.url)
+    await terminal.shows(/plugin in OpenCode is too old for this server\. Update the plugin, then restart/)
+    await terminal.capture("plugin-too-old")
+    await terminal.close()
+  } finally {
+    await writeFile(source, now)
+  }
+})
+
+test("without the plugin, OpenCode and its sessions are as before", async () => {
+  await startSession(await work(), "Ready")
+  const settings = await readFile(laptop.settings, "utf8")
+  const remove = () => writeFile(laptop.settings, "{}")
+  const isBefore = async (terminal: Terminal) => {
+    await terminal.shows("local-42")
+    assert.doesNotMatch(terminal.line(), /swarm|remote/i)
+    await terminal.type("!")
+    await terminal.command("echo without-$((40 + 5))")
+    await terminal.shows("without-45")
+    await terminal.command("/swarm")
+    await sleep(1_000)
+    assert.doesNotMatch(terminal.line(), /Remote sessions|Open the swarm/)
+  }
+  try {
+    // While its page is open.
+    let terminal = await laptop.opencode()
+    await worksLocally(terminal)
+    await signIn(terminal)
+    await terminal.enter()
+    await terminal.shows(/● Ready/, 90_000)
+    await remove()
+    await isBefore(terminal)
+    await terminal.close()
+
+    // Its panel was the last thing open when OpenCode ended.
+    await writeFile(laptop.settings, settings)
+    terminal = await laptop.opencode()
+    await worksLocally(terminal)
+    await terminal.command("/swarm")
+    await terminal.shows("Remote sessions")
+    await terminal.close()
+    await remove()
+    const [id] = laptop.runIn("project", "session", "list").match(/ses_\w+/)!
+    terminal = await laptop.opencode("project", "--session", id)
+    await isBefore(terminal)
+    await terminal.close()
+
+    // Only this stays, and nothing else has the token.
+    assert.deepEqual(await readdir(dirname(laptop.account)), ["device.json"])
+    const { token } = JSON.parse(await readFile(laptop.account, "utf8"))
+    const found = execFileSync("grep", ["-rlaF", token, laptop.home], { encoding: "utf8" })
+    assert.deepEqual(found.trim().split("\n"), [laptop.account])
+  } finally {
+    await writeFile(laptop.settings, settings)
+  }
+})
+
+test("a question that this version doesn't know can't be allowed", async () => {
+  const session = { id: "s", title: "New things", machineName: "Somewhere", model: "m", state: "asking", stopping: false }
+  const asks = { type: "asks", tool: "none", name: "shell", similar: [], subagent: false }
+  const entries = [
+    { type: "started" },
+    { type: "hologram", id: "h", shape: { sides: 3 } },
+    { type: "text", id: "t", text: "Known", mood: "good" },
+    { ...asks, id: "q", kind: "lend", input: { command: "ls", also: "your browser" } },
+    { type: "text", id: 7 },
+  ]
+  const answers: string[] = []
+  const server = standIn((request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    if (request.method !== "GET") answers.push(path)
+    if (path === "/questions") return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "New things", machineName: "Somewhere" }]))
+    if (path === "/sessions/s") return response.end(JSON.stringify({ ...session, waiting: [], answered: [] }))
+    if (!path.startsWith("/sessions/s/entries")) return response.writeHead(204).end()
+    for (const [index, entry] of entries.entries()) response.write(`${JSON.stringify({ ...entry, number: index + 1 })}\n`)
+    response.write('null\n7\n{"type":"ready"}\n')
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  try {
+    await signedInTo((server.address() as AddressInfo).port)
+    const terminal = await laptop.opencode()
+    await terminal.shows("A remote agent needs your answer")
+    await terminal.control("y")
+    await terminal.shows(/The agent asks something .*your browser .*you can't answer it here\. Update the plugin/)
+    await terminal.capture("unknown-question")
+    await sleep(700)
+    for (const key of ["a", "s", "r"]) await terminal.type(key)
+    await sleep(500)
+    assert.deepEqual(answers, [])
+    assert.doesNotMatch(terminal.line(), /Allow once|Refuse/)
+    await terminal.escape()
+    await terminal.shows(/Known .*The agent asks something/)
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("asking in the background is light, silent and ends with the sign-in", async () => {
   const asked: number[] = []
   let status = 503
   let open = 0
   let most = 0
-  const server = createWebServer(async (request, response) => {
+  const server = standIn(async (request, response) => {
     if (request.url !== "/api/device/questions") return response.writeHead(204).end()
     asked.push(Date.now())
     most = Math.max(most, ++open)
@@ -678,7 +1139,7 @@ test("asking in the background is light, silent and ends with the sign-in", asyn
     assert.equal(most, 1)
     // Someone ended this device. The next command says so, and nothing else does.
     status = 401
-    await sleep(6_000)
+    await sleep(9_000)
     const before = asked.length
     await sleep(12_000)
     assert.equal(asked.length, before)
@@ -702,7 +1163,7 @@ test("an old question stays within reach, and an answer that is too late says so
     ...Array.from({ length: 500 }, (_, n) => ({ type: "text", id: `t${n}`, text: `Part ${n}` })),
   ]
   const answers: unknown[] = []
-  const server = createWebServer(async (request, response) => {
+  const server = standIn(async (request, response) => {
     const path = request.url!.replace("/api/device", "")
     if (path === "/questions")
       return response.end(JSON.stringify([{ id: "q", sessionId: "s", title: "Long work", machineName: "Somewhere" }]))
@@ -769,7 +1230,7 @@ test("only a deliberate answer counts, for the question on the screen", async ()
   let number = 0
   const answers: string[] = []
   let arrive = () => {}
-  const server = createWebServer(async (request, response) => {
+  const server = standIn(async (request, response) => {
     const path = request.url!.replace("/api/device", "")
     if (path === "/questions")
       return response.end(
@@ -863,16 +1324,24 @@ test("only a deliberate answer counts, for the question on the screen", async ()
 
 test("a model comes from the list, and a lost answer doesn't start two agents", async () => {
   // What the real server only does with a real AI service, or when a connection breaks.
-  const asked: unknown[] = []
+  const asked: { promptId: string }[] = []
+  const looked: string[] = []
   const answers: Record<string, unknown> = {
     "/sessions": [],
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null }],
     "/ai-connections": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "small-1", name: "Small" }, { id: "large-1", name: "Large" }],
   }
-  const server = createWebServer(async (request, response) => {
-    if (request.method === "GET")
-      return response.end(JSON.stringify(answers[request.url!.replace("/api/device", "")]))
+  let arrived = false
+  const server = standIn(async (request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    if (path.startsWith("/prompts/")) {
+      looked.push(path.split("/").at(-1)!)
+      if (arrived) return response.end(JSON.stringify({ sessionId: "new" }))
+      return response.writeHead(404).end(JSON.stringify({ error: "This doesn't exist." }))
+    }
+    if (path === "/sessions/new") return response.end(JSON.stringify({ ...answers, title: "It started", state: "working" }))
+    if (request.method === "GET") return response.end(JSON.stringify(answers[path] ?? []))
     let body = ""
     for await (const part of request) body += part
     asked.push(JSON.parse(body))
@@ -893,10 +1362,19 @@ test("a model comes from the list, and a lost answer doesn't start two agents", 
     await terminal.enter()
     await terminal.shows("Model large-1")
     await terminal.command("Do it once")
-    await terminal.shows("It may have started anyway, so look at your remote sessions first.")
-    // What was typed is still there.
+    await terminal.shows("The connection was lost before the session started. Press enter to start it.")
+    // What was typed is still there, and nothing was sent again by itself.
     await terminal.shows("Do it once")
-    assert.deepEqual(asked, [{ machineId: "m", aiConnectionId: "a", model: "large-1", text: "Do it once" }])
+    const [{ promptId, ...first }] = asked as [{ promptId: string }]
+    assert.deepEqual(first, { machineId: "m", aiConnectionId: "a", model: "large-1", text: "Do it once" })
+    assert.deepEqual([asked.length, looked], [1, [promptId]])
+    // The server can tell that it is the same one. This time it arrives.
+    arrived = true
+    await terminal.enter()
+    await terminal.shows("It started")
+    assert.deepEqual(asked.map((one) => one.promptId), [promptId, promptId])
+    // Another one isn't the same, whatever it says.
+    await terminal.escape()
     await terminal.close()
   } finally {
     server.closeAllConnections()
@@ -1001,7 +1479,7 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     "/ai-connections/a/models": [{ id: "large", name: "Large" }],
   }
   const mistake = "The server says why this doesn't work."
-  const server = createWebServer(async (request, response) => {
+  const server = standIn(async (request, response) => {
     let body = ""
     for await (const part of request) body += part
     seen.push(`${request.url} ${JSON.stringify(request.headers)} ${body}`)
@@ -1010,6 +1488,7 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
   })
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
   const sent = () => seen.filter((one) => one.includes("machineId")).map((one) => JSON.parse(one.slice(one.lastIndexOf("} ") + 2)))
+    .map(({ promptId: _, ...rest }) => rest)
   const start = async (terminal: Terminal) => {
     await terminal.command("/swarm-new")
     await terminal.shows("Somewhere")

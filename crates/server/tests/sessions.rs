@@ -1419,6 +1419,47 @@ async fn what_an_agent_did_in_a_long_outage_still_arrives() {
     place.prompt(&session, "say: After it").await;
     let next = turn(&place, &session, last_number(&all)).await;
     assert_eq!(of(&next, "text")[0]["text"], "After it");
+
+    // Nobody hears that they should send a prompt while theirs waits for the daemon.
+    let daemon = place.daemon().await;
+    docker(&["pause", &daemon]).await;
+    place.prompt(&session, "say: Waited").await;
+    let set = "UPDATE sessions SET stopped_because = 'restart'";
+    place.home.database.run(set).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["waiting"].as_array().unwrap().len(), 1);
+    let reason = shown["stoppedBecause"].as_str().unwrap();
+    assert!(reason.ends_with("goes on by itself."), "{reason}");
+    docker(&["unpause", &daemon]).await;
+    let last = turn(&place, &session, last_number(&next)).await;
+    assert_eq!(of(&last, "text")[0]["text"], "Waited");
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+
+    // Or while the machine can't take one.
+    let reasons = [
+        ("access", "you lost access"),
+        ("revoked", "an administrator disconnected"),
+        ("outage", "lost contact"),
+        ("restart", "had to be started again"),
+    ];
+    for online in [true, false] {
+        if !online {
+            place.home.kill_worker().await;
+            let host = &place.home.host;
+            place.home.alex.wait_until_online(host, false).await;
+        }
+        for (because, expected) in reasons {
+            let set = format!("UPDATE sessions SET stopped_because = '{because}'");
+            place.home.database.run(&set).await;
+            let shown = place.home.riley.json(&session).await;
+            assert_eq!(shown["offline"], !online);
+            let reason = shown["stoppedBecause"].as_str().unwrap();
+            assert!(reason.contains(expected), "{reason}");
+            assert_eq!(reason.contains("end a prompt to continue."), online);
+            assert!(!reason.contains("once"), "{reason}");
+        }
+    }
 }
 
 /// Commands of agents that still run in a sandbox.

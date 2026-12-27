@@ -46,6 +46,8 @@ export function QuestionCard(props: { question: Question; session: Session; answ
           <Text size="sm" c="dimmed">
             Nobody can answer this any more.
           </Text>
+        ) : question.unknown ? (
+          <Text size="sm">This page is too old to show what this means. Reload it, then answer.</Text>
         ) : answered ? (
           <Group gap="xs" c="dimmed">
             <Loader size="xs" type="dots" />

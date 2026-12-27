@@ -88,7 +88,7 @@ export default Plugin.define({
         },
       ],
     }))
-    void swarm.watch()
+    swarm.begins()
     return () => {
       swarm.stop()
       for (const remove of added) remove()

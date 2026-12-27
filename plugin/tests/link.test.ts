@@ -1,0 +1,182 @@
+import assert from "node:assert/strict"
+import { beforeEach, type TestContext, test } from "node:test"
+import { setImmediate as soon } from "node:timers/promises"
+
+import { type Conversation, EMPTY, follow } from "../src/conversation.ts"
+import { Link, Pace } from "../src/link.ts"
+
+let shown: boolean[]
+let link: Link
+beforeEach(() => {
+  shown = []
+  link = new Link((lost) => shown.push(lost))
+})
+
+const START = 1_000_000
+/** Has the test decide how time passes. Returns what lets some of it pass. */
+function clock({ mock }: TestContext) {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: START })
+  return async (milliseconds: number) => {
+    for (let step = 0; step < milliseconds; step += 100) {
+      mock.timers.tick(100)
+      await soon()
+    }
+  }
+}
+
+test("only an interruption that lasts is shown, until something arrives", async (context) => {
+  const pass = clock(context)
+  link.failed(Date.now())
+  await pass(4_000)
+  link.reached()
+  await pass(20_000)
+  assert.deepEqual(shown, [])
+
+  link.failed(Date.now())
+  await pass(4_000)
+  link.failed(Date.now())
+  await pass(3_000)
+  assert.deepEqual(shown, [true])
+  link.reached()
+  assert.deepEqual(shown, [true, false])
+
+  // A slow request that fails says little while others work.
+  const started = Date.now()
+  await pass(60_000)
+  link.reached()
+  link.failed(started)
+  await pass(1_000)
+  link.reached()
+  assert.deepEqual(shown, [true, false])
+})
+
+test("attempts get rarer, not all clients try together, and a reason to hurry starts over", async (context) => {
+  const pass = clock(context)
+  const left = new AbortController()
+  const attempts = async (chance: number) => {
+    context.mock.method(Math, "random", () => chance)
+    const pace = new Pace(link, 250, 15_000)
+    const waits: number[] = []
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      const before = Date.now()
+      const rested = pace.rest(attempt === 0, left.signal)
+      let over = false
+      void rested.then(() => (over = true))
+      while (!over) await pass(100)
+      waits.push(Date.now() - before)
+    }
+    return waits
+  }
+  assert.deepEqual(await attempts(0), [300, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000])
+  assert.deepEqual((await attempts(0.99)).slice(-1), [22_500])
+
+  link.failed(Date.now())
+  const pace = new Pace(link, 250, 15_000)
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const rested = pace.rest(false, left.signal)
+    await pass(23_000)
+    await rested
+  }
+  let tries = 0
+  const trying = async () => {
+    while (!left.signal.aborted) {
+      await pace.rest(false, left.signal)
+      tries += 1
+    }
+  }
+  void trying()
+  // Typing isn't a new reason with each key.
+  for (let key = 0; key < 10; key += 1) {
+    link.hurry()
+    await pass(100)
+  }
+  assert.ok(tries >= 1 && tries <= 2, String(tries))
+  left.abort()
+  await pass(100)
+})
+
+test("after sleeping, everything is asked again at once and nothing looks lost", async (context) => {
+  const pass = clock(context)
+  const left = new AbortController()
+  link.watchClock(left.signal)
+  let ended = 0
+  link.follow(() => (ended += 1))
+  await pass(10_000)
+  assert.equal(ended, 0)
+  let rested = false
+  void link.rest(3_600_000, left.signal).then(() => (rested = true))
+  link.failed(Date.now())
+  await pass(1_000)
+  context.mock.timers.reset()
+  // The timers from before the reset are gone, so this one stands for all that are late.
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: START + 8 * 3_600_000 })
+  link.failed(START)
+  await soon()
+  assert.deepEqual([ended, rested, shown], [1, true, []])
+  left.abort()
+})
+
+/** Follows a session that the test sends in parts. Each part ends the connection. */
+async function followed(parts: unknown[][]) {
+  const left = new AbortController()
+  const asked: number[] = []
+  let all: Conversation = EMPTY
+  const open = async (after: number) => {
+    asked.push(after)
+    const lines = parts.shift()
+    if (!lines) {
+      left.abort()
+      throw new Error("over")
+    }
+    return (async function* () {
+      for (const line of lines) yield [line]
+    })()
+  }
+  await follow(open, link, left.signal, (change) => (all = change(all)))
+  return { asked, all }
+}
+
+test("a session continues after the last entry, and nothing in it is there twice", async () => {
+  const text = (number: number, id: string) => ({ type: "text", number, id, text: id })
+  const { asked, all } = await followed([
+    [{ type: "prompt", number: 1, id: "p", text: "Go" }, { type: "started", number: 2 }, { type: "writing", texts: [{ id: "a", text: "Half of" }] }],
+    // The connection was lost in the middle of a text, which the agent then began again.
+    [{ type: "started", number: 2 }, text(3, "b"), text(3, "b"), { type: "ready" }, { type: "writing", texts: [] }],
+    [text(3, "b"), { type: "asks", number: 4, id: "q", tool: "t", name: "shell", input: {}, similar: [], subagent: false }],
+    [{ type: "asks", number: 4, id: "q", tool: "t", name: "shell", input: {}, similar: [], subagent: false }, { type: "ended", number: 5 }],
+  ])
+  assert.deepEqual(asked, [0, 2, 3, 4, 5])
+  assert.deepEqual(all.items.map(({ id }) => id), ["p", "b", "q"])
+  assert.equal(all.working, false)
+})
+
+test("what a newer server sends is left out, and nobody can allow what they can't see", async () => {
+  const asks = { type: "asks", tool: "t", name: "shell", input: { command: "ls" }, similar: ["ls *"], subagent: false }
+  const { all } = await followed([
+    [
+      null,
+      7,
+      ["text"],
+      { type: "constructor", id: "x" },
+      { type: "retry", number: 1, problem: "Busy" },
+      { type: "hologram", number: 2, id: "h" },
+      { type: "text", number: 3, id: "t", text: 5 },
+      { type: "writing", texts: "none" },
+      { ...asks, number: 4, id: "known", since: "yesterday" },
+      { ...asks, number: 5, id: "another kind", kind: "lend" },
+      { ...asks, number: 6, id: "no input", input: null },
+      { ...asks, number: 7, id: "strange input", input: "ls" },
+      { ...asks, number: 8, id: "strange pattern", similar: [{ any: true }] },
+      { type: "settled", number: 9, id: "known", answer: "later" },
+    ],
+  ])
+  const questions = all.items.flatMap((item) => (item.kind === "question" ? [[item.id, item.unknown, item.similar]] : []))
+  assert.deepEqual(questions, [
+    ["known", undefined, ["ls *"]],
+    ["another kind", true, []],
+    ["no input", true, []],
+    ["strange input", true, []],
+    ["strange pattern", true, []],
+  ])
+  assert.equal(all.items.length, 5)
+})

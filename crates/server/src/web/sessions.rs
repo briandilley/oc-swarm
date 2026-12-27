@@ -75,6 +75,8 @@ pub struct New {
     ai_connection_id: Uuid,
     model: String,
     text: String,
+    /// What the device calls this prompt, so that sending it again does nothing.
+    prompt_id: Option<Uuid>,
     /// Both may be empty.
     #[serde(default)]
     repository: String,
@@ -97,6 +99,7 @@ pub async fn create(
         ai_connection: new.ai_connection_id,
         model: model(&new.model)?,
         text: checked(new.text)?,
+        prompt: new.prompt_id,
         repository: Repository::parse(&new.repository, &new.branch).map_err(Problem::mistake)?,
     };
     let id = sessions.create(&by, &new).await??;
@@ -137,6 +140,8 @@ pub async fn choose_connection(
 #[derive(Deserialize)]
 pub struct Prompt {
     text: String,
+    /// As in a new session.
+    id: Option<Uuid>,
 }
 
 pub async fn prompt(
@@ -145,8 +150,26 @@ pub async fn prompt(
     Ids(id): Ids<Uuid>,
     Body(prompt): Body<Prompt>,
 ) -> Result<StatusCode, Problem> {
-    sessions.prompt(&by, id, &checked(prompt.text)?).await??;
+    let text = checked(prompt.text)?;
+    sessions.prompt(&by, id, &text, prompt.id).await??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrived {
+    session_id: Uuid,
+}
+
+/// Tells a device whether a prompt arrived, after it lost the connection while sending it.
+pub async fn arrived(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(prompt): Ids<Uuid>,
+) -> Result<Json<Arrived>, Problem> {
+    let session = sessions.with_prompt(&by, Some(prompt)).await?;
+    let session_id = session.ok_or(Problem::NOT_FOUND)?;
+    Ok(Json(Arrived { session_id }))
 }
 
 fn checked(text: String) -> Result<String, Problem> {
