@@ -25,7 +25,9 @@ async fn riley_uses_a_virtual_machine() {
     let stand_in = format!("files.test={}", listener.local_addr().unwrap());
     let mut service = JoinSet::new();
     service.spawn(async { axum::serve(listener, app).await.unwrap() });
-    let mut home = Home::with(&[("SWARM_TEST_SERVICE", &stand_in)]).await;
+    // Nothing here needs containers.
+    let no_docker = ("DOCKER_HOST", "unix:///nowhere/docker.sock");
+    let mut home = Home::with(&[("SWARM_TEST_SERVICE", &stand_in), no_docker]).await;
     let state = home.worker_files.state.path().to_owned();
     let configure = |image: &str| {
         let sandboxes = json!({
@@ -64,6 +66,10 @@ async fn riley_uses_a_virtual_machine() {
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
     assert_eq!(machines(&state).len(), 1);
+    // Only agents do.
+    let shown = home.riley.json(&home.machine).await;
+    let reason = shown["noAgents"].as_str().unwrap();
+    assert!(reason.contains("can't run containers"), "{reason}");
     let run = async |script: &str| {
         let command = Running::start(&home.riley, &sandbox, script).await;
         command.output().await

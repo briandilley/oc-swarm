@@ -164,7 +164,8 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
   const [branch, setBranch] = useState(again?.branch ?? "")
   const [text, setText] = useState(again?.text ?? "")
 
-  const usable = machines.filter(({ unavailable }) => !unavailable)
+  const whyNot = ({ unavailable, noAgents }: Machine) => unavailable ?? noAgents
+  const usable = machines.filter((machine) => !whyNot(machine))
   const pick = <T extends { id: string }>(from: T[], ...wanted: (string | null | undefined)[]) =>
     wanted.map((id) => from.find((one) => one.id === id)).find(Boolean) ?? from[0]
   const machine = pick(usable, chosenMachine, earlier[0]?.machineId)?.id
@@ -197,7 +198,12 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
       <Missing to="/" action="Go to your machines">
         {machines.length === 0
           ? "You don't have access to any machines yet. Ask an administrator to add you to one."
-          : "None of your machines can take a new sandbox right now."}
+          : "None of your machines can take a new session right now."}
+        {machines.map((machine) => (
+          <Text key={machine.id} span display="block" size="sm" c="dimmed" mt="xs">
+            {machine.name}: {whyNot(machine)}
+          </Text>
+        ))}
       </Missing>
     )
   return (
@@ -215,7 +221,7 @@ function StartForm(props: { machines: Machine[]; connections: AiConnection[]; ea
         )}
         <Select
           label="Machine"
-          data={machines.map(({ id, name, unavailable }) => ({ value: id, label: name, disabled: Boolean(unavailable) }))}
+          data={machines.map((one) => ({ value: one.id, label: one.name, disabled: Boolean(whyNot(one)) }))}
           value={machine}
           onChange={setMachine}
           allowDeselect={false}

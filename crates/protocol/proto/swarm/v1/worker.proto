@@ -64,6 +64,8 @@ message Backend {
   string problem = 4;
   // The images to choose from. Empty if it downloads whatever it is asked for.
   repeated string images = 5;
+  // Whether it uses container images. Agents need one that does, on every machine.
+  bool containers = 6;
 }
 
 // Everything in the hello's list, sent again after it changes.

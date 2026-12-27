@@ -47,7 +47,6 @@ impl TestHost {
         command
             .env_clear()
             .env("SWARM_STATE_DIR", self.state.path().join("worker"))
-            .envs(self.settings.iter().cloned())
             .kill_on_drop(true);
         // Where to find Docker.
         for name in ["HOME", "DOCKER_HOST"] {
@@ -55,6 +54,7 @@ impl TestHost {
                 command.env(name, value);
             }
         }
+        command.envs(self.settings.iter().cloned());
         command
     }
 

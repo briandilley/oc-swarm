@@ -131,6 +131,52 @@ async fn an_approved_device_sees_its_owners_machines() {
     assert_eq!(machines[0]["state"], "offline");
 }
 
+/// Agents run in containers of their own, whatever the machine's sandboxes are.
+#[tokio::test]
+async fn a_host_without_containers_says_so_before_a_session_starts() {
+    let mut home = Home::new().await;
+    home.use_image("alpine:3.20").await;
+    let laptop = Device::signed_in(&home.server, &home.riley, "laptop").await;
+    let new = json!({
+        "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": "sk"
+    });
+    let connection = done(home.riley.post("/ai-connections", new).await).await;
+    let new = json!({
+        "machineId": id(&home.machine), "aiConnectionId": connection["id"],
+        "model": "test-model", "text": "Hello"
+    });
+    let shown = home.riley.json(&home.machine).await;
+    assert_eq!(shown["noAgents"], Value::Null);
+
+    home.kill_worker().await;
+    let nowhere = ("DOCKER_HOST".into(), "unix:///nowhere/docker.sock".into());
+    home.worker_files.settings.push(nowhere);
+    home.start_worker_again().await;
+    let shown = home.riley.json(&home.machine).await;
+    let reason = shown["noAgents"].as_str().unwrap();
+    assert!(reason.contains("can't run containers"), "{reason}");
+    assert!(reason.contains("Docker"), "{reason}");
+    // Sandboxes of another kind would still work there.
+    assert_eq!(shown["unavailable"], Value::Null);
+    let machines = done(laptop.machines().await).await;
+    assert_eq!(machines[0]["unavailable"], reason);
+    for answer in [
+        home.riley.post("/sessions", new.clone()).await,
+        laptop.post("/sessions", new.clone()).await,
+    ] {
+        assert_eq!(refused(answer, StatusCode::CONFLICT).await, reason);
+    }
+    let list = format!("{}/sandboxes", home.machine);
+    assert_eq!(home.riley.json(&list).await, json!([]));
+
+    home.kill_worker().await;
+    home.worker_files.settings.pop();
+    home.start_worker_again().await;
+    let machines = done(laptop.machines().await).await;
+    assert_eq!(machines[0]["unavailable"], Value::Null);
+    done(home.riley.post("/sessions", new).await).await;
+}
+
 #[tokio::test]
 async fn a_code_works_once_and_expires() {
     let (database, server, alex) = set_up().await;

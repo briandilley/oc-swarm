@@ -12,14 +12,18 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    App, Problem, ai, machines,
+    App, Problem, ai,
+    machines::{self, MachineView},
     request::{Body, FromDevice},
     sessions,
 };
 use crate::{
+    access::Access,
     ai::AiConnections,
     devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
+    hosts::Hosts,
     identity::{Identity, SignedIn},
+    sandboxes::Sandboxes,
     token::Token,
 };
 
@@ -91,7 +95,7 @@ pub fn device_router() -> Router<App> {
     Router::new()
         .route("/start", post(start))
         .route("/token", post(token))
-        .route("/machines", get(machines::list))
+        .route("/machines", get(list_machines))
         .route("/ai-connections", get(ai_connections))
         .route("/ai-connections/{id}/models", get(ai::models))
         .merge(sessions)
@@ -99,6 +103,17 @@ pub fn device_router() -> Router<App> {
         // Everyone can leave, however old their device is.
         .route("/sign-out", post(sign_out))
         .layer(Extension(FromDevice))
+}
+
+async fn list_machines(
+    access: State<Access>,
+    hosts: State<Hosts>,
+    sandboxes: State<Sandboxes>,
+    by: SignedIn,
+) -> Result<Json<Vec<MachineView>>, Problem> {
+    let Json(machines) = machines::list(access, hosts, sandboxes, by).await?;
+    let machines = machines.into_iter().map(MachineView::for_agents);
+    Ok(Json(machines.collect()))
 }
 
 /// For the page where people approve devices.

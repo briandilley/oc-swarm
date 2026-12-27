@@ -25,7 +25,9 @@ pub fn state_folder() -> TempDir {
     }
     let images = Path::new(SHARED).join("qemu/images");
     fs::create_dir_all(&images).unwrap();
-    let state = tempfile::tempdir_in(SHARED).unwrap();
+    // Without detours, to recognize the files that machines have open.
+    let shared = Path::new(SHARED).canonicalize().unwrap();
+    let state = tempfile::tempdir_in(shared).unwrap();
     let own = state.path().join("worker/qemu");
     fs::create_dir_all(&own).unwrap();
     symlink(images.canonicalize().unwrap(), own.join("images")).unwrap();

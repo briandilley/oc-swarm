@@ -463,6 +463,9 @@ impl Sessions {
             Ok(created) => created,
             Err(denied) => return Ok(Err(denied)),
         };
+        if let Some(reason) = machine.why_no_agents() {
+            return Ok(Err(Denied::Unavailable(reason)));
+        }
         let id: Uuid = sqlx::query_scalar(
             "WITH agent AS (
                  INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb)

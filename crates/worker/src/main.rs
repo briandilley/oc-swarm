@@ -314,6 +314,7 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             systems: about.systems.iter().copied().map(String::from).collect(),
             problem: state.problem.unwrap_or_default(),
             images: state.images,
+            containers: about.containers,
         });
     }
     all.sort_by(|a, b| a.label.cmp(&b.label));

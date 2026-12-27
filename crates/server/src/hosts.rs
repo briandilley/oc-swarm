@@ -81,6 +81,9 @@ pub struct Backend {
     /// Empty if it downloads whatever it is asked for.
     #[serde(default)]
     images: Vec<String>,
+    /// Whether it uses container images, as agent daemons need.
+    #[serde(default)]
+    containers: bool,
 }
 
 impl From<v1::Backend> for Backend {
@@ -99,6 +102,7 @@ impl From<v1::Backend> for Backend {
                 .take(MOST_IMAGES)
                 .map(|name| shorten(name))
                 .collect(),
+            containers: told.containers,
         }
     }
 }
@@ -176,6 +180,9 @@ pub struct Machine {
     pub system: System,
     pub draining: bool,
     pub host_draining: bool,
+    #[serde(skip)]
+    #[sqlx(json)]
+    host_backends: Vec<Backend>,
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub sandboxes: SandboxSettings,
@@ -310,11 +317,24 @@ impl Machine {
     pub fn takes_new_work(&self) -> bool {
         !self.draining && !self.host_draining
     }
+
+    /// Why no agent can work there, if so. Agent daemons come as a container image,
+    /// whatever makes the machine's own sandboxes.
+    pub fn why_no_agents(&self) -> Option<String> {
+        let mut fitting = self.host_backends.iter().filter(|one| one.containers);
+        let problem = match fitting.clone().next() {
+            Some(_) if fitting.any(|one| one.problem.is_empty()) => return None,
+            Some(first) => &first.problem,
+            None => "",
+        };
+        let reason = "Agents can't work on this machine, because its host can't run containers.";
+        Some(format!("{reason} {problem}").trim_end().to_owned())
+    }
 }
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
-        public_internet, destinations,
+        public_internet, destinations, h.backends AS host_backends,
         m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb
     FROM machines m JOIN hosts h ON h.id = host_id";
 
@@ -1108,10 +1128,13 @@ pub async fn lock_host_of_machine(
 /// Also holds its host.
 async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
     lock_host_of_machine(change, id).await?;
-    sqlx::query_as("SELECT *, false AS host_draining FROM machines WHERE id = $1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(change)
-        .await
+    sqlx::query_as(
+        "SELECT *, false AS host_draining, '[]'::jsonb AS host_backends FROM machines
+         WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(change)
+    .await
 }
 
 async fn known_host(

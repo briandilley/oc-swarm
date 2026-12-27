@@ -1,4 +1,4 @@
-import { Anchor, Badge, Button, Table } from "@mantine/core"
+import { Anchor, Badge, Button, Table, Text } from "@mantine/core"
 import { Link, useParams } from "react-router"
 
 import { type Machine, systemLabel, useApi } from "../api"
@@ -70,7 +70,7 @@ export function MachinePage() {
           title={machine.name}
           up={[{ to: "/", label: "Your machines" }]}
           action={
-            !machine.unavailable && (
+            !(machine.unavailable ?? machine.noAgents) && (
               <Button size="xs" component={Link} to={`/sessions/new?machine=${machine.id}`}>
                 Start session
               </Button>
@@ -86,6 +86,7 @@ export function MachinePage() {
                 : [["Room", `${machine.room} more ${machine.room === 1 ? "sandbox" : "sandboxes"}`] satisfies [string, string]]),
             ]}
           />
+          {!machine.unavailable && machine.noAgents && <Text c="dimmed">{machine.noAgents}</Text>}
           <Sandboxes machine={machine} />
         </Page>
       )}

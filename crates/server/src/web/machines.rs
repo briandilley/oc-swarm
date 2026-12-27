@@ -20,6 +20,7 @@ pub fn router() -> Router<App> {
 
 /// A machine as its users see it. Leaves out which host it is on.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineView {
     id: Uuid,
     name: String,
@@ -27,6 +28,8 @@ pub struct MachineView {
     state: MachineState,
     /// Why nothing new can run there, if so.
     unavailable: Option<String>,
+    /// Why no agent can work there, if so. Sandboxes may still be possible.
+    no_agents: Option<String>,
     /// How many more sandboxes fit, or nothing without limits.
     room: Option<u64>,
     #[serde(flatten)]
@@ -52,6 +55,7 @@ impl MachineView {
             MachineState::Online
         };
         Self {
+            no_agents: machine.why_no_agents(),
             id: machine.id,
             name: machine.name,
             system: machine.system,
@@ -59,6 +63,14 @@ impl MachineView {
             unavailable: opening.unavailable,
             room: opening.room,
             network: machine.network,
+        }
+    }
+
+    /// For devices, which only ever start agents.
+    pub fn for_agents(self) -> Self {
+        Self {
+            unavailable: self.unavailable.or_else(|| self.no_agents.clone()),
+            ..self
         }
     }
 }
