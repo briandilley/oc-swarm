@@ -112,6 +112,9 @@ the rest of Linux could still open the host.
 - The prepared image has no Git, so agents can't start from a repository there. Alpine
   deletes old versions of its packages, so a pinned one would soon be impossible to
   download. The README shows how to make an image that has Git from a container instead.
+- Hosts need Linux for now. A Mac could run virtual machines with its own Hypervisor
+  framework (HVF), which QEMU supports too, but nothing here uses or confines that yet
+  (#51). The page lists QEMU on such a host and says that it needs Linux.
 - A virtual machine needs at least 128 MB, and Linux takes a part of it. QEMU's own
   20 MB or so isn't shown or counted.
 - Updating Alpine means changing its version and checksums in the worker. Existing images

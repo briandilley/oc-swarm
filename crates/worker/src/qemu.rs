@@ -505,7 +505,7 @@ fn find(program: &str) -> Option<PathBuf> {
 /// also work without its processor's help, but far too slowly.
 fn hardware_problem() -> Option<String> {
     if !cfg!(target_os = "linux") {
-        return Some("Virtual machines need a host with Linux.".into());
+        return Some("Virtual machines need a host with Linux for now.".into());
     }
     if find(QEMU).is_none() || find("qemu-img").is_none() {
         let package = if cfg!(target_arch = "x86_64") {

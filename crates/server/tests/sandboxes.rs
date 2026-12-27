@@ -767,6 +767,8 @@ async fn problems_are_explained() {
         "containers": true, "warning": "", "leastMemoryMb": 64
     });
     assert_eq!(host_with["backends"][0], docker);
+    // Also where it can't work, such as on a Mac, because it says why.
+    assert_eq!(host_with["backends"][1]["name"], "qemu");
     let windows = add_machine(&alex, &host, "Windows", "windows").await;
     for (machine, name) in [(&settings, "podman"), (&windows, "docker")] {
         let response = alex.patch(machine, backend(name)).await;

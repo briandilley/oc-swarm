@@ -349,13 +349,10 @@ fn machines(folder: &Path) -> PathBuf {
 
 fn backends(host: &str, folder: &Path) -> anyhow::Result<Backends> {
     let docker: Arc<dyn Backend> = Arc::new(Docker::new(host, folders()));
-    let mut all = HashMap::from([("docker", docker)]);
-    if cfg!(target_os = "linux") {
-        let worker = std::env::current_exe()?;
-        let qemu = Qemu::new(machines(folder), host, worker, folders());
-        all.insert("qemu", Arc::new(qemu));
-    }
-    Ok(all)
+    // Also where it can't work, because it says why.
+    let worker = std::env::current_exe()?;
+    let qemu = Arc::new(Qemu::new(machines(folder), host, worker, folders()));
+    Ok(HashMap::from([("docker", docker), ("qemu", qemu)]))
 }
 
 /// What administrators can choose here.
