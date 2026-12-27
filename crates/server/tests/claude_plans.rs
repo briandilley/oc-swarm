@@ -446,8 +446,8 @@ async fn an_agent_uses_its_owners_claude_plan() {
         .prompt(&session, &format!("claude: TOOL subagent {subagent}"))
         .await;
     place.allow_question(&session, 2).await;
-    // Its result wakes the agent.
-    place.hears(&session, "background-result").await;
+    // Its result wakes the agent. The answer to starting it only mentions the opening tag.
+    place.hears(&session, "</background-result>").await;
     let found = place.home.inside(&sandbox, "cat helped.txt").await;
     assert_eq!(found, "helped");
     place.prompt(&session, "claude: RECALL").await;
