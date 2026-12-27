@@ -526,6 +526,8 @@ impl Inner {
                 Vec::new()
             }
             (None, "restarted") => {
+                // It takes new prompts from now on.
+                followed.more.notify_one();
                 sqlx::query(
                     "UPDATE sessions SET working = false, helping = false, stopped_because = 'restart'
                      WHERE id = $1 AND NOT stopping AND stopped_because IS NULL",
@@ -862,9 +864,14 @@ impl Inner {
         .bind(agent.id)
         .fetch_all(&self.pool)
         .await?;
+        // Their sessions can't take a prompt yet. The others don't wait for that, and the next
+        // prompts of the same session stay behind this one.
+        let mut later = HashSet::new();
         for prompt in waiting {
-            // Its owner may have just taken it back.
-            // Or they lost the machine.
+            if later.contains(&prompt.session_id) {
+                continue;
+            }
+            // Its owner may have just taken it back. Or they lost the machine.
             let still = sqlx::query(
                 "UPDATE session_prompts SET sent = true WHERE id = $1 AND session_id IN (
                      SELECT s.id FROM sessions s JOIN active_sessions a ON a.id = s.id
@@ -889,7 +896,14 @@ impl Inner {
             match self.ask(agent, &path, &body).await?.status() {
                 StatusCode::NO_CONTENT => {}
                 StatusCode::GONE => self.lose(prompt.session_id).await?,
-                status => bail!("it answered a prompt with {status}"),
+                status => {
+                    // It says this while it ends what was interrupted before.
+                    if status != StatusCode::TOO_EARLY {
+                        let session = prompt.session_id;
+                        tracing::warn!(%session, %status, "an agent daemon can't take a prompt");
+                    }
+                    later.insert(prompt.session_id);
+                }
             }
         }
         Ok(())

@@ -115,6 +115,9 @@ it five seconds later.
 - The session says why it stopped and waits for a prompt. Without an AI connection, its
   owner chooses another one first. Someone who lost a machine only learns that they can't
   use it.
+- While a daemon still ends what was interrupted in a session, it refuses new prompts for it
+  at once. The server sends them again later, in their order, and goes on with the person's
+  other sessions in the meantime.
 
 ## How a session is deleted
 

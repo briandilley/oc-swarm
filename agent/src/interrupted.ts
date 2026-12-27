@@ -13,14 +13,15 @@ const ENDED =
   "Don't go on with it by yourself. Do what the person asks next."
 
 export class Interrupted {
-  /** Agents and subagents that someone asked for something since this daemon started. */
+  /**
+   * Agents and subagents that started a turn since this daemon did. OpenCode says so for each
+   * new turn, but never for one that it goes on with.
+   */
   private readonly begun = new Set<string>()
   private readonly end = Promise.withResolvers<(sessionID: Session.ID) => void>()
 
   /** `end` has to interrupt the session. Until this is called, all of them wait. */
   endWith = (end: (sessionID: Session.ID) => void) => this.end.resolve(end)
-
-  begin = (sessionID: Session.ID) => void this.begun.add(sessionID)
 
   hasBegun = (sessionID: Session.ID) => this.begun.has(sessionID)
 

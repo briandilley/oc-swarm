@@ -1641,6 +1641,96 @@ async fn an_answer_that_was_cut_off_is_not_asked_for_again() {
     }
 }
 
+impl Place {
+    /// As if OpenCode couldn't save how the last turn ended. It never comes to that again.
+    async fn leave_unfinished(&self, sessions: &[&String]) {
+        let ids = sessions
+            .iter()
+            .map(|session| format!("'ses_{}'", id(session)));
+        let ids = ids.collect::<Vec<_>>().join(", ");
+        let script = format!(
+            "const {{ DatabaseSync }} = require('node:sqlite')
+             const data = new DatabaseSync('/home/agent/.swarm-daemon/opencode.db')
+             data.exec('PRAGMA busy_timeout = 5000')
+             const change = data.prepare(`UPDATE session_v2
+                 SET time_busy = time_idle + 1, time_suspended = NULL WHERE id IN ({ids})`)
+             console.log(change.run().changes)"
+        );
+        let daemon = self.daemon().await;
+        let changed = docker(&["exec", &daemon, "node", "-e", &script]).await;
+        assert_eq!(
+            changed.lines().last().unwrap(),
+            sessions.len().to_string(),
+            "{changed}"
+        );
+        docker(&["kill", &daemon]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_never_finished_holds_up_no_other() {
+    let place = Place::new().await;
+    let mut sessions = Vec::new();
+    for _ in 0..3 {
+        let session = place.start("say: Hello").await;
+        turn(&place, &session, 0).await;
+        sessions.push(session);
+    }
+    let [stuck, stopped, other] = &sessions[..] else {
+        panic!()
+    };
+    let last = async |session: &String| {
+        let query = format!(
+            "SELECT max(number)::text FROM session_entries WHERE session_id = '{}'",
+            id(session)
+        );
+        let last = place.home.database.text(&query).await;
+        last.parse::<i64>().unwrap()
+    };
+    // Titles may still arrive.
+    for session in &sessions {
+        let has_title = |session: &Value| session["title"] != "";
+        place.home.riley.wait_for(session, has_title).await;
+    }
+    let after = [last(stuck).await, last(stopped).await, last(other).await];
+    place.leave_unfinished(&[stuck, stopped]).await;
+    place.prompt(stuck, "say: First").await;
+    place.prompt(stuck, "say: Second").await;
+    place.prompt(stopped, "say: Never read").await;
+    place.prompt(other, "say: Meanwhile").await;
+
+    // The others get their answers, also more than once.
+    let next = turn(&place, other, after[2]).await;
+    assert_eq!(of(&next, "text")[0]["text"], "Meanwhile");
+    place.prompt(other, "say: Once more").await;
+    turn(&place, other, last_number(&next)).await;
+    let shown = place.home.riley.json(stuck).await;
+    assert_eq!(shown["state"], "starting", "{shown}");
+    assert_eq!(last(stuck).await, after[0]);
+
+    // Stopping gets through to one that waits, which takes a new prompt then.
+    let stop = format!("{stopped}/stop");
+    done(place.home.riley.post(&stop, json!({})).await).await;
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    place.home.riley.wait_for(stopped, is_idle).await;
+    place.prompt(stopped, "say: After stopping").await;
+    let next = turn(&place, stopped, after[1]).await;
+    assert_eq!(of(&next, "text").len(), 1, "{next:?}");
+    assert_eq!(of(&next, "text")[0]["text"], "After stopping");
+    assert_eq!(last(stuck).await, after[0]);
+
+    // It takes prompts again by itself, in their order.
+    let has_both = |entries: &[Value]| {
+        let texts = of(entries, "text");
+        texts.iter().any(|text| text["text"] == "Second")
+    };
+    let entries = until(&place, stuck, after[0], has_both).await;
+    let prompts = of(&entries, "prompt");
+    let prompts: Vec<_> = prompts.iter().map(|prompt| &prompt["text"]).collect();
+    assert_eq!(prompts, ["say: First", "say: Second"]);
+    place.wait_for_state(stuck, "idle").await;
+}
+
 const NEW_KEY: &str = "sk-another-9876543210";
 
 impl Place {

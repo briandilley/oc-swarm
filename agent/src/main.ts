@@ -20,6 +20,8 @@ const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
 /** Its owner decides each time. Even in a sandbox, commands can send files elsewhere. */
 const ASK_FIRST = "shell"
 const ALIVE_EVERY = 5_000
+/** What the server hears about a prompt. */
+const TAKEN = { taken: 204, gone: 410, later: 425 }
 const LONGEST_BODY = 16 * 1024 * 1024
 
 const connections = new Connections()
@@ -67,7 +69,7 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   } else if (kind === "sessions" && id && more === "prompts") {
     const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))
     if (Exit.isFailure(exit)) say(`can't take a prompt: ${exit.cause}`)
-    response.writeHead(Exit.isFailure(exit) ? 500 : exit.value ? 204 : 410).end()
+    response.writeHead(Exit.isFailure(exit) ? 500 : TAKEN[exit.value]).end()
   } else if (kind === "sessions" && id && more === "answers") {
     await Effect.runPromise(sessions.answer(id, body as Reply))
     response.writeHead(204).end()

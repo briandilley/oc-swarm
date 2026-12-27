@@ -15,6 +15,9 @@ stopped it, before the agent asks an AI service anything.
   without a result are marked as interrupted.
 - After a restart, the agent learns with the next prompt that it was interrupted, and to do
   only what it is asked then.
+- OpenCode takes a few seconds to come to interrupted work, and a new prompt waits for that.
+  If OpenCode doesn't come to it, our daemon ends it without OpenCode after 30 seconds. Only
+  a turn that starts with a new prompt may go on, so nothing goes wrong if OpenCode is late.
 - A prompt that waited when its daemon ended, and that the agent hadn't started on, may still
   run. Nothing of it had happened yet.
 - Nothing chooses another AI connection. The owner picks one and a model, and the same
