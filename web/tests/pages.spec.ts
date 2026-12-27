@@ -522,6 +522,20 @@ test("Riley starts from a Git repository", async () => {
   swarm.finishClone()
   await expect(talk.getByRole("alert")).toContainText("The repository has no such branch.", { timeout: 30_000 })
 
+  // Without an AI connection, trying again can't help.
+  const { pathname } = new URL(riley.url())
+  const connection = await riley.evaluate(async (path) => (await (await fetch(`/api${path}`)).json()).aiConnectionId, pathname)
+  const set = (id: string) => swarm.database(`UPDATE sessions SET ai_connection_id = ${id} WHERE id = '${pathname.split("/").at(-1)}'`)
+  const again = riley.getByRole("button", { name: "Try again" })
+  await expect(again).toBeVisible()
+  set("NULL")
+  await expect(again).toBeHidden({ timeout: 10_000 })
+  await expect(riley.getByRole("form", { name: "Choose another AI connection" })).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-not-cloned-disconnected.png" })
+  set(`'${connection}'`)
+  await expect(again).toBeVisible({ timeout: 10_000 })
+
   // Nothing has to be typed again.
   await riley.getByRole("link", { name: "Start over" }).click()
   await expect(repository).toHaveValue("https://git.test/shop")

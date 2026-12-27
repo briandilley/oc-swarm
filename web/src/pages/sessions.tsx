@@ -525,9 +525,12 @@ function NotCloned({ session, text }: { session: Session; text: string }) {
           {session.problem}
         </Text>
         <Group gap="xs">
-          <Button size="xs" onClick={() => clone.mutate()} loading={clone.isPending}>
-            Try again
-          </Button>
+          {/* Without an AI connection, its owner chooses another one first. */}
+          {session.aiConnectionId && (
+            <Button size="xs" onClick={() => clone.mutate()} loading={clone.isPending}>
+              Try again
+            </Button>
+          )}
           <Button size="xs" variant="default" component={Link} to="/sessions/new" state={again}>
             Start over
           </Button>

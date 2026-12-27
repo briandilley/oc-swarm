@@ -2086,6 +2086,41 @@ async fn a_sleeping_daemon_needs_room_but_no_key() {
 }
 
 #[tokio::test]
+async fn a_clone_that_lost_its_ai_connection_says_so() {
+    let (place, host) = Place::with_git().await;
+    let riley = &place.home.riley;
+    host.commit("shop", "main", &[("a.txt", "A")]).await;
+    host.hold(true);
+    let session = place.start_from("shop", "", "say: Never said").await;
+    place.wait_for_state(&session, "cloning").await;
+    place.disconnect(&place.connection).await;
+    let shown = place.wait_for_state(&session, "notCloned").await;
+    let problem = shown["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("AI connection was disconnected"),
+        "{problem}"
+    );
+    let again = format!("{session}/clone");
+    let reason = refused(riley.post(&again, json!({})).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("Choose another one"), "{reason}");
+
+    // It works with another one.
+    host.hold(false);
+    let choice = json!({ "aiConnectionId": place.connect("Another").await, "model": "test-model" });
+    done(
+        riley
+            .post(&format!("{session}/ai-connection"), choice)
+            .await,
+    )
+    .await;
+    done(riley.post(&again, json!({})).await).await;
+    place.wait_for_state(&session, "idle").await;
+    place.prompt(&session, "say: Here now").await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Here now");
+}
+
+#[tokio::test]
 async fn a_key_is_useless_once_its_host_is_back() {
     let mut place = Place::new().await;
     place.asked.hold(true);

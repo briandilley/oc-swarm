@@ -37,6 +37,8 @@ const NO_GIT: i32 = 90;
 const NOT_EMPTY: i32 = 91;
 
 pub const STOPPED: &str = "You stopped this before the repository was cloned.";
+pub const DISCONNECTED: &str = "The AI connection was disconnected before the repository was \
+     cloned.";
 
 /// Where to clone from. Safe to give to Git, and has no secrets.
 #[derive(Debug, PartialEq)]

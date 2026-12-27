@@ -19,7 +19,7 @@ use crate::{
     name::Name,
     people::lock_owner,
     redact::Keys,
-    repositories::{Clones, Repository, STOPPED},
+    repositories::{Clones, DISCONNECTED, Repository, STOPPED},
     sandboxes::{Denied, Sandboxes, want},
 };
 
@@ -654,7 +654,7 @@ impl Sessions {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
-        let dropped = stop_in(&mut change, id, &keys).await?;
+        let dropped = stop_in(&mut change, id, STOPPED, &keys).await?;
         change.commit().await?;
         self.clones.stop(id);
         self.agents.tell(id, dropped);
@@ -752,7 +752,7 @@ impl Sessions {
         .await?;
         let mut dropped = Vec::new();
         for id in using {
-            dropped.push((id, stop_in(&mut change, id, &keys).await?));
+            dropped.push((id, stop_in(&mut change, id, DISCONNECTED, &keys).await?));
         }
         // All of the person's daemons, because a session that used it may be deleted already.
         let holders: Vec<KeyHolder> = sqlx::query_as(
@@ -1087,10 +1087,12 @@ async fn needs_agent(
         .then_some((AGENT_CPU_MILLIS, AGENT_MEMORY_MB)))
 }
 
-/// Ends the work in a session that is locked. Returns what to show on open pages.
+/// Ends the work in a session that is locked. `not_cloned` tells its owner why there is no
+/// repository, if it still waits for that. Returns what to show on open pages.
 async fn stop_in(
     change: &mut sqlx::PgConnection,
     id: Uuid,
+    not_cloned: &str,
     keys: &Keys,
 ) -> sqlx::Result<Vec<Update>> {
     let unsent: Vec<String> = sqlx::query_scalar(
@@ -1105,7 +1107,7 @@ async fn stop_in(
          WHERE id = $1 AND clone = 'waiting'",
     )
     .bind(id)
-    .bind(STOPPED)
+    .bind(not_cloned)
     .execute(&mut *change)
     .await?;
     // Unless its agent daemon can't be doing anything, such as before the first prompt.

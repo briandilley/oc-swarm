@@ -1486,6 +1486,16 @@ test("a remote agent starts from the repository that Alex works in", async () =>
   await terminal.shows(/● Not cloned .*The agent hasn't started .*The repository has no such branch\./)
   await terminal.shows(/Press ctrl\+r to try again.* ctrl\+r try again/)
   await terminal.capture("not-cloned")
+  // Without an AI connection, trying again can't help.
+  const [{ id, aiConnectionId }] = await alex("GET", "/sessions")
+  const set = (connection: string) =>
+    swarm.database(`UPDATE sessions SET ai_connection_id = ${connection} WHERE id = '${id}'`)
+  set("NULL")
+  await terminal.shows(/Run \/swarm-new to start over\..*ctrl\+o choose AI connection/)
+  assert.doesNotMatch(terminal.text(), /ctrl\+r/)
+  await terminal.capture("not-cloned-disconnected")
+  set(`'${aiConnectionId}'`)
+  await terminal.shows(/Press ctrl\+r to try again.* ctrl\+r try again/)
   execFileSync("git", ["-C", join(swarm["folder"], "shop"), "branch", "sale"])
   await terminal.control("r")
   await cloned()

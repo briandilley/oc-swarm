@@ -188,6 +188,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   const needsConnection = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
   const choosing = () => swarm.unsure().has(choiceIn(id))
   const notCloned = () => current.value?.state === "notCloned" && !current.value.endedBecause
+  /** Without an AI connection, the person chooses another one first. */
+  const canClone = () => notCloned() && !needsConnection()
   const hasFiles = () => !["cloning", "notCloned"].includes(current.value?.state ?? "")
   const canStop = () =>
     !current.value?.endedBecause && !notCloned() && (busy() || waiting().length > 0 || questions().length > 0 || current.value?.stopping)
@@ -242,7 +244,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
         enabled: needsConnection() && !choosing(),
         run: () => void swarm.reconnect(id).then(refresh),
       },
-      { bind: "ctrl+r", title: "Clone the repository again", enabled: notCloned(), run: () => void cloneAgain() },
+      { bind: "ctrl+r", title: "Clone the repository again", enabled: canClone(), run: () => void cloneAgain() },
       { bind: "ctrl+g", title: "Show changes", enabled: hasFiles(), run: () => swarm.openChanges(id) },
       { bind: "escape", title: "Back to local work", run: swarm.leave },
       { bind: "tab", title: "Remote sessions", run: () => void swarm.open() },
@@ -371,7 +373,9 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
                 </Show>
                 <text fg={context.theme.text.base}>{problem()}</text>
                 <Show when={notCloned()}>
-                  <text fg={context.theme.text.muted}>Press ctrl+r to try again, or run /swarm-new to start over.</text>
+                  <text fg={context.theme.text.muted}>
+                    {canClone() ? "Press ctrl+r to try again, or run" : "Run"} /swarm-new to start over.
+                  </text>
                 </Show>
               </Notice>
             )}
@@ -409,7 +413,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             ...(questions().length ? [["ctrl+y", "answer"] as [string, string]] : []),
             ...(choosing() ? [] : [(needsConnection() ? ["ctrl+o", "choose AI connection"] : ["enter", "send"]) as [string, string]]),
             ...(canStop() ? [["ctrl+s", "stop"] as [string, string]] : []),
-            ...(notCloned() ? [["ctrl+r", "try again"] as [string, string]] : []),
+            ...(canClone() ? [["ctrl+r", "try again"] as [string, string]] : []),
             ...(hasFiles() ? [["ctrl+g", "changes"] as [string, string]] : []),
             ["tab", "remote sessions"],
             ["esc", "local work"],
