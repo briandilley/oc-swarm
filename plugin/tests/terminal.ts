@@ -36,7 +36,7 @@ export class Computer {
   private readonly env: Record<string, string>
   private readonly open: Terminal[] = []
 
-  private constructor(home: string) {
+  private constructor(home: string, more: Record<string, string>) {
     this.home = home
     this.account = join(home, ".local/share/oc-swarm/device.json")
     this.settings = join(home, ".config/opencode/cli.json")
@@ -47,11 +47,12 @@ export class Computer {
       SHELL: "/bin/sh",
       TERM: "xterm-256color",
       OPENCODE_DISABLE_FREE_MODELS: "1",
+      ...more,
     }
   }
 
-  static async start() {
-    const computer = new Computer(await mkdtemp(join(tmpdir(), "oc-laptop-")))
+  static async start(more: Record<string, string> = {}) {
+    const computer = new Computer(await mkdtemp(join(tmpdir(), "oc-laptop-")), more)
     const config = join(computer.home, ".config/opencode")
     await mkdir(join(computer.home, "project"))
     await mkdir(config, { recursive: true })
@@ -96,6 +97,17 @@ export class Computer {
 
   runIn(folder: string, ...args: string[]) {
     return execFileSync(opencode, args, { cwd: join(this.home, folder), env: this.env, encoding: "utf8", timeout: PATIENCE })
+  }
+
+  /** Saves accounts in OpenCode, in the form that it exports them. */
+  async saveAccounts(accounts: object[]) {
+    const file = join(this.home, "accounts.json")
+    await writeFile(file, JSON.stringify(accounts))
+    try {
+      this.run("auth", "import", file)
+    } finally {
+      await rm(file)
+    }
   }
 
   /** Runs Git in a folder, as the person does. */

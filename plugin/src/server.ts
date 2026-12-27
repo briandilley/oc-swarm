@@ -16,6 +16,8 @@ export const VERSION = 4
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
+/** The first one that takes AI keys from devices. Everything else works with older ones too. */
+const TAKES_KEYS = 4
 const VERSION_HEADER = "swarm-device-version"
 const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
@@ -102,6 +104,14 @@ export type NewSession = {
   repository?: string
   branch?: string
 }
+/** An AI key that the person copies from OpenCode. */
+export type NewConnection = {
+  /** Chosen here, so that sending it again adds nothing else. */
+  id: string
+  name: string
+  provider: string
+  key: string
+}
 export type Started = { code: string; secret: string; expiresInSeconds: number; askEverySeconds: number }
 export type Progress =
   | { state: "waiting" | "refused" | "gone" }
@@ -168,6 +178,11 @@ export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out"
 export const machines = (access: Access, signal?: AbortSignal) =>
   ask<Machine[]>(access, "GET", "/machines", { signal })
 export const aiConnections = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections")
+/** The same, from a server that also takes new ones. A key must never go to one that doesn't. */
+export const connectionsToExtend = (access: Access) =>
+  ask<Choice[]>(access, "GET", "/ai-connections", { oldest: TAKES_KEYS })
+export const addConnection = (access: Access, body: NewConnection) =>
+  ask<void>(access, "POST", "/ai-connections", { body, oldest: TAKES_KEYS })
 export const models = (access: Access, connection: string) =>
   ask<Choice[]>(access, "GET", `/ai-connections/${encodeURIComponent(connection)}/models`, {
     patience: PATIENCE_FOR_MODELS,
@@ -215,7 +230,7 @@ const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
 type To = Server & { token?: string; renewed?: AbortSignal | undefined }
 type Options = { body?: object; signal?: AbortSignal | undefined }
-type Asked = Options & { patience?: number; anyVersion?: true }
+type Asked = Options & { patience?: number; anyVersion?: true; oldest?: number }
 
 /** The link ended this request, which only reads something, so that it is sent again. */
 export class Renewed extends Error {}
@@ -235,14 +250,14 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
   const response = await send(to, method, path, { ...options, signal })
   const answer = await read(to, response)
   if (!response.ok) throw refusal(response, answer)
-  if (!options.anyVersion) checkVersion(to, response)
+  if (!options.anyVersion) checkVersion(to, response, options.oldest)
   return answer as T
 }
 
 /** The server refuses plugins that are too old for it. This is the other way around. */
-function checkVersion({ server }: To, { headers }: Response) {
+function checkVersion({ server }: To, { headers }: Response, oldest = OLDEST_SERVER) {
   // Servers from before the first number don't send one.
-  if (Number(headers.get(VERSION_HEADER) ?? 1) >= OLDEST_SERVER) return
+  if (Number(headers.get(VERSION_HEADER) ?? 1) >= oldest) return
   const reason = "is too old for the swarm's plugin in this OpenCode. Ask its administrator to update the server."
   throw new Problem(`${server} ${reason}`, TOO_OLD)
 }

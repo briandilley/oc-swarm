@@ -766,6 +766,185 @@ test("Alex goes on with another AI connection", async () => {
   await terminal.close()
 })
 
+/** Has accounts saved in OpenCode, all with "planted" in their secrets. Can't reach any real service. */
+async function laptopWithAccounts() {
+  const own = await Computer.start({ HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "localhost,127.0.0.1" })
+  const key = (key: string) => ({ type: "key", key })
+  const signIn = { type: "oauth", methodID: "chatgpt-browser", access: "planted-a", refresh: "planted-r", expires: Date.now() + 1e10 }
+  await own.saveAccounts([
+    { id: "cred_plan", integrationID: "anthropic", label: "Pasted", active: false, value: key("sk-ant-oat01-planted") },
+    { id: "cred_work", integrationID: "anthropic", label: "Work key", active: true, value: key("sk-ant-api03-planted") },
+    { id: "cred_chat", integrationID: "openai", label: "ChatGPT", active: true, value: signIn },
+    { id: "cred_else", integrationID: "nobody", label: "Elsewhere", active: true, value: key("sk-planted-else") },
+  ])
+  return own
+}
+
+/** Goes from the command to the last question. */
+async function pickKey(terminal: Terminal, label: string, name = "") {
+  await terminal.command("/swarm-add-account")
+  await terminal.shows("Which API key should be copied?")
+  await terminal.type(label)
+  await terminal.enter()
+  await terminal.shows("What should it be called?")
+  if (name) await terminal.type(`\x15${name}`)
+  await terminal.enter()
+  await terminal.shows("Copy this key to the swarm?")
+}
+
+test("Alex copies an API key from OpenCode and works with it right away", async () => {
+  const own = await laptopWithAccounts()
+  try {
+    const before = own.run("auth", "export")
+    const terminal = await own.opencode()
+    await signIn(terminal)
+    await terminal.escape()
+    await pickKey(terminal, "Work key", "Copied")
+    await terminal.shows(`Your API key Work key for Anthropic goes to ${swarm.url} It becomes the AI connection Copied`)
+    await terminal.shows("until you disconnect it on the web page.")
+    await terminal.capture("copy-key")
+    await terminal.command("yes")
+    await terminal.shows("Copied was added to the swarm.")
+
+    const find = async () => (await alex("GET", "/ai-connections")).find(({ name }: { name: string }) => name === "Copied")
+    const { id, provider, device } = await find()
+    const [{ device: known }] = await devices()
+    assert.deepEqual([provider, device], ["anthropic", known])
+
+    // The same key again, under another name.
+    await pickKey(terminal, "Work key", "Twice")
+    await terminal.command("yes")
+    await terminal.shows(/Twice wasn't added You already added this key\. Its connection is called Copied\./)
+    await terminal.enter()
+
+    // Agents can use it. Only the stand-in for the service has another address.
+    swarm.database(`UPDATE ai_connections SET provider = 'compatible', address = 'http://model.test/v1' WHERE id = '${id}'`)
+    await terminal.command("/swarm-new")
+    await terminal.shows(/Linux containers Linux Online/)
+    await terminal.enter()
+    await terminal.shows("Which AI connection should it use? ")
+    await terminal.command("Copied")
+    await terminal.shows("You can still type a model's name.")
+    await terminal.command("test-model")
+    await terminal.shows("New remote session")
+    await terminal.command("With my own key")
+    await terminal.shows(/With my own key .*● Ready/, 90_000)
+
+    assert.doesNotMatch(terminal.raw, /planted/)
+    await terminal.close()
+    assert.equal(own.run("auth", "export"), before)
+    // OpenCode's own database is the only place that has it.
+    const found = execFileSync("grep", ["-rlaE", "planted", own.home], { encoding: "utf8" }).trim().split("\n")
+    assert.ok(found.every((file) => /\/opencode\.db(-\w+)?$/.test(file)), found.join())
+    await alex("DELETE", `/ai-connections/${id}`)
+  } finally {
+    await own.stop()
+  }
+})
+
+test("no key leaves OpenCode without a clear yes, and each only once", async () => {
+  type Sent = { id: string; name: string; provider: string; key: string }
+  const sent: Sent[] = []
+  let requests = ""
+  let version = VERSION
+  let then: "keep" | "lose" | "refuse" = "keep"
+  const kept: { id: string; name: string }[] = [{ id: "a", name: "Work" }]
+  const server = createWebServer(async (request, response) => {
+    let body = ""
+    for await (const part of request) body += part
+    requests += `${request.method} ${request.url} ${body}\n`
+    response.setHeader("swarm-device-version", version)
+    if (request.method === "GET") return response.end(JSON.stringify(request.url === "/api/device/ai-connections" ? kept : []))
+    const one: Sent = JSON.parse(body)
+    sent.push(one)
+    if (then === "refuse") return response.writeHead(422).end(JSON.stringify({ error: "Not this one." }))
+    if (then === "keep") kept.push({ id: one.id, name: one.name })
+    // Either way, the plugin gets no answer.
+    response.destroy()
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  const own = await laptopWithAccounts()
+  const shared = laptop
+  try {
+    laptop = own
+    await signedInTo((server.address() as AddressInfo).port)
+    const terminal = await own.opencode()
+    await terminal.command("/swarm-add-account")
+    await terminal.shows(/API keys Anthropic, (Pasted|Work key) Anthropic, (Pasted|Work key)/)
+    await terminal.shows(/Sign-ins only work in OpenCode OpenAI, ChatGPT/)
+    await terminal.shows(/Add these on the web page Nobody, Elsewhere/)
+    await terminal.capture("accounts")
+    for (const [label, reason] of [["ChatGPT", "This is a sign-in and not an API key."], ["Elsewhere", "OpenCode can't say for certain"]]) {
+      await terminal.type(label!)
+      await terminal.enter()
+      await terminal.shows(`${label} can't be copied ${reason}`)
+      await terminal.enter()
+      await terminal.shows("Which API key should be copied?")
+    }
+    await terminal.escape()
+
+    // A name that is taken is noticed before anything is sent.
+    await terminal.command("/swarm-add-account")
+    await terminal.shows("Which API key should be copied?")
+    await terminal.type("Work key")
+    await terminal.enter()
+    await terminal.shows("What should it be called?")
+    await terminal.command("\x15work")
+    await terminal.shows("You already have a connection called work.")
+    await terminal.escape()
+
+    // Neither Enter nor anything else but yes is a confirmation.
+    for (const answer of ["", "no", "y"]) {
+      await pickKey(terminal, "Work key")
+      await terminal.command(answer)
+      await terminal.hides("Copy this key to the swarm?")
+    }
+    await pickKey(terminal, "Work key")
+    await terminal.escape()
+    // A plan's token isn't sent even then.
+    await pickKey(terminal, "Pasted")
+    await terminal.command("yes")
+    await terminal.shows(/Pasted wasn't added This doesn't look like an API key of Anthropic, so nothing was sent\. .*enter a key at http/)
+    await terminal.enter()
+    // Nor anything to a server that doesn't know what to do with it.
+    version = 3
+    await terminal.command("/swarm-add-account")
+    await terminal.shows("is too old for the swarm's plugin in this OpenCode.")
+    await terminal.enter()
+    version = VERSION
+    assert.deepEqual(sent, [])
+    assert.doesNotMatch(requests, /planted|Work key|Pasted|ChatGPT|Elsewhere|POST/)
+
+    // It arrives, and only the answer is lost.
+    await pickKey(terminal, "Work key", "First")
+    await terminal.command("yes")
+    await terminal.shows("First was added to the swarm.")
+    const [{ id, ...first }] = sent as unknown as [Sent]
+    assert.deepEqual(first, { name: "First", provider: "anthropic", key: "sk-ant-api03-planted" })
+    assert.deepEqual([sent.length, kept.at(-1)], [1, { id, name: "First" }])
+    // It never arrives, and nothing sends it again.
+    then = "lose"
+    await pickKey(terminal, "Work key", "Second")
+    await terminal.command("yes")
+    await terminal.shows("Second wasn't added The connection was lost before the key arrived, so nothing was added.")
+    await terminal.enter()
+    then = "refuse"
+    await pickKey(terminal, "Work key", "Third")
+    await terminal.command("yes")
+    await terminal.shows("Third wasn't added Not this one.")
+    await terminal.enter()
+    assert.deepEqual(sent.map(({ name }) => name), ["First", "Second", "Third"])
+    assert.doesNotMatch(requests, /planted-|oat01|else/)
+    assert.doesNotMatch(terminal.raw, /planted/)
+    await terminal.close()
+  } finally {
+    laptop = shared
+    server.closeAllConnections()
+    server.close()
+    await own.stop()
+  }
+})
+
 test("Alex uses their own Claude plan", async () => {
   await connectAi(alex, "Instead")
   const person = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "alex")

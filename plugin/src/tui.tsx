@@ -67,6 +67,15 @@ export default Plugin.define({
           run: swarm.start,
         },
         {
+          id: "oc-swarm.add-account",
+          title: "Copy an API key to the swarm",
+          description: "Let remote agents use an account that you saved here",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-add-account" },
+          run: swarm.addAccount,
+        },
+        {
           id: ANSWER,
           title: "Answer a remote agent",
           description: "See what an agent asks before it does it",

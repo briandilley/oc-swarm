@@ -7,19 +7,23 @@ import { type Account, forget, load, prepare, save } from "./account.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import type { Answer } from "./conversation.ts"
+import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
   type Access,
+  addConnection,
   aiConnections,
   answer,
   arrived,
   type Asking,
   type Choice,
+  connectionsToExtend,
   create,
   type Machine,
   machines,
   models,
+  type NewConnection,
   type NewSession,
   parseAddress,
   Problem,
@@ -37,7 +41,7 @@ import {
   Unknown,
   whereIs,
 } from "./server.ts"
-import { inFours, titleOf } from "./text.ts"
+import { inFours, plain, titleOf } from "./text.ts"
 
 export const ID = "oc-swarm"
 /** The list of remote sessions, both as a page and as a panel. */
@@ -59,6 +63,9 @@ const MACHINES_EVERY = 60_000
 
 const NOT_SENT = "The connection was lost before this was sent. Press enter to send it."
 const NOT_ANSWERED = "The connection was lost before your answer arrived, so the agent still waits for it."
+const NOT_ADDED = "The connection was lost before the key arrived, so nothing was added."
+/** What the server takes as the name of an AI connection. */
+const LONGEST_NAME = 60
 /** Isn't from the server, and won't pass by itself. */
 const NEVER_ARRIVED = 499
 
@@ -228,6 +235,110 @@ export class Swarm {
         this.context.ui.toast.show({ title: `${connection.name} wasn't chosen`, message: error.message, variant: "error" })
       }
     })
+
+  /** Copies an API key from OpenCode to the server, where it becomes an AI connection. */
+  addAccount = () => this.signedInFirst(async () => void (await this.copyKey()))
+
+  /** Has the person choose an account and confirm it. Nothing reads or sends a key before. */
+  private async copyKey(): Promise<Choice | undefined> {
+    const theirs = await this.patiently(this.ask(connectionsToExtend))
+    const account = await this.chooseAccount()
+    const name = account && (await this.nameFor(account, theirs))
+    if (!account || !name || !(await this.confirmCopy(account, name))) return
+    const id = randomUUID()
+    try {
+      const key = await readKey(this.context, account)
+      await this.patiently(this.sendKey({ id, name, provider: account.provider, key }), "Copying the key…")
+    } catch (error) {
+      if (!(error instanceof Problem) || isSignedOut(error)) throw error
+      const other = `You can also enter a key at ${this.server}/ai.`
+      await this.tell(`${name} wasn't added`, `${error.message}\n\n${other}`)
+      return
+    }
+    this.context.ui.toast.show({ message: `${name} was added to the swarm.`, variant: "success" })
+    return { id, name }
+  }
+
+  /** Lists all of them, because people look for one that is missing. */
+  private async chooseAccount(): Promise<Saved | undefined> {
+    const { dialog } = this.context.ui
+    const page = `${this.server}/ai`
+    for (;;) {
+      const all = await this.patiently(savedAccounts(this.context), "Asking OpenCode for its accounts…")
+      if (!all.length) {
+        await this.tell("No accounts in OpenCode", `Save one with /connect first, or enter a key at ${page}.`)
+        return
+      }
+      const chosen = await dialog.select({
+        title: "Which API key should be copied?",
+        placeholder: "Search accounts",
+        options: [...all.filter(({ reason }) => !reason), ...all.filter(({ reason }) => reason)].map((one) => ({
+          title: one.label === one.service ? one.service : `${one.service}, ${one.label}`,
+          value: one,
+          category: one.reason?.short ?? "API keys",
+        })),
+      })
+      if (!chosen?.reason) return chosen
+      await this.tell(
+        `${chosen.label} can't be copied`,
+        `${chosen.reason.full}\n\nIf you have an API key for ${chosen.service}, you can enter it at ${page}.`,
+      )
+    }
+  }
+
+  private async nameFor({ label, service }: Saved, theirs: Choice[]) {
+    let name = /^(default|api key|)$/i.test(label) ? service : label
+    let mistake = ""
+    for (;;) {
+      const typed = await this.context.ui.dialog.prompt({
+        title: "What should it be called?",
+        description: `${mistake}This is the name of the new AI connection in the swarm.`,
+        value: name,
+      })
+      name = plain(typed ?? "").replace(/\s+/g, " ").trim()
+      if (!name) return
+      if (name.length > LONGEST_NAME) mistake = `Use at most ${LONGEST_NAME} characters. `
+      else if (theirs.some((one) => one.name.toLowerCase() === name.toLowerCase()))
+        mistake = `You already have a connection called ${name}. `
+      else return name
+    }
+  }
+
+  /** They have to type it, so that no key which was meant for something else confirms it. */
+  private async confirmCopy({ label, service }: Saved, name: string) {
+    const which = label === service ? `Your API key for ${service}` : `Your API key ${label} for ${service}`
+    const answer = await this.context.ui.dialog.prompt({
+      title: "Copy this key to the swarm?",
+      description:
+        `${which} goes to\n\n${this.server}\n\nIt becomes the AI connection ${name} and stays there, encrypted, ` +
+        "until you disconnect it on the web page. Agents that use it cost you money, also while this computer is off. " +
+        "Your account in OpenCode stays as it is.\n\nType yes to copy it.",
+    })
+    if (answer?.trim().toLowerCase() === "yes") return true
+    this.context.ui.toast.show({ message: "Nothing was copied." })
+    return false
+  }
+
+  private sendKey(body: NewConnection) {
+    return this.once(
+      body.id,
+      async (access) => {
+        try {
+          await addConnection(access, body)
+        } catch (error) {
+          if (error instanceof Problem && error.passes)
+            this.context.ui.toast.show({ message: "The connection was lost. Finding out whether the key arrived…" })
+          throw error
+        } finally {
+          // Finding out may take long, and doesn't need it.
+          body.key = ""
+        }
+        return true
+      },
+      async (access) => (await aiConnections(access)).some(({ id }) => id === body.id) || undefined,
+      NOT_ADDED,
+    )
+  }
 
   /** Starts the session that was prepared, and shows it. */
   async begin({ machine, sandbox, connection, model, repository }: Draft, text: string) {
