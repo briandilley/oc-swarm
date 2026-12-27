@@ -9,8 +9,8 @@ use support::{Helper, TestDocker, TestQemu, TestSandboxes, on_qemu, prepare, rep
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Connect, End, FilePart, ListFolder, ReadFile, Remove, Resolve, Resolved, Run, WriteFile,
-        entry::Kind, helper_reply::Body, helper_request::Body as Request,
+        Connect, End, FilePart, ReadFile, Remove, Resolve, Resolved, Run, WriteFile,
+        helper_reply::Body, helper_request::Body as Request,
     },
 };
 use swarm_worker::backend::{Backend, Spec};
@@ -88,6 +88,7 @@ impl Sandbox {
         let mut contents = Vec::new();
         loop {
             match reply(&mut stream).await {
+                Some(Body::Found(_)) => {}
                 Some(Body::Contents(bytes)) => contents.extend(bytes),
                 Some(Body::Done(_)) => return contents,
                 other => panic!("{other:?}"),
@@ -359,35 +360,7 @@ async fn files_can_be_changed() {
     assert_eq!(sandbox.read("run").await, b"new\n");
     sandbox.inside("rm /workspace/.swarm-*").await;
 
-    let list = async |path: &str| {
-        let request = Request::ListFolder(ListFolder { path: path.into() });
-        let mut stream = sandbox.helper.ask(request).await;
-        let mut all = Vec::new();
-        while let Some(Body::Entries(entries)) = reply(&mut stream).await {
-            all.extend(entries.entries);
-        }
-        all
-    };
-    let entries = list("").await;
-    let entries: Vec<_> = entries
-        .iter()
-        .map(|entry| (entry.name.as_str(), entry.kind(), entry.bytes))
-        .collect();
-    assert_eq!(entries.len(), 4);
-    assert_eq!((entries[0].0, entries[0].1), ("a", Kind::Folder));
-    assert_eq!(entries[1], ("empty", Kind::File, 0));
-    assert_eq!((entries[2].0, entries[2].1), ("link", Kind::Link));
-    assert_eq!(entries[3], ("run", Kind::File, 4));
-    sandbox
-        .inside("mkdir /workspace/many; cd /workspace/many; seq 1 1234 | xargs touch")
-        .await;
-    assert_eq!(list("many").await.len(), 1234);
-
-    let read = |path: &str| Request::ReadFile(ReadFile { path: path.into() });
     for (request, problem) in [
-        (read("missing"), "missing doesn't exist."),
-        (read("a"), "a is a folder."),
-        (read("/dev/zero"), "/dev/zero isn't an ordinary file."),
         (write("a"), "a is a folder."),
         (
             write("run/file"),
@@ -403,19 +376,11 @@ async fn files_can_be_changed() {
             remove("/etc/passwd", false),
             "You don't have permission to use /etc/passwd.",
         ),
-        (
-            Request::ListFolder(ListFolder { path: "run".into() }),
-            "run isn't a folder, or is inside a file.",
-        ),
     ] {
         let seen = sandbox.problem(request).await;
         assert!(seen.starts_with(problem), "{seen}, not {problem}");
     }
-    for request in [
-        remove("a", true),
-        remove("link", false),
-        remove("many", true),
-    ] {
+    for request in [remove("a", true), remove("link", false)] {
         assert!(done(reply(&mut sandbox.helper.ask(request).await).await));
     }
     assert_eq!(sandbox.inside("ls -A /workspace").await, "empty\nrun");

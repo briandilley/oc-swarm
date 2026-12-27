@@ -18,11 +18,11 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 use swarm_protocol::{
     streams::{self, Stream},
-    v1::{self, Entries, Entry, FilePart, Remove, Resolved, entry::Kind, helper_reply::Body},
+    v1::{self, FilePart, Remove, Resolved, entry::Kind, helper_reply::Body},
 };
 use tokio::{
     fs::{self, File, OpenOptions},
-    io::{AsyncReadExt, AsyncWriteExt, ReadHalf},
+    io::{AsyncWriteExt, ReadHalf},
     sync::mpsc,
     task::spawn_blocking,
 };
@@ -32,32 +32,11 @@ use crate::{DONE, Replies, Stop, WORKSPACE};
 /// As many as Linux follows.
 const MOST_LINKS: usize = 40;
 const PART: usize = 64 * 1024;
-const ENTRIES_AT_ONCE: usize = 200;
 const MOST_FILES: usize = 100_000;
 /// Has to fit in one message.
 const LARGEST_CONTENTS: u32 = 512 * 1024;
 /// Larger files are compared by their size and time, because reading them takes long.
 const LARGEST_READ: u64 = 32 * 1024 * 1024;
-
-pub async fn read(path: &str, replies: &mut Replies) -> Result<Body, Stop> {
-    let failed = |error: io::Error| explain(&error, path);
-    let full = absolute(path);
-    let found = fs::metadata(&full).await.map_err(failed)?;
-    // Others, such as pipes and devices, may never end.
-    if !found.is_file() {
-        return Err(not_a_file(path, found.is_dir()));
-    }
-    let mut file = File::open(full).await.map_err(failed)?;
-    let mut buffer = vec![0; PART];
-    loop {
-        let length = file.read(&mut buffer).await.map_err(failed)?;
-        if length == 0 {
-            return Ok(DONE);
-        }
-        let contents = Body::Contents(buffer[..length].into());
-        replies.send(contents).await?;
-    }
-}
 
 pub async fn write(path: &str, from: &mut ReadHalf<Stream>) -> Result<Body, Stop> {
     let failed = |error: io::Error| explain(&error, path);
@@ -75,18 +54,7 @@ pub async fn write(path: &str, from: &mut ReadHalf<Stream>) -> Result<Body, Stop
     let folder = full.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(folder).await.map_err(failed)?;
 
-    static NUMBER: AtomicU64 = AtomicU64::new(0);
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let name = format!(".swarm-{}-{number}", std::process::id());
-    let unfinished = Unfinished(folder.join(name));
-    // Only there if the sandbox stopped halfway, when another helper had this number.
-    let _ = fs::remove_file(&unfinished.0).await;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&unfinished.0)
-        .await
-        .map_err(failed)?;
+    let (unfinished, mut file) = Unfinished::new(folder).await.map_err(failed)?;
     loop {
         let part: FilePart = streams::read(from).await.map_err(|_| Stop::Canceled)?;
         file.write_all(&part.contents).await.map_err(failed)?;
@@ -104,45 +72,61 @@ pub async fn write(path: &str, from: &mut ReadHalf<Stream>) -> Result<Body, Stop
 }
 
 /// A file that is removed unless it gets its final name.
-struct Unfinished(PathBuf);
+pub struct Unfinished(pub PathBuf);
+
+static NUMBER: AtomicU64 = AtomicU64::new(0);
+
+impl Unfinished {
+    pub async fn new(folder: &Path) -> io::Result<(Self, File)> {
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".swarm-{}-{number}", std::process::id());
+        let unfinished = Self(folder.join(name));
+        // Only there if the sandbox stopped halfway, when another helper had this number.
+        let _ = fs::remove_file(&unfinished.0).await;
+        let mut open = OpenOptions::new();
+        let open = open.write(true).create_new(true).open(&unfinished.0);
+        let file = open.await?.into_std().await;
+        // As long as it is open. That tells others that someone still writes it.
+        let _ = file.try_lock();
+        Ok((unfinished, File::from_std(file)))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Unfinished {
+    /// The process that writes a file with this name, and the number it gave it.
+    fn parse(name: &[u8]) -> Option<(u32, u64)> {
+        let name = std::str::from_utf8(name).ok()?;
+        let (process, number) = name.strip_prefix(".swarm-")?.split_once('-')?;
+        Some((process.parse().ok()?, number.parse().ok()?))
+    }
+
+    pub fn is_one(name: &[u8]) -> bool {
+        Self::parse(name).is_some()
+    }
+
+    /// Removes one that a sandbox left when it stopped halfway.
+    pub fn clean_up(path: &Path) {
+        let name = path.file_name().unwrap_or_default();
+        let Some((process, number)) = Self::parse(name.as_bytes()) else {
+            return;
+        };
+        // This helper knows its own. For others, the number of the process says nothing, because
+        // another one may have it after a restart.
+        let own = process == std::process::id() && number < NUMBER.load(Ordering::Relaxed);
+        if own || !std::fs::symlink_metadata(path).is_ok_and(|found| found.is_file()) {
+            return;
+        }
+        if std::fs::File::open(path).is_ok_and(|file| file.try_lock().is_ok()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
-}
-
-pub async fn list(path: &str, replies: &mut Replies) -> Result<Body, Stop> {
-    let failed = |error: io::Error| explain(&error, path);
-    let mut folder = fs::read_dir(absolute(path)).await.map_err(failed)?;
-    let mut entries = Vec::new();
-    while let Some(entry) = folder.next_entry().await.map_err(failed)? {
-        // It may have been removed just now.
-        let Ok(found) = entry.metadata().await else {
-            continue;
-        };
-        let kind = found.file_type();
-        let kind = if kind.is_file() {
-            Kind::File
-        } else if kind.is_dir() {
-            Kind::Folder
-        } else if kind.is_symlink() {
-            Kind::Link
-        } else {
-            Kind::Other
-        };
-        entries.push(Entry {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            kind: kind.into(),
-            bytes: found.len(),
-        });
-    }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    for entries in entries.chunks(ENTRIES_AT_ONCE) {
-        let entries = entries.into();
-        replies.send(Body::Entries(Entries { entries })).await?;
-    }
-    Ok(DONE)
 }
 
 pub async fn list_all(path: &str, with_contents: u32, replies: &mut Replies) -> Result<Body, Stop> {
@@ -348,7 +332,7 @@ fn absolute(path: &str) -> PathBuf {
     Path::new(WORKSPACE).join(path)
 }
 
-fn not_a_file(path: &str, folder: bool) -> Stop {
+pub fn not_a_file(path: &str, folder: bool) -> Stop {
     Stop::Problem(if folder {
         format!("{path} is a folder.")
     } else {

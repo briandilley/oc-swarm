@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "linux")]
 mod boot;
+#[cfg(target_os = "linux")]
+mod browse;
 mod commands;
 mod files;
 
@@ -109,18 +111,22 @@ async fn handle(mut stream: Stream) {
     let mut replies = Replies(to);
     let result = match request.body {
         Some(Body::Run(run)) => commands::run(run, &mut from, &mut replies).await,
-        Some(Body::ReadFile(read)) => files::read(&read.path, &mut replies).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::ReadFile(read)) => browse::read(&read.path, &mut replies).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::ListFolder(list)) => browse::list(list, &mut replies).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::PackFolder(pack)) => browse::pack(pack, &mut replies).await,
+        #[cfg(target_os = "linux")]
+        Some(Body::Upload(upload)) => browse::upload(upload, &mut from).await,
         Some(Body::WriteFile(write)) => files::write(&write.path, &mut from).await,
-        Some(Body::ListFolder(list)) => files::list(&list.path, &mut replies).await,
         Some(Body::ListFiles(list)) => {
             files::list_all(&list.path, list.with_contents, &mut replies).await
         }
         Some(Body::End(end)) => commands::end(&end.groups).await,
         Some(Body::Remove(remove)) => files::remove(&remove).await,
         Some(Body::Resolve(resolve)) => files::resolve(&resolve.path).await,
-        Some(Body::Connect(_)) | None => {
-            Err(Stop::Problem("This sandbox is too old for that.".into()))
-        }
+        _ => Err(Stop::Problem("This sandbox is too old for that.".into())),
     };
     let last = match result {
         Ok(last) => last,

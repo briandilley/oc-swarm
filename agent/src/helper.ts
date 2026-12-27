@@ -160,7 +160,9 @@ export async function* listFiles(place: Place, withContents = 0, signal?: AbortS
 
 /** Returns nothing if it is larger, or can't be read. */
 export async function readFile(place: Place, path: string, largest: number): Promise<Buffer | undefined> {
-  const { socket, replies } = await ask(place.sandbox, { readFile: { path: `${directoryOf(place)}/${path}` } })
+  // Text would be taken for base64, because this path can be any bytes.
+  const full = Buffer.from(`${directoryOf(place)}/${path}`)
+  const { socket, replies } = await ask(place.sandbox, { readFile: { path: full } })
   socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
   try {
     const parts: Uint8Array[] = []

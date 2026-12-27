@@ -58,7 +58,7 @@ elif ! command -v mkfs.ext4 >/dev/null && ! [ -x /usr/sbin/mkfs.ext4 ]; then
 elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
   no_machines="/dev/kvm is missing or not allowed"
 else
-  cargo test -p swarm-worker --test backends --test qemu --locked -- --ignored
+  cargo test -p swarm-worker --test backends --test browse --test qemu --locked -- --ignored
   cargo test -p swarm-server --test virtual_machines --locked -- --ignored
   # Sandboxes and agents have to work the same way there, so these are tests from above.
   # Only those for agent daemons are left out, because daemons always use containers.

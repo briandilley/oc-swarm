@@ -37,6 +37,8 @@ message HelperRequest {
     ListFiles list_files = 7;
     End end = 8;
     Resolve resolve = 9;
+    PackFolder pack_folder = 14;
+    Upload upload = 15;
   }
 }
 
@@ -65,8 +67,10 @@ message Connect {
   uint32 port = 1;
 }
 
+// Starts with what was Found. Then come as many bytes as that says, and Done.
 message ReadFile {
-  string path = 1;
+  // Paths that people choose are bytes, because Linux allows names that aren't text.
+  bytes path = 1;
 }
 
 // Followed by the contents in FileParts. The old file stays until the last part has
@@ -80,8 +84,37 @@ message FilePart {
   bool last = 2;
 }
 
+// Lists the first entries of a folder, folders before everything else, and ends with Listed.
+// The answer for anything but a folder is only what was Found.
 message ListFolder {
-  string path = 1;
+  bytes path = 1;
+  // Goes on after this one. Only its name and whether it is a folder matter.
+  Entry after = 2;
+  // Only names that contain this, in upper or lower case.
+  string search = 3;
+  // Also lists names that start with a dot, instead of only counting them.
+  bool with_hidden = 4;
+}
+
+// Sends every file in a folder and in the folders below it: what was Found, with its path from
+// there as its name, and its contents. LeftOut can come at any place. Ends with Packed.
+message PackFolder {
+  bytes path = 1;
+  // Otherwise sends only what is left out, and how much there is.
+  bool contents = 2;
+  // Also what starts with a dot, or is in a folder that does.
+  bool with_hidden = 3;
+}
+
+// Followed by the contents in FileParts. Its folder has to exist. The answer is what was
+// Found under the new name. If another file has the name already, it is Exists instead,
+// maybe before all parts have arrived, and nothing changes.
+message Upload {
+  bytes path = 1;
+  // Replaces the file with this version, but no other.
+  optional string replace = 2;
+  // Adds a number to the name if there is such a file already.
+  bool keep_both = 3;
 }
 
 // Lists every file in a folder and in the folders below it. Leaves out what Git keeps
@@ -113,6 +146,9 @@ message HelperReply {
     bytes contents = 3;
     Entries entries = 4;
     File file = 8;
+    // Comes last for some requests.
+    Entry found = 14;
+    LeftOut left_out = 15;
 
     // One of these comes last.
     // The exit code, or 128 plus the number of the signal that ended it.
@@ -121,6 +157,9 @@ message HelperReply {
     // In words to show the sandbox's owner.
     string problem = 7;
     Resolved resolved = 9;
+    Listed listed = 16;
+    Packed packed = 17;
+    Entry exists = 18;
   }
 }
 
@@ -156,7 +195,51 @@ message Entry {
     KIND_LINK = 3;
     KIND_OTHER = 4;
   }
-  string name = 1;
+  bytes name = 1;
   Kind kind = 2;
+  // For a link, this and what follows is about what it leads to.
   uint64 bytes = 3;
+  // In seconds since 1970.
+  int64 changed = 4;
+  // Differs once the file does.
+  string version = 5;
+  bool executable = 6;
+  // Where a link points, and what is there. That is unspecified if nothing is.
+  bytes target = 7;
+  Kind target_kind = 8;
+}
+
+message Listed {
+  // All that fit the request, also those before and after the listed ones.
+  uint64 total = 1;
+  // How many of them start with a dot. They aren't in the total if they weren't asked for.
+  uint64 hidden = 2;
+  bool more = 3;
+}
+
+message LeftOut {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_LINK = 1;
+    // Such as a pipe or a device.
+    REASON_SPECIAL = 2;
+    // Such as what the system shows in /proc.
+    REASON_OTHER_DISK = 3;
+    REASON_UNREADABLE = 4;
+    // Its first part was sent already.
+    REASON_CUT_SHORT = 5;
+  }
+  bytes path = 1;
+  Reason reason = 2;
+  // Where a link points.
+  bytes target = 3;
+}
+
+message Packed {
+  uint32 files = 1;
+  uint64 bytes = 2;
+  // Hidden files, whether or not they were asked for.
+  uint32 hidden = 3;
+  // There may be more of them, because there is too much to look at.
+  bool more_hidden = 4;
 }
