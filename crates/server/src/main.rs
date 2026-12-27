@@ -34,6 +34,8 @@ mod usage;
 mod vault;
 mod web;
 mod worker;
+#[allow(dead_code, reason = "downloads use it next")]
+mod zip;
 
 use std::{
     future::pending,
