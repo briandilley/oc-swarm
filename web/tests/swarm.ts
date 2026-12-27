@@ -22,6 +22,8 @@ export class Swarm {
   private service?: Server
   private gitHost?: Server
   private worker?: { child: ChildProcess; env: Record<string, string> }
+  private server?: { child: ChildProcess; env: Record<string, string> }
+  private databaseUrl = process.env.TEST_PAGES_DATABASE!
   /** Lets the AI service finish its reply. */
   finishReply = () => {}
   /** Lets the Git host answer. */
@@ -29,24 +31,44 @@ export class Swarm {
   url = ""
   setupLink = ""
 
-  static async start() {
-    const database = process.env.TEST_PAGES_DATABASE
-    if (!database) throw new Error("run the tests with ./check, which starts PostgreSQL")
+  /** Runs the server for this computer only, or for the network with a database of its own.
+   * Both have a certificate that the server makes itself, like after `./deploy/start`. */
+  static async start(forNetwork = false) {
+    if (!process.env.TEST_PAGES_DATABASE) throw new Error("run the tests with ./check, which starts PostgreSQL")
     const swarm = new Swarm()
+    if (forNetwork) {
+      const { pathname } = new URL(swarm.databaseUrl)
+      swarm.database(`CREATE DATABASE ${pathname.slice(1)}_network`)
+      swarm.databaseUrl += "_network"
+    }
     if (onQemu) await mkdir(join(shared, "qemu/images"), { recursive: true })
     swarm.folder = await mkdtemp(join(onQemu ? shared : tmpdir(), "swarm-pages-"))
     const port = await freePort()
-    swarm.url = `http://localhost:${port}`
-    const key = join(swarm.folder, "encryption-key")
+    swarm.url = forNetwork ? `https://127.0.0.1:${port}` : `http://localhost:${port}`
+    const [key, certificateKey] = [join(swarm.folder, "encryption-key"), join(swarm.folder, "certificate-key")]
     await writeFile(key, "5e".repeat(32))
-    const server = swarm.run("swarm-server", [], {
-      DATABASE_URL: database,
+    await writeFile(certificateKey, "c7".repeat(32))
+    const env = {
+      DATABASE_URL: swarm.databaseUrl,
       SWARM_ENCRYPTION_KEY_FILE: key,
       SWARM_LISTEN: `127.0.0.1:${port}`,
       SWARM_URL: swarm.url,
-    })
-    swarm.setupLink = await printed(server, /http\S+\/setup\/\S+/)
+      SWARM_CERTIFICATE_NAMES: "localhost,127.0.0.1",
+      SWARM_CERTIFICATE_KEY_FILE: certificateKey,
+    }
+    swarm.server = { child: swarm.run("swarm-server", [], env), env }
+    swarm.setupLink = await printed(swarm.server.child, /http\S+\/setup\/\S+/)
     return swarm
+  }
+
+  /** Starts the server again with other settings. */
+  async restart(more: Record<string, string>) {
+    const { child, env } = this.server!
+    const ended = new Promise((done) => child.on("exit", done))
+    child.kill()
+    await ended
+    this.server = { child: this.run("swarm-server", [], { ...env, ...more }), env }
+    await printed(this.server.child, /database is ready/)
   }
 
   private run(program: string, args: string[], env: Record<string, string>) {
@@ -56,7 +78,7 @@ export class Swarm {
   }
 
   /** Joins a host with a code and keeps its worker running. */
-  async joinHost(id: string, code: string) {
+  async joinHost(id: string, code: string, command = `swarm-worker join ${this.url}`) {
     this.host = id
     const env: Record<string, string> = { SWARM_STATE_DIR: join(this.folder, "worker") }
     const [model, git] = [await this.startService(), await this.startGitHost()]
@@ -69,7 +91,7 @@ export class Swarm {
       await mkdir(join(this.folder, "worker/qemu"), { recursive: true })
       await symlink(join(shared, "qemu/images"), join(this.folder, "worker/qemu/images"))
     }
-    const joining = this.run("swarm-worker", ["join", this.url], env)
+    const joining = this.run("swarm-worker", command.split(" ").slice(1), env)
     joining.stdin?.end(`${code}\n`)
     const status = await new Promise((done) => joining.on("exit", done))
     if (status !== 0) throw new Error(`swarm-worker join failed with ${status}`)
@@ -192,7 +214,7 @@ export class Swarm {
 
   /** Changes something in the database that nobody can change on the pages. */
   database(change: string) {
-    const { port, pathname } = new URL(process.env.TEST_PAGES_DATABASE!)
+    const { port, pathname } = new URL(this.databaseUrl)
     const all = execFileSync("docker", ["ps", "--format", "{{.ID}} {{.Ports}}"], { encoding: "utf8" }).split("\n")
     const container = all.find((line) => line.includes(`:${port}->`))?.split(" ")[0]
     if (!container) throw new Error("PostgreSQL isn't running in Docker")

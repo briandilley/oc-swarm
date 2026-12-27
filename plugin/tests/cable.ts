@@ -4,7 +4,7 @@ type Line = { client: Socket; server: Socket; dead: boolean }
 
 /** What is between OpenCode and the server. It can fail in the ways that a network does. */
 export class Cable {
-  private readonly to: URL
+  private to: URL
   private readonly lines = new Set<Line>()
   private readonly listener = createServer((client) => this.join(client))
   /** Whether it passes things on to the server, and back. */
@@ -36,6 +36,12 @@ export class Cable {
     })
     // Nobody hears about it if the way back doesn't work.
     line.server.on("error", () => {}).on("close", () => !line.dead && this.works.back && client.end())
+  }
+
+  /** Leads new connections to another server, as if that had taken over the address. */
+  leadTo(address: string) {
+    this.to = new URL(address)
+    for (const { client } of this.lines) client.destroy()
   }
 
   /** Nothing arrives any more, and no connection ends. */

@@ -4,6 +4,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises"
 
+import { fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
 import type { Changes } from "./changes.ts"
 import type { Answer } from "./conversation.ts"
 import { safe } from "./text.ts"
@@ -14,6 +15,7 @@ export const VERSION = 2
 /** Older servers don't have what this needs: they would deliver a prompt twice. */
 const OLDEST_SERVER = 2
 const VERSION_HEADER = "swarm-device-version"
+const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
 
 const PATIENCE = 10_000
@@ -27,8 +29,7 @@ const LONGEST_LINE = 4_000_000
 const PAUSE = 16
 
 /** Where this device is signed in, and as whom. */
-export type Access = {
-  server: string
+export type Access = Server & {
   token: string
   /** Ends when there is reason to ask for something again instead of waiting for it. */
   renewed?: AbortSignal
@@ -108,6 +109,23 @@ export class Problem extends Error {
   }
 }
 
+/** The server made its certificate itself, so the person has to say whether it is theirs. */
+export class Unknown extends Problem {
+  readonly fingerprint: string
+  constructor(server: string, fingerprint: string) {
+    super(`This computer doesn't know the certificate of ${server}. Run /swarm-sign-out, then /swarm to compare it.`)
+    this.fingerprint = fingerprint
+  }
+}
+
+export const isFingerprint = (text: unknown) => typeof text === "string" && /^[0-9a-f]{64}$/.test(text)
+
+/** Servers on this computer that used plain HTTP before, and where they are now. */
+const moved = new Map<string, Server>()
+
+/** Where a server is now, and how to recognize it. */
+export const whereIs = (to: Server): Server => moved.get(to.server) ?? to
+
 /** Reads the address that a person typed. */
 export function parseAddress(text: string): string {
   const typed = text.trim()
@@ -127,9 +145,8 @@ function isThisComputer(address: string) {
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname)
 }
 
-export const start = (server: string, name: string) => ask<Started>({ server }, "POST", "/start", { body: { name } })
-export const progress = (server: string, secret: string) =>
-  ask<Progress>({ server }, "POST", "/token", { body: { secret } })
+export const start = (to: Server, name: string) => ask<Started>(to, "POST", "/start", { body: { name } })
+export const progress = (to: Server, secret: string) => ask<Progress>(to, "POST", "/token", { body: { secret } })
 export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out", { anyVersion: true })
 
 export const machines = (access: Access) => ask<Machine[]>(access, "GET", "/machines")
@@ -179,7 +196,7 @@ export async function entries(access: Access, id: string, after: number, signal:
 
 const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
-type To = { server: string; token?: string; renewed?: AbortSignal | undefined }
+type To = Server & { token?: string; renewed?: AbortSignal | undefined }
 type Options = { body?: object; signal?: AbortSignal | undefined }
 type Asked = Options & { patience?: number; anyVersion?: true }
 
@@ -213,25 +230,42 @@ function checkVersion({ server }: To, { headers }: Response) {
   throw new Problem(`${server} ${reason}`, TOO_OLD)
 }
 
-async function send({ server, token, renewed }: To, method: string, path: string, { body, signal }: Options) {
+async function send(to: To, method: string, path: string, { body, signal }: Options): Promise<Response> {
+  const { token, renewed } = to
+  const { server, fingerprint } = whereIs(to)
   const headers: Record<string, string> = { [VERSION_HEADER]: String(VERSION) }
   if (token) headers.authorization = `Bearer ${token}`
   if (body) headers["content-type"] = "application/json"
   // Only for reading. Anything else may have arrived already.
   const ends = [signal, method === "GET" ? renewed : undefined].filter((one) => one !== undefined)
-  try {
-    return await fetch(`${server}/api/device${path}`, {
-      method,
-      headers,
-      body: body && JSON.stringify(body),
-      // Following one could send the token somewhere else.
-      redirect: "error",
-      signal: AbortSignal.any(ends),
-    })
-  } catch {
-    throw unreachable(server)
+  const init: RequestInit = {
+    method,
+    headers,
+    body: body && JSON.stringify(body),
+    // Following one could send the token somewhere else.
+    redirect: "manual",
+    signal: AbortSignal.any(ends),
   }
+  const response = await fetchFrom({ server, fingerprint }, `/api/device${path}`, init).catch(async (error) => {
+    if (error instanceof Impostor) throw new Problem(`${server} ${IMPOSTOR}`)
+    if (!fingerprint && server.startsWith("https:") && isUntrusted(error)) {
+      const shown = await lookAt(server, init.signal!).catch(() => undefined)
+      if (shown) throw new Unknown(server, shown.fingerprint)
+    }
+    throw unreachable(server)
+  })
+  if (response.status < 300 || response.status >= 400) return response
+  const known = response.headers.get(FINGERPRINT_HEADER)
+  // Only this computer can answer a plain address, and the server did nothing else with this.
+  if (!server.startsWith("http:") || !known || !isFingerprint(known)) throw unreachable(server)
+  moved.set(server, { server: server.replace("http:", "https:"), fingerprint: known })
+  return send(to, method, path, { body, signal })
 }
+
+const IMPOSTOR =
+  "isn't the server that you signed in to, because its certificate has another key. Nothing was sent to it. You may " +
+  "be in another network, or someone pretends to be your server. If its administrator changed the certificate, run " +
+  "/swarm-sign-out, then /swarm."
 
 async function read({ server }: To, response: Response): Promise<unknown> {
   try {

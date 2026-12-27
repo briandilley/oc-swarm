@@ -7,9 +7,10 @@ import { chmod, lstat, mkdir, open, rename, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-import { parseAddress } from "./server.ts"
+import type { Server } from "./certificate.ts"
+import { isFingerprint, parseAddress } from "./server.ts"
 
-export type Account = { server: string; username: string; token: string }
+export type Account = Server & { username: string; token: string }
 
 const folder = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "oc-swarm")
 const file = join(folder, "device.json")
@@ -19,9 +20,10 @@ export async function load(): Promise<Account | undefined> {
   try {
     const opened = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {
-      const { server, username, token } = JSON.parse(await opened.readFile("utf8"))
+      const { server, fingerprint, username, token } = JSON.parse(await opened.readFile("utf8"))
       if (typeof username !== "string" || typeof token !== "string") return
-      return { server: parseAddress(String(server)), username, token }
+      if (fingerprint !== undefined && !isFingerprint(fingerprint)) return
+      return { server: parseAddress(String(server)), fingerprint, username, token }
     } finally {
       await opened.close()
     }

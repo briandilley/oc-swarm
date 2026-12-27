@@ -4,6 +4,7 @@ import { hostname } from "node:os"
 import { createSignal } from "solid-js"
 
 import { type Account, forget, load, prepare, save } from "./account.ts"
+import type { Server } from "./certificate.ts"
 import type { Answer } from "./conversation.ts"
 import { Link, Pace } from "./link.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
@@ -32,8 +33,10 @@ import {
   signOut,
   start,
   type Started,
+  Unknown,
+  whereIs,
 } from "./server.ts"
-import { titleOf } from "./text.ts"
+import { inFours, titleOf } from "./text.ts"
 
 export const ID = "oc-swarm"
 /** The list of remote sessions, both as a page and as a panel. */
@@ -74,8 +77,7 @@ export type Draft = {
 }
 
 /** A code that waits for the person to approve it in their browser. */
-type Waiting = Started & {
-  server: string
+type Waiting = Started & Server & {
   /** Whether the dialog with the code is open. */
   shown: boolean
 }
@@ -657,7 +659,7 @@ export class Swarm {
         "updated and lets devices do more, which you have to allow again. Sign in again?",
       label: { confirm: "Sign in", cancel: "Not now" },
     })
-    if (again) await this.signIn(account.server)
+    if (again) await this.signIn(account)
   }
 
   /** Someone else may sign in next. */
@@ -679,8 +681,9 @@ export class Swarm {
     })
   }
 
-  private async signIn(server = "") {
+  private async signIn(before: Server = { server: "" }) {
     const { dialog } = this.context.ui
+    let { server } = before
     let mistake: string | undefined
     for (;;) {
       const typed = await dialog.prompt({
@@ -695,8 +698,9 @@ export class Swarm {
         const address = parseAddress(typed)
         // Better to find out now than after the code was used.
         await prepare()
-        const started = await this.patiently(start(address, hostname().replace(/\.local$/, "")))
-        this.waiting = { ...started, server: address, shown: false }
+        const found = await this.ownServer(address === before.server ? before : { server: address })
+        if (!found) return
+        this.waiting = { ...found, shown: false }
         break
       } catch (error) {
         if (!(error instanceof Problem)) throw error
@@ -705,6 +709,27 @@ export class Swarm {
     }
     void this.explain(() => this.wait(this.waiting!))
     await this.showCode(this.waiting)
+  }
+
+  /** Asks a server for a code. If only its fingerprint says whose it is, the person has to
+   * compare that first. */
+  private async ownServer(to: Server): Promise<(Started & Server) | undefined> {
+    try {
+      const started = await this.patiently(start(to, hostname().replace(/\.local$/, "")))
+      return { ...started, ...whereIs(to) }
+    } catch (error) {
+      if (!(error instanceof Unknown)) throw error
+      const answer = await this.context.ui.dialog.prompt({
+        title: "Is this your server?",
+        description:
+          `Its fingerprint is\n\n${inFours(error.fingerprint)}\n\n` +
+          `Compare it with the one in the terminal where the server was started, or at ${to.server}/device in a browser ` +
+          "where you're signed in. If they differ, someone may be pretending to be your server.\n\n" +
+          "Type yes if they're the same.",
+      })
+      if (answer?.trim().toLowerCase() !== "yes") return
+      return this.ownServer({ server: to.server, fingerprint: error.fingerprint })
+    }
   }
 
   private async showCode(waiting: Waiting) {
@@ -727,7 +752,7 @@ export class Swarm {
       while (Date.now() < deadline) {
         await pace.rest(worked, signal)
         signal.throwIfAborted()
-        const answer = await progress(waiting.server, waiting.secret).catch((error) => {
+        const answer = await progress(waiting, waiting.secret).catch((error) => {
           if (error instanceof Problem && error.passes) return undefined
           throw error
         })
@@ -745,8 +770,8 @@ export class Swarm {
     }
   }
 
-  private async signedIn({ server, shown }: Waiting, { token, username }: { token: string; username: string }) {
-    const account = { server, username, token }
+  private async signedIn({ server, fingerprint, shown }: Waiting, { token, username }: { token: string; username: string }) {
+    const account = { server, fingerprint, username, token }
     try {
       await save(account)
     } catch (error) {

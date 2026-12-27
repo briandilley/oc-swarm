@@ -1,8 +1,9 @@
-import { Alert, Button, Group, List, Stack, Text, TextInput, Title } from "@mantine/core"
+import { Alert, Button, Code, Group, List, Stack, Text, TextInput, Title } from "@mantine/core"
 import { useState } from "react"
 import { Link } from "react-router"
 
-import { request, useChange } from "../api"
+import { inFours } from "../../../plugin/src/text"
+import { request, type Status, useApi, useChange } from "../api"
 import { Page, Section } from "../parts"
 
 type Asked = { code: string; name: string }
@@ -30,6 +31,8 @@ export function ConnectDevice() {
 
 function EnterCode({ done }: { done: (asked: Asked) => void }) {
   const [code, setCode] = useState("")
+  const status = useApi<Status>("/status", 60)
+  const fingerprint = status.data?.fingerprint
   const find = useChange(
     (code: string) => request<{ name: string }>("POST", "/device-requests/find", { code }),
     { quiet: true, done: ({ name }) => done({ code, name }) },
@@ -67,6 +70,17 @@ function EnterCode({ done }: { done: (asked: Asked) => void }) {
           </Group>
         </Stack>
       </form>
+      {fingerprint && (
+        <Stack gap="xs" mt="xl">
+          <Text size="sm">
+            Before it shows a code, OpenCode may ask whether this is your server. It is if OpenCode shows the same
+            fingerprint:
+          </Text>
+          <Code block style={{ whiteSpace: "pre-wrap" }}>
+            {inFours(fingerprint)}
+          </Code>
+        </Stack>
+      )}
     </Section>
   )
 }

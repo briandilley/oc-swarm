@@ -43,4 +43,7 @@ export function safe(value: unknown, exact = false): unknown {
   return Object.fromEntries(parts)
 }
 
+/** A long number in parts that people can compare. */
+export const inFours = (fingerprint: string) => fingerprint.match(/.{1,4}/g)?.join(" ") ?? ""
+
 export const titleOf = ({ title }: { title: string }) => title.replace(/\s+/g, " ").trim() || "New session"

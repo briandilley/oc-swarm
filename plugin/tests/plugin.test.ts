@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type RequestListener } from "node:http"
+import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, createServer, type Socket } from "node:net"
 import { dirname, join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
@@ -253,6 +254,83 @@ test("Alex connects, sees the machines and signs out", async () => {
   const old = await fetch(`${swarm.url}/api/device/machines`, { headers: { authorization: `Bearer ${token}` } })
   assert.equal(old.status, 401)
   await terminal.close()
+})
+
+test("Alex compares a server's fingerprint once, and no other server gets anything", async () => {
+  const cable = await Cable.to(swarm.url)
+  const server = cable.url.replace("http:", "https:")
+  const { fingerprint } = await alex("GET", "/status")
+  const inFours = fingerprint.match(/.{4}/g).join(" ")
+  const requests: string[] = []
+  const [key, cert] = [join(laptop.home, "other-key"), join(laptop.home, "other-certificate")]
+  const made = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", key, "-out", cert]
+  execFileSync("openssl", made, { stdio: "ignore" })
+  const files = { key: await readFile(key), cert: await readFile(cert) }
+  const other = createSecureServer(files, (request, response) => {
+    requests.push(`${request.url}`)
+    response.end("{}")
+  })
+  await new Promise<void>((ready) => other.listen(0, "127.0.0.1", ready))
+  const elsewhere = `https://127.0.0.1:${(other.address() as AddressInfo).port}`
+  const connect = async (terminal: Terminal) => {
+    await terminal.command("/swarm")
+    await terminal.shows("Enter the address of the server.")
+    await terminal.command(server)
+    await terminal.shows("Is this your server?")
+  }
+  try {
+    let terminal = await laptop.opencode()
+    await connect(terminal)
+    await terminal.shows(inFours)
+    await terminal.capture("fingerprint")
+    // Pressing enter without reading isn't an answer.
+    await terminal.enter()
+    await terminal.hides("Is this your server?")
+    assert.doesNotMatch(terminal.text(), /Your code is/)
+
+    await connect(terminal)
+    await terminal.command("yes")
+    const [, code] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4})/)
+    await alex("POST", "/device-requests/answer", { code, approve: true })
+    await terminal.shows("Remote sessions")
+    assert.equal(JSON.parse(await readFile(laptop.account, "utf8")).fingerprint, fingerprint)
+    const { id } = await alex("POST", "/sessions", {
+      machineId: machine,
+      aiConnectionId: await work(),
+      model: "test-model",
+      text: "Half ... of it",
+    })
+    await terminal.shows("Checking the kernel")
+    await terminal.enter()
+    await terminal.shows("Half")
+    assert.doesNotMatch(terminal.line(), /Half of it/)
+    swarm.finishReply()
+    await terminal.shows("Half of it")
+
+    // Someone else has the address now.
+    cable.leadTo(elsewhere)
+    await terminal.command("Send this only to my server")
+    await terminal.shows("The connection to the server was lost")
+    await terminal.close()
+    terminal = await laptop.opencode()
+    await terminal.command("/swarm")
+    await terminal.shows("because its certificate has another key.")
+    await terminal.capture("other-server")
+    await terminal.escape()
+    await worksLocally(terminal)
+    assert.deepEqual(requests, [])
+
+    // Back in the own network, without comparing again.
+    cable.leadTo(swarm.url)
+    await terminal.command("/swarm")
+    await terminal.shows("Checking the kernel")
+    await terminal.close()
+    await alex("DELETE", `/sessions/${id}`)
+  } finally {
+    other.closeAllConnections()
+    other.close()
+    await cable.stop()
+  }
 })
 
 test("the token isn't saved in a folder that leads elsewhere", async () => {
@@ -1683,4 +1761,31 @@ test("answers become plain text, and what an agent does stays exact", () => {
     input: { "a⟨U+200B⟩": 1, "a⟨U+200B⟩ (another)": 2 },
   })
   assert.equal(inLine("a\n\tb"), "a⟨U+000A⟩⟨U+0009⟩b")
+})
+
+// The last one, because nobody's browser here is signed in afterwards.
+test("OpenCode follows a server on the same computer to HTTPS", async () => {
+  let terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.close()
+  await swarm.restart({ SWARM_URL: swarm.url.replace("http:", "https:") })
+  const plain = await fetch(`${swarm.url}/api/device/machines`, { redirect: "manual" })
+  assert.equal(plain.status, 303)
+
+  terminal = await laptop.opencode()
+  await terminal.command("/swarm")
+  await terminal.shows("Remote sessions")
+  await terminal.escape()
+  await terminal.hides("Remote sessions")
+  await terminal.command("/swarm-sign-out")
+  await terminal.shows("Sign out of the swarm?")
+  await terminal.enter()
+  await terminal.shows("Signed out of the swarm.")
+
+  // Connecting with the old address needs no comparison, because it never leaves the computer.
+  await terminal.command("/swarm")
+  await terminal.shows("Enter the address of the server.")
+  await terminal.command(swarm.url)
+  await terminal.shows(`Open ${swarm.url.replace("http:", "https:")}/device`)
+  await terminal.close()
 })

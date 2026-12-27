@@ -16,7 +16,12 @@ export const SYSTEMS: { value: System; label: string }[] = [
 
 export const systemLabel = (system: System) => SYSTEMS.find((one) => one.value === system)?.label ?? system
 
-export type Status = { setUp: boolean; user: { username: string; administrator: boolean } | null }
+export type Status = {
+  setUp: boolean
+  /** What to recognize the server by. Missing if browsers know its certificate. */
+  fingerprint: string | null
+  user: { username: string; administrator: boolean } | null
+}
 export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; noAgents: string | null; room: number | null } & NetworkSettings
 export type Sandbox = {
   id: string
