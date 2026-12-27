@@ -3,7 +3,7 @@
 
 mod confine;
 pub mod image;
-mod machine;
+mod virtual_machine;
 
 use std::{
     collections::HashMap,
@@ -18,8 +18,6 @@ use std::{
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 pub use confine::Layers;
-use machine::{BOOT, Disk, Machine, Space, UNSAVED, is_in_use, wait_until_ended};
-pub use machine::{ForTests, Setup, check, enter, keep};
 use rustix::process::getuid;
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
@@ -27,6 +25,8 @@ use swarm_protocol::{
     v1::Run,
 };
 use tokio::process::Command;
+use virtual_machine::{BOOT, Disk, Space, UNSAVED, VirtualMachine, is_in_use, wait_until_ended};
+pub use virtual_machine::{ForTests, Setup, check, enter, keep};
 
 use crate::backend::{
     About, Activity, Backend, Condition, Failure, Found, Io, Programs, Readiness, Spec, environment,
@@ -59,10 +59,10 @@ pub struct Qemu {
     /// Holds the images, and the sandboxes of every host that this computer has been.
     folder: PathBuf,
     host: String,
-    /// This worker's own program, which also looks after each machine.
+    /// This worker's own program, which also looks after each virtual machine.
     worker: PathBuf,
     programs: Programs,
-    machines: Mutex<HashMap<String, Arc<Machine>>>,
+    running: Mutex<HashMap<String, Arc<VirtualMachine>>>,
     pub for_tests: ForTests,
 }
 
@@ -83,7 +83,7 @@ impl Qemu {
             host: host.into(),
             worker,
             programs: Programs(helpers),
-            machines: Mutex::default(),
+            running: Mutex::default(),
             for_tests: ForTests::from_environment(),
         };
         if let Err(error) = qemu.finish_removing() {
@@ -107,15 +107,15 @@ impl Qemu {
         Ok(())
     }
 
-    fn machines(&self) -> MutexGuard<'_, HashMap<String, Arc<Machine>>> {
-        self.machines.lock().unwrap_or_else(PoisonError::into_inner)
+    fn running(&self) -> MutexGuard<'_, HashMap<String, Arc<VirtualMachine>>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Nothing if it isn't running.
-    fn machine(&self, id: &str) -> Option<Arc<Machine>> {
-        let mut machines = self.machines();
-        machines.retain(|_, machine| !machine.has_ended());
-        machines.get(id).cloned()
+    fn virtual_machine(&self, id: &str) -> Option<Arc<VirtualMachine>> {
+        let mut running = self.running();
+        running.retain(|_, one| !one.has_ended());
+        running.get(id).cloned()
     }
 
     fn sandboxes(&self) -> anyhow::Result<PathBuf> {
@@ -140,7 +140,8 @@ impl Qemu {
         Ok(folder)
     }
 
-    /// What a machine that took control of QEMU could reach here, and how to prevent it.
+    /// What a virtual machine that took control of QEMU could reach here, and how to prevent
+    /// it.
     async fn warning(&self) -> Option<String> {
         // In a process of its own, because trying it can't be undone.
         let tried = Command::new(&self.worker)
@@ -169,7 +170,7 @@ impl Qemu {
         ))
     }
 
-    /// Starts a sandbox's machine, once an earlier one has ended.
+    /// Starts a sandbox's virtual machine, once an earlier one has ended.
     async fn run(&self, id: &str, folder: &Path) -> Result<(), Failure> {
         let made = made(folder)?;
         if available_parallelism()
@@ -218,9 +219,9 @@ impl Qemu {
             user: user_for(id),
             for_tests: self.for_tests.clone(),
         };
-        let machine = Machine::start(&self.worker, &setup).await;
+        let started = VirtualMachine::start(&self.worker, &setup).await;
         fs::remove_file(start)?;
-        self.machines().insert(id.into(), Arc::new(machine?));
+        self.running().insert(id.into(), Arc::new(started?));
         Ok(())
     }
 }
@@ -273,7 +274,7 @@ impl Backend for Qemu {
             let folder = self.sandbox(&id)?;
             let made = made(&folder)?;
             let has = |name: &str| folder.join(name).exists();
-            let (condition, lost) = if self.machine(&id).is_some() {
+            let (condition, lost) = if self.virtual_machine(&id).is_some() {
                 (Condition::Running, has(LOST))
             } else if !has(READY) {
                 (Condition::Incomplete, false)
@@ -340,7 +341,7 @@ impl Backend for Qemu {
 
     async fn start(&self, id: &str) -> Result<(), Failure> {
         let folder = self.existing(id)?;
-        if self.machine(id).is_some() {
+        if self.virtual_machine(id).is_some() {
             return Ok(());
         }
         if let Some(problem) = hardware_problem() {
@@ -351,7 +352,7 @@ impl Backend for Qemu {
 
     async fn stop(&self, id: &str) -> Result<(), Failure> {
         let folder = self.existing(id)?;
-        self.machines().remove(id);
+        self.running().remove(id);
         if wait_until_ended(&folder.join(ABOUT)).await {
             Ok(())
         } else {
@@ -363,8 +364,8 @@ impl Backend for Qemu {
         let Ok(folder) = self.existing(id) else {
             return Ok(());
         };
-        if let Some(machine) = self.machine(id) {
-            machine.kill();
+        if let Some(running) = self.virtual_machine(id) {
+            running.kill();
         }
         self.stop(id).await?;
         // At once, because half of it couldn't be listed any more.
@@ -375,16 +376,16 @@ impl Backend for Qemu {
 
     async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure> {
         self.existing(id)?;
-        let Some(machine) = self.machine(id) else {
+        let Some(running) = self.virtual_machine(id) else {
             return Err(Failure::Explained("This sandbox isn't running.".into()));
         };
-        let mut stream = machine.opener.open().await.map_err(|error| {
+        let mut stream = running.opener.open().await.map_err(|error| {
             Failure::Explained(match error {
                 CantOpen::Busy => "This sandbox isn't answering.".into(),
                 CantOpen::Closed => "This sandbox has just stopped.".into(),
             })
         })?;
-        // Its helper came with the machine, so it is always this worker's version.
+        // Its helper came with the virtual machine, so it is always this worker's version.
         let path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
         let environment = environment().into_iter().chain([("PATH", path.into())]);
         let serve = Run {
@@ -405,8 +406,8 @@ impl Backend for Qemu {
         Ok(all
             .map(|found| {
                 let activity = self
-                    .machine(&found.id)
-                    .and_then(|machine| machine.activity());
+                    .virtual_machine(&found.id)
+                    .and_then(|running| running.activity());
                 (found.id, activity)
             })
             .collect())
@@ -467,7 +468,7 @@ fn create_private(folder: &Path) -> anyhow::Result<()> {
     created.with_context(|| format!("can't create {}", folder.display()))
 }
 
-/// A user that nothing else on this computer is likely to be, and different for each
+/// A user that nothing else on this computer is likely to be, and different for each virtual
 /// machine. Only used if the worker is root.
 fn user_for(id: &str) -> u32 {
     const FIRST: u32 = 1_900_000_000;

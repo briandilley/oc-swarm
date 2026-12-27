@@ -8,10 +8,9 @@ use axum::{Router, routing::get};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    backend::machines,
     browser::{done, refused},
     commands::Running,
-    home::{Home, id},
+    home::Home,
 };
 use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 
@@ -47,7 +46,6 @@ async fn riley_uses_a_virtual_machine() {
     // Nothing here needs containers.
     let no_docker = ("DOCKER_HOST", "unix:///nowhere/docker.sock");
     let mut home = Home::with(&[("SWARM_TEST_SERVICE", &stand_in), no_docker]).await;
-    let state = home.worker_files.state.path().to_owned();
     let configure = |image: &str| {
         let sandboxes = json!({
             "backend": "qemu", "image": image, "cpuMillis": 500, "memoryMb": 192
@@ -85,7 +83,7 @@ async fn riley_uses_a_virtual_machine() {
 
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
-    assert_eq!(machines(&state).len(), 1);
+    assert_eq!(home.all_virtual_machines().len(), 1);
     // Only agents need them.
     let shown = home.riley.json(&home.machine).await;
     let reason = shown["noAgents"].as_str().unwrap();
@@ -127,17 +125,17 @@ async fn riley_uses_a_virtual_machine() {
     run("echo kept > file; sync").await;
     home.worker.kill().await.unwrap();
     for _ in 0..80 {
-        if machines(&state).is_empty() {
+        if home.all_virtual_machines().is_empty() {
             break;
         }
         sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(machines(&state).len(), 0);
+    assert_eq!(home.all_virtual_machines().len(), 0);
     home.alex.wait_until_online(&home.host, false).await;
     home.worker = home.worker_files.run();
     home.alex.wait_until_online(&home.host, true).await;
     for _ in 0..200 {
-        if machines(&state).len() == 1 {
+        if home.all_virtual_machines().len() == 1 {
             break;
         }
         sleep(Duration::from_millis(100)).await;
@@ -163,12 +161,11 @@ async fn riley_uses_a_virtual_machine() {
     )
     .await;
     home.wait_until(&sandbox, "stopped").await;
-    assert_eq!(machines(&state).len(), 0);
+    assert_eq!(home.all_virtual_machines().len(), 0);
     done(home.riley.patch(&sandbox, json!({ "running": true })).await).await;
     home.wait_until(&sandbox, "running").await;
     done(home.riley.delete(&sandbox).await).await;
     home.wait_until_gone(&sandbox).await;
-    assert_eq!(machines(&state).len(), 0);
-    let left = state.join("worker/qemu/sandboxes").join(id(&home.host));
-    assert_eq!(fs::read_dir(left).unwrap().count(), 0);
+    assert_eq!(home.all_virtual_machines().len(), 0);
+    assert_eq!(fs::read_dir(home.all_files()).unwrap().count(), 0);
 }

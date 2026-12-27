@@ -11,7 +11,7 @@ use tokio::{
 
 use super::{
     Server, TestDatabase,
-    backend::{machines, on_qemu, sandboxes, watchers},
+    backend::{on_qemu, sandboxes, virtual_machines, watchers},
     browser::{Browser, add_machine, done, invite, set_access, set_up},
     command,
     commands::Running,
@@ -153,7 +153,7 @@ impl Home {
     /// Whether anything of a sandbox is on the host.
     pub async fn exists(&self, sandbox: &str) -> bool {
         if on_qemu() {
-            self.machine_files(sandbox).exists()
+            self.files(sandbox).exists()
         } else {
             !self.container(sandbox).await.is_empty()
         }
@@ -162,7 +162,7 @@ impl Home {
     /// Asks the host itself, whatever the worker says.
     pub async fn is_running(&self, sandbox: &str) -> bool {
         if on_qemu() {
-            !self.machines(sandbox).is_empty()
+            !self.virtual_machines(sandbox).is_empty()
         } else {
             let label = format!("label=swarm.sandbox={}", id(sandbox));
             !docker(&["ps", "-q", "--filter", &label]).await.is_empty()
@@ -203,7 +203,7 @@ impl Home {
     pub async fn lose_sandbox(&self, sandbox: &str) {
         if on_qemu() {
             self.kill_sandbox(sandbox).await;
-            fs::remove_dir_all(self.machine_files(sandbox)).unwrap();
+            fs::remove_dir_all(self.files(sandbox)).unwrap();
         } else {
             docker(&["rm", "-f", &self.container(sandbox).await]).await;
         }
@@ -213,7 +213,7 @@ impl Home {
     pub async fn add_unknown_sandbox(&self) -> String {
         let unknown = "/sandboxes/00000000-0000-4000-8000-000000000001";
         if on_qemu() {
-            let folder = self.machine_files(unknown);
+            let folder = self.files(unknown);
             fs::create_dir(&folder).unwrap();
             let about =
                 json!({ "owner": "x", "machine": "x", "cpu_millis": 500, "memory_mb": 192 });
@@ -244,7 +244,7 @@ impl Home {
     /// Ends a sandbox the way a power cut does.
     pub async fn kill_sandbox(&self, sandbox: &str) {
         if on_qemu() {
-            let machines = self.machines(sandbox);
+            let machines = self.virtual_machines(sandbox);
             assert!(!machines.is_empty(), "{sandbox} has no virtual machine");
             for qemu in machines {
                 let watcher = watcher_of(&qemu).expect("nothing watches over QEMU");
@@ -259,7 +259,7 @@ impl Home {
     /// Nothing in a paused sandbox goes on, and nothing in there answers.
     pub async fn pause_sandbox(&self, sandbox: &str, paused: bool) {
         if on_qemu() {
-            let machines = self.machines(sandbox);
+            let machines = self.virtual_machines(sandbox);
             assert!(!machines.is_empty(), "{sandbox} has no virtual machine");
             for qemu in machines {
                 // This also pauses QEMU and lets it go on, for the limit on its processors.
@@ -280,13 +280,22 @@ impl Home {
     }
 
     /// The virtual machines that run a sandbox, or all of them.
-    pub fn machines(&self, sandbox: &str) -> Vec<String> {
-        machines(&self.machine_files(sandbox))
+    pub fn virtual_machines(&self, sandbox: &str) -> Vec<String> {
+        virtual_machines(&self.files(sandbox))
     }
 
-    fn machine_files(&self, sandbox: &str) -> PathBuf {
+    pub fn all_virtual_machines(&self) -> Vec<String> {
+        virtual_machines(&self.all_files())
+    }
+
+    /// Where a virtual machine's files are.
+    fn files(&self, sandbox: &str) -> PathBuf {
+        self.all_files().join(id(sandbox))
+    }
+
+    pub fn all_files(&self) -> PathBuf {
         let all = self.worker_files.state.path().join("worker/qemu/sandboxes");
-        all.join(id(&self.host)).join(id(sandbox))
+        all.join(id(&self.host))
     }
 
     /// Waits until this host has no sandbox or agent daemon that runs.
@@ -294,8 +303,8 @@ impl Home {
         let running = format!("label=swarm.host={}", id(&self.host));
         let none = async {
             while !docker(&["ps", "-q", "--filter", &running]).await.is_empty()
-                || !self.machines("").is_empty()
-                || !watchers(&self.machine_files("")).is_empty()
+                || !self.all_virtual_machines().is_empty()
+                || !watchers(&self.all_files()).is_empty()
             {
                 sleep(Duration::from_millis(100)).await;
             }
@@ -351,7 +360,7 @@ impl Drop for Home {
         // Stopped first, or it would make them again.
         let _ = self.worker.start_kill();
         // Paused ones would never notice, and stay after the test.
-        for qemu in self.machines("") {
+        for qemu in self.all_virtual_machines() {
             resume(&qemu);
             if let Some(watcher) = watcher_of(&qemu) {
                 resume(&watcher);

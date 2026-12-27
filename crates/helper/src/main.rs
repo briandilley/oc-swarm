@@ -44,7 +44,7 @@ async fn main() -> ExitCode {
         #[cfg(target_os = "linux")]
         Some("fill") => boot::start(boot::fill),
         #[cfg(target_os = "linux")]
-        Some("machine") => boot::machine().await,
+        Some("virtual-machine") => boot::virtual_machine().await,
         _ => Err(io::Error::other(
             "the OpenCode Swarm worker runs this inside sandboxes",
         )),

@@ -2489,7 +2489,7 @@ async fn containers_and_virtual_machines_share_a_hosts_limits() {
     assert_ne!(systems[0], systems[1]);
     let [first_sandbox, second_sandbox] =
         [place.sandbox(&first).await, place.sandbox(&second).await];
-    assert_eq!(place.home.machines(&first_sandbox).len(), 1);
+    assert_eq!(place.home.virtual_machines(&first_sandbox).len(), 1);
     assert!(!place.home.container(&second_sandbox).await.is_empty());
 
     // Neither kind has room left, until one of them ends.

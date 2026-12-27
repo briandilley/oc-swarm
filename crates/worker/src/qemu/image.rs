@@ -16,9 +16,8 @@ use swarm_protocol::archive;
 use tokio::process::Command;
 
 use super::{
-    PROCESSOR, create_private, find, hardware_problem,
-    machine::{Disk, ForTests, Machine, Setup, wait_until_ended},
-    user_for,
+    PROCESSOR, create_private, find, hardware_problem, user_for,
+    virtual_machine::{Disk, ForTests, Setup, VirtualMachine, wait_until_ended},
 };
 use crate::backend::Programs;
 
@@ -172,7 +171,7 @@ pub async fn prepare(
             for_tests: ForTests::from_environment(),
         };
         // It has finished once it answers.
-        drop(Machine::start(worker, &setup).await?);
+        drop(VirtualMachine::start(worker, &setup).await?);
         if !wait_until_ended(&lock).await {
             bail!("the virtual machine doesn't end");
         }

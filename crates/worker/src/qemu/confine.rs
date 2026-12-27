@@ -1,5 +1,5 @@
-//! What Linux does to keep QEMU in its place, should a machine ever take control of it.
-//! There are three layers, and each works without the others:
+//! What Linux does to keep QEMU in its place, should a virtual machine ever take control of
+//! it. There are three layers, and each works without the others:
 //!
 //! - A filter for system calls. Every Linux has it, also without root. It leaves no way to
 //!   open a connection, or to reach another process.
@@ -111,8 +111,8 @@ mod linux {
         Ok(())
     }
 
-    /// A computer that shuts down sends these to every process at once. A machine then has to
-    /// save its files first, and ends along with its worker.
+    /// A computer that shuts down sends these to every process at once. A virtual machine then
+    /// has to save its files first, and ends along with its worker.
     pub fn outlast_shutdown() -> anyhow::Result<()> {
         let signals = [
             BlockedSignal::SIGTERM,
@@ -223,7 +223,7 @@ mod linux {
 
     /// Older versions of Linux can do only part of this, or nothing. What they can do
     /// still applies. Returns whether they protect files.
-    pub fn limit_files(visible: &Visible) -> anyhow::Result<bool> {
+    pub fn apply_rules(visible: &Visible) -> anyhow::Result<bool> {
         if is_left_out("rules") {
             return Ok(false);
         }
@@ -451,7 +451,7 @@ mod linux {
         let left = leave_host(&visible);
         Ok(Layers {
             no_namespaces: left.err().map(|error| format!("{error:#}")),
-            file_rules: limit_files(&visible)?,
+            file_rules: apply_rules(&visible)?,
         })
     }
 
@@ -504,7 +504,7 @@ mod other {
         bail!(LINUX)
     }
 
-    pub fn limit_files(_: &Visible) -> anyhow::Result<bool> {
+    pub fn apply_rules(_: &Visible) -> anyhow::Result<bool> {
         bail!(LINUX)
     }
 

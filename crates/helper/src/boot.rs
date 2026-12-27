@@ -49,8 +49,8 @@ const MOST_PROCESSES: u64 = 2048;
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Does `work`, tells the worker how it went, and turns the machine off. [`boot`] only comes
-/// back if it fails, because it otherwise becomes the helper that stays.
+/// Does `work`, tells the worker how it went, and turns the virtual machine off. [`boot`] only
+/// comes back if it fails, because it otherwise becomes the helper that stays.
 pub fn start(work: fn() -> io::Result<()>) -> ! {
     let said = match work() {
         Ok(()) => "ready\n".into(),
@@ -114,7 +114,7 @@ pub fn boot() -> io::Result<()> {
     enter(".")?;
     sethostname(b"sandbox")?;
     turn_on_loopback()?;
-    Err(Command::new(HELPER).arg("machine").exec())
+    Err(Command::new(HELPER).arg("virtual-machine").exec())
 }
 
 /// Puts a system on an empty disk, and collects the drivers that `boot` needs. Runs
@@ -210,7 +210,7 @@ pub fn fill() -> io::Result<()> {
 }
 
 /// Runs what the worker asks for, until it leaves.
-pub async fn machine() -> io::Result<()> {
+pub async fn virtual_machine() -> io::Result<()> {
     // So that nobody inside can become root.
     set_no_new_privs(true)?;
     let most = Some(MOST_PROCESSES);
@@ -272,7 +272,7 @@ async fn run(mut stream: Stream) -> io::Result<()> {
     Ok(())
 }
 
-/// Ends everything, keeps the files and turns the machine off.
+/// Ends everything, keeps the files and turns the virtual machine off.
 fn turn_off() -> ! {
     let deadline = Instant::now() + STOP_TIMEOUT;
     // Fails once there are no more children, so nothing can be left.
@@ -290,7 +290,7 @@ fn turn_off() -> ! {
         // QEMU ends instead of starting it again, which says that everything is saved.
         let _ = reboot(RebootCommand::Restart);
     }
-    // The host gives up on this machine soon, and tells its owner.
+    // The host gives up on this virtual machine soon, and tells its owner.
     loop {
         thread::park();
     }
@@ -391,7 +391,7 @@ fn enter(folder: &str) -> io::Result<()> {
     std::env::set_current_dir("/")
 }
 
-/// Turns on the network that only this machine can see. Linux then also gives it the
+/// Turns on the network that only this virtual machine can see. Linux then also gives it the
 /// address 127.0.0.1.
 fn turn_on_loopback() -> io::Result<()> {
     const NEW_LINK: u16 = 16;

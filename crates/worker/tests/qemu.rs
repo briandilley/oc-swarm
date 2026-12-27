@@ -27,7 +27,7 @@ use tokio::{
 
 const MB: u64 = 1 << 20;
 
-/// The process of a sandbox's machine, found by its files.
+/// The process of a sandbox's virtual machine, found by its files.
 fn process_of(sandbox: &Spec) -> Option<String> {
     let all = fs::read_dir("/proc").unwrap().flatten();
     let mut paths = all.map(|entry| entry.path());
@@ -45,7 +45,7 @@ fn process_of(sandbox: &Spec) -> Option<String> {
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
-async fn machines_are_isolated() {
+async fn virtual_machines_are_isolated() {
     let qemu = TestQemu::new();
     let sandbox = spec(image::NAME);
     qemu.backend.create(&sandbox).await.unwrap();
@@ -151,7 +151,7 @@ async fn a_slow_disk_loses_nothing() {
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
-async fn a_machine_that_hangs_ends_and_says_so() {
+async fn a_virtual_machine_that_hangs_ends_and_says_so() {
     let mut qemu = TestQemu::new();
     let sandbox = unsaved(&mut qemu).await;
     let id = &sandbox.id;
@@ -186,7 +186,7 @@ async fn a_machine_that_hangs_ends_and_says_so() {
 }
 
 /// The process beside QEMU.
-fn keeper_of(sandbox: &Spec) -> Option<String> {
+fn watcher_of(sandbox: &Spec) -> Option<String> {
     let mut all = fs::read_dir("/proc").unwrap().flatten();
     let process = all.find(|process| {
         let command = fs::read(process.path().join("cmdline")).unwrap_or_default();
@@ -203,7 +203,7 @@ async fn what_was_saved_survives_a_crash() {
     let sandbox = spec(image::NAME);
     let id = &sandbox.id;
     qemu.backend.create(&sandbox).await.unwrap();
-    for (round, find) in [process_of, keeper_of].into_iter().enumerate() {
+    for (round, find) in [process_of, watcher_of].into_iter().enumerate() {
         let write = format!(
             "echo {round} > saved; sync saved .
              nohup sh -c 'while true; do head -c 5000000 /dev/urandom > new; mv new file; done' \
@@ -211,7 +211,7 @@ async fn what_was_saved_survives_a_crash() {
              sleep 1; echo writes"
         );
         assert_eq!(qemu.inside(id, &write).await, "writes");
-        assert!(process_of(&sandbox).is_some() && keeper_of(&sandbox).is_some());
+        assert!(process_of(&sandbox).is_some() && watcher_of(&sandbox).is_some());
         let disk = qemu.folder.join("sandboxes").join(&qemu.host).join(id);
         let disk = disk.join("changes");
         let changed = || fs::metadata(&disk).unwrap().modified().unwrap();
@@ -232,7 +232,7 @@ async fn what_was_saved_survives_a_crash() {
         let found = async || qemu.backend.list().await.unwrap().remove(0);
         let ended = Instant::now();
         while process_of(&sandbox).is_some()
-            || keeper_of(&sandbox).is_some()
+            || watcher_of(&sandbox).is_some()
             || found().await.condition != Condition::Stopped
         {
             assert!(ended.elapsed() < Duration::from_secs(3));
@@ -248,7 +248,7 @@ async fn what_was_saved_survives_a_crash() {
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
-async fn machines_stay_within_limits() {
+async fn virtual_machines_stay_within_limits() {
     let qemu = TestQemu::new();
     let sandbox = spec(image::NAME);
     let id = &sandbox.id;
@@ -266,7 +266,7 @@ async fn machines_stay_within_limits() {
     assert!((0.4..0.6).contains(&share), "{share}");
     inside("killall yes").await;
 
-    // Something that wants all memory ends, and the machine goes on.
+    // Something that wants all memory ends, and the virtual machine goes on.
     let hog = "head -c 1000000000 /dev/zero | tail > /dev/null; echo survived";
     assert!(inside(hog).await.contains("survived"));
     let process = process_of(&sandbox).unwrap();
@@ -286,7 +286,7 @@ async fn machines_stay_within_limits() {
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
-async fn machines_cannot_fill_the_hosts_disk() {
+async fn virtual_machines_cannot_fill_the_hosts_disk() {
     let qemu = TestQemu::new();
     let state = qemu.folder.parent().unwrap().to_str().unwrap().to_owned();
     prepare(&["--state-dir", &state, "--name", "small", "--disk-gb", "1"]);
@@ -445,7 +445,7 @@ async fn saving_waits_for_space() {
         space.set(400 * MB);
         sleep(Duration::from_secs(1)).await;
         let before = used().await;
-        // Longer than a machine may do nothing.
+        // Longer than a virtual machine may do nothing.
         sleep(Duration::from_secs(12)).await;
         assert_eq!(used().await, before);
         let found = qemu.backend.list().await.unwrap().remove(0);
@@ -458,7 +458,7 @@ async fn saving_waits_for_space() {
     assert_eq!(qemu.inside(id, "sha256sum -c sum").await, "large: OK");
 }
 
-/// Takes the place of our helper, and ignores that it should turn the machine off.
+/// Takes the place of our helper, and ignores that it should turn the virtual machine off.
 const TAKEN_OVER: &str = "#!/busybox sh
 b=/busybox
 $b mount -t devtmpfs none /dev
@@ -471,7 +471,7 @@ while true; do $b dd if=/dev/zero of=/dev/vda bs=1M; done
 
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
-async fn whoever_takes_over_a_machine_keeps_to_its_limits_to_the_end() {
+async fn whoever_takes_over_a_virtual_machine_keeps_to_its_limits_to_the_end() {
     let mut qemu = TestQemu::new();
     let sandbox = spec(image::NAME);
     let id = &sandbox.id;

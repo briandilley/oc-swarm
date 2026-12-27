@@ -52,7 +52,7 @@ impl Sandbox {
         loop {
             // Linux lists parts of itself in brackets if it only runs this sandbox.
             let list = "ps -o pid,args | grep -vE \
-                        'PID|helper (init|machine|serve)|ps -o|grep|[0-9] \\['";
+                        'PID|helper (init|virtual-machine|serve)|ps -o|grep|[0-9] \\['";
             let running = self.inside(list).await;
             if running.is_empty() {
                 return;

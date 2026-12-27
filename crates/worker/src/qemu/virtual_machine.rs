@@ -1,7 +1,6 @@
-//! Runs one virtual machine. Between the worker and QEMU is a process of ours that
-//! keeps QEMU within its limits, and ends it soon after the worker leaves, however that
-//! happens. So no machine can outlive its worker, and nothing has to be recorded to find
-//! it again.
+//! Runs one virtual machine. Between the worker and QEMU is a process of ours that keeps QEMU
+//! within its limits, and ends it soon after the worker leaves, however that happens. So no
+//! virtual machine can outlive its worker, and nothing has to be recorded to find it again.
 
 use std::{
     collections::VecDeque,
@@ -53,46 +52,47 @@ const KIND: &str =
     "microvm,accel=kvm,acpi=off,pit=off,pic=off,rtc=off,isa-serial=off,x-option-roms=off";
 #[cfg(not(target_arch = "x86_64"))]
 const KIND: &str = "virt,accel=kvm,gic-version=max";
-/// How long a machine that starts may go without an answer and without writing anything.
+/// How long a virtual machine that starts may go without an answer and without writing
+/// anything.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a sandbox may take to start, even if it still writes. Only our own programs run
 /// until then, but they repair a disk that wasn't saved. Images may take any time.
 const SANDBOX_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How long a machine that turns itself off may go without saving anything.
+/// How long a virtual machine that turns itself off may go without saving anything.
 const QUIET_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long it may take to save its files, even if it still makes progress.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How long messages from a machine that has ended may take to arrive.
+/// How long messages from a virtual machine that has ended may take to arrive.
 const LAST_WORDS_TIMEOUT: Duration = Duration::from_secs(5);
-/// A file next to the lock. It exists from when a machine starts until it has saved
+/// A file next to the lock. It exists from when a virtual machine starts until it has saved
 /// everything, so that also a power cut doesn't go unnoticed.
 pub const UNSAVED: &str = "unsaved";
-/// With less space than this on the computer's disk, machines that still fill it are turned
-/// off, and none are started. It is also what the others need to save their files.
+/// With less space than this on the computer's disk, virtual machines that still fill it are
+/// turned off, and none are started. It is also what the others need to save their files.
 const KEEP_FREE: u64 = 2 << 30;
-/// With less than this, machines that save their files wait. A disk without any space would
-/// damage the files of everyone.
+/// With less than this, virtual machines that save their files wait. A disk without any space
+/// would damage the files of everyone.
 const LEAST_FREE: u64 = 512 << 20;
-/// How much more space a machine may take during a shortage. Linux writes a little even if
-/// nothing happens.
+/// How much more space a virtual machine may take during a shortage. Linux writes a little
+/// even if nothing happens.
 const STILL_FILLS: u64 = 16 << 20;
-/// What the helper does in a machine that is a sandbox.
+/// What the helper does in a virtual machine that is a sandbox.
 pub const BOOT: &str = "boot";
 /// Like the period of the limits that Linux has for containers.
 const CPU_PERIOD: Duration = Duration::from_millis(100);
-/// How often to look at a machine that uses all it may.
+/// How often to look at a virtual machine that uses all it may.
 const LOOK_EVERY: Duration = Duration::from_millis(20);
-/// What QEMU may need for itself, on top of the machine's memory. It normally takes
+/// What QEMU may need for itself, on top of the virtual machine's memory. It normally takes
 /// far less, but reserves more than it uses.
 const MOST_OVERHEAD: u64 = 2 << 30;
 const LONGEST_LINE: u64 = 500;
 const MOST_LINES: usize = 50;
 
-/// Everything about a machine that is about to start.
+/// Everything about a virtual machine that is about to start.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Setup {
     pub qemu: PathBuf,
-    /// Held for as long as the machine exists.
+    /// Held for as long as the virtual machine exists.
     pub lock: PathBuf,
     pub kernel: PathBuf,
     /// What Linux unpacks into memory first.
@@ -110,11 +110,11 @@ pub struct Setup {
 /// What tests change.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ForTests {
-    /// The most bytes a second that a machine can save.
+    /// The most bytes a second that a virtual machine can save.
     pub disk_speed: Option<u64>,
     /// A file that says how many bytes are free.
     pub free_space: Option<PathBuf>,
-    /// How long a machine may take to save its files.
+    /// How long a virtual machine may take to save its files.
     pub save_timeout: Option<Duration>,
     /// How long one that starts may do nothing.
     pub start_timeout: Option<Duration>,
@@ -175,22 +175,22 @@ pub struct Disk {
     pub base: Option<PathBuf>,
 }
 
-/// A machine that answered. Ends when dropped.
-pub struct Machine {
+/// A virtual machine that answered. Ends when dropped.
+pub struct VirtualMachine {
     pub opener: Opener,
     process: u32,
     memory_bytes: u64,
-    keeper: Mutex<tokio::process::Child>,
+    watcher: Mutex<tokio::process::Child>,
     _work: JoinSet<()>,
 }
 
-impl Machine {
-    /// Starts a machine and waits until its helper answers. `program` is the worker.
+impl VirtualMachine {
+    /// Starts a virtual machine and waits until its helper answers. `program` is the worker.
     pub async fn start(program: &Path, setup: &Setup) -> anyhow::Result<Self> {
         let (ours, theirs) = Pair::pair()?;
         ours.set_nonblocking(true)?;
         let mut ours = UnixStream::from_std(ours)?;
-        let mut keeper = tokio::process::Command::new(program)
+        let mut watcher = tokio::process::Command::new(program)
             .arg("run-vm")
             .arg(serde_json::to_string(setup)?)
             .env_clear()
@@ -198,12 +198,13 @@ impl Machine {
             .stdin(Stdio::from(OwnedFd::from(theirs)))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            // Pressing Ctrl-C reaches only the worker, which lets machines end in order.
+            // Pressing Ctrl-C reaches only the worker, which lets virtual machines end in
+            // order.
             .process_group(0)
             .spawn()
             .with_context(|| format!("can't run {}", program.display()))?;
-        let output = keeper.stdout.take().context("no output")?;
-        let errors = keeper.stderr.take().context("no errors")?;
+        let output = watcher.stdout.take().context("no output")?;
+        let errors = watcher.stderr.take().context("no errors")?;
         let mut work = JoinSet::new();
         let (last_words, said) = tokio::sync::oneshot::channel();
         // Goes on after this is dropped, because saving can still fail then.
@@ -232,7 +233,7 @@ impl Machine {
         let end = End::Near(VM_CONNECTIONS, 0);
         let (opener, connection) = streams::connect(ours, end, streams::refuse);
         work.spawn(async move {
-            // Its keeper notices when this closes.
+            // Its watcher notices when this closes.
             let _until_then = output;
             connection.await;
         });
@@ -240,23 +241,23 @@ impl Machine {
             opener,
             process: process.trim().parse().context("no process")?,
             memory_bytes: u64::from(setup.memory_mb) << 20,
-            keeper: Mutex::new(keeper),
+            watcher: Mutex::new(watcher),
             _work: work,
         })
     }
 
     /// Ends it at once, for one whose files nobody needs any more.
     pub fn kill(&self) {
-        let mut keeper = self.keeper.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
         // QEMU ends along with it. Fails if both have ended already.
-        let _ = keeper.start_kill();
+        let _ = watcher.start_kill();
     }
 
     pub fn has_ended(&self) -> bool {
         self.opener.is_closed()
     }
 
-    /// The process can't be another one, because its keeper holds on to it for as long
+    /// The process can't be another one, because its watcher holds on to it for as long
     /// as the connection is open. QEMU also needs some memory for itself, which doesn't
     /// count, so nobody seems to use more than they may.
     pub fn activity(&self) -> Option<Activity> {
@@ -266,7 +267,7 @@ impl Machine {
     }
 }
 
-/// Returns once a machine that starts takes too long.
+/// Returns once a virtual machine that starts takes too long.
 async fn hangs(setup: &Setup) {
     let quiet = setup.for_tests.start_timeout.unwrap_or(START_TIMEOUT);
     let writable = setup.disks.iter().filter(|disk| disk.writable);
@@ -288,8 +289,8 @@ async fn hangs(setup: &Setup) {
     }
 }
 
-/// Passes on what QEMU and its keeper say, up to a point, because a machine may be able
-/// to cause messages. Returns the last of it.
+/// Passes on what QEMU and its watcher say, up to a point, because a virtual machine may be
+/// able to cause messages. Returns the last of it.
 async fn log(from: impl tokio::io::AsyncRead + Unpin) -> String {
     let mut from = BufReader::new(from);
     let mut last = VecDeque::new();
@@ -351,12 +352,12 @@ fn activity_of(process: u32) -> Option<Activity> {
     })
 }
 
-/// Whether a machine still uses these files, such as to save the rest.
+/// Whether a virtual machine still uses these files, such as to save the rest.
 pub fn is_in_use(lock: &Path) -> bool {
     File::open(lock).is_ok_and(|lock| lock.try_lock().is_err())
 }
 
-/// Waits until nothing uses a machine's files any more.
+/// Waits until nothing uses a virtual machine's files any more.
 pub async fn wait_until_ended(lock: &Path) -> bool {
     // The process beside QEMU keeps to the limit by itself.
     let deadline = Instant::now() + SAVE_TIMEOUT + QUIET_TIMEOUT;
@@ -369,14 +370,14 @@ pub async fn wait_until_ended(lock: &Path) -> bool {
     true
 }
 
-/// The process between the worker and QEMU. Its input is the machine's connection to
-/// the worker, and its output is open for as long as the worker wants the machine.
+/// The process between the worker and QEMU. Its input is the virtual machine's connection to
+/// the worker, and its output is open for as long as the worker wants the virtual machine.
 pub fn keep(setup: &str) -> anyhow::Result<()> {
     confine::close_inherited()?;
     confine::outlast_shutdown()?;
     let setup: Setup = serde_json::from_str(setup)?;
     let lock = File::open(&setup.lock).context("no lock")?;
-    // The worker has waited for an earlier machine, but may just be looking at this.
+    // The worker has waited for an earlier virtual machine, but may just be looking at this.
     lock.lock()?;
     let folder = File::open(setup.lock.parent().context("no folder")?)?;
     File::create(setup.lock.with_file_name(UNSAVED))?;
@@ -450,10 +451,10 @@ struct Status {
     process: u32,
     /// The folder where Linux says how each process does.
     processes: File,
-    /// The disks that the machine can change.
+    /// The disks that the virtual machine can change.
     saved: Vec<File>,
     space: Space,
-    /// The machine's connection to the worker. It turns itself off when this closes.
+    /// The virtual machine's connection to the worker. It turns itself off when this closes.
     connection: Pair,
 }
 
@@ -471,7 +472,7 @@ impl Status {
         cpu_time_in(&self.read("stat").ok()?)
     }
 
-    /// Changes whenever the machine writes something.
+    /// Changes whenever the virtual machine writes something.
     fn last_saved(&self) -> Option<SystemTime> {
         let times = self.saved.iter();
         times
@@ -505,7 +506,7 @@ impl Status {
     }
 }
 
-/// A machine that turns itself off.
+/// A virtual machine that turns itself off.
 struct Leaving {
     since: Instant,
     /// How much space it took then.
@@ -532,8 +533,8 @@ impl Leaving {
         Ok(free < LEAST_FREE || free < KEEP_FREE && status.size() > most)
     }
 
-    /// It gets the time it needs, unless it hangs or never finishes. Waiting doesn't count
-    /// as hanging, but the limit on its processors does, because a machine that only
+    /// It gets the time it needs, unless it hangs or never finishes. Waiting doesn't count as
+    /// hanging, but the limit on its processors does, because a virtual machine that only
     /// computes doesn't save anything.
     fn is_overdue(&mut self, status: &Status, waits: bool, most: Duration) -> bool {
         let last_saved = status.last_saved();
@@ -572,7 +573,7 @@ impl Passed {
     }
 }
 
-/// The machine has disks, a connection to the worker, and a way to give memory back.
+/// The virtual machine has disks, a connection to the worker, and a way to give memory back.
 /// There is no network, screen or anything else that isn't listed here.
 fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> {
     // Looking for a clock that isn't there would take a second. Free memory goes back in
@@ -691,15 +692,15 @@ fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> 
     Ok(all)
 }
 
-/// Leaves out virtual machines inside the machine, which Linux still has more trouble
+/// Leaves out virtual machines inside the virtual machine, which Linux still has more trouble
 /// keeping apart.
 #[cfg(target_arch = "x86_64")]
 const CPU: &str = "host,-vmx,-svm,pmu=off";
 #[cfg(not(target_arch = "x86_64"))]
 const CPU: &str = "host,pmu=off";
 
-/// Watches over QEMU until it ends. The limits also count while the machine turns itself
-/// off, because nothing inside has to do that.
+/// Watches over QEMU until it ends. The limits also count while the virtual machine turns
+/// itself off, because nothing inside has to do that.
 fn watch(mut qemu: Child, status: &Status, setup: &Setup) -> anyhow::Result<()> {
     let process = Pid::from_child(&qemu);
     let mut output = io::stdout();
@@ -788,7 +789,7 @@ pub fn enter(mut command: impl Iterator<Item = String>) -> anyhow::Result<()> {
     confine::end_with_parent()?;
     confine::outlast_shutdown()?;
     dup2_stdout(File::options().write(true).open("/dev/null")?)?;
-    confine::limit_files(&Visible::new(Path::new(&qemu), opened(&arguments)))?;
+    confine::apply_rules(&Visible::new(Path::new(&qemu), opened(&arguments)))?;
     confine::limit_calls()?;
     // Each would reserve a lot of address space, which is limited.
     confine::become_program(&qemu, &arguments, c"MALLOC_ARENA_MAX=2")

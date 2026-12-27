@@ -1640,7 +1640,7 @@ test("OpenCode says that a sandbox is still starting", { skip: !onQemu && "conta
   const connection = await work()
   const terminal = await laptop.opencode()
   await signIn(terminal)
-  const held = swarm.holdNextMachine()
+  const held = swarm.holdNextVirtualMachine()
   const { id } = await alex("POST", "/sessions", {
     machineId: machine,
     aiConnectionId: connection,

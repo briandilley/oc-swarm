@@ -122,7 +122,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
         .with_ansi(stderr().is_terminal())
         .with_writer(stderr)
         .init();
-    let folder = machines(&settings.state_dir);
+    let folder = virtual_machines(&settings.state_dir);
     let work = async {
         match settings.command {
             Command::Join {
@@ -140,7 +140,7 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 files,
                 disk_gb,
             } => {
-                let folder = machines(&settings.state_dir);
+                let folder = virtual_machines(&settings.state_dir);
                 let (worker, programs) = (std::env::current_exe()?, Programs(folders()));
                 let files = files.as_deref();
                 image::prepare(&folder, &worker, &programs, &name, files, disk_gb).await?;
@@ -343,7 +343,7 @@ fn folders() -> Vec<PathBuf> {
 }
 
 /// Where everything about virtual machines is.
-fn machines(folder: &Path) -> PathBuf {
+fn virtual_machines(folder: &Path) -> PathBuf {
     folder.join("qemu")
 }
 
@@ -351,7 +351,7 @@ fn backends(host: &str, folder: &Path) -> anyhow::Result<Backends> {
     let docker: Arc<dyn Backend> = Arc::new(Docker::new(host, folders()));
     // Also where it can't work, because it says why.
     let worker = std::env::current_exe()?;
-    let qemu = Arc::new(Qemu::new(machines(folder), host, worker, folders()));
+    let qemu = Arc::new(Qemu::new(virtual_machines(folder), host, worker, folders()));
     Ok(HashMap::from([("docker", docker), ("qemu", qemu)]))
 }
 

@@ -111,16 +111,16 @@ export class Swarm {
 
   /** Has the next virtual machine stand still as it starts, like on a very busy host.
    * Returns once it does. The function it returns lets it go on. */
-  async holdNextMachine() {
+  async holdNextVirtualMachine() {
     const known = new Set(processes().map(({ id }) => id))
     const isNew = ({ id }: Process) => !known.has(id)
     const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
       // First the process that looks after it, which would wake it up again.
-      const keeper = processes().find((one) => isNew(one) && one.parent === this.worker?.child.pid && one.command.includes("run-vm"))
-      if (keeper) {
-        process.kill(keeper.id, "SIGSTOP")
-        const held = [keeper, ...processes().filter(({ parent }) => parent === keeper.id)]
+      const watcher = processes().find((one) => isNew(one) && one.parent === this.worker?.child.pid && one.command.includes("run-vm"))
+      if (watcher) {
+        process.kill(watcher.id, "SIGSTOP")
+        const held = [watcher, ...processes().filter(({ parent }) => parent === watcher.id)]
         for (const { id } of held) process.kill(id, "SIGSTOP")
         return () => {
           for (const { id } of held.reverse()) process.kill(id, "SIGCONT")

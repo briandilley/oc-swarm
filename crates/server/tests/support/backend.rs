@@ -26,7 +26,7 @@ pub fn state_folder() -> TempDir {
     }
     let images = Path::new(SHARED).join("qemu/images");
     fs::create_dir_all(&images).unwrap();
-    // Without detours, to recognize the files that machines have open.
+    // Without detours, to recognize the files that virtual machines have open.
     let shared = Path::new(SHARED).canonicalize().unwrap();
     let state = tempfile::tempdir_in(shared).unwrap();
     let own = state.path().join("worker/qemu");
@@ -40,7 +40,7 @@ pub async fn sandboxes(image: &str) -> Value {
     if on_qemu() {
         // Linux itself needs a part of the memory.
         json!({
-            "backend": "qemu", "image": machine_image(image).await,
+            "backend": "qemu", "image": virtual_machine_image(image).await,
             "cpuMillis": 500, "memoryMb": 192
         })
     } else {
@@ -48,7 +48,7 @@ pub async fn sandboxes(image: &str) -> Value {
     }
 }
 
-async fn machine_image(image: &str) -> String {
+async fn virtual_machine_image(image: &str) -> String {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/support/machine-image.sh"
@@ -73,7 +73,7 @@ pub fn watchers(folder: &Path) -> Vec<String> {
 }
 
 /// The processes of the virtual machines that have a file open in this folder.
-pub fn machines(folder: &Path) -> Vec<String> {
+pub fn virtual_machines(folder: &Path) -> Vec<String> {
     let all = fs::read_dir("/proc").into_iter().flatten().flatten();
     let has_file = |process: &fs::DirEntry| {
         let program = fs::read_link(process.path().join("exe")).unwrap_or_default();

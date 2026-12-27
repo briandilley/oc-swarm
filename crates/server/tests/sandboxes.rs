@@ -878,7 +878,7 @@ async fn riley_keeps_files_that_take_long_to_save() {
     };
     home.riley.wait_for(&sandbox, is_saving).await;
     assert_eq!(home.wait_until(&sandbox, "stopped").await["problem"], "");
-    assert!(home.machines(&sandbox).is_empty());
+    assert!(home.virtual_machines(&sandbox).is_empty());
     done(home.riley.patch(&sandbox, json!({ "running": true })).await).await;
     assert_eq!(home.inside(&sandbox, check).await, "1");
 
@@ -888,7 +888,7 @@ async fn riley_keeps_files_that_take_long_to_save() {
     support::worker::signal(&home.worker, "-TERM").await;
     assert!(home.worker.wait().await.unwrap().success());
     assert!(asked.elapsed() > Duration::from_secs(5));
-    assert!(home.machines(&sandbox).is_empty());
+    assert!(home.virtual_machines(&sandbox).is_empty());
     home.start_worker_again().await;
     assert_eq!(home.inside(&sandbox, check).await, "2");
     assert_eq!(home.wait_until(&sandbox, "running").await["problem"], "");

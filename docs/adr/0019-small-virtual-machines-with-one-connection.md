@@ -35,36 +35,38 @@ share of the processor, and turns it off if it fills up the host's disk.
 
 ## Saving files
 
-Linux inside keeps new files in memory for a while. So a machine first ends all processes,
-then saves, and only then turns itself off. It gets as long as it needs, because a slow or
-busy disk may need minutes. The process next to QEMU sees whether it still saves something.
-After ten seconds without that, or ten minutes in total, it ends the machine. The page says
-that it's still saving.
+Linux inside keeps new files in memory for a while. So a virtual machine first ends all
+processes, then saves, and only then turns itself off. It gets as long as it needs,
+because a slow or busy disk may need minutes. The process next to QEMU sees whether it
+still saves something. After ten seconds without that, or ten minutes in total, it ends
+the virtual machine. The page says that it's still saving.
 
-Nothing inside has to turn itself off, so the limits for the processor and the disk count
-until the end. Code that has taken over the whole machine can therefore go on for ten minutes
-after someone stopped it or lost access. It has no network then, because the worker has let
-go of its only connection.
+Nothing inside has to turn itself off, so the limits for the processor and the disk
+count until the end. Code that has taken over the whole virtual machine can therefore go
+on for ten minutes after someone stopped it or lost access. It has no network then,
+because the worker has let go of its only connection.
 
-A mark in the sandbox's folder says that not everything is saved yet. It's there from the
-start until the machine has turned itself off, so it also stays after a crash or a power cut.
-The page then says that the newest files may be missing. A worker that is asked to end waits
-for its machines too, because the whole computer may be turned off next. Only a sandbox that
-is being deleted ends at once.
+A mark in the sandbox's folder says that not everything is saved yet. It's there from
+the start until the virtual machine has turned itself off, so it also stays after a
+crash or a power cut. The page then says that the newest files may be missing. A worker
+that is asked to end waits for its virtual machines too, because the whole computer may
+be turned off next. Only a sandbox that is being deleted ends at once.
 
 ## A full disk
 
-Sandboxes can together store more than the host's disk has room for. If it filled up, every
-machine would get errors while it writes, and could lose files. So there are two marks:
+Sandboxes can together store more than the host's disk has room for. If it filled up,
+every virtual machine would get errors while it writes, and could lose files. So there
+are two marks:
 
-- With less than 2 GB left, a machine that still takes more space is turned off in order, and
-  no other one can start. Its owner reads why, and it starts by itself once there is room.
-  Machines that only write a little go on, because the shortage isn't their fault.
-- While it saves its files during a shortage, a machine may take as much more space as it has
-  memory, because it can't have more than that left to save. Then it's paused until there is
-  room, and so is every machine that saves files while less than 512 MB are left. This
-  doesn't count as hanging, but the ten minutes still end it, and its owner hears that files
-  may be missing.
+- With less than 2 GB left, a virtual machine that still takes more space is turned off
+  in order, and no other one can start. Its owner reads why, and it starts by itself
+  once there is room. Virtual machines that only write a little go on, because the
+  shortage isn't their fault.
+- While it saves its files during a shortage, a virtual machine may take as much more
+  space as it has memory, because it can't have more than that left to save. Then it's
+  paused until there is room, and so is every virtual machine that saves files while
+  less than 512 MB are left. This doesn't count as hanging, but the ten minutes still
+  end it, and its owner hears that files may be missing.
 
 Something else on the host can still fill the disk. We could only prevent that by reserving
 the whole space for each sandbox, which would leave room for only a few.
@@ -82,10 +84,10 @@ without the others:
 | Landlock's rules | From Linux 5.13 on, if it is turned on | Files. Newer versions add TCP (6.7), signals and abstract sockets (6.12), Unix sockets (7.1) and UDP (7.2) |
 | Namespaces | If the worker is root, or the host allows user namespaces | Everything above, because the host's files, networks and processes don't exist there |
 
-QEMU also gets nothing that the worker was started with by mistake, such as open files. As
-root, each machine has a user ID of its own and no other groups. Without root, Linux doesn't
-let a process give up its groups, so QEMU keeps the one for Docker. The layers close the
-way to its socket.
+QEMU also gets nothing that the worker was started with by mistake, such as open files.
+As root, each virtual machine has a user ID of its own and no other groups. Without
+root, Linux doesn't let a process give up its groups, so QEMU keeps the one for Docker.
+The layers close the way to its socket.
 
 On a host with neither Landlock nor namespaces, files stay open: without root all those of
 the worker's user, and with root those that every user may read. We don't refuse such a
@@ -93,11 +95,11 @@ host, because a virtual machine there still protects more than a container. The 
 setting up a machine says so, and what to do about it. The worker finds out by trying, not
 from the version of Linux.
 
-What always stays open is what QEMU needs: KVM and therefore Linux itself, the sandbox's own
-disk, reading its image, and the one connection to the worker, which doesn't trust what
-arrives there. It can also read the host's programs, and use up to 2 GB more memory than the
-machine has. Without namespaces it can find out whether a file exists. A mistake in KVM or in
-the rest of Linux could still open the host.
+What always stays open is what QEMU needs: KVM and therefore Linux itself, the sandbox's
+own disk, reading its image, and the one connection to the worker, which doesn't trust
+what arrives there. It can also read the host's programs, and use up to 2 GB more memory
+than the virtual machine has. Without namespaces it can find out whether a file exists.
+A mistake in KVM or in the rest of Linux could still open the host.
 
 ## Consequences
 

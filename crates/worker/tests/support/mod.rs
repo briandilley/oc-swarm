@@ -137,7 +137,7 @@ impl TestQemu {
 
 impl Drop for TestQemu {
     fn drop(&mut self) {
-        // Its machines may still be ending, and only need what they have open.
+        // Its virtual machines may still be ending, and only need what they have open.
         let _ = fs::remove_dir_all(self.folder.join("sandboxes").join(&self.host));
     }
 }
