@@ -17,8 +17,10 @@ use std::{
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use machine::{Disk, Machine, Setup, wait_until_ended};
-pub use machine::{enter, keep};
+pub use confine::Layers;
+use machine::{Disk, Machine, wait_until_ended};
+pub use machine::{Setup, check, enter, keep};
+use rustix::process::getuid;
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
     streams::{self, CantOpen},
@@ -142,6 +144,35 @@ impl Qemu {
         Ok(folder)
     }
 
+    /// What a machine that took control of QEMU could reach here, and how to prevent it.
+    async fn warning(&self) -> Option<String> {
+        // In a process of its own, because trying it can't be undone.
+        let tried = Command::new(&self.worker)
+            .arg("check-vm")
+            .arg(find(QEMU)?)
+            .kill_on_drop(true)
+            .output();
+        let layers: Option<Layers> = serde_json::from_slice(&tried.await.ok()?.stdout).ok();
+        if layers.is_some_and(|layers| layers.file_rules || layers.no_namespaces.is_none()) {
+            return None;
+        }
+        let (reach, more) = if getuid().is_root() {
+            (
+                "read files that every user of the host can read",
+                "or let the worker make namespaces, which needs CAP_SYS_ADMIN",
+            )
+        } else {
+            (
+                "read and change every file of the user that runs the worker",
+                "allow user namespaces, or run the worker as root",
+            )
+        };
+        Some(format!(
+            "A virtual machine that breaks out of QEMU could {reach}. This host's Linux \
+             doesn't prevent that yet. Use version 5.13 or newer with Landlock turned on, {more}."
+        ))
+    }
+
     /// Starts a sandbox's machine, once an earlier one has ended.
     async fn run(&self, id: &str, folder: &Path) -> Result<(), Failure> {
         let made = made(folder)?;
@@ -210,8 +241,14 @@ impl Backend for Qemu {
              swarm-worker prepare-image"
                 .to_owned()
         });
+        let problem = hardware_problem();
+        let warning = match problem {
+            Some(_) => None,
+            None => self.warning().await,
+        };
         Readiness {
-            problem: hardware_problem().or(missing),
+            problem: problem.or(missing),
+            warning,
             images,
         }
     }

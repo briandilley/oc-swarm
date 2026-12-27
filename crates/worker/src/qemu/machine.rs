@@ -6,7 +6,7 @@
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions},
-    io::{self, Write as _},
+    io::{self, Read as _, Seek as _, Write as _},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
@@ -15,7 +15,7 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio, exit},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -23,11 +23,11 @@ use std::{
 use anyhow::{Context, anyhow, bail};
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    fs::fstatvfs,
+    fs::{Mode, OFlags, fstatvfs, openat},
     io::{FdFlags, fcntl_setfd},
     param::clock_ticks_per_second,
-    process::{Pid, Resource, Rlimit, Signal, getpid, getuid, kill_process, setrlimit},
-    stdio::dup2_stdin,
+    process::{Pid, Resource, Rlimit, Signal, getuid, kill_process, setrlimit},
+    stdio::{dup2_stdin, dup2_stdout},
 };
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
@@ -41,7 +41,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::confine;
+use super::confine::{self, Visible};
 use crate::backend::Activity;
 
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -107,6 +107,7 @@ impl Machine {
             .arg("run-vm")
             .arg(serde_json::to_string(setup)?)
             .env_clear()
+            .envs(test_settings())
             .stdin(Stdio::from(OwnedFd::from(theirs)))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -205,14 +206,21 @@ async fn read_line(from: &mut UnixStream) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
-/// The time and memory that a process has used so far.
-fn activity_of(process: u32) -> Option<Activity> {
-    let status = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+/// The processor time that a process has used so far, from what Linux says about it.
+fn cpu_time_in(status: &str) -> Option<Duration> {
     // The name comes first, in parentheses, and may itself contain anything.
     let (_, fields) = status.rsplit_once(')')?;
     let mut times = fields.split_whitespace().skip(11);
     let mut ticks = || times.next()?.parse::<u64>().ok();
     let ticks = ticks()? + ticks()?;
+    Some(Duration::from_millis(
+        ticks * 1000 / clock_ticks_per_second(),
+    ))
+}
+
+/// The time and memory that a process has used so far.
+fn activity_of(process: u32) -> Option<Activity> {
+    let status = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
     let details = fs::read_to_string(format!("/proc/{process}/status")).ok()?;
     // Leaves out programs and libraries, which Linux can load again.
     let memory = details
@@ -220,7 +228,7 @@ fn activity_of(process: u32) -> Option<Activity> {
         .find_map(|line| line.strip_prefix("RssAnon:"))?;
     let kilobytes: u64 = memory.split_whitespace().next()?.parse().ok()?;
     Some(Activity {
-        cpu_time: Duration::from_millis(ticks * 1000 / clock_ticks_per_second()),
+        cpu_time: cpu_time_in(&status)?,
         memory_bytes: kilobytes * 1024,
     })
 }
@@ -240,6 +248,8 @@ pub async fn wait_until_ended(lock: &Path) -> bool {
 /// The process between the worker and QEMU. Its input is the machine's connection to
 /// the worker, and its output is open for as long as the worker wants the machine.
 pub fn keep(setup: &str) -> anyhow::Result<()> {
+    confine::close_inherited()?;
+    confine::outlast_shutdown()?;
     let setup: Setup = serde_json::from_str(setup)?;
     let lock = File::open(&setup.lock).context("no lock")?;
     lock.try_lock().context("it is still running")?;
@@ -265,22 +275,50 @@ pub fn keep(setup: &str) -> anyhow::Result<()> {
         (u64::from(setup.memory_mb) << 20) + MOST_OVERHEAD,
     )?;
 
+    let qemu = setup.qemu.canonicalize().context("QEMU is gone")?;
+    // To see how QEMU does from where there are no others.
+    let processes = File::open("/proc")?;
+    // Read there too the first time, and then remembered.
+    clock_ticks_per_second();
+    // Where this isn't possible, the other layers have to do. The page about the machine
+    // says so if they can't.
+    let _ = confine::leave_host(&Visible::new(&qemu, opened(&arguments)));
     let mut enter = Command::new("/proc/self/exe");
     enter
         .arg("enter-vm")
-        .arg(getpid().as_raw_nonzero().to_string())
-        .arg(&setup.qemu)
+        .arg(&qemu)
         .args(&arguments)
-        .env_clear();
+        .env_clear()
+        // Shows it that this process is still there.
+        .stdout(Stdio::piped());
+    enter.envs(test_settings());
     if getuid().is_root() {
-        confine::leave_networks()?;
         enter.uid(setup.user).gid(confine::group(setup.user)?);
     }
     let qemu = enter.spawn().context("can't start QEMU")?;
+    let status = openat(
+        &processes,
+        format!("{}/stat", qemu.id()),
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    drop(processes);
     // Only QEMU has these from now on, so the worker notices when it ends.
     dup2_stdin(File::open("/dev/null")?)?;
     drop(passed);
-    watch(qemu, &setup, &lock)
+    watch(qemu, status.into(), &setup, &lock)
+}
+
+/// The files among QEMU's arguments that it opens by itself.
+fn opened(arguments: &[String]) -> impl Iterator<Item = PathBuf> {
+    let opened = arguments.iter();
+    let opened = opened.filter(|path| path.starts_with("/proc/self/fd/"));
+    opened.map(PathBuf::from)
+}
+
+/// What tests of this program ask for. QEMU itself doesn't get to see it.
+fn test_settings() -> impl Iterator<Item = (String, String)> {
+    std::env::vars().filter(|(name, _)| cfg!(debug_assertions) && name.starts_with("SWARM_TEST_"))
 }
 
 /// Files that QEMU gets already open, because it can't open any itself.
@@ -406,7 +444,7 @@ const CPU: &str = "host,-vmx,-svm,pmu=off";
 const CPU: &str = "host,pmu=off";
 
 /// Watches over QEMU until it ends. The lock is next to the machine's disk.
-fn watch(mut qemu: Child, setup: &Setup, lock: &File) -> anyhow::Result<()> {
+fn watch(mut qemu: Child, mut status: File, setup: &Setup, lock: &File) -> anyhow::Result<()> {
     let process = Pid::from_child(&qemu);
     let mut output = io::stdout();
     writeln!(output, "{}", qemu.id())?;
@@ -434,10 +472,11 @@ fn watch(mut qemu: Child, setup: &Setup, lock: &File) -> anyhow::Result<()> {
             continue;
         }
 
-        let now = (
-            Instant::now(),
-            activity_of(qemu.id()).map_or(before.1, |activity| activity.cpu_time),
-        );
+        let mut text = String::new();
+        status.rewind()?;
+        // Fails if it has just ended.
+        let _ = status.read_to_string(&mut text);
+        let now = (Instant::now(), cpu_time_in(&text).unwrap_or(before.1));
         left += allowed(now.0 - before.0).as_secs_f64();
         left = left.min(most) - now.1.saturating_sub(before.1).as_secs_f64();
         before = now;
@@ -471,20 +510,21 @@ fn watch(mut qemu: Child, setup: &Setup, lock: &File) -> anyhow::Result<()> {
 }
 
 /// Becomes QEMU, without any way to reach more than it was given.
-pub fn enter(keeper: &str, mut command: impl Iterator<Item = String>) -> anyhow::Result<()> {
+pub fn enter(mut command: impl Iterator<Item = String>) -> anyhow::Result<()> {
     let qemu = command.next().context("no program")?;
     let arguments: Vec<_> = command.collect();
-    confine::end_with_parent(keeper.parse()?)?;
-    let opened = arguments
-        .iter()
-        .filter(|path| path.starts_with("/proc/self/fd/"));
-    confine::keep_out_of_files(opened.map(Path::new))?;
-    let error = Command::new(&qemu)
-        .args(&arguments)
-        .env_clear()
-        // Each would reserve a lot of address space, which is limited.
-        .env("MALLOC_ARENA_MAX", "2")
-        .exec();
-    eprintln!("can't run {qemu}: {error}");
-    exit(127)
+    confine::end_with_parent()?;
+    confine::outlast_shutdown()?;
+    dup2_stdout(File::options().write(true).open("/dev/null")?)?;
+    confine::limit_files(&Visible::new(Path::new(&qemu), opened(&arguments)))?;
+    confine::limit_calls()?;
+    // Each would reserve a lot of address space, which is limited.
+    confine::become_program(&qemu, &arguments, c"MALLOC_ARENA_MAX=2")
+}
+
+/// Tells the worker which layers of protection work on this computer.
+pub fn check(qemu: &Path) -> anyhow::Result<()> {
+    let layers = confine::try_layers(qemu)?;
+    println!("{}", serde_json::to_string(&layers)?);
+    Ok(())
 }

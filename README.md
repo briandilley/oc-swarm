@@ -140,6 +140,11 @@ what to do.
 You can run the worker without root if its user is in the `kvm` group. Use the same
 user for every command.
 
+If project code broke out of a virtual machine and took over QEMU, the worker still keeps it
+away from the network, from Docker and from other programs. To keep it away from files too,
+the host needs Linux 5.13 or newer with Landlock, or has to allow user namespaces. Most do.
+If yours has neither, the machine's settings page says so.
+
 Alpine has few tools, and no Git, which agents need to start from a repository. To use
 your own, make an image from a container. This one has Git. Settings from its Dockerfile,
 such as `ENV`, aren't included:

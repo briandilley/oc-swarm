@@ -60,6 +60,8 @@ pub struct About {
 pub struct Readiness {
     /// Why it can't make sandboxes on this host, and what to do about that.
     pub problem: Option<String>,
+    /// What it can't prevent on this host, although it works, and what to do about that.
+    pub warning: Option<String>,
     /// The images to choose from. Empty if it downloads whatever it is asked for.
     pub images: Vec<String>,
 }

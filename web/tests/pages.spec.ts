@@ -163,7 +163,7 @@ test("Alex invites Riley and gives a group access", async () => {
 
 test("Alex learns what a host needs for virtual machines", async () => {
   // Stands in for QEMU on the host, which only works on Linux.
-  const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", images: [] as string[] }
+  const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", warning: "", images: [] as string[] }
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
   await alex.route(isMachine, async (route) => {
     const response = await route.fetch()
@@ -191,6 +191,14 @@ test("Alex learns what a host needs for virtual machines", async () => {
   await alex.getByRole("option", { name: "tools" }).click()
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/virtual-machines.png" })
+
+  // It says what the host can't prevent, but Alex decides.
+  qemu.warning = "A virtual machine that breaks out could read files."
+  await choose()
+  await expect(dialog(alex).getByText(qemu.warning)).toBeVisible()
+  await expect(save).toBeEnabled()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/virtual-machines-warning.png" })
   await alex.unroute(isMachine)
   await alex.reload()
 })

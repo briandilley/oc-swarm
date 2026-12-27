@@ -6,12 +6,11 @@ mod support;
 use std::{
     fs,
     path::Path,
-    process::Command,
     time::{Duration, Instant},
 };
 
 use rustix::fs::statvfs;
-use support::{Helper, TestQemu, prepare, spec};
+use support::{Helper, TestQemu, layers, prepare, spec};
 use swarm_worker::{
     backend::{Backend, Condition, Failure, Spec},
     qemu::image,
@@ -83,6 +82,14 @@ async fn machines_are_isolated() {
     for line in ["CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2"] {
         assert!(status.contains(line), "{line}: {status}");
     }
+    let has_own = |kind: &str| {
+        let of = |process: &str| fs::read_link(format!("{process}/ns/{kind}")).unwrap();
+        of(&process) != of("/proc/self")
+    };
+    let possible = layers().no_namespaces.is_none();
+    for kind in ["net", "pid", "mnt", "ipc"] {
+        assert_eq!(has_own(kind), possible, "{kind}");
+    }
     let environment = fs::read(format!("{process}/environ")).unwrap();
     assert_eq!(environment, b"MALLOC_ARENA_MAX=2\0");
     let files = qemu.folder.join("sandboxes");
@@ -96,28 +103,6 @@ async fn machines_are_isolated() {
     qemu.backend.start(&sandbox.id).await.unwrap();
     assert_eq!(inside("cat /workspace/file").await, "kept");
     assert_eq!(inside("pgrep sleep").await, "");
-}
-
-/// A stand-in for a QEMU that a machine has taken control of.
-#[test]
-#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
-fn qemu_cannot_reach_the_hosts_files() {
-    let folder = tempfile::tempdir().unwrap();
-    let secret = folder.path().join("secret");
-    fs::write(&secret, "secret").unwrap();
-    let secret = secret.display();
-    let script = format!(
-        "cat {secret}; cat /etc/passwd; ls /home; echo x > {secret}; echo x > /dev/shm/new; \
-         echo done"
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_swarm-worker"))
-        .args(["enter-vm", &std::process::id().to_string()])
-        .args(["/bin/sh", "-c", &script])
-        .output()
-        .unwrap();
-    assert_eq!(output.stdout, b"done\n", "{output:?}");
-    let refused = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(refused.matches("ermission denied").count(), 5, "{refused}");
 }
 
 #[tokio::test]

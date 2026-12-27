@@ -97,17 +97,20 @@ enum Command {
     RunVm { setup: String },
     #[command(hide = true)]
     EnterVm {
-        keeper: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Says how well this computer can confine QEMU
+    #[command(hide = true)]
+    CheckVm { qemu: PathBuf },
 }
 
 fn main() -> anyhow::Result<()> {
     let settings = Settings::parse();
     match settings.command {
         Command::RunVm { setup } => qemu::keep(&setup),
-        Command::EnterVm { keeper, command } => qemu::enter(&keeper, command.into_iter()),
+        Command::EnterVm { command } => qemu::enter(command.into_iter()),
+        Command::CheckVm { qemu } => qemu::check(&qemu),
         _ => work(settings),
     }
 }
@@ -143,7 +146,9 @@ async fn work(settings: Settings) -> anyhow::Result<()> {
                 println!("Ready. Choose {name} as the image on a machine's settings page.");
                 Ok(())
             }
-            Command::RunVm { .. } | Command::EnterVm { .. } => unreachable!("handled before"),
+            Command::RunVm { .. } | Command::EnterVm { .. } | Command::CheckVm { .. } => {
+                unreachable!("handled before")
+            }
         }
     };
     let mut terminate = signal(SignalKind::terminate())?;
@@ -348,13 +353,14 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
         let state = timeout(LOOK_EVERY, backend.readiness()).await;
         let state = state.unwrap_or_else(|_| Readiness {
             problem: Some(format!("{} doesn't answer on this host.", about.label)),
-            images: Vec::new(),
+            ..Default::default()
         });
         all.push(v1::Backend {
             name: (*name).into(),
             label: about.label.into(),
             systems: about.systems.iter().copied().map(String::from).collect(),
             problem: state.problem.unwrap_or_default(),
+            warning: state.warning.unwrap_or_default(),
             images: state.images,
             containers: about.containers,
         });

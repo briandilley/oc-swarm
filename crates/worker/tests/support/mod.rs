@@ -19,7 +19,7 @@ use swarm_worker::{
     backend::{Backend, Spec},
     claude::{Claude, Source},
     docker::Docker,
-    qemu::{Qemu, image},
+    qemu::{Layers, Qemu, image},
 };
 use tokio::{process::Command, task::JoinSet, time::timeout};
 use uuid::Uuid;
@@ -147,6 +147,16 @@ pub fn prepare(more: &[&str]) {
         .output()
         .unwrap();
     assert!(made.status.success(), "{made:?}");
+}
+
+/// Which layers around QEMU work on this computer.
+pub fn layers() -> Layers {
+    let found = std::process::Command::new(env!("CARGO_BIN_EXE_swarm-worker"))
+        .args(["check-vm", "/usr/bin/env"])
+        .output()
+        .unwrap();
+    assert!(found.status.success(), "{found:?}");
+    serde_json::from_slice(&found.stdout).unwrap()
 }
 
 /// A connection to the helper in a sandbox.

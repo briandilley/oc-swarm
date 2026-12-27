@@ -31,9 +31,37 @@ files, so replacing an image doesn't affect it.
 ## Limits
 
 A process of ours sits between the worker and QEMU. It pauses QEMU when it has used its
-share of the processor, and ends it when the host's disk is almost full. QEMU runs
-without root, with no way to start programs or to open files it wasn't given. If the
-worker runs as root, each machine gets a user ID of its own.
+share of the processor, and ends it when the host's disk is almost full.
+
+## If project code takes over QEMU
+
+Project code would have to take control of QEMU itself to get out. It could then do what
+QEMU's process may do on the host. Without root that is a lot, because the worker's user
+often may use Docker, which leads to everything. So there are three layers, and each works
+without the others:
+
+| Layer | Where it works | What it closes |
+| --- | --- | --- |
+| A filter for system calls | On every Linux, also without root | New connections of every kind, signals, other processes and their memory |
+| Landlock's rules | From Linux 5.13 on, if it is turned on | Files. Newer versions add TCP (6.7), signals and abstract sockets (6.12), Unix sockets (7.1) and UDP (7.2) |
+| Namespaces | If the worker is root, or the host allows user namespaces | Everything above, because the host's files, networks and processes don't exist there |
+
+QEMU also gets nothing that the worker was started with by mistake, such as open files. As
+root, each machine has a user ID of its own and no other groups. Without root, Linux doesn't
+let a process give up its groups, so QEMU keeps the one for Docker. The layers close the
+way to its socket.
+
+On a host with neither Landlock nor namespaces, files stay open: without root all those of
+the worker's user, and with root those that every user may read. We don't refuse such a
+host, because a virtual machine there still protects more than a container. The page for
+setting up a machine says so, and what to do about it. The worker finds out by trying, not
+from the version of Linux.
+
+What always stays open is what QEMU needs: KVM and therefore Linux itself, the sandbox's own
+disk, reading its image, and the one connection to the worker, which doesn't trust what
+arrives there. It can also read the host's programs, and use up to 2 GB more memory than the
+machine has. Without namespaces it can find out whether a file exists. A mistake in KVM or in
+the rest of Linux could still open the host.
 
 ## Consequences
 
@@ -50,9 +78,5 @@ worker runs as root, each machine gets a user ID of its own.
   download. The README shows how to make an image that has Git from a container instead.
 - A virtual machine needs at least 128 MB, and Linux takes a part of it. QEMU's own
   20 MB or so isn't shown or counted.
-- Project code would have to take over QEMU itself to get out. Linux then still keeps it
-  away from the host's files from version 5.13 on. It keeps it off the network if the
-  worker runs as root, or from version 6.7 on. On older versions without root, nothing
-  but QEMU's own code does.
 - Updating Alpine means changing its version and checksums in the worker. Existing images
   and sandboxes keep the version they were made with.

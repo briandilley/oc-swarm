@@ -100,6 +100,9 @@ pub struct Backend {
     /// Why it can't be used, in words that tell an administrator what to do.
     #[serde(default)]
     problem: String,
+    /// What the host can't prevent, although it can be used.
+    #[serde(default)]
+    warning: String,
     /// Empty if it downloads whatever it is asked for.
     #[serde(default)]
     images: Vec<String>,
@@ -118,6 +121,7 @@ impl From<v1::Backend> for Backend {
                 .filter(|system| told.systems.iter().any(|told| told == system.key()))
                 .collect(),
             problem: told.problem.chars().take(LONGEST_PROBLEM).collect(),
+            warning: told.warning.chars().take(LONGEST_PROBLEM).collect(),
             images: told
                 .images
                 .iter()

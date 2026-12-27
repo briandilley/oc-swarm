@@ -17,6 +17,25 @@ use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 
 const IMAGE: &str = "alpine-3.25.1";
 
+fn qemu(host: &Value) -> Value {
+    let mut all = host["backends"].as_array().unwrap().iter();
+    all.find(|one| one["name"] == "qemu").cloned().unwrap()
+}
+
+/// As on a computer whose Linux has neither of these layers.
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn alex_hears_what_a_host_cannot_prevent() {
+    let warning = async |home: &Home| qemu(&home.alex.json(&home.host).await)["warning"].clone();
+    // Every computer that runs the tests has at least one of them.
+    assert_eq!(warning(&Home::new().await).await, "");
+
+    let home = Home::with(&[("SWARM_TEST_WITHOUT", "rules namespaces")]).await;
+    let warning = warning(&home).await;
+    let warning = warning.as_str().unwrap();
+    assert!(warning.contains("Landlock"), "{warning}");
+}
+
 #[tokio::test]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn riley_uses_a_virtual_machine() {
@@ -35,10 +54,6 @@ async fn riley_uses_a_virtual_machine() {
         });
         let network = json!({ "publicInternet": false, "destinations": ["files.test"] });
         json!({ "sandboxes": sandboxes, "network": network })
-    };
-    let qemu = |host: &Value| {
-        let mut all = host["backends"].as_array().unwrap().iter();
-        all.find(|one| one["name"] == "qemu").cloned().unwrap()
     };
 
     // The host tells Alex what is missing, and notices once it is there.

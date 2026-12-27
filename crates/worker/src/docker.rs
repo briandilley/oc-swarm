@@ -254,7 +254,7 @@ impl Backend for Docker {
         let problem = self.containers(None).await.err();
         Readiness {
             problem: problem.as_ref().map(describe),
-            images: Vec::new(),
+            ..Default::default()
         }
     }
 
