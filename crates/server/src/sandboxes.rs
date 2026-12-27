@@ -374,6 +374,13 @@ impl Sandboxes {
             return Ok(Err(Denied::Missing));
         };
         if running && found.wanted == "running" {
+            // It has its place already, but the agent daemon beside it may have none.
+            if let Some(agent) = agent {
+                let capacity = Capacity::measure(change, &self.hosts, &[found.host_id]).await?;
+                if let Some(reason) = capacity.agent_refusal(found.host_id, agent) {
+                    return Ok(Err(Denied::Unavailable(reason)));
+                }
+            }
             return Ok(Ok(found.host_id));
         }
         if running {

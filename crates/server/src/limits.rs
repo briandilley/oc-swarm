@@ -182,6 +182,18 @@ impl Capacity {
         }
     }
 
+    /// Why an agent daemon doesn't fit on a host, if so. It doesn't count for any machine.
+    pub fn agent_refusal(&self, host: Uuid, (cpu_millis, memory_mb): (i32, i32)) -> Option<String> {
+        let need = Need {
+            cpu_millis: cpu_millis.unsigned_abs(),
+            memory_mb: memory_mb.unsigned_abs(),
+            new: false,
+            agent: true,
+        };
+        let host = self.hosts.get(&host)?;
+        Some(host.limits.reached(&host.taken, &need)?.explain(true))
+    }
+
     /// Why another sandbox doesn't fit on a machine, if so.
     pub fn refusal(&self, machine: &Machine, need: &Need) -> Option<String> {
         let limits: v1::Limits = machine.limits.into();

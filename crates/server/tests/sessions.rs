@@ -2032,6 +2032,60 @@ async fn an_answer_that_never_arrives_holds_up_no_other_session() {
 }
 
 #[tokio::test]
+async fn a_sleeping_daemon_needs_room_but_no_key() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let session = place.start("write: a.txt A\nsay: Done").await;
+    turn(&place, &session, 0).await;
+    place.wait_for_state(&session, "idle").await;
+    let daemon = place.daemon().await;
+    let is_running = async || docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await;
+    let falls_asleep = async || {
+        let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+        place.home.database.run(idle).await;
+        let stopped = async {
+            while is_running().await == "true" {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(40), stopped).await.unwrap();
+    };
+    falls_asleep().await;
+
+    // The sandbox still runs, but the daemon doesn't fit beside it any more.
+    let limit = async |megabytes: Option<u32>| {
+        let limits = json!({
+            "maxRunning": null, "maxCpuMillis": null, "maxMemoryMb": megabytes, "maxStorageMb": null
+        });
+        done(
+            alex.patch(&place.home.host, json!({ "limits": limits }))
+                .await,
+        )
+        .await;
+    };
+    limit(Some(200)).await;
+    let changes = format!("{session}/changes");
+    let prompts = format!("{session}/prompts");
+    for (path, body) in [
+        (&prompts, json!({ "text": "say: Hi" })),
+        (&changes, json!({})),
+    ] {
+        let reason = refused(riley.post(path, body).await, StatusCode::CONFLICT).await;
+        assert!(reason.contains("reached its memory limit"), "{reason}");
+    }
+    assert_eq!(riley.json(&session).await["waiting"], json!([]));
+    limit(None).await;
+
+    // Comparing files needs no AI connection.
+    assert_eq!(place.disconnect(&place.connection).await, json!([]));
+    falls_asleep().await;
+    let asked = place.asked.all().len();
+    let changed = done(riley.post(&changes, json!({})).await).await;
+    assert_eq!(changed["files"][0]["path"], "a.txt", "{changed}");
+    assert_eq!(place.asked.all().len(), asked);
+}
+
+#[tokio::test]
 async fn a_key_is_useless_once_its_host_is_back() {
     let mut place = Place::new().await;
     place.asked.hold(true);
