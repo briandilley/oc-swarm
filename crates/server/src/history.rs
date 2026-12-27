@@ -1,0 +1,192 @@
+//! The server's copy of what happens in sessions, as agent daemons report it.
+
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use crate::{live::Update, redact::Keys};
+
+pub const LONGEST_ID: usize = 200;
+const LONGEST_TITLE: usize = 200;
+
+/// Keeps what an agent asks, and what became of it. A daemon that restarted doesn't
+/// know its questions any more, so nobody can answer them.
+pub async fn question(pool: &PgPool, session: Uuid, entry: Value) -> sqlx::Result<Vec<Update>> {
+    let mut change = pool.begin().await?;
+    if !lock_session(&mut change, session).await? {
+        return Ok(Vec::new());
+    }
+    let id = entry["id"].as_str().unwrap_or_default().to_owned();
+    let mut added = Vec::new();
+    match entry["type"].as_str() {
+        Some("asks") if !id.is_empty() && id.len() <= LONGEST_ID => {
+            let new = sqlx::query(
+                "INSERT INTO session_questions (session_id, id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(session)
+            .bind(&id)
+            .execute(&mut *change)
+            .await?;
+            if new.rows_affected() == 1 {
+                added.extend(add_entry(&mut change, session, None, entry).await?);
+            }
+        }
+        Some("settled") => {
+            let open =
+                sqlx::query("DELETE FROM session_questions WHERE session_id = $1 AND id = $2")
+                    .bind(session)
+                    .bind(&id)
+                    .execute(&mut *change)
+                    .await?;
+            if open.rows_affected() == 1 {
+                added.extend(add_entry(&mut change, session, None, entry).await?);
+            }
+        }
+        Some("asking") => {
+            let ids = entry["ids"].as_array().into_iter().flatten();
+            let ids: Vec<&str> = ids.filter_map(Value::as_str).collect();
+            let gone: Vec<String> = sqlx::query_scalar(
+                "DELETE FROM session_questions WHERE session_id = $1 AND NOT id = ANY($2)
+                 RETURNING id",
+            )
+            .bind(session)
+            .bind(ids)
+            .fetch_all(&mut *change)
+            .await?;
+            for id in gone {
+                let entry = json!({ "type": "settled", "id": id, "answer": "none" });
+                added.extend(add_entry(&mut change, session, None, entry).await?);
+            }
+        }
+        _ => {}
+    }
+    change.commit().await?;
+    Ok(added)
+}
+
+/// Returns it if it was new.
+pub async fn store(
+    pool: &PgPool,
+    session: Uuid,
+    source: i64,
+    entry: Value,
+) -> sqlx::Result<Vec<Update>> {
+    let text = |field: &str| entry[field].as_str().unwrap_or_default();
+    let mut change = pool.begin().await?;
+    let kind = text("type");
+    let title = (kind == "title").then(|| text("title").chars().take(LONGEST_TITLE));
+    let working = match kind {
+        "started" => Some(true),
+        "ended" => Some(false),
+        _ => None,
+    };
+    let exists = sqlx::query(
+        "UPDATE sessions SET active_at = now(), working = coalesce($2, working),
+             title = coalesce($3, title)
+         WHERE id = $1",
+    )
+    .bind(session)
+    .bind(working)
+    .bind(title.map(String::from_iter))
+    .execute(&mut *change)
+    .await?;
+    if exists.rows_affected() == 0 {
+        return Ok(Vec::new());
+    }
+    if kind == "prompt" {
+        sqlx::query("DELETE FROM session_prompts WHERE id = $1 AND session_id = $2")
+            .bind(text("id"))
+            .bind(session)
+            .execute(&mut *change)
+            .await?;
+        // The agent has something new to do, unless this is from before it had to stop.
+        sqlx::query("UPDATE sessions SET stopped_because = NULL WHERE id = $1 AND NOT stopping")
+            .bind(session)
+            .execute(&mut *change)
+            .await?;
+    }
+    let added = add_entry(&mut change, session, Some(source), entry).await?;
+    change.commit().await?;
+    Ok(added.into_iter().collect())
+}
+
+/// Ends a session whose files on the host are gone. If the agent was working, nobody
+/// can know what else it did, so that stays as it is.
+pub async fn lose(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
+    let mut change = pool.begin().await?;
+    for query in [
+        "UPDATE sessions SET lost = true WHERE id = $1",
+        "DELETE FROM session_prompts WHERE session_id = $1",
+        "DELETE FROM session_questions WHERE session_id = $1",
+    ] {
+        sqlx::query(query)
+            .bind(session)
+            .execute(&mut *change)
+            .await?;
+    }
+    change.commit().await
+}
+
+/// Entries get their numbers one after the other while this is locked. Returns whether the
+/// session still exists.
+pub async fn lock_session(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
+    let found = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(session)
+        .fetch_optional(change)
+        .await?;
+    Ok(found.is_some())
+}
+
+/// Saves an entry of a session that is locked, unless it has this one already. Show it
+/// on open pages afterward.
+async fn add_entry(
+    change: &mut PgConnection,
+    session: Uuid,
+    source: Option<i64>,
+    entry: Value,
+) -> sqlx::Result<Option<Update>> {
+    let number: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO session_entries (session_id, number, source, entry)
+         SELECT $1, coalesce(max(number), 0) + 1, $2, $3 FROM session_entries
+         WHERE session_id = $1
+         ON CONFLICT (session_id, source) DO NOTHING RETURNING number",
+    )
+    .bind(session)
+    .bind(source)
+    .bind(&entry)
+    .fetch_optional(change)
+    .await?;
+    Ok(number.map(|number| Update {
+        number: Some(number),
+        entry,
+    }))
+}
+
+/// Takes back prompts of a session that is locked, but keeps showing them.
+pub async fn drop_prompts(
+    change: &mut PgConnection,
+    session: Uuid,
+    ids: &[String],
+    keys: &Keys,
+) -> sqlx::Result<Vec<Update>> {
+    let mut dropped: Vec<(String, String)> = sqlx::query_as(
+        "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2) RETURNING id, text",
+    )
+    .bind(session)
+    .bind(ids)
+    .fetch_all(&mut *change)
+    .await?;
+    // They sort by time.
+    dropped.sort();
+    let mut added = Vec::new();
+    for (id, text) in dropped {
+        for entry in [
+            json!({ "type": "prompt", "id": id, "text": keys.remove(&text) }),
+            json!({ "type": "dropped", "id": id }),
+        ] {
+            added.extend(add_entry(change, session, None, entry).await?);
+        }
+    }
+    Ok(added)
+}

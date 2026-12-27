@@ -20,7 +20,8 @@ use crate::{
     agents::Changes,
     identity::{Identity, SignedIn},
     repositories::Repository,
-    sessions::{Answer, Asking, NewSession, Session, Sessions, Shown},
+    session::Session,
+    sessions::{Answer, Asking, NewSession, Sessions, Shown},
 };
 
 const LONGEST_MODEL: usize = 200;

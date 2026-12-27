@@ -15,15 +15,23 @@ use hyper::{Request, Response, StatusCode, body::Incoming, client::conn::http1, 
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
 use swarm_protocol::v1::{self, sandbox::Wanted};
 use tokio::{
-    sync::{Notify, broadcast},
+    sync::Notify,
     time::{Instant, interval, sleep, timeout},
 };
 use uuid::Uuid;
 
-use crate::{ai::AiConnections, hosts::Hosts, providers::Service, redact::Keys, stops};
+use crate::{
+    ai::AiConnections,
+    history::{self, drop_prompts, lock_session},
+    hosts::Hosts,
+    live::Live,
+    providers::Service,
+    redact::Keys,
+    stops,
+};
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Daemons say something every 5 seconds.
@@ -36,13 +44,6 @@ const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// Comparing a large workspace takes time, and so does starting a daemon for it.
 const CHANGES_TIMEOUT: Duration = Duration::from_secs(90);
 const LARGEST_CHANGES: usize = 32 * 1024 * 1024;
-const LONGEST_ID: usize = 200;
-const LONGEST_TITLE: usize = 200;
-/// How far a page may fall behind before it has to load the rest again.
-const MOST_WAITING: usize = 1024;
-/// Agents write one text at a time. These limits are for daemons that misbehave.
-const MOST_TEXTS: usize = 8;
-const LONGEST_TEXT: usize = 512 * 1024;
 
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
@@ -53,8 +54,7 @@ struct Inner {
     ai: AiConnections,
     /// The daemons it is connected to.
     followed: Mutex<HashMap<Uuid, Arc<Followed>>>,
-    /// Sessions that a page shows or an agent writes in right now.
-    live: Mutex<HashMap<Uuid, Live>>,
+    live: Live,
 }
 
 #[derive(Default)]
@@ -74,72 +74,6 @@ impl Followed {
     fn is_synced(&self, session: Uuid) -> bool {
         lock(&self.synced).contains(&session)
     }
-}
-
-struct Live {
-    pages: broadcast::Sender<Update>,
-    /// What the agent hasn't finished writing, which isn't in the database.
-    texts: Vec<Text>,
-}
-
-impl Default for Live {
-    fn default() -> Self {
-        Self {
-            pages: broadcast::channel(MOST_WAITING).0,
-            texts: Vec::new(),
-        }
-    }
-}
-
-impl Live {
-    fn writing(&self) -> Update {
-        let texts = self.texts.iter();
-        let texts: Vec<_> = texts
-            .map(|text| json!({ "id": text.id, "text": text.shown }))
-            .collect();
-        Update {
-            number: None,
-            entry: json!({ "type": "writing", "texts": texts }),
-        }
-    }
-}
-
-/// One that is still being written.
-struct Text {
-    id: String,
-    shown: String,
-    /// Could be the start of a key, so nobody sees it until more arrives.
-    held: String,
-}
-
-impl Text {
-    fn new(id: String) -> Self {
-        Self {
-            id,
-            shown: String::new(),
-            held: String::new(),
-        }
-    }
-
-    /// Returns what can be shown now.
-    fn add(&mut self, more: &str, keys: &Keys) -> String {
-        if self.shown.len() + more.len() > LONGEST_TEXT {
-            return String::new();
-        }
-        self.held.push_str(more);
-        let (clean, held) = keys.remove_so_far(&self.held);
-        self.held = held.to_owned();
-        self.shown.push_str(&clean);
-        clean
-    }
-}
-
-/// Something that just happened in a session.
-#[derive(Clone)]
-pub struct Update {
-    /// Missing for parts of a text that is still being written.
-    pub number: Option<i64>,
-    pub entry: Value,
 }
 
 /// What is different in a sandbox since its session started. The daemon compares, but
@@ -213,20 +147,8 @@ impl Agents {
             hosts,
             ai,
             followed: Mutex::default(),
-            live: Mutex::default(),
+            live: Live::default(),
         }))
-    }
-
-    /// What the agent writes in a session right now, and everything that happens after that.
-    pub fn watch(&self, session: Uuid) -> (Update, broadcast::Receiver<Update>) {
-        let mut live = lock(&self.0.live);
-        let live = live.entry(session).or_default();
-        (live.writing(), live.pages.subscribe())
-    }
-
-    /// Leaves everyone who follows a session. Delete it first.
-    pub fn forget(&self, session: Uuid) {
-        lock(&self.0.live).remove(&session);
     }
 
     /// What has to stay out of a person's sessions.
@@ -282,11 +204,9 @@ impl Agents {
         })
     }
 
-    /// Shows new entries on open pages. Save them first.
-    pub fn tell(&self, session: Uuid, added: impl IntoIterator<Item = Update>) {
-        for update in added {
-            self.0.tell(session, update);
-        }
+    /// What happens in all sessions right now.
+    pub fn live(&self) -> &Live {
+        &self.0.live
     }
 
     /// Compares the workspace of a session with how it started, or says why it can't.
@@ -496,13 +416,13 @@ impl Inner {
         let mut entry = Value::Object(entry);
         // A key can be split between their parts, so these are cleaned as a whole.
         if number.is_none() && (entry["type"] == "writing" || entry["type"] == "more") {
-            self.write(session, &entry, keys);
+            self.live.write(session, &entry, keys);
             return Ok(());
         }
         keys.clean(&mut entry);
         let added = match (number, entry["type"].as_str().unwrap_or_default()) {
             (Some(number), _) => {
-                let added = self.store(session, number, entry).await?;
+                let added = history::store(&self.pool, session, number, entry).await?;
                 let waits_for = lock(&followed.stopped).get(&session).copied();
                 if waits_for.is_some_and(|last| number >= last) {
                     followed.more.notify_one();
@@ -517,7 +437,9 @@ impl Inner {
                     .await?;
                 Vec::new()
             }
-            (None, "asks" | "settled" | "asking") => self.question(session, entry).await?,
+            (None, "asks" | "settled" | "asking") => {
+                history::question(&self.pool, session, entry).await?
+            }
             (None, "synced") => {
                 sqlx::query("UPDATE sessions SET behind = false WHERE id = $1 AND behind")
                     .bind(session)
@@ -538,172 +460,13 @@ impl Inner {
                 Vec::new()
             }
             (None, "lost") => {
-                self.lose(session).await?;
+                history::lose(&self.pool, session).await?;
                 Vec::new()
             }
             _ => Vec::new(),
         };
-        for update in added {
-            self.tell(session, update);
-        }
+        self.live.tell(session, added);
         Ok(())
-    }
-
-    fn tell(&self, session: Uuid, update: Update) {
-        let mut all = lock(&self.live);
-        let Some(live) = all.get_mut(&session) else {
-            return;
-        };
-        // What was written until now is an entry by itself, or will never be finished.
-        match update.entry["type"].as_str() {
-            Some("text" | "thinking") => live.texts.retain(|text| update.entry["id"] != text.id),
-            Some("started" | "ended") => live.texts.clear(),
-            _ => {}
-        }
-        if live.pages.send(update).is_err() && live.texts.is_empty() {
-            all.remove(&session);
-        }
-    }
-
-    /// Keeps what an agent is writing, for pages that open before it is finished.
-    fn write(&self, session: Uuid, entry: &Value, keys: &Keys) {
-        let text =
-            |value: &Value, field: &str| value[field].as_str().unwrap_or_default().to_owned();
-        let mut all = lock(&self.live);
-        let update = if entry["type"] == "writing" {
-            let live = all.entry(session).or_default();
-            let texts = entry["texts"].as_array().into_iter().flatten();
-            let texts = texts.take(MOST_TEXTS).map(|one| {
-                let id = text(one, "id").chars().take(LONGEST_ID).collect::<String>();
-                let mut new = Text::new(keys.remove(&id));
-                new.add(&text(one, "text"), keys);
-                new
-            });
-            live.texts = texts.collect();
-            live.writing()
-        } else {
-            // It may have been finished just now.
-            let id = text(entry, "id");
-            let Some(live) = all.get_mut(&session) else {
-                return;
-            };
-            let Some(found) = live.texts.iter_mut().find(|text| text.id == id) else {
-                return;
-            };
-            let more = found.add(&text(entry, "text"), keys);
-            if more.is_empty() {
-                return;
-            }
-            Update {
-                number: None,
-                entry: json!({ "type": "more", "id": id, "text": more }),
-            }
-        };
-        if let Some(live) = all.get(&session)
-            && live.pages.send(update).is_err()
-            && live.texts.is_empty()
-        {
-            all.remove(&session);
-        }
-    }
-
-    /// Keeps what an agent asks, and what became of it. A daemon that restarted doesn't
-    /// know its questions any more, so nobody can answer them.
-    async fn question(&self, session: Uuid, entry: Value) -> sqlx::Result<Vec<Update>> {
-        let mut change = self.pool.begin().await?;
-        if !lock_session(&mut change, session).await? {
-            return Ok(Vec::new());
-        }
-        let id = entry["id"].as_str().unwrap_or_default().to_owned();
-        let mut added = Vec::new();
-        match entry["type"].as_str() {
-            Some("asks") if !id.is_empty() && id.len() <= LONGEST_ID => {
-                let new = sqlx::query(
-                    "INSERT INTO session_questions (session_id, id) VALUES ($1, $2)
-                     ON CONFLICT DO NOTHING",
-                )
-                .bind(session)
-                .bind(&id)
-                .execute(&mut *change)
-                .await?;
-                if new.rows_affected() == 1 {
-                    added.extend(add_entry(&mut change, session, None, entry).await?);
-                }
-            }
-            Some("settled") => {
-                let open =
-                    sqlx::query("DELETE FROM session_questions WHERE session_id = $1 AND id = $2")
-                        .bind(session)
-                        .bind(&id)
-                        .execute(&mut *change)
-                        .await?;
-                if open.rows_affected() == 1 {
-                    added.extend(add_entry(&mut change, session, None, entry).await?);
-                }
-            }
-            Some("asking") => {
-                let ids = entry["ids"].as_array().into_iter().flatten();
-                let ids: Vec<&str> = ids.filter_map(Value::as_str).collect();
-                let gone: Vec<String> = sqlx::query_scalar(
-                    "DELETE FROM session_questions WHERE session_id = $1 AND NOT id = ANY($2)
-                     RETURNING id",
-                )
-                .bind(session)
-                .bind(ids)
-                .fetch_all(&mut *change)
-                .await?;
-                for id in gone {
-                    let entry = json!({ "type": "settled", "id": id, "answer": "none" });
-                    added.extend(add_entry(&mut change, session, None, entry).await?);
-                }
-            }
-            _ => {}
-        }
-        change.commit().await?;
-        Ok(added)
-    }
-
-    /// Returns it if it was new.
-    async fn store(&self, session: Uuid, source: i64, entry: Value) -> sqlx::Result<Vec<Update>> {
-        let text = |field: &str| entry[field].as_str().unwrap_or_default();
-        let mut change = self.pool.begin().await?;
-        let kind = text("type");
-        let title = (kind == "title").then(|| text("title").chars().take(LONGEST_TITLE));
-        let working = match kind {
-            "started" => Some(true),
-            "ended" => Some(false),
-            _ => None,
-        };
-        let exists = sqlx::query(
-            "UPDATE sessions SET active_at = now(), working = coalesce($2, working),
-                 title = coalesce($3, title)
-             WHERE id = $1",
-        )
-        .bind(session)
-        .bind(working)
-        .bind(title.map(String::from_iter))
-        .execute(&mut *change)
-        .await?;
-        if exists.rows_affected() == 0 {
-            return Ok(Vec::new());
-        }
-        if kind == "prompt" {
-            sqlx::query("DELETE FROM session_prompts WHERE id = $1 AND session_id = $2")
-                .bind(text("id"))
-                .bind(session)
-                .execute(&mut *change)
-                .await?;
-            // The agent has something new to do, unless this is from before it had to stop.
-            sqlx::query(
-                "UPDATE sessions SET stopped_because = NULL WHERE id = $1 AND NOT stopping",
-            )
-            .bind(session)
-            .execute(&mut *change)
-            .await?;
-        }
-        let added = add_entry(&mut change, session, Some(source), entry).await?;
-        change.commit().await?;
-        Ok(added.into_iter().collect())
     }
 
     /// Stops agents that shouldn't go on. Comes before anything newer is delivered, so doing
@@ -782,9 +545,7 @@ impl Inner {
                 lock_session(&mut change, one.id).await?;
                 let dropped = drop_prompts(&mut change, one.id, &missing, keys).await?;
                 change.commit().await?;
-                for update in dropped {
-                    self.tell(one.id, update);
-                }
+                self.live.tell(one.id, dropped);
                 lock(&followed.stopped).insert(one.id, last);
                 last
             }
@@ -906,7 +667,7 @@ impl Inner {
             let path = format!("sessions/{}/prompts", prompt.session_id);
             match self.ask(agent, &path, &body).await?.status() {
                 StatusCode::NO_CONTENT => {}
-                StatusCode::GONE => self.lose(prompt.session_id).await?,
+                StatusCode::GONE => history::lose(&self.pool, prompt.session_id).await?,
                 status => {
                     // It says this while it ends what was interrupted before, or copies the
                     // workspace of a new session.
@@ -919,23 +680,6 @@ impl Inner {
             }
         }
         Ok(())
-    }
-
-    /// Ends a session whose files on the host are gone. If the agent was working, nobody
-    /// can know what else it did, so that stays as it is.
-    async fn lose(&self, session: Uuid) -> sqlx::Result<()> {
-        let mut change = self.pool.begin().await?;
-        for query in [
-            "UPDATE sessions SET lost = true WHERE id = $1",
-            "DELETE FROM session_prompts WHERE session_id = $1",
-            "DELETE FROM session_questions WHERE session_id = $1",
-        ] {
-            sqlx::query(query)
-                .bind(session)
-                .execute(&mut *change)
-                .await?;
-        }
-        change.commit().await
     }
 
     /// Gives the daemon exactly the keys that its active sessions use, if that changed. One
@@ -1023,69 +767,6 @@ impl Inner {
 async fn read(answer: Response<Incoming>, most: usize) -> anyhow::Result<Bytes> {
     let body = Limited::new(answer.into_body(), most).collect().await;
     Ok(body.map_err(anyhow::Error::from_boxed)?.to_bytes())
-}
-
-/// Entries get their numbers one after the other while this is locked. Returns whether the
-/// session still exists.
-pub async fn lock_session(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
-    let found = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE")
-        .bind(session)
-        .fetch_optional(change)
-        .await?;
-    Ok(found.is_some())
-}
-
-/// Saves an entry of a session that is locked, unless it has this one already. Show it
-/// on open pages afterward.
-async fn add_entry(
-    change: &mut PgConnection,
-    session: Uuid,
-    source: Option<i64>,
-    entry: Value,
-) -> sqlx::Result<Option<Update>> {
-    let number: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO session_entries (session_id, number, source, entry)
-         SELECT $1, coalesce(max(number), 0) + 1, $2, $3 FROM session_entries
-         WHERE session_id = $1
-         ON CONFLICT (session_id, source) DO NOTHING RETURNING number",
-    )
-    .bind(session)
-    .bind(source)
-    .bind(&entry)
-    .fetch_optional(change)
-    .await?;
-    Ok(number.map(|number| Update {
-        number: Some(number),
-        entry,
-    }))
-}
-
-/// Takes back prompts of a session that is locked, but keeps showing them.
-pub async fn drop_prompts(
-    change: &mut PgConnection,
-    session: Uuid,
-    ids: &[String],
-    keys: &Keys,
-) -> sqlx::Result<Vec<Update>> {
-    let mut dropped: Vec<(String, String)> = sqlx::query_as(
-        "DELETE FROM session_prompts WHERE session_id = $1 AND id = ANY($2) RETURNING id, text",
-    )
-    .bind(session)
-    .bind(ids)
-    .fetch_all(&mut *change)
-    .await?;
-    // They sort by time.
-    dropped.sort();
-    let mut added = Vec::new();
-    for (id, text) in dropped {
-        for entry in [
-            json!({ "type": "prompt", "id": id, "text": keys.remove(&text) }),
-            json!({ "type": "dropped", "id": id }),
-        ] {
-            added.extend(add_entry(change, session, None, entry).await?);
-        }
-    }
-    Ok(added)
 }
 
 /// Reads an answer line by line. Loses nothing if interrupted.
