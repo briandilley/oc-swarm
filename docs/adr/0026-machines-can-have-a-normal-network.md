@@ -59,9 +59,17 @@ mistake there opens nothing.
 
 The worker treats every request as hostile. It refuses the host's own addresses
 (`127.0.0.0/8` and `0.0.0.0/8`), those of rented servers for their credentials
-(`169.254.0.0/16` and a few others), multicast and broadcast, and the sandboxes that Docker
-runs next to it. A virtual machine can have 256 connections at the same time, and more wait
-for their turn. That also limits what the worker keeps in memory for it.
+(`169.254.0.0/16` and a few others), multicast and broadcast, and every container
+that Docker runs on the host. A virtual machine can have 256 connections at the same time, and
+more wait for their turn. That also limits what the worker keeps in memory for it.
+
+The worker connects from the host, which reaches every container by its address, also on ports
+that nobody published, such as the database of a media server. Docker keeps containers away
+from those, so virtual machines shouldn't get there either. The worker knows Docker's bridges
+by their names (`docker0`, `br-` and an ID, or our own), and asks Docker about bridges with
+other names. One that isn't Docker's, such as `br0`, is often the home network itself and stays
+within reach. So do the host's own addresses with the ports that containers publish there. If
+Docker doesn't say, the worker refuses.
 
 Names are looked up by the host's own name servers. Nothing listens for a sandbox, so
 nothing can connect to one.
@@ -102,6 +110,11 @@ have a normal network. It does nothing if a worker is back.
   IDs.
 - Existing images for virtual machines lack a driver. `swarm-worker prepare-image` has to run
   once more, and until then a machine with that image can only use the proxy.
+- The worker only recognizes Docker's bridges. A virtual machine can reach what other programs,
+  such as Podman or libvirt, run on bridges of their own.
+- A virtual machine's connection keeps its place while the other side takes nothing of what
+  was sent, even after its program has ended. The worker can't tell that from a slow one. At
+  worst, a sandbox runs out of its own places until it stops.
 - The worker sees where a virtual machine connects, but keeps no record. The list of blocked
   connections only exists with the proxy.
 - Whoever takes over a virtual machine completely can reach the same as project code in it.

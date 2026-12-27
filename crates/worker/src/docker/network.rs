@@ -20,7 +20,8 @@ use bollard::{
     },
     query_parameters::{
         CreateContainerOptions, CreateImageOptions, EventsOptions, InspectContainerOptions,
-        InspectNetworkOptions, ListContainersOptions, RemoveContainerOptions, RemoveImageOptions,
+        InspectNetworkOptions, ListContainersOptions, ListNetworksOptions, RemoveContainerOptions,
+        RemoveImageOptions,
     },
 };
 use futures_util::TryStreamExt;
@@ -37,10 +38,13 @@ use super::{HELPER, HOST, USER, confined, explain};
 use crate::backend::{Failure, NormalNetwork, Programs};
 
 /// How the host's names for these networks start.
-pub const BRIDGE_PREFIX: &str = "swarm";
+const BRIDGE_PREFIX: &str = "swarm";
 /// On the containers that only try something.
 const CHECK: &str = "swarm.check";
 const BRIDGE: &str = "com.docker.network.bridge.name";
+/// Docker's names for the bridges of networks that don't choose one, before the network's ID.
+const OTHER_BRIDGE_PREFIX: &str = "br-";
+const SHORT_ID: usize = 12;
 const CONNECTED: &str = "com.docker.network.bridge.enable_icc";
 /// Where the two containers answer.
 const PORT: u16 = 3129;
@@ -332,6 +336,41 @@ pub async fn disconnect(api: &Api, container: &str, also_empty: bool) -> Result<
     Ok(())
 }
 
+/// Whether Docker names its bridges like this. Others, such as `br0` or `br-lan`, are often the
+/// home network itself.
+fn is_dockers_name(bridge: &str) -> bool {
+    let is_id = |id: &str| id.len() == SHORT_ID && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    ["docker0", "docker_gwbridge"].contains(&bridge)
+        || bridge.starts_with(BRIDGE_PREFIX)
+        || bridge.strip_prefix(OTHER_BRIDGE_PREFIX).is_some_and(is_id)
+}
+
+/// Whether one of these bridges belongs to Docker, whoever made its network. Only has to ask
+/// Docker about those with a name of their own.
+pub async fn any_is_dockers(bridges: &[String]) -> Result<bool, Failure> {
+    if bridges.iter().any(|bridge| is_dockers_name(bridge)) {
+        return Ok(true);
+    }
+    if bridges.is_empty() {
+        return Ok(false);
+    }
+    let api = match Api::connect_with_defaults() {
+        // This computer has no Docker.
+        Err(Error::SocketNotFoundError(_)) => return Ok(false),
+        api => api.map_err(explain)?,
+    };
+    let networks = timeout(
+        super::ANSWER_TIMEOUT,
+        api.list_networks(None::<ListNetworksOptions>),
+    );
+    let networks = networks
+        .await
+        .map_err(|_| anyhow!("Docker isn't answering"))?;
+    let names = networks.map_err(explain)?.into_iter();
+    let mut names = names.filter_map(|network| network.options?.remove(BRIDGE));
+    Ok(names.any(|name| bridges.contains(&name)))
+}
+
 /// Two containers with nothing but our helper in them, and as confined as sandboxes.
 struct Check<'a> {
     api: &'a Api,
@@ -565,4 +604,31 @@ fn credentials() -> Option<String> {
 #[cfg(not(debug_assertions))]
 fn credentials() -> Option<String> {
     Some("169.254.169.254:80".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dockers_bridges_differ_from_the_home_network() {
+        for name in [
+            "docker0",
+            "docker_gwbridge",
+            "br-0123456789ab",
+            "swarm5b3975651c",
+        ] {
+            assert!(is_dockers_name(name), "{name}");
+        }
+        for name in [
+            "br0",
+            "vmbr0",
+            "virbr0",
+            "br-lan",
+            "br-0123456789xy",
+            "eth0",
+        ] {
+            assert!(!is_dockers_name(name), "{name}");
+        }
+    }
 }

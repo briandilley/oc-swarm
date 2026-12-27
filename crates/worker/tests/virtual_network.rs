@@ -367,6 +367,82 @@ async fn everyday_tools_need_no_settings_in_virtual_machines() {
     tools::work(&helper).await;
 }
 
+/// A container with the normal network can't reach them either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn containers_of_others_stay_out_of_reach() {
+    let place = Place::new(Outside::new(4096));
+    let (_, helper) = place.sandbox().await;
+    let name = format!("swarm-test-{}", uuid::Uuid::new_v4());
+    let named = format!(
+        "com.docker.network.bridge.name=own{}",
+        &name[name.len() - 8..]
+    );
+    let networks = [
+        (format!("{name}-usual"), vec![]),
+        (format!("{name}-named"), vec!["-o", named.as_str()]),
+    ];
+    let mut others = Others(Vec::new());
+    for (network, options) in &networks {
+        docker(&[&["network", "create"], &options[..], &[network]].concat());
+        others.0.push(["network", "rm", network].map(String::from));
+    }
+    let gateway = "{{range .IPAM.Config}}{{.Gateway}}{{end}}";
+    let host = docker(&["network", "inspect", "-f", gateway, "bridge"]);
+    let published = format!("{host}::80");
+    for network in ["bridge", &networks[0].0, &networks[1].0] {
+        let container = format!("{name}-in-{}", others.0.len());
+        let serve = "while true; do echo reached | nc -l -p 80; done";
+        let run = [
+            "run",
+            "-d",
+            "--init",
+            "--name",
+            &container,
+            "--network",
+            network,
+        ];
+        // Only the first one publishes something, on another port.
+        let publish = ["-p", published.as_str()];
+        let publish = &publish[..if network == "bridge" { 2 } else { 0 }];
+        docker(&[&run[..], publish, &["alpine:3.20", "sh", "-c", serve]].concat());
+        others.0.push(["rm", "-f", &container].map(String::from));
+        let format = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+        let address = docker(&["inspect", "-f", format, &container]);
+        // The host does reach it, so a refusal means something.
+        let mut tries = 0;
+        while TcpStream::connect((address.as_str(), 80)).await.is_err() {
+            tries += 1;
+            assert!(tries < 100, "nothing listens in {network}");
+            sleep(Duration::from_millis(100)).await;
+        }
+        let ask = |to: &str| format!("nc -w 3 {} < /dev/null 2>&1", to.replace(':', " "));
+        let direct = helper.shell(&ask(&format!("{address}:80"))).await.0;
+        assert!(!direct.contains("reached"), "{network}: {direct}");
+        if network == "bridge" {
+            let port = docker(&["port", &container, "80/tcp"]);
+            assert_eq!(helper.shell(&ask(&port)).await.0, "reached\n");
+        }
+    }
+}
+
+/// How to remove what a test made with Docker, in the order that it was made.
+struct Others(Vec<[String; 3]>);
+
+impl Drop for Others {
+    fn drop(&mut self) {
+        for remove in self.0.iter().rev() {
+            let _ = Command::new("docker").args(remove).output();
+        }
+    }
+}
+
+fn docker(arguments: &[&str]) -> String {
+    let done = Command::new("docker").args(arguments).output().unwrap();
+    assert!(done.status.success(), "{arguments:?}: {done:?}");
+    String::from_utf8(done.stdout).unwrap().trim().to_owned()
+}
+
 /// A sandbox can't keep the worker or its own agent from working by using the network a lot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]

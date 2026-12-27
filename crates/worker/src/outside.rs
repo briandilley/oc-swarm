@@ -3,10 +3,12 @@
 //! they may lead, whatever the virtual machine says, and makes the real connections.
 
 use std::{
+    ffi::OsStr,
     fs,
     future::pending,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -25,7 +27,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{docker::BRIDGE_PREFIX, network::is_same_network};
+use crate::{docker::any_is_dockers, network::is_same_network};
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Like Linux itself, which waits about this long for an answer.
@@ -61,10 +63,7 @@ impl Default for Places {
 impl Outside {
     /// All virtual machines together can have this many connections.
     pub fn new(connections: usize) -> Self {
-        let leads_to = |address| {
-            let allowed = may_reach(address) && !is_with_containers(address.into());
-            allowed.then_some(address)
-        };
+        let leads_to = |address| may_reach(address).then_some(address);
         Self::with_rules(connections, leads_to, name_servers)
     }
 
@@ -104,8 +103,12 @@ impl Outside {
         let to = if names {
             (self.name_servers)()
         } else {
-            let to = (self.leads_to)(address).filter(|_| port != 0);
-            to.map(|to| (to, port).into()).into_iter().collect()
+            match (self.leads_to)(address) {
+                Some(to) if port != 0 && !is_a_container(to.into()).await => {
+                    vec![(to, port).into()]
+                }
+                _ => Vec::new(),
+            }
         };
         if dial.datagrams {
             answer(&mut stream, !to.is_empty()).await?;
@@ -228,18 +231,42 @@ fn may_reach(address: Ipv4Addr) -> bool {
         || a >= 224)
 }
 
-/// Whether an address belongs to sandboxes that Docker runs here. It keeps those apart from
-/// each other, but not from the host, which is where this connects from.
-fn is_with_containers(address: IpAddr) -> bool {
+/// Whether an address belongs to a container on this computer, whoever runs it. Docker keeps
+/// its networks apart from each other, but not from the host. That is where this connects from,
+/// and it would also reach ports that nobody published.
+async fn is_a_container(address: IpAddr) -> bool {
     let Ok(networks) = Networks::new_with_refreshed_list() else {
         // Can't tell, so assume the worst.
         return true;
     };
-    let ours = networks
-        .iter()
-        .filter(|(name, _)| name.to_string_lossy().starts_with(BRIDGE_PREFIX));
-    ours.flat_map(|(_, network)| network.ip_networks())
-        .any(|network| is_same_network(address, network.addr, network.prefix))
+    let mut bridges = Vec::new();
+    for (name, network) in &networks {
+        for own in network.ip_networks() {
+            // This computer itself, with its services and published ports.
+            if own.addr == address {
+                return false;
+            }
+            if is_same_network(address, own.addr, own.prefix) && is_bridge(name) {
+                bridges.push(name.to_string_lossy().into_owned());
+            }
+        }
+    }
+    any_is_dockers(&bridges).await.unwrap_or_else(|failure| {
+        let problem = failure.describe();
+        tracing::warn!(
+            ?bridges,
+            problem,
+            "can't tell whether containers use this network"
+        );
+        true
+    })
+}
+
+fn is_bridge(network: &OsStr) -> bool {
+    Path::new("/sys/class/net")
+        .join(network)
+        .join("bridge")
+        .exists()
 }
 
 /// The ones that this computer's own programs ask.
