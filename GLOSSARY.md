@@ -91,7 +91,12 @@ _Avoid_: Host
 **Terminal**: A shell in a **User**'s own **Sandbox** that they use from a browser. It goes on while no page shows it, and ends with their **Sign-in**, or a day after they last used it.
 _Avoid_: Session, console
 
-**Effective network policy**: The outbound destinations a **Sandbox** may reach after applying both the **Machine** and **Environment** restrictions and mandatory platform isolation.
+**Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. They are still kept apart from each other.
+_Avoid_: Open network, bridge
+
+**Proxy**: What an **Administrator** can choose instead of the **Normal network**. **Sandboxes** then only reach approved sites or the public internet, never the **Host** or private networks.
+
+**Effective network policy**: The outbound destinations a **Sandbox** on a **Machine** with the **Proxy** may reach after applying both the **Machine** and **Environment** restrictions and mandatory platform isolation.
 
 **Disposable sandbox**: A **Sandbox** whose local state is discarded when it is torn down.
 

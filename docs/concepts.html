@@ -295,18 +295,20 @@
   </section>
   <section id="network" hidden>
     <h2>Which destinations can the sandbox reach?</h2>
-    <p>Try changing the Linux blade’s policy while keeping Riley’s saved environment the same. Each destination needs permission from both.</p>
+    <p>Try changing the Linux blade’s policy while keeping Riley’s saved environment the same. With the proxy, each destination needs permission from both.</p>
     <div class="paper machine">
       <div class="pair">
         <div class="box">
           <small>Administrator · Alex</small>
           <h3><label for="machinePolicy">Machine · Linux blade</label></h3>
           <select id="machinePolicy">
-            <option value="*">Public internet (default)</option>
-            <option value="GitHub">GitHub only</option>
-            <option value="npm">npm only</option>
-            <option value="GitHub,npm">GitHub and npm</option>
+            <option value="*">Through the proxy: public internet</option>
+            <option value="GitHub">Through the proxy: GitHub only</option>
+            <option value="npm">Through the proxy: npm only</option>
+            <option value="GitHub,npm">Through the proxy: GitHub and npm</option>
+            <option value="normal">Normal network</option>
           </select>
+          <p>Nothing can run on a new machine until Alex chooses.</p>
         </div>
         <div class="box blue">
           <small>Environment owner · Riley</small>
@@ -323,7 +325,7 @@
       <div class="result" aria-live="polite">
         <h3 id="networkResult"></h3>
         <p id="networkDetail"></p>
-        <p>The host, private networks, and other sandboxes stay blocked.</p>
+        <p id="networkAlways"></p>
       </div>
     </div>
   </section>
@@ -334,15 +336,18 @@
   function previewNetwork() {
     const machine = byId('machinePolicy').value;
     const environment = byId('environmentPolicy').value;
+    const normal = machine === 'normal';
     const open = machine === '*' && environment === '*';
     const allowed = ['GitHub','npm'].filter(service =>
       [machine, environment].every(rule => rule === '*' || rule.split(',').includes(service))
     );
-    const result = open ? 'Public internet' : allowed.length ? `Only ${allowed.join(' and ')}` : 'No outbound destinations';
-    const detail = open ? 'Warning: project code could upload files to any public server.'
+    const result = normal ? 'Normal network' : open ? 'Public internet' : allowed.length ? `Only ${allowed.join(' and ')}` : 'No outbound destinations';
+    const detail = normal ? 'Warning: project code could also reach other devices at home and services on the host. Riley’s list only counts with the proxy.'
+      : open ? 'Warning: project code could upload files to any public server.'
       : allowed.length ? 'All other public destinations are blocked.' : 'The approved lists have no destinations in common.';
     text('networkResult', result);
     text('networkDetail', detail);
+    text('networkAlways', normal ? 'Sandboxes are still kept apart from each other.' : 'The host, private networks, and other sandboxes stay blocked.');
     text('reviewNetwork', `${result}. ${detail}`);
   }
   byId('machinePolicy').onchange = byId('environmentPolicy').onchange = previewNetwork;

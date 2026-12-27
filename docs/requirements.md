@@ -77,17 +77,26 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 ### Sandbox network access
 
-- **Machine policy:** Administrators configure each machine in web settings. Default
-  to **Public internet**. Choose **Approved destinations** to restrict every
-  sandbox on that machine to the administrator's list. Until environments have
-  their own policy, new machines start with **Approved destinations** instead.
+- **Machine network:** Administrators choose for each machine in web settings how its
+  sandboxes connect. There is no default, and nothing can run there until they have chosen.
+  Files stay when they switch.
+  - **Normal network:** like any program on the host, so that most tools work without extra
+    settings. Project code can then also reach devices at home and services on the host.
+    Warn about that before it is chosen.
+  - **Through the proxy:** never to the host or private networks.
+- **Machine policy:** With the proxy, choose **Public internet** or **Approved destinations**,
+  which restricts every sandbox on that machine to the administrator's list. Until
+  environments have their own policy, it starts with **Approved destinations**.
 - **Environment policy:** Default to **Approved destinations**. Let the owner
   select services such as Git hosts and package registries from the approved
   catalog or switch to **Public internet** in the environment editor.
 - Allow outbound traffic only when **both** policies permit the destination.
   If both use lists, allow only their intersection. Disjoint lists allow no
   outbound destinations. A machine restriction never edits the saved environment.
-- Always isolate the host, private networks, and other sandboxes. Even when
+- Always keep sandboxes apart from each other and from agent daemons, with either network.
+  Never let a sandbox reach what only the host itself should reach, or say so where that
+  can't be prevented.
+- With the proxy, always isolate the host and private networks. Even when
   both policies allow the public internet, those protections still apply.
   Warn that unrestricted public access could let project code upload files
   to any public server.

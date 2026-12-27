@@ -125,6 +125,41 @@ flowchart TB
   and creates a new one, all in one change. A session that started since the page showed the
   list makes the server refuse, so that nobody loses work they weren't shown.
 
+## How sandboxes connect
+
+An administrator chooses the network of each machine, and nothing runs there before that.
+[ADR 0026](adr/0026-machines-can-have-a-normal-network.md) says why it works like this.
+
+```mermaid
+flowchart LR
+  subgraph proxied["Through the proxy"]
+    p1["Alex's sandbox"] -->|asks its helper| w1["worker: checks the site"]
+  end
+  subgraph containers["Normal network, containers"]
+    c1["Alex's sandbox"] --> d["Docker's network,<br/>which keeps them apart"]
+  end
+  subgraph machines["Normal network, virtual machines"]
+    v1["Riley's sandbox"] -->|asks its helper| w2["worker: refuses containers and<br/>what belongs to the host alone"]
+  end
+  w1 --> sites["Approved sites or<br/>the public internet"]
+  d --> all["The internet, the home network<br/>and services on the host"]
+  w2 --> all
+```
+
+- Agent daemons always use the proxy, whatever their owner's machine has.
+- Every start sets the network anew. The worker compares what each sandbox has with what its
+  machine should have. If it has to lose the normal network, the worker stops it at once and
+  starts it again. If it could get it, that waits for its next start.
+- The worker reports what each sandbox really has, and the pages only show that.
+- Before a host offers the normal network for containers, its worker tries with two of its own
+  whether Docker keeps them apart. It tries again when Docker restarts or changes its settings,
+  and every hour while a sandbox has this network.
+- In a virtual machine, our helper takes what programs send, and opens a stream to the worker
+  for each connection. The worker makes the real one and trusts nothing that arrives.
+  It refuses addresses of containers on the host, which Docker keeps from other containers too.
+- If a worker is gone, a small process stops its containers with the normal network after the
+  outage limit. Virtual machines end with their worker.
+
 ## How files travel
 
 ```mermaid
@@ -258,8 +293,8 @@ them. Only the host's administrator could read that.
    addresses without a password work, and not those of private networks. For a private repository
    at GitHub, the sandbox [asks for a login](#how-git-gets-a-login). One without the connection
    gets a login that can only read this repository, which ends once Git has.
-2. Once the sandbox runs, the server runs Git in there, through the same proxy and network
-   rules as everything else. Prompts wait meanwhile.
+2. Once the sandbox runs, the server runs Git in there, with the same network as everything
+   else in it. Prompts wait meanwhile.
 3. Only the server decides whether it is done. If the connection to the host or the server
    itself is lost, the next try empties the session's folder and starts over, up to five times.
    It only ends what the last try for the same session left.

@@ -226,6 +226,11 @@ says how to recognize the server, and the host never connects to another one. `r
 host connected and opens no ports. If you use a certificate from your own authority, add
 `--ca-file` to `join` instead.
 
+To keep the worker running, have a service manager start it with the computer, and again
+whenever it ends, for whatever reason. For systemd, that is `Restart=always`. Containers go on
+without a worker, so nobody can stop them from the server's pages until one is back. Those with
+the normal network stop by themselves after the host's outage limit.
+
 The host also needs Docker for running sandboxes, and an image with the tools that agents
 use. This makes one on the host with Git and GitHub's `gh`. Add what your projects need:
 
@@ -242,13 +247,42 @@ END
 Run this again to update the tools. Sandboxes keep the image they started with until someone
 resets them.
 
-Add a machine to the host, choose who can use it, and set up its sandboxes with the image
-`swarm-tools`. Any other image works too, such as `debian:stable`, but sessions can only start
-from a repository if it has Git and `ca-certificates`.
+Add a machine to the host, choose who can use it and how its sandboxes connect, and set up its
+sandboxes with the image `swarm-tools`. Any other image works too, such as `debian:stable`, but
+sessions can only start from a repository if it has Git and `ca-certificates`.
 
-People can then set up a sandbox of their own on it. Each one has none of the host's files and
-can only connect to approved sites, which start with common Git hosts and package
-registries. Change them on the machine's settings page.
+People can then set up a sandbox of their own on it. Each one has none of the host's files.
+
+### Choose how sandboxes connect
+
+Nothing can run on a new machine until you choose this on its settings page:
+
+- **Normal network:** most things work without extra settings, such as Git over SSH, databases
+  and package managers. Project code can then also reach other devices at home, such as your
+  router and network drives, and services on the host. Choose this only for people and projects
+  you trust.
+- **Through the proxy:** only to sites you approve or the public internet, never to your home
+  network or the host. The list starts with common Git hosts and package registries. Some
+  tools need extra settings to use a proxy, and some can't.
+
+Sandboxes are kept apart from each other either way, and so are the containers that hold
+people's logins. You can switch at any time, and files stay. Switching to the proxy restarts
+running sandboxes at once. Switching to the normal network waits until each is stopped and
+started.
+
+Some things to know about the normal network:
+
+- It only has IPv4. In virtual machines, `ping` doesn't work.
+- Other containers on the host are only within reach through the ports they publish.
+- Services that listen only on the host's `127.0.0.1` stay out of reach. With Docker Desktop
+  they don't, and the page then says so.
+- On a rented server, containers could get the server's own credentials from
+  `169.254.169.254`. The page warns if something answers there. Use virtual machines or the
+  proxy on such a host.
+- If Docker on the host doesn't keep containers apart, they can't have this network, and the
+  page says what to change.
+- Images for virtual machines from an older version only work with the proxy. Run
+  `swarm-worker prepare-image` once more.
 
 ### Use virtual machines
 
@@ -275,7 +309,7 @@ That takes a moment, or up to ten minutes with a slow disk. If a service manager
 worker, let it wait that long. For systemd, that is `TimeoutStopSec=11min`.
 
 If project code broke out of a virtual machine and took over QEMU, the worker still keeps it
-away from the network, from Docker and from other programs. To keep it away from files too,
+away from the host's network, from Docker and from other programs. To keep it away from files too,
 the host needs Linux 5.13 or newer with Landlock, or has to allow user namespaces. Most do.
 If yours has neither, the machine's settings page says so.
 
@@ -333,9 +367,9 @@ care where you keep such a download.
 To work on existing code, enter the address of a Git repository, and a branch if
 you don't want its usual one. The sandbox clones it before the agent starts, so the
 machine's image needs Git and `ca-certificates`. The one from [Add a host](#add-a-host) has
-both, and `debian:stable` has neither. The Git host also has to be among the sites that the
-machine's sandboxes can connect to. If cloning fails, the session's page says why and lets you
-try again.
+both, and `debian:stable` has neither. If the machine uses the proxy, the Git host also has to
+be among its approved sites. If cloning fails, the session's page says why and lets you try
+again.
 
 The clone has the last 50 commits. An agent that needs more can run
 `git fetch --unshallow`. Submodules and files in Git LFS aren't downloaded.
