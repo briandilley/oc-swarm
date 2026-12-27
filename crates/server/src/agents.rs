@@ -926,21 +926,22 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         let all = destinations.entry(agent).or_default();
         all.push(service.destination()?);
     }
-    // Also while signed out, because signing in needs them too.
-    let plans: HashSet<Uuid> = sqlx::query_scalar(
-        "SELECT a.id FROM ai_connections c JOIN agents a ON a.id = agent_id
-             JOIN hosts h ON h.id = host_id
-         WHERE host_id = $1 AND claude_plans",
+    // Signing in and out needs them too. To sign out, what is there already is enough.
+    let plans: Vec<(Uuid, bool, i64)> = sqlx::query_as(
+        "SELECT agent_id, NOT signing_out, CASE WHEN signing_in
+             THEN (extract(epoch FROM signing_in_until) * 1000)::bigint ELSE 0 END
+         FROM usable_plans WHERE host_id = $1 AND (login OR signing_in OR signing_out)",
     )
     .bind(host)
     .fetch_all(pool)
-    .await?
-    .into_iter()
-    .collect();
-    for agent in &plans {
+    .await?;
+    let mut claude = HashMap::new();
+    for (agent, needs_program, asked) in &plans {
+        claude.insert(*agent, (*needs_program, *asked));
         let all = destinations.entry(*agent).or_default();
         all.extend(claude::DESTINATIONS.map(String::from));
     }
+    let claude = |agent: Uuid| claude.get(&agent).copied().unwrap_or_default();
     let describe = |row: Row| v1::Sandbox {
         id: row.id.to_string(),
         owner_id: row.owner_id.to_string(),
@@ -959,7 +960,8 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         memory_mb: row.memory_mb.unsigned_abs(),
         agent: Some(v1::Agent {
             destinations: destinations.remove(&row.id).unwrap_or_default(),
-            claude: plans.contains(&row.id),
+            claude: claude(row.id).0,
+            claude_asked: claude(row.id).1,
         }),
     };
     let mut describe = describe;

@@ -856,22 +856,12 @@ test("Riley disconnects an AI connection while agents use it", async () => {
 
 test("Riley uses their own Claude plan", async () => {
   test.setTimeout(240_000)
-  const settings = alex.getByRole("region", { name: "AI services" })
   await go(alex, "Hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
   await expect(alex.getByText("Online")).toBeVisible({ timeout: 60_000 })
-  await expect(settings).toContainText("Claude plans are off")
-  await choose(settings, "Allow")
-  await expect(dialog(alex)).toContainText("you may need Anthropic's approval first")
-  await expect(dialog(alex)).toContainText("Everything that an agent reads for its work goes to Anthropic")
-  await alex.waitForTimeout(300)
-  await alex.screenshot({ path: "test-results/claude-plans-allow.png" })
-  await dialog(alex).getByRole("button", { name: "Allow" }).click()
-  await expect(settings).toContainText("Claude plans are allowed")
-  await expect(settings.getByRole("alert")).toHaveCount(0, { timeout: 60_000 })
-  await settings.scrollIntoViewIfNeeded()
-  await alex.waitForTimeout(300)
-  await alex.screenshot({ path: "test-results/claude-plans-host.png" })
+  // Administrators don't decide about it.
+  await expect(alex.getByRole("region", { name: "Settings" })).toBeVisible()
+  await expect(alex.getByText("Claude")).toHaveCount(0)
 
   const ask = async (method: "get" | "post" | "delete", path: string, data?: object) => {
     const answer = await riley.request[method](`/api${path}`, { data, headers: { "sec-fetch-site": "same-origin" } })
@@ -885,11 +875,17 @@ test("Riley uses their own Claude plan", async () => {
   // Signing in has no page yet.
   const machines: { id: string; name: string }[] = await ask("get", "/machines")
   const machineId = machines.find(({ name }) => name === "Linux containers")?.id
+  let arrive = () => {}
+  swarm.download = new Promise((resolve) => (arrive = resolve))
   await ask("post", "/claude-plans", { machineId })
-  const people: { id: string; username: string }[] = await (await alex.request.get("/api/people")).json()
-  await swarm.claude(people.find(({ username }) => username === "riley")!.id, "login")
   await riley.goto("/ai")
   const plan = riley.getByRole("region", { name: "Your Claude plan" })
+  await expect(plan).toContainText(/ [45]\d% has arrived/, { timeout: 60_000 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-plan-download.png" })
+  arrive()
+  const people: { id: string; username: string }[] = await (await alex.request.get("/api/people")).json()
+  await swarm.claude(people.find(({ username }) => username === "riley")!.id, "login")
   await expect(plan.getByText("Signed in", { exact: true })).toBeVisible({ timeout: 60_000 })
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/claude-plan.png" })
@@ -928,12 +924,6 @@ test("Riley uses their own Claude plan", async () => {
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/claude-plan-ended.png" })
 
-  await press(alex, "Turn off")
-  await expect(dialog(alex)).toContainText("Agents that use one stop")
-  await dialog(alex).getByRole("button", { name: "Turn off" }).click()
-  await expect(alert.last()).toContainText("Claude plans are turned off on this machine", { timeout: 30_000 })
-  await riley.waitForTimeout(300)
-  await riley.screenshot({ path: "test-results/claude-plan-off.png" })
   await another.getByRole("combobox", { name: "AI connection" }).click()
   await expect(riley.getByRole("option", { name: "Your Claude plan" })).toHaveCount(0)
   await riley.getByRole("option", { name: "Work" }).click()
@@ -944,7 +934,7 @@ test("Riley uses their own Claude plan", async () => {
   await expect(replies.last()).toHaveText("Now with Work", { timeout: 60_000 })
 
   await riley.goto("/ai")
-  await expect(plan).toContainText("Claude plans are turned off on this machine")
+  await expect(plan).toContainText("Your Claude login on this machine has ended")
   await choose(plan, "Sign out of Claude on Linux containers")
   await expect(dialog(riley)).toContainText("This also deletes your login")
   await dialog(riley).getByRole("button", { name: "Sign out" }).click()

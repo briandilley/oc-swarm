@@ -565,11 +565,6 @@ impl Sandboxes {
             .bind(host)
             .fetch_optional(&self.pool)
             .await?;
-        let claude: Option<bool> =
-            sqlx::query_scalar("SELECT claude_plans FROM hosts WHERE id = $1")
-                .bind(host)
-                .fetch_optional(&self.pool)
-                .await?;
         let machine = |machine: Machine| v1::Machine {
             id: machine.id.to_string(),
             network: Some(v1::Network {
@@ -582,7 +577,6 @@ impl Sandboxes {
             sandboxes: rows.into_iter().map(describe).chain(agents).collect(),
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
-            claude: claude.unwrap_or_default(),
         })
     }
 

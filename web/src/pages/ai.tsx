@@ -45,7 +45,7 @@ export function AiConnections() {
       {plans.data && plans.data.length > 0 && (
         <Section
           title="Your Claude plan"
-          about="Where you signed in to Claude Code with your own plan. Your login stays on that computer, and only your agents there can use it."
+          about="Where you use Claude Code with your own plan. Your login stays on that computer, and only your agents there can use it."
         >
           <List head={["Machines", "Status", ""]} minWidth={480}>
             {plans.data.map((plan) => (
@@ -63,11 +63,13 @@ function Plan({ plan }: { plan: ClaudePlan }) {
   const signOut = useChange(() => request("DELETE", `/claude-plans/${plan.id}`))
   const [label, color] = plan.signingOut
     ? ["Signing out", "gray"]
-    : plan.problem
-      ? ["Can't be used", "yellow"]
-      : plan.limitedUntil
-        ? ["Limit reached", "yellow"]
-        : ["Signed in", "green"]
+    : plan.preparing !== null
+      ? ["Getting ready", "blue"]
+      : plan.problem
+        ? ["Can't be used", "yellow"]
+        : plan.limitedUntil
+          ? ["Limit reached", "yellow"]
+          : ["Signed in", "green"]
   return (
     <Table.Tr>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{where || "None that you can use"}</Table.Td>
@@ -78,6 +80,12 @@ function Plan({ plan }: { plan: ClaudePlan }) {
         <Text size="sm" mt={4}>
           {plan.signingOut ? (
             "Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that."
+          ) : plan.preparing !== null ? (
+            plan.preparing < 100 ? (
+              `Claude Code is on its way to that computer, which takes a few minutes. ${plan.preparing}% has arrived.`
+            ) : (
+              "Claude Code has arrived and starts now."
+            )
           ) : plan.problem ? (
             plan.problem
           ) : plan.limitedUntil ? (

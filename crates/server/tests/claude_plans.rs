@@ -4,12 +4,23 @@
 
 mod support;
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    convert::Infallible,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
-use axum::{Json, Router, extract::State, response::IntoResponse, routing::get, routing::post};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::State,
+    http::header,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{StreamExt, stream::iter};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,6 +31,7 @@ use support::{
 use tokio::{
     net::TcpListener,
     process::Command,
+    sync::watch,
     task::JoinSet,
     time::{Duration, sleep, timeout},
 };
@@ -47,26 +59,57 @@ async fn answer(Json(question): Json<Value>) -> impl IntoResponse {
     ([("content-type", "text/event-stream")], body)
 }
 
-async fn program(State(fetched): State<Arc<AtomicUsize>>) -> &'static str {
-    fetched.fetch_add(1, Ordering::Relaxed);
-    CLAUDE
+/// Where hosts get Claude Code.
+#[derive(Default)]
+struct Download {
+    /// How often one of them asked for it.
+    fetched: AtomicUsize,
+    broken: AtomicBool,
+    /// Only half of it arrives until this is over.
+    held: watch::Sender<bool>,
 }
 
-/// Riley's machine, on a host where Claude plans aren't allowed yet.
+impl Download {
+    fn count(&self) -> usize {
+        self.fetched.load(Ordering::Relaxed)
+    }
+}
+
+async fn program(State(download): State<Arc<Download>>) -> Response {
+    download.fetched.fetch_add(1, Ordering::Relaxed);
+    if download.broken.load(Ordering::Relaxed) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let (start, end) = CLAUDE.as_bytes().split_at(CLAUDE.len() / 2);
+    let parts = iter([(false, start), (true, end)]).then(move |(waits, part)| {
+        let mut held = download.held.subscribe();
+        async move {
+            if waits {
+                let _ = held.wait_for(|held| !held).await;
+            }
+            Ok::<_, Infallible>(part)
+        }
+    });
+    let length = [(header::CONTENT_LENGTH, CLAUDE.len())];
+    (length, Body::from_stream(parts)).into_response()
+}
+
+/// Riley's machine, on a host that doesn't have Claude Code yet.
 struct Place {
     home: Home,
-    /// How often its host downloaded Claude Code.
-    fetched: Arc<AtomicUsize>,
+    download: Arc<Download>,
+    /// Whose daemon this looks at.
+    riley: String,
     _service: JoinSet<()>,
 }
 
 impl Place {
     async fn new() -> Self {
-        let fetched = Arc::new(AtomicUsize::new(0));
+        let download = Arc::<Download>::default();
         let app = Router::new()
             .route("/v1/chat/completions", post(answer))
             .route("/claude", get(program))
-            .with_state(fetched.clone());
+            .with_state(download.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mut service = JoinSet::new();
@@ -90,9 +133,11 @@ impl Place {
         ];
         let home = Home::with(&settings).await;
         home.use_image("alpine:3.20").await;
+        let riley = person(&home.alex, "riley").await;
         Self {
             home,
-            fetched,
+            download,
+            riley: id(&riley).into(),
             _service: service,
         }
     }
@@ -100,29 +145,23 @@ impl Place {
     /// With Riley signed in.
     async fn signed_in() -> (Self, String) {
         let place = Self::new().await;
-        place.allow(true).await;
         let plan = place.sign_in("login").await;
         (place, plan)
     }
 
-    async fn allow(&self, allowed: bool) {
-        let change = json!({ "aiServices": { "claudePlans": allowed } });
-        done(self.home.alex.patch(&self.home.host, change).await).await;
+    async fn begin_sign_in(&self) -> reqwest::Response {
+        self.begin_sign_in_of(&self.home.riley).await
     }
 
-    async fn begin_sign_in(&self) -> reqwest::Response {
+    async fn begin_sign_in_of(&self, person: &Browser) -> reqwest::Response {
         let machine = json!({ "machineId": id(&self.home.machine) });
-        self.home.riley.post("/claude-plans", machine).await
+        person.post("/claude-plans", machine).await
     }
 
     /// What a terminal or a page of its own does later. Returns the ID of the plan.
     async fn sign_in(&self, arguments: &str) -> String {
-        let ready = |host: &Value| host["claudeCode"]["ready"] == true;
-        self.home
-            .alex
-            .wait_within(PATIENCE, &self.home.host, ready)
-            .await;
         let plan = done(self.begin_sign_in().await).await;
+        self.plan(|plan| plan["canSignIn"] == true).await;
         let command = format!("node ~/.swarm-daemon.mjs claude auth {arguments}");
         self.daemon_says(&command, "Signed in.").await;
         plan["id"].as_str().unwrap().into()
@@ -137,6 +176,10 @@ impl Place {
 
     async fn start(&self, connection: &str, prompt: &str) -> String {
         self.plan(|plan| plan["signedIn"] == true).await;
+        self.start_with(connection, prompt).await
+    }
+
+    async fn start_with(&self, connection: &str, prompt: &str) -> String {
         let new = self.new_session(connection, prompt);
         let added = done(self.home.riley.post("/sessions", new).await).await;
         format!("/sessions/{}", added["id"].as_str().unwrap())
@@ -174,7 +217,9 @@ impl Place {
 
     async fn daemon(&self) -> String {
         let host = format!("label=swarm.host={}", id(&self.home.host));
-        let filters = ["--filter", &host, "--filter", "ancestor=node:24-alpine"];
+        let owner = format!("label=swarm.owner={}", self.riley);
+        let image = "ancestor=node:24-alpine";
+        let filters = ["--filter", &host, "--filter", &owner, "--filter", image];
         let found = async {
             loop {
                 let found = docker(&[&["ps", "-q"], &filters[..]].concat()).await;
@@ -347,24 +392,11 @@ const COPIES: &str =
 async fn an_agent_uses_its_owners_claude_plan() {
     let place = Place::new().await;
     let Home { alex, riley, .. } = &place.home;
-    // Off until an administrator allows it, and nothing is downloaded before.
-    let refusal = refused(place.begin_sign_in().await, StatusCode::CONFLICT).await;
-    assert!(refusal.contains("turned off"), "{refusal}");
-    let host = alex.json(&place.home.host).await;
-    assert_eq!(host["aiServices"], json!({ "claudePlans": false }));
-    assert_eq!(host["claudeCode"], json!({ "ready": false, "problem": "" }));
-    let change = json!({ "aiServices": { "claudePlans": true } });
-    let theirs = riley.patch(&place.home.host, change).await;
-    assert!(theirs.status().is_client_error());
-    assert_eq!(place.fetched.load(Ordering::Relaxed), 0);
-    place.allow(true).await;
-    place.allow(true).await;
-
     let plan = place.sign_in("login").await;
     let shown = place.plan(|plan| plan["signedIn"] == true).await;
     assert_eq!(shown["problem"], Value::Null);
     assert_eq!(shown["machines"][0]["name"], "Linux containers");
-    assert_eq!(place.fetched.load(Ordering::Relaxed), 1);
+    assert_eq!(place.download.count(), 1);
     let models = format!("/ai-connections/{plan}/models");
     let expected = json!([{ "id": "opus", "name": "Opus" }, { "id": "sonnet", "name": "Sonnet" }]);
     assert_eq!(riley.json(&models).await, expected);
@@ -467,20 +499,168 @@ async fn an_agent_uses_its_owners_claude_plan() {
             "{what} knows the account"
         );
     }
-    let events = audit(alex).await;
-    let allowed = events
-        .iter()
-        .filter(|event| event[1] == "Let people use their Claude plans on a host");
-    let allowed: Vec<_> = allowed.collect();
-    assert_eq!(
-        allowed,
-        [&[
-            "alex",
-            "Let people use their Claude plans on a host",
-            "Tower",
-            ""
-        ]]
+}
+
+#[tokio::test]
+async fn the_first_sign_in_downloads_claude_code() {
+    let place = Place::new().await;
+    let Home { alex, riley, .. } = &place.home;
+    let alex_person = person(alex, "alex").await;
+    set_access(alex, &place.home.settings, &alex_person, true).await;
+    assert_eq!(place.download.count(), 0);
+
+    // It says what went wrong, and then waits for someone to try again.
+    place.download.broken.store(true, Ordering::Relaxed);
+    done(place.begin_sign_in().await).await;
+    let failed = place.plan(|plan| plan["problem"].is_string()).await;
+    let problem = failed["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("Try again") && problem.contains("503"),
+        "{problem}"
     );
+    assert_eq!(failed["preparing"], Value::Null);
+    assert_eq!(failed["canSignIn"], false);
+    // Longer than the host waits between two tries.
+    sleep(Duration::from_secs(35)).await;
+    assert_eq!(place.download.count(), 1);
+
+    // Two people at the same moment cause one download, and both see how far it is.
+    place.download.broken.store(false, Ordering::Relaxed);
+    place.download.held.send_replace(true);
+    let (first, second) = tokio::join!(place.begin_sign_in(), place.begin_sign_in_of(alex));
+    done(first).await;
+    let own = done(second).await;
+    for browser in [riley, alex] {
+        let half = |all: &Value| all[0]["preparing"].as_i64().is_some_and(|part| part >= 40);
+        let shown = browser.wait_within(PATIENCE, "/claude-plans", half).await;
+        assert!(shown[0]["preparing"].as_i64().unwrap() < 60, "{shown}");
+        assert_eq!(shown[0]["problem"], Value::Null);
+        assert_eq!(shown[0]["canSignIn"], false);
+        assert_eq!(shown[0]["usable"], false);
+    }
+    place.download.held.send_replace(false);
+    for browser in [riley, alex] {
+        let ready = |all: &Value| all[0]["canSignIn"] == true;
+        let shown = browser.wait_within(PATIENCE, "/claude-plans", ready).await;
+        assert_eq!(shown[0]["preparing"], Value::Null);
+    }
+    assert_eq!(place.download.count(), 2);
+
+    // Only the one who signs in is signed in, and the host doesn't download it again.
+    place.sign_in("login").await;
+    place.plan(|plan| plan["signedIn"] == true).await;
+    assert_eq!(alex.json("/claude-plans").await[0]["signedIn"], false);
+    assert_eq!(place.download.count(), 2);
+    let path = format!("/claude-plans/{}", own["id"].as_str().unwrap());
+    done(alex.delete(&path).await).await;
+    let gone = |all: &Value| *all == json!([]);
+    alex.wait_within(PATIENCE, "/claude-plans", gone).await;
+}
+
+/// Prints what the proxy says about a destination.
+fn reach(host: &str) -> String {
+    format!(
+        "(printf 'CONNECT {host}:443 HTTP/1.1\\r\\n\\r\\n'; sleep 1) | nc 127.0.0.1 3128 \
+         | head -n 1 | cut -d ' ' -f 2"
+    )
+}
+
+#[tokio::test]
+async fn a_daemon_only_reaches_what_its_owner_connected() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let work = place.connect().await;
+    let session = place.start_with(&work, "Hello").await;
+    assert_eq!(place.said(&session, 1).await, "Not Claude");
+    let anthropic = ["api.anthropic.com", "platform.claude.com", "claude.ai"];
+    let reaches = async |hosts: &[&str], status: &str| {
+        for host in hosts {
+            place.daemon_says(&reach(host), status).await;
+        }
+    };
+    reaches(&["model.test"], "200").await;
+    reaches(&["api.openai.com", "openrouter.ai"], "403").await;
+    reaches(&anthropic, "403").await;
+
+    // The daemon runs all the time.
+    let daemon = place.daemon().await;
+    let plan = place.sign_in("login").await;
+    place.plan(|plan| plan["signedIn"] == true).await;
+    reaches(&anthropic, "200").await;
+    done(riley.delete(&format!("/claude-plans/{plan}")).await).await;
+    let gone = |all: &Value| *all == json!([]);
+    riley.wait_within(PATIENCE, "/claude-plans", gone).await;
+    reaches(&anthropic, "403").await;
+    reaches(&["model.test"], "200").await;
+
+    done(riley.delete(&format!("/ai-connections/{work}")).await).await;
+    reaches(&["model.test"], "403").await;
+    assert_eq!(place.daemon().await, daemon);
+}
+
+#[tokio::test]
+async fn agents_work_on_a_machine_without_internet_access() {
+    let (place, plan) = Place::signed_in().await;
+    let Home { alex, riley, .. } = &place.home;
+    let network = json!({ "network": { "publicInternet": false, "destinations": [] } });
+    done(alex.patch(&place.home.settings, network).await).await;
+    let work = place.connect().await;
+    for (connection, answer) in [(&plan, "Claude opus heard: Hello"), (&work, "Not Claude")] {
+        let session = place.start(connection, "Hello").await;
+        assert_eq!(place.said(&session, 1).await, answer);
+        let shown = riley.json(&session).await;
+        let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+        for host in ["api.anthropic.com", "model.test"] {
+            let ask = format!("wget -T 5 -O- http://{host}/ 2>&1; true");
+            let said = place.home.inside(&sandbox, &ask).await;
+            assert!(said.contains("403"), "{host}: {said}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_lets_people_use_their_plans_everywhere() {
+    let (mut place, plan) = Place::signed_in().await;
+    let session = place.start(&plan, "Hello").await;
+    place.said(&session, 1).await;
+
+    // As if the server had been older until now, and plans off on this host.
+    place.home.server.process.kill().await.unwrap();
+    place
+        .home
+        .database
+        .run(
+            "DROP VIEW usable_plans;
+             ALTER TABLE hosts DROP COLUMN claude_percent,
+                 ADD COLUMN claude_plans boolean NOT NULL DEFAULT false;
+             CREATE VIEW usable_plans AS SELECT * FROM claude_plans;
+             DELETE FROM _sqlx_migrations WHERE version = 32;
+             INSERT INTO audit_events (action, actor, subject, detail) VALUES
+                 ('host.claude_plans_allowed', 'alex', 'Tower', ''),
+                 ('host.claude_plans_stopped', 'alex', 'Tower', '')",
+        )
+        .await;
+    place.home.start_server_again().await;
+    let online = |host: &Value| host["online"] == true;
+    let Home { alex, host, .. } = &place.home;
+    alex.wait_within(PATIENCE, host, online).await;
+
+    // The login is still there.
+    let shown = place.plan(|plan| plan["usable"] == true).await;
+    assert_eq!(shown["signedIn"], true);
+    place.prompt(&session, "Again").await;
+    assert_eq!(place.said(&session, 2).await, "Claude opus heard: Again");
+
+    // Nobody can turn it off any more, but everyone can read who did.
+    let change = json!({ "aiServices": { "claudePlans": false } });
+    assert!(alex.patch(host, change).await.status().is_client_error());
+    let events = audit(alex).await;
+    for label in [
+        "Let people use their Claude plans on a host",
+        "Turned off Claude plans on a host",
+    ] {
+        assert!(events.contains(&["alex", label, "Tower", ""].map(String::from)));
+    }
 }
 
 #[tokio::test]
@@ -556,7 +736,6 @@ async fn a_plan_that_cannot_be_used_says_why() {
     let place = Place::new().await;
     let riley = &place.home.riley;
     let work = place.connect().await;
-    place.allow(true).await;
     // One that pays for each use isn't a plan.
     let plan = place.sign_in("login --console").await;
     let paid = place.plan(|plan| plan["problem"].is_string()).await;
@@ -628,35 +807,26 @@ async fn a_plan_that_cannot_be_used_says_why() {
     place.in_daemon(&format!("rm {CONFIG}/slow")).await;
     assert_eq!(place.said(&waiting, 1).await, "Claude opus heard: Later");
 
-    // Turned off, which ends work with it, but nothing else.
+    // Signing out ends work with it, but nothing else.
     place.prompt(&session, "claude: WAIT").await;
     place
         .until(&session, |all| of(all, "started").len() == 5)
         .await;
-    place.allow(false).await;
+    done(riley.delete(&format!("/claude-plans/{plan}")).await).await;
     for session in [&session, &waiting] {
         let reason = place.stopped_because(session).await;
-        assert!(reason.contains("turned off"), "{reason}");
+        assert!(reason.contains("AI connection"), "{reason}");
     }
     place
         .daemon_says("ps -o args | grep -c '[.]swarm-claude/claude'; true", "0")
         .await;
-    let refusal = refused(riley.post(&prompts, hello).await, StatusCode::CONFLICT).await;
-    assert!(refusal.contains("turned off"), "{refusal}");
+    refused(riley.post(&prompts, hello).await, StatusCode::CONFLICT).await;
     place.prompt(&other, "Hello").await;
     assert_eq!(place.said(&other, 2).await, "Not Claude");
-    assert_eq!(riley.json(&session).await["aiConnectionId"], plan.as_str());
     // Riley chooses to go on with something else. The conversation goes along.
     done(place.choose(&session, &work).await).await;
     place.prompt(&session, "Hello").await;
     assert_eq!(place.said(&session, 6).await, "Not Claude");
-    refused(place.choose(&session, &plan).await, StatusCode::CONFLICT).await;
-
-    // The login is still there once it is allowed again.
-    place.allow(true).await;
-    place.plan(|plan| plan["problem"].is_null()).await;
-    place.prompt(&waiting, "Hello").await;
-    assert_eq!(place.said(&waiting, 2).await, "Claude opus heard: Hello");
 }
 
 #[tokio::test]
@@ -726,9 +896,6 @@ async fn a_login_stays_while_claude_code_is_broken() {
 async fn signing_in_and_out_wait_for_room() {
     let place = Place::new().await;
     let Home { alex, riley, .. } = &place.home;
-    place.allow(true).await;
-    let ready = |host: &Value| host["claudeCode"]["ready"] == true;
-    alex.wait_within(PATIENCE, &place.home.host, ready).await;
     let limit = async |megabytes: Option<u32>| {
         let limits = json!({ "limits": { "maxMemoryMb": megabytes } });
         done(alex.patch(&place.home.host, limits).await).await;

@@ -165,7 +165,6 @@ mod tests {
                 sandboxes: others.into_iter().chain([new.clone()]).collect(),
                 machines: machines.clone(),
                 limits,
-                claude: false,
             };
             let old = [("old", Condition::Running)];
             let found = if busy { HashMap::new() } else { old.into() };

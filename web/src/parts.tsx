@@ -232,12 +232,12 @@ export function Gauge(props: { label: string; used: number; total: number; about
 }
 
 /** Asks before doing something that can't easily be undone. */
-export const confirm = (options: { title: string; text: ReactNode; action: string; color?: string; run: () => void }) =>
+export const confirm = (options: { title: string; text: ReactNode; action: string; run: () => void }) =>
   modals.openConfirmModal({
     title: options.title,
     children: <Text size="sm">{options.text}</Text>,
     labels: { confirm: options.action, cancel: "Cancel" },
-    confirmProps: { color: options.color ?? "red" },
+    confirmProps: { color: "red" },
     onConfirm: options.run,
   })
 

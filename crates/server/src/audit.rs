@@ -43,8 +43,6 @@ actions! {
     HostUndrained "host.undrained" "Stopped draining a host"
     HostRevoked "host.revoked" "Revoked a host"
     OutageLimitChanged "host.outage_limit_changed" "Changed a host's outage limit"
-    ClaudePlansAllowed "host.claude_plans_allowed" "Let people use their Claude plans on a host"
-    ClaudePlansStopped "host.claude_plans_stopped" "Turned off Claude plans on a host"
     MachineDrained "machine.drained" "Started draining a machine"
     MachineUndrained "machine.undrained" "Stopped draining a machine"
     HostLimitsChanged "host.limits_changed" "Changed how much of a host sandboxes may take"
@@ -72,6 +70,18 @@ actions! {
     RunnerTaken "runner.taken" "Removed access to a machine"
 }
 
+/// What nobody can do any more, but older entries are about.
+const FORMER: [(&str, &str); 2] = [
+    (
+        "host.claude_plans_allowed",
+        "Let people use their Claude plans on a host",
+    ),
+    (
+        "host.claude_plans_stopped",
+        "Turned off Claude plans on a host",
+    ),
+];
+
 #[derive(sqlx::FromRow, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
@@ -86,7 +96,10 @@ pub struct Event {
 
 impl Event {
     pub fn label(&self) -> &str {
-        label(&self.action).unwrap_or(&self.action)
+        let former = || FORMER.iter().find(|(key, _)| *key == self.action);
+        label(&self.action)
+            .or_else(|| former().map(|(_, label)| *label))
+            .unwrap_or(&self.action)
     }
 }
 

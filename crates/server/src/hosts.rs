@@ -63,32 +63,11 @@ pub struct Host {
     pub limits: Limits,
     #[sqlx(json)]
     pub backends: Vec<Backend>,
-    #[sqlx(flatten)]
-    pub ai_services: AiServices,
-    #[sqlx(flatten)]
-    pub claude_code: ClaudeCode,
     #[sqlx(skip)]
     pub online: bool,
     /// Missing while it is offline, and shortly after it connects.
     #[sqlx(skip)]
     pub usage: Option<Usage>,
-}
-
-/// How people may use AI services on a host.
-#[derive(Clone, Copy, sqlx::FromRow, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiServices {
-    /// With their own Claude plans, through the unmodified Claude Code.
-    claude_plans: bool,
-}
-
-/// What a host says about Claude Code, which it only gets if plans are allowed there.
-#[derive(Clone, sqlx::FromRow, serde::Serialize)]
-pub struct ClaudeCode {
-    #[sqlx(rename = "claude_ready")]
-    ready: bool,
-    #[sqlx(rename = "claude_problem")]
-    problem: String,
 }
 
 /// A way of making sandboxes that a host says it has.
@@ -434,7 +413,6 @@ pub enum Admission {
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
     last_seen_at, may_work_until, needs_update, draining, revoked, outage_limit_seconds, backends,
-    claude_plans, claude_ready, claude_problem,
     max_running, max_cpu_millis, max_memory_mb, max_storage_mb FROM hosts";
 
 impl Hosts {

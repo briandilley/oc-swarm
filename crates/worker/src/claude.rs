@@ -1,10 +1,10 @@
 //! Gets Claude Code for the agent daemons of people who use their own Claude plan. It comes
-//! straight from Anthropic, unchanged, and only once an administrator allows such plans
-//! here. Neither Claude Code nor the package that talks to it is part of this project,
+//! straight from Anthropic, unchanged, and only once the first person here wants to sign in.
+//! Neither Claude Code nor the package that talks to it is part of this project,
 //! because their licenses don't let anyone else pass them on.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -16,7 +16,12 @@ use anyhow::{Context, bail};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use swarm_protocol::v1::{ClaudeCode, Sandboxes};
-use tokio::{fs::File, io::AsyncWriteExt, sync::watch, time::sleep};
+use tokio::{
+    fs::File,
+    io::AsyncWriteExt,
+    sync::watch,
+    time::{sleep, timeout},
+};
 
 /// The one that the version of OpenCode in `agent/package.json` expects. Change both together.
 const VERSION: &str = "2.1.301";
@@ -43,7 +48,12 @@ const PART: &str = "package/sdk.mjs";
 const LARGEST: u64 = 512 << 20;
 /// Without any progress.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
-const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// Whatever people do, so that they can't keep the host busy with this.
+const SHORTEST_PAUSE: Duration = Duration::from_secs(30);
+/// Each pause is twice as long as the last, up to this, while nobody new asks.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60 * 60);
+/// In percent, between what people hear of it.
+const STEP: u32 = 5;
 
 /// A file for the daemon, and its checksum.
 #[derive(Clone)]
@@ -91,17 +101,21 @@ impl Source {
     }
 }
 
-#[derive(Clone, Default, PartialEq)]
-struct Wanted {
-    /// Whether anyone may use a plan on this host.
-    allowed: bool,
-    /// The sandboxes of daemons that need it.
-    agents: HashSet<String>,
+/// The sandboxes of daemons that need it. Each number changes when their owner asks for it,
+/// and is 0 while they don't.
+type Wanted = HashMap<String, i64>;
+
+/// Whether anyone asked who didn't before.
+fn has_new(now: &Wanted, before: &Wanted) -> bool {
+    now.iter()
+        .any(|(agent, asked)| *asked != 0 && before.get(agent) != Some(asked))
 }
 
 pub struct Claude {
     folder: PathBuf,
     source: Source,
+    /// Between two tries, the shortest and the longest.
+    pauses: (Duration, Duration),
     wanted: watch::Sender<Wanted>,
     files: watch::Sender<Option<Files>>,
     state: watch::Sender<ClaudeCode>,
@@ -109,9 +123,15 @@ pub struct Claude {
 
 impl Claude {
     pub fn new(folder: PathBuf, source: Source) -> Arc<Self> {
+        Self::with_pauses(folder, source, (SHORTEST_PAUSE, LONGEST_PAUSE))
+    }
+
+    /// For tests, which can't wait that long.
+    pub fn with_pauses(folder: PathBuf, source: Source, pauses: (Duration, Duration)) -> Arc<Self> {
         Arc::new(Self {
             folder,
             source,
+            pauses,
             wanted: watch::Sender::default(),
             files: watch::Sender::default(),
             state: watch::Sender::default(),
@@ -119,14 +139,11 @@ impl Claude {
     }
 
     pub fn want(&self, list: &Sandboxes) {
-        let agents = list.sandboxes.iter().filter(|sandbox| {
-            let agent = sandbox.agent.as_ref();
-            agent.is_some_and(|agent| agent.claude)
+        let agents = list.sandboxes.iter().filter_map(|sandbox| {
+            let agent = sandbox.agent.as_ref().filter(|agent| agent.claude)?;
+            Some((sandbox.id.clone(), agent.claude_asked))
         });
-        let new = Wanted {
-            allowed: list.claude,
-            agents: agents.map(|sandbox| sandbox.id.clone()).collect(),
-        };
+        let new = agents.collect();
         self.wanted.send_if_modified(|old| {
             let changed = *old != new;
             *old = new;
@@ -134,7 +151,7 @@ impl Claude {
         });
     }
 
-    /// What administrators see of it.
+    /// What people who want to sign in see of it.
     pub fn state(&self) -> watch::Receiver<ClaudeCode> {
         self.state.subscribe()
     }
@@ -144,9 +161,7 @@ impl Claude {
         let mut wanted = self.wanted.subscribe();
         let mut files = self.files.subscribe();
         // Neither ever closes, because this has the other end.
-        let _ = wanted
-            .wait_for(|wanted| wanted.allowed && wanted.agents.contains(agent))
-            .await;
+        let _ = wanted.wait_for(|wanted| wanted.contains_key(agent)).await;
         loop {
             if let Some(files) = files.borrow_and_update().clone() {
                 return files;
@@ -158,25 +173,38 @@ impl Claude {
     /// Downloads both once they are wanted. Has to run in the background.
     pub async fn keep(self: Arc<Self>) {
         let mut wanted = self.wanted.subscribe();
+        let (shortest, longest) = self.pauses;
+        let mut pause = shortest;
+        let mut before = Wanted::new();
         loop {
-            let _ = wanted.wait_for(|wanted| wanted.allowed).await;
+            let _ = wanted.wait_for(|wanted| !wanted.is_empty()).await;
+            self.state.send_replace(ClaudeCode::default());
             match self.prepare().await {
                 Ok(files) => {
                     self.files.send_replace(Some(files));
                     self.state.send_replace(ClaudeCode {
                         ready: true,
-                        problem: String::new(),
+                        ..Default::default()
                     });
                     return;
                 }
                 Err(error) => {
                     let problem = format!("{error:#}");
-                    tracing::warn!(problem, "can't get Claude Code, trying again");
+                    tracing::warn!(problem, "can't get Claude Code");
                     self.state.send_replace(ClaudeCode {
-                        ready: false,
                         problem,
+                        ..Default::default()
                     });
-                    sleep(RETRY_AFTER).await;
+                    // Those who asked until now, also during this try, hear that it failed.
+                    let now = wanted.borrow().clone();
+                    if has_new(&now, &before) {
+                        pause = shortest;
+                    }
+                    before = now;
+                    sleep(shortest).await;
+                    let new = wanted.wait_for(|now| has_new(now, &before));
+                    let _ = timeout(pause - shortest, new).await;
+                    pause = (pause * 2).min(longest);
                 }
             }
         }
@@ -199,8 +227,18 @@ impl Claude {
             path: folder.join("package.tgz"),
             sum: PACKAGE_SUM.into(),
         };
-        get(PACKAGE, &archive).await?;
-        get(&self.source.address, &program).await?;
+        get(PACKAGE, &archive, |_| {}).await?;
+        // Almost all of it.
+        let arrived = |percent: u32| {
+            self.state.send_if_modified(|state| {
+                let tell = percent >= state.percent + STEP;
+                if tell {
+                    state.percent = percent;
+                }
+                tell
+            });
+        };
+        get(&self.source.address, &program, arrived).await?;
         let path = folder.join("sdk.mjs");
         let package = unpack(&archive.path, &path).context("Anthropic's package is damaged")?;
         Ok(Files { package, program })
@@ -226,7 +264,7 @@ fn unpack(archive: &Path, to: &Path) -> anyhow::Result<Checked> {
 }
 
 /// Downloads a file, unless it is already here.
-async fn get(address: &str, file: &Checked) -> anyhow::Result<()> {
+async fn get(address: &str, file: &Checked, arrived: impl Fn(u32) + Send) -> anyhow::Result<()> {
     if is_here(file).await? {
         return Ok(());
     }
@@ -239,6 +277,7 @@ async fn get(address: &str, file: &Checked) -> anyhow::Result<()> {
     let part = file.path.with_extension("part");
     let fetch = async {
         let mut answer = client.get(address).send().await?.error_for_status()?;
+        let whole = answer.content_length().unwrap_or(u64::MAX).max(1);
         let mut to = File::create(&part).await?;
         let (mut sum, mut size) = (Sha256::new(), 0);
         while let Some(bytes) = answer.chunk().await? {
@@ -248,6 +287,7 @@ async fn get(address: &str, file: &Checked) -> anyhow::Result<()> {
             }
             sum.update(&bytes);
             to.write_all(&bytes).await?;
+            arrived((size * 100 / whole).min(100) as u32);
         }
         to.sync_all().await?;
         let (found, expected) = (hex(&sum.finalize()), &file.sum);

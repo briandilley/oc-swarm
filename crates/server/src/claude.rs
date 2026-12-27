@@ -1,8 +1,6 @@
 //! People's own Claude plans. Each is a login of the unmodified Claude Code, which only the
 //! person's agent daemon on one host has. This knows whether it is there, but never sees it.
 
-use std::collections::HashMap;
-
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, types::Json};
@@ -13,13 +11,12 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::Agents,
-    audit::{Action, Entry},
-    hosts::{Hosts, lock_host, lock_host_of_machine},
+    hosts::{Hosts, lock_host_of_machine},
     identity::SignedIn,
     limits::Capacity,
     people::lock_owner,
     providers::Model,
-    repositories::{Clones, PLANS_TURNED_OFF, SIGNED_OUT as SIGNED_OUT_FIRST},
+    repositories::{Clones, SIGNED_OUT as SIGNED_OUT_FIRST},
     sandboxes::Denied,
     sessions::{AGENT, needs_agent, stop_using},
 };
@@ -29,14 +26,16 @@ pub const DESTINATIONS: [&str; 3] = ["api.anthropic.com", "platform.claude.com",
 
 pub const NAME: &str = "Your Claude plan";
 const SIGN_IN_MINUTES: i32 = 15;
+/// Including the time that the download of Claude Code may take before that.
+const DOWNLOAD_MINUTES: i32 = 60;
 const MOST_MODELS: usize = 100;
 const LONGEST_TEXT: usize = 200;
 const LONGEST_PROBLEM: usize = 1000;
 
-const OFF: &str = "Claude plans are turned off on this machine. Ask an administrator to turn them on again, or \
-     choose another AI connection to continue.";
 const SIGNED_OUT: &str = "You aren't signed in to Claude on this machine. Sign in there again, or choose another AI \
      connection to continue.";
+const OFFLINE: &str =
+    "This machine is offline. It goes on getting Claude Code ready once it is back.";
 const ELSEWHERE: &str = "Your Claude login is on another machine. Choose one where you are signed in to Claude, or \
      another AI connection.";
 
@@ -51,7 +50,6 @@ pub struct ClaudePlans {
 /// Whether a session can use a plan right now.
 #[derive(Clone, sqlx::FromRow)]
 pub struct Usable {
-    pub allowed: bool,
     pub signed_in: bool,
     pub signing_out: bool,
     pub limited_until: Option<OffsetDateTime>,
@@ -68,9 +66,7 @@ impl Usable {
     /// The same, but only if that doesn't pass by itself. Prompts can wait for anything else,
     /// and even have to, because that starts the agent daemon, which then looks again.
     pub fn refusal(&self) -> Option<String> {
-        if !self.allowed {
-            Some(OFF.into())
-        } else if self.signed_in && !self.signing_out {
+        if self.signed_in && !self.signing_out {
             None
         } else if self.plan_problem.is_empty() || self.signing_out {
             Some(SIGNED_OUT.into())
@@ -100,6 +96,10 @@ pub struct Plan {
     machines: Vec<PlanMachine>,
     signed_in: bool,
     signing_out: bool,
+    /// How much of Claude Code has arrived, in percent, while the person waits to sign in.
+    preparing: Option<i32>,
+    /// Whether Claude Code waits for them to sign in.
+    can_sign_in: bool,
     /// Whether sessions can start with it.
     pub usable: bool,
     /// Why it can't be used right now, and what to do.
@@ -120,6 +120,75 @@ impl Plan {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct PlanRow {
+    id: Uuid,
+    host_id: Uuid,
+    machines: Json<Vec<PlanMachine>>,
+    #[sqlx(flatten)]
+    usable: Usable,
+    login: Option<bool>,
+    signing_in: bool,
+    /// Whether Claude Code is there and has answered.
+    prepared: bool,
+    percent: i32,
+    claude_problem: String,
+    agent_problem: String,
+}
+
+impl PlanRow {
+    fn describe(self, online: bool) -> Plan {
+        let Usable {
+            signed_in,
+            signing_out,
+            ..
+        } = self.usable;
+        let can_sign_in = self.signing_in && self.prepared && online;
+        let waits = self.signing_in && !can_sign_in && !signed_in;
+        let obstacle = self.obstacle(waits, online);
+        let preparing = (waits && obstacle.is_none()).then_some(self.percent);
+        let problem = match preparing {
+            Some(_) => None,
+            None => obstacle.or_else(|| self.usable.problem()),
+        };
+        Plan {
+            id: self.id,
+            machines: self.machines.0,
+            signed_in,
+            signing_out,
+            preparing,
+            can_sign_in,
+            usable: self.usable.refusal().is_none(),
+            problem,
+            limited_until: self.usable.limited_until,
+        }
+    }
+
+    /// Why the person can't even sign in, and what to do.
+    fn obstacle(&self, waits: bool, online: bool) -> Option<String> {
+        let plan = &self.usable;
+        if plan.signed_in || plan.signing_out {
+            None
+        } else if !self.claude_problem.is_empty() {
+            Some(format!(
+                "This machine couldn't download Claude Code. Try again. If that doesn't help, ask \
+                 an administrator to look at its host, which says: {}",
+                self.claude_problem
+            ))
+        } else if !waits {
+            None
+        } else if !online {
+            Some(OFFLINE.into())
+        } else if !self.agent_problem.is_empty() {
+            Some(self.agent_problem.clone())
+        } else {
+            // It can't tell yet whether there is a login.
+            let broken = self.login.is_none() && !plan.plan_problem.is_empty();
+            broken.then(|| plan.plan_problem.clone())
+        }
+    }
+}
+
 impl ClaudePlans {
     pub fn new(pool: PgPool, hosts: Hosts, agents: Agents, clones: Clones) -> Self {
         Self {
@@ -132,14 +201,7 @@ impl ClaudePlans {
 
     /// The person's own.
     pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<Plan>> {
-        #[derive(sqlx::FromRow)]
-        struct Row {
-            id: Uuid,
-            machines: Json<Vec<PlanMachine>>,
-            #[sqlx(flatten)]
-            usable: Usable,
-        }
-        let rows: Vec<Row> = sqlx::query_as(
+        let rows: Vec<PlanRow> = sqlx::query_as(
             "SELECT p.*, coalesce((
                  SELECT jsonb_agg(jsonb_build_object('id', m.id, 'name', m.name)
                      ORDER BY lower(m.name))
@@ -150,16 +212,11 @@ impl ClaudePlans {
         .bind(of.user_id)
         .fetch_all(&self.pool)
         .await?;
-        let plan = |row: Row| Plan {
-            id: row.id,
-            machines: row.machines.0,
-            signed_in: row.usable.signed_in,
-            signing_out: row.usable.signing_out,
-            usable: row.usable.refusal().is_none(),
-            problem: row.usable.problem(),
-            limited_until: row.usable.limited_until,
+        let describe = |row: PlanRow| {
+            let online = self.hosts.is_online(row.host_id);
+            row.describe(online)
         };
-        Ok(rows.into_iter().map(plan).collect())
+        Ok(rows.into_iter().map(describe).collect())
     }
 
     /// What one of the person's own plans offers, or nothing if this isn't one.
@@ -176,7 +233,8 @@ impl ClaudePlans {
     }
 
     /// Gets the person's agent daemon on a machine's host ready for them to sign in, and
-    /// keeps it running for a while. Returns the ID of the plan.
+    /// keeps it running for a while. The host downloads Claude Code if it doesn't have it yet.
+    /// Doing this again tries again, or gives them more time. Returns the ID of the plan.
     ///
     /// Signing in itself is `node ~/.swarm-daemon.mjs claude auth login` in that daemon's
     /// container. It runs the unmodified Claude Code, which has to be shown to the person as
@@ -190,29 +248,11 @@ impl ClaudePlans {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
-        let (allowed, ready, problem): (bool, bool, String) = sqlx::query_as(
-            "SELECT claude_plans, claude_ready, claude_problem FROM hosts WHERE id = $1",
-        )
-        .bind(host)
-        .fetch_one(&mut *change)
-        .await?;
-        if !allowed {
-            return Ok(Denied::unavailable(
-                "Claude plans are turned off on this machine. An administrator can turn them on.",
-            ));
-        }
         if !self.hosts.is_online(host) {
             return Ok(Denied::unavailable("This machine is offline."));
         }
         if let Some(reason) = machine.why_no_agents() {
             return Ok(Err(Denied::Unavailable(reason)));
-        }
-        if !ready {
-            return Ok(Denied::unavailable(if problem.is_empty() {
-                "This machine is still downloading Claude Code. Try again in a few minutes."
-            } else {
-                "This machine can't download Claude Code. Ask an administrator to look at its host."
-            }));
         }
         // Before it counts as one that runs.
         if let Some(agent) = needs_agent(&mut change, host, by.user_id).await? {
@@ -244,6 +284,13 @@ impl ClaudePlans {
         .bind(agent)
         .fetch_one(&mut *change)
         .await?;
+        // What went wrong before doesn't count for this try.
+        let ready: bool = sqlx::query_scalar(
+            "UPDATE hosts SET claude_problem = '' WHERE id = $1 RETURNING claude_ready",
+        )
+        .bind(host)
+        .fetch_one(&mut *change)
+        .await?;
         let started = sqlx::query(
             "INSERT INTO claude_plans (id, signing_in_until)
              VALUES ($1, now() + make_interval(mins => $2))
@@ -251,7 +298,11 @@ impl ClaudePlans {
                  WHERE NOT claude_plans.signing_out",
         )
         .bind(id)
-        .bind(SIGN_IN_MINUTES)
+        .bind(if ready {
+            SIGN_IN_MINUTES
+        } else {
+            DOWNLOAD_MINUTES
+        })
         .execute(&mut *change)
         .await?;
         if started.rows_affected() == 0 {
@@ -304,81 +355,42 @@ impl ClaudePlans {
         Ok(true)
     }
 
-    /// Lets people use their own plans on a host, or ends all work there that does. Their
-    /// logins stay, so that they can go on once it is allowed again.
-    pub async fn allow(&self, by: &SignedIn, host: Uuid, allowed: bool) -> anyhow::Result<()> {
-        // To keep them out of prompts that go back to their owners.
-        let owners: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT c.id, c.owner_id FROM ai_connections c JOIN agents a ON a.id = agent_id
-             WHERE host_id = $1",
-        )
-        .bind(host)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut keys = HashMap::new();
-        for (plan, owner) in owners {
-            keys.insert(plan, self.agents.keys(owner).await?);
-        }
-        let mut change = self.pool.begin().await?;
-        let Some(name) = lock_host(&mut change, host).await? else {
-            return Ok(());
-        };
-        let changed =
-            sqlx::query("UPDATE hosts SET claude_plans = $2 WHERE id = $1 AND claude_plans <> $2")
-                .bind(host)
-                .bind(allowed)
-                .execute(&mut *change)
-                .await?;
-        if changed.rows_affected() == 0 {
-            return Ok(());
-        }
-        let mut dropped = Vec::new();
-        if !allowed {
-            let plans: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT c.id FROM ai_connections c JOIN agents a ON a.id = agent_id
-                 WHERE host_id = $1 ORDER BY c.id FOR UPDATE OF c",
-            )
-            .bind(host)
-            .fetch_all(&mut *change)
-            .await?;
-            // All at once, or two changes could wait for each other.
-            sqlx::query(
-                "SELECT 1 FROM sessions WHERE ai_connection_id = ANY($1) ORDER BY id FOR UPDATE",
-            )
-            .bind(&plans)
-            .execute(&mut *change)
-            .await?;
-            for plan in plans {
-                // One from just now has no sessions yet.
-                let keys = keys.remove(&plan).unwrap_or_default();
-                dropped.extend(stop_using(&mut change, plan, PLANS_TURNED_OFF, &keys).await?);
-            }
-        }
-        let action = if allowed {
-            Action::ClaudePlansAllowed
-        } else {
-            Action::ClaudePlansStopped
-        };
-        let entry = Entry::new(action).by(&by.username).about(&name);
-        entry.record(&mut *change).await?;
-        change.commit().await?;
-        for (session, dropped) in dropped {
-            self.clones.stop(session);
-            self.agents.live().tell(session, dropped);
-        }
-        self.hosts.sync(host);
-        self.agents.look(host).await?;
-        Ok(())
-    }
-
     /// Saves what a host says about Claude Code.
     pub async fn report(&self, host: Uuid, told: &v1::ClaudeCode) -> sqlx::Result<()> {
-        sqlx::query("UPDATE hosts SET claude_ready = $2, claude_problem = $3 WHERE id = $1")
+        let failed = !told.problem.is_empty();
+        let mut change = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE hosts SET claude_ready = $2, claude_percent = $3, claude_problem = $4
+             WHERE id = $1",
+        )
+        .bind(host)
+        .bind(told.ready)
+        .bind(told.percent.min(100).cast_signed())
+        .bind(shorten(&told.problem, LONGEST_PROBLEM))
+        .execute(&mut *change)
+        .await?;
+        if told.ready || failed {
+            // People get their time once they can sign in. After a problem they try again
+            // themselves, so that the host doesn't go on downloading for nobody.
+            sqlx::query(
+                "UPDATE claude_plans
+                 SET signing_in_until = CASE WHEN $2 THEN now() + make_interval(mins => $3) END
+                 WHERE id IN (
+                     SELECT p.id FROM claude_plans p JOIN ai_connections c ON c.id = p.id
+                         JOIN agents a ON a.id = agent_id
+                     WHERE host_id = $1 AND signing_in_until > now()
+                     ORDER BY p.id FOR UPDATE OF p)",
+            )
             .bind(host)
             .bind(told.ready)
-            .bind(shorten(&told.problem, LONGEST_PROBLEM))
-            .execute(&self.pool)
+            .bind(SIGN_IN_MINUTES)
+            .execute(&mut *change)
             .await?;
+        }
+        change.commit().await?;
+        if failed {
+            self.hosts.sync(host);
+        }
         Ok(())
     }
 }
@@ -466,7 +478,7 @@ pub async fn is_wanted(pool: &PgPool, agent: Uuid, has: bool) -> sqlx::Result<bo
     sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM usable_plans p
-             WHERE agent_id = $1 AND (allowed AND NOT signing_out
+             WHERE agent_id = $1 AND (NOT signing_out
                  OR $2 AND EXISTS (SELECT 1 FROM sessions
                      WHERE ai_connection_id = p.id AND stopping AND NOT lost)))",
     )

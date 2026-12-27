@@ -8,7 +8,7 @@ pub mod fingerprint;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";

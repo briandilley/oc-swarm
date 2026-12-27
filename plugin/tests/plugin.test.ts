@@ -765,11 +765,7 @@ test("Alex goes on with another AI connection", async () => {
 })
 
 test("Alex uses their own Claude plan", async () => {
-  const [{ id: host }] = (await alex("GET", "/hosts")).filter((one: { name: string }) => one.name === "Home server")
-  const allow = (claudePlans: boolean) => alex("PATCH", `/hosts/${host}`, { aiServices: { claudePlans } })
   await connectAi(alex, "Instead")
-  await allow(true)
-  while (!(await alex("GET", `/hosts/${host}`)).claudeCode.ready) await sleep(200)
   const person = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "alex")
   await alex("POST", "/claude-plans", { machineId: machine })
   await swarm.claude(person.id, "login")
@@ -798,8 +794,8 @@ test("Alex uses their own Claude plan", async () => {
   await terminal.capture("claude-plan-limit")
   await terminal.command("Hello seals")
   await terminal.shows("Claude opus heard: Hello seals")
-  await allow(false)
-  await terminal.shows("Claude plans are turned off on this machine.")
+  await terminal.command("claude: REFUSE")
+  await terminal.shows("Your Claude login on this machine has ended")
   await terminal.control("o")
   await terminal.shows("Which AI connection should it use?")
   assert.doesNotMatch(terminal.line(), /Your Claude plan$/)

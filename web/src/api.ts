@@ -113,9 +113,6 @@ export type Host = {
   outageLimitSeconds: number
   /** Empty until its worker first connects. */
   backends: Backend[]
-  aiServices: { claudePlans: boolean }
-  /** Which it only downloads if Claude plans are allowed there. */
-  claudeCode: { ready: boolean; problem: string }
   online: boolean
   usage: Usage | null
 } & Limits
@@ -155,6 +152,10 @@ export type ClaudePlan = {
   machines: { id: string; name: string }[]
   signedIn: boolean
   signingOut: boolean
+  /** How much of Claude Code has arrived, in percent, while the person waits to sign in. */
+  preparing: number | null
+  /** Whether Claude Code waits for them to sign in. */
+  canSignIn: boolean
   /** Whether sessions can start with it. */
   usable: boolean
   /** Why it can't be used right now, and what to do. */

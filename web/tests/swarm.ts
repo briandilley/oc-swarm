@@ -29,6 +29,8 @@ export class Swarm {
   private databaseUrl = process.env.TEST_PAGES_DATABASE!
   /** Lets the AI service finish its reply. */
   finishReply = () => {}
+  /** The host has only half of Claude Code until this is over. */
+  download = Promise.resolve()
   /** Lets the Git host answer. */
   finishClone = () => {}
   url = ""
@@ -155,7 +157,13 @@ export class Swarm {
    * another agent to do, or a reply. Commands have ⏎ where they go on in another line. */
   private async startService() {
     this.service = createWebServer(async (request, response) => {
-      if (request.url === "/claude") return void response.end(claude)
+      if (request.url === "/claude") {
+        const half = claude.length / 2
+        response.setHeader("content-length", claude.length)
+        response.write(claude.subarray(0, half))
+        await this.download
+        return void response.end(claude.subarray(half))
+      }
       let body = ""
       for await (const part of request) body += part
       const { messages, tools } = JSON.parse(body)

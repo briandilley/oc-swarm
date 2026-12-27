@@ -39,8 +39,6 @@ const NOT_EMPTY: i32 = 91;
 pub const STOPPED: &str = "You stopped this before the repository was cloned.";
 pub const DISCONNECTED: &str = "The AI connection was disconnected before the repository was \
      cloned.";
-pub const PLANS_TURNED_OFF: &str = "Claude plans were turned off on this machine before the \
-     repository was cloned.";
 pub const SIGNED_OUT: &str = "You signed out of Claude on this machine before the repository was \
      cloned.";
 

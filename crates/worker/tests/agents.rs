@@ -91,7 +91,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     };
     let service = Agent {
         destinations: vec!["127.0.0.1".into()],
-        claude: false,
+        ..Default::default()
     };
     let agent = sandbox("riley", Some(service.clone()));
     let own = sandbox("riley", None);
@@ -172,16 +172,19 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
 
 const CLAUDE: &str = "#!/bin/sh\necho stand-in\n";
 
-/// Offers the program, and counts how often it was fetched.
-async fn offer_claude() -> (String, Arc<AtomicUsize>) {
+/// Offers the program, and counts how often it was fetched. It only answers while the last
+/// one is false.
+async fn offer_claude() -> (String, Arc<AtomicUsize>, watch::Sender<bool>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/claude", listener.local_addr().unwrap());
     let fetched = Arc::new(AtomicUsize::new(0));
     let count = fetched.clone();
+    let (hold, mut held) = watch::channel(false);
     tokio::spawn(async move {
         loop {
             let (mut client, _) = listener.accept().await.unwrap();
             count.fetch_add(1, Ordering::Relaxed);
+            let _ = held.wait_for(|held| !held).await;
             let _ = client.read(&mut [0; 4096]).await;
             let length = CLAUDE.len();
             let answer = format!(
@@ -190,15 +193,15 @@ async fn offer_claude() -> (String, Arc<AtomicUsize>) {
             let _ = client.write_all(answer.as_bytes()).await;
         }
     });
-    (address, fetched)
+    (address, fetched, hold)
 }
 
 #[tokio::test]
-async fn claude_code_comes_only_when_allowed_and_nothing_of_it_stays_behind() {
+async fn claude_code_comes_once_someone_needs_it_and_nothing_of_it_stays_behind() {
     let docker = TestDocker::new();
     let folder = tempfile::tempdir().unwrap();
     fs::write(folder.path().join("agent-daemon.mjs"), PROGRAM).unwrap();
-    let (address, fetched) = offer_claude().await;
+    let (address, fetched, _hold) = offer_claude().await;
     let sum = Sha256::digest(CLAUDE);
     let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
 
@@ -206,16 +209,29 @@ async fn claude_code_comes_only_when_allowed_and_nothing_of_it_stays_behind() {
     let source = |sum: &str| Source::default().or_stand_in(Some(format!("{address} {sum}")));
     let files = folder.path().join("claude-code");
     let wrong = Claude::new(files.clone(), source(&"0".repeat(64)));
-    let allowed = Sandboxes {
-        claude: true,
+    let id = spec(support::IMAGE).id;
+    let list = |claude: bool| Sandboxes {
+        sandboxes: vec![Sandbox {
+            id: id.clone(),
+            owner_id: "riley".into(),
+            wanted: Wanted::Running.into(),
+            backend: "docker".into(),
+            cpu_millis: 500,
+            memory_mb: 256,
+            agent: Some(Agent {
+                claude,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
         ..Default::default()
     };
-    wrong.want(&allowed);
+    wrong.want(&list(true));
     let mut state = wrong.state();
     let keeping = tokio::spawn(wrong.keep());
-    let told = timeout(Duration::from_secs(60), state.changed()).await;
-    told.unwrap().unwrap();
-    let state = state.borrow().clone();
+    let failed = state.wait_for(|state| !state.problem.is_empty());
+    let told = timeout(Duration::from_secs(60), failed).await;
+    let state = told.unwrap().unwrap().clone();
     assert!(!state.ready);
     assert!(
         state.problem.contains("isn't the expected file"),
@@ -233,27 +249,7 @@ async fn claude_code_comes_only_when_allowed_and_nothing_of_it_stays_behind() {
         claude: Claude::new(files, source(&sum)),
     };
     let keeper = Keeper::start(backends, Network::new(100), unlocked, program);
-    let id = spec(support::IMAGE).id;
-    let want = |allowed: bool| {
-        keeper.want(Sandboxes {
-            sandboxes: vec![Sandbox {
-                id: id.clone(),
-                owner_id: "riley".into(),
-                wanted: Wanted::Running.into(),
-                backend: "docker".into(),
-                cpu_millis: 500,
-                memory_mb: 256,
-                agent: Some(Agent {
-                    claude: true,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            claude: allowed,
-            ..Default::default()
-        });
-    };
-    want(false);
+    keeper.want(list(false));
     let get = async |path: &str| {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut stream = loop {
@@ -276,7 +272,7 @@ async fn claude_code_comes_only_when_allowed_and_nothing_of_it_stays_behind() {
     assert_eq!(get("claude").await, "missing");
     assert_eq!(fetched.load(Ordering::Relaxed), fetched_before);
 
-    want(true);
+    keeper.want(list(true));
     let arrives = async || {
         while get("claude").await != "stand-in\ntrue" {
             sleep(Duration::from_millis(200)).await;
@@ -293,4 +289,78 @@ async fn claude_code_comes_only_when_allowed_and_nothing_of_it_stays_behind() {
     get("crash").await;
     assert_ne!(before, get("started").await);
     assert_eq!(left().await.trim(), "0");
+}
+
+#[tokio::test]
+async fn a_download_that_keeps_failing_waits_longer_each_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let (address, fetched, hold) = offer_claude().await;
+    let wrong = format!("{address} {}", "0".repeat(64));
+    let source = Source::default().or_stand_in(Some(wrong));
+    let pauses = (Duration::from_secs(1), Duration::from_secs(4));
+    let claude = Claude::with_pauses(folder.path().into(), source, pauses);
+    let want = |asked: i64| {
+        claude.want(&Sandboxes {
+            sandboxes: vec![Sandbox {
+                id: "agent".into(),
+                agent: Some(Agent {
+                    claude: true,
+                    claude_asked: asked,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    };
+    let keeping = tokio::spawn(claude.clone().keep());
+    let reaches = async |count: usize| {
+        let arrives = async {
+            while fetched.load(Ordering::Relaxed) < count {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(60), arrives).await.unwrap();
+        Instant::now()
+    };
+
+    let fails = async || {
+        let mut state = claude.state();
+        let failed = state.wait_for(|state| !state.problem.is_empty());
+        timeout(Duration::from_secs(60), failed)
+            .await
+            .unwrap()
+            .unwrap();
+    };
+
+    // Someone signed in before, and nobody asks. After 1, 2, 4 and again 4 seconds.
+    want(0);
+    let first = reaches(1).await;
+    let took = reaches(5).await - first;
+    assert!(took > Duration::from_secs(10), "{took:?}");
+    assert!(took < Duration::from_secs(15), "{took:?}");
+
+    // Once they ask, after 1 second, and then 1 again.
+    fails().await;
+    want(7);
+    let asked = Instant::now();
+    let took = reaches(7).await - asked;
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // The same question doesn't count twice, so the next pause is 2 seconds.
+    fails().await;
+    want(0);
+    want(7);
+    let took = reaches(8).await - asked;
+    assert!(took > Duration::from_secs(4), "{took:?}");
+
+    // Also if they ask during a try, which would be followed by 4 seconds.
+    fails().await;
+    hold.send_replace(true);
+    reaches(9).await;
+    want(8);
+    hold.send_replace(false);
+    let asked = Instant::now();
+    let took = reaches(10).await - asked;
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    keeping.abort();
 }

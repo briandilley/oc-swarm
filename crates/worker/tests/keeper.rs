@@ -40,7 +40,6 @@ fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
             ..Default::default()
         }],
         limits: None,
-        claude: false,
     }
 }
 
