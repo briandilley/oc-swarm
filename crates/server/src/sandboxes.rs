@@ -582,7 +582,14 @@ impl Sandboxes {
 
     /// Records what a host found. It can only speak for its own machines.
     pub async fn report(&self, host: Uuid, reports: SandboxReports) -> sqlx::Result<()> {
-        for report in reports.reports {
+        let mut reports: Vec<_> = reports.reports.iter().collect();
+        // Everyone locks sandboxes in this order.
+        reports.sort_by_key(|report| Uuid::parse_str(&report.id).ok());
+        let mut gone = Vec::new();
+        // All at once, or people would see some sandboxes as they were before this report.
+        let mut change = self.pool.begin().await?;
+        crate::hosts::lock_host(&mut change, host).await?;
+        for report in reports {
             let Ok(id) = Uuid::parse_str(&report.id) else {
                 continue;
             };
@@ -592,20 +599,14 @@ impl Sandboxes {
                 Status::Stopped => "stopped",
                 Status::Failed => "failed",
                 Status::Gone => {
-                    sqlx::query(
-                        "DELETE FROM sandboxes s USING machines m
-                         WHERE s.id = $1 AND m.id = machine_id AND host_id = $2
-                             AND wanted = 'deleted'",
-                    )
-                    .bind(id)
-                    .bind(host)
-                    .execute(&self.pool)
-                    .await?;
+                    gone.push(id);
                     continue;
                 }
                 Status::Unspecified => continue,
             };
-            let problem: String = report.problem.chars().take(300).collect();
+            // The database can't store that character, and would refuse the whole report.
+            let problem = report.problem.chars().filter(|&one| one != '\0');
+            let problem: String = problem.take(300).collect();
             sqlx::query(
                 "UPDATE sandboxes s SET reported = $3, problem = $4,
                      has_run = has_run OR $3 = 'running'
@@ -617,7 +618,7 @@ impl Sandboxes {
             .bind(host)
             .bind(reported)
             .bind(&problem)
-            .execute(&self.pool)
+            .execute(&mut *change)
             .await?;
             sqlx::query(
                 "UPDATE agents SET reported = $3, problem = $4 WHERE id = $1 AND host_id = $2
@@ -627,6 +628,18 @@ impl Sandboxes {
             .bind(host)
             .bind(reported)
             .bind(problem)
+            .execute(&mut *change)
+            .await?;
+        }
+        change.commit().await?;
+        // Each on its own, because this also locks its sessions, which come after all sandboxes.
+        for id in gone {
+            sqlx::query(
+                "DELETE FROM sandboxes s USING machines m
+                 WHERE s.id = $1 AND m.id = machine_id AND host_id = $2 AND wanted = 'deleted'",
+            )
+            .bind(id)
+            .bind(host)
             .execute(&self.pool)
             .await?;
         }

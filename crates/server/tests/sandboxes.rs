@@ -5,16 +5,19 @@ mod support;
 
 use std::time::Duration;
 
+use ed25519_dalek::SigningKey;
 use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sqlx::{Connection, Executor, PgConnection};
 use support::{
     backend::{on_qemu, sandboxes},
     browser::{add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
     home::{Home, docker, id},
-    worker::{TestHost, add_host, create_code},
+    worker::{FakeWorker, TestHost, add_host, create_code},
 };
+use swarm_protocol::v1::{SandboxReport, SandboxReports, sandbox_report::Status, worker_message};
 use tokio::time::Instant;
 
 const IMAGE: &str = "alpine:3.20";
@@ -479,6 +482,99 @@ async fn sandboxes_stay_within_limits() {
     assert_eq!(changes[0], "2 running. Was No limits");
     assert_eq!(changes[1], "1.499 CPU. Was 2 running");
     assert_eq!(changes.last(), Some(&"No limits. Was 1 running"));
+}
+
+/// Otherwise the page mixes what a host says now with what it said before, such as a sandbox
+/// that seems to run although its host has just said that it doesn't.
+#[tokio::test]
+async fn a_report_changes_all_sandboxes_at_once() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandboxes = [home.create("One").await, home.create("Two").await];
+    for sandbox in &sandboxes {
+        home.wait_until(sandbox, "running").await;
+    }
+    home.kill_worker().await;
+    for sandbox in &sandboxes {
+        home.stop_without_worker(sandbox).await;
+    }
+
+    // Holds up the report of the worker at its last sandbox.
+    let mut database = PgConnection::connect(&home.database.url()).await.unwrap();
+    let mut held = database.begin().await.unwrap();
+    held.execute("SELECT 1 FROM sandboxes ORDER BY id DESC LIMIT 1 FOR UPDATE")
+        .await
+        .unwrap();
+    home.start_worker_again().await;
+    let waiting = "SELECT count(*)::text FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let waits = async {
+        while home.database.text(waiting).await == "0" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), waits)
+        .await
+        .unwrap();
+    let list = home
+        .riley
+        .json(&format!("{}/sandboxes", home.machine))
+        .await;
+    let states = [&list[0]["state"], &list[1]["state"]];
+    assert_eq!(states, ["running", "running"]);
+
+    held.rollback().await.unwrap();
+    for sandbox in &sandboxes {
+        let runs = async {
+            while !home.is_running(sandbox).await {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), runs)
+            .await
+            .unwrap();
+        home.wait_until(sandbox, "running").await;
+    }
+}
+
+/// Not even what the database refuses to store, or its host could never report anything again.
+#[tokio::test]
+async fn a_strange_report_does_not_hold_up_the_others() {
+    let (database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Tower").await;
+    let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let code = create_code(&alex, &host).await;
+    let sandboxes = [1, 2].map(|number| format!("00000000-0000-4000-8000-00000000000{number}"));
+    for sandbox in &sandboxes {
+        let add = format!(
+            "INSERT INTO sandboxes (id, machine_id, owner_id, name, backend, image, cpu_millis,
+                 memory_mb)
+             SELECT '{sandbox}', '{}', id, 'Tests', 'docker', '{IMAGE}', 500, 128 FROM users",
+            id(&settings)
+        );
+        database.run(&add).await;
+    }
+    let mut worker = FakeWorker::connect(&server).await;
+    let hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    assert_eq!(worker.introduce(hello).await, Ok(()));
+    let report = |id: &str, status: Status, problem: &str| SandboxReport {
+        id: id.into(),
+        status: status.into(),
+        problem: problem.into(),
+        ..Default::default()
+    };
+    let reports = vec![
+        report("nonsense", Status::Running, ""),
+        report(&sandboxes[1], Status::Running, ""),
+        report(&sandboxes[0], Status::Failed, "No\0 room"),
+    ];
+    let reports = worker_message::Body::SandboxReports(SandboxReports { reports });
+    worker.send(reports).await;
+    let [failed, running] = sandboxes.map(|id| format!("/sandboxes/{id}"));
+    let failed = alex.wait_for(&failed, |one| one["state"] == "failed").await;
+    assert_eq!(failed["problem"], "No room");
+    assert_eq!(alex.json(&running).await["state"], "running");
 }
 
 #[tokio::test]
