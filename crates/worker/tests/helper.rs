@@ -530,11 +530,12 @@ async fn a_canceled_command_never_touches_the_next_one() {
         assert_eq!(ended, (input, String::new(), 4));
     }
     // Nor does a command get anything of its supervisor's.
-    let open = "ls /proc/$$/fd | wc -l";
-    assert_eq!(helper.shell(open).await.0, "3\n");
+    // Without a pipe, because the shell would briefly have that open too.
+    let open = "ls /proc/$$/fd; true";
+    assert_eq!(helper.shell(open).await.0, "0\n1\n2\n");
     let mut stream = helper.ask(with_input(open)).await;
     send_part(&mut stream, b"", true).await;
-    assert_eq!(Helper::rest(stream).await.0, "3\n");
+    assert_eq!(Helper::rest(stream).await.0, "0\n1\n2\n");
     let written = sandbox.inside("cat written").await;
     let expected: Vec<_> = (0..TIMES).map(|time| time.to_string()).collect();
     assert_eq!(written, expected.join("\n"));
