@@ -1,0 +1,112 @@
+// The agent daemon. The worker runs one for each person, in a container without a
+// network. It answers only the server, whose requests the worker passes on.
+
+import { OpenCode } from "@opencode/sdk/effect"
+import { Effect, Exit, Scope } from "effect"
+import http from "node:http"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+import { type Connection, Connections } from "./connections"
+import { sandboxes } from "./sandbox"
+import { type Line, type Positions, type Prompt, Sessions } from "./sessions"
+
+/** Everything else is refused, including tools that newer versions add. */
+const TOOLS = ["edit", "glob", "grep", "read", "shell", "subagent", "write"]
+const ALIVE_EVERY = 5_000
+const LONGEST_BODY = 16 * 1024 * 1024
+
+const connections = new Connections()
+const data = join(homedir(), ".swarm-daemon")
+const say = (message: string) => console.error(connections.redact(message))
+
+const opencode = OpenCode.create({
+  database: { path: join(data, "opencode.db") },
+  events: { persist: true },
+  models: { fetch: false },
+  plugins: [connections.plugin],
+  workspaceProviders: { sandbox: sandboxes },
+  // Nothing from a project may change how the daemon works.
+  config: {
+    directory: join(data, "config"),
+    claude: false,
+    project: false,
+    content: JSON.stringify({
+      update: "disable",
+      permissions: [
+        { action: "*", resource: "*", effect: "deny" },
+        // They only work inside the sandbox, so any path there is fine.
+        ...[...TOOLS, "external_directory"].map((action) => ({ action, resource: "*", effect: "allow" })),
+      ],
+    }),
+  },
+  instructions: { claude: false },
+  log: {
+    level: "warn",
+    emit: ({ level, message, attributes, cause }) =>
+      say(`${level} ${message} ${JSON.stringify(attributes ?? {})} ${cause ?? ""}`),
+  },
+})
+
+async function serve(sessions: Sessions, request: http.IncomingMessage, response: http.ServerResponse) {
+  const [, kind, id, more] = (request.url ?? "").split("/")
+  const body = await read(request)
+  if (kind === "connections") {
+    await Effect.runPromise(connections.set(body as Connection[]))
+    response.writeHead(204).end()
+  } else if (kind === "sessions" && id && more === "prompts") {
+    const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))
+    if (Exit.isFailure(exit)) say(`can't take a prompt: ${exit.cause}`)
+    response.writeHead(Exit.isFailure(exit) ? 500 : exit.value ? 204 : 410).end()
+  } else if (kind === "follow") {
+    await follow(sessions, body as Positions, response)
+  } else {
+    response.writeHead(404).end()
+  }
+}
+
+/** Answers with one line of JSON for each entry, until the server leaves. */
+async function follow(sessions: Sessions, after: Positions, response: http.ServerResponse) {
+  response.writeHead(200, { "content-type": "application/x-ndjson" }).flushHeaders()
+  const write = (line: Line | { type: "alive" }) => response.write(`${connections.redact(JSON.stringify(line))}\n`)
+  const send = (line: Line) =>
+    Effect.suspend(() => {
+      if (write(line) || response.destroyed) return Effect.void
+      return Effect.callback<void>((resume) => {
+        const done = () => {
+          response.off("drain", done).off("close", done)
+          resume(Effect.void)
+        }
+        response.on("drain", done).on("close", done)
+      })
+    })
+  const alive = setInterval(() => write({ type: "alive" }), ALIVE_EVERY)
+  const left = Effect.callback<void>((resume) => void response.on("close", () => resume(Effect.void)))
+  const exit = await Effect.runPromiseExit(Effect.race(Effect.scoped(sessions.follow(after, send)), left))
+  clearInterval(alive)
+  if (Exit.isFailure(exit)) say(`can't follow sessions: ${exit.cause}`)
+  response.end()
+}
+
+async function read(request: http.IncomingMessage): Promise<unknown> {
+  const parts: Buffer[] = []
+  let size = 0
+  for await (const part of request as AsyncIterable<Buffer>) {
+    size += part.length
+    if (size > LONGEST_BODY) throw new Error("too long")
+    parts.push(part)
+  }
+  return JSON.parse(Buffer.concat(parts).toString() || "null")
+}
+
+// Lives as long as the process.
+const sessions = new Sessions(await Effect.runPromise(Scope.provide(opencode, Scope.makeUnsafe())))
+const server = http.createServer((request, response) => {
+  serve(sessions, request, response).catch((error) => {
+    say(`failed request: ${error}`)
+    response.destroy()
+  })
+})
+// Following takes as long as it takes.
+server.requestTimeout = 0
+server.listen(Number(process.env.PORT), "127.0.0.1", () => say("ready"))

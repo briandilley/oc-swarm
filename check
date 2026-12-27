@@ -12,6 +12,12 @@ cd "$(dirname "$0")"
   npx playwright install chromium
 )
 
+(
+  cd agent
+  npm ci --no-audit --no-fund --loglevel=error
+  npm run build
+)
+
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 

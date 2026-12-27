@@ -9,6 +9,9 @@
 /target/
 /deploy/secrets/
 
+# Agent daemon
+/agent/node_modules/
+
 # Web pages
 /web/node_modules/
 /web/dist/
