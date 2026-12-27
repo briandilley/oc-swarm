@@ -69,6 +69,8 @@ message Backend {
   bool containers = 6;
   // What this host can't prevent, although it can be used, and what to do about that.
   string warning = 7;
+  // The least memory that a sandbox can have.
+  uint32 least_memory_mb = 8;
 }
 
 // Everything in the hello's list, sent again after it changes.

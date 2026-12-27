@@ -376,6 +376,7 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             warning: state.warning.unwrap_or_default(),
             images: state.images,
             containers: about.containers,
+            least_memory_mb: about.least_memory_mb,
         });
     }
     all.sort_by(|a, b| a.label.cmp(&b.label));

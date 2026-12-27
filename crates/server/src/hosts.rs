@@ -93,6 +93,7 @@ pub struct ClaudeCode {
 
 /// A way of making sandboxes that a host says it has.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Backend {
     pub name: String,
     label: String,
@@ -109,6 +110,9 @@ pub struct Backend {
     /// Whether it uses container images, as agent daemons need.
     #[serde(default)]
     containers: bool,
+    /// The least that a sandbox can have.
+    #[serde(default)]
+    least_memory_mb: u32,
 }
 
 impl From<v1::Backend> for Backend {
@@ -129,6 +133,7 @@ impl From<v1::Backend> for Backend {
                 .map(|name| shorten(name))
                 .collect(),
             containers: told.containers,
+            least_memory_mb: told.least_memory_mb,
         }
     }
 }
@@ -692,6 +697,12 @@ impl Hosts {
             let is_new = old.backend != settings.backend || old.image != settings.image;
             if is_new && let Some(reason) = backend.refuses(&settings.image) {
                 return Ok(Saved::Refused(reason));
+            }
+            if settings.memory_mb.unsigned_abs() < backend.least_memory_mb {
+                return Ok(Saved::Refused(format!(
+                    "Each sandbox needs at least {} MB of memory with {}.",
+                    backend.least_memory_mb, backend.label
+                )));
             }
         }
         sqlx::query(

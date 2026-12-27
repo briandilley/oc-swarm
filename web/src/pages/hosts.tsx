@@ -658,7 +658,9 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
                 suffix=" GB"
                 value={memory}
                 onChange={setMemory}
-                min={0.0625}
+                description={chosen?.leastMemoryMb ? `At least ${chosen.leastMemoryMb / 1024} GB` : undefined}
+                inputWrapperOrder={["label", "input", "description", "error"]}
+                min={(chosen?.leastMemoryMb ?? 0) / 1024}
                 step={1}
                 required
               />

@@ -163,7 +163,7 @@ test("Alex invites Riley and gives a group access", async () => {
 
 test("Alex learns what a host needs for virtual machines", async () => {
   // Stands in for QEMU on the host, which only works on Linux.
-  const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", warning: "", images: [] as string[] }
+  const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", warning: "", images: [] as string[], leastMemoryMb: 128 }
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
   await alex.route(isMachine, async (route) => {
     const response = await route.fetch()
@@ -187,6 +187,7 @@ test("Alex learns what a host needs for virtual machines", async () => {
   Object.assign(qemu, { problem: "", images: ["alpine", "tools"] })
   await choose()
   await expect(save).toBeEnabled()
+  await expect(dialog(alex).getByText("At least 0.125 GB")).toBeVisible()
   await dialog(alex).getByRole("combobox", { name: "Image" }).click()
   await alex.getByRole("option", { name: "tools" }).click()
   await alex.waitForTimeout(400)

@@ -764,7 +764,7 @@ async fn problems_are_explained() {
     let host_with = alex.json(&host).await;
     let docker = json!({
         "name": "docker", "label": "Docker", "systems": ["linux"], "problem": "", "images": [],
-        "containers": true, "warning": ""
+        "containers": true, "warning": "", "leastMemoryMb": 64
     });
     assert_eq!(host_with["backends"][0], docker);
     let windows = add_machine(&alex, &host, "Windows", "windows").await;

@@ -247,6 +247,7 @@ impl Backend for Docker {
             label: "Docker",
             systems: &["linux"],
             containers: true,
+            least_memory_mb: 64,
         }
     }
 

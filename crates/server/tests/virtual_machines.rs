@@ -76,6 +76,11 @@ async fn riley_uses_a_virtual_machine() {
     let response = home.alex.patch(&home.settings, configure("other")).await;
     let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert!(reason.contains(IMAGE), "{reason}");
+    let mut too_small = configure(IMAGE);
+    too_small["sandboxes"]["memoryMb"] = 127.into();
+    let response = home.alex.patch(&home.settings, too_small).await;
+    let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("at least 128 MB"), "{reason}");
     done(home.alex.patch(&home.settings, configure(IMAGE)).await).await;
 
     let sandbox = home.create("Tests").await;

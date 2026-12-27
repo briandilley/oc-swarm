@@ -131,6 +131,7 @@ impl Backend for Stuck {
             label: "Stuck",
             systems: &["linux"],
             containers: false,
+            least_memory_mb: 0,
         }
     }
 

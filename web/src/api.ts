@@ -84,6 +84,7 @@ export type Backend = {
   /** What the host can't prevent, although it can be used. */
   warning: string
   images: string[]
+  leastMemoryMb: number
 }
 export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {

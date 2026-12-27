@@ -53,6 +53,8 @@ pub struct About {
     pub systems: &'static [&'static str],
     /// Whether it uses container images from registries. Agent daemons need one of those.
     pub containers: bool,
+    /// The least that a sandbox works with.
+    pub least_memory_mb: u32,
 }
 
 /// What administrators should know while they choose.
