@@ -386,6 +386,112 @@ async fn riley_runs_commands() {
 }
 
 #[tokio::test]
+async fn alex_chooses_where_sandboxes_may_connect() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let start = home.alex.json(&home.settings).await;
+    assert_eq!(start["publicInternet"], false);
+    let listed = |machine: &Value, name: &str| {
+        let list = machine["destinations"].as_array().unwrap();
+        list.contains(&json!(name))
+    };
+    assert!(listed(&start, "github.com") && listed(&start, "registry.npmjs.org"));
+    // Riley can see the rules, but not change them.
+    assert!(listed(&home.riley.json(&home.machine).await, "github.com"));
+
+    let network = |public: bool, destinations: &[&str]| json!({ "network": { "publicInternet": public, "destinations": destinations } });
+    for wrong in [
+        "*",
+        "*.com",
+        "https://example.com",
+        "a b.test",
+        "example.com:0",
+        "-a.test",
+        "localhost",
+    ] {
+        let response = home
+            .alex
+            .patch(&home.settings, network(false, &[wrong]))
+            .await;
+        let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(reason.contains(wrong), "{reason}");
+    }
+    let changed = network(
+        false,
+        &[" Example.com ", "", "example.com", "*.example.org"],
+    );
+    done(home.alex.patch(&home.settings, changed).await).await;
+    let settings = home.alex.json(&home.settings).await;
+    assert_eq!(
+        settings["destinations"],
+        json!(["*.example.org", "example.com"])
+    );
+
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    let fetch = async |url: &str| {
+        // Until the worker has connected to the new sandbox, nothing answers.
+        for _ in 0..50 {
+            let script = format!("wget -T 10 -O /dev/null {url} 2>&1 || true");
+            let mut command = Running::start(&home.riley, &sandbox, &script).await;
+            let mut output = String::new();
+            while let Some((kind, Value::String(text))) = command.next().await {
+                assert_eq!(kind, "stdout");
+                output += &text;
+            }
+            if !output.contains("refused") {
+                return output;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the proxy didn't start");
+    };
+    let output = fetch("http://blocked.test/secret").await;
+    assert!(output.contains("403 Forbidden"), "{output}");
+    let has = |sandbox: &Value| {
+        sandbox["refused"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+    };
+    let seen = home.riley.wait_for(&sandbox, has).await;
+    assert_eq!(seen["refused"][0]["destination"], "blocked.test");
+    assert_eq!(seen["refused"][0]["count"], 1);
+    assert!(!seen.to_string().contains("secret"));
+
+    // Even the public internet doesn't include the host, by any of its addresses.
+    done(
+        home.alex
+            .patch(&home.settings, network(true, &["example.com"]))
+            .await,
+    )
+    .await;
+    for url in [
+        "http://169.254.169.254/",
+        "http://192.168.1.1/",
+        "http://[::ffff:127.0.0.1]/",
+    ] {
+        let output = fetch(url).await;
+        assert!(output.contains("403 Forbidden"), "{url}: {output}");
+    }
+
+    let events = audit(&home.alex).await;
+    let changes: Vec<_> = events
+        .iter()
+        .filter(|event| event[1].contains("may connect"))
+        .map(|event| event[3].as_str())
+        .collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(
+        changes[0].starts_with("Added: *.example.org, example.com. Removed: ")
+            && changes[0].contains("github.com")
+    );
+    assert_eq!(
+        changes[1],
+        "Public internet. Was Only: *.example.org, example.com"
+    );
+}
+
+#[tokio::test]
 async fn sandboxes_match_the_list_after_interruptions() {
     let mut home = Home::new().await;
     home.use_image(IMAGE).await;

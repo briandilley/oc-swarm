@@ -16,7 +16,7 @@ use rustls::{
 };
 use swarm_protocol::{
     HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION, WORKER_PATH, proof,
-    streams::{self, Tunnel, accept},
+    streams::{self, End, Tunnel},
     v1::{
         Authorized, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage, Welcome, WorkerHello,
         WorkerMessage, rejected::Reason, server_message, worker_message,
@@ -171,9 +171,8 @@ impl Connection {
                 }
             }
         };
-        let relaying = accept(requests, HOST_REQUESTS, |stream| {
-            relay(keeper.clone(), stream)
-        });
+        let relay = |stream| relay(keeper.clone(), stream);
+        let (_, relaying) = streams::connect(requests, End::Far(HOST_REQUESTS, 0), relay);
         tokio::select! {
             failure = writing => failure,
             failure = reading => failure,

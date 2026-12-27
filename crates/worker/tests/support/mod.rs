@@ -4,15 +4,15 @@
 use std::{process::Stdio, time::Duration};
 
 use swarm_protocol::{
-    SANDBOX_REQUESTS,
-    streams::{self, CantOpen, Opener, Stream},
+    SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
+    streams::{self, End, Opener, Stream},
     v1::{HelperReply, HelperRequest, Run, helper_reply::Body, helper_request},
 };
 use swarm_worker::{
     backend::{Backend, Spec},
     docker::Docker,
 };
-use tokio::{process::Command, time::timeout};
+use tokio::{process::Command, task::JoinSet, time::timeout};
 use uuid::Uuid;
 
 pub const IMAGE: &str = "alpine:3.20";
@@ -69,37 +69,35 @@ impl Drop for TestDocker {
 }
 
 /// A connection to the helper in a sandbox.
-pub struct Helper(Opener);
+pub struct Helper(Opener, JoinSet<()>);
 
 impl Helper {
     pub async fn connect(backend: &dyn Backend, id: &str) -> Self {
         let io = backend.connect(id).await.unwrap();
-        let (opener, work) = Opener::new(io, SANDBOX_REQUESTS);
-        tokio::spawn(work);
-        Self(opener)
+        let end = End::Near(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
+        let (opener, work) = streams::connect(io, end, streams::refuse);
+        let mut tasks = JoinSet::new();
+        tasks.spawn(work);
+        Self(opener, tasks)
     }
 
     pub async fn ask(&self, request: helper_request::Body) -> Stream {
         let mut stream = self.0.open().await.unwrap();
-        let request = HelperRequest {
-            body: Some(request),
-        };
-        streams::write(&mut stream, &request).await.unwrap();
+        send(&mut stream, request).await;
         stream
     }
 
     pub async fn start(&self, script: &str) -> Stream {
-        let command = ["sh", "-c", script].map(String::from).into();
-        let run = Run {
-            command,
-            ..Default::default()
-        };
-        self.ask(helper_request::Body::Run(run)).await
+        self.ask(shell(script)).await
     }
 
     /// Runs a script to its end. Returns what it printed and its exit code.
     pub async fn shell(&self, script: &str) -> (String, String, i32) {
-        let mut stream = self.start(script).await;
+        Self::finish(self.0.open().await.unwrap(), script).await
+    }
+
+    pub async fn finish(mut stream: Stream, script: &str) -> (String, String, i32) {
+        send(&mut stream, shell(script)).await;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let text = |bytes| String::from_utf8(bytes).unwrap();
         loop {
@@ -114,13 +112,27 @@ impl Helper {
 
     pub async fn has_ended(&self) -> bool {
         for _ in 0..100 {
-            if self.0.open().await.err() == Some(CantOpen::Closed) {
+            if self.0.is_closed() {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         false
     }
+}
+
+async fn send(stream: &mut Stream, request: helper_request::Body) {
+    let request = HelperRequest {
+        body: Some(request),
+    };
+    streams::write(stream, &request).await.unwrap();
+}
+
+fn shell(script: &str) -> helper_request::Body {
+    helper_request::Body::Run(Run {
+        command: ["sh", "-c", script].map(String::from).into(),
+        ..Default::default()
+    })
 }
 
 /// Returns nothing if the stream was cut off.

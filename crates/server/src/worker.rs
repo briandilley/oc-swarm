@@ -15,7 +15,7 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message;
 use swarm_protocol::{
     HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
-    streams::{Opener, Tunnel},
+    streams::{self, End, Tunnel},
     v1::{
         Authorized, Challenge, Rejected, ServerMessage, Welcome, WorkerMessage, rejected::Reason,
         server_message, worker_message,
@@ -78,10 +78,7 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
         arrived,
         mut leaving,
     } = tunnel;
-    let (opener, requests) = Opener::new(io, HOST_REQUESTS);
-    // Kept here too, because removing the host drops the other copy, and this
-    // connection should still tell the worker why it ends.
-    let _open = opener.clone();
+    let (opener, requests) = streams::connect(io, End::Near(HOST_REQUESTS, 0), streams::refuse);
     let (presence, mut changed) = hosts.connect(id, opener);
     let welcome = Welcome {
         host_name: host.clone(),
@@ -108,7 +105,7 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
                     if change.is_none() {
                         // It connected again, or no longer belongs to the swarm.
                         let belongs = hosts.check_in(id, &hello.public_key).await?.is_some();
-                        return Ok(if belongs { End::Closed } else { End::Removed });
+                        return Ok(if belongs { Ending::Closed } else { Ending::Removed });
                     }
                     server_message::Body::Sandboxes(sandboxes.wanted_on(id).await?)
                 }
@@ -126,7 +123,7 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
             match message.context("no heartbeat")?? {
                 Some(worker_message::Body::Heartbeat(heartbeat)) => {
                     let Some(limit) = hosts.check_in(id, &hello.public_key).await? else {
-                        return Ok(End::Removed);
+                        return Ok(Ending::Removed);
                     };
                     if let Some(usage) = heartbeat.usage {
                         presence.report(usage);
@@ -145,23 +142,23 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
-                None => return Ok(End::Closed),
+                None => return Ok(Ending::Closed),
             }
         }
     };
-    let end: anyhow::Result<End> = tokio::select! {
+    let end: anyhow::Result<Ending> = tokio::select! {
         end = writing => end,
         end = reading => end,
         () = requests => Err(anyhow!("the worker sent something damaged")),
     };
     tracing::info!(%host, "host offline");
     match end? {
-        End::Removed => reject(&mut sink, Reason::UnknownHost).await,
-        End::Closed => Ok(()),
+        Ending::Removed => reject(&mut sink, Reason::UnknownHost).await,
+        Ending::Closed => Ok(()),
     }
 }
 
-enum End {
+enum Ending {
     Closed,
     /// The host no longer belongs to the swarm.
     Removed,

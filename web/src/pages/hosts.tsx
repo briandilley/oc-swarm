@@ -6,10 +6,12 @@ import {
   Divider,
   Group,
   NumberInput,
+  Radio,
   Select,
   Stack,
   Table,
   Text,
+  Textarea,
   TextInput,
 } from "@mantine/core"
 import { modals } from "@mantine/modals"
@@ -576,6 +578,66 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
   )
 }
 
+function NetworkForm({ path, machine }: { path: string; machine: MachineSettings }) {
+  const [access, setAccess] = useState(machine.publicInternet ? "public" : "approved")
+  const [list, setList] = useState(machine.destinations.join("\n"))
+  const save = useChange(
+    () =>
+      request("PATCH", path, {
+        network: { publicInternet: access === "public", destinations: list.split(/[\s,]+/) },
+      }),
+    { quiet: true, done: () => modals.closeAll() },
+  )
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack>
+        {save.error && (
+          <Alert color="red" role="alert">
+            {save.error.message}
+          </Alert>
+        )}
+        <Radio.Group label="Sandboxes can connect to" value={access} onChange={setAccess}>
+          <Stack gap="xs" mt="xs">
+            <Radio value="approved" label="Approved destinations" />
+            <Radio
+              value="public"
+              label="The public internet"
+              description="Code in a sandbox could then upload its files to any public server."
+            />
+          </Stack>
+        </Radio.Group>
+        {access === "approved" && (
+          <Textarea
+            label="Approved destinations"
+            description="One per line, such as example.com, *.example.com or example.com:8443. Without a port, 80 and 443 are allowed."
+            value={list}
+            onChange={(event) => setList(event.currentTarget.value)}
+            autosize
+            minRows={6}
+            maxRows={14}
+            autoCapitalize="none"
+            spellCheck={false}
+            styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)", fontSize: "var(--mantine-font-size-xs)" } }}
+          />
+        )}
+        <Text size="sm" c="dimmed">
+          This also applies to running sandboxes, for new connections. They can never reach the host or private networks.
+        </Text>
+        <Group justify="flex-end">
+          <Button type="submit" loading={save.isPending}>
+            Save
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
+}
+
 function MachineDetails({ machine }: { machine: MachineSettings }) {
   const { host } = machine
   const path = `/hosts/${host.id}/machines/${machine.id}`
@@ -678,6 +740,26 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
             onClick={() => openForm("Sandboxes", <SandboxForm path={path} machine={machine} />)}
           >
             {machine.backend ? "Change" : "Set up"}
+          </Button>
+        </Setting>
+        <Divider />
+        <Setting
+          title="Internet access"
+          about={
+            machine.publicInternet
+              ? "Sandboxes can connect anywhere on the public internet."
+              : machine.destinations.length === 0
+                ? "Sandboxes can't connect anywhere."
+                : `Sandboxes can only connect to ${machine.destinations.length} approved ${machine.destinations.length === 1 ? "destination" : "destinations"}.`
+          }
+        >
+          <Button
+            size="xs"
+            variant="default"
+            aria-label="Change internet access"
+            onClick={() => openForm("Internet access", <NetworkForm path={path} machine={machine} />)}
+          >
+            Change
           </Button>
         </Setting>
         <Divider />

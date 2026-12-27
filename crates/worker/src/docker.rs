@@ -23,7 +23,7 @@ use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
 use tokio::{sync::OnceCell, time::timeout};
 use tokio_util::io::StreamReader;
 
-use crate::backend::{Activity, Backend, Condition, Failure, Found, Io, Spec};
+use crate::backend::{Activity, Backend, Condition, Failure, Found, Io, Spec, environment};
 
 const HOST: &str = "swarm.host";
 const SANDBOX: &str = "swarm.sandbox";
@@ -252,7 +252,12 @@ impl Backend for Docker {
             hostname: Some("sandbox".into()),
             user: Some(user),
             working_dir: Some("/workspace".into()),
-            env: Some(vec!["HOME=/home/agent".into()]),
+            env: Some(
+                environment()
+                    .into_iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect(),
+            ),
             entrypoint: Some(vec![HELPER.into()]),
             cmd: Some(vec!["init".into()]),
             stop_signal: Some("SIGTERM".into()),

@@ -102,6 +102,17 @@ message Authorized {
 // made. Sent after a Welcome, after each change and every few seconds.
 message Sandboxes {
   repeated Sandbox sandboxes = 1;
+  // One for each machine.
+  repeated Network networks = 2;
+}
+
+// Where a machine's sandboxes may connect. Never the host or private networks.
+message Network {
+  string machine_id = 1;
+  // Anywhere on the internet, instead of only to the destinations.
+  bool public = 2;
+  // Such as "example.com", "*.example.com" or "example.com:8443".
+  repeated string destinations = 3;
 }
 
 message Sandbox {
@@ -146,6 +157,18 @@ message SandboxReport {
   string problem = 3;
   // Missing until the worker has measured it.
   SandboxUsage usage = 4;
+  // The latest first.
+  repeated Refused refused = 5;
+}
+
+// A connection that wasn't allowed.
+message Refused {
+  string destination = 1;
+  // In words to show the sandbox's owner.
+  string reason = 2;
+  uint32 count = 3;
+  // In seconds since 1970.
+  uint64 last_at = 4;
 }
 
 message SandboxUsage {

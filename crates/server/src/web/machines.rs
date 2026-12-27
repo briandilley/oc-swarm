@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{App, Problem, request::Ids};
 use crate::{
     access::Access,
-    hosts::{Hosts, Machine, System},
+    hosts::{Hosts, Machine, NetworkSettings, System},
     identity::SignedIn,
     sandboxes::Sandboxes,
 };
@@ -27,6 +27,8 @@ struct MachineView {
     state: MachineState,
     /// Why nothing new can run there, if so.
     unavailable: Option<&'static str>,
+    #[serde(flatten)]
+    network: NetworkSettings,
 }
 
 #[derive(Serialize)]
@@ -54,6 +56,7 @@ impl MachineView {
             system: machine.system,
             state,
             unavailable,
+            network: machine.network,
         }
     }
 }

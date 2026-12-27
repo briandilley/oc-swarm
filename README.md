@@ -57,8 +57,9 @@ server's certificate comes from your own authority, add `--ca-file` to `join`.
 
 The host also needs Docker for running sandboxes. Add a machine to the host, choose
 who can use it, and set up its sandboxes with an image such as `debian:stable`.
-People can then create sandboxes on it. Each one has no network and none of the
-host's files.
+People can then create sandboxes on it. Each one has none of the host's files and
+can only connect to approved sites, which start with common Git hosts and package
+registries. Change them on the machine's settings page.
 
 ## Work on the code
 

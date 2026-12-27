@@ -1,10 +1,25 @@
-import { Alert, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, Stack, Text, TextInput } from "@mantine/core"
-import { useEffect, useRef, useState } from "react"
+import {
+  Alert,
+  Badge,
+  Box,
+  Button,
+  Code,
+  Group,
+  Loader,
+  Paper,
+  Popover,
+  ScrollArea,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useNavigate, useParams } from "react-router"
 
-import { type Machine, request, type Sandbox, useApi, useChange } from "../api"
+import { type Machine, type NetworkSettings, request, type Sandbox, useApi, useChange } from "../api"
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
-import { bytes, confirm, Facts, Gauge, Loaded, Page, Section, When } from "../parts"
+import { bytes, confirm, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { SandboxState } from "./sandboxes"
 
 export function SandboxPage() {
@@ -66,10 +81,12 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
         facts={[
           ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
           ["Image", sandbox.image],
+          ...(machine ? [["Internet", <Internet settings={machine} />] satisfies [string, ReactNode]] : []),
           ["Created", <When at={sandbox.createdAt} />],
         ]}
       />
       <Terminal sandbox={sandbox} running={running} />
+      <Refused sandbox={sandbox} />
       {running && usage && (
         <Section title="Resources" about="What it uses, out of what it may use.">
           <Stack>
@@ -94,6 +111,53 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
         </Section>
       )}
     </Page>
+  )
+}
+
+function Internet({ settings }: { settings: NetworkSettings }) {
+  const { publicInternet, destinations } = settings
+  if (publicInternet) return "Public internet"
+  if (destinations.length === 0) return "No access"
+  return (
+    <Group gap="xs">
+      Approved destinations only
+      <Popover width={280} position="bottom-start" withArrow shadow="md">
+        <Popover.Target>
+          <Button size="compact-xs" variant="default">
+            Show
+          </Button>
+        </Popover.Target>
+        <Popover.Dropdown>
+          <ScrollArea.Autosize mah={260}>
+            {destinations.map((destination) => (
+              <Text key={destination} size="xs" ff="monospace">
+                {destination}
+              </Text>
+            ))}
+          </ScrollArea.Autosize>
+        </Popover.Dropdown>
+      </Popover>
+    </Group>
+  )
+}
+
+function Refused({ sandbox }: { sandbox: Sandbox }) {
+  if (sandbox.refused.length === 0) return null
+  return (
+    <Section title="Blocked connections" about="Ask an administrator if your work needs one of these.">
+      <List head={["Destination", "Why", "Times", "Last"]} minWidth={560}>
+        {sandbox.refused.map(({ destination, reason, count, lastAt }) => (
+          <Table.Tr key={`${destination} ${reason}`}>
+            <Table.Td style={{ overflowWrap: "anywhere" }}>{destination}</Table.Td>
+            <Table.Td>{reason.charAt(0).toUpperCase() + reason.slice(1)}</Table.Td>
+            <Table.Td>{count}</Table.Td>
+            <Table.Td>
+              <When at={lastAt} />
+            </Table.Td>
+          </Table.Tr>
+        ))}
+      </List>
+    </Section>
   )
 }
 

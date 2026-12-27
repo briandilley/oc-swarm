@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     access::{Access, Grant, Holder},
-    hosts::{Host, Hosts, Machine, SandboxSettings, System},
+    hosts::{Host, Hosts, Machine, NetworkSettings, SandboxSettings, System},
     name::Name,
     sandboxes::{MachineUsage, Sandboxes},
 };
@@ -251,6 +251,7 @@ async fn show_machine(
 struct MachineChange {
     description: Option<NewMachine>,
     sandboxes: Option<SandboxSettings>,
+    network: Option<NetworkSettings>,
     draining: Option<bool>,
 }
 
@@ -270,6 +271,11 @@ async fn change_machine(
             return Err(Problem::mistake(problem));
         }
         let saved = hosts.set_sandboxes(&by, id, &settings).await?;
+        saved.or_problem("machine", "")?;
+    }
+    if let Some(settings) = change.network {
+        let settings = settings.tidy().map_err(Problem::mistake)?;
+        let saved = hosts.set_network(&by, id, &settings).await?;
         saved.or_problem("machine", "")?;
     }
     if let Some(draining) = change.draining {

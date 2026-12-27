@@ -24,6 +24,7 @@ use crate::{
     backend::{Backend, Condition, Failure, Found, Spec},
     links::Links,
     meter::Meter,
+    network::Network,
 };
 
 /// Notices sandboxes that stopped or vanished by themselves.
@@ -36,6 +37,7 @@ pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
 /// connected.
 pub struct Keeper {
     backends: Backends,
+    network: Arc<Network>,
     links: Arc<Links>,
     wanted: watch::Sender<Option<Sandboxes>>,
     reports: watch::Receiver<SandboxReports>,
@@ -43,19 +45,23 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    pub fn start(backends: Backends) -> Self {
+    pub fn start(backends: Backends, network: Network) -> Self {
         // Until the server's first list, nothing here is known to be unwanted.
         let (wanted, list) = watch::channel(None);
         let (sender, reports) = watch::channel(SandboxReports::default());
         let mut work = JoinSet::new();
         let meter = Meter::default();
-        let links = Arc::new(Links::default());
+        let network = Arc::new(network);
+        let links = Arc::new(Links::new(network.clone()));
         for backend in backends.values() {
             work.spawn(meter.clone().measure(backend.clone()));
         }
-        work.spawn(Work::new(backends.clone(), meter, links.clone()).keep(list, sender));
+        work.spawn(
+            Work::new(backends.clone(), meter, network.clone(), links.clone()).keep(list, sender),
+        );
         Self {
             backends,
+            network,
             links,
             wanted,
             reports,
@@ -64,6 +70,7 @@ impl Keeper {
     }
 
     pub fn want(&self, list: Sandboxes) {
+        self.network.set_policies(&list);
         self.wanted.send_replace(Some(list));
     }
 
@@ -96,7 +103,10 @@ impl Keeper {
 struct Work {
     backends: Backends,
     meter: Meter,
+    network: Arc<Network>,
     links: Arc<Links>,
+    /// Connecting to helpers.
+    connecting: JoinSet<()>,
     running: JoinSet<(String, Result<(), Failure>)>,
     /// Sandboxes that `running` is changing right now.
     busy: HashSet<String>,
@@ -121,11 +131,13 @@ enum Step {
 }
 
 impl Work {
-    fn new(backends: Backends, meter: Meter, links: Arc<Links>) -> Self {
+    fn new(backends: Backends, meter: Meter, network: Arc<Network>, links: Arc<Links>) -> Self {
         Self {
             backends,
             meter,
+            network,
             links,
+            connecting: JoinSet::new(),
             running: JoinSet::new(),
             busy: HashSet::new(),
             states: BTreeMap::new(),
@@ -150,12 +162,35 @@ impl Work {
             let Some(wanted) = list.borrow_and_update().clone() else {
                 continue;
             };
+            let backends = wanted.sandboxes.iter();
+            let backends = backends.map(|sandbox| (sandbox.id.clone(), sandbox.backend.clone()));
+            let backends = backends.collect();
             self.look(wanted.sandboxes).await;
-            let running = self.states.iter();
-            let running = running.filter(|(_, state)| state.status == Status::Running);
-            let running = running.map(|(id, _)| id.clone()).collect();
-            self.links.keep_only(&running);
+            self.connect_running(&backends);
             reports.send_replace(self.report());
+        }
+    }
+
+    /// Stays connected to every running sandbox, and to no others.
+    fn connect_running(&mut self, backends: &HashMap<String, String>) {
+        while self.connecting.try_join_next().is_some() {}
+        let running = self.states.iter();
+        let running = running.filter(|(_, state)| state.status == Status::Running);
+        let running: HashSet<_> = running.map(|(id, _)| id.clone()).collect();
+        self.links.keep_only(&running);
+        for id in running {
+            let backend = backends.get(&id);
+            let backend = backend.and_then(|name| self.backends.get(name.as_str()));
+            if let Some(backend) = backend.cloned()
+                && !self.links.is_connected(&id)
+            {
+                let links = self.links.clone();
+                self.connecting.spawn(async move {
+                    if let Err(problem) = links.connect(&id, &*backend).await {
+                        tracing::warn!(sandbox = id, problem, "can't connect to a sandbox");
+                    }
+                });
+            }
         }
     }
 
@@ -287,6 +322,7 @@ impl Work {
             status: state.status.into(),
             problem: state.problem.clone(),
             usage: self.meter.latest(id),
+            refused: self.network.refused(id),
         };
         SandboxReports {
             reports: self.states.iter().map(describe).collect(),

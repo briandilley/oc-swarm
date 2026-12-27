@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     access::Access,
     audit::{Action, Entry},
-    hosts::{Hosts, Machine, SandboxUsage},
+    hosts::{Hosts, Machine, Refused, Reported, SandboxUsage},
     identity::SignedIn,
     name::Name,
 };
@@ -39,6 +39,8 @@ pub struct Sandbox {
     memory_mb: i32,
     /// Missing while its host is offline, and shortly after it starts.
     usage: Option<SandboxUsage>,
+    /// Connections that weren't allowed, the latest first.
+    refused: Vec<Refused>,
 }
 
 impl Sandbox {
@@ -100,9 +102,12 @@ impl Row {
             (_, Some("stopped")) => State::Stopped,
             _ => State::Stopping,
         };
-        let usage = hosts.sandbox_usage(row.host_id);
+        let reported = hosts.reported(row.host_id);
+        let reported = reported.and_then(|mut all| all.remove(&row.id));
+        let Reported { usage, refused } = reported.unwrap_or_default();
         Sandbox {
-            usage: usage.and_then(|usage| usage.get(&row.id).copied()),
+            usage,
+            refused,
             id: row.id,
             machine_id: row.machine_id,
             name: row.name,
@@ -162,9 +167,9 @@ impl Sandboxes {
         let mut total = HashMap::new();
         let mut measured = HashMap::new();
         for machine in machines {
-            if let Some(usage) = self.hosts.sandbox_usage(machine.host_id) {
+            if let Some(reported) = self.hosts.reported(machine.host_id) {
                 total.insert(machine.id, MachineUsage::default());
-                measured.extend(usage);
+                measured.extend(reported);
             }
         }
         let online: Vec<Uuid> = total.keys().copied().collect();
@@ -179,7 +184,7 @@ impl Sandboxes {
             let machine = total.entry(machine).or_default();
             machine.sandboxes += 1;
             machine.running += u32::from(running);
-            if let Some(usage) = measured.get(&id) {
+            if let Some(usage) = measured.get(&id).and_then(|reported| reported.usage) {
                 let add = |total: &mut u64, more: u64| *total = total.saturating_add(more);
                 add(&mut machine.cpu_millis, usage.cpu_millis.into());
                 add(&mut machine.memory_bytes, usage.memory_bytes);
@@ -305,8 +310,20 @@ impl Sandboxes {
             cpu_millis: row.cpu_millis.unsigned_abs(),
             memory_mb: row.memory_mb.unsigned_abs(),
         };
+        let machines: Vec<(Uuid, bool, Vec<String>)> = sqlx::query_as(
+            "SELECT id, public_internet, destinations FROM machines WHERE host_id = $1",
+        )
+        .bind(host)
+        .fetch_all(&self.pool)
+        .await?;
+        let network = |(id, public, destinations): (Uuid, bool, Vec<String>)| v1::Network {
+            machine_id: id.to_string(),
+            public,
+            destinations,
+        };
         Ok(v1::Sandboxes {
             sandboxes: rows.into_iter().map(describe).collect(),
+            networks: machines.into_iter().map(network).collect(),
         })
     }
 

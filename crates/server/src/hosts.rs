@@ -111,6 +111,74 @@ pub struct Machine {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub sandboxes: SandboxSettings,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub network: NetworkSettings,
+}
+
+/// Where a machine's sandboxes may connect. Never the host or private networks.
+#[derive(Clone, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkSettings {
+    /// Anywhere on the internet, instead of only to `destinations`.
+    pub public_internet: bool,
+    /// Such as `example.com`, `*.example.com` or `example.com:8443`.
+    pub destinations: Vec<String>,
+}
+
+const MOST_DESTINATIONS: usize = 200;
+
+impl NetworkSettings {
+    /// Sorts the destinations into a usual form, or says what is wrong with them.
+    pub fn tidy(mut self) -> Result<Self, String> {
+        for destination in &mut self.destinations {
+            *destination = destination.trim().to_ascii_lowercase();
+        }
+        self.destinations
+            .retain(|destination| !destination.is_empty());
+        self.destinations.sort();
+        self.destinations.dedup();
+        if self.destinations.len() > MOST_DESTINATIONS {
+            return Err(format!("Enter at most {MOST_DESTINATIONS} destinations."));
+        }
+        match self.destinations.iter().find(|one| !is_destination(one)) {
+            Some(wrong) => Err(format!(
+                "\u{201c}{wrong}\u{201d} isn't a destination. Enter a name such as example.com, \
+                 *.example.com or example.com:8443."
+            )),
+            None => Ok(self),
+        }
+    }
+
+    fn describe(&self) -> String {
+        if self.public_internet {
+            "Public internet".into()
+        } else {
+            let listed = listed("Only", &self.destinations);
+            if listed.is_empty() {
+                "Nowhere".into()
+            } else {
+                listed
+            }
+        }
+    }
+}
+
+fn is_destination(text: &str) -> bool {
+    let (name, port) = match text.rsplit_once(':') {
+        Some((name, port)) => (name, port.parse::<u16>().is_ok_and(|port| port > 0)),
+        None => (text, true),
+    };
+    let name = name.strip_prefix("*.").unwrap_or(name);
+    let part = |part: &str| {
+        (1..=63).contains(&part.len())
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && !part.starts_with('-')
+    };
+    // A wildcard for a whole ending such as *.com would allow nearly anything.
+    port && name.len() <= 253 && name.contains('.') && name.split('.').all(part)
 }
 
 /// How a machine makes sandboxes, and what each one may use.
@@ -163,7 +231,8 @@ impl Machine {
 }
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
-        h.draining AS host_draining, backend, image, cpu_millis, memory_mb
+        h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
+        public_internet, destinations
     FROM machines m JOIN hosts h ON h.id = host_id";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -490,6 +559,37 @@ impl Hosts {
         Ok(Saved::Done)
     }
 
+    /// Also applies to sandboxes that are already running.
+    pub async fn set_network(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        settings: &NetworkSettings,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(machine) = lock_machine(&mut change, id).await? else {
+            return Ok(Saved::Missing);
+        };
+        if machine.network == *settings {
+            return Ok(Saved::Done);
+        }
+        sqlx::query("UPDATE machines SET public_internet = $2, destinations = $3 WHERE id = $1")
+            .bind(id)
+            .bind(settings.public_internet)
+            .bind(&settings.destinations)
+            .execute(&mut *change)
+            .await?;
+        Entry::new(Action::MachineNetworkChanged)
+            .by(&by.username)
+            .about(&machine.name)
+            .detail(&network_change(&machine.network, settings))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.sync(machine.host_id);
+        Ok(Saved::Done)
+    }
+
     pub async fn remove_machine(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
         let Some(machine) = lock_machine(&mut change, id).await? else {
@@ -511,8 +611,8 @@ impl Hosts {
         Ok(())
     }
 
-    /// What each sandbox on a host is using, or nothing while it is offline.
-    pub fn sandbox_usage(&self, host: Uuid) -> Option<HashMap<Uuid, SandboxUsage>> {
+    /// What a host said about each of its sandboxes, or nothing while it is offline.
+    pub fn reported(&self, host: Uuid) -> Option<HashMap<Uuid, Reported>> {
         let connected = self.connected.lock();
         Some(connected.get(&host)?.sandboxes.clone())
     }
@@ -824,6 +924,69 @@ fn shorten(text: &str) -> String {
 #[derive(Clone, Default)]
 struct Connected(Arc<Mutex<HashMap<Uuid, Connection>>>);
 
+fn network_change(old: &NetworkSettings, new: &NetworkSettings) -> String {
+    if old.public_internet || new.public_internet {
+        return format!("{}. Was {}", new.describe(), old.describe());
+    }
+    let missing = |from: &NetworkSettings, all: &NetworkSettings| -> Vec<String> {
+        let found = all.destinations.iter();
+        let found = found.filter(|one| !from.destinations.contains(one));
+        found.cloned().collect()
+    };
+    let changes = [
+        listed("Added", &missing(old, new)),
+        listed("Removed", &missing(new, old)),
+    ];
+    let changes: Vec<_> = changes
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    changes.join(". ")
+}
+
+/// A connection that a host didn't allow.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refused {
+    pub destination: String,
+    pub reason: String,
+    pub count: u32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_at: OffsetDateTime,
+}
+
+/// What a host said last about one sandbox. Kept only while the host is connected.
+#[derive(Clone, Default)]
+pub struct Reported {
+    pub usage: Option<SandboxUsage>,
+    pub refused: Vec<Refused>,
+}
+
+const MOST_REFUSED: usize = 20;
+
+impl Reported {
+    /// Keeps a misbehaving host from filling the server's memory.
+    fn new(report: &SandboxReport) -> Self {
+        let short = |text: &str| text.chars().take(300).collect();
+        let refused = report.refused.iter().take(MOST_REFUSED).filter_map(|one| {
+            Some(Refused {
+                destination: short(&one.destination),
+                reason: short(&one.reason),
+                count: one.count,
+                last_at: OffsetDateTime::from_unix_timestamp(one.last_at.try_into().ok()?).ok()?,
+            })
+        });
+        Self {
+            usage: report.usage.map(|usage| SandboxUsage {
+                cpu_millis: usage.cpu_millis,
+                memory_bytes: usage.memory_bytes,
+                disk_bytes: usage.disk_bytes,
+            }),
+            refused: refused.collect(),
+        }
+    }
+}
+
 /// What a host says one sandbox is using.
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -837,7 +1000,7 @@ struct Connection {
     /// Asks the connection to send the list of sandboxes. Dropping this ends it.
     sender: mpsc::Sender<()>,
     usage: Option<Usage>,
-    sandboxes: HashMap<Uuid, SandboxUsage>,
+    sandboxes: HashMap<Uuid, Reported>,
     /// Opens streams to its sandboxes.
     opener: Opener,
 }
@@ -905,20 +1068,14 @@ impl Presence {
     }
 
     pub fn report_sandboxes(&self, reports: &SandboxReports) {
-        let usage = |report: &SandboxReport| {
-            let usage = report.usage?;
-            let usage = SandboxUsage {
-                cpu_millis: usage.cpu_millis,
-                memory_bytes: usage.memory_bytes,
-                disk_bytes: usage.disk_bytes,
-            };
-            Some((Uuid::parse_str(&report.id).ok()?, usage))
+        let reported = |report: &SandboxReport| {
+            Some((Uuid::parse_str(&report.id).ok()?, Reported::new(report)))
         };
         let mut connected = self.connected.lock();
         if let Some(current) = connected.get_mut(&self.host)
             && self.is(current)
         {
-            current.sandboxes = reports.reports.iter().filter_map(usage).collect();
+            current.sandboxes = reports.reports.iter().filter_map(reported).collect();
         }
     }
 

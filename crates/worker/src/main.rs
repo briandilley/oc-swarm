@@ -21,6 +21,7 @@ use swarm_protocol::address;
 use swarm_worker::{
     docker::Docker,
     keeper::{Backends, Keeper},
+    network::Network,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -135,8 +136,9 @@ async fn run(state: State) -> anyhow::Result<()> {
             Ok((connection, welcome)) => {
                 tracing::info!(host = welcome.host_name, "online");
                 wait = FIRST_RETRY;
-                let keeper = keeper
-                    .get_or_insert_with(|| Arc::new(Keeper::start(backends(&welcome.host_id))));
+                let keeper = keeper.get_or_insert_with(|| {
+                    Arc::new(Keeper::start(backends(&welcome.host_id), Network::new()))
+                });
                 connection.stay(&lock, &usage, keeper).await
             }
             Err(failure) => failure,

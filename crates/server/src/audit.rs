@@ -45,6 +45,7 @@ actions! {
     MachineChanged "machine.changed" "Changed a machine"
     MachineRemoved "machine.removed" "Removed a machine"
     MachineSandboxesChanged "machine.sandboxes_changed" "Changed how a machine runs sandboxes"
+    MachineNetworkChanged "machine.network_changed" "Changed where a machine's sandboxes may connect"
     SandboxCreated "sandbox.created" "Created a sandbox"
     SandboxDeleted "sandbox.deleted" "Deleted a sandbox"
     PersonAdded "person.added" "Added a person"

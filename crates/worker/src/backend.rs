@@ -4,6 +4,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
+use swarm_protocol::PROXY_PORT;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[async_trait]
@@ -47,6 +48,22 @@ pub struct Activity {
     pub cpu_time: Duration,
     /// Leaves out files kept in memory only to read them faster.
     pub memory_bytes: u64,
+}
+
+/// What programs in every sandbox find in their environment. Most use the proxy
+/// without being told to.
+pub fn environment() -> Vec<(&'static str, String)> {
+    let proxy = format!("http://127.0.0.1:{PROXY_PORT}");
+    let local = "localhost,127.0.0.1,::1".to_owned();
+    vec![
+        ("HOME", "/home/agent".into()),
+        ("HTTP_PROXY", proxy.clone()),
+        ("http_proxy", proxy.clone()),
+        ("HTTPS_PROXY", proxy.clone()),
+        ("https_proxy", proxy),
+        ("NO_PROXY", local.clone()),
+        ("no_proxy", local),
+    ]
 }
 
 /// A sandbox to create. Inside, programs run as an ordinary user without any way

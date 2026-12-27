@@ -35,8 +35,9 @@ const go = (page: Page, name: string) =>
 const heading = (page: Page, name: string) => expect(page.getByRole("heading", { name, level: 1 })).toBeVisible()
 
 /** Fills in and sends the form in the open dialog. */
-async function fill(page: Page, label: string, value: string, button: string) {
-  await dialog(page).getByLabel(label).fill(value)
+async function fill(page: Page, label: string, value: string, button: string, role?: "textbox") {
+  const field = role ? dialog(page).getByRole(role, { name: label }) : dialog(page).getByLabel(label)
+  await field.fill(value)
   await dialog(page).getByRole("button", { name: button }).click()
 }
 
@@ -208,6 +209,23 @@ test("Riley uses a sandbox", async () => {
   await expect(async () => {
     await expect((await run("pgrep -x yes || echo all quiet")).first().getByText("all quiet", { exact: true })).toBeVisible({ timeout: 1000 })
   }).toPass({ timeout: 10_000 })
+  // Alex decides where Riley's sandbox may connect.
+  await press(alex, "Change internet access")
+  await expect(dialog(alex).getByRole("textbox", { name: "Approved destinations" })).toHaveValue(/github\.com/)
+  await alex.waitForTimeout(400) // The dialog fades in.
+  await alex.screenshot({ path: "test-results/internet.png" })
+  await fill(alex, "Approved destinations", "not a site!", "Save", "textbox")
+  await expect(dialog(alex).getByRole("alert")).toContainText("isn't a destination")
+  await fill(alex, "Approved destinations", "example.com\n*.example.org", "Save", "textbox")
+  await expect(alex.getByText("only connect to 2 approved destinations")).toBeVisible()
+  await run("wget -O /dev/null http://blocked.test/")
+  const blocked = riley.getByRole("region", { name: "Blocked connections" })
+  await expect(blocked.getByRole("cell", { name: "blocked.test" })).toBeVisible({ timeout: 15_000 })
+  await expect(riley.getByText("Approved destinations only")).toBeVisible()
+  await riley.getByRole("button", { name: "Show", exact: true }).click()
+  await expect(riley.getByText("*.example.org")).toBeVisible()
+  await riley.screenshot({ path: "test-results/blocked.png", fullPage: true })
+  await riley.keyboard.press("Escape")
   await riley.setViewportSize({ width: 375, height: 700 })
   await riley.screenshot({ path: "test-results/commands-phone.png", fullPage: true })
   expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)

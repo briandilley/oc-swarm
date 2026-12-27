@@ -12,7 +12,7 @@ export const SYSTEMS: { value: System; label: string }[] = [
 export const systemLabel = (system: System) => SYSTEMS.find((one) => one.value === system)?.label ?? system
 
 export type Status = { setUp: boolean; user: { username: string; administrator: boolean } | null }
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null }
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null } & NetworkSettings
 export type Sandbox = {
   id: string
   machineId: string
@@ -24,6 +24,8 @@ export type Sandbox = {
   cpuMillis: number
   memoryMb: number
   usage: { cpuMillis: number; memoryBytes: number; diskBytes: number | null } | null
+  /** Connections that weren't allowed, the latest first. */
+  refused: { destination: string; reason: string; count: number; lastAt: string }[]
 }
 /** What all sandboxes on a machine use together. Missing while its host is offline. */
 export type MachineUsage = {
@@ -33,6 +35,8 @@ export type MachineUsage = {
   memoryBytes: number
   diskBytes: number
 }
+/** Where sandboxes may connect. The list only counts without the public internet. */
+export type NetworkSettings = { publicInternet: boolean; destinations: string[] }
 export type SandboxSettings = { backend: "docker" | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {
   id: string
@@ -42,7 +46,8 @@ export type MachineSetup = {
   draining: boolean
   hostDraining: boolean
   usage: MachineUsage | null
-} & SandboxSettings
+} & SandboxSettings &
+  NetworkSettings
 export type Host = {
   id: string
   name: string

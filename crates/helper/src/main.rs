@@ -4,17 +4,19 @@
 mod commands;
 mod files;
 
-use std::{io, process::ExitCode};
+use std::{io, net::Ipv4Addr, process::ExitCode, time::Duration};
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    SANDBOX_REQUESTS,
-    streams::{self, Stream, accept},
+    PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
+    streams::{self, End, Opener, Stream},
     v1::{Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
 use tokio::{
-    io::{AsyncWriteExt, WriteHalf, join, split, stdin, stdout},
+    io::{AsyncWriteExt, WriteHalf, copy_bidirectional, join, split, stdin, stdout},
+    net::TcpListener,
     signal::unix::{SignalKind, signal},
+    time::sleep,
 };
 
 /// Where relative paths start.
@@ -26,7 +28,12 @@ async fn main() -> ExitCode {
     let result = match arguments.next().as_ref().and_then(|mode| mode.to_str()) {
         Some("init") => init().await,
         Some("serve") => {
-            accept(join(stdin(), stdout()), SANDBOX_REQUESTS, handle).await;
+            let end = End::Far(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
+            let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
+            tokio::select! {
+                () = work => {}
+                () = proxy(opener) => {}
+            }
             Ok(())
         }
         Some("supervise") => commands::supervise(arguments.collect()).await,
@@ -55,6 +62,30 @@ async fn init() -> io::Result<()> {
             _ = terminate.recv() => return Ok(()),
             _ = child_ended.recv() => {}
         }
+    }
+}
+
+/// Passes connections to the worker, which decides what they may reach.
+async fn proxy(opener: Opener) {
+    let listener = loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, PROXY_PORT)).await {
+            Ok(listener) => break listener,
+            // Another program may be using it, or the last helper is just leaving.
+            Err(_) => sleep(Duration::from_secs(1)).await,
+        }
+    };
+    loop {
+        let Ok((mut program, _)) = listener.accept().await else {
+            // Too many open files, for example.
+            sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let opener = opener.clone();
+        tokio::spawn(async move {
+            if let Ok(mut worker) = opener.open().await {
+                let _ = copy_bidirectional(&mut program, &mut worker).await;
+            }
+        });
     }
 }
 

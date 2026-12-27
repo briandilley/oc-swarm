@@ -16,13 +16,14 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 ed25519-dalek = "3.0.0"
 futures-util = "0.3.34"
 getrandom = "0.4.4"
+httparse = "1.10.1"
 prost = "0.14.6"
 rustix = { version = "1.1.7", features = ["time"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 swarm-protocol = { version = "0.1.0", path = "../protocol" }
-sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
 tar = "0.4.47"
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "io-std", "io-util"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }

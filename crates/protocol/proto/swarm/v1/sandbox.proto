@@ -8,6 +8,9 @@ package swarm.v1;
 //
 // Closing a stream at any time cancels its request. A stream that ends without a
 // final reply was cut off.
+//
+// The helper also opens streams, one for each connection to the HTTP proxy it offers
+// inside the sandbox. Those have no messages, only the bytes sent to the proxy.
 
 message OpenSandbox {
   string sandbox_id = 1;

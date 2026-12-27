@@ -5,7 +5,7 @@ pub mod address;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";
@@ -16,6 +16,12 @@ pub const LARGEST_MESSAGE: usize = 1024 * 1024;
 /// How many requests one host, and one sandbox, can work on at the same time.
 pub const HOST_REQUESTS: usize = 512;
 pub const SANDBOX_REQUESTS: usize = 32;
+
+/// How many connections to the internet one sandbox can have at the same time.
+pub const SANDBOX_CONNECTIONS: usize = 128;
+
+/// Where the helper offers its HTTP proxy, inside the sandbox only.
+pub const PROXY_PORT: u16 = 3128;
 
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/swarm.v1.rs"));

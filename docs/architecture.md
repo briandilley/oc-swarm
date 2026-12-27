@@ -55,6 +55,7 @@ to one of them.
 - [The server and worker are written in Rust](adr/0006-rust-server-and-worker.md)
 - [Every sandbox type uses one backend interface](adr/0007-generic-sandbox-backends.md)
 - [Each sandbox request has its own stream](adr/0013-separate-streams-for-sandbox-requests.md)
+- [Sandboxes have no network and use a proxy](adr/0014-sandboxes-have-no-network.md)
 - [The server stores data in PostgreSQL](adr/0008-postgresql-for-the-server.md)
 - [Administrators manage the swarm in web settings](adr/0010-manage-the-swarm-in-web-settings.md)
 - [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)

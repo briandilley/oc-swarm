@@ -1,6 +1,5 @@
 //! Carries many streams over one connection. Each has its own flow control, so a
-//! slow or busy one doesn't hold up the others. One side opens streams and the
-//! other accepts them.
+//! slow or busy one doesn't hold up the others. Either side can open them.
 
 use std::{
     collections::VecDeque,
@@ -8,7 +7,7 @@ use std::{
     io,
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll, ready},
+    task::{Context, Poll},
 };
 
 use bytes::Bytes;
@@ -65,7 +64,7 @@ impl AsyncWrite for Stream {
     }
 }
 
-/// Opens streams on a connection. The connection closes once every copy is gone.
+/// Opens streams on a connection.
 #[derive(Clone)]
 pub struct Opener {
     requests: mpsc::Sender<oneshot::Sender<yamux::Stream>>,
@@ -80,19 +79,6 @@ pub enum CantOpen {
 }
 
 impl Opener {
-    /// The connection works for as long as the returned future runs.
-    pub fn new<T: AsyncRead + AsyncWrite + Unpin>(
-        io: T,
-        most: usize,
-    ) -> (Self, impl Future<Output = ()>) {
-        let (requests, receiver) = mpsc::channel(16);
-        let opener = Self {
-            requests,
-            places: Arc::new(Semaphore::new(most)),
-        };
-        (opener, open_streams(io, most, receiver))
-    }
-
     /// The other side learns of it with the first bytes written.
     pub async fn open(&self) -> Result<Stream, CantOpen> {
         let place = self.places.clone().try_acquire_owned();
@@ -106,64 +92,85 @@ impl Opener {
             _place: Some(place),
         })
     }
+
+    pub fn is_closed(&self) -> bool {
+        self.requests.is_closed()
+    }
 }
 
-async fn open_streams<T: AsyncRead + AsyncWrite + Unpin>(
+/// One end of a connection, and how many streams it may have open at once.
+pub enum End {
+    /// Opens the first number and accepts the second.
+    Near(usize, usize),
+    /// The other end, given the same numbers.
+    Far(usize, usize),
+}
+
+/// Handles every stream the other side opens. The connection works for as long as
+/// the returned future runs. Dropping that also ends whatever is being handled.
+pub fn connect<T, F>(
     io: T,
-    most: usize,
-    mut requests: mpsc::Receiver<oneshot::Sender<yamux::Stream>>,
-) {
-    let mut connection = Connection::new(io.compat(), config(most), Mode::Client);
-    let mut waiting = VecDeque::new();
-    poll_fn(|cx| {
-        loop {
-            while let Poll::Ready(request) = requests.poll_recv(cx) {
-                let Some(request) = request else {
-                    return Poll::Ready(());
-                };
-                waiting.push_back(request);
-            }
-            if !waiting.is_empty()
-                && let Poll::Ready(stream) = connection.poll_new_outbound(cx)
-            {
-                let (Ok(stream), Some(request)) = (stream, waiting.pop_front()) else {
-                    return Poll::Ready(());
-                };
-                // Failing means nobody waits for it any more.
-                let _ = request.send(stream);
-                continue;
-            }
-            // The other side shouldn't open any, so this refuses them.
-            let Some(Ok(_)) = ready!(connection.poll_next_inbound(cx)) else {
-                return Poll::Ready(());
-            };
-        }
-    })
-    .await;
-}
-
-/// Handles every stream the other side opens, until the connection ends. That also
-/// ends whatever is still being handled.
-pub async fn accept<T, F>(io: T, most: usize, mut handle: impl FnMut(Stream) -> F)
+    end: End,
+    handle: impl FnMut(Stream) -> F,
+) -> (Opener, impl Future<Output = ()>)
 where
     T: AsyncRead + AsyncWrite + Unpin,
     F: Future<Output = ()> + Send + 'static,
 {
-    let mut connection = Connection::new(io.compat(), config(most), Mode::Server);
-    let mut work = JoinSet::new();
+    let (mode, ours, all) = match end {
+        End::Near(ours, theirs) => (Mode::Client, ours, ours + theirs),
+        End::Far(theirs, ours) => (Mode::Server, ours, ours + theirs),
+    };
+    let (requests, receiver) = mpsc::channel(16);
+    let opener = Opener {
+        requests,
+        places: Arc::new(Semaphore::new(ours)),
+    };
+    let connection = Connection::new(io.compat(), config(all), mode);
+    (opener, work(connection, receiver, handle))
+}
+
+async fn work<T, F>(
+    mut connection: Connection<Compat<T>>,
+    mut requests: mpsc::Receiver<oneshot::Sender<yamux::Stream>>,
+    mut handle: impl FnMut(Stream) -> F,
+) where
+    T: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut waiting = VecDeque::new();
+    let mut handling = JoinSet::new();
     loop {
+        let next = poll_fn(|cx| {
+            while let Poll::Ready(Some(request)) = requests.poll_recv(cx) {
+                waiting.push_back(request);
+            }
+            while !waiting.is_empty()
+                && let Poll::Ready(stream) = connection.poll_new_outbound(cx)
+            {
+                let (Ok(stream), Some(request)) = (stream, waiting.pop_front()) else {
+                    return Poll::Ready(None);
+                };
+                // Failing means nobody waits for it any more.
+                let _ = request.send(stream);
+            }
+            connection.poll_next_inbound(cx)
+        });
         tokio::select! {
-            stream = poll_fn(|cx| connection.poll_next_inbound(cx)) => {
+            stream = next => {
                 let Some(Ok(stream)) = stream else {
                     return;
                 };
                 let inner = stream.compat();
-                work.spawn(handle(Stream { inner, _place: None }));
+                handling.spawn(handle(Stream { inner, _place: None }));
             }
-            Some(_) = work.join_next() => {}
+            Some(_) = handling.join_next() => {}
         }
     }
 }
+
+/// For an end that doesn't expect any streams.
+pub async fn refuse(_: Stream) {}
 
 fn config(most: usize) -> Config {
     // Going over this ends the whole connection, and closed streams still count
@@ -243,9 +250,9 @@ mod tests {
     #[tokio::test]
     async fn a_stream_nobody_reads_does_not_block_others() {
         let (near, far) = duplex(1024);
-        let (opener, work) = Opener::new(near, 3);
+        let (opener, work) = connect(near, End::Near(3, 0), refuse);
         tokio::spawn(work);
-        tokio::spawn(accept(far, 3, echo));
+        tokio::spawn(connect(far, End::Far(3, 0), echo).1);
 
         let mut stuck = opener.open().await.unwrap();
         let fill = async { while stuck.write_all(&[1; 4096]).await.is_ok() {} };
@@ -269,17 +276,18 @@ mod tests {
     #[tokio::test]
     async fn both_sides_learn_when_the_connection_or_a_stream_ends() {
         let (near, far) = duplex(1024);
-        let (opener, work) = Opener::new(near, 100);
+        let (opener, work) = connect(near, End::Near(100, 0), refuse);
         let work = tokio::spawn(work);
         let (ended, mut endings) = mpsc::unbounded_channel();
-        let accepting = tokio::spawn(accept(far, 100, move |mut stream| {
+        let (_, accepting) = connect(far, End::Far(100, 0), move |mut stream| {
             let ended = ended.clone();
             async move {
                 let _ = stream.read_u8().await;
                 ended.send(stream.read_u8().await.is_err()).unwrap();
                 std::future::pending::<()>().await;
             }
-        }));
+        });
+        let accepting = tokio::spawn(accepting);
         let mut first = opener.open().await.unwrap();
         first.write_u8(1).await.unwrap();
         drop(first);
@@ -303,11 +311,14 @@ mod tests {
                 }
             });
         }
-        let (opener, work) = Opener::new(near_io, 8);
+        let (opener, work) = connect(near_io, End::Near(8, 8), echo);
         tokio::spawn(work);
-        tokio::spawn(accept(far_io, 8, echo));
+        let (other_opener, work) = connect(far_io, End::Far(8, 8), echo);
+        tokio::spawn(work);
         let mut all = JoinSet::new();
-        for number in 0..8_u8 {
+        for number in 0..16_u8 {
+            // Both ends open some.
+            let opener = [&opener, &other_opener][usize::from(number % 2)];
             let stream = opener.open().await.unwrap();
             all.spawn(async move {
                 let (mut from, mut to) = split(stream);
