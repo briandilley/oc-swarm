@@ -676,6 +676,10 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
         <Text size="sm" c="dimmed">
           This also applies to running sandboxes, for new connections. They can never reach the host or private networks.
         </Text>
+        <Text size="sm" c="dimmed">
+          This doesn't stop agents from sending what they read to the AI service that their owner chose. They reach it from
+          outside of the sandbox.
+        </Text>
         <Group justify="flex-end">
           <Button type="submit" loading={save.isPending}>
             Save
@@ -804,7 +808,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
             machine.publicInternet
               ? "Sandboxes can connect anywhere on the public internet."
               : machine.destinations.length === 0
-                ? "Sandboxes can't connect anywhere."
+                ? "Sandboxes can't connect anywhere. Agents still send what they read to their AI service."
                 : `Sandboxes can only connect to ${machine.destinations.length} approved ${machine.destinations.length === 1 ? "destination" : "destinations"}.`
           }
         >

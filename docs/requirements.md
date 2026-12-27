@@ -255,6 +255,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
   API keys, Claude models with their own Claude plan, and additional API
   providers. Show the connection name, provider, billing method and whether
   the connection is eligible for delegation.
+- Let people use all of their AI connections on every machine they may use.
+  Administrators don't choose which AI services or models are used where.
 - Show the owner's saved connections automatically in OpenCode on authorized
   machines. Reuse configuration without per-machine setup. Show when an
   official client requires a sign-in on the selected machine.
@@ -282,9 +284,12 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Leave the login under Claude Code's control. Never collect, copy, synchronize or proxy it.
   Keep it out of sandboxes, the server, history, logs and agent context. Whatever shows
   Claude Code's sign-in must not record it.
-- Keep plans off until an administrator allows them on a host. Before that, explain that
-  offering them to others may need Anthropic's approval, and that what agents read goes
-  to Anthropic.
+- Everyone can use their plan on every host where they have a machine, without an
+  administrator. Before they sign in, explain that the plan has to be their own, that only
+  they may use it, and that what agents read goes to Anthropic.
+- Download Claude Code when the first person on a host wants to sign in, and not before. Show
+  that this takes a moment, and what to do if it fails.
+- Ask Anthropic before this is offered to others in a public release.
 - Never fall back to API billing or another account when a login ends or a plan hits its
   limit. The session says so and waits for its owner.
 - Delete a login when its owner signs out or loses access to the host's machines.

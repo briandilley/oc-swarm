@@ -35,7 +35,7 @@ _Avoid_: Account (unqualified)
 
 **AI connection**: A **User**'s named, private way to access AI services through a **Provider account** using a particular subscription or API credential.
 
-**Claude plan**: A **User**'s own subscription at Anthropic, used as an **AI connection** on the one **Host** where they signed in to Claude Code. An **Administrator** has to allow this for each **Host**.
+**Claude plan**: A **User**'s own subscription at Anthropic, used as an **AI connection** on the one **Host** where they signed in to Claude Code. It needs no **Administrator**.
 _Avoid_: Claude Max (one of several plans)
 
 **CLI profile**: The private settings and sign-in state an official command-line client maintains for one **User** on one **Host**. Only that **User**'s **Agent daemon** can read it.

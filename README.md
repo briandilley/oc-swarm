@@ -108,18 +108,6 @@ People can then set up a sandbox of their own on it. Each one has none of the ho
 can only connect to approved sites, which start with common Git hosts and package
 registries. Change them on the machine's settings page.
 
-### Allow Claude plans
-
-People can use their own Claude plan, such as Pro or Max, instead of an API key. This is off
-until you allow it on the host's page, under **AI services**. Read what it says there first:
-offering this to others may need Anthropic's approval, and everything that an agent reads goes
-to Anthropic.
-
-The host then downloads Claude Code from Anthropic. It takes about 260 MB on the host's disk,
-and as much again for each person who uses a plan there. It isn't part of this project. Each
-person signs in to it themselves, and their login stays in their own container on that host.
-**There is no page for signing in yet.**
-
 ### Use virtual machines
 
 On a Linux host, sandboxes can also be small virtual machines. Each has its own Linux,
@@ -217,6 +205,18 @@ If an agent is interrupted, its session says why and waits for you. That happens
 machine restarts or loses contact with the server for too long, when you lose access to the
 machine, or when you disconnect its AI connection. Nothing goes on or runs again by itself.
 Send a prompt to continue.
+
+You can use your own Claude plan, such as Pro or Max, instead of an API key, on every machine
+that you may use. Nobody has to allow that. **There is no page for signing in yet.** Before you
+sign in, know that:
+
+- The plan has to be your own, and only you may use it
+- Everything that an agent reads for its work goes to Anthropic
+- You sign in once for each host. Your login stays in your own container there
+
+The first time someone does this on a host, it downloads Claude Code from Anthropic. That takes
+about 260 MB on the host's disk, and as much again for each person who uses a plan there. Claude
+Code isn't part of this project.
 
 If your Claude plan reaches its limit or its login ends, the session says so and waits. It
 never goes on with another connection, or one that costs more, unless you choose that. **AI

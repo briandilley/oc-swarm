@@ -12,18 +12,29 @@ work in the sandbox and [ask first](0016-agents-ask-before-they-run-commands.md)
 already does this for local sessions, but not for those in sandboxes. A plugin in our
 daemon puts the same parts of OpenCode together for them, without a patch or a fork.
 
+Everyone may use their own plan on every host where they have a machine. Administrators decide
+who may use a machine, but not which AI services people use there. We first had a switch for
+each host, off by default. It only stood in the way: the plan, its login and its rules are
+between that person and Anthropic, and the administrator can't see or use the login.
+
 Two other ways were no option. A private terminal with Claude Code, as we first planned,
 would have its own sessions, tools and approvals next to ours. Passing the login or requests
 through the server would break Anthropic's rules.
 
 ## Consequences
 
-- Plans are off until an administrator allows them on a host. The page says that offering
-  them to others may need Anthropic's approval, and that everything an agent reads goes to
-  Anthropic. Whether they may offer it is for the administrator to clarify with Anthropic.
+- Before people sign in, they read that the plan has to be their own, that only they may use
+  it, and that everything an agent reads goes to Anthropic. Offering this to others in a public
+  release may need Anthropic's approval, which this project has to ask for first.
 - Neither Claude Code nor Anthropic's package for it is in our repository, releases or
   images, because their licenses don't let others pass them on. The worker downloads fixed
-  versions from Anthropic and npm once plans are allowed, and checks their checksums.
+  versions from Anthropic and npm when the first person on a host wants to sign in, and checks
+  their checksums. Until then, nothing changes on the host.
+- Everyone can cause that download, so it can't do harm: there is one for each host, however
+  many people ask, and one copy on its disk. If it fails, their sign-in ends and says why, and
+  the host tries again when someone asks again. For people who signed in before, it also tries
+  by itself, but waits twice as long each time, up to an hour. It never waits less than half a
+  minute.
 - The parts of OpenCode that the plugin uses aren't documented, so an update may change
   them. The version is fixed. Tests run them with Anthropic's real package and a stand-in for
   the program, and fail if something we use changes. Change the versions of OpenCode, Claude
@@ -38,8 +49,10 @@ through the server would break Anthropic's rules.
 - Someone who signs in to Claude Code with an account that pays for each use can't use it
   here, because they chose a plan.
 - Signing out, or losing the last machine on a host, deletes the folder with everything that
-  Claude Code wrote. If the host is offline, that happens once it is back. Turning plans off
-  for a host only ends their use, and keeps logins for when they are allowed again.
+  Claude Code wrote. If the host is offline, that happens once it is back.
+- A daemon can only reach Anthropic for a plan while its owner has a login there, or signs in
+  or out. Nothing about this depends on the internet access of a machine, which is only for
+  sandboxes.
 - Claude Code keeps its own copy of each conversation, in that folder. The daemon deletes it
   with the session.
 - Anyone with root on a host could read the logins there, as with

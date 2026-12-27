@@ -221,12 +221,14 @@ flowchart LR
   claude -->|through the proxy| anthropic["Anthropic"]
 ```
 
-1. An administrator allows plans on the host's page. Its worker then downloads fixed versions of
-   Claude Code and Anthropic's package for it, checks both, and copies them into the daemons
-   of people who use a plan there.
-2. A person's daemon starts so that they can sign in, with `claude auth login` of Claude Code
-   itself. This has no page yet. `node ~/.swarm-daemon.mjs claude auth login` runs it in the
-   daemon's container, with the right folder for the login.
+1. Riley wants to sign in on a machine, which `POST /api/claude-plans` starts. Riley's daemon
+   starts. If the host doesn't have them yet, its worker downloads fixed versions of Claude Code
+   and Anthropic's package for it, and checks both. It copies them into the daemons of people
+   who use a plan there. `GET /api/claude-plans` says how much has arrived, what went wrong, and
+   when Riley can sign in.
+2. Riley signs in with `claude auth login` of Claude Code itself. This has no page yet.
+   `node ~/.swarm-daemon.mjs claude auth login` runs it in the daemon's container, with the right
+   folder for the login.
 3. The daemon notices the login and asks Claude Code whether it is a plan and which models it
    has. It tells the server only that, and the plan then appears next to the AI connections.
 4. A prompt goes to the daemon as with any AI connection. OpenCode starts a Claude Code for
@@ -237,11 +239,15 @@ flowchart LR
    Claude Code doesn't start, nobody can tell whether there is a login. The server then keeps
    what it knew, and never deletes the daemon for lack of one.
 
-Only daemons of people with a plan can reach `api.anthropic.com`, `platform.claude.com` and
-`claude.ai` for it, and only while the host allows plans. When a daemon ends for any reason, the
-worker ends every Claude Code it left. To sign out, the server first stops the work that uses
-the plan. Then the daemon runs `claude auth logout` and deletes the folder, and only after that
-the server forgets the plan.
+A daemon can reach `api.anthropic.com`, `platform.claude.com` and `claude.ai` for a plan only while
+its owner has a login there, or signs in or out. It's the same for other AI connections: a daemon
+only reaches those that its sessions use. After its owner disconnects one, the worker also ends
+what the daemon still has open there. The internet access of a machine doesn't matter for this,
+because it is only for sandboxes.
+
+When a daemon ends for any reason, the worker ends every Claude Code it left. To sign out, the
+server first stops the work that uses the plan. Then the daemon runs `claude auth logout` and
+deletes the folder, and only after that the server forgets the plan.
 
 ## How an approval travels
 

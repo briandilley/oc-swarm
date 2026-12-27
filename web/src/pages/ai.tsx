@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Group, Loader, Menu, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core"
+import { Alert, Badge, Button, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { IconDots } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
@@ -47,6 +47,7 @@ export function AiConnections() {
           title="Your Claude plan"
           about="Where you use Claude Code with your own plan. Your login stays on that computer, and only your agents there can use it."
         >
+          {plans.data.some(({ signedIn, signingOut }) => !signedIn && !signingOut) && <BeforeSigningIn />}
           <List head={["Machines", "Status", ""]} minWidth={480}>
             {plans.data.map((plan) => (
               <Plan key={plan.id} plan={plan} />
@@ -55,6 +56,25 @@ export function AiConnections() {
         </Section>
       )}
     </Page>
+  )
+}
+
+/** What people have to know before they sign in to their Claude plan anywhere. */
+export function BeforeSigningIn() {
+  return (
+    <Alert color="blue" title="Before you sign in">
+      <MantineList size="sm" spacing="xs">
+        <MantineList.Item>The plan has to be your own, and only you may use it. Don't sign in for anyone else.</MantineList.Item>
+        <MantineList.Item>
+          Everything that an agent reads for its work goes to Anthropic, also code and the output of commands. Your own
+          agreement with Anthropic says what happens with it.
+        </MantineList.Item>
+        <MantineList.Item>
+          The first time someone does this on a computer, it downloads Claude Code from Anthropic. That is about 260 MB and
+          takes a few minutes. You sign in once for each computer, for all your machines there.
+        </MantineList.Item>
+      </MantineList>
+    </Alert>
   )
 }
 
