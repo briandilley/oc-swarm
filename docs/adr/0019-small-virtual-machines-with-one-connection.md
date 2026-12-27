@@ -44,7 +44,10 @@ worker runs as root, each machine gets a user ID of its own.
   have. Administrators see this while they set up a machine.
 - Agent daemons ship as a program for a container image. They keep using the host's
   container backend, whatever their machine uses. A host without one can run commands in
-  virtual machines, but no agents yet.
+  virtual machines, but no agents yet. People hear that before they start a session.
+- The prepared image has no Git, so agents can't start from a repository there. Alpine
+  deletes old versions of its packages, so a pinned one would soon be impossible to
+  download. The README shows how to make an image that has Git from a container instead.
 - A virtual machine needs at least 128 MB, and Linux takes a part of it. QEMU's own
   20 MB or so isn't shown or counted.
 - Project code would have to take over QEMU itself to get out. Linux then still keeps it

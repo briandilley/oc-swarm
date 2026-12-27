@@ -94,17 +94,19 @@ what to do.
 You can run the worker without root if its user is in the `kvm` group. Use the same
 user for every command.
 
-Alpine has few tools. To use your own, make an image from a container. Settings from its
-Dockerfile, such as `ENV`, aren't included:
+Alpine has few tools, and no Git, which agents need to start from a repository. To use
+your own, make an image from a container. This one has Git. Settings from its Dockerfile,
+such as `ENV`, aren't included:
 
 ```sh
-docker create --name tools debian:stable
+docker create --name tools buildpack-deps:stable-scm
 docker export tools | gzip > tools.tar.gz
 docker rm tools
 sudo ./target/release/swarm-worker prepare-image --name tools --files tools.tar.gz
 ```
 
-Agents still need Docker on the host, because they run in a container of their own. The
+Agents still need Docker on the host, because they run in a container of their own. Without
+it, the machine's page says so, and nobody can start a session there. The
 commands and files of their sessions stay in the virtual machine. When the worker
 restarts, so do its virtual machines. Their files stay.
 
@@ -248,7 +250,8 @@ folder, and end the device in the web pages under **Where you're signed in**.
 
 You need Rust with `rustup`, Node 24 or newer and Docker. Run `./check` for formatting, linting
 and tests. Tests of virtual machines only run on Linux with QEMU and `/dev/kvm`. Elsewhere,
-`./check` ends by saying that it skipped them.
+`./check` ends by saying that it skipped them. The tests of sessions and of the plugin run
+twice there. To run one of them with virtual machines yourself, set `SWARM_TEST_BACKEND=qemu`.
 
 The web pages are in `web/`. To see changes as you make them, start the server
 with `./deploy/start`, then run `npm install` and `npm run dev` there.

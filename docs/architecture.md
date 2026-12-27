@@ -63,6 +63,10 @@ When the worker leaves for any reason, the connection closes, the helper ends ev
 and the machine turns itself off. If it doesn't, the process that keeps the limits ends
 it five seconds later.
 
+Agents work the same way with containers and virtual machines, and so do the pages and
+OpenCode. The agent daemon itself always runs in a container next to them. Both kinds of
+sandboxes and the daemons count toward the same limits of their host.
+
 ## How a prompt travels
 
 1. The server saves the prompt, and tells the worker which sandbox and agent daemon it
