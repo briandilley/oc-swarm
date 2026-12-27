@@ -4,7 +4,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
+import { CannotCheck, canCheck, fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
 import type { Changes } from "./changes.ts"
 import type { Answer } from "./conversation.ts"
 import { safe } from "./text.ts"
@@ -248,8 +248,10 @@ async function send(to: To, method: string, path: string, { body, signal }: Opti
   }
   const response = await fetchFrom({ server, fingerprint }, `/api/device${path}`, init).catch(async (error) => {
     if (error instanceof Impostor) throw new Problem(`${server} ${IMPOSTOR}`)
+    if (error instanceof CannotCheck) throw new Problem(`${server} ${CANNOT_CHECK}`)
     if (!fingerprint && server.startsWith("https:") && isUntrusted(error)) {
       const shown = await lookAt(server, init.signal!).catch(() => undefined)
+      if (shown?.selfMade && !canCheck()) throw new Problem(`${server} ${CANNOT_CHECK}`)
       if (shown?.selfMade) throw new Unknown(server, shown.fingerprint)
       if (shown) throw new Problem(`The certificate of ${server} is too old, for another name, or from someone this computer doesn't know.`)
     }
@@ -268,6 +270,10 @@ const IMPOSTOR =
   "isn't the server that you signed in to, because its certificate has another key. Nothing was sent to it. You may " +
   "be in another network, or someone pretends to be your server. If its administrator changed the certificate, run " +
   "/swarm-sign-out, then /swarm."
+
+const CANNOT_CHECK =
+  "made its certificate itself, and this version of OpenCode can't check that safely. Nothing was sent to it. Use the " +
+  "usual version of OpenCode, or ask the server's administrator for a certificate that computers trust."
 
 async function read({ server }: To, response: Response): Promise<unknown> {
   try {

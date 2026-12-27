@@ -35,8 +35,17 @@ tried it in there, with a real server and an impostor:
 - Live streams work in the same way.
 
 The plugin first asks for the certificate on a connection where it sends nothing, and compares
-the key. Then it trusts only that certificate. Under a program other than Bun, requests ignore
-this and fail.
+the key. Then it trusts only that certificate, also if `NODE_TLS_REJECT_UNAUTHORIZED=0` turns
+off checks for everything else.
+
+Other runtimes ignore Bun's options without a word. There, a server with a certificate that the
+computer trusts would get the request, whatever its key is. So the plugin refuses to use a
+fingerprint anywhere but in Bun, and says so. OpenCode has test versions that run on Node.
+
+OpenCode Desktop doesn't load our plugin, which only has a part for the terminal. The app's own
+server is the same Bun program that we tested, so a server part could check fingerprints there.
+A part for the app's windows couldn't. It runs in an engine of the app's own, whose requests
+trust only the authorities that the app and the computer know. They would refuse our certificate.
 
 ## Consequences
 

@@ -12,6 +12,13 @@ export type Server = { server: string; fingerprint?: string | undefined }
 /** The server's certificate has another key than the one that the person compared. */
 export class Impostor extends Error {}
 
+/** This OpenCode has no way to check the key for each request. */
+export class CannotCheck extends Error {}
+
+/** Only Bun's `fetch` does. Others would ignore the check and send the request to anyone whose
+ * certificate this computer trusts. */
+export const canCheck = () => process.versions.bun !== undefined
+
 type Shown = {
   certificate: string
   fingerprint: string
@@ -73,6 +80,7 @@ const fingerprintOf = (certificate: Uint8Array) => {
 export async function fetchFrom({ server, fingerprint }: Server, path: string, init: RequestInit): Promise<Response> {
   const address = server + path
   if (!fingerprint) return fetch(address, init)
+  if (!canCheck()) throw new CannotCheck()
   const key = `${server} ${fingerprint}`
   for (let again = false; ; again = true) {
     let certificate = right.get(key)
@@ -82,11 +90,11 @@ export async function fetchFrom({ server, fingerprint }: Server, path: string, i
       certificate = shown.certificate
       right.set(key, certificate)
     }
-    // Bun, which runs OpenCode, reads this from each request. Trusting only this certificate
-    // is what refuses all others, so its names don't matter. Anything else that runs this file
-    // ignores it, and then refuses the certificate.
+    // Trusting only this certificate is what refuses all others, so its names don't matter.
     const tls = {
       ca: certificate,
+      // Else NODE_TLS_REJECT_UNAUTHORIZED=0 has Bun ignore what the check says.
+      rejectUnauthorized: true,
       checkServerIdentity: (_name: string, { raw }: { raw: Uint8Array }) =>
         fingerprintOf(raw) === fingerprint ? undefined : new Impostor(),
     }
