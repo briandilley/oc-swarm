@@ -93,13 +93,21 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   }
 }
 
+/**
+ * Everything that the server hears goes through here. Models can write half a character, and
+ * cutting a text can leave one. JSON has a form for that, which the server can't read. So this
+ * is `toWellFormed()` for the JSON, where it also reaches the names of fields.
+ */
+const toText = (body: object) =>
+  connections.redact(JSON.stringify(body).replace(/\\(?:u(d[89a-f]..)|.)/g, (escaped, half) => (half ? "\ufffd" : escaped)))
+
 const send = (response: http.ServerResponse, status: number, body: object) =>
-  response.writeHead(status, { "content-type": "application/json" }).end(connections.redact(JSON.stringify(body)))
+  response.writeHead(status, { "content-type": "application/json" }).end(toText(body))
 
 /** Answers with one line of JSON for each entry, until the server leaves. */
 async function follow(sessions: Sessions, after: Positions, response: http.ServerResponse) {
   response.writeHead(200, { "content-type": "application/x-ndjson" }).flushHeaders()
-  const write = (line: Line | { type: "alive" }) => response.write(`${connections.redact(JSON.stringify(line))}\n`)
+  const write = (line: Line | { type: "alive" }) => response.write(`${toText(line)}\n`)
   const send = (line: Line) =>
     Effect.suspend(() => {
       if (write(line) || response.destroyed) return Effect.void

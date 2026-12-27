@@ -37,6 +37,7 @@ const LONGEST_LINE: usize = 4 * 1024 * 1024;
 const CHANGES_TIMEOUT: Duration = Duration::from_secs(90);
 const LARGEST_CHANGES: usize = 32 * 1024 * 1024;
 const LONGEST_ID: usize = 200;
+const LONGEST_TITLE: usize = 200;
 /// How far a page may fall behind before it has to load the rest again.
 const MOST_WAITING: usize = 1024;
 /// Agents write one text at a time. These limits are for daemons that misbehave.
@@ -668,6 +669,7 @@ impl Inner {
         let text = |field: &str| entry[field].as_str().unwrap_or_default();
         let mut change = self.pool.begin().await?;
         let kind = text("type");
+        let title = (kind == "title").then(|| text("title").chars().take(LONGEST_TITLE));
         let working = match kind {
             "started" => Some(true),
             "ended" => Some(false),
@@ -680,7 +682,7 @@ impl Inner {
         )
         .bind(session)
         .bind(working)
-        .bind((kind == "title").then(|| text("title")))
+        .bind(title.map(String::from_iter))
         .execute(&mut *change)
         .await?;
         if exists.rows_affected() == 0 {

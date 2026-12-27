@@ -2032,6 +2032,25 @@ async fn an_answer_that_never_arrives_holds_up_no_other_session() {
 }
 
 #[tokio::test]
+async fn half_a_character_loses_nothing() {
+    let place = Place::new().await;
+    // The daemon cuts long texts, here in the middle of a character that takes two places.
+    let long = format!("x{}", "\u{1f427}".repeat(50_001));
+    let session = place.start(&format!("say: One <half> two\n{long}")).await;
+    let entries = turn(&place, &session, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "One \u{fffd} two");
+    let prompt = of(&entries, "prompt")[0]["text"].as_str().unwrap();
+    assert!(
+        prompt.ends_with("\u{1f427}\u{fffd}\n[cut]"),
+        "{}",
+        prompt.len()
+    );
+    // So the server knows that it arrived.
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(shown["waiting"], json!([]));
+}
+
+#[tokio::test]
 async fn a_sleeping_daemon_needs_room_but_no_key() {
     let place = Place::new().await;
     let (alex, riley) = (&place.home.alex, &place.home.riley);
