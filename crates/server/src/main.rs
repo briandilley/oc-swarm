@@ -4,6 +4,7 @@ mod commands;
 mod database;
 mod hosts;
 mod identity;
+mod limits;
 mod name;
 mod password;
 mod people;

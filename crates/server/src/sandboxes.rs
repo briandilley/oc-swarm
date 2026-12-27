@@ -4,15 +4,19 @@
 use std::collections::HashMap;
 
 use sqlx::{PgConnection, PgPool};
-use swarm_protocol::v1::{self, SandboxReports, sandbox::Wanted, sandbox_report::Status};
+use swarm_protocol::{
+    capacity::Need,
+    v1::{self, SandboxReports, sandbox::Wanted, sandbox_report::Status},
+};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
     access::Access,
     audit::{Action, Entry},
-    hosts::{Hosts, Machine, Refused, Reported, SandboxUsage},
+    hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host},
     identity::SignedIn,
+    limits::{Capacity, Limits},
     name::Name,
 };
 
@@ -126,7 +130,7 @@ pub enum Created {
     /// The person can't use this machine, or it doesn't exist.
     Missing,
     /// The machine can't take work, and this says why.
-    Unavailable(&'static str),
+    Unavailable(String),
 }
 
 impl Sandboxes {
@@ -201,10 +205,13 @@ impl Sandboxes {
         let Some(machine) = self.access.machine(by.user_id, machine).await? else {
             return Ok(Created::Missing);
         };
-        if let Some(reason) = self.why_unavailable(&machine) {
+        let mut change = self.pool.begin().await?;
+        // So that nobody else can take the same place.
+        lock_host(&mut change, machine.host_id).await?;
+        let need = machine.sandboxes.need();
+        if let Some(reason) = self.why_not(&mut change, &machine, &need).await? {
             return Ok(Created::Unavailable(reason));
         }
-        let mut change = self.pool.begin().await?;
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO sandboxes (machine_id, owner_id, name, backend, image, cpu_millis, memory_mb)
              SELECT id, $2, $3, backend, image, cpu_millis, memory_mb FROM machines
@@ -230,8 +237,22 @@ impl Sandboxes {
         Ok(Created::Done(id))
     }
 
-    /// Why nothing new can run on a machine, if so.
-    pub fn why_unavailable(&self, machine: &Machine) -> Option<&'static str> {
+    /// Why a sandbox can't start on a machine, if so.
+    async fn why_not(
+        &self,
+        change: &mut PgConnection,
+        machine: &Machine,
+        need: &Need,
+    ) -> sqlx::Result<Option<String>> {
+        if let Some(reason) = self.why_closed(machine) {
+            return Ok(Some(reason.into()));
+        }
+        let capacity = Capacity::measure(change, &self.hosts, &[machine.host_id]).await?;
+        Ok(capacity.refusal(machine, need))
+    }
+
+    /// Why nothing new can run on a machine, if so, whether or not there is room.
+    fn why_closed(&self, machine: &Machine) -> Option<&'static str> {
         if machine.sandboxes.backend.is_none() {
             Some("An administrator hasn't chosen how this machine runs sandboxes yet.")
         } else if !machine.takes_new_work() {
@@ -243,6 +264,32 @@ impl Sandboxes {
         }
     }
 
+    /// Whether each of these machines can take a new sandbox.
+    pub async fn openings(&self, machines: &[Machine]) -> sqlx::Result<Vec<Opening>> {
+        let capacity = self.capacity(machines).await?;
+        let opening = |machine: &Machine| {
+            let closed = self.why_closed(machine).map(String::from);
+            let full = || capacity.refusal(machine, &machine.sandboxes.need());
+            let unavailable = closed.or_else(full);
+            Opening {
+                room: capacity.room(machine).filter(|_| unavailable.is_none()),
+                unavailable,
+            }
+        };
+        Ok(machines.iter().map(opening).collect())
+    }
+
+    /// What is taken on these machines and on their hosts.
+    pub async fn capacity(&self, machines: &[Machine]) -> sqlx::Result<Capacity> {
+        let hosts: Vec<Uuid> = machines.iter().map(|machine| machine.host_id).collect();
+        self.capacity_of(&hosts).await
+    }
+
+    pub async fn capacity_of(&self, hosts: &[Uuid]) -> sqlx::Result<Capacity> {
+        let mut connection = self.pool.acquire().await?;
+        Capacity::measure(&mut connection, &self.hosts, hosts).await
+    }
+
     /// Starts or stops one of the person's own sandboxes.
     pub async fn set_running(
         &self,
@@ -251,15 +298,21 @@ impl Sandboxes {
         running: bool,
     ) -> sqlx::Result<Created> {
         let mut change = self.pool.begin().await?;
+        lock_host_of(&mut change, id).await?;
         let Some(found) = lock(&mut change, by, id).await? else {
             return Ok(Created::Missing);
         };
-        if running {
+        if running && found.wanted != "running" {
             // Losing access to the machine still allows stopping and deleting.
             let Some(machine) = self.access.machine(by.user_id, found.machine_id).await? else {
                 return Ok(Created::Missing);
             };
-            if let Some(reason) = self.why_unavailable(&machine) {
+            let need = Need {
+                cpu_millis: found.cpu_millis.unsigned_abs(),
+                memory_mb: found.memory_mb.unsigned_abs(),
+                new: false,
+            };
+            if let Some(reason) = self.why_not(&mut change, &machine, &need).await? {
                 return Ok(Created::Unavailable(reason));
             }
         }
@@ -289,7 +342,7 @@ impl Sandboxes {
 
     /// Everything that should exist on a host. Its worker removes the rest.
     pub async fn wanted_on(&self, host: Uuid) -> sqlx::Result<v1::Sandboxes> {
-        let query = format!("{SANDBOX} WHERE host_id = $1");
+        let query = format!("{SANDBOX} WHERE host_id = $1 ORDER BY s.created_at");
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(host)
             .fetch_all(&self.pool)
@@ -310,20 +363,27 @@ impl Sandboxes {
             cpu_millis: row.cpu_millis.unsigned_abs(),
             memory_mb: row.memory_mb.unsigned_abs(),
         };
-        let machines: Vec<(Uuid, bool, Vec<String>)> = sqlx::query_as(
-            "SELECT id, public_internet, destinations FROM machines WHERE host_id = $1",
-        )
-        .bind(host)
-        .fetch_all(&self.pool)
-        .await?;
-        let network = |(id, public, destinations): (Uuid, bool, Vec<String>)| v1::Network {
-            machine_id: id.to_string(),
-            public,
-            destinations,
+        let query = format!("{MACHINE} WHERE host_id = $1");
+        let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(host)
+            .fetch_all(&self.pool)
+            .await?;
+        let limits: Option<Limits> = sqlx::query_as("SELECT * FROM hosts WHERE id = $1")
+            .bind(host)
+            .fetch_optional(&self.pool)
+            .await?;
+        let machine = |machine: Machine| v1::Machine {
+            id: machine.id.to_string(),
+            network: Some(v1::Network {
+                public: machine.network.public_internet,
+                destinations: machine.network.destinations,
+            }),
+            limits: Some(machine.limits.into()),
         };
         Ok(v1::Sandboxes {
             sandboxes: rows.into_iter().map(describe).collect(),
-            networks: machines.into_iter().map(network).collect(),
+            machines: machines.into_iter().map(machine).collect(),
+            limits: limits.map(v1::Limits::from),
         })
     }
 
@@ -377,12 +437,37 @@ struct Found {
     machine_id: Uuid,
     machine_name: String,
     host_id: Uuid,
+    wanted: String,
+    cpu_millis: i32,
+    memory_mb: i32,
+}
+
+/// Whether a machine can take a new sandbox.
+pub struct Opening {
+    /// Why it can't, if so.
+    pub unavailable: Option<String>,
+    /// How many more fit, or nothing without limits.
+    pub room: Option<u64>,
+}
+
+/// Always locked before a sandbox on it, so that two changes can't block each other.
+async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT 1 FROM hosts WHERE id = (
+             SELECT host_id FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE s.id = $1
+         ) FOR UPDATE",
+    )
+    .bind(sandbox)
+    .execute(change)
+    .await?;
+    Ok(())
 }
 
 /// Finds one of the person's own sandboxes, unless it is already being deleted.
 async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Found>> {
     sqlx::query_as(
-        "SELECT s.name, machine_id, m.name AS machine_name, host_id
+        "SELECT s.name, machine_id, m.name AS machine_name, host_id, wanted,
+             s.cpu_millis, s.memory_mb
          FROM sandboxes s JOIN machines m ON m.id = machine_id
          WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR UPDATE OF s",
     )

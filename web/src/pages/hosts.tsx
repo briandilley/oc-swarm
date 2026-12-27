@@ -51,6 +51,7 @@ import {
   Setting,
   When,
 } from "../parts"
+import { Capacity } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
   if (!host.online && host.revoked)
@@ -307,6 +308,13 @@ function HostDetails({ host }: { host: HostWithMachines }) {
       />
 
       {host.usage && <Resources usage={host.usage} />}
+
+      <Capacity
+        limits={host}
+        taken={host.taken}
+        path={path}
+        about="How much all machines here may take together. The rest stays free for this computer's other work."
+      />
 
       <Section
         title="Machines"
@@ -683,6 +691,13 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
       />
 
       {machine.usage && host.usage && <MachineResources usage={machine.usage} host={host.usage} />}
+
+      <Capacity
+        limits={machine}
+        taken={machine.taken}
+        path={path}
+        about="How much sandboxes on this machine may take. Running ones count with everything they may use."
+      />
 
       <Section title="Who can use it" about="Being an administrator doesn't give access by itself.">
         {machine.access.length === 0 ? (

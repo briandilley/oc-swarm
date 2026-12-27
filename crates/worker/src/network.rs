@@ -103,14 +103,15 @@ impl Network {
     /// Applies to every connection made from now on.
     pub fn set_policies(&self, list: &Sandboxes) {
         let policies: HashMap<_, _> = list
-            .networks
+            .machines
             .iter()
-            .map(|network| {
+            .map(|machine| {
+                let network = machine.network.clone().unwrap_or_default();
                 let policy = Policy {
                     public: network.public,
-                    destinations: network.destinations.clone(),
+                    destinations: network.destinations,
                 };
-                (network.machine_id.as_str(), Arc::new(policy))
+                (machine.id.as_str(), Arc::new(policy))
             })
             .collect();
         let mut sandboxes = self.lock();

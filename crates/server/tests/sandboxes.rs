@@ -492,6 +492,131 @@ async fn alex_chooses_where_sandboxes_may_connect() {
 }
 
 #[tokio::test]
+async fn sandboxes_stay_within_limits() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let list = format!("{}/sandboxes", home.machine);
+    let limit = async |of: &str, limits: Value| {
+        done(home.alex.patch(of, json!({ "limits": limits })).await).await;
+    };
+    let refusal = async || {
+        let response = home.riley.post(&list, json!({ "name": "One more" })).await;
+        let reason = refused(response, StatusCode::CONFLICT).await;
+        // The page says so before anyone tries.
+        assert_eq!(home.riley.json(&home.machine).await["unavailable"], reason);
+        reason
+    };
+    let negative = json!({ "limits": { "maxRunning": -1 } });
+    let response = home.alex.patch(&home.host, negative).await;
+    refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(home.riley.json(&home.machine).await["room"].is_null());
+
+    // Everyone wants the last places at once. Each takes 0.5 CPU and 128 MB.
+    limit(&home.settings, json!({ "maxRunning": 2 })).await;
+    assert_eq!(home.riley.json(&home.machine).await["room"], 2);
+    let one = async || {
+        home.riley
+            .post(&list, json!({ "name": "Rush" }))
+            .await
+            .status()
+    };
+    let rush = tokio::join!(one(), one(), one(), one(), one(), one());
+    let rush: [StatusCode; 6] = rush.into();
+    let accepted = rush.iter().filter(|status| status.is_success()).count();
+    assert_eq!(accepted, 2, "{rush:?}");
+    assert_eq!(
+        refusal().await,
+        "This machine has reached its running sandbox limit."
+    );
+
+    let settings = home.alex.json(&home.settings).await;
+    assert_eq!(settings["taken"]["running"], 2);
+    assert_eq!(settings["taken"]["cpuMillis"], 1000);
+    assert_eq!(settings["taken"]["memoryMb"], 256);
+    assert_eq!(home.alex.json(&home.host).await["taken"]["running"], 2);
+
+    limit(&home.settings, json!({ "maxCpuMillis": 1499 })).await;
+    assert_eq!(refusal().await, "This machine has reached its CPU limit.");
+    limit(&home.settings, json!({ "maxMemoryMb": 383 })).await;
+    assert_eq!(
+        refusal().await,
+        "This machine has reached its memory limit."
+    );
+    limit(&home.settings, json!({ "maxStorageMb": 0 })).await;
+    assert_eq!(
+        refusal().await,
+        "This machine has reached its storage limit."
+    );
+    limit(&home.settings, json!({ "maxRunning": 9 })).await;
+    limit(&home.host, json!({ "maxRunning": 2 })).await;
+    assert!(
+        refusal()
+            .await
+            .contains("computer behind this machine has reached its running")
+    );
+
+    // Stopping one makes room, which can be taken before it starts again.
+    let all = home.riley.json(&list).await;
+    let path = |index: usize| format!("/sandboxes/{}", all[index]["id"].as_str().unwrap());
+    let (first, second) = (path(0), path(1));
+    home.wait_until(&first, "running").await;
+    home.wait_until(&second, "running").await;
+    done(home.riley.patch(&first, json!({ "running": false })).await).await;
+    let third = home.create("Third").await;
+    home.wait_until(&third, "running").await;
+    let start = home.riley.patch(&first, json!({ "running": true })).await;
+    assert!(refused(start, StatusCode::CONFLICT).await.contains("limit"));
+    // Asking again for one that runs is fine.
+    done(home.riley.patch(&second, json!({ "running": true })).await).await;
+
+    // The worker doesn't start more, even if the server wrongly asks for it.
+    home.database
+        .run("UPDATE sandboxes SET wanted = 'running', reported = NULL")
+        .await;
+    let failed = home.wait_until(&first, "failed").await;
+    assert!(
+        failed["problem"]
+            .as_str()
+            .unwrap()
+            .contains("running sandbox limit")
+    );
+    home.wait_until(&second, "running").await;
+    home.wait_until(&third, "running").await;
+
+    // Nor after a restart that finds everything stopped.
+    home.worker.kill().await.unwrap();
+    home.alex.wait_until_online(&home.host, false).await;
+    for sandbox in [&second, &third] {
+        docker(&["stop", "-t", "1", &home.container(sandbox).await]).await;
+    }
+    limit(&home.host, json!({ "maxRunning": 1 })).await;
+    home.worker = home.worker_files.run();
+    home.alex.wait_until_online(&home.host, true).await;
+    let count = |list: &Value, state: &str| {
+        let all = list.as_array().unwrap().iter();
+        all.filter(|sandbox| sandbox["state"] == state).count()
+    };
+    let settled = |list: &Value| count(list, "running") == 1 && count(list, "failed") == 2;
+    home.riley.wait_for(&list, settled).await;
+    let running = format!("label=swarm.host={}", id(&home.host));
+    let running = docker(&["ps", "-q", "--filter", &running]).await;
+    assert_eq!(running.lines().count(), 1);
+
+    // With room again, the rest start by themselves.
+    limit(&home.host, json!({})).await;
+    home.riley
+        .wait_for(&list, |list| count(list, "running") == 3)
+        .await;
+
+    let events = audit(&home.alex).await;
+    let changes = events.iter().filter(|event| event[1].contains("may take"));
+    let changes: Vec<_> = changes.map(|event| event[3].as_str()).collect();
+    assert_eq!(changes[0], "2 running. Was No limits");
+    assert_eq!(changes[1], "1.499 CPU. Was 2 running");
+    assert_eq!(changes.last(), Some(&"No limits. Was 1 running"));
+}
+
+#[tokio::test]
 async fn sandboxes_match_the_list_after_interruptions() {
     let mut home = Home::new().await;
     home.use_image(IMAGE).await;

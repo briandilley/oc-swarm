@@ -71,6 +71,9 @@ export function MachinePage() {
             facts={[
               ["Status", <State state={machine.state} />],
               ["System", systemLabel(machine.system)],
+              ...(machine.room === null
+                ? []
+                : [["Room", `${machine.room} more ${machine.room === 1 ? "sandbox" : "sandboxes"}`] satisfies [string, string]]),
             ]}
           />
           <Sandboxes machine={machine} />

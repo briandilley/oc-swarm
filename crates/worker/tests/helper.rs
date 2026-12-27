@@ -139,13 +139,14 @@ async fn commands_run_side_by_side() {
             environment: [("GREETING".to_owned(), "hello there".to_owned())].into(),
         })
     };
-    let mut stream = helper.ask(run(&["printenv", "GREETING"], "/tmp")).await;
-    let greeting = Some(Body::Stdout("hello there\n".into()));
-    assert_eq!(reply(&mut stream).await, greeting);
-    let mut stream = helper.ask(run(&["no-such-program"], "")).await;
-    let missing = Some(Body::Stderr("no-such-program: not found\n".into()));
-    assert_eq!(reply(&mut stream).await, missing);
-    assert_eq!(reply(&mut stream).await, Some(Body::Exit(127)));
+    let greeting = helper.ask(run(&["printenv", "GREETING"], "/tmp")).await;
+    assert_eq!(Helper::rest(greeting).await.0, "hello there\n");
+    let missing = helper.ask(run(&["no-such-program"], "")).await;
+    let (_, errors, code) = Helper::rest(missing).await;
+    assert_eq!(
+        (errors.as_str(), code),
+        ("no-such-program: not found\n", 127)
+    );
     let problem = sandbox.problem(run(&["ls"], "missing")).await;
     assert_eq!(problem, "/workspace/missing doesn't exist.");
 }

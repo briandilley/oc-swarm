@@ -9,7 +9,7 @@ use crate::{
     access::Access,
     hosts::{Hosts, Machine, NetworkSettings, System},
     identity::SignedIn,
-    sandboxes::Sandboxes,
+    sandboxes::{Opening, Sandboxes},
 };
 
 pub fn router() -> Router<App> {
@@ -26,7 +26,9 @@ struct MachineView {
     system: System,
     state: MachineState,
     /// Why nothing new can run there, if so.
-    unavailable: Option<&'static str>,
+    unavailable: Option<String>,
+    /// How many more sandboxes fit, or nothing without limits.
+    room: Option<u64>,
     #[serde(flatten)]
     network: NetworkSettings,
 }
@@ -41,7 +43,7 @@ enum MachineState {
 }
 
 impl MachineView {
-    fn new(machine: Machine, hosts: &Hosts, sandboxes: &Sandboxes) -> Self {
+    fn new(machine: Machine, opening: Opening, hosts: &Hosts) -> Self {
         let state = if !hosts.is_online(machine.host_id) {
             MachineState::Offline
         } else if !machine.takes_new_work() {
@@ -49,13 +51,13 @@ impl MachineView {
         } else {
             MachineState::Online
         };
-        let unavailable = sandboxes.why_unavailable(&machine);
         Self {
             id: machine.id,
             name: machine.name,
             system: machine.system,
             state,
-            unavailable,
+            unavailable: opening.unavailable,
+            room: opening.room,
             network: machine.network,
         }
     }
@@ -68,8 +70,10 @@ async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<MachineView>>, Problem> {
     let machines = access.machines(by.user_id).await?;
-    let view = |machine| MachineView::new(machine, &hosts, &sandboxes);
-    Ok(Json(machines.into_iter().map(view).collect()))
+    let openings = sandboxes.openings(&machines).await?;
+    let view = |(machine, opening)| MachineView::new(machine, opening, &hosts);
+    let all = machines.into_iter().zip(openings).map(view);
+    Ok(Json(all.collect()))
 }
 
 async fn show(
@@ -81,5 +85,7 @@ async fn show(
 ) -> Result<Json<MachineView>, Problem> {
     let machine = access.machine(by.user_id, id).await?;
     let machine = machine.ok_or(Problem::NOT_FOUND)?;
-    Ok(Json(MachineView::new(machine, &hosts, &sandboxes)))
+    let mut openings = sandboxes.openings(std::slice::from_ref(&machine)).await?;
+    let opening = openings.pop().ok_or(Problem::NOT_FOUND)?;
+    Ok(Json(MachineView::new(machine, opening, &hosts)))
 }

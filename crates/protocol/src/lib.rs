@@ -2,10 +2,11 @@
 //! proves its identity, and which server addresses are safe.
 
 pub mod address;
+pub mod capacity;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";

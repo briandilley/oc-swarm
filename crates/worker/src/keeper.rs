@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     backend::{Backend, Condition, Failure, Found, Spec},
+    budget::{Budget, Place},
     links::Links,
     meter::Meter,
     network::Network,
@@ -159,13 +160,16 @@ impl Work {
                 }
                 () = sleep(LOOK_EVERY) => {}
             }
-            let Some(wanted) = list.borrow_and_update().clone() else {
+            let Some(mut wanted) = list.borrow_and_update().clone() else {
                 continue;
             };
+            wanted
+                .sandboxes
+                .retain(|sandbox| Uuid::parse_str(&sandbox.id).is_ok());
             let backends = wanted.sandboxes.iter();
             let backends = backends.map(|sandbox| (sandbox.id.clone(), sandbox.backend.clone()));
             let backends = backends.collect();
-            self.look(wanted.sandboxes).await;
+            self.look(wanted).await;
             self.connect_running(&backends);
             reports.send_replace(self.report());
         }
@@ -224,16 +228,25 @@ impl Work {
     }
 
     /// Compares what exists with what is wanted, and starts closing the gap.
-    async fn look(&mut self, mut wanted: Vec<Sandbox>) {
-        wanted.retain(|sandbox| Uuid::parse_str(&sandbox.id).is_ok());
-        let known: HashSet<_> = wanted.iter().map(|sandbox| sandbox.id.clone()).collect();
+    async fn look(&mut self, wanted: Sandboxes) {
+        let known: HashSet<_> = wanted
+            .sandboxes
+            .iter()
+            .map(|sandbox| sandbox.id.clone())
+            .collect();
         self.states.retain(|id, _| known.contains(id));
 
         let mut lists = HashMap::new();
         for (name, backend) in self.backends.clone() {
             lists.insert(name, (backend.list().await, backend));
         }
-        for sandbox in wanted {
+        let found = lists.values().filter_map(|(list, _)| list.as_ref().ok());
+        let found: HashMap<_, _> = found
+            .flatten()
+            .map(|found| (found.id.as_str(), found.condition))
+            .collect();
+        let mut budget = Budget::new(&wanted, &found, &self.busy, &self.meter);
+        for sandbox in wanted.sandboxes {
             if self.busy.contains(&sandbox.id) {
                 continue;
             }
@@ -255,7 +268,7 @@ impl Work {
                 }
             };
             let found = found.iter().find(|found| found.id == sandbox.id);
-            self.take(next_step(&sandbox, found), sandbox, backend);
+            self.take(next_step(&sandbox, found), sandbox, backend, &mut budget);
         }
         for (name, (found, backend)) in lists {
             let Ok(found) = found else {
@@ -274,7 +287,13 @@ impl Work {
         }
     }
 
-    fn take(&mut self, step: Step, sandbox: Sandbox, backend: Arc<dyn Backend>) {
+    fn take(
+        &mut self,
+        step: Step,
+        sandbox: Sandbox,
+        backend: Arc<dyn Backend>,
+        budget: &mut Budget,
+    ) {
         let (id, wanted) = (sandbox.id.clone(), sandbox.wanted());
         match step {
             Step::None(status) => return self.set(&id, status),
@@ -285,6 +304,20 @@ impl Work {
         let retry = self.states.get(&id).and_then(|state| state.retry);
         if retry.is_some_and(|(failed, at)| failed == wanted && Instant::now() < at) {
             return;
+        }
+        if let Step::Create { .. } | Step::Start = step {
+            match budget.take(&sandbox, matches!(step, Step::Create { .. })) {
+                Place::Taken => {}
+                Place::Wait => return self.set(&id, Status::Preparing),
+                Place::Refused(problem) => {
+                    self.fail(&id, problem, wanted);
+                    // It starts as soon as there is room.
+                    if let Some(state) = self.states.get_mut(&id) {
+                        state.retry = None;
+                    }
+                    return;
+                }
+            }
         }
         self.set(&id, Status::Preparing);
         self.busy.insert(id.clone());

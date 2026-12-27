@@ -19,12 +19,15 @@ use super::{
 use crate::{
     access::{Access, Grant, Holder},
     hosts::{Host, Hosts, Machine, NetworkSettings, SandboxSettings, System},
+    limits::{Limits, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Sandboxes},
 };
 
 /// In seconds. The database enforces the same range.
 const OUTAGE_LIMITS: RangeInclusive<i32> = 10..=86_400;
+
+const NEGATIVE_LIMIT: &str = "Limits can't be less than zero.";
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -50,6 +53,7 @@ struct HostView {
     #[serde(flatten)]
     host: Host,
     machines: Vec<MachineView>,
+    taken: TakenView,
 }
 
 #[derive(Serialize)]
@@ -58,6 +62,7 @@ struct MachineView {
     machine: Machine,
     /// Missing while its host is offline.
     usage: Option<MachineUsage>,
+    taken: TakenView,
 }
 
 async fn with_usage(
@@ -65,8 +70,10 @@ async fn with_usage(
     sandboxes: &Sandboxes,
 ) -> Result<Vec<MachineView>, Problem> {
     let usage = sandboxes.usage(&machines).await?;
+    let capacity = sandboxes.capacity(&machines).await?;
     let view = |machine: Machine| MachineView {
         usage: usage.get(&machine.id).copied(),
+        taken: capacity.machine_view(&machine),
         machine,
     };
     Ok(machines.into_iter().map(view).collect())
@@ -93,7 +100,10 @@ async fn list(
 ) -> Result<Json<Vec<HostView>>, Problem> {
     let all = hosts.list().await?;
     let mut machines = with_usage(hosts.machines().await?, &sandboxes).await?;
+    let ids: Vec<_> = all.iter().map(|host| host.id).collect();
+    let capacity = sandboxes.capacity_of(&ids).await?;
     let view = |host: Host| HostView {
+        taken: capacity.host_view(host.id),
         machines: machines
             .extract_if(.., |view| view.machine.host_id == host.id)
             .collect(),
@@ -112,7 +122,12 @@ async fn show(
     let mut machines = hosts.machines().await?;
     machines.retain(|machine| machine.host_id == id);
     let machines = with_usage(machines, &sandboxes).await?;
-    Ok(Json(HostView { host, machines }))
+    let taken = sandboxes.capacity_of(&[id]).await?.host_view(id);
+    Ok(Json(HostView {
+        host,
+        machines,
+        taken,
+    }))
 }
 
 async fn add(
@@ -134,6 +149,7 @@ struct HostChange {
     name: Option<String>,
     draining: Option<bool>,
     outage_limit_seconds: Option<i32>,
+    limits: Option<Limits>,
 }
 
 async fn change(
@@ -148,6 +164,9 @@ async fn change(
             "Choose an outage limit between 10 seconds and 86400, which is a day.",
         ));
     }
+    if change.limits.is_some_and(|limits| !limits.is_valid()) {
+        return Err(Problem::mistake(NEGATIVE_LIMIT));
+    }
     if let Some(text) = change.name {
         let name = name(&text)?;
         let saved = hosts.rename(&by, id, &name).await?;
@@ -158,6 +177,9 @@ async fn change(
     }
     if let Some(seconds) = limit {
         hosts.set_outage_limit(&by, id, seconds).await?;
+    }
+    if let Some(limits) = change.limits {
+        hosts.set_host_limits(&by, id, limits).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -252,6 +274,7 @@ struct MachineChange {
     description: Option<NewMachine>,
     sandboxes: Option<SandboxSettings>,
     network: Option<NetworkSettings>,
+    limits: Option<Limits>,
     draining: Option<bool>,
 }
 
@@ -276,6 +299,13 @@ async fn change_machine(
     if let Some(settings) = change.network {
         let settings = settings.tidy().map_err(Problem::mistake)?;
         let saved = hosts.set_network(&by, id, &settings).await?;
+        saved.or_problem("machine", "")?;
+    }
+    if let Some(limits) = change.limits {
+        if !limits.is_valid() {
+            return Err(Problem::mistake(NEGATIVE_LIMIT));
+        }
+        let saved = hosts.set_machine_limits(&by, id, limits).await?;
         saved.or_problem("machine", "")?;
     }
     if let Some(draining) = change.draining {

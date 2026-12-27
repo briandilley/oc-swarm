@@ -41,6 +41,8 @@ actions! {
     OutageLimitChanged "host.outage_limit_changed" "Changed a host's outage limit"
     MachineDrained "machine.drained" "Started draining a machine"
     MachineUndrained "machine.undrained" "Stopped draining a machine"
+    HostLimitsChanged "host.limits_changed" "Changed how much of a host sandboxes may take"
+    MachineLimitsChanged "machine.limits_changed" "Changed how much sandboxes on a machine may take"
     MachineAdded "machine.added" "Added a machine"
     MachineChanged "machine.changed" "Changed a machine"
     MachineRemoved "machine.removed" "Removed a machine"

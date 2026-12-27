@@ -12,7 +12,7 @@ export const SYSTEMS: { value: System; label: string }[] = [
 export const systemLabel = (system: System) => SYSTEMS.find((one) => one.value === system)?.label ?? system
 
 export type Status = { setUp: boolean; user: { username: string; administrator: boolean } | null }
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null } & NetworkSettings
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; room: number | null } & NetworkSettings
 export type Sandbox = {
   id: string
   machineId: string
@@ -35,6 +35,21 @@ export type MachineUsage = {
   memoryBytes: number
   diskBytes: number
 }
+/** What sandboxes may take together. Nothing means no limit. */
+export type Limits = {
+  maxRunning: number | null
+  maxCpuMillis: number | null
+  maxMemoryMb: number | null
+  maxStorageMb: number | null
+}
+/** What sandboxes take now. Running ones count with everything they may use. */
+export type Taken = {
+  running: number
+  cpuMillis: number
+  memoryMb: number
+  /** Missing while the host is offline. */
+  storageBytes: number | null
+}
 /** Where sandboxes may connect. The list only counts without the public internet. */
 export type NetworkSettings = { publicInternet: boolean; destinations: string[] }
 export type SandboxSettings = { backend: "docker" | null; image: string; cpuMillis: number; memoryMb: number }
@@ -46,8 +61,10 @@ export type MachineSetup = {
   draining: boolean
   hostDraining: boolean
   usage: MachineUsage | null
+  taken: Taken
 } & SandboxSettings &
-  NetworkSettings
+  NetworkSettings &
+  Limits
 export type Host = {
   id: string
   name: string
@@ -62,7 +79,7 @@ export type Host = {
   outageLimitSeconds: number
   online: boolean
   usage: Usage | null
-}
+} & Limits
 export type Usage = {
   processors: number
   cpuPercent: number
@@ -70,7 +87,7 @@ export type Usage = {
   memoryUsedBytes: number
   disks: { path: string; bytes: number; usedBytes: number }[]
 }
-export type HostWithMachines = Host & { machines: MachineSetup[] }
+export type HostWithMachines = Host & { machines: MachineSetup[]; taken: Taken }
 export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[] }
 export type Person = {
   id: string

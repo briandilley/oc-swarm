@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs,
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write},
     os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
     process::Stdio,
@@ -136,7 +136,8 @@ pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
             } else {
                 error.to_string()
             };
-            eprintln!("{}: {reason}", program.display());
+            let message = format!("{}: {reason}\n", program.display());
+            let _ = io::stderr().write_all(message.as_bytes());
             // The same codes as a shell.
             std::process::exit(if missing { 127 } else { 126 });
         }

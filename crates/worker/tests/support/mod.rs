@@ -98,6 +98,11 @@ impl Helper {
 
     pub async fn finish(mut stream: Stream, script: &str) -> (String, String, i32) {
         send(&mut stream, shell(script)).await;
+        Self::rest(stream).await
+    }
+
+    /// Everything a command still prints, and its exit code.
+    pub async fn rest(mut stream: Stream) -> (String, String, i32) {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let text = |bytes| String::from_utf8(bytes).unwrap();
         loop {

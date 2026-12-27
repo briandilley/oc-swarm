@@ -8,7 +8,9 @@ use std::{
 use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
-    PROTOCOL_VERSION, proof,
+    PROTOCOL_VERSION,
+    capacity::Need,
+    proof,
     streams::Opener,
     v1::{HostUsage, SandboxReport, SandboxReports, WorkerHello, rejected::Reason},
 };
@@ -20,6 +22,7 @@ use crate::{
     access,
     audit::{Action, Entry, listed},
     identity::SignedIn,
+    limits::Limits,
     name::{Name, name_taken},
     token::Token,
 };
@@ -50,6 +53,9 @@ pub struct Host {
     pub draining: bool,
     pub revoked: bool,
     pub outage_limit_seconds: i32,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub limits: Limits,
     #[sqlx(skip)]
     pub online: bool,
     /// Missing while it is offline, and shortly after it connects.
@@ -114,6 +120,9 @@ pub struct Machine {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub network: NetworkSettings,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub limits: Limits,
 }
 
 /// Where a machine's sandboxes may connect. Never the host or private networks.
@@ -211,6 +220,15 @@ impl SandboxSettings {
         }
     }
 
+    /// What a new sandbox takes.
+    pub fn need(&self) -> Need {
+        Need {
+            cpu_millis: self.cpu_millis.unsigned_abs(),
+            memory_mb: self.memory_mb.unsigned_abs(),
+            new: true,
+        }
+    }
+
     fn describe(&self) -> String {
         match &self.backend {
             Some(_) => format!(
@@ -232,7 +250,8 @@ impl Machine {
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
-        public_internet, destinations
+        public_internet, destinations,
+        m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb
     FROM machines m JOIN hosts h ON h.id = host_id";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -293,7 +312,8 @@ pub enum Admission {
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, may_work_until, needs_update, draining, revoked, outage_limit_seconds FROM hosts";
+    last_seen_at, may_work_until, needs_update, draining, revoked, outage_limit_seconds,
+    max_running, max_cpu_millis, max_memory_mb, max_storage_mb FROM hosts";
 
 impl Hosts {
     pub fn new(pool: PgPool) -> Self {
@@ -590,6 +610,63 @@ impl Hosts {
         Ok(Saved::Done)
     }
 
+    /// Leaves sandboxes that are already running alone.
+    pub async fn set_machine_limits(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        limits: Limits,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(machine) = lock_machine(&mut change, id).await? else {
+            return Ok(Saved::Missing);
+        };
+        if machine.limits == limits {
+            return Ok(Saved::Done);
+        }
+        save_limits(&mut change, "machines", id, limits).await?;
+        let (new, old) = (limits.describe(), machine.limits.describe());
+        Entry::new(Action::MachineLimitsChanged)
+            .by(&by.username)
+            .about(&machine.name)
+            .detail(&format!("{new}. Was {old}"))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.sync(machine.host_id);
+        Ok(Saved::Done)
+    }
+
+    /// Leaves sandboxes that are already running alone.
+    pub async fn set_host_limits(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        limits: Limits,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, id).await? else {
+            return Ok(());
+        };
+        let old: Limits = sqlx::query_as("SELECT * FROM hosts WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut *change)
+            .await?;
+        if old == limits {
+            return Ok(());
+        }
+        save_limits(&mut change, "hosts", id, limits).await?;
+        Entry::new(Action::HostLimitsChanged)
+            .by(&by.username)
+            .about(&name)
+            .detail(&format!("{}. Was {}", limits.describe(), old.describe()))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.sync(id);
+        Ok(())
+    }
+
     pub async fn remove_machine(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
         let Some(machine) = lock_machine(&mut change, id).await? else {
@@ -785,7 +862,28 @@ impl Hosts {
 }
 
 /// Holds the row so that simultaneous changes to it wait their turn.
-async fn lock_host(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<String>> {
+async fn save_limits(
+    change: &mut PgConnection,
+    table: &'static str,
+    id: Uuid,
+    limits: Limits,
+) -> sqlx::Result<()> {
+    let query = format!(
+        "UPDATE {table} SET max_running = $2, max_cpu_millis = $3, max_memory_mb = $4,
+             max_storage_mb = $5 WHERE id = $1"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .bind(limits.max_running)
+        .bind(limits.max_cpu_millis)
+        .bind(limits.max_memory_mb)
+        .bind(limits.max_storage_mb)
+        .execute(change)
+        .await?;
+    Ok(())
+}
+
+pub async fn lock_host(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT name FROM hosts WHERE id = $1 FOR UPDATE")
         .bind(id)
         .fetch_optional(change)

@@ -43,6 +43,11 @@ impl Meter {
         })
     }
 
+    /// Missing until it has been measured.
+    pub fn disk_bytes(&self, id: &str) -> Option<u64> {
+        self.lock().get(id)?.disk_bytes
+    }
+
     /// Runs until dropped.
     pub async fn measure(self, backend: Arc<dyn Backend>) {
         tokio::join!(

@@ -7,7 +7,9 @@ mod support;
 use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
 
 use support::{Helper, IMAGE, TestDocker, spec};
-use swarm_protocol::v1::{Network as Policy, Refused, Sandbox, Sandboxes, sandbox::Wanted};
+use swarm_protocol::v1::{
+    Machine, Network as Policy, Refused, Sandbox, Sandboxes, sandbox::Wanted,
+};
 use swarm_worker::{
     backend::{Backend, Spec},
     docker::Docker,
@@ -74,13 +76,17 @@ impl Home {
             memory_mb: self.sandbox.memory_mb,
         };
         let policy = Policy {
-            machine_id: self.sandbox.machine.clone(),
             public,
             destinations: destinations.iter().map(|&one| one.into()).collect(),
         };
         self.keeper.want(Sandboxes {
             sandboxes: vec![sandbox],
-            networks: vec![policy],
+            machines: vec![Machine {
+                id: self.sandbox.machine.clone(),
+                network: Some(policy),
+                limits: None,
+            }],
+            limits: None,
         });
     }
 
