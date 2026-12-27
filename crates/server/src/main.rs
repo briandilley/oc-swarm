@@ -7,6 +7,7 @@ mod claude;
 mod commands;
 mod database;
 mod devices;
+mod files;
 mod folders;
 mod follower;
 mod history;
@@ -20,6 +21,7 @@ mod name;
 mod own_usage;
 mod password;
 mod people;
+mod picture;
 mod providers;
 mod redact;
 mod repositories;
@@ -35,7 +37,6 @@ mod usage;
 mod vault;
 mod web;
 mod worker;
-#[allow(dead_code, reason = "downloads use it next")]
 mod zip;
 
 use std::{

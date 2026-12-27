@@ -6,6 +6,7 @@ mod ai;
 mod app;
 mod claude;
 mod devices;
+mod files;
 mod hosts;
 mod machines;
 mod people;
@@ -28,8 +29,8 @@ use url::Url;
 
 use crate::{
     access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
-    devices::Devices, hosts::Hosts, identity::Identity, lasting::Lasting, people::People,
-    repositories::Clones, sandboxes::Sandboxes, sessions::Sessions, worker,
+    devices::Devices, files::Files, hosts::Hosts, identity::Identity, lasting::Lasting,
+    people::People, repositories::Clones, sandboxes::Sandboxes, sessions::Sessions, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -56,6 +57,7 @@ struct App {
     cookies: Cookies,
     database: Database,
     devices: Devices,
+    files: Files,
     hosts: Hosts,
     identity: Identity,
     lasting: Lasting,
@@ -76,6 +78,7 @@ pub fn router(
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let agents = Agents::new(database.pool.clone(), hosts.clone(), ai.clone());
     let clones = Clones::new(database.pool.clone(), hosts.clone(), agents.clone());
+    let lasting = Lasting::new(identity.clone(), sandboxes.clone());
     let app = App {
         sessions: Sessions::new(
             database.pool.clone(),
@@ -90,7 +93,8 @@ pub fn router(
             clones.clone(),
         ),
         clones,
-        lasting: Lasting::new(identity.clone(), sandboxes.clone()),
+        files: Files::new(sandboxes.clone(), lasting.clone()),
+        lasting,
         sandboxes,
         agents,
         access,
@@ -111,6 +115,7 @@ pub fn router(
         .merge(claude::router())
         .merge(devices::router())
         .nest("/device", devices::device_router())
+        .merge(files::router())
         .merge(hosts::router())
         .merge(machines::router())
         .merge(people::router())
@@ -152,6 +157,8 @@ async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -
         next.run(request).await
     };
     let headers = response.headers_mut();
+    // An answer may only add rules of its own.
+    let own = headers.remove(header::CONTENT_SECURITY_POLICY);
     for (name, value) in [
         (
             header::CONTENT_SECURITY_POLICY,
@@ -164,6 +171,9 @@ async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
+    }
+    if let Some(own) = own {
+        headers.append(header::CONTENT_SECURITY_POLICY, own);
     }
     // The app's own files say how long they may be kept. Nothing else may be.
     headers

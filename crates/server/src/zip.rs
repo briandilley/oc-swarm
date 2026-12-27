@@ -385,7 +385,7 @@ fn same(name: &str) -> String {
 }
 
 /// One part of a path, without anything that a system would treat differently or not show.
-fn safe(name: &[u8]) -> String {
+pub fn safe(name: &[u8]) -> String {
     let name = String::from_utf8_lossy(name);
     let mut safe = String::new();
     for character in name.chars() {

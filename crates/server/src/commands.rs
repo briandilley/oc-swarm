@@ -18,7 +18,7 @@ use crate::{
 /// Longer than the worker takes to give up on a sandbox.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 
-const LOST_HOST: &str = "The connection to this machine was lost. Try again.";
+pub const LOST_HOST: &str = "The connection to this machine was lost. Try again.";
 pub const LOST: &str = "The connection to the sandbox was lost, so the command was stopped.";
 
 /// A running command. Dropping it stops the command and everything it started.

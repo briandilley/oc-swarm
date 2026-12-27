@@ -3362,6 +3362,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "p256",
+ "percent-encoding",
  "prost",
  "rcgen",
  "reqwest",

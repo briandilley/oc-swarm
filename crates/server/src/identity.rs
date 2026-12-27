@@ -34,7 +34,7 @@ pub struct Identity {
 }
 
 /// The person behind a request, and the browser or device they signed in with.
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 pub struct SignedIn {
     pub id: Uuid,
     pub user_id: Uuid,
