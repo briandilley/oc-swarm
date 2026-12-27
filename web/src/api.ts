@@ -54,7 +54,9 @@ export type Taken = {
 }
 /** Where sandboxes may connect. The list only counts without the public internet. */
 export type NetworkSettings = { publicInternet: boolean; destinations: string[] }
-export type SandboxSettings = { backend: "docker" | null; image: string; cpuMillis: number; memoryMb: number }
+/** A way of making sandboxes that a host has. */
+export type Backend = { name: string; label: string; systems: System[] }
+export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {
   id: string
   hostId: string
@@ -79,6 +81,8 @@ export type Host = {
   draining: boolean
   revoked: boolean
   outageLimitSeconds: number
+  /** Empty until its worker first connects. */
+  backends: Backend[]
   online: boolean
   usage: Usage | null
 } & Limits

@@ -181,3 +181,23 @@ async fn docker_replaces_a_half_made_sandbox() {
         Some(Condition::Running)
     );
 }
+
+#[tokio::test]
+async fn docker_refuses_images_with_volumes() {
+    let docker = TestDocker::new();
+    let sandbox = spec(IMAGE);
+    docker.backend.create(&sandbox).await.unwrap();
+    let image = format!("swarm-test:{}", sandbox.id);
+    let container = format!("swarm-{}", sandbox.id);
+    let run = async |args: &[&str]| {
+        let done = Command::new("docker").args(args).output().await.unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    run(&["commit", "--change", "VOLUME /data", &container, &image]).await;
+    let created = docker.backend.create(&spec(&image)).await;
+    run(&["rmi", &image]).await;
+    let Err(Failure::Explained(problem)) = created else {
+        panic!("volumes should be refused");
+    };
+    assert!(problem.contains("volumes"), "{problem}");
+}

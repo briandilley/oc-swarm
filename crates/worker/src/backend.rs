@@ -9,6 +9,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 #[async_trait]
 pub trait Backend: Send + Sync {
+    fn about(&self) -> About;
+
     /// Every sandbox this host made here, whatever state it is in.
     async fn list(&self) -> Result<Vec<Found>, Failure>;
 
@@ -36,6 +38,13 @@ pub trait Backend: Send + Sync {
 
     /// How many bytes each sandbox takes on disk besides its image. Can be slow.
     async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure>;
+}
+
+/// What administrators choose from.
+pub struct About {
+    pub label: &'static str,
+    /// The systems that can run inside: `linux`, `windows` or `macos`.
+    pub systems: &'static [&'static str],
 }
 
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}

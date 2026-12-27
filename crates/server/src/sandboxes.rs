@@ -12,9 +12,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    access::{Access, stop_without_access},
+    access::{Access, stop_without_access, usable_machine},
     audit::{Action, Entry},
-    hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host},
+    hosts::{Hosts, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host_of_machine},
     identity::SignedIn,
     limits::{Capacity, Limits},
     name::Name,
@@ -36,7 +36,7 @@ pub struct Sandbox {
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     state: State,
-    /// Why it failed.
+    /// Why it failed, or why deleting it takes long.
     problem: String,
     /// Why the swarm stopped it, if its owner didn't.
     stopped_because: Option<&'static str>,
@@ -102,8 +102,9 @@ impl Row {
     fn describe(self, hosts: &Hosts) -> Sandbox {
         let row = self;
         let state = match (row.wanted.as_str(), row.reported.as_deref()) {
-            (_, Some("failed")) => State::Failed,
+            // Keeps trying, even if it fails.
             ("deleted", _) => State::Deleting,
+            (_, Some("failed")) => State::Failed,
             ("running", Some("running")) => State::Running,
             ("running", _) => State::Starting,
             (_, Some("stopped")) => State::Stopped,
@@ -134,12 +135,18 @@ impl Row {
     }
 }
 
-pub enum Created {
-    Done(Uuid),
-    /// The person can't use this machine, or it doesn't exist.
+/// Why someone can't do something with a sandbox or a machine.
+pub enum Denied {
+    /// It isn't theirs to use, or doesn't exist.
     Missing,
-    /// The machine can't take work, and this says why.
+    /// It isn't possible now, and this says why.
     Unavailable(String),
+}
+
+impl Denied {
+    pub fn unavailable<T>(reason: &str) -> Result<T, Self> {
+        Err(Self::Unavailable(reason.into()))
+    }
 }
 
 impl Sandboxes {
@@ -213,16 +220,22 @@ impl Sandboxes {
         Ok(total)
     }
 
-    pub async fn create(&self, by: &SignedIn, machine: Uuid, name: &Name) -> sqlx::Result<Created> {
-        let Some(machine) = self.access.machine(by.user_id, machine).await? else {
-            return Ok(Created::Missing);
-        };
+    /// Returns the new sandbox's ID.
+    pub async fn create(
+        &self,
+        by: &SignedIn,
+        machine: Uuid,
+        name: &Name,
+    ) -> sqlx::Result<Result<Uuid, Denied>> {
         let mut change = self.pool.begin().await?;
-        // So that nobody else can take the same place.
-        lock_host(&mut change, machine.host_id).await?;
+        // First, so that nobody else can take the same place or change the machine.
+        lock_host_of_machine(&mut change, machine).await?;
+        let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
+            return Ok(Err(Denied::Missing));
+        };
         let need = machine.sandboxes.need();
         if let Some(reason) = self.why_not(&mut change, &machine, &need).await? {
-            return Ok(Created::Unavailable(reason));
+            return Ok(Err(Denied::Unavailable(reason)));
         }
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO sandboxes (machine_id, owner_id, name, backend, image, cpu_millis, memory_mb)
@@ -236,7 +249,7 @@ impl Sandboxes {
         .fetch_optional(&mut *change)
         .await?;
         let Some(id) = id else {
-            return Ok(Created::Missing);
+            return Ok(Err(Denied::Missing));
         };
         Entry::new(Action::SandboxCreated)
             .by(&by.username)
@@ -246,7 +259,7 @@ impl Sandboxes {
             .await?;
         change.commit().await?;
         self.hosts.sync(machine.host_id);
-        Ok(Created::Done(id))
+        Ok(Ok(id))
     }
 
     /// Why a sandbox can't start on a machine, if so.
@@ -308,16 +321,17 @@ impl Sandboxes {
         by: &SignedIn,
         id: Uuid,
         running: bool,
-    ) -> sqlx::Result<Created> {
+    ) -> sqlx::Result<Result<(), Denied>> {
         let mut change = self.pool.begin().await?;
         lock_host_of(&mut change, id).await?;
         let Some(found) = lock(&mut change, by, id).await? else {
-            return Ok(Created::Missing);
+            return Ok(Err(Denied::Missing));
         };
         if running && found.wanted != "running" {
             // Losing access to the machine still allows stopping and deleting.
-            let Some(machine) = self.access.machine(by.user_id, found.machine_id).await? else {
-                return Ok(Created::Missing);
+            let machine = usable_machine(&mut *change, by.user_id, found.machine_id).await?;
+            let Some(machine) = machine else {
+                return Ok(Err(Denied::Missing));
             };
             let need = Need {
                 cpu_millis: found.cpu_millis.unsigned_abs(),
@@ -325,18 +339,19 @@ impl Sandboxes {
                 new: false,
             };
             if let Some(reason) = self.why_not(&mut change, &machine, &need).await? {
-                return Ok(Created::Unavailable(reason));
+                return Ok(Err(Denied::Unavailable(reason)));
             }
         }
         want(&mut change, id, if running { "running" } else { "stopped" }).await?;
         change.commit().await?;
         self.hosts.sync(found.host_id);
-        Ok(Created::Done(id))
+        Ok(Ok(()))
     }
 
     /// Deletes one of the person's own sandboxes. Returns whether it existed.
     pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
+        lock_host_of(&mut change, id).await?;
         let Some(found) = lock(&mut change, by, id).await? else {
             return Ok(false);
         };
@@ -463,7 +478,6 @@ pub struct Opening {
     pub room: Option<u64>,
 }
 
-/// Always locked before a sandbox on it, so that two changes can't block each other.
 async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT 1 FROM hosts WHERE id = (

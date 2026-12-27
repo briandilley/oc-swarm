@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::{
     access::stop_without_access,
-    audit::{Action, Entry, listed},
-    hosts::{Hosts, Saved},
+    audit::{Action, Entry, listed, sentences},
+    hosts::{Hosts, Saved, deleted_sandboxes},
     identity::{SignedIn, lock_administrators},
     name::{Name, name_taken},
     token::Token,
@@ -207,6 +207,7 @@ impl People {
             id,
         )
         .await?;
+        let sandboxes = deleted_sandboxes(&mut change, id).await?;
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -222,6 +223,7 @@ impl People {
                 role.into(),
                 listed("Groups", &groups),
                 listed("Machines", &machines),
+                sandboxes,
             ]))
             .record(&mut *change)
             .await?;
@@ -391,11 +393,6 @@ async fn names(
     id: Uuid,
 ) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(query).bind(id).fetch_all(change).await
-}
-
-fn sentences<const N: usize>(parts: [String; N]) -> String {
-    let used = parts.into_iter().filter(|part| !part.is_empty());
-    used.collect::<Vec<_>>().join(". ")
 }
 
 async fn has_administrator(change: &mut PgConnection) -> sqlx::Result<bool> {

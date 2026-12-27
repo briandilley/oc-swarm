@@ -6,13 +6,16 @@ pub mod capacity;
 pub mod streams;
 
 /// Raised when a change to the messages would break an older peer.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";
 
-/// The largest message either side accepts.
+/// The largest message that is accepted from most places.
 pub const LARGEST_MESSAGE: usize = 1024 * 1024;
+
+/// Workers accept more from the server, because it lists every sandbox at once.
+pub const LARGEST_FROM_SERVER: usize = 64 * 1024 * 1024;
 
 /// How many requests one host, and one sandbox, can work on at the same time.
 pub const HOST_REQUESTS: usize = 512;

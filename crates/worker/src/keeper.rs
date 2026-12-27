@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
+use prost::Message;
 use swarm_protocol::{
+    LARGEST_MESSAGE,
     streams::Stream,
     v1::{
         Sandbox, SandboxReport, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
@@ -15,7 +17,7 @@ use swarm_protocol::{
 };
 use tokio::{
     sync::watch,
-    task::JoinSet,
+    task::{AbortHandle, JoinSet},
     time::{Instant, sleep},
 };
 use uuid::Uuid;
@@ -37,12 +39,20 @@ pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
 /// Does its work in the background until dropped, whether or not the server is
 /// connected.
 pub struct Keeper {
-    backends: Backends,
     network: Arc<Network>,
     links: Arc<Links>,
     wanted: watch::Sender<Option<Sandboxes>>,
+    /// The latest found running.
+    running: watch::Receiver<HashMap<String, Running>>,
     reports: watch::Receiver<SandboxReports>,
     _work: JoinSet<()>,
+}
+
+/// A running sandbox as its backend describes it, whatever the server says.
+#[derive(Clone)]
+struct Running {
+    owner: String,
+    backend: Arc<dyn Backend>,
 }
 
 impl Keeper {
@@ -51,6 +61,7 @@ impl Keeper {
         // Until the server's first list, nothing here is known to be unwanted.
         let (wanted, list) = watch::channel(None);
         let (sender, reports) = watch::channel(SandboxReports::default());
+        let (found, running) = watch::channel(HashMap::new());
         let mut work = JoinSet::new();
         let meter = Meter::default();
         let network = Arc::new(network);
@@ -58,13 +69,13 @@ impl Keeper {
         for backend in backends.values() {
             work.spawn(meter.clone().measure(backend.clone()));
         }
-        let keep = Work::new(backends.clone(), meter, network.clone(), links.clone());
+        let keep = Work::new(backends, meter, network.clone(), links.clone(), found);
         work.spawn(keep.keep(wanted.clone(), list, locked, sender));
         Self {
-            backends,
             network,
             links,
             wanted,
+            running,
             reports,
             _work: work,
         }
@@ -78,19 +89,16 @@ impl Keeper {
     /// Opens a stream to the helper in one person's running sandbox. Otherwise says
     /// why not, in words to show them.
     pub async fn open(&self, id: &str, owner: &str) -> Result<Stream, String> {
-        let backend = {
+        let is_wanted = {
             let wanted = self.wanted.borrow();
             let mut sandboxes = wanted.iter().flat_map(|list| &list.sandboxes);
-            let found = sandboxes.find(|sandbox| sandbox.id == id && sandbox.owner_id == owner);
-            let found = found.filter(|sandbox| sandbox.wanted() == Wanted::Running);
-            found.map(|sandbox| sandbox.backend.clone())
+            sandboxes.any(|sandbox| sandbox.id == id && sandbox.wanted() == Wanted::Running)
         };
-        // Only reported as running if it really belongs to them.
-        let running =
-            |report: &SandboxReport| report.id == id && report.status() == Status::Running;
-        let running = self.reports.borrow().reports.iter().any(running);
-        match backend.and_then(|backend| self.backends.get(backend.as_str())) {
-            Some(backend) if running => self.links.open(id, &**backend).await,
+        let running = self.running.borrow().get(id).cloned();
+        match running {
+            Some(running) if is_wanted && running.owner == owner => {
+                self.links.open(id, &*running.backend).await
+            }
             _ => Err("This sandbox isn't running.".into()),
         }
     }
@@ -108,10 +116,24 @@ struct Work {
     links: Arc<Links>,
     /// Connecting to helpers.
     connecting: JoinSet<()>,
-    running: JoinSet<(String, Result<(), Failure>)>,
-    /// Sandboxes that `running` is changing right now.
-    busy: HashSet<String>,
+    jobs: JoinSet<Finished>,
+    /// The job that is changing each sandbox right now.
+    busy: HashMap<String, Job>,
+    next_job: u64,
+    running: watch::Sender<HashMap<String, Running>>,
     states: BTreeMap<String, State>,
+}
+
+struct Job {
+    number: u64,
+    creates: bool,
+    handle: AbortHandle,
+}
+
+struct Finished {
+    id: String,
+    number: u64,
+    result: Result<(), Failure>,
 }
 
 struct State {
@@ -124,23 +146,35 @@ struct State {
 /// What to do about one sandbox.
 enum Step {
     None(Status),
+    /// Found running, for this owner.
+    Running(String),
     Fail(&'static str),
-    Create { replace: bool },
+    Create {
+        replace: bool,
+    },
     Start,
     Stop,
     Delete,
 }
 
 impl Work {
-    fn new(backends: Backends, meter: Meter, network: Arc<Network>, links: Arc<Links>) -> Self {
+    fn new(
+        backends: Backends,
+        meter: Meter,
+        network: Arc<Network>,
+        links: Arc<Links>,
+        running: watch::Sender<HashMap<String, Running>>,
+    ) -> Self {
         Self {
             backends,
             meter,
             network,
             links,
             connecting: JoinSet::new(),
-            running: JoinSet::new(),
-            busy: HashSet::new(),
+            jobs: JoinSet::new(),
+            busy: HashMap::new(),
+            next_job: 0,
+            running,
             states: BTreeMap::new(),
         }
     }
@@ -159,9 +193,10 @@ impl Work {
                 biased;
                 changed = locked.changed() => if changed.is_err() { return },
                 changed = list.changed() => if changed.is_err() { return },
-                Some(done) = self.running.join_next() => {
-                    if let Ok((id, result)) = done {
-                        self.finished(&id, result, &list.borrow());
+                Some(done) = self.jobs.join_next() => {
+                    // Fails if it was canceled.
+                    if let Ok(done) = done {
+                        self.finished(done, &list.borrow());
                     }
                 }
                 () = sleep(LOOK_EVERY) => {}
@@ -184,11 +219,8 @@ impl Work {
             wanted
                 .sandboxes
                 .retain(|sandbox| Uuid::parse_str(&sandbox.id).is_ok());
-            let backends = wanted.sandboxes.iter();
-            let backends = backends.map(|sandbox| (sandbox.id.clone(), sandbox.backend.clone()));
-            let backends = backends.collect();
             self.look(wanted).await;
-            self.connect_running(&backends);
+            self.connect_running();
             reports.send_replace(self.report());
         }
     }
@@ -197,8 +229,9 @@ impl Work {
     async fn interrupt(&mut self) {
         self.links.keep_only(&HashSet::new());
         self.connecting.shutdown().await;
-        self.running.shutdown().await;
+        self.jobs.shutdown().await;
         self.busy.clear();
+        self.running.send_replace(HashMap::new());
     }
 
     /// Keeps their files. Tries again at the next look if something goes wrong.
@@ -214,31 +247,47 @@ impl Work {
                 }
             };
             for Found { id, condition, .. } in found {
-                if condition == Condition::Running && self.busy.insert(id.clone()) {
+                if condition == Condition::Running && !self.busy.contains_key(&id) {
                     tracing::info!(sandbox = id, "stopping a sandbox while locked");
-                    let backend = backend.clone();
-                    self.running.spawn(async move {
-                        let result = backend.stop(&id).await;
-                        (id, result)
-                    });
+                    let (backend, of) = (backend.clone(), id.clone());
+                    self.start(id, false, async move { backend.stop(&of).await });
                 }
             }
         }
     }
 
+    /// Does something to one sandbox in the background.
+    fn start(
+        &mut self,
+        id: String,
+        creates: bool,
+        work: impl Future<Output = Result<(), Failure>> + Send + 'static,
+    ) {
+        self.next_job += 1;
+        let number = self.next_job;
+        let of = id.clone();
+        let handle = self.jobs.spawn(async move {
+            Finished {
+                id: of,
+                number,
+                result: work.await,
+            }
+        });
+        let job = Job {
+            number,
+            creates,
+            handle,
+        };
+        self.busy.insert(id, job);
+    }
+
     /// Stays connected to every running sandbox, and to no others.
-    fn connect_running(&mut self, backends: &HashMap<String, String>) {
+    fn connect_running(&mut self) {
         while self.connecting.try_join_next().is_some() {}
-        let running = self.states.iter();
-        let running = running.filter(|(_, state)| state.status == Status::Running);
-        let running: HashSet<_> = running.map(|(id, _)| id.clone()).collect();
-        self.links.keep_only(&running);
-        for id in running {
-            let backend = backends.get(&id);
-            let backend = backend.and_then(|name| self.backends.get(name.as_str()));
-            if let Some(backend) = backend.cloned()
-                && !self.links.is_connected(&id)
-            {
+        let running = self.running.borrow().clone();
+        self.links.keep_only(&running.keys().cloned().collect());
+        for (id, Running { backend, .. }) in running {
+            if !self.links.is_connected(&id) {
                 let links = self.links.clone();
                 self.connecting.spawn(async move {
                     if let Err(problem) = links.connect(&id, &*backend).await {
@@ -249,15 +298,35 @@ impl Work {
         }
     }
 
-    fn finished(&mut self, id: &str, result: Result<(), Failure>, list: &Option<Sandboxes>) {
-        self.busy.remove(id);
+    fn finished(&mut self, done: Finished, list: &Option<Sandboxes>) {
+        let Finished { id, number, result } = done;
+        // It may have ended just before it was canceled for another one.
+        if self.busy.get(&id).is_none_or(|job| job.number != number) {
+            return;
+        }
+        self.busy.remove(&id);
         let Err(failure) = result else {
             return;
         };
         let mut sandboxes = list.iter().flat_map(|list| &list.sandboxes);
         let wanted = sandboxes.find(|sandbox| sandbox.id == id);
         let wanted = wanted.map_or(Wanted::Unspecified, Sandbox::wanted);
-        self.fail(id, describe(&failure), wanted);
+        self.fail(&id, describe(&failure), wanted);
+    }
+
+    /// Creating can take long, because of downloads. So don't finish it for a sandbox
+    /// that isn't wanted any more. Whatever it left behind is cleaned up like the rest.
+    fn cancel_unwanted(&mut self, list: &Sandboxes) {
+        let wanted = list.sandboxes.iter();
+        let wanted = wanted.filter(|sandbox| sandbox.wanted() == Wanted::Running);
+        let wanted: HashSet<_> = wanted.map(|sandbox| sandbox.id.as_str()).collect();
+        self.busy.retain(|id, job| {
+            let keep = !job.creates || wanted.contains(id.as_str());
+            if !keep {
+                job.handle.abort();
+            }
+            keep
+        });
     }
 
     fn fail(&mut self, id: &str, problem: String, wanted: Wanted) {
@@ -286,6 +355,7 @@ impl Work {
             .map(|sandbox| sandbox.id.clone())
             .collect();
         self.states.retain(|id, _| known.contains(id));
+        self.cancel_unwanted(&wanted);
 
         let mut lists = HashMap::new();
         for (name, backend) in self.backends.clone() {
@@ -296,9 +366,12 @@ impl Work {
             .flatten()
             .map(|found| (found.id.as_str(), found.condition))
             .collect();
-        let mut budget = Budget::new(&wanted, &found, &self.busy, &self.meter);
+        let is_busy = |id: &str| self.busy.contains_key(id);
+        let mut budget = Budget::new(&wanted, &found, is_busy, &self.meter);
+        let before = self.running.borrow().clone();
+        let mut running = HashMap::new();
         for sandbox in wanted.sandboxes {
-            if self.busy.contains(&sandbox.id) {
+            if self.busy.contains_key(&sandbox.id) {
                 continue;
             }
             let (found, backend) = match lists.get(sandbox.backend.as_str()) {
@@ -306,6 +379,10 @@ impl Work {
                 Some((Err(failure), _)) => {
                     let problem = describe(failure);
                     self.fail(&sandbox.id, problem, sandbox.wanted());
+                    // It may only be busy, so don't end what runs there.
+                    if let Some(last) = before.get(&sandbox.id) {
+                        running.insert(sandbox.id.clone(), last.clone());
+                    }
                     // Look again as soon as the backend answers.
                     if let Some(state) = self.states.get_mut(&sandbox.id) {
                         state.retry = None;
@@ -319,20 +396,26 @@ impl Work {
                 }
             };
             let found = found.iter().find(|found| found.id == sandbox.id);
-            self.take(next_step(&sandbox, found), sandbox, backend, &mut budget);
+            let step = next_step(&sandbox, found);
+            if let Step::Running(owner) = &step {
+                let found = Running {
+                    owner: owner.clone(),
+                    backend: backend.clone(),
+                };
+                running.insert(sandbox.id.clone(), found);
+            }
+            self.take(step, sandbox, backend, &mut budget);
         }
+        self.running.send_replace(running);
         for (name, (found, backend)) in lists {
             let Ok(found) = found else {
                 continue;
             };
             for left in found {
-                if !known.contains(&left.id) && self.busy.insert(left.id.clone()) {
+                if !known.contains(&left.id) && !self.busy.contains_key(&left.id) {
                     tracing::info!(sandbox = left.id, name, "removing an unknown sandbox");
-                    let backend = backend.clone();
-                    self.running.spawn(async move {
-                        let result = backend.delete(&left.id).await;
-                        (left.id, result)
-                    });
+                    let (backend, id) = (backend.clone(), left.id.clone());
+                    self.start(left.id, false, async move { backend.delete(&id).await });
                 }
             }
         }
@@ -348,6 +431,7 @@ impl Work {
         let (id, wanted) = (sandbox.id.clone(), sandbox.wanted());
         match step {
             Step::None(status) => return self.set(&id, status),
+            Step::Running(_) => return self.set(&id, Status::Running),
             Step::Fail(problem) => return self.fail(&id, problem.into(), wanted),
             _ => {}
         }
@@ -371,42 +455,46 @@ impl Work {
             }
         }
         self.set(&id, Status::Preparing);
-        self.busy.insert(id.clone());
-        self.running.spawn(async move {
-            let result = async {
-                match step {
-                    Step::Create { replace } => {
-                        if replace {
-                            backend.delete(&id).await?;
-                        }
-                        let spec = Spec {
-                            id: sandbox.id,
-                            owner: sandbox.owner_id,
-                            machine: sandbox.machine_id,
-                            image: sandbox.image,
-                            cpu_millis: sandbox.cpu_millis,
-                            memory_mb: sandbox.memory_mb,
-                        };
-                        backend.create(&spec).await
+        let creates = matches!(step, Step::Create { .. });
+        self.start(id.clone(), creates, async move {
+            match step {
+                Step::Create { replace } => {
+                    if replace {
+                        backend.delete(&id).await?;
                     }
-                    Step::Start => backend.start(&id).await,
-                    Step::Stop => backend.stop(&id).await,
-                    Step::Delete => backend.delete(&id).await,
-                    Step::None(_) | Step::Fail(_) => Ok(()),
+                    let spec = Spec {
+                        id: sandbox.id,
+                        owner: sandbox.owner_id,
+                        machine: sandbox.machine_id,
+                        image: sandbox.image,
+                        cpu_millis: sandbox.cpu_millis,
+                        memory_mb: sandbox.memory_mb,
+                    };
+                    backend.create(&spec).await
                 }
-            };
-            let result = result.await;
-            (id, result)
+                Step::Start => backend.start(&id).await,
+                Step::Stop => backend.stop(&id).await,
+                Step::Delete => backend.delete(&id).await,
+                Step::None(_) | Step::Running(_) | Step::Fail(_) => Ok(()),
+            }
         });
     }
 
+    /// Leaves out blocked connections once there are too many to send at once.
     fn report(&self) -> SandboxReports {
-        let describe = |(id, state): (&String, &State)| SandboxReport {
-            id: id.clone(),
-            status: state.status.into(),
-            problem: state.problem.clone(),
-            usage: self.meter.latest(id),
-            refused: self.network.refused(id),
+        let mut left = LARGEST_MESSAGE / 2;
+        let describe = |(id, state): (&String, &State)| {
+            let refused = self.network.refused(id);
+            let size: usize = refused.iter().map(Message::encoded_len).sum();
+            let fits = left.checked_sub(size);
+            left = fits.unwrap_or(left);
+            SandboxReport {
+                id: id.clone(),
+                status: state.status.into(),
+                problem: state.problem.clone(),
+                usage: self.meter.latest(id),
+                refused: fits.map(|_| refused).unwrap_or_default(),
+            }
         };
         SandboxReports {
             reports: self.states.iter().map(describe).collect(),
@@ -431,7 +519,9 @@ fn next_step(sandbox: &Sandbox, found: Option<&Found>) -> Step {
         (Wanted::Running, None) => Step::Create { replace: false },
         (Wanted::Running, Some(Condition::Incomplete)) => Step::Create { replace: true },
         (Wanted::Running, Some(Condition::Stopped)) => Step::Start,
-        (Wanted::Running, Some(Condition::Running)) => Step::None(Status::Running),
+        (Wanted::Running, Some(Condition::Running)) => {
+            Step::Running(found.map(|found| found.owner.clone()).unwrap_or_default())
+        }
         (_, Some(Condition::Running)) => Step::Stop,
         (_, _) => Step::None(Status::Stopped),
     }
@@ -444,5 +534,40 @@ pub fn describe(failure: &Failure) -> String {
             tracing::error!(error = format!("{error:#}"), "a sandbox failed");
             "Something went wrong on the host. Its worker's log says more.".into()
         }
+    }
+}
+
+/// Stops all sandboxes of a host that this computer no longer is, or deletes them.
+/// Tries until it succeeds.
+pub async fn clear_out(backends: Backends, delete: bool) {
+    loop {
+        let mut done = true;
+        for backend in backends.values() {
+            let mut check = |result: Result<(), Failure>| {
+                if let Err(failure) = result {
+                    let problem = describe(&failure);
+                    tracing::warn!(problem, "can't clean up after an earlier host yet");
+                    done = false;
+                }
+            };
+            let found = match backend.list().await {
+                Ok(found) => found,
+                Err(failure) => {
+                    check(Err(failure));
+                    continue;
+                }
+            };
+            for Found { id, condition, .. } in found {
+                if delete {
+                    check(backend.delete(&id).await);
+                } else if condition == Condition::Running {
+                    check(backend.stop(&id).await);
+                }
+            }
+        }
+        if done {
+            return;
+        }
+        sleep(RETRY_AFTER).await;
     }
 }

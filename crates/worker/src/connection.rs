@@ -15,16 +15,16 @@ use rustls::{
     pki_types::{CertificateDer, pem::PemObject},
 };
 use swarm_protocol::{
-    HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION, WORKER_PATH, proof,
+    HOST_REQUESTS, LARGEST_FROM_SERVER, PROTOCOL_VERSION, WORKER_PATH, proof,
     streams::{self, End, Tunnel},
     v1::{
-        Authorized, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage, Welcome, WorkerHello,
-        WorkerMessage, rejected::Reason, server_message, worker_message,
+        Authorized, Backend, Heartbeat, OpenSandbox, Opened, Rejected, ServerMessage, Welcome,
+        WorkerHello, WorkerMessage, rejected::Reason, server_message, worker_message,
     },
 };
 use swarm_worker::keeper::Keeper;
 use tokio::{
-    io::{AsyncWriteExt, copy, split},
+    io::{AsyncReadExt, AsyncWriteExt, copy, split},
     net::TcpStream,
     time::{Instant, MissedTickBehavior, interval, timeout, timeout_at},
 };
@@ -49,6 +49,8 @@ const LOCKED: &str = "this host locked before the server answered";
 pub enum Failure {
     /// The server answered, and won't let this host in.
     Rejected(&'static str),
+    /// An administrator removed this host for good.
+    Removed,
     Lost(anyhow::Error),
 }
 
@@ -66,14 +68,15 @@ pub async fn open(
     state: &State,
     code: &str,
     lock: &Lock,
+    backends: Vec<Backend>,
 ) -> Result<(Connection, Welcome), Failure> {
     let mut url = state.settings.server.join(WORKER_PATH)?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
         .map_err(|()| anyhow!("the server address is invalid"))?;
     let limits = WebSocketConfig::default()
-        .max_message_size(Some(LARGEST_MESSAGE))
-        .max_frame_size(Some(LARGEST_MESSAGE));
+        .max_message_size(Some(LARGEST_FROM_SERVER))
+        .max_frame_size(Some(LARGEST_FROM_SERVER));
     let tls = Connector::Rustls(Arc::new(tls(&state.settings)?));
     let connect = connect_async_tls_with_config(url.as_str(), Some(limits), false, Some(tls));
     let (socket, _) = timeout(CONNECT_TIMEOUT, connect)
@@ -95,6 +98,8 @@ pub async fn open(
         signature: signature.to_bytes().into(),
         code: code.into(),
         locked,
+        earlier_host_ids: state.settings.earlier_host_ids.clone(),
+        backends,
     };
     let asked_at = Moment::now();
     connection.send(worker_message::Body::Hello(hello)).await?;
@@ -237,7 +242,11 @@ async fn relay(keeper: Arc<Keeper>, mut request: streams::Stream) {
     let Ok(open) = streams::read::<OpenSandbox>(&mut request).await else {
         return;
     };
-    let opened = keeper.open(&open.sandbox_id, &open.owner_id).await;
+    let opened = tokio::select! {
+        opened = keeper.open(&open.sandbox_id, &open.owner_id) => opened,
+        // The server says nothing more until it has our answer, so it gave up.
+        _ = request.read_u8() => return,
+    };
     let problem = opened.as_ref().err().cloned().unwrap_or_default();
     let answered = streams::write(&mut request, &Opened { problem }).await;
     let (Ok(()), Ok(sandbox)) = (answered, opened) else {
@@ -258,7 +267,16 @@ fn limit(authorized: &Authorized) -> Duration {
 }
 
 fn refused(lock: &Lock, rejected: &Rejected) -> Failure {
-    lock.refused();
+    match rejected.reason() {
+        Reason::Removed => {
+            lock.refused();
+            return Failure::Removed;
+        }
+        Reason::UnknownHost | Reason::KeyRetired => lock.refused(),
+        // Says nothing about whether this host belongs, such as during an update.
+        // The outage limit still applies.
+        _ => {}
+    }
     Failure::Rejected(explain(rejected.reason(), rejected.protocol_version))
 }
 
@@ -275,6 +293,7 @@ fn explain(reason: Reason, server_version: u32) -> &'static str {
             "the server doesn't know this host. An administrator may have removed it. \
              To join again, create a code in web settings and run: swarm-worker join <server address>"
         }
+        Reason::Removed => "an administrator removed this host",
         Reason::KeyRetired => "this host's key was revoked. Join again with a new code",
         Reason::BadSignature | Reason::Unspecified => "the server refused this host",
     }
@@ -303,6 +322,26 @@ fn tls(settings: &Settings) -> anyhow::Result<ClientConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_a_clear_answer_locks_at_once() {
+        let lock = Lock::new(None);
+        for (reason, locks) in [
+            (Reason::ProtocolVersion, false),
+            (Reason::BadSignature, false),
+            (Reason::UnknownHost, true),
+            (Reason::KeyRetired, true),
+            (Reason::Removed, true),
+        ] {
+            lock.authorized(Moment::now(), Duration::from_secs(60), true);
+            let rejected = Rejected {
+                reason: reason.into(),
+                protocol_version: PROTOCOL_VERSION,
+            };
+            refused(&lock, &rejected);
+            assert_eq!(lock.is_locked(), locks, "{reason:?}");
+        }
+    }
 
     #[test]
     fn says_which_side_to_update() {

@@ -476,7 +476,23 @@ async fn removed_host_is_disconnected() {
     assert!(worker.receive().await.is_none());
     let mut worker = FakeWorker::connect(&server).await;
     let hello = worker.hello(&key, "");
-    assert_eq!(worker.introduce(hello).await, Err(Reason::UnknownHost));
+    assert_eq!(worker.introduce(hello).await, Err(Reason::Removed));
+
+    // Once it joined again, it can delete what is left of that, but nothing that
+    // belongs to another host or perhaps to another server.
+    let again = add_host(&alex, "Again").await;
+    let code = create_code(&alex, &again).await;
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&SigningKey::from_bytes(&[2; 32]), &code);
+    let id = |path: &str| path.rsplit('/').next().unwrap().to_owned();
+    let other = add_host(&alex, "Other").await;
+    let unknown = uuid::Uuid::new_v4().to_string();
+    hello.earlier_host_ids = vec![id(&page), id(&other), unknown, "nonsense".into()];
+    worker.send(worker_message::Body::Hello(hello)).await;
+    let Some(server_message::Body::Welcome(welcome)) = worker.receive().await else {
+        panic!("not welcome");
+    };
+    assert_eq!(welcome.removed_host_ids, [id(&page)]);
 }
 
 #[tokio::test]

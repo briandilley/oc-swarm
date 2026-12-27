@@ -46,6 +46,19 @@ message WorkerHello {
   // The outage limit passed, or the computer restarted, so the worker has stopped
   // every sandbox. Only their owners start them again.
   bool locked = 7;
+  // Hosts that this computer was before it joined again. See Welcome.
+  repeated string earlier_host_ids = 8;
+  // Empty while joining.
+  repeated Backend backends = 9;
+}
+
+// A way of making sandboxes that this worker has.
+message Backend {
+  string name = 1;
+  // For people, such as "Docker".
+  string label = 2;
+  // What can run inside: "linux", "windows" or "macos".
+  repeated string systems = 3;
 }
 
 message Welcome {
@@ -53,6 +66,9 @@ message Welcome {
   Authorized authorized = 2;
   // Marks what this host creates, so that it never touches anything else.
   string host_id = 3;
+  // The earlier hosts that an administrator removed. The worker deletes what is
+  // left of them.
+  repeated string removed_host_ids = 4;
 }
 
 // The server disconnects after sending this. It can come at any time.
@@ -64,6 +80,8 @@ message Rejected {
     REASON_UNKNOWN_HOST = 3;
     REASON_BAD_SIGNATURE = 4;
     REASON_KEY_RETIRED = 5;
+    // An administrator removed the host. The worker deletes its sandboxes.
+    REASON_REMOVED = 6;
   }
   Reason reason = 1;
   // The version the server speaks, so the worker can say which side is older.

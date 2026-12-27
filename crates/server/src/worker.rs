@@ -80,9 +80,11 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
     } = tunnel;
     let (opener, requests) = streams::connect(io, End::Near(HOST_REQUESTS, 0), streams::refuse);
     let (presence, mut changed) = hosts.connect(id, opener);
+    let removed_host_ids = hosts.removed_among(&hello.earlier_host_ids).await?;
     let welcome = Welcome {
         host_name: host.clone(),
         host_id: id.to_string(),
+        removed_host_ids,
         authorized: Some(Authorized {
             heartbeat_number: 0,
             outage_limit_seconds: limit,
@@ -153,7 +155,10 @@ async fn serve(mut socket: WebSocket, hosts: Hosts, sandboxes: Sandboxes) -> any
     };
     tracing::info!(%host, "host offline");
     match end? {
-        Ending::Removed => reject(&mut sink, Reason::UnknownHost).await,
+        Ending::Removed => {
+            let reason = hosts.why_unknown(&hello.public_key).await?;
+            reject(&mut sink, reason).await
+        }
         Ending::Closed => Ok(()),
     }
 }

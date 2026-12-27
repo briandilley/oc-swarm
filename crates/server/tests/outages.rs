@@ -139,7 +139,7 @@ async fn revoked_key_cannot_use_a_new_code() {
     let Some(server_message::Body::Rejected(rejected)) = worker.receive().await else {
         panic!("not told about being revoked");
     };
-    assert_eq!(rejected.reason(), Reason::UnknownHost);
+    assert_eq!(rejected.reason(), Reason::KeyRetired);
 
     let code = create_code(&alex, &host).await;
     let (answer, _) = introduce(&key, &code).await;

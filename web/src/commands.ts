@@ -12,7 +12,8 @@ export type Command = {
   end?: { exit: number } | { problem: string } | "canceled"
 }
 
-type Event = { stdout: string } | { stderr: string } | { exit: number } | { problem: string }
+/** Quiet commands say from time to time that they are still running. */
+type Event = { stdout: string } | { stderr: string } | { exit: number } | { problem: string } | { running: true }
 
 const MOST_OUTPUT = 200_000
 /** Browsers allow about six connections at once, and the page needs some too. */
@@ -82,7 +83,7 @@ async function follow(response: Response, show: (output: Command["output"]) => v
       const event = JSON.parse(line) as Event
       if ("stdout" in event) output.push({ text: decode("stdout", event.stdout), error: false })
       else if ("stderr" in event) output.push({ text: decode("stderr", event.stderr), error: true })
-      else end = event
+      else if (!("running" in event)) end = event
     }
     if (output.length) show(output)
     if (end) return end

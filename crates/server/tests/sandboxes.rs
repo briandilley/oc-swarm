@@ -5,6 +5,7 @@ mod support;
 use std::{process::Stdio, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -881,7 +882,11 @@ async fn worker_protects_sandboxes_from_a_confused_server() {
     let seen = home.alex.wait_for(&sandbox, failed).await;
     assert!(seen["problem"].as_str().unwrap().contains("someone else"));
     done(home.alex.delete(&sandbox).await).await;
-    home.alex.wait_for(&sandbox, failed).await;
+    let refused = |sandbox: &Value| {
+        let problem = sandbox["problem"].as_str().unwrap();
+        sandbox["state"] == "deleting" && problem.contains("someone else")
+    };
+    home.alex.wait_for(&sandbox, refused).await;
     assert!(!home.container(&sandbox).await.is_empty());
 }
 
@@ -915,7 +920,26 @@ async fn problems_are_explained() {
         refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
     }
 
+    // Only what the host has, and only for the systems that it can run.
+    let backend = |name: &str| {
+        let mut change = configure(IMAGE, 500, 128);
+        change["sandboxes"]["backend"] = name.into();
+        change
+    };
+    let host_with = alex.json(&host).await;
+    let docker = json!([{ "name": "docker", "label": "Docker", "systems": ["linux"] }]);
+    assert_eq!(host_with["backends"], docker);
+    let windows = add_machine(&alex, &host, "Windows", "windows").await;
+    for (machine, name) in [(&settings, "podman"), (&windows, "docker")] {
+        let response = alex.patch(machine, backend(name)).await;
+        refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+
     done(alex.patch(&settings, configure(MISSING, 500, 128)).await).await;
+    let system = json!({ "description": { "name": "Linux containers", "system": "macos" } });
+    let response = alex.patch(&settings, system).await;
+    let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("Turn them off first"), "{reason}");
     let create = async || {
         let added = done(alex.post(&list, json!({ "name": "Tests" })).await).await;
         format!("/sandboxes/{}", added["id"].as_str().unwrap())
@@ -943,4 +967,81 @@ async fn problems_are_explained() {
     let seen = alex.wait_for(&sandbox, failed).await;
     let problem = seen["problem"].as_str().unwrap();
     assert!(problem.contains("Docker isn't running"), "{problem}");
+}
+
+#[tokio::test]
+async fn many_changes_at_once_do_not_block_each_other() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    let change = async |running: bool| {
+        let change = json!({ "running": running });
+        done(home.riley.patch(&sandbox, change).await).await;
+    };
+    let started = Instant::now();
+    // More than there are database connections.
+    join_all((0..60).map(|index| change(index % 2 == 0))).await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    change(true).await;
+    home.wait_until(&sandbox, "running").await;
+
+    // A deletion that didn't work yet can only be waited for.
+    home.worker.kill().await.unwrap();
+    home.alex.wait_until_online(&home.host, false).await;
+    done(home.riley.delete(&sandbox).await).await;
+    home.database
+        .run("UPDATE sandboxes SET reported = 'failed', problem = 'Try later'")
+        .await;
+    let seen = home.riley.json(&sandbox).await;
+    assert_eq!(seen["state"], "deleting");
+    assert_eq!(seen["problem"], "Try later");
+}
+
+/// Waits until a sandbox's container is `running` or `exited`, or is gone.
+async fn wait_for_container(sandbox: &str, status: Option<&str>) {
+    let started = Instant::now();
+    let filter = format!("label=swarm.sandbox={}", id(sandbox));
+    let list = ["ps", "-a", "--filter", &filter, "--format", "{{.State}}"];
+    while docker(&list).await != status.unwrap_or_default() {
+        assert!(started.elapsed() < Duration::from_secs(20), "{status:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn removed_hosts_delete_their_sandboxes() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    done(home.alex.delete(&home.host).await).await;
+    wait_for_container(&sandbox, None).await;
+    let events = audit(&home.alex).await;
+    let removed = events.iter().find(|event| event[1] == "Removed a host");
+    let detail = "Its machines: Linux containers (used by riley). 1 sandbox deleted";
+    assert_eq!(removed.unwrap()[3], detail);
+}
+
+#[tokio::test]
+async fn a_host_that_joined_again_cleans_up_after_itself() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    home.worker.kill().await.unwrap();
+
+    let again = add_host(&home.alex, "Again").await;
+    let code = create_code(&home.alex, &again).await;
+    let joined = home.worker_files.join(&home.server.url, &code, &[]).await;
+    assert!(joined.status.success(), "{joined:?}");
+    home.worker = home.worker_files.run();
+    home.alex.wait_until_online(&again, true).await;
+    // The earlier host may still be wanted, so its files stay.
+    wait_for_container(&sandbox, Some("exited")).await;
+
+    home.worker.kill().await.unwrap();
+    home.alex.wait_until_online(&again, false).await;
+    done(home.alex.delete(&home.host).await).await;
+    home.worker = home.worker_files.run();
+    wait_for_container(&sandbox, None).await;
 }

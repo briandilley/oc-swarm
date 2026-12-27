@@ -284,27 +284,32 @@ async fn change_machine(
     Ids((_, id)): Ids<(Uuid, Uuid)>,
     Body(change): Body<MachineChange>,
 ) -> Result<StatusCode, Problem> {
-    if let Some(machine) = change.description {
-        let name = name(&machine.name)?;
-        let saved = hosts.change_machine(&by, id, &name, machine.system).await?;
+    // Everything first, so that a mistake doesn't leave half of it saved.
+    let description = match change.description {
+        Some(machine) => Some((name(&machine.name)?, machine.system)),
+        None => None,
+    };
+    if let Some(problem) = change.sandboxes.as_ref().and_then(SandboxSettings::problem) {
+        return Err(Problem::mistake(problem));
+    }
+    let network = change.network.map(NetworkSettings::tidy).transpose();
+    let network = network.map_err(Problem::mistake)?;
+    if change.limits.is_some_and(|limits| !limits.is_valid()) {
+        return Err(Problem::mistake(NEGATIVE_LIMIT));
+    }
+    if let Some((name, system)) = description {
+        let saved = hosts.change_machine(&by, id, &name, system).await?;
         saved.or_problem("machine", name.as_str())?;
     }
     if let Some(settings) = change.sandboxes {
-        if let Some(problem) = settings.problem() {
-            return Err(Problem::mistake(problem));
-        }
         let saved = hosts.set_sandboxes(&by, id, &settings).await?;
         saved.or_problem("machine", "")?;
     }
-    if let Some(settings) = change.network {
-        let settings = settings.tidy().map_err(Problem::mistake)?;
+    if let Some(settings) = network {
         let saved = hosts.set_network(&by, id, &settings).await?;
         saved.or_problem("machine", "")?;
     }
     if let Some(limits) = change.limits {
-        if !limits.is_valid() {
-            return Err(Problem::mistake(NEGATIVE_LIMIT));
-        }
         let saved = hosts.set_machine_limits(&by, id, limits).await?;
         saved.or_problem("machine", "")?;
     }

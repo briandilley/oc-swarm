@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use swarm_protocol::{
-    capacity::{Need, Taken},
+    capacity::{Need, Reached, Taken},
     v1::{Limits, Sandbox, Sandboxes, sandbox::Wanted},
 };
 
@@ -13,14 +13,15 @@ use crate::{backend::Condition, meter::Meter};
 pub struct Budget {
     host: Share,
     machines: HashMap<String, Share>,
-    /// Some that still run are about to stop.
-    leaving: bool,
 }
 
 #[derive(Default)]
 struct Share {
     limits: Limits,
+    /// Everything that runs now or is about to.
     taken: Taken,
+    /// Leaves out what is about to stop.
+    staying: Taken,
     /// Everything that exists has been measured.
     measured: bool,
 }
@@ -37,13 +38,13 @@ impl Budget {
     pub fn new(
         list: &Sandboxes,
         found: &HashMap<&str, Condition>,
-        busy: &HashSet<String>,
+        is_busy: impl Fn(&str) -> bool,
         meter: &Meter,
     ) -> Self {
         let share = |limits: Option<Limits>| Share {
             limits: limits.unwrap_or_default(),
-            taken: Taken::default(),
             measured: true,
+            ..Default::default()
         };
         let machines = list.machines.iter();
         let mut budget = Self {
@@ -51,34 +52,37 @@ impl Budget {
             machines: machines
                 .map(|machine| (machine.id.clone(), share(machine.limits)))
                 .collect(),
-            leaving: false,
         };
-        let mut staying = HashSet::new();
         for sandbox in &list.sandboxes {
             let id = sandbox.id.as_str();
             let condition = found.get(id);
-            let wanted = sandbox.wanted() == Wanted::Running;
-            let runs = wanted && (condition == Some(&Condition::Running) || busy.contains(id));
-            if runs {
-                staying.insert(id);
-            }
+            let runs = condition == Some(&Condition::Running) || is_busy(id);
+            let stays = runs && sandbox.wanted() == Wanted::Running;
             let storage = condition.map(|_| meter.disk_bytes(id));
             for share in budget.shares(&sandbox.machine_id) {
                 if runs {
                     share.taken.add(&need(sandbox, false));
                 }
+                if stays {
+                    share.staying.add(&need(sandbox, false));
+                }
                 match storage {
                     Some(Some(bytes)) => {
-                        share.taken.storage_bytes = share.taken.storage_bytes.saturating_add(bytes);
+                        for taken in [&mut share.taken, &mut share.staying] {
+                            taken.storage_bytes = taken.storage_bytes.saturating_add(bytes);
+                        }
                     }
                     Some(None) => share.measured = false,
                     None => {}
                 }
             }
         }
-        budget.leaving = found
+        // Not on the list, so about to be deleted.
+        let known: HashSet<_> = list.sandboxes.iter().map(|one| one.id.as_str()).collect();
+        let unknown = found
             .iter()
-            .any(|(id, condition)| *condition == Condition::Running && !staying.contains(id));
+            .filter(|(id, condition)| **condition == Condition::Running && !known.contains(*id));
+        budget.host.taken.running += unknown.count() as u64;
         budget
     }
 
@@ -92,25 +96,30 @@ impl Budget {
     /// Takes a place for a sandbox that is about to start.
     pub fn take(&mut self, sandbox: &Sandbox, new: bool) -> Place {
         let need = need(sandbox, new);
-        let leaving = self.leaving;
-        let machines = self.machines.get(&sandbox.machine_id);
-        let shares = machines.map(|share| (share, false)).into_iter();
+        let machine = self.machines.get(&sandbox.machine_id);
+        let shares = machine.map(|share| (share, false)).into_iter();
+        let mut wait = false;
         for (share, whole_host) in shares.chain([(&self.host, true)]) {
-            if new && share.limits.storage_mb.is_some() && !share.measured {
-                return Place::Wait;
+            if let Some(reached) = share.reached(&share.staying, &need) {
+                return Place::Refused(reached.explain(whole_host));
             }
-            if let Some(reached) = share.limits.reached(&share.taken, &need) {
-                return if leaving {
-                    Place::Wait
-                } else {
-                    Place::Refused(reached.explain(whole_host))
-                };
-            }
+            let unsure = new && share.limits.storage_mb.is_some() && !share.measured;
+            wait |= unsure || share.reached(&share.taken, &need).is_some();
+        }
+        if wait {
+            return Place::Wait;
         }
         for share in self.shares(&sandbox.machine_id) {
             share.taken.add(&need);
+            share.staying.add(&need);
         }
         Place::Taken
+    }
+}
+
+impl Share {
+    fn reached(&self, taken: &Taken, need: &Need) -> Option<Reached> {
+        self.limits.reached(taken, need)
     }
 }
 
@@ -119,5 +128,56 @@ fn need(sandbox: &Sandbox, new: bool) -> Need {
         cpu_millis: sandbox.cpu_millis,
         memory_mb: sandbox.memory_mb,
         new,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use swarm_protocol::v1::Machine;
+
+    use super::*;
+
+    #[test]
+    fn waits_for_what_is_about_to_stop() {
+        let sandbox = |id: &str, wanted: Wanted| Sandbox {
+            id: id.into(),
+            machine_id: "linux".into(),
+            wanted: wanted.into(),
+            cpu_millis: 1000,
+            memory_mb: 1024,
+            ..Default::default()
+        };
+        let limits = Some(Limits {
+            running: Some(1),
+            ..Default::default()
+        });
+        let machines = vec![Machine {
+            id: "linux".into(),
+            limits,
+            network: None,
+        }];
+        let new = sandbox("new", Wanted::Running);
+        let place = |other: Option<Wanted>, busy: bool| {
+            let others = other.map(|wanted| sandbox("old", wanted));
+            let list = Sandboxes {
+                sandboxes: others.into_iter().chain([new.clone()]).collect(),
+                machines: machines.clone(),
+                limits,
+            };
+            let old = [("old", Condition::Running)];
+            let found = if busy { HashMap::new() } else { old.into() };
+            let busy = |id: &str| busy && id == "old";
+            Budget::new(&list, &found, busy, &Meter::default()).take(&new, true)
+        };
+        for busy in [false, true] {
+            assert!(matches!(
+                place(Some(Wanted::Running), busy),
+                Place::Refused(_)
+            ));
+            assert!(matches!(place(Some(Wanted::Stopped), busy), Place::Wait));
+        }
+        // One that the server doesn't know.
+        assert!(matches!(place(None, false), Place::Wait));
+        assert!(matches!(place(None, true), Place::Taken));
     }
 }

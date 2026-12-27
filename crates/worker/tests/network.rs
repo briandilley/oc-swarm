@@ -58,7 +58,7 @@ impl Home {
         let backend = Docker::new(&docker.host, vec![helpers.into()]);
         let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
         let (lock, unlocked) = watch::channel(false);
-        let keeper = Keeper::start(backends, Network::with_rule(may_reach), unlocked);
+        let keeper = Keeper::start(backends, Network::with_rule(100, may_reach), unlocked);
         let sandbox = spec(IMAGE);
         Self {
             docker,

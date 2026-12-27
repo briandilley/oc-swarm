@@ -94,6 +94,22 @@ pub async fn stop_without_access(change: impl PgExecutor<'_>) -> sqlx::Result<()
     Ok(())
 }
 
+/// Finds a machine, if this person may use it. During a change, ask on its own
+/// connection. Waiting for a second one could block everyone.
+pub async fn usable_machine(
+    change: impl PgExecutor<'_>,
+    user: Uuid,
+    id: Uuid,
+) -> sqlx::Result<Option<Machine>> {
+    let query =
+        format!("{MACHINE} JOIN runners ON machine_id = m.id WHERE user_id = $1 AND m.id = $2");
+    sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(user)
+        .bind(id)
+        .fetch_optional(change)
+        .await
+}
+
 impl Access {
     pub fn new(pool: PgPool, hosts: Hosts) -> Self {
         Self { pool, hosts }
@@ -112,13 +128,7 @@ impl Access {
 
     /// Finds a machine, if this person may use it.
     pub async fn machine(&self, user: Uuid, id: Uuid) -> sqlx::Result<Option<Machine>> {
-        let query =
-            format!("{MACHINE} JOIN runners ON machine_id = m.id WHERE user_id = $1 AND m.id = $2");
-        sqlx::query_as(sqlx::AssertSqlSafe(query))
-            .bind(user)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
+        usable_machine(&self.pool, user, id).await
     }
 
     /// Who has the Runner role on a machine, people first.

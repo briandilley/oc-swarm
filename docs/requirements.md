@@ -66,7 +66,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 - **Machine policy:** Administrators configure each machine in web settings. Default
   to **Public internet**. Choose **Approved destinations** to restrict every
-  sandbox on that machine to the administrator's list.
+  sandbox on that machine to the administrator's list. Until environments have
+  their own policy, new machines start with **Approved destinations** instead.
 - **Environment policy:** Default to **Approved destinations**. Let the owner
   select services such as Git hosts and package registries from the approved
   catalog or switch to **Public internet** in the environment editor.

@@ -80,6 +80,7 @@ impl Saved {
         match self {
             Self::Done => Ok(StatusCode::NO_CONTENT),
             Self::Missing => Err(Problem::NOT_FOUND),
+            Self::Refused(reason) => Err(Problem::mistake(reason)),
             Self::NameTaken => Err(Problem::name_taken(kind, name)),
         }
     }

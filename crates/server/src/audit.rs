@@ -165,6 +165,11 @@ pub fn listed(what: &str, names: &[String]) -> String {
     }
 }
 
+pub fn sentences<const N: usize>(parts: [String; N]) -> String {
+    let used = parts.into_iter().filter(|part| !part.is_empty());
+    used.collect::<Vec<_>>().join(". ")
+}
+
 /// Newest first, starting before the event with the given ID. Returns one more
 /// than a page if there are older ones.
 pub async fn list(pool: &PgPool, before: Option<i64>) -> sqlx::Result<Vec<Event>> {

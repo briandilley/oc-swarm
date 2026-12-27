@@ -6,13 +6,13 @@ use std::{
 };
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, types::Json};
 use swarm_protocol::{
     PROTOCOL_VERSION,
     capacity::Need,
     proof,
     streams::Opener,
-    v1::{HostUsage, SandboxReport, SandboxReports, WorkerHello, rejected::Reason},
+    v1::{self, HostUsage, SandboxReport, SandboxReports, WorkerHello, rejected::Reason},
 };
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     access,
-    audit::{Action, Entry, listed},
+    audit::{Action, Entry, listed, sentences},
     identity::SignedIn,
     limits::Limits,
     name::{Name, name_taken},
@@ -28,6 +28,8 @@ use crate::{
 };
 
 const MOST_DISKS: usize = 32;
+const MOST_BACKENDS: usize = 32;
+const MOST_EARLIER_HOSTS: usize = 100;
 
 #[derive(Clone)]
 pub struct Hosts {
@@ -56,11 +58,34 @@ pub struct Host {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub limits: Limits,
+    #[sqlx(json)]
+    pub backends: Vec<Backend>,
     #[sqlx(skip)]
     pub online: bool,
     /// Missing while it is offline, and shortly after it connects.
     #[sqlx(skip)]
     pub usage: Option<Usage>,
+}
+
+/// A way of making sandboxes that a host says it has.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub struct Backend {
+    pub name: String,
+    label: String,
+    systems: Vec<System>,
+}
+
+impl From<v1::Backend> for Backend {
+    fn from(told: v1::Backend) -> Self {
+        let systems = System::ALL.into_iter();
+        Self {
+            name: shorten(&told.name),
+            label: shorten(&told.label),
+            systems: systems
+                .filter(|system| told.systems.iter().any(|told| told == system.key()))
+                .collect(),
+        }
+    }
 }
 
 /// How busy a host says it is.
@@ -202,14 +227,13 @@ pub struct SandboxSettings {
 }
 
 impl SandboxSettings {
-    /// Says what is wrong with the settings, if anything.
+    /// Says what is wrong with the settings, if anything. Whether the host has the
+    /// backend is checked while saving.
     pub fn problem(&self) -> Option<&'static str> {
         let allowed = |c: char| c.is_ascii_alphanumeric() || "._-/:@".contains(c);
         let starts_well = self.image.starts_with(|c: char| c.is_ascii_alphanumeric());
         let named = starts_well && self.image.len() <= 255 && self.image.chars().all(allowed);
-        if self.backend.as_deref().is_some_and(|kind| kind != "docker") {
-            Some("Choose one of the listed backends.")
-        } else if self.backend.is_some() && !named {
+        if self.backend.is_some() && !named {
             Some("Enter an image, such as docker.io/library/debian:stable.")
         } else if !(100..=1_024_000).contains(&self.cpu_millis) {
             Some("Choose at least 0.1 processors.")
@@ -229,16 +253,18 @@ impl SandboxSettings {
         }
     }
 
-    fn describe(&self) -> String {
-        match &self.backend {
-            Some(_) => format!(
-                "Docker, {}, {} CPU, {} MB",
-                self.image,
-                f64::from(self.cpu_millis) / 1000.0,
-                self.memory_mb
-            ),
-            None => "Off".into(),
-        }
+    fn describe(&self, offered: &[Backend]) -> String {
+        let Some(name) = &self.backend else {
+            return "Off".into();
+        };
+        let backend = offered.iter().find(|backend| backend.name == *name);
+        format!(
+            "{}, {}, {} CPU, {} MB",
+            backend.map_or(name, |backend| &backend.label),
+            self.image,
+            f64::from(self.cpu_millis) / 1000.0,
+            self.memory_mb
+        )
     }
 }
 
@@ -297,6 +323,8 @@ impl TryFrom<String> for System {
 pub enum Saved {
     Done,
     NameTaken,
+    /// It can't be like that, and this says why.
+    Refused(String),
     /// It doesn't exist, or no longer does.
     Missing,
 }
@@ -312,7 +340,7 @@ pub enum Admission {
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, may_work_until, needs_update, draining, revoked, outage_limit_seconds,
+    last_seen_at, may_work_until, needs_update, draining, revoked, outage_limit_seconds, backends,
     max_running, max_cpu_millis, max_memory_mb, max_storage_mb FROM hosts";
 
 impl Hosts {
@@ -434,11 +462,12 @@ impl Hosts {
                 format!("{name} (used by {})", users.join(", "))
             });
         }
+        let sandboxes = deleted_sandboxes(&mut change, id).await?;
         sqlx::query("DELETE FROM hosts WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
             .await?;
-        let detail = listed("Its machines", &removed);
+        let detail = sentences([listed("Its machines", &removed), sandboxes]);
         Entry::new(Action::HostRemoved)
             .by(&by.username)
             .about(&name)
@@ -517,6 +546,16 @@ impl Hosts {
         let Some(old) = lock_machine(&mut change, id).await? else {
             return Ok(Saved::Missing);
         };
+        let offered = backends(&mut change, old.host_id).await?;
+        if old.system != system
+            && let Some(name) = &old.sandboxes.backend
+            && !has_backend(&offered, name, system)
+        {
+            return Ok(Saved::Refused(format!(
+                "Its sandboxes can't run {}. Turn them off first.",
+                system.label()
+            )));
+        }
         let changed = sqlx::query("UPDATE machines SET name = $2, system = $3 WHERE id = $1")
             .bind(id)
             .bind(name.as_str())
@@ -557,6 +596,14 @@ impl Hosts {
         if machine.sandboxes == *settings {
             return Ok(Saved::Done);
         }
+        let offered = backends(&mut change, machine.host_id).await?;
+        if let Some(name) = &settings.backend
+            && !has_backend(&offered, name, machine.system)
+        {
+            return Ok(Saved::Refused(
+                "This host can't make sandboxes that way for this machine's system.".into(),
+            ));
+        }
         sqlx::query(
             "UPDATE machines SET backend = $2, image = $3, cpu_millis = $4, memory_mb = $5
              WHERE id = $1",
@@ -568,7 +615,10 @@ impl Hosts {
         .bind(settings.memory_mb)
         .execute(&mut *change)
         .await?;
-        let (new, old) = (settings.describe(), machine.sandboxes.describe());
+        let (new, old) = (
+            settings.describe(&offered),
+            machine.sandboxes.describe(&offered),
+        );
         Entry::new(Action::MachineSandboxesChanged)
             .by(&by.username)
             .about(&machine.name)
@@ -673,6 +723,7 @@ impl Hosts {
             return Ok(());
         };
         let users = access::holders(&mut change, id).await?;
+        let sandboxes = deleted_sandboxes(&mut change, id).await?;
         sqlx::query("DELETE FROM machines WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -680,7 +731,7 @@ impl Hosts {
         Entry::new(Action::MachineRemoved)
             .by(&by.username)
             .about(&machine.name)
-            .detail(&listed("Used by", &users))
+            .detail(&sentences([listed("Used by", &users), sandboxes]))
             .record(&mut *change)
             .await?;
         change.commit().await?;
@@ -704,13 +755,13 @@ impl Hosts {
         self.connected.sync(host);
     }
 
-    /// Decides whether a worker may connect, and registers its key if it has a
-    /// code. `nonce` is the one this worker was just sent.
     /// Sends every host its list again.
     pub fn sync_all(&self) {
         self.connected.sync_all();
     }
 
+    /// Decides whether a worker may connect, and registers its key if it has a
+    /// code. `nonce` is the one this worker was just sent.
     pub async fn admit(&self, hello: &WorkerHello, nonce: &[u8]) -> sqlx::Result<Admission> {
         let mut host = None;
         let refused = if signature_matches(hello, nonce) {
@@ -731,6 +782,7 @@ impl Hosts {
             Reason::CodeInvalid => "The code was wrong, used or expired",
             Reason::UnknownHost => "Its key isn't registered",
             Reason::KeyRetired => "Its key was revoked or replaced",
+            Reason::Removed => "An administrator removed it",
             Reason::BadSignature | Reason::Unspecified => "It couldn't prove its identity",
         };
         let entry = Entry::new(Action::HostRefused).detail(detail);
@@ -762,6 +814,23 @@ impl Hosts {
         .fetch_optional(&self.pool)
         .await?;
         Ok(limit.map(i32::unsigned_abs))
+    }
+
+    /// Why a key no longer belongs to a host.
+    pub async fn why_unknown(&self, public_key: &[u8]) -> sqlx::Result<Reason> {
+        let mut connection = self.pool.acquire().await?;
+        why_unknown(&mut connection, public_key).await
+    }
+
+    /// Which of these hosts an administrator removed. Leaves out those that the
+    /// server knows nothing about, which may belong to another one.
+    pub async fn removed_among(&self, ids: &[String]) -> sqlx::Result<Vec<String>> {
+        let ids = ids.iter().take(MOST_EARLIER_HOSTS);
+        let ids: Vec<Uuid> = ids.filter_map(|id| Uuid::parse_str(id).ok()).collect();
+        sqlx::query_scalar("SELECT id::text FROM removed_hosts WHERE id = ANY($1)")
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Withdraws a host's identity, for example because it was stolen.
@@ -821,53 +890,46 @@ impl Hosts {
     }
 
     pub async fn drain_host(&self, by: &SignedIn, id: Uuid, draining: bool) -> sqlx::Result<()> {
-        let action = if draining {
-            Action::HostDrained
-        } else {
-            Action::HostUndrained
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, id).await? else {
+            return Ok(());
         };
-        let query =
-            "UPDATE hosts SET draining = $2 WHERE id = $1 AND draining <> $2 RETURNING name";
-        self.drain(by, id, draining, query, action).await
+        let query = "UPDATE hosts SET draining = $2 WHERE id = $1 AND draining <> $2";
+        let changed = sqlx::query(query).bind(id).bind(draining);
+        if changed.execute(&mut *change).await?.rows_affected() == 1 {
+            let action = if draining {
+                Action::HostDrained
+            } else {
+                Action::HostUndrained
+            };
+            let entry = Entry::new(action).by(&by.username).about(&name);
+            entry.record(&mut *change).await?;
+        }
+        change.commit().await
     }
 
     pub async fn drain_machine(&self, by: &SignedIn, id: Uuid, draining: bool) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let machine = lock_machine(&mut change, id).await?;
+        let Some(machine) = machine.filter(|machine| machine.draining != draining) else {
+            return Ok(());
+        };
+        sqlx::query("UPDATE machines SET draining = $2 WHERE id = $1")
+            .bind(id)
+            .bind(draining)
+            .execute(&mut *change)
+            .await?;
         let action = if draining {
             Action::MachineDrained
         } else {
             Action::MachineUndrained
         };
-        let query =
-            "UPDATE machines SET draining = $2 WHERE id = $1 AND draining <> $2 RETURNING name";
-        self.drain(by, id, draining, query, action).await
-    }
-
-    async fn drain(
-        &self,
-        by: &SignedIn,
-        id: Uuid,
-        draining: bool,
-        query: &'static str,
-        action: Action,
-    ) -> sqlx::Result<()> {
-        let mut change = self.pool.begin().await?;
-        let name: Option<String> = sqlx::query_scalar(query)
-            .bind(id)
-            .bind(draining)
-            .fetch_optional(&mut *change)
-            .await?;
-        if let Some(name) = name {
-            Entry::new(action)
-                .by(&by.username)
-                .about(&name)
-                .record(&mut *change)
-                .await?;
-        }
+        let entry = Entry::new(action).by(&by.username).about(&machine.name);
+        entry.record(&mut *change).await?;
         change.commit().await
     }
 }
 
-/// Holds the row so that simultaneous changes to it wait their turn.
 /// For a host that has stopped them itself, or is about to.
 async fn stop_all_on(
     change: &mut PgConnection,
@@ -909,6 +971,38 @@ async fn save_limits(
     Ok(())
 }
 
+/// Counts the sandboxes that are about to disappear along with a host, a machine or
+/// a person, for the audit log.
+pub async fn deleted_sandboxes(change: &mut PgConnection, with: Uuid) -> sqlx::Result<String> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sandboxes JOIN machines m ON m.id = machine_id
+         WHERE $1 IN (host_id, machine_id, owner_id)",
+    )
+    .bind(with)
+    .fetch_one(change)
+    .await?;
+    Ok(match count {
+        0 => String::new(),
+        1 => "1 sandbox deleted".into(),
+        count => format!("{count} sandboxes deleted"),
+    })
+}
+
+async fn backends(change: &mut PgConnection, host: Uuid) -> sqlx::Result<Vec<Backend>> {
+    let backends: Option<Json<_>> = sqlx::query_scalar("SELECT backends FROM hosts WHERE id = $1")
+        .bind(host)
+        .fetch_optional(change)
+        .await?;
+    Ok(backends.map(|Json(backends)| backends).unwrap_or_default())
+}
+
+fn has_backend(offered: &[Backend], name: &str, system: System) -> bool {
+    let mut offered = offered.iter();
+    offered.any(|backend| backend.name == name && backend.systems.contains(&system))
+}
+
+/// Holds the row so that simultaneous changes to it wait their turn. Always comes
+/// before locking anything on the host, so that two changes can't block each other.
 pub async fn lock_host(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT name FROM hosts WHERE id = $1 FOR UPDATE")
         .bind(id)
@@ -916,7 +1010,22 @@ pub async fn lock_host(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Opti
         .await
 }
 
+/// Returns the host.
+pub async fn lock_host_of_machine(
+    change: &mut PgConnection,
+    machine: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT id FROM hosts WHERE id = (SELECT host_id FROM machines WHERE id = $1) FOR UPDATE",
+    )
+    .bind(machine)
+    .fetch_optional(change)
+    .await
+}
+
+/// Also holds its host.
 async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Machine>> {
+    lock_host_of_machine(change, id).await?;
     sqlx::query_as("SELECT *, false AS host_draining FROM machines WHERE id = $1 FOR UPDATE")
         .bind(id)
         .fetch_optional(change)
@@ -966,15 +1075,18 @@ async fn admit_known(
     if hello.locked {
         stop_all_on(change, id, "outage").await?;
     }
+    let backends = hello.backends.iter().take(MOST_BACKENDS);
+    let backends: Vec<_> = backends.cloned().map(Backend::from).collect();
     let outage_limit: i32 = sqlx::query_scalar(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
-             needs_update = NULL
+             needs_update = NULL, backends = $4
          WHERE id = $1 RETURNING outage_limit_seconds",
     )
     .bind(id)
     .bind(shorten(&hello.platform))
     .bind(shorten(&hello.worker_version))
+    .bind(Json(backends))
     .fetch_one(change)
     .await?;
     Ok(Ok(Admission::Welcome {
@@ -989,15 +1101,11 @@ async fn register(
     change: &mut PgConnection,
     hello: &WorkerHello,
 ) -> sqlx::Result<Result<(Uuid, String), Reason>> {
+    let known_before = why_unknown(change, &hello.public_key).await?;
     if hello.code.is_empty() {
-        return Ok(Err(Reason::UnknownHost));
+        return Ok(Err(known_before));
     }
-    let retired: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM retired_keys WHERE public_key = $1)")
-            .bind(&hello.public_key)
-            .fetch_one(&mut *change)
-            .await?;
-    if retired {
+    if known_before != Reason::UnknownHost {
         return Ok(Err(Reason::KeyRetired));
     }
     let code = Token::received(&hello.code).hash();
@@ -1031,6 +1139,21 @@ async fn register(
     Ok(Ok((id, name)))
 }
 
+async fn why_unknown(change: &mut PgConnection, public_key: &[u8]) -> sqlx::Result<Reason> {
+    let removed: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM removed_hosts WHERE id = host_id)
+         FROM retired_keys WHERE public_key = $1",
+    )
+    .bind(public_key)
+    .fetch_optional(change)
+    .await?;
+    Ok(match removed {
+        Some(true) => Reason::Removed,
+        Some(false) => Reason::KeyRetired,
+        None => Reason::UnknownHost,
+    })
+}
+
 fn signature_matches(hello: &WorkerHello, nonce: &[u8]) -> bool {
     let key = <&[u8; 32]>::try_from(hello.public_key.as_slice())
         .ok()
@@ -1047,9 +1170,6 @@ fn signature_matches(hello: &WorkerHello, nonce: &[u8]) -> bool {
 fn shorten(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(60).collect()
 }
-
-#[derive(Clone, Default)]
-struct Connected(Arc<Mutex<HashMap<Uuid, Connection>>>);
 
 fn network_change(old: &NetworkSettings, new: &NetworkSettings) -> String {
     if old.public_internet || new.public_internet {
@@ -1131,6 +1251,9 @@ struct Connection {
     /// Opens streams to its sandboxes.
     opener: Opener,
 }
+
+#[derive(Clone, Default)]
+struct Connected(Arc<Mutex<HashMap<Uuid, Connection>>>);
 
 impl Connected {
     fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, Connection>> {

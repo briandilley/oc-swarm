@@ -74,8 +74,15 @@ pub struct TakenView {
 
 /// What sandboxes take on some hosts, and how much they may.
 pub struct Capacity {
-    hosts: HashMap<Uuid, (v1::Limits, Taken, bool)>,
+    hosts: HashMap<Uuid, OnHost>,
     machines: HashMap<Uuid, Taken>,
+}
+
+#[derive(Default)]
+struct OnHost {
+    limits: v1::Limits,
+    taken: Taken,
+    online: bool,
 }
 
 impl Capacity {
@@ -124,14 +131,19 @@ impl Capacity {
         };
         for HostRow { id, limits } in limits {
             let from_host = connected.reported(id);
-            let taken = (limits.into(), Taken::default(), from_host.is_some());
-            all.hosts.insert(id, taken);
+            let host = OnHost {
+                limits: limits.into(),
+                taken: Taken::default(),
+                online: from_host.is_some(),
+            };
+            all.hosts.insert(id, host);
             reported.extend(from_host.unwrap_or_default());
         }
         for row in rows {
             let usage = reported.get(&row.id).and_then(|reported| reported.usage);
             let storage = usage.and_then(|usage| usage.disk_bytes).unwrap_or_default();
-            let host = all.hosts.get_mut(&row.host_id).map(|(_, taken, _)| taken);
+            let host = all.hosts.get_mut(&row.host_id);
+            let host = host.map(|host| &mut host.taken);
             let machine = all.machines.entry(row.machine_id).or_default();
             for taken in host.into_iter().chain([machine]) {
                 taken.storage_bytes = taken.storage_bytes.saturating_add(storage);
@@ -154,8 +166,8 @@ impl Capacity {
         if let Some(reached) = limits.reached(&taken, need) {
             return Some(reached.explain(false));
         }
-        let (limits, taken, _) = self.hosts.get(&machine.host_id)?;
-        Some(limits.reached(taken, need)?.explain(true))
+        let host = self.hosts.get(&machine.host_id)?;
+        Some(host.limits.reached(&host.taken, need)?.explain(true))
     }
 
     /// How many more sandboxes fit on a machine, or nothing without limits.
@@ -164,7 +176,7 @@ impl Capacity {
         let limits: v1::Limits = machine.limits.into();
         let here = limits.room(&self.on_machine(machine.id), &need);
         let host = self.hosts.get(&machine.host_id);
-        let host = host.and_then(|(limits, taken, _)| limits.room(taken, &need));
+        let host = host.and_then(|host| host.limits.room(&host.taken, &need));
         here.into_iter().chain(host).min()
     }
 
@@ -174,13 +186,16 @@ impl Capacity {
 
     pub fn machine_view(&self, machine: &Machine) -> TakenView {
         let host = self.hosts.get(&machine.host_id);
-        view(self.on_machine(machine.id), host.is_some_and(|host| host.2))
+        view(
+            self.on_machine(machine.id),
+            host.is_some_and(|host| host.online),
+        )
     }
 
     pub fn host_view(&self, host: Uuid) -> TakenView {
         let host = self.hosts.get(&host);
-        host.map_or(view(Taken::default(), false), |(_, taken, online)| {
-            view(*taken, *online)
+        host.map_or(view(Taken::default(), false), |host| {
+            view(host.taken, host.online)
         })
     }
 }

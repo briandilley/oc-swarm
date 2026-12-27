@@ -507,8 +507,12 @@ export function MachineSettingsPage() {
   return <Loaded query={machine}>{(machine) => <MachineDetails machine={machine} />}</Loaded>
 }
 
+const backendLabel = ({ backend, host }: MachineSettings) =>
+  host.backends.find(({ name }) => name === backend)?.label ?? backend
+
 function SandboxForm({ path, machine }: { path: string; machine: MachineSettings }) {
-  const [backend, setBackend] = useState<string>(machine.backend ?? "docker")
+  const offered = machine.host.backends.filter(({ systems }) => systems.includes(machine.system))
+  const [backend, setBackend] = useState(machine.backend ?? offered[0]?.name ?? "off")
   const [image, setImage] = useState(machine.image)
   const [cpu, setCpu] = useState<string | number>(machine.cpuMillis / 1000)
   const [memory, setMemory] = useState<string | number>(machine.memoryMb / 1024)
@@ -540,11 +544,17 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
         <Select
           label="Made with"
           data={[
-            { value: "docker", label: "Docker containers" },
+            ...offered.map(({ name, label }) => ({ value: name, label })),
             { value: "off", label: "Off" },
           ]}
           value={backend}
           onChange={(value) => setBackend(value ?? "off")}
+          description={
+            offered.length === 0 &&
+            (machine.host.backends.length === 0
+              ? "Connect this host first, to find out what it can use."
+              : "This host can't make sandboxes for this machine's system yet.")
+          }
           allowDeselect={false}
         />
         {backend !== "off" && (
@@ -744,7 +754,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
           title="Sandboxes"
           about={
             machine.backend
-              ? `Docker, ${machine.image}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
+              ? `${backendLabel(machine)}, ${machine.image}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
               : "Nothing can run here until you choose how to make sandboxes."
           }
         >

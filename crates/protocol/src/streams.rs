@@ -29,6 +29,8 @@ use crate::LARGEST_MESSAGE;
 
 /// How much one stream may receive before anyone reads it.
 const WINDOW: usize = 256 * 1024;
+/// Shared by streams that turn out to be fast.
+const MORE: usize = 16 * 1024 * 1024;
 
 /// Closing it, or dropping it early, tells the other side.
 pub struct Stream {
@@ -180,7 +182,7 @@ fn config(most: usize) -> Config {
     // The library insists on this order.
     config.set_max_connection_receive_window(None);
     config.set_max_num_streams(streams);
-    config.set_max_connection_receive_window(Some(streams * WINDOW * 2));
+    config.set_max_connection_receive_window(Some(streams * WINDOW + MORE));
     config
 }
 

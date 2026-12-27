@@ -29,6 +29,9 @@ pub struct Settings {
     pub trusted: Option<String>,
     /// The server's ID for this host. Missing until it has joined.
     pub host_id: Option<String>,
+    /// What it was before it joined again, as long as something may be left of that.
+    #[serde(default)]
+    pub earlier_host_ids: Vec<String>,
 }
 
 impl State {
@@ -52,6 +55,14 @@ impl State {
     }
 }
 
+/// Nothing is left of an earlier host any more.
+pub fn forget_earlier(folder: &Path, host_id: &str) -> anyhow::Result<()> {
+    let mut state = State::load(folder)?;
+    let earlier = &mut state.settings.earlier_host_ids;
+    earlier.retain(|id| id != host_id);
+    state.save(folder)
+}
+
 /// A new identity that the server hasn't accepted yet. It's saved first, so that
 /// losing the connection at the wrong moment can't strand the host.
 pub struct Joining {
@@ -70,6 +81,7 @@ impl Joining {
             server,
             trusted,
             host_id: None,
+            earlier_host_ids: Vec::new(),
         };
         create_private(folder)?;
         let pending = folder.join(JOINING);
@@ -97,6 +109,12 @@ impl Joining {
     }
 
     pub fn finish(mut self, host_id: String) -> anyhow::Result<()> {
+        if let Ok(old) = State::load(&self.folder) {
+            let mut earlier = old.settings.earlier_host_ids;
+            earlier.extend(old.settings.host_id);
+            earlier.retain(|id| *id != host_id);
+            self.state.settings.earlier_host_ids = earlier;
+        }
         self.state.settings.host_id = Some(host_id);
         self.state.save(&self.folder)?;
         self.abandon()

@@ -18,27 +18,46 @@ use sysinfo::Networks;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
     net::{TcpStream, lookup_host},
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 use url::{Host, Url};
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most that the name system allows.
+const LONGEST_NAME: usize = 253;
 const LONGEST_HEAD: usize = 32 * 1024;
 const MOST_HEADERS: usize = 100;
 /// For each sandbox, the latest ones.
 const MOST_REFUSED: usize = 20;
 const MAIL: u16 = 25;
+/// Each lookup keeps a thread busy, for a while even if nobody waits for it.
+const MOST_LOOKUPS: usize = 128;
+const MOST_LOOKUPS_EACH: usize = 16;
 
 pub struct Network {
     may_reach: fn(IpAddr) -> bool,
     sandboxes: Mutex<HashMap<String, Sandbox>>,
+    /// Shared by all sandboxes, on top of what each may have.
+    connections: Semaphore,
+    lookups: Arc<Semaphore>,
 }
 
-#[derive(Default)]
 struct Sandbox {
     policy: Arc<Policy>,
     refused: Vec<Refused>,
+    lookups: Arc<Semaphore>,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self {
+            policy: Arc::default(),
+            refused: Vec::new(),
+            lookups: Arc::new(Semaphore::new(MOST_LOOKUPS_EACH)),
+        }
+    }
 }
 
 /// Where the sandboxes of one machine may connect.
@@ -84,16 +103,21 @@ enum Problem {
 }
 
 impl Network {
-    /// Never reaches this computer or its networks.
-    pub fn new() -> Self {
-        Self::with_rule(|address| is_public(address) && !is_this_computer(address))
+    /// Never reaches this computer or its networks. All sandboxes together can have
+    /// this many connections.
+    pub fn new(connections: usize) -> Self {
+        Self::with_rule(connections, |address| {
+            is_public(address) && !is_nearby(address)
+        })
     }
 
     /// For tests, which have nothing public to connect to.
-    pub fn with_rule(may_reach: fn(IpAddr) -> bool) -> Self {
+    pub fn with_rule(connections: usize, may_reach: fn(IpAddr) -> bool) -> Self {
         Self {
             may_reach,
             sandboxes: Mutex::default(),
+            connections: Semaphore::new(connections),
+            lookups: Arc::new(Semaphore::new(MOST_LOOKUPS)),
         }
     }
 
@@ -125,7 +149,7 @@ impl Network {
             let sandbox_now = Sandbox {
                 // Without one, nothing is allowed.
                 policy: policy.cloned().unwrap_or_default(),
-                refused: known.refused,
+                ..known
             };
             (sandbox.id.clone(), sandbox_now)
         });
@@ -145,7 +169,11 @@ impl Network {
         let Ok(Ok(head)) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
             return;
         };
+        let place = self.connections.try_acquire();
         let result = match Request::parse(&head) {
+            Some(_) if place.is_err() => Err(Problem::Failed(
+                "This host has too many connections open. Try again shortly.".into(),
+            )),
             Some(request) => self
                 .connect(sandbox, &request)
                 .await
@@ -217,9 +245,9 @@ impl Network {
             Host::Ipv4(address) => vec![(*address, *port).into()],
             Host::Ipv6(address) => vec![(*address, *port).into()],
             Host::Domain(name) => {
-                let found = timeout(CONNECT_TIMEOUT, lookup_host((name.as_str(), *port))).await;
+                let found = timeout(CONNECT_TIMEOUT, self.look_up(sandbox, name, *port)).await;
                 match found {
-                    Ok(Ok(addresses)) => addresses.collect(),
+                    Ok(Some(addresses)) => addresses,
                     _ => return Err(Problem::Failed(format!("{name} can't be found."))),
                 }
             }
@@ -242,6 +270,19 @@ impl Network {
         } else {
             refused("sandboxes can't reach this host or private networks.")
         }
+    }
+
+    /// Keeps its place until the lookup really ends, even if nobody waits for it.
+    async fn look_up(&self, sandbox: &str, name: &str, port: u16) -> Option<Vec<SocketAddr>> {
+        let own = self.lock().get(sandbox)?.lookups.clone();
+        let own: OwnedSemaphorePermit = own.acquire_owned().await.ok()?;
+        let shared = self.lookups.clone().acquire_owned().await.ok()?;
+        let name = name.to_owned();
+        let look_up = tokio::spawn(async move {
+            let _places = (own, shared);
+            Some(lookup_host((name, port)).await.ok()?.collect())
+        });
+        look_up.await.ok()?
     }
 
     fn record(&self, sandbox: &str, destination: String, reason: String) {
@@ -267,12 +308,6 @@ impl Network {
             },
         );
         refused.truncate(MOST_REFUSED);
-    }
-}
-
-impl Default for Network {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -313,6 +348,9 @@ impl Request {
         };
         let url = url.ok().filter(|url| url.scheme() == "http")?;
         let host = url.host()?.to_owned();
+        if matches!(&host, Host::Domain(name) if name.trim_end_matches('.').len() > LONGEST_NAME) {
+            return None;
+        }
         let port = url.port_or_known_default()?;
         let rest = &head[length..];
         if tunnel {
@@ -354,10 +392,9 @@ impl Request {
     }
 }
 
-/// Whether an address belongs to the public internet. Leaves out private and
-/// link-local ones, and those that lead to other addresses.
-fn is_this_computer(address: IpAddr) -> bool {
-    let address = address.to_canonical();
+/// Whether an address is on one of this computer's own networks, even if it is a
+/// public one. With IPv6, every device at home usually has a public address.
+fn is_nearby(address: IpAddr) -> bool {
     let Ok(networks) = Networks::new_with_refreshed_list() else {
         // Can't tell, so assume the worst.
         return true;
@@ -365,7 +402,33 @@ fn is_this_computer(address: IpAddr) -> bool {
     networks
         .values()
         .flat_map(|network| network.ip_networks())
-        .any(|network| network.addr.to_canonical() == address)
+        .any(|network| is_same_network(address, network.addr, network.prefix))
+}
+
+/// Homes get up to 2^80 IPv6 addresses, and often use only part of them on each
+/// network. So compare the part that the internet provider chose.
+const HOME_PREFIX: u8 = 48;
+
+fn is_same_network(address: IpAddr, own: IpAddr, prefix: u8) -> bool {
+    let (address, own) = (address.to_canonical(), own.to_canonical());
+    if address == own {
+        return true;
+    }
+    // Without a prefix it would contain everything.
+    let differs = |bits: u128, total: u8, prefix: u8| {
+        prefix == 0 || bits >> total.saturating_sub(prefix).min(127) != 0
+    };
+    match (address, own) {
+        (IpAddr::V4(address), IpAddr::V4(own)) => {
+            let bits = address.to_bits() ^ own.to_bits();
+            !differs(bits.into(), 32, prefix.min(32))
+        }
+        (IpAddr::V6(address), IpAddr::V6(own)) => {
+            let bits = address.to_bits() ^ own.to_bits();
+            !differs(bits, 128, prefix.min(HOME_PREFIX))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -408,6 +471,28 @@ mod tests {
     }
 
     #[test]
+    fn neighbors_are_nearby() {
+        for (address, own, prefix, same) in [
+            ("203.0.113.9", "203.0.113.200", 24, true),
+            ("203.0.114.9", "203.0.113.200", 24, false),
+            ("203.0.113.9", "203.0.113.9", 32, true),
+            ("203.0.113.8", "203.0.113.9", 32, false),
+            ("8.8.8.8", "203.0.113.9", 0, false),
+            ("2001:db8:1:2::9", "2001:db8:1:2::1", 64, true),
+            // Another network in the same home.
+            ("2001:db8:1:3::9", "2001:db8:1:2::1", 64, true),
+            ("2001:db8:1:3::9", "2001:db8:1:2::1", 128, true),
+            ("2001:db8:2:2::9", "2001:db8:1:2::1", 64, false),
+            ("2606:4700::1111", "::1", 128, false),
+            ("::ffff:203.0.113.9", "203.0.113.200", 24, true),
+            ("8.8.8.8", "2001:db8::1", 64, false),
+        ] {
+            let result = is_same_network(address.parse().unwrap(), own.parse().unwrap(), prefix);
+            assert_eq!(result, same, "{address} {own}/{prefix}");
+        }
+    }
+
+    #[test]
     fn requests_are_understood_and_rewritten() {
         let target = |line: &str| {
             let request = Request::parse(format!("{line} HTTP/1.1\r\n\r\n").as_bytes())?;
@@ -425,7 +510,14 @@ mod tests {
         ] {
             assert_eq!(target(line), Some((host.into(), port)), "{line}");
         }
-        for line in ["GET /", "GET https://example.com/", "CONNECT ", "nonsense"] {
+        let long = format!("CONNECT {}com:443", "a.".repeat(20_000));
+        for line in [
+            "GET /",
+            "GET https://example.com/",
+            "CONNECT ",
+            "nonsense",
+            &long,
+        ] {
             assert_eq!(target(line), None, "{line}");
         }
 
@@ -441,8 +533,8 @@ mod tests {
     }
 
     #[test]
-    fn this_computer_knows_its_own_addresses() {
-        assert!(is_this_computer("127.0.0.1".parse().unwrap()));
-        assert!(!is_this_computer("1.1.1.1".parse().unwrap()));
+    fn this_computer_knows_its_own_networks() {
+        assert!(is_nearby("127.0.0.1".parse().unwrap()));
+        assert!(!is_nearby("1.1.1.1".parse().unwrap()));
     }
 }

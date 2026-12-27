@@ -1,6 +1,6 @@
 //! Where people manage their own sandboxes. Nobody else's exist here.
 
-use std::convert::Infallible;
+use std::{convert::Infallible, time::Duration};
 
 use axum::{
     Json, Router,
@@ -10,9 +10,10 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::stream::unfold;
+use futures_util::{Stream, StreamExt, stream::unfold};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::{
@@ -21,11 +22,14 @@ use super::{
 };
 use crate::{
     access::Access,
-    commands::{Event, Started},
+    commands::Event,
     identity::SignedIn,
     name::Name,
-    sandboxes::{Created, Sandbox, Sandboxes},
+    sandboxes::{Denied, Sandbox, Sandboxes},
 };
+
+/// Shorter than proxies usually wait for more of an answer.
+const STILL_RUNNING: Duration = Duration::from_secs(15);
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -80,7 +84,8 @@ async fn create(
     Body(sandbox): Body<NewSandbox>,
 ) -> Result<Json<Added>, Problem> {
     let name = Name::parse(&sandbox.name).map_err(Problem::mistake)?;
-    or_problem(sandboxes.create(&by, machine, &name).await?)
+    let id = sandboxes.create(&by, machine, &name).await??;
+    Ok(Json(Added { id }))
 }
 
 #[derive(Deserialize)]
@@ -93,15 +98,17 @@ async fn change(
     by: SignedIn,
     Ids(id): Ids<Uuid>,
     Body(change): Body<Change>,
-) -> Result<Json<Added>, Problem> {
-    or_problem(sandboxes.set_running(&by, id, change.running).await?)
+) -> Result<StatusCode, Problem> {
+    sandboxes.set_running(&by, id, change.running).await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-fn or_problem(created: Created) -> Result<Json<Added>, Problem> {
-    match created {
-        Created::Done(id) => Ok(Json(Added { id })),
-        Created::Missing => Err(Problem::NOT_FOUND),
-        Created::Unavailable(reason) => Err(Problem::conflict(reason)),
+impl From<Denied> for Problem {
+    fn from(denied: Denied) -> Self {
+        match denied {
+            Denied::Missing => Self::NOT_FOUND,
+            Denied::Unavailable(reason) => Self::conflict(reason),
+        }
     }
 }
 
@@ -133,11 +140,7 @@ async fn run(
     if new.command.trim().is_empty() || new.command.contains('\0') {
         return Err(Problem::mistake("Enter a command."));
     }
-    let command = match sandboxes.run(&by, id, &new.command).await? {
-        Started::Done(command) => command,
-        Started::Missing => return Err(Problem::NOT_FOUND),
-        Started::Unavailable(reason) => return Err(Problem::conflict(reason)),
-    };
+    let command = sandboxes.run(&by, id, &new.command).await??;
     let lines = unfold(Some(command), async |command| {
         let mut command = command?;
         let event = command.next().await;
@@ -148,7 +151,7 @@ async fn run(
             Event::Exit(code) => (json!({ "exit": code }), true),
             Event::Problem(problem) => (json!({ "problem": problem }), true),
         };
-        let line = Ok::<_, Infallible>(format!("{line}\n"));
+        let line = format!("{line}\n");
         Some((line, (!last).then_some(command)))
     });
     let headers = [
@@ -156,5 +159,42 @@ async fn run(
         // Asks proxies such as nginx to pass each line on at once.
         (header::HeaderName::from_static("x-accel-buffering"), "no"),
     ];
+    let lines = while_running(lines, STILL_RUNNING).map(Ok::<_, Infallible>);
     Ok((headers, axum::body::Body::from_stream(lines)).into_response())
+}
+
+/// Adds a line whenever there was none for this long. That shows whether the browser
+/// is still there, and keeps proxies from giving up on a quiet command.
+fn while_running(
+    lines: impl Stream<Item = String> + Send,
+    quiet: Duration,
+) -> impl Stream<Item = String> + Send {
+    unfold(Box::pin(lines), move |mut lines| async move {
+        let line = match timeout(quiet, lines.next()).await {
+            Ok(line) => line?,
+            Err(_) => format!("{}\n", json!({ "running": true })),
+        };
+        Some((line, lines))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::stream::iter;
+    use tokio::time::sleep;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn quiet_commands_say_that_they_still_run() {
+        let lines = iter([1, 250]).then(async |millis| {
+            sleep(Duration::from_millis(millis)).await;
+            format!("after {millis}")
+        });
+        let all: Vec<_> = while_running(lines, Duration::from_millis(100))
+            .collect()
+            .await;
+        let running = "{\"running\":true}\n";
+        assert_eq!(all, ["after 1", running, running, "after 250"]);
+    }
 }

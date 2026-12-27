@@ -4,12 +4,13 @@ mod support;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+use async_trait::async_trait;
 use support::{Helper, IMAGE, TestDocker, spec};
 use swarm_protocol::v1::{
     Machine, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted, sandbox_report::Status,
 };
 use swarm_worker::{
-    backend::{Backend, Condition, Spec},
+    backend::{About, Activity, Backend, Condition, Failure, Found, Io, Spec},
     docker::Docker,
     keeper::Keeper,
     network::Network,
@@ -73,12 +74,13 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     };
     let (first, second) = (spec(IMAGE), spec(IMAGE));
     let (lock, locked) = watch::channel(false);
-    let keeper = Keeper::start(backends.clone(), Network::new(), locked.clone());
+    let keeper = Keeper::start(backends.clone(), Network::new(100), locked.clone());
     keeper.want(list(&[(&first, Wanted::Running)]));
     wait_for(&keeper, &first.id, Status::Running).await;
     let stream = keeper.open(&first.id, &first.owner).await.unwrap();
     let (_, _, code) = Helper::finish(stream, "echo kept > /workspace/file").await;
     assert_eq!(code, 0);
+    assert!(keeper.open(&first.id, "alex").await.is_err());
 
     lock.send_replace(true);
     wait_until_stopped(&first.id).await;
@@ -109,6 +111,68 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
     // A worker that starts out locked doesn't need to hear from the server first.
     drop(keeper);
     lock.send_replace(true);
-    let _keeper = Keeper::start(backends, Network::new(), locked);
+    let _keeper = Keeper::start(backends, Network::new(100), locked);
     wait_until_stopped(&first.id).await;
+}
+
+/// Never finishes a download.
+struct Stuck;
+
+#[async_trait]
+impl Backend for Stuck {
+    fn about(&self) -> About {
+        About {
+            label: "Stuck",
+            systems: &["linux"],
+        }
+    }
+
+    async fn list(&self) -> Result<Vec<Found>, Failure> {
+        Ok(Vec::new())
+    }
+
+    async fn create(&self, _: &Spec) -> Result<(), Failure> {
+        std::future::pending().await
+    }
+
+    async fn start(&self, _: &str) -> Result<(), Failure> {
+        unreachable!()
+    }
+
+    async fn stop(&self, _: &str) -> Result<(), Failure> {
+        unreachable!()
+    }
+
+    async fn delete(&self, _: &str) -> Result<(), Failure> {
+        unreachable!()
+    }
+
+    async fn connect(&self, _: &str) -> Result<Box<dyn Io>, Failure> {
+        unreachable!()
+    }
+
+    async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
+        Ok(HashMap::new())
+    }
+
+    async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
+        Ok(HashMap::new())
+    }
+}
+
+#[tokio::test]
+async fn an_unwanted_sandbox_is_not_finished() {
+    let backends = HashMap::from([("docker", Arc::new(Stuck) as Arc<dyn Backend>)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let keeper = Keeper::start(backends, Network::new(100), unlocked);
+    let sandbox = spec(IMAGE);
+    for (wanted, status) in [
+        (Wanted::Running, Status::Preparing),
+        (Wanted::Stopped, Status::Stopped),
+        (Wanted::Running, Status::Preparing),
+        (Wanted::Deleted, Status::Gone),
+    ] {
+        keeper.want(list(&[(&sandbox, wanted)]));
+        wait_for(&keeper, &sandbox.id, status).await;
+    }
 }

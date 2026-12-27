@@ -1,5 +1,6 @@
 mod connection;
 mod lock;
+mod open_files;
 mod state;
 mod usage;
 
@@ -17,15 +18,17 @@ use clap::{Parser, Subcommand};
 use connection::Failure;
 use lock::{Lock, Record};
 use state::{Joining, State};
-use swarm_protocol::address;
+use swarm_protocol::{address, v1};
 use swarm_worker::{
+    backend::Backend,
     docker::Docker,
-    keeper::{Backends, Keeper},
+    keeper::{Backends, Keeper, clear_out},
     network::Network,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::oneshot,
+    task::JoinSet,
     time::sleep,
 };
 use url::Url;
@@ -102,7 +105,7 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
     if code.is_empty() {
         bail!("enter the code from the host's page in web settings");
     }
-    match connection::open(joining.state(), code, &Lock::new(None)).await {
+    match connection::open(joining.state(), code, &Lock::new(None), Vec::new()).await {
         Ok((_, welcome)) => {
             joining.finish(welcome.host_id)?;
             println!("This host joined the swarm as {}.", welcome.host_name);
@@ -112,6 +115,7 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
             joining.abandon()?;
             bail!(reason)
         }
+        Err(Failure::Removed) => bail!("an administrator removed this host. Try again"),
         Err(Failure::Lost(error)) => Err(error).context("can't reach the server"),
     }
 }
@@ -126,20 +130,42 @@ async fn read_line() -> anyhow::Result<String> {
     Ok(line.await??)
 }
 
-async fn run(state: State, folder: &Path) -> anyhow::Result<()> {
-    let host = state.settings.host_id.as_deref();
-    let host = host.context("settings.json is incomplete. Join again with a new code")?;
+async fn run(mut state: State, folder: &Path) -> anyhow::Result<()> {
+    let host = state.settings.host_id.clone();
+    let host = &host.context("settings.json is incomplete. Join again with a new code")?;
     let lock = Lock::new(Record::new(folder.join("last-answer")));
     let usage = Usage::measure();
     // Before connecting, because it stops everything if the host is locked.
-    let keeper = Keeper::start(backends(host), Network::new(), lock.watch());
-    let keeper = Arc::new(keeper);
+    let network = Network::new(open_files::raise_limit() / 4);
+    let keeper = Arc::new(Keeper::start(backends(host), network, lock.watch()));
+    let mut cleaning = JoinSet::new();
+    for earlier in &state.settings.earlier_host_ids {
+        cleaning.spawn(clear_out(backends(earlier), false));
+    }
+    let mut removed = false;
     let mut wait = FIRST_RETRY;
     loop {
-        let failure = match connection::open(&state, "", &lock).await {
+        let failure = match connection::open(&state, "", &lock, offered(host)).await {
             Ok((connection, welcome)) => {
                 tracing::info!(host = welcome.host_name, "online");
                 wait = FIRST_RETRY;
+                for earlier in welcome.removed_host_ids {
+                    if let Some(index) = state
+                        .settings
+                        .earlier_host_ids
+                        .iter()
+                        .position(|id| *id == earlier)
+                    {
+                        state.settings.earlier_host_ids.remove(index);
+                        let folder = folder.to_owned();
+                        cleaning.spawn(async move {
+                            clear_out(backends(&earlier), true).await;
+                            if let Err(error) = state::forget_earlier(&folder, &earlier) {
+                                tracing::warn!(error = format!("{error:#}"), "can't save settings");
+                            }
+                        });
+                    }
+                }
                 connection.stay(&lock, &usage, &keeper).await
             }
             Err(failure) => failure,
@@ -147,6 +173,17 @@ async fn run(state: State, folder: &Path) -> anyhow::Result<()> {
         match failure {
             Failure::Rejected(reason) => {
                 tracing::error!("{reason}");
+                wait = REJECTED_RETRY;
+            }
+            Failure::Removed => {
+                tracing::error!(
+                    "an administrator removed this host, so its sandboxes are deleted. To join \
+                     again, create a code in web settings and run: swarm-worker join <server address>"
+                );
+                if !removed {
+                    cleaning.spawn(clear_out(backends(host), true));
+                }
+                removed = true;
                 wait = REJECTED_RETRY;
             }
             Failure::Lost(error) => {
@@ -168,6 +205,21 @@ fn backends(host: &str) -> Backends {
         None => vec![folder.into(), folder.join("../sandbox")],
     };
     HashMap::from([("docker", Arc::new(Docker::new(host, helpers)) as _)])
+}
+
+/// Tells the server what administrators can choose here.
+fn offered(host: &str) -> Vec<v1::Backend> {
+    let describe = |(name, backend): (&'static str, Arc<dyn Backend>)| {
+        let about = backend.about();
+        v1::Backend {
+            name: name.into(),
+            label: about.label.into(),
+            systems: about.systems.iter().copied().map(String::from).collect(),
+        }
+    };
+    let mut all: Vec<_> = backends(host).into_iter().map(describe).collect();
+    all.sort_by(|a, b| a.label.cmp(&b.label));
+    all
 }
 
 fn random_fraction() -> f64 {

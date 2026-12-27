@@ -23,7 +23,7 @@ use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
 use tokio::{sync::OnceCell, time::timeout};
 use tokio_util::io::StreamReader;
 
-use crate::backend::{Activity, Backend, Condition, Failure, Found, Io, Spec, environment};
+use crate::backend::{About, Activity, Backend, Condition, Failure, Found, Io, Spec, environment};
 
 const HOST: &str = "swarm.host";
 const SANDBOX: &str = "swarm.sandbox";
@@ -36,6 +36,8 @@ const HELPER: &str = "/.swarm/helper";
 const MOST_PROCESSES: i64 = 2048;
 const STOP_SECONDS: i32 = 5;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+/// Without any progress.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct Docker {
     api: OnceCell<Api>,
@@ -140,8 +142,18 @@ impl Docker {
             from_image: Some(image.into()),
             ..Default::default()
         };
-        let pull = api.create_image(Some(options), None, None);
-        let pulled = pull.try_for_each(async |_| Ok(())).await;
+        let mut pull = Box::pin(api.create_image(Some(options), None, None));
+        let pulled = loop {
+            match timeout(DOWNLOAD_TIMEOUT, pull.try_next()).await {
+                Ok(Ok(Some(_))) => {}
+                Ok(Ok(None)) => break Ok(()),
+                Ok(Err(error)) => break Err(error),
+                Err(_) => {
+                    let problem = format!("The download of the image {image} got stuck.");
+                    return Err(Failure::Explained(problem));
+                }
+            }
+        };
         pulled.map_err(|error| {
             let reason = error.to_string();
             tracing::warn!(image, reason, "can't download an image");
@@ -152,6 +164,21 @@ impl Docker {
                 format!("The image {image} couldn't be downloaded.")
             })
         })
+    }
+
+    /// Docker doesn't count volumes as part of a container, so they would get around
+    /// the storage limit.
+    async fn refuse_volumes(&self, image: &str) -> Result<(), Failure> {
+        let inspect = self.api().await?;
+        let inspect = inspect.inspect_image(image, None::<InspectImageOptions>);
+        let config = inspect.await.map_err(explain)?.config;
+        let volumes = config.and_then(|config| config.volumes);
+        if volumes.is_none_or(|volumes| volumes.is_empty()) {
+            return Ok(());
+        }
+        Err(Failure::Explained(format!(
+            "The image {image} keeps files in volumes, which can't be limited. Use another image."
+        )))
     }
 
     /// Puts the helper in a container, and in a new one also the sandbox's folders.
@@ -202,6 +229,13 @@ impl Docker {
 
 #[async_trait]
 impl Backend for Docker {
+    fn about(&self) -> About {
+        About {
+            label: "Docker",
+            systems: &["linux"],
+        }
+    }
+
     async fn list(&self) -> Result<Vec<Found>, Failure> {
         let containers = self.containers(None).await?;
         let describe = |container: ContainerSummary| {
@@ -223,6 +257,7 @@ impl Backend for Docker {
     async fn create(&self, sandbox: &Spec) -> Result<(), Failure> {
         let image = with_tag(&sandbox.image);
         self.pull_if_missing(&image).await?;
+        self.refuse_volumes(&image).await?;
         let memory = i64::from(sandbox.memory_mb) * 1024 * 1024;
         let user = format!("{USER}:{USER}");
         let limits = HostConfig {
@@ -308,8 +343,6 @@ impl Backend for Docker {
         };
         let options = RemoveContainerOptions {
             force: true,
-            // Along with any storage that its image asked for.
-            v: true,
             ..Default::default()
         };
         let api = self.api().await?;
