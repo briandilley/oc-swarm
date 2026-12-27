@@ -142,7 +142,7 @@ before(async () => {
   const { machines } = await alex("GET", `/hosts/${host}`)
   machine = machines.find(({ name }: { name: string }) => name === "Linux containers").id
   const sandboxes = await swarm.sandboxes("alpine:3.20")
-  await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes })
+  await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network: { network: "proxy" } })
   await alex("POST", `/machines/${machine}/set-up`)
   // Riley uses the same machine.
   const { id: other } = await alex("POST", "/people", { username: "riley" })
@@ -379,7 +379,7 @@ test("Alex works with a remote agent next to local work", async () => {
 
   // Someone without a connection learns what to do.
   await terminal.command("/swarm-new")
-  await terminal.shows(/Linux containers Linux Online/)
+  await terminal.shows(/Linux containers Linux, Through the proxy Online/)
   await terminal.shows(/Set up Not set up Linux Can't be used/)
   await terminal.shows(/Windows VMs Windows Offline/)
   assert.doesNotMatch(terminal.text(), /Not for Alex/)
@@ -2044,7 +2044,7 @@ test("Alex hears of a machine once, sets it up on the web page and works there",
   const { machines } = await alex("GET", `/hosts/${host}`)
   const spare = machines.find(({ name }: { name: string }) => name === "Spare").id
   const settings = `/hosts/${host}/machines/${spare}`
-  await alex("PATCH", settings, { sandboxes: await swarm.sandboxes("alpine:3.20") })
+  await alex("PATCH", settings, { sandboxes: await swarm.sandboxes("alpine:3.20"), network: { network: "proxy" } })
   await alex("PUT", `${settings}/access/person-${person}`)
   try {
     let terminal = await laptop.opencode()
@@ -2251,7 +2251,7 @@ test("a remote agent starts from the repository that Alex works in", async () =>
     const sessions = (await alex("GET", `${sandbox}/sessions`)).map(({ id }: { id: string }) => id)
     await alex("POST", `${sandbox}/reset`, { sessions })
   }
-  await change("swarm-test-git-hosts", { publicInternet: false, destinations: ["git.test"] })
+  await change("swarm-test-git-hosts", { network: "proxy", publicInternet: false, destinations: ["git.test"] })
   await work()
   const here = await cloneHere("shop", "git@git.test:shop", "sale")
   await writeFile(join(here, "README.md"), "# Our shop\n")
@@ -2324,7 +2324,7 @@ test("a remote agent starts from the repository that Alex works in", async () =>
   await terminal.shows(/● Ready · Remote on Linux containers · test-model · https:\/\/git\.test\/shop, branch sale/)
   await terminal.capture("session-from-repository")
   await terminal.close()
-  await change("alpine:3.20", { publicInternet: true, destinations: [] })
+  await change("alpine:3.20", { network: "proxy", publicInternet: true, destinations: [] })
 })
 
 test("nothing about a repository leaves the laptop before Alex starts, and it can be another one", async () => {

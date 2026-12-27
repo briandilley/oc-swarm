@@ -59,6 +59,8 @@ export type Machine = {
   name: string
   system: "linux" | "windows" | "macos"
   state: "online" | "draining" | "offline"
+  /** How programs there connect. Missing until an administrator chose, and on older servers. */
+  network?: "normal" | "proxy" | null
   /** Why nothing new can run there, if so. */
   unavailable: string | null
   /** The person's own sandboxes there, which all their sessions share. Empty until they set

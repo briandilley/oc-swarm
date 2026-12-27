@@ -56,6 +56,7 @@ export const SESSIONS = "oc-swarm.sessions"
 export const ANSWER = "oc-swarm.answer"
 
 const SYSTEMS = { linux: "Linux", windows: "Windows", macos: "macOS" }
+const NETWORKS = { normal: "Normal network", proxy: "Through the proxy" }
 const STATES = { online: "Online", draining: "Draining, no new work", offline: "Offline" }
 const SLOW = 1_000
 /** How often to ask whether an agent waits for the person, in milliseconds, and how often at
@@ -792,7 +793,7 @@ export class Swarm {
         options: [...places, ...others.map((machine) => ({ machine, unavailable: machine.unavailable }))].map((place) => ({
           title: "id" in place ? place.machine.name : `Set up ${place.machine.name}`,
           value: place,
-          description: SYSTEMS[place.machine.system] ?? place.machine.system,
+          description: aboutMachine(place.machine),
           footer: footerOf(place),
         })),
       })
@@ -1108,6 +1109,8 @@ const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { 
 
 /** OpenCode looks after its own prompt. */
 const nowhere = () => {}
+const aboutMachine = ({ system, network }: Machine) =>
+  [SYSTEMS[system] ?? system, network && NETWORKS[network]].filter(Boolean).join(", ")
 
 const footerOf = ({ machine: { state }, unavailable }: { machine: Machine; unavailable: string | null }) =>
   unavailable && state === "online" ? "Can't be used" : (STATES[state] ?? state)

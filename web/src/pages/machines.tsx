@@ -1,7 +1,9 @@
 import { Anchor, Badge, Button, Table, Text } from "@mantine/core"
+import type { ReactNode } from "react"
 import { Link, useParams } from "react-router"
 
 import { type Machine, request, systemLabel, useApi, useChange } from "../api"
+import { describeNetwork } from "../network"
 import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
 import { LeftSandboxes, Sandboxes } from "./sandboxes"
 
@@ -103,6 +105,7 @@ export function MachinePage() {
             facts={[
               ["Status", <State state={machine.state} />],
               ["System", systemLabel(machine.system)],
+              ...(machine.network ? [["Network", describeNetwork(machine)] satisfies [string, ReactNode]] : []),
               ...(machine.room === null
                 ? []
                 : [["Room", `${machine.room} more ${machine.room === 1 ? "sandbox" : "sandboxes"}`] satisfies [string, string]]),

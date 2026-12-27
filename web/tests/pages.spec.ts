@@ -224,6 +224,12 @@ test("Riley uses a sandbox", async () => {
   await press(alex, "Set up sandboxes")
   await fill(alex, "Image", "alpine:3.20", "Save")
   await expect(alex.getByText("Docker, alpine:3.20.")).toBeVisible()
+  await expect(alex.getByText("Nothing can run here until you choose how sandboxes connect.")).toBeVisible()
+  await press(alex, "Choose network")
+  await expect(dialog(alex).getByRole("button", { name: "Save" })).toBeDisabled()
+  await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
+  await dialog(alex).getByRole("button", { name: "Save" }).click()
+  await expect(alex.getByText(/^Through the proxy\. Sandboxes can only connect to \d+ approved destinations\.$/)).toBeVisible()
 
   await riley.goto("/")
   await riley.getByRole("link", { name: "Linux containers" }).click()
@@ -293,10 +299,10 @@ test("Riley uses a sandbox", async () => {
     await expect((await run("pgrep -x yes || echo all quiet")).first().getByText("all quiet", { exact: true })).toBeVisible({ timeout: 1000 })
   }).toPass({ timeout: 10_000 })
   // Alex decides where Riley's sandbox may connect.
-  await press(alex, "Change internet access")
+  await press(alex, "Change network")
   await expect(dialog(alex).getByRole("textbox", { name: "Approved destinations" })).toHaveValue(/github\.com/)
   await alex.waitForTimeout(400) // The dialog fades in.
-  await alex.screenshot({ path: "test-results/internet.png" })
+  await alex.screenshot({ path: "test-results/network-proxy.png" })
   await fill(alex, "Approved destinations", "not a site!", "Save", "textbox")
   await expect(dialog(alex).getByRole("alert")).toContainText("isn't a destination")
   await fill(alex, "Approved destinations", "example.com\n*.example.org", "Save", "textbox")
@@ -304,7 +310,7 @@ test("Riley uses a sandbox", async () => {
   await run("wget -O /dev/null http://blocked.test/")
   const blocked = riley.getByRole("region", { name: "Blocked connections" })
   await expect(blocked.getByRole("cell", { name: "blocked.test" })).toBeVisible({ timeout: 15_000 })
-  await expect(riley.getByText("Approved destinations only")).toBeVisible()
+  await expect(riley.getByText("Through the proxy, only to approved destinations")).toBeVisible()
   await riley.getByRole("button", { name: "Show", exact: true }).click()
   await expect(riley.getByText("*.example.org")).toBeVisible()
   await riley.screenshot({ path: "test-results/blocked.png", fullPage: true })
@@ -334,6 +340,65 @@ test("Riley uses a sandbox", async () => {
   await press(riley, "Delete Tests")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
   await expect(riley.getByText("No other sandboxes.")).toBeVisible({ timeout: 15_000 })
+})
+
+test("Alex opens a machine's network and closes it again", async () => {
+  await riley.goto("/")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await press(riley, "Create sandbox")
+  await fill(riley, "Name", "Network", "Create sandbox")
+  await riley.getByRole("link", { name: "Network", exact: true }).click()
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
+  const about = (text: string | RegExp) => alex.getByRole("region", { name: "Settings" }).getByText(text)
+
+  await press(alex, "Change network")
+  await dialog(alex).getByRole("radio", { name: "Normal network" }).check()
+  // Before anyone saves it.
+  await expect(dialog(alex).getByText("Choose this only for people and projects you trust.")).toBeVisible()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/network-normal.png" })
+  await dialog(alex).getByRole("button", { name: "Save" }).click()
+  await expect(about(/^Normal network\./)).toBeVisible()
+
+  await expect(riley.getByText("Still through the proxy. Stop and start it to use the normal network.")).toBeVisible({ timeout: 10_000 })
+  await riley.screenshot({ path: "test-results/network-waits.png" })
+  await press(riley, "Stop Network")
+  await press(riley, "Start Network")
+  await expect(riley.getByRole("cell", { name: "Normal network" })).toBeVisible({ timeout: 30_000 })
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 15_000 })
+
+  await press(alex, "Change network")
+  await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
+  await expect(dialog(alex).getByText("Running sandboxes restart now, which ends what runs in them. Their files stay.")).toBeVisible()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/network-close.png" })
+  await dialog(alex).getByRole("button", { name: "Save" }).click()
+  await expect(about(/^Through the proxy\./)).toBeVisible()
+  await expect(about(/still has the normal network/)).toBeHidden({ timeout: 30_000 })
+  await expect(riley.getByText("Through the proxy, only to approved destinations")).toBeVisible({ timeout: 30_000 })
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 15_000 })
+
+  // While a host is offline, the page doesn't claim what it can't know.
+  const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
+  let change = {}
+  await alex.route(isMachine, async (route) => {
+    const response = await route.fetch()
+    const machine = await response.json()
+    if (machine.host) Object.assign(machine, { stillNormal: 2, host: { ...machine.host, ...change } })
+    await route.fulfill({ response, json: machine })
+  })
+  await alex.reload()
+  await expect(about("2 sandboxes still have the normal network and are being stopped.")).toBeVisible()
+  change = { online: false, mayWorkUntil: "2026-01-02T14:32:00Z" }
+  await alex.reload()
+  await expect(about(/^The host is offline\. Its sandboxes should have stopped by .*, but that only shows once it is back\.$/)).toBeVisible()
+  await alex.screenshot({ path: "test-results/network-offline.png", fullPage: true })
+  await alex.unroute(isMachine)
+  await alex.reload()
+
+  await press(riley, "Delete")
+  await dialog(riley).getByRole("button", { name: "Delete" }).click()
+  await heading(riley, "Linux containers")
 })
 
 test("Riley looks through, downloads and uploads files", async () => {
@@ -897,7 +962,7 @@ test("Riley starts from a Git repository", async () => {
   // Its machine gets an image with Git, and may reach the Git host.
   await changeMachine({
     sandboxes: { backend: "docker", image: "swarm-test-git-hosts", cpuMillis: 1000, memoryMb: 256 },
-    network: { publicInternet: false, destinations: ["git.test"] },
+    network: { network: "proxy", publicInternet: false, destinations: ["git.test"] },
   })
 
   await go(riley, "Sessions")
@@ -1230,7 +1295,7 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   await here.press("Space")
   await expect(note).toBeVisible()
   for (const [site, count] of [["*.github.com", 0], ["api.github.com:8443", 1], ["api.github.com", 0]] as const) {
-    await changeMachine({ network: { publicInternet: false, destinations: ["git.test", site] } })
+    await changeMachine({ network: { network: "proxy", publicInternet: false, destinations: ["git.test", site] } })
     await riley.reload()
     await expect(here).toBeChecked()
     await expect(note).toHaveCount(count)

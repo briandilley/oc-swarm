@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process"
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
@@ -402,6 +402,7 @@ export class Swarm {
       // The host was just removing one, and Docker still removes the others.
       if (!String(error).includes("is already in progress")) throw error
     }
+    if (this.host) spawnSync("docker", ["network", "rm", `swarm-${this.host}`])
     await rm(this.folder, { recursive: true, force: true })
   }
 }

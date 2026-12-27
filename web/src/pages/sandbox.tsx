@@ -20,6 +20,7 @@ import { Link, useNavigate, useParams } from "react-router"
 import { type GitConnection, type Machine, type NetworkSettings, request, type Sandbox, useApi, useChange } from "../api"
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
+import { NETWORKS } from "../network"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
@@ -80,7 +81,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
         facts={[
           ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
           ["Image", sandbox.image],
-          ...(machine ? [["Internet", <Internet settings={machine} />] satisfies [string, ReactNode]] : []),
+          ...(machine ? [["Network", <Network sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]] : []),
           ...connections.map(
             (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode],
           ),
@@ -132,7 +133,7 @@ function Git(props: { connection: GitConnection; sandbox: Sandbox; machine?: Mac
           {allowed ? `Any code in here can use your repositories at ${connection.name}.` : "Off"}
         </Text>
       </Group>
-      {allowed && machine && !mayReach(machine, GH_NEEDS) && (
+      {allowed && machine && !mayReach({ ...machine, network: sandbox.network ?? machine.network }, GH_NEEDS) && (
         <Text size="sm" role="note">
           <b>gh</b> doesn't work here, because sandboxes on this machine may not connect to {GH_NEEDS}. Ask an administrator to add
           it to the machine's approved destinations.
@@ -146,21 +147,28 @@ function Git(props: { connection: GitConnection; sandbox: Sandbox; machine?: Mac
 const GH_NEEDS = "api.github.com"
 
 /** Whether sandboxes may connect to a site over HTTPS. The host decides that in the same way. */
-function mayReach({ publicInternet, destinations }: NetworkSettings, site: string) {
+function mayReach({ network, publicInternet, destinations }: NetworkSettings, site: string) {
   const fits = (destination: string) => {
     const [name = "", port = "443"] = destination.split(":")
     return port === "443" && (name.startsWith("*.") ? site.endsWith(name.slice(1)) : site === name)
   }
-  return publicInternet || destinations.some(fits)
+  return network === "normal" || publicInternet || destinations.some(fits)
 }
 
-function Internet({ settings }: { settings: NetworkSettings }) {
-  const { publicInternet, destinations } = settings
-  if (publicInternet) return "Public internet"
-  if (destinations.length === 0) return "No access"
+/** What it really has, which can still be another one than its machine. */
+function Network({ sandbox, machine }: { sandbox: Sandbox; machine: Machine }) {
+  const { network, publicInternet, destinations } = { ...machine, network: sandbox.network ?? machine.network }
+  if (sandbox.network === "proxy" && sandbox.machineNetwork === "normal")
+    return "Still through the proxy. Stop and start it to use the normal network."
+  if (sandbox.network === "normal" && sandbox.machineNetwork !== "normal")
+    return machine.state === "offline" ? NETWORKS.normal : "Still has the normal network and is being stopped."
+  if (!network) return "Not chosen yet"
+  if (network === "normal") return NETWORKS.normal
+  if (publicInternet) return `${NETWORKS.proxy}, to the public internet`
+  if (destinations.length === 0) return `${NETWORKS.proxy}, without any destinations`
   return (
     <Group gap="xs">
-      Approved destinations only
+      {NETWORKS.proxy}, only to approved destinations
       <Popover width={280} position="bottom-start" withArrow shadow="md">
         <Popover.Target>
           <Button size="compact-xs" variant="default">

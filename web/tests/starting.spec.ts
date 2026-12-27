@@ -23,7 +23,10 @@ test("the page says that a sandbox is still starting", async ({ browser }) => {
     await expect.poll(async () => (await send("GET", `/hosts/${host}`)).online).toBe(true)
     const [{ id: machine }] = (await send("GET", `/hosts/${host}`)).machines
     await send("PUT", `/hosts/${host}/machines/${machine}/access/person-${person}`)
-    await send("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes: await swarm.sandboxes("alpine:3.20") })
+    await send("PATCH", `/hosts/${host}/machines/${machine}`, {
+      sandboxes: await swarm.sandboxes("alpine:3.20"),
+      network: { network: "proxy" },
+    })
     const service = { provider: "compatible", address: "https://model.test/v1", key: "sk-secret" }
     const { id: connection } = await send("POST", "/ai-connections", { name: "Work", ...service })
     // The stand-in has no certificate.

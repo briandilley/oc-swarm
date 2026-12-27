@@ -52,6 +52,10 @@ export type Sandbox = {
   cpuMillis: number
   memoryMb: number
   usage: { cpuMillis: number; memoryBytes: number; diskBytes: number | null } | null
+  /** What it has, as its host said last. Missing while it doesn't run. */
+  network: NetworkKind | null
+  /** What it gets the next time it starts. */
+  machineNetwork: NetworkKind | null
   /** Connections that weren't allowed, the latest first. */
   refused: { destination: string; reason: string; count: number; lastAt: string }[]
 }
@@ -78,8 +82,15 @@ export type Taken = {
   /** Missing while the host is offline. */
   storageBytes: number | null
 }
-/** Where sandboxes may connect. The list only counts without the public internet. */
-export type NetworkSettings = { publicInternet: boolean; destinations: string[] }
+export type NetworkKind = "normal" | "proxy"
+/** How sandboxes connect. The rest only counts with the proxy, and the list only without the
+ * public internet. */
+export type NetworkSettings = {
+  /** Nothing can run until an administrator has chosen. */
+  network: NetworkKind | null
+  publicInternet: boolean
+  destinations: string[]
+}
 /** A way of making sandboxes that a host has. */
 export type Backend = {
   name: string
@@ -90,6 +101,14 @@ export type Backend = {
   warning: string
   images: string[]
   leastMemoryMb: number
+  /** Which its sandboxes can have right now. */
+  networks: NetworkKind[]
+  /** Why they can't have the normal one, and what to do about that. */
+  normalNetworkProblem: string
+  /** What the normal one opens on this host that it usually doesn't. */
+  normalNetworkWarning: string
+  /** Images that are too old for the normal one. */
+  proxyOnlyImages: string[]
 }
 export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {
@@ -101,6 +120,8 @@ export type MachineSetup = {
   hostDraining: boolean
   usage: MachineUsage | null
   taken: Taken
+  /** How many sandboxes still have the normal network, although it was taken away. */
+  stillNormal: number
 } & SandboxSettings &
   NetworkSettings &
   Limits

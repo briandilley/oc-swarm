@@ -36,6 +36,7 @@ import {
   useApi,
   useChange,
 } from "../api"
+import { NETWORKS } from "../network"
 import {
   bytes,
   confirm,
@@ -669,13 +670,29 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
   )
 }
 
+/** Why this machine's sandboxes can't have the normal network, if so. */
+function whyNotNormal({ host, backend, image }: MachineSettings) {
+  const used = host.backends.find(({ name }) => name === backend)
+  if (!used) return
+  if (!used.networks.includes("normal"))
+    return used.normalNetworkProblem || `This host can't give sandboxes the normal network with ${used.label}.`
+  if (used.proxyOnlyImages.includes(image))
+    return `The image ${image} is too old for this. Prepare it again on the host with swarm-worker prepare-image.`
+}
+
 function NetworkForm({ path, machine }: { path: string; machine: MachineSettings }) {
+  const [network, setNetwork] = useState<string | null>(machine.network)
   const [access, setAccess] = useState(machine.publicInternet ? "public" : "approved")
   const [list, setList] = useState(machine.destinations.join("\n"))
+  const whyNot = whyNotNormal(machine)
+  const warning = machine.host.backends.find(({ name }) => name === machine.backend)?.normalNetworkWarning
   const save = useChange(
     () =>
       request("PATCH", path, {
-        network: { publicInternet: access === "public", destinations: list.split(/[\s,]+/) },
+        network:
+          network === "normal"
+            ? { network }
+            : { network, publicInternet: access === "public", destinations: list.split(/[\s,]+/) },
       }),
     { quiet: true, done: () => modals.closeAll() },
   )
@@ -692,44 +709,112 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
             {save.error.message}
           </Alert>
         )}
-        <Radio.Group label="Sandboxes can connect to" value={access} onChange={setAccess}>
+        <Radio.Group label="How sandboxes connect" value={network} onChange={setNetwork}>
           <Stack gap="xs" mt="xs">
-            <Radio value="approved" label="Approved destinations" />
             <Radio
-              value="public"
-              label="The public internet"
-              description="Code in a sandbox could then upload its files to any public server."
+              value="normal"
+              label={NETWORKS.normal}
+              description={whyNot ?? "Most things work without extra settings."}
+              disabled={Boolean(whyNot) && machine.network !== "normal"}
+            />
+            <Radio
+              value="proxy"
+              label={NETWORKS.proxy}
+              description="Only to sites you approve or the public internet, never to your home network or the host. Some tools need extra settings."
             />
           </Stack>
         </Radio.Group>
-        {access === "approved" && (
-          <Textarea
-            label="Approved destinations"
-            description="One per line, such as example.com, *.example.com or example.com:8443. Without a port, 80 and 443 are allowed."
-            value={list}
-            onChange={(event) => setList(event.currentTarget.value)}
-            autosize
-            minRows={6}
-            maxRows={14}
-            autoCapitalize="none"
-            spellCheck={false}
-            styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)", fontSize: "var(--mantine-font-size-xs)" } }}
-          />
+        {network === "normal" && machine.network !== "normal" && (
+          <Alert color="yellow" title="This opens your home network">
+            Project code can then reach other devices at home, such as your router and network drives, and services on
+            the host. Choose this only for people and projects you trust.{warning && ` ${warning}`}
+          </Alert>
         )}
-        <Text size="sm" c="dimmed">
-          This also applies to running sandboxes, for new connections. They can never reach the host or private networks.
-        </Text>
-        <Text size="sm" c="dimmed">
-          This doesn't stop agents from sending what they read to the AI service that their owner chose. They reach it from
-          outside of the sandbox.
-        </Text>
+        {network === "normal" && machine.network === "proxy" && (
+          <Text size="sm" c="dimmed">
+            Running sandboxes follow the next time they start.
+          </Text>
+        )}
+        {network === "proxy" && (
+          <>
+            {machine.network === "normal" && (
+              <Alert color="yellow" title="This interrupts work">
+                Running sandboxes restart now, which ends what runs in them. Their files stay.
+              </Alert>
+            )}
+            <Radio.Group label="Sandboxes can connect to" value={access} onChange={setAccess}>
+              <Stack gap="xs" mt="xs">
+                <Radio value="approved" label="Approved destinations" />
+                <Radio
+                  value="public"
+                  label="The public internet"
+                  description="Code in a sandbox could then upload its files to any public server."
+                />
+              </Stack>
+            </Radio.Group>
+            {access === "approved" && (
+              <Textarea
+                label="Approved destinations"
+                description="One per line, such as example.com, *.example.com or example.com:8443. Without a port, 80 and 443 are allowed."
+                value={list}
+                onChange={(event) => setList(event.currentTarget.value)}
+                autosize
+                minRows={6}
+                maxRows={14}
+                autoCapitalize="none"
+                spellCheck={false}
+                styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)", fontSize: "var(--mantine-font-size-xs)" } }}
+              />
+            )}
+            {machine.network === "proxy" && (
+              <Text size="sm" c="dimmed">
+                This also applies to running sandboxes, for new connections.
+              </Text>
+            )}
+            <Text size="sm" c="dimmed">
+              This doesn't stop agents from sending what they read to the AI service that their owner chose. They reach it
+              from outside of the sandbox.
+            </Text>
+          </>
+        )}
         <Group justify="flex-end">
-          <Button type="submit" loading={save.isPending}>
+          <Button type="submit" loading={save.isPending} disabled={!network}>
             Save
           </Button>
         </Group>
       </Stack>
     </form>
+  )
+}
+
+function aboutNetwork({ network, publicInternet, destinations }: MachineSettings) {
+  if (!network) return "Nothing can run here until you choose how sandboxes connect."
+  if (network === "normal") return `${NETWORKS.normal}. Sandboxes connect like any program on the host, but are kept apart from each other.`
+  const count = destinations.length
+  if (publicInternet) return `${NETWORKS.proxy}. Sandboxes can connect anywhere on the public internet.`
+  if (count === 0) return `${NETWORKS.proxy}. Sandboxes can't connect anywhere. Agents still send what they read to their AI service.`
+  return `${NETWORKS.proxy}. Sandboxes can only connect to ${count} approved ${count === 1 ? "destination" : "destinations"}.`
+}
+
+/** Until nothing has the normal network any more, as far as anyone can know. */
+function StillNormal({ machine: { host, stillNormal } }: { machine: MachineSettings }) {
+  if (stillNormal === 0) return null
+  if (host.online)
+    return (
+      <Alert color="yellow" mb="sm">
+        {stillNormal === 1
+          ? "1 sandbox still has the normal network and is being stopped."
+          : `${stillNormal} sandboxes still have the normal network and are being stopped.`}
+      </Alert>
+    )
+  const until = host.mayWorkUntil
+  if (!until)
+    return <Alert color="yellow" mb="sm">The host is offline. Whether its sandboxes have stopped only shows once it is back.</Alert>
+  return (
+    <Alert color="yellow" mb="sm">
+      The host is offline. Its sandboxes should {new Date(until) < new Date() ? "have stopped" : "stop"} by{" "}
+      <When at={until} />, but that only shows once it is back.
+    </Alert>
   )
 }
 
@@ -845,25 +930,17 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
           </Button>
         </Setting>
         <Divider />
-        <Setting
-          title="Internet access"
-          about={
-            machine.publicInternet
-              ? "Sandboxes can connect anywhere on the public internet."
-              : machine.destinations.length === 0
-                ? "Sandboxes can't connect anywhere. Agents still send what they read to their AI service."
-                : `Sandboxes can only connect to ${machine.destinations.length} approved ${machine.destinations.length === 1 ? "destination" : "destinations"}.`
-          }
-        >
+        <Setting title="Network" about={aboutNetwork(machine)}>
           <Button
             size="xs"
-            variant="default"
-            aria-label="Change internet access"
-            onClick={() => openForm("Internet access", <NetworkForm path={path} machine={machine} />)}
+            variant={machine.network ? "default" : "filled"}
+            aria-label={`${machine.network ? "Change" : "Choose"} network`}
+            onClick={() => openForm("Network", <NetworkForm path={path} machine={machine} />)}
           >
-            Change
+            {machine.network ? "Change" : "Choose"}
           </Button>
         </Setting>
+        <StillNormal machine={machine} />
         <Divider />
         <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
           <Button

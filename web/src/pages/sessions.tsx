@@ -41,6 +41,7 @@ import { inLine } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
 import { filesPage } from "../files"
+import { describeNetwork } from "../network"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { usePromptFiles } from "../prompt-files"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
@@ -315,6 +316,8 @@ function StartForm(props: {
           data={machines.map((one) => ({ value: one.id, label: one.name, disabled: Boolean(whyNot(one)) }))}
           value={machine}
           onChange={setMachine}
+          description={chosen && describeNetwork(chosen)}
+          inputWrapperOrder={["label", "input", "description", "error"]}
           allowDeselect={false}
         />
         <Radio.Group label="Sandbox" value={place ?? null} onChange={setPlace}>
