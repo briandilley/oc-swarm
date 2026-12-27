@@ -25,8 +25,9 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Show administrators what each person's agents used, as totals by day, AI service and model:
   tokens and an estimated cost. So they learn which AI services someone uses, and how much.
   They never see sessions, how many there are, their titles, repositories, machines, commands or
-  times of day, so leave out today, whose numbers still grow. Show a service under a person's own address only as "Other service". Everyone
-  sees on their own usage page exactly what administrators see about them.
+  times of day, so only show them days that are over. Show a service under a person's own
+  address only as "Other service". Everyone sees on their own usage page exactly what
+  administrators see about them.
 - Never limit anyone by these numbers, because they come from people's own agent daemons.
 - Administrators cannot start, resume, or retry work as another user, use another
   user's AI or Git connections, or reveal stored credentials through the application.

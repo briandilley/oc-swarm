@@ -1023,7 +1023,7 @@ test("Riley sees exactly what administrators see about their usage", async () =>
   swarm.database(
     `INSERT INTO usage (user_id, day, connection_id, provider, model, answers, unfinished, input, output, reasoning,
          cache_read, cache_write, cost, unpriced)
-     SELECT id, now()::date - ago, gen_random_uuid(), provider, model, 1, 0, 40000 * (ago % 7), 900, 100, 2000, 0, cost, cost IS NULL
+     SELECT id, (now() AT TIME ZONE 'Etc/GMT+12')::date - ago, gen_random_uuid(), provider, model, 1, 0, 40000 * (ago % 7), 900, 100, 2000, 0, cost, cost IS NULL
      FROM users, generate_series(0, 40) ago, (VALUES ('openrouter', 'anthropic/claude-sonnet-4.5', 0.25),
          ('compatible', 'a-model-of-their-own', NULL)) AS one (provider, model, cost)
      WHERE username = 'riley'`,

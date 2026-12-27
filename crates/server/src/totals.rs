@@ -1,7 +1,9 @@
 //! What administrators see of people's usage: totals for each person by day, AI service and
 //! model, and nothing else. Everyone sees the same about themselves, from the same query.
 //!
-//! Today is left out. Someone who watches its numbers grow would learn when a person works.
+//! Only days that are over in every time zone are in here, so their numbers are final. Someone
+//! who watches a day grow would learn when a person works. With only the server's time zone, that
+//! could still happen right after midnight, or by choosing another one during a day.
 
 use serde::Serialize;
 use sqlx::PgPool;
@@ -84,7 +86,7 @@ impl Used {
 pub async fn of(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<Totals> {
     let (from, to, time_zone) = sqlx::query_as(
         "SELECT (today - $1)::text, (today - 1)::text, time_zone
-         FROM installation, LATERAL (SELECT (now() AT TIME ZONE time_zone)::date AS today) AS t",
+         FROM installation, (SELECT (now() AT TIME ZONE 'Etc/GMT+12')::date AS today) AS last_place",
     )
     .bind(days)
     .fetch_one(pool)
@@ -125,9 +127,9 @@ async fn read(pool: &PgPool, person: Option<Uuid>, days: i32) -> sqlx::Result<Ve
                  -- Not of a service that is unknown, because it may have been such an address.
                  CASE WHEN provider <> 'compatible' AND model ~ '^[!-~]{1,100}$' THEN model END
                      AS model
-             FROM usage, installation
-             WHERE day BETWEEN (now() AT TIME ZONE time_zone)::date - $2
-                     AND (now() AT TIME ZONE time_zone)::date - 1
+             FROM usage
+             WHERE day BETWEEN (now() AT TIME ZONE 'Etc/GMT+12')::date - $2
+                     AND (now() AT TIME ZONE 'Etc/GMT+12')::date - 1
                  AND ($1::uuid IS NULL OR user_id = $1)
          ), named AS (
              SELECT user_id, model, row_number() OVER (PARTITION BY user_id

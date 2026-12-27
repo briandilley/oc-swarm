@@ -12,13 +12,16 @@ use support::{
 
 const DAYS: &str = "days=30";
 
+/// The day where it is latest on earth, which is the first one that isn't over everywhere.
+const TODAY: &str = "(now() AT TIME ZONE 'Etc/GMT+12')::date";
+
 /// Adds usage of someone, some days ago. The rest is like in the table.
 async fn used(database: &TestDatabase, who: &str, ago: i32, values: &str) {
     database
         .run(&format!(
             "INSERT INTO usage (user_id, day, provider, model, answers, unfinished, input, output,
                  reasoning, cache_read, cache_write, cost, unpriced, session_id, connection_id)
-             SELECT id, now()::date - {ago}, {values}, NULL, gen_random_uuid() FROM users
+             SELECT id, {TODAY} - {ago}, {values}, NULL, gen_random_uuid() FROM users
              WHERE username = '{who}'"
         ))
         .await;
@@ -88,7 +91,7 @@ async fn administrators_and_their_owner_see_the_same_totals() {
     let seen = alex.json(&theirs).await;
     let shown = riley.json(&format!("/usage/shown?{DAYS}")).await;
     assert_eq!(seen, shown);
-    let day = |ago: i32| format!("SELECT (now()::date - {ago})::text");
+    let day = |ago: i32| format!("SELECT ({TODAY} - {ago})::text");
     let day = async |ago| database.text(&day(ago)).await;
     let rest = |cost: Value, unpriced: bool, tokens: [i64; 5]| {
         let [input, output, reasoning, read, write] = tokens;
@@ -117,6 +120,22 @@ async fn administrators_and_their_owner_see_the_same_totals() {
     line["id"] = riley_path.rsplit('/').next().unwrap().into();
     line["username"] = "riley".into();
     assert_eq!(total(&alex, "riley").await, line);
+
+    // Choosing another time zone shows no day that isn't over in the old one.
+    used(
+        &database,
+        "riley",
+        -1,
+        "'openai', 'tomorrow', 1, 0, 1, 1, 0, 0, 0, NULL, true",
+    )
+    .await;
+    for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"] {
+        let choose = format!("UPDATE installation SET time_zone = '{zone}'");
+        database.run(&choose).await;
+        let shown = alex.json(&theirs).await;
+        assert_eq!(shown["days"], expected["days"], "{zone}");
+        assert_eq!(shown["to"], expected["to"], "{zone}");
+    }
 
     // Riley sees nobody else, and can't ask about them.
     let everyone = riley.get(&format!("/people/usage?{DAYS}")).await;
@@ -158,15 +177,15 @@ async fn faked_numbers_only_spoil_their_own_line() {
     }
     // Thousands of models, with names that a page can't show well.
     database
-        .run(
+        .run(&format!(
             "INSERT INTO usage (user_id, day, provider, model, answers, unfinished, input, output,
                  reasoning, cache_read, cache_write, unpriced)
-             SELECT id, now()::date - ago, 'openrouter',
+             SELECT id, {TODAY} - ago, 'openrouter',
                  CASE n % 3 WHEN 0 THEN repeat('x', 200) || n WHEN 1 THEN E'\\u202E' || n
                      ELSE 'model-' || n END, 1, 0, n, 0, 0, 0, 0, true
              FROM users, generate_series(1, 300) n, generate_series(1, 30) ago
-             WHERE username = 'riley'",
-        )
+             WHERE username = 'riley'"
+        ))
         .await;
     assert_eq!(total(&alex, "alex").await, honest);
     let riley = total(&alex, "riley").await;
@@ -223,10 +242,10 @@ async fn administrators_learn_nothing_about_sessions() {
                  FROM users, unnest(ARRAY['{one}', '{two}']) AS session WHERE username = 'riley';
              INSERT INTO usage (user_id, session_id, day, connection_id, provider, model, answers,
                      unfinished, input, output, reasoning, cache_read, cache_write, unpriced)
-                 SELECT owner_id, id, now()::date - 1, ai_connection_id, 'compatible', model, 4711,
+                 SELECT owner_id, id, {TODAY} - 1, ai_connection_id, 'compatible', model, 4711,
                      4712, 10, 10, 0, 0, 0, true FROM sessions;
              INSERT INTO usage_activity (user_id, session_id, day, worked, waited, tools_ran)
-                 SELECT owner_id, id, now()::date - 1, 4713, 4714, 4715 FROM sessions"
+                 SELECT owner_id, id, {TODAY} - 1, 4713, 4714, 4715 FROM sessions"
         ))
         .await;
     let mut paths: Vec<String> = [

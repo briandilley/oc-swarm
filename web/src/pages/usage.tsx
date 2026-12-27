@@ -200,7 +200,7 @@ export function Totals({ totals }: { totals: UsageTotals }) {
         </div>
       )}
       <Text size="sm" c="dimmed">
-        {ABOUT_COSTS} Days begin at midnight in the time zone {totals.timeZone}. Today is missing until it is over.
+        {ABOUT_COSTS} Days begin at midnight in the time zone {totals.timeZone}. Each one shows up once it is over in every time zone.
       </Text>
     </Stack>
   )
@@ -253,7 +253,7 @@ export function UsageOfEveryone() {
   return (
     <Page
       title="What agents use"
-      about="Estimates, up to yesterday. They come from people's own agents, so nobody can check them."
+      about="Estimates, for days that are over. They come from people's own agents, so nobody can check them."
       up={[{ to: "/people", label: "People" }]}
       action={<Period days={days} choose={choose} />}
     >

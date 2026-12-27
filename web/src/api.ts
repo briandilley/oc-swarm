@@ -145,7 +145,7 @@ export type Used = {
   unpriced: boolean
 }
 export type UsageDay = { day: string; service: string; model: string | null } & Used
-/** What administrators see about one person, up to yesterday. */
+/** What administrators see about one person, on days that are over. */
 export type UsageTotals = { from: string; to: string; timeZone: string; days: UsageDay[] }
 export type PersonUsage = { id: string; username: string } & Used
 export type Group = { id: string; name: string; members: { id: string; username: string }[] }

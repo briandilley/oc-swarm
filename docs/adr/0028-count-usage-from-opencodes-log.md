@@ -44,5 +44,7 @@ again, and it also works for sessions from before this.
   repositories, machines, commands, times of day, or the names of AI connections. A service under
   someone's own address is only "Other service". Everyone sees on their own page exactly what
   administrators see about them.
-- What administrators see ends with yesterday. If they could watch today's numbers grow, they
-  would learn when someone works.
+- Administrators see a day once it is over in every time zone, so its numbers are final. If they
+  could watch them grow, they would learn when someone works. The server's own midnight isn't
+  enough: work from just before arrives after it, and someone could change the time zone during a
+  day. So a day shows up at noon UTC on the next day.
