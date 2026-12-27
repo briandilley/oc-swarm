@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { readdirSync, readFileSync } from "node:fs"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type Server } from "node:http"
 import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, createServer } from "node:net"
@@ -7,6 +8,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const programs = new URL("../../target/debug/", import.meta.url).pathname
+/** Has the images of virtual machines, which all tests share. Sandboxes have links to
+ * them, so their host's folder is on the same disk. */
+const shared = new URL("../../target/qemu-test/", import.meta.url).pathname
+/** Whether virtual machines run the sandboxes, instead of containers. */
+export const onQemu = process.env.SWARM_TEST_BACKEND === "qemu"
 
 /** The real server and host worker. `./check` builds them and provides the database. */
 export class Swarm {
@@ -27,7 +33,8 @@ export class Swarm {
     const database = process.env.TEST_PAGES_DATABASE
     if (!database) throw new Error("run the tests with ./check, which starts PostgreSQL")
     const swarm = new Swarm()
-    swarm.folder = await mkdtemp(join(tmpdir(), "swarm-pages-"))
+    if (onQemu) await mkdir(join(shared, "qemu/images"), { recursive: true })
+    swarm.folder = await mkdtemp(join(onQemu ? shared : tmpdir(), "swarm-pages-"))
     const port = await freePort()
     swarm.url = `http://localhost:${port}`
     const key = join(swarm.folder, "encryption-key")
@@ -56,11 +63,44 @@ export class Swarm {
     env.SWARM_TEST_SERVICE = `model.test=127.0.0.1:${model},git.test=127.0.0.1:${git}`
     // Where to find Docker.
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
+    if (onQemu) {
+      // Now, so that the host has them from the start.
+      for (const image of ["alpine:3.20", "swarm-test-git"]) machineImage(image)
+      await mkdir(join(this.folder, "worker/qemu"), { recursive: true })
+      await symlink(join(shared, "qemu/images"), join(this.folder, "worker/qemu/images"))
+    }
     const joining = this.run("swarm-worker", ["join", this.url], env)
     joining.stdin?.end(`${code}\n`)
     const status = await new Promise((done) => joining.on("exit", done))
     if (status !== 0) throw new Error(`swarm-worker join failed with ${status}`)
     this.worker = { child: this.run("swarm-worker", ["run"], env), env }
+  }
+
+  /** Settings for sandboxes with the files of a container image. */
+  sandboxes(image: string, cpuMillis = 500, memoryMb = 192) {
+    return onQemu
+      ? { backend: "qemu", image: machineImage(image), cpuMillis, memoryMb }
+      : { backend: "docker", image, cpuMillis, memoryMb }
+  }
+
+  /** Has the next virtual machine stand still as it starts, like on a very busy host.
+   * Returns once it does. The function it returns lets it go on. */
+  async holdNextMachine() {
+    const known = new Set(processes().map(({ id }) => id))
+    const isNew = ({ id }: Process) => !known.has(id)
+    for (;;) {
+      // First the process that looks after it, which would wake it up again.
+      const keeper = processes().find((one) => isNew(one) && one.parent === this.worker?.child.pid && one.command.includes("run-vm"))
+      if (keeper) {
+        process.kill(keeper.id, "SIGSTOP")
+        const held = [keeper, ...processes().filter(({ parent }) => parent === keeper.id)]
+        for (const { id } of held) process.kill(id, "SIGSTOP")
+        return () => {
+          for (const { id } of held.reverse()) process.kill(id, "SIGCONT")
+        }
+      }
+      await new Promise((wake) => setTimeout(wake, 5))
+    }
   }
 
   /** Takes the host offline, as if someone pulled the plug. */
@@ -171,6 +211,29 @@ export class Swarm {
     if (left.length) execFileSync("docker", ["rm", "-f", ...left])
     await rm(this.folder, { recursive: true, force: true })
   }
+}
+
+/** The name of an image for virtual machines with the same files as one for containers. */
+function machineImage(image: string) {
+  const script = new URL("../../crates/server/tests/support/machine-image.sh", import.meta.url).pathname
+  return execFileSync(script, [image], { encoding: "utf8" }).trim()
+}
+
+type Process = { id: number; parent: number; command: string }
+
+/** What runs on this computer, which has to have Linux. */
+function processes(): Process[] {
+  return readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    try {
+      const status = readFileSync(`/proc/${name}/status`, "utf8")
+      const command = readFileSync(`/proc/${name}/cmdline`, "utf8").replaceAll("\0", " ")
+      return [{ id: Number(name), parent: Number(/^PPid:\t(\d+)/m.exec(status)?.[1]), command }]
+    } catch {
+      // It has just ended.
+      return []
+    }
+  })
 }
 
 function freePort() {

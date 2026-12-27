@@ -60,6 +60,8 @@ elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
 else
   cargo test -p swarm-worker --test backends --test qemu --locked -- --ignored
   cargo test -p swarm-server --test virtual_machines --locked -- --ignored
+  # Agents have to work the same way there, so these are the tests from above.
+  SWARM_TEST_BACKEND=qemu cargo test -p swarm-server --test sessions --locked -- --include-ignored
 fi
 
 docker exec "$postgres" createdb -U postgres pages
@@ -67,10 +69,17 @@ docker exec "$postgres" createdb -U postgres plugin
 (cd web && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/pages" npm test)
 # Runs a stock OpenCode of its own, apart from the one you use.
 (cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin" npm test)
+if [ -z "$no_machines" ]; then
+  docker exec "$postgres" createdb -U postgres starting
+  docker exec "$postgres" createdb -U postgres plugin_machines
+  export SWARM_TEST_BACKEND=qemu
+  (cd web && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/starting" npm test -- starting)
+  (cd plugin && TEST_PAGES_DATABASE="postgres://postgres:test@$TEST_POSTGRES/plugin_machines" npm test)
+fi
 
 if [ -n "$no_machines" ]; then
   echo
   echo "Everything that ran passed, but this is NOT a full check."
-  echo "SKIPPED: every test of virtual machines, because $no_machines."
+  echo "SKIPPED: every test of virtual machines, also with agents, because $no_machines."
   echo "Run ./check on Linux with QEMU and /dev/kvm before you change how they work."
 fi

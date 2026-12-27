@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { Swarm } from "../../web/tests/swarm.ts"
+import { onQemu, Swarm } from "../../web/tests/swarm.ts"
 import { inParts } from "../src/changes.ts"
 import { add, EMPTY, newest } from "../src/conversation.ts"
 import { machines, parseAddress, VERSION } from "../src/server.ts"
@@ -135,7 +135,7 @@ before(async () => {
   while (!(await alex("GET", `/hosts/${host}`)).online) await new Promise((wake) => setTimeout(wake, 100))
   const { machines } = await alex("GET", `/hosts/${host}`)
   machine = machines.find(({ name }: { name: string }) => name === "Linux containers").id
-  const sandboxes = { backend: "docker", image: "alpine:3.20", cpuMillis: 500, memoryMb: 128 }
+  const sandboxes = swarm.sandboxes("alpine:3.20")
   await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes })
   // Riley uses the same machine.
   const { id: other } = await alex("POST", "/people", { username: "riley" })
@@ -1382,6 +1382,37 @@ test("a model comes from the list, and a lost answer doesn't start two agents", 
   }
 })
 
+test("OpenCode says that a sandbox is still starting", { skip: !onQemu && "containers start at once" }, async () => {
+  const connection = await work()
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  const held = swarm.holdNextMachine()
+  const { id } = await alex("POST", "/sessions", {
+    machineId: machine,
+    aiConnectionId: connection,
+    model: "test-model",
+    text: "$ echo slow-start\nThere at last",
+  })
+  const goOn = await held
+  try {
+    await terminal.shows(/● Starting · Linux containers/)
+    await terminal.enter()
+    await terminal.shows(/\$ echo slow-start .*Getting the agent and its sandbox ready…/)
+    // Longer than anything else here needs, and it still says so.
+    await sleep(15_000)
+    assert.equal((await alex("GET", `/sessions/${id}`)).state, "starting")
+    await terminal.shows(/● Starting · Remote on Linux containers .*Getting the agent and its sandbox ready…/)
+    await terminal.capture("starting")
+  } finally {
+    goOn()
+  }
+  await terminal.shows(/The agent wants to run this .*echo slow-start/, 60_000)
+  await terminal.control("y")
+  await decide(terminal, "a")
+  await terminal.shows("There at last")
+  await terminal.close()
+})
+
 /** A repository on the laptop, as if Alex had cloned it. */
 async function cloneHere(name: string, address: string, branch = "main") {
   const here = join(laptop.home, name)
@@ -1400,7 +1431,7 @@ async function cloneHere(name: string, address: string, branch = "main") {
 test("a remote agent starts from the repository that Alex works in", async () => {
   const [{ id: host }] = await alex("GET", "/hosts")
   const change = (image: string, network: object) => {
-    const sandboxes = { backend: "docker", image, cpuMillis: 1000, memoryMb: 256 }
+    const sandboxes = swarm.sandboxes(image, 1000, 256)
     return alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network })
   }
   await change("swarm-test-git", { publicInternet: false, destinations: ["git.test"] })
