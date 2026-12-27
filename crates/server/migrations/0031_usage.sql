@@ -59,6 +59,14 @@ CREATE TABLE usage_counted (
 
 CREATE INDEX usage_counted_agent ON usage_counted (agent_id);
 
+-- What the daemon of a deleted session may still have to say, before it deletes its part.
+ALTER TABLE deleted_sessions
+    ADD COLUMN uncounted boolean NOT NULL DEFAULT false,
+    -- When the session began. Missing for those from before this.
+    ADD COLUMN began_at timestamptz,
+    -- Starts over when its host connects. After some minutes, it goes without being counted.
+    ADD COLUMN waits_since timestamptz NOT NULL DEFAULT now();
+
 -- Since when the agent waits for its owner's answer.
 ALTER TABLE sessions ADD COLUMN waiting_since timestamptz;
 UPDATE sessions s SET waiting_since = now() WHERE EXISTS (

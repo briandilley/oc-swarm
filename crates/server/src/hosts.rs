@@ -1152,6 +1152,14 @@ async fn admit_known(
     if hello.locked {
         stop_all_on(change, id, Because::Outage).await?;
     }
+    // Their daemons can only delete them from now on.
+    sqlx::query(
+        "UPDATE deleted_sessions SET waits_since = now()
+         WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)",
+    )
+    .bind(id)
+    .execute(&mut *change)
+    .await?;
     // Until the server has caught up, their daemons have to run, and no key is forgotten.
     sqlx::query(
         "UPDATE sessions SET behind = true WHERE id IN (

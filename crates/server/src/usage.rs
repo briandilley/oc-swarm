@@ -22,6 +22,8 @@ const MOST_LOGS_EVER: usize = 2000;
 const LONGEST_LOG: usize = 100;
 /// The rest of a session's models count as unknown.
 const MOST_MODELS: usize = 50;
+/// Of all sessions that someone deleted.
+const MOST_MODELS_OF_DELETED: usize = 500;
 const LONGEST_MODEL: usize = 200;
 /// Of one answer. Real ones are far below that.
 const MOST_TOKENS: i64 = 1_000_000_000;
@@ -124,8 +126,95 @@ pub async fn counted(pool: &PgPool, session: Uuid) -> sqlx::Result<Counted> {
     Ok(counted.into_iter().collect())
 }
 
+/// Adds up two rows of the same day.
+macro_rules! merge_used {
+    ($largest:literal) => {
+        concat!(
+            " ON CONFLICT (user_id, day, session_id, connection_id, provider, model) DO UPDATE SET
+             answers = least(u.answers + excluded.answers, ",
+            $largest,
+            "),
+             unfinished = least(u.unfinished + excluded.unfinished, ",
+            $largest,
+            "),
+             input = least(u.input + excluded.input, ",
+            $largest,
+            "),
+             output = least(u.output + excluded.output, ",
+            $largest,
+            "),
+             reasoning = least(u.reasoning + excluded.reasoning, ",
+            $largest,
+            "),
+             cache_read = least(u.cache_read + excluded.cache_read, ",
+            $largest,
+            "),
+             cache_write = least(u.cache_write + excluded.cache_write, ",
+            $largest,
+            "),
+             cost = CASE WHEN u.cost IS NULL THEN excluded.cost
+                 ELSE u.cost + coalesce(excluded.cost, 0) END,
+             unpriced = u.unpriced OR excluded.unpriced"
+        )
+    };
+}
+
+macro_rules! merge_activity {
+    () => {
+        " ON CONFLICT (user_id, day, session_id) DO UPDATE SET
+             worked = u.worked + excluded.worked, waited = u.waited + excluded.waited,
+             tools_ran = u.tools_ran + excluded.tools_ran,
+             tools_failed = u.tools_failed + excluded.tools_failed,
+             tools_refused = u.tools_refused + excluded.tools_refused"
+    };
+}
+
+/// Keeps the numbers of a session that is about to be deleted, without anything that points to
+/// it. Returns whether its daemon may have more to say.
+pub async fn keep(change: &mut PgConnection, session: Uuid) -> sqlx::Result<bool> {
+    end_wait(change, session).await?;
+    sqlx::query(concat!(
+        "WITH gone AS (DELETE FROM usage WHERE session_id = $1 RETURNING *)
+         INSERT INTO usage AS u (user_id, session_id, day, connection_id, provider, model,
+             answers, unfinished, input, output, reasoning, cache_read, cache_write, cost,
+             unpriced)
+         SELECT user_id, NULL, day, connection_id, provider, model, answers, unfinished, input,
+             output, reasoning, cache_read, cache_write, cost, unpriced FROM gone",
+        merge_used!("$2")
+    ))
+    .bind(session)
+    .bind(LARGEST)
+    .execute(&mut *change)
+    .await?;
+    sqlx::query(concat!(
+        "WITH gone AS (DELETE FROM usage_activity WHERE session_id = $1 RETURNING *)
+         INSERT INTO usage_activity AS u (user_id, session_id, day, worked, waited, tools_ran,
+             tools_failed, tools_refused)
+         SELECT user_id, NULL, day, worked, waited, tools_ran, tools_failed, tools_refused
+         FROM gone",
+        merge_activity!()
+    ))
+    .bind(session)
+    .execute(&mut *change)
+    .await?;
+    // An agent that was busy just now may have used what nobody told the server yet. The log of
+    // the session itself is always counted last.
+    sqlx::query_scalar(
+        "SELECT NOT lost AND (
+             a.reported = 'running' AND s.id IN (SELECT id FROM active_sessions)
+             OR coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
+                 > coalesce((SELECT number FROM usage_counted
+                     WHERE session_id = s.id AND log = 'ses_' || s.id), 0)) IS TRUE
+         FROM sessions s JOIN agents a ON a.id = agent_id WHERE s.id = $1",
+    )
+    .bind(session)
+    .fetch_optional(change)
+    .await
+    .map(|uncounted| uncounted.unwrap_or(false))
+}
+
 /// Adds a portion that a daemon sent after what was counted `before`. All of it or nothing, so
-/// that asking again can't count it twice.
+/// that asking again can't count it twice. What a deleted session used counts without it.
 pub async fn add(
     pool: &PgPool,
     owner: Uuid,
@@ -133,6 +222,7 @@ pub async fn add(
     session: Uuid,
     before: &Counted,
     portion: Portion,
+    deleted: bool,
 ) -> anyhow::Result<()> {
     let Portion {
         counted,
@@ -148,15 +238,20 @@ pub async fn add(
     }
     let mut change = pool.begin().await?;
     lock_owner(&mut change, owner).await?;
-    if !lock_session(&mut change, session).await? {
+    if !deleted && !lock_session(&mut change, session).await? {
         return Ok(());
     }
-    let since: Option<OffsetDateTime> =
-        sqlx::query_scalar("SELECT created_at FROM sessions WHERE id = $1 AND agent_id = $2")
-            .bind(session)
-            .bind(agent)
-            .fetch_optional(&mut *change)
-            .await?;
+    let since = if deleted {
+        "SELECT began_at FROM deleted_sessions WHERE id = $1 AND agent_id = $2
+             AND began_at IS NOT NULL FOR UPDATE"
+    } else {
+        "SELECT created_at FROM sessions WHERE id = $1 AND agent_id = $2"
+    };
+    let since: Option<OffsetDateTime> = sqlx::query_scalar(since)
+        .bind(session)
+        .bind(agent)
+        .fetch_optional(&mut *change)
+        .await?;
     let Some(since) = since else {
         return Ok(());
     };
@@ -169,8 +264,9 @@ pub async fn add(
     }
     // The clock of the host can be wrong.
     let period = (since, OffsetDateTime::now_utc().max(since));
-    add_used(&mut change, owner, agent, session, period, used).await?;
-    add_activity(&mut change, owner, session, period, &worked, &tools).await?;
+    let row = (!deleted).then_some(session);
+    add_used(&mut change, owner, agent, row, period, used).await?;
+    add_activity(&mut change, owner, row, period, &worked, &tools).await?;
     change.commit().await?;
     Ok(())
 }
@@ -232,7 +328,7 @@ async fn add_used(
     change: &mut PgConnection,
     owner: Uuid,
     agent: Uuid,
-    session: Uuid,
+    session: Option<Uuid>,
     period: Period,
     used: Vec<Used>,
 ) -> sqlx::Result<()> {
@@ -260,9 +356,16 @@ async fn add_used(
         .into_iter()
         .map(|(id, provider, _)| (id, provider))
         .collect();
+    let most_models = if session.is_some() {
+        MOST_MODELS
+    } else {
+        MOST_MODELS_OF_DELETED
+    };
     let models: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT model FROM usage WHERE session_id = $1 AND model IS NOT NULL",
+        "SELECT DISTINCT model FROM usage
+         WHERE user_id = $1 AND session_id IS NOT DISTINCT FROM $2 AND model IS NOT NULL",
     )
+    .bind(owner)
     .bind(session)
     .fetch_all(&mut *change)
     .await?;
@@ -273,7 +376,7 @@ async fn add_used(
             return None;
         }
         if !models.contains(name) {
-            if models.len() >= MOST_MODELS {
+            if models.len() >= most_models {
                 return None;
             }
             models.insert(name.to_owned());
@@ -312,7 +415,7 @@ async fn add_used(
         }
     }
     let [input, output, reasoning, cache_read, cache_write] = tokens;
-    sqlx::query(
+    sqlx::query(concat!(
         "INSERT INTO usage AS u (user_id, session_id, day, connection_id, provider, model,
              answers, unfinished, input, output, reasoning, cache_read, cache_write, cost,
              unpriced)
@@ -325,19 +428,9 @@ async fn add_used(
              $12::bigint[], $13::double precision[], $14::boolean[])
              AS new (at, connection, service, name, early, input, output, reasoning, cache_read,
                  cache_write, cost, unpriced)
-         GROUP BY day, connection, service, name ORDER BY day, connection, service, name
-         ON CONFLICT (user_id, day, session_id, connection_id, provider, model) DO UPDATE SET
-             answers = least(u.answers + excluded.answers, $15),
-             unfinished = least(u.unfinished + excluded.unfinished, $15),
-             input = least(u.input + excluded.input, $15),
-             output = least(u.output + excluded.output, $15),
-             reasoning = least(u.reasoning + excluded.reasoning, $15),
-             cache_read = least(u.cache_read + excluded.cache_read, $15),
-             cache_write = least(u.cache_write + excluded.cache_write, $15),
-             cost = CASE WHEN u.cost IS NULL THEN excluded.cost
-                 ELSE u.cost + coalesce(excluded.cost, 0) END,
-             unpriced = u.unpriced OR excluded.unpriced",
-    )
+         GROUP BY day, connection, service, name ORDER BY day, connection, service, name",
+        merge_used!("$15")
+    ))
     .bind(owner)
     .bind(session)
     .bind(times)
@@ -361,7 +454,7 @@ async fn add_used(
 async fn add_activity(
     change: &mut PgConnection,
     owner: Uuid,
-    session: Uuid,
+    session: Option<Uuid>,
     period: Period,
     worked: &[Worked],
     tools: &[Tool],
@@ -381,7 +474,7 @@ async fn add_activity(
             .map(|one| one.result == result)
             .collect::<Vec<_>>()
     };
-    sqlx::query(
+    sqlx::query(concat!(
         "INSERT INTO usage_activity AS u
              (user_id, session_id, day, worked, tools_ran, tools_failed, tools_refused)
          SELECT $1, $2, day, sum(worked)::bigint, sum(ran)::bigint, sum(failed)::bigint,
@@ -396,13 +489,9 @@ async fn add_activity(
              FROM installation, unnest($5::timestamptz[], $6::boolean[], $7::boolean[])
                  AS new (at, failed, refused)
          ) AS parts
-         GROUP BY day ORDER BY day
-         ON CONFLICT (user_id, day, session_id) DO UPDATE SET
-             worked = u.worked + excluded.worked,
-             tools_ran = u.tools_ran + excluded.tools_ran,
-             tools_failed = u.tools_failed + excluded.tools_failed,
-             tools_refused = u.tools_refused + excluded.tools_refused",
-    )
+         GROUP BY day ORDER BY day",
+        merge_activity!()
+    ))
     .bind(owner)
     .bind(session)
     .bind(from)
@@ -433,7 +522,11 @@ pub async fn wait(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> 
         .await?;
         return Ok(());
     }
-    sqlx::query(
+    end_wait(change, session).await
+}
+
+async fn end_wait(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> {
+    sqlx::query(concat!(
         "WITH waited AS (
              SELECT owner_id, waiting_since FROM sessions
              WHERE id = $1 AND waiting_since IS NOT NULL
@@ -442,9 +535,9 @@ pub async fn wait(change: &mut PgConnection, session: Uuid) -> sqlx::Result<()> 
          )
          INSERT INTO usage_activity AS u (user_id, session_id, day, waited)
          SELECT owner_id, $1, day, milliseconds
-         FROM waited, days_between(waiting_since, now()) ORDER BY day
-         ON CONFLICT (user_id, day, session_id) DO UPDATE SET waited = u.waited + excluded.waited",
-    )
+         FROM waited, days_between(waiting_since, now()) ORDER BY day",
+        merge_activity!()
+    ))
     .bind(session)
     .execute(change)
     .await?;

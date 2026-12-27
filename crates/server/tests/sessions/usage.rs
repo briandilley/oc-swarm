@@ -67,6 +67,20 @@ impl Asked {
     }
 }
 
+fn sum(models: &[Spent]) -> [i64; 5] {
+    let numbers = |one: &Spent| {
+        [
+            one.answers,
+            one.input,
+            one.output,
+            one.reasoning,
+            one.cached,
+        ]
+    };
+    let add = |sum: [i64; 5], one: [i64; 5]| std::array::from_fn(|n| sum[n] + one[n]);
+    models.iter().map(numbers).fold([0; 5], add)
+}
+
 impl Place {
     /// What the server counted for each model.
     async fn counted(&self) -> Vec<Spent> {
@@ -111,6 +125,22 @@ impl Place {
                 self.home.server.log()
             );
         }
+    }
+
+    /// The same without looking at the models.
+    async fn all_adds_up(&self) {
+        let matches = async {
+            while sum(&self.counted().await) != sum(&self.asked.spent()) {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let in_time = timeout(Duration::from_secs(30), matches).await.is_ok();
+        sleep(Duration::from_secs(1)).await;
+        let (counted, spent) = (self.counted().await, self.asked.spent());
+        assert!(
+            in_time && sum(&counted) == sum(&spent),
+            "counted {counted:#?}\ninstead of {spent:#?}"
+        );
     }
 
     async fn number(&self, what: &str) -> i64 {
@@ -304,25 +334,7 @@ async fn restarts_count_nothing_twice() {
     database.run("DELETE FROM usage_counted").await;
     place.home.restart_server().await;
     // Only the daemon that asked for the title knew which model that was.
-    let sum = |models: Vec<Spent>| {
-        let numbers = |one: &Spent| {
-            [
-                one.answers,
-                one.input,
-                one.output,
-                one.reasoning,
-                one.cached,
-            ]
-        };
-        let add = |sum: [i64; 5], one: [i64; 5]| std::array::from_fn(|n| sum[n] + one[n]);
-        models.iter().map(numbers).fold([0; 5], add)
-    };
-    let counted = async {
-        while sum(place.counted().await) != sum(place.asked.spent()) {
-            sleep(Duration::from_millis(100)).await;
-        }
-    };
-    timeout(Duration::from_secs(30), counted).await.unwrap();
+    place.all_adds_up().await;
     assert_eq!(place.counted().await.last().unwrap().model, "unknown");
     assert_eq!(place.unfinished().await, "2");
     // It wasn't there when the others ended either, so it only counts up to their last events.
@@ -463,4 +475,166 @@ async fn a_lying_daemon_harms_nobody() {
     place.prompt(&session, "say: Still |here").await;
     let last = turn(&place, &session, after).await;
     assert_eq!(of(&last, "text")[0]["text"], "Still here");
+}
+
+/// Has the server fail to count what sessions use, but not what deleted ones used.
+const ONLY_DELETED: &str = "
+    CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE 'only for deleted sessions'; END $$;
+    CREATE TRIGGER refuse BEFORE INSERT ON usage FOR EACH ROW
+        WHEN (NEW.session_id IS NOT NULL) EXECUTE FUNCTION refuse()";
+
+impl Place {
+    async fn delete(&self, session: &str) {
+        done(self.home.riley.delete(session).await).await;
+        let gone = self.home.riley.get(session).await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Checks that nothing about usage points to a session.
+    async fn nothing_points_to(&self, session: &str) {
+        let rows = format!(
+            "SELECT count(*)::text FROM (SELECT u::text AS row FROM usage u
+                 UNION ALL SELECT u::text FROM usage_activity u
+                 UNION ALL SELECT u::text FROM usage_counted u) AS all_rows
+             WHERE row LIKE '%{}%'",
+            id(session)
+        );
+        assert_eq!(self.home.database.text(&rows).await, "0");
+    }
+
+    async fn daemon_is_gone(&self) {
+        let gone = async {
+            while !self.daemon().await.is_empty() {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(40), gone).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_session_keeps_its_numbers() {
+    let mut place = Place::new().await;
+    let kept = place.start("say: Kept").await;
+    turn(&place, &kept, 0).await;
+
+    // One that works, and used something before.
+    let working = place.start("say: Hello").await;
+    let one = turn(&place, &working, 0).await;
+    place.all_is_counted().await;
+    place.asked.hold(true);
+    place.prompt(&working, "say: Half |an answer").await;
+    being_written(&place, &working, "Half ").await;
+    let worked = place.number("sum(worked)").await;
+    place.delete(&working).await;
+    place.host_deleted_all().await;
+    place.asked.hold(false);
+    place.all_is_counted().await;
+    assert_eq!(place.unfinished().await, "1");
+    assert!(place.number("sum(worked)").await > worked, "{one:?}");
+    place.nothing_points_to(&working).await;
+    assert_eq!(place.stored(id(&working)).await, 0);
+
+    // One that waits for its owner.
+    let waiting = place.start("shell: true").await;
+    asks(&place, &waiting, 0).await;
+    sleep(Duration::from_secs(2)).await;
+    place.delete(&waiting).await;
+    let waited = place.number("sum(waited)").await;
+    assert!((2000..10_000).contains(&waited), "{waited}");
+    place.host_deleted_all().await;
+    place.all_is_counted().await;
+
+    // Everything is still to count, and the host is offline.
+    place.home.database.run(ONLY_DELETED).await;
+    let new = "subagent: say: Helped\nsay: Done";
+    let offline = place.start(new).await;
+    turn(&place, &offline, 0).await;
+    place.home.kill_worker().await;
+    place.delete(&offline).await;
+    place.home.server.process.kill().await.unwrap();
+    place.home.start_server_again().await;
+    assert_ne!(sum(&place.counted().await), sum(&place.asked.spent()));
+    // The daemon starts again, and then doesn't know any more which model wrote the title.
+    place.home.start_worker_again().await;
+    place.host_deleted_all().await;
+    place.all_adds_up().await;
+    place.nothing_points_to(&offline).await;
+
+    // The last one takes the daemon with it, but only once all is counted.
+    let after = latest_entry(&place).await;
+    place.prompt(&kept, "say: Goodbye").await;
+    turn(&place, &kept, after).await;
+    place.delete(&kept).await;
+    place.daemon_is_gone().await;
+    place.all_adds_up().await;
+    assert_eq!(place.home.database.count("usage_counted").await, "0");
+    let rows = "SELECT bool_and(session_id IS NULL)::text FROM usage";
+    assert_eq!(place.home.database.text(rows).await, "true");
+}
+
+#[tokio::test]
+async fn counting_never_holds_up_a_deletion() {
+    let daemon = changed_daemon(LIAR);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let kept = place.start("say: Kept").await;
+    turn(&place, &kept, 0).await;
+    let start = async || {
+        let session = place.start("say: Hello").await;
+        turn(&place, &session, 0).await;
+        place.all_is_counted().await;
+        session
+    };
+    let be_honest = async || {
+        let forget = ["exec", &place.daemon().await, "rm", "/home/agent/lie"];
+        docker(&forget).await;
+    };
+
+    // The daemon says nonsense, or nothing at all.
+    for lie in ["return 'nonsense'", "return undefined"] {
+        let session = start().await;
+        let counted = place.counted().await;
+        place.lie(lie).await;
+        place.delete(&session).await;
+        place.host_deleted_all().await;
+        assert_eq!(place.stored(id(&session)).await, 0, "{lie}");
+        assert_eq!(place.counted().await, counted, "{lie}");
+        place.nothing_points_to(&session).await;
+        be_honest().await;
+    }
+
+    // It always has more to say, until its time is over.
+    let database = &place.home.database;
+    let session = start().await;
+    place.lie("return portion({ more: true })").await;
+    place.delete(&session).await;
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(database.count("deleted_sessions").await, "1");
+    let later = "UPDATE deleted_sessions SET waits_since = waits_since - interval '4 minutes'";
+    database.run(later).await;
+    place.host_deleted_all().await;
+    assert_eq!(place.stored(id(&session)).await, 0);
+    be_honest().await;
+
+    // The database can't take the numbers.
+    let session = start().await;
+    database.run("ALTER TABLE usage RENAME TO usage_away").await;
+    place.delete(&session).await;
+    place.host_deleted_all().await;
+    assert_eq!(place.stored(id(&session)).await, 0);
+    database.run("ALTER TABLE usage_away RENAME TO usage").await;
+    place.nothing_points_to(&session).await;
+
+    // Nothing answers any more. Then the daemon goes with all it has.
+    docker(&["pause", &place.daemon().await]).await;
+    place.delete(&kept).await;
+    sleep(Duration::from_secs(12)).await;
+    assert_eq!(database.count("deleted_sessions").await, "1");
+    let later = "UPDATE deleted_sessions SET waits_since = waits_since - interval '6 minutes'";
+    database.run(later).await;
+    place.daemon_is_gone().await;
+    assert_eq!(database.count("deleted_sessions").await, "0");
+    place.nothing_points_to(&kept).await;
 }

@@ -17,8 +17,8 @@ import type { Place } from "./ids"
 import { Interrupted } from "./interrupted"
 import type { Reply } from "./questions"
 import { sandboxes } from "./sandbox"
-import { type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
-import { type Counted, Usage } from "./usage"
+import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
+import { Usage } from "./usage"
 
 /** Everything else is refused, including tools that newer versions add. */
 const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
@@ -94,8 +94,7 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     await Effect.runPromise(sessions.remove(id, body as Remove))
     response.writeHead(204).end()
   } else if (kind === "sessions" && id && more === "usage") {
-    const { counted } = body as { counted: Counted }
-    send(response, 200, await Effect.runPromise(sessions.usage(id, counted)))
+    send(response, 200, await Effect.runPromise(sessions.usage(id, body as Count)))
   } else if (kind === "sessions" && id && more === "changes") {
     const changes = await sessions.changes(id, body as Place).catch((error) => {
       if (error instanceof Refused) return error

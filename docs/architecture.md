@@ -193,14 +193,17 @@ flowchart TB
 
 ## How a session is deleted
 
-1. The server deletes its copy at once and remembers that the daemon still has its part. If the
+1. The server deletes its copy at once and remembers that the daemon still has its part. What
+   the session used stays in the person's totals, without anything that points to it. If the
    session had a sandbox of its own, the worker deletes that. In a personal sandbox, the server
    remembers the folder instead.
 2. When the host is connected, the server starts the daemon if needed. Before the daemon
-   gets any keys, it stops the session's work and deletes it from OpenCode's database, with
+   gets any keys, it stops the session's work, says what that used since, and deletes it from OpenCode's database, with
    its subagents, long outputs, starting point, guidance and Claude Code's copies.
 3. The server forgets the session once the daemon confirms. If anything fails, it tries
-   again, also after a restart.
+   again, also after a restart. Only the numbers get no second chance: if the daemon can't say
+   them or the server can't save them, or if that takes 3 minutes, the session goes without. A
+   daemon that has nothing else to do and still didn't answer after 5 minutes goes as a whole.
 4. Then the server deletes the folder through the sandbox helper, as soon as the sandbox runs.
    Nothing of the session can write there any more.
 5. If the daemon has no other sessions and certainly no Claude login, the worker deletes the

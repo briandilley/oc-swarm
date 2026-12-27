@@ -5,7 +5,7 @@
 import type { ExperimentalSessionLogOutput } from "@opencode/client/effect/api"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import type { Model, OpenCode, Session } from "@opencode/sdk/effect"
-import { Effect, Stream } from "effect"
+import { Effect, Semaphore, Stream } from "effect"
 
 import { PROVIDER as CLAUDE } from "./claude"
 import { connectionOf } from "./connections"
@@ -71,6 +71,7 @@ const DECLINED = "The user declined this tool call"
 const STARTED = Date.now()
 
 export class Usage {
+  private readonly reading = Semaphore.makeUnsafe(1)
   private readonly cursors = new Map<string, Cursor>()
   /** The last event of each log, when this last looked. */
   private readonly ends = new Map<string, number>()
@@ -103,7 +104,11 @@ export class Usage {
     )
 
   /** Reads on after what the server counted, in a session and its subagents. */
-  read = (opencode: OpenCode.Interface, [root, ...subagents]: Session.ID[], counted: Counted) =>
+  read = (opencode: OpenCode.Interface, tree: Session.ID[], counted: Counted) =>
+    // Two at once would each get a part of what the other one counts.
+    this.reading.withPermit(this.readOn(opencode, tree, counted))
+
+  private readOn = (opencode: OpenCode.Interface, [root, ...subagents]: Session.ID[], counted: Counted) =>
     Effect.gen({ self: this }, function* () {
       const portion: Portion = { counted: {}, used: [], worked: [], tools: [], more: false }
       const until = Date.now() + LONGEST_READ

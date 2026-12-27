@@ -36,7 +36,8 @@ again, and it also works for sessions from before this.
   limited by them. The server checks that a daemon only counts for its own person's sessions, and
   limits how much it says at once, how often it is asked, and how many rows a session can fill.
 - Deleting a session adds its numbers to the person's totals, without anything that points to it.
-  Deleting a person deletes theirs. Counting never holds up a deletion.
+  Deleting a person deletes theirs. Before the daemon deletes its part, it says what it hadn't
+  yet. Counting never holds up a deletion: after a failure or a few minutes, the rest is lost.
 - Administrators see totals for each person by day, AI service and model. So they learn that
   someone works with agents, how much, and which AI services they use, which only that person knew
   before. This was decided on purpose. They never see sessions, how many there are, titles,

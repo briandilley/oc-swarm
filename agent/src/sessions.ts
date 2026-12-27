@@ -52,6 +52,12 @@ export type Remove = {
   folder: string | null
 }
 
+export type Count = {
+  counted: Counted
+  /** The session is about to be deleted, so its work has to end first. */
+  end: boolean
+}
+
 export type Line =
   | ({ session: string; n: number } & Entry)
   /** Texts that are still being written. Not kept. */
@@ -312,9 +318,13 @@ export class Sessions {
   changes = (id: string, place: Place): Promise<Changes> => this.starts.changes(id, place)
 
   /** What a session and its subagents used, after what the server has counted. */
-  usage = (id: string, counted: Counted): Effect.Effect<Portion, unknown> =>
+  usage = (id: string, { counted, end }: Count): Effect.Effect<Portion, unknown> =>
     Effect.gen({ self: this }, function* () {
       const root = sessionID(id)
+      if (end) {
+        this.removed.add(id)
+        if (yield* this.find(root)) yield* this.alone(id, this.end(root))
+      }
       const tree = (yield* this.find(root)) ? yield* this.tree(root) : []
       return yield* this.used.read(this.opencode, tree, counted)
     })

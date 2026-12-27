@@ -55,6 +55,13 @@ const LONGEST_COUNT_PAUSE: Duration = Duration::from_secs(5);
 const FIRST_RETRY: Duration = Duration::from_secs(5);
 const SLOWEST_RETRY: Duration = Duration::from_secs(5 * 60);
 
+/// For the rest that a deleted session used, before the next one gets its turn.
+const LONGEST_COUNT_OF_DELETED: Duration = Duration::from_secs(10);
+/// Once a host is connected, its deleted sessions wait no longer than this to be counted.
+const MINUTES_TO_COUNT: i32 = 3;
+/// And after this, a daemon that has nothing else to do goes, even if it never answered.
+const MINUTES_TO_DELETE: i32 = 5;
+
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
 
@@ -164,6 +171,16 @@ struct Stopping {
     prompts: Vec<String>,
     /// The number of the last entry that the server has.
     last: i64,
+}
+
+/// A session that its owner deleted, but not its daemon yet.
+#[derive(sqlx::FromRow)]
+struct Deleted {
+    id: Uuid,
+    sandbox_id: Option<Uuid>,
+    folder: Option<String>,
+    /// Whether to count first what it used.
+    counts: bool,
 }
 
 /// The connections a daemon needs, and the models used with each.
@@ -292,6 +309,27 @@ impl Agents {
         Ok(Ok(serde_json::from_slice(&body)?))
     }
 
+    /// Deletes daemons of a connected host that only have deleted sessions, but can't count or
+    /// delete those. Nothing of a session may stay because of its numbers.
+    pub async fn give_up(&self, host: Uuid) -> sqlx::Result<()> {
+        let late = "SELECT DISTINCT agent_id FROM deleted_sessions JOIN agents a ON a.id = agent_id
+             WHERE host_id = $1 AND uncounted AND waits_since < now() - make_interval(mins => $2)";
+        let late = sqlx::query_scalar(late).bind(host).bind(MINUTES_TO_DELETE);
+        let late: Vec<Uuid> = late.fetch_all(&self.0.pool).await?;
+        for agent in late {
+            let mut change = self.0.pool.begin().await?;
+            lock_host(&mut change, host).await?;
+            sqlx::query("UPDATE deleted_sessions SET uncounted = false WHERE agent_id = $1")
+                .bind(agent)
+                .execute(&mut *change)
+                .await?;
+            let gone = delete_unneeded(&mut change, agent).await?;
+            change.commit().await?;
+            tracing::warn!(%agent, gone, "an agent daemon didn't say in time what deleted sessions used");
+        }
+        Ok(())
+    }
+
     /// Connects to every daemon that runs on a host, and delivers what waits for it. Also
     /// deletes what their sessions left there.
     pub async fn look(&self, host: Uuid) -> sqlx::Result<()> {
@@ -326,11 +364,11 @@ impl Inner {
     /// Ends when the connection does. The next look connects again.
     async fn follow(&self, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
         // Before it has any keys, so that nothing goes on in a deleted session.
-        self.delete(agent).await;
+        self.delete(agent, true).await;
         let deleting = async {
             loop {
                 sleep(DELIVER_EVERY).await;
-                self.delete(agent).await;
+                self.delete(agent, false).await;
             }
         };
         tokio::select! {
@@ -361,7 +399,7 @@ impl Inner {
                 continue;
             }
             let began = Instant::now();
-            match self.count_one(agent, session).await {
+            match self.count_one(agent, session, None).await {
                 Ok(more) => {
                     failed.remove(&session);
                     if more {
@@ -385,11 +423,17 @@ impl Inner {
         }
     }
 
-    /// Returns whether there is more.
-    async fn count_one(&self, agent: &Agent, session: Uuid) -> anyhow::Result<bool> {
+    /// Returns whether there is more. If the session is `deleted`, that says whether its work
+    /// still has to end first.
+    async fn count_one(
+        &self,
+        agent: &Agent,
+        session: Uuid,
+        deleted: Option<bool>,
+    ) -> anyhow::Result<bool> {
         let before = usage::counted(&self.pool, session).await?;
         let path = format!("sessions/{session}/usage");
-        let body = json!({ "counted": before });
+        let body = json!({ "counted": before, "end": deleted.unwrap_or(false) });
         let answer = self.ask(agent, &path, &body).await?;
         if !answer.status().is_success() {
             bail!("it answered with {}", answer.status());
@@ -404,6 +448,7 @@ impl Inner {
             session,
             &before,
             portion,
+            deleted.is_some(),
         )
         .await?;
         Ok(more)
@@ -457,19 +502,39 @@ impl Inner {
     }
 
     /// Has a daemon delete its part of sessions that are gone here. Those that fail stay
-    /// for the next time.
-    async fn delete(&self, agent: &Agent) {
-        let deleted = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<String>)>(
-            "SELECT id, sandbox_id, folder FROM deleted_sessions WHERE agent_id = $1",
-        );
-        let deleted = deleted.bind(agent.id).fetch_all(&self.pool).await;
+    /// for the next time, and so do those that still have a lot to count. At `first`, everything
+    /// else waits for this.
+    async fn delete(&self, agent: &Agent, first: bool) {
+        let deleted: Vec<Deleted> = sqlx::query_as(
+            "SELECT id, sandbox_id, folder,
+                 uncounted AND waits_since > now() - make_interval(mins => $2) AS counts
+             FROM deleted_sessions WHERE agent_id = $1 ORDER BY waits_since, id",
+        )
+        .bind(agent.id)
+        .bind(MINUTES_TO_COUNT)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
         let mut done = false;
-        for (session, sandbox, folder) in deleted.unwrap_or_default() {
-            match self.delete_one(agent, session, sandbox, folder).await {
+        let mut can_count = true;
+        for session in deleted {
+            if session.counts && can_count {
+                match self.count_deleted(agent, session.id, first).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        // The others would only wait for the same problem.
+                        can_count = false;
+                        let error = format!("{error:#}");
+                        tracing::warn!(session = %session.id, error, "can't count what a deleted session used, deleting it without");
+                    }
+                }
+            }
+            match self.delete_one(agent, &session).await {
                 Ok(()) => done = true,
                 Err(error) => {
                     let error = format!("{error:#}");
-                    tracing::warn!(%session, error, "can't delete a session on its host yet");
+                    tracing::warn!(session = %session.id, error, "can't delete a session on its host yet");
                 }
             }
         }
@@ -482,15 +547,28 @@ impl Inner {
         }
     }
 
-    async fn delete_one(
+    /// Ends the work of a deleted session and counts what it used. Returns whether that is all.
+    async fn count_deleted(
         &self,
         agent: &Agent,
         session: Uuid,
-        sandbox: Option<Uuid>,
-        folder: Option<String>,
-    ) -> anyhow::Result<()> {
-        let path = format!("sessions/{session}/remove");
-        let body = json!({ "sandbox": sandbox, "folder": folder });
+        first: bool,
+    ) -> anyhow::Result<bool> {
+        let began = Instant::now();
+        let mut end = true;
+        while self.count_one(agent, session, Some(end)).await? {
+            if first || began.elapsed() > LONGEST_COUNT_OF_DELETED {
+                return Ok(false);
+            }
+            end = false;
+            sleep(COUNT_EVERY).await;
+        }
+        Ok(true)
+    }
+
+    async fn delete_one(&self, agent: &Agent, session: &Deleted) -> anyhow::Result<()> {
+        let path = format!("sessions/{}/remove", session.id);
+        let body = json!({ "sandbox": session.sandbox_id, "folder": session.folder });
         let status = self.ask(agent, &path, &body).await?.status();
         if !status.is_success() {
             bail!("it answered with {status}");
@@ -498,10 +576,15 @@ impl Inner {
         let mut change = self.pool.begin().await?;
         // Nobody starts a session with this daemon in the meantime.
         lock_host(&mut change, agent.host_id).await?;
-        sqlx::query("DELETE FROM deleted_sessions WHERE id = $1")
-            .bind(session)
-            .execute(&mut *change)
-            .await?;
+        for forget in [
+            "DELETE FROM deleted_sessions WHERE id = $1",
+            "DELETE FROM usage_counted WHERE session_id = $1",
+        ] {
+            sqlx::query(forget)
+                .bind(session.id)
+                .execute(&mut *change)
+                .await?;
+        }
         delete_unneeded(&mut change, agent.id).await?;
         change.commit().await?;
         Ok(())
@@ -983,6 +1066,7 @@ pub async fn delete_unneeded(change: &mut PgConnection, agent: Uuid) -> sqlx::Re
     let deleted = sqlx::query(
         "DELETE FROM agents WHERE id = $1
              AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = $1)
+             AND NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE agent_id = $1 AND uncounted)
              -- One in a sandbox that goes on may still have commands there to end.
              AND NOT EXISTS (
                  SELECT 1 FROM deleted_sessions d JOIN sandboxes b ON b.id = sandbox_id

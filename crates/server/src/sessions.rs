@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use futures_util::{Stream, stream::unfold};
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use swarm_protocol::capacity::Need;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -619,26 +619,50 @@ impl Sessions {
         .bind(id)
         .execute(&mut *change)
         .await?;
-        let deleted: Option<(Option<Uuid>, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        let own = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND owner_id = $2 FOR UPDATE")
+            .bind(id)
+            .bind(by.user_id)
+            .fetch_optional(&mut *change)
+            .await?;
+        if own.is_none() {
+            return Ok(false);
+        }
+        // Whatever is wrong with the numbers, the session goes.
+        let mut keeping = change.begin().await?;
+        let uncounted = match usage::keep(&mut keeping, id).await {
+            Ok(uncounted) => {
+                keeping.commit().await?;
+                uncounted
+            }
+            Err(error) => {
+                tracing::warn!(session = %id, %error, "can't keep what a deleted session used");
+                keeping.rollback().await?;
+                false
+            }
+        };
+        type Deleted = (Option<Uuid>, Option<Uuid>, Option<String>, OffsetDateTime);
+        let deleted: Option<Deleted> = sqlx::query_as(
             "DELETE FROM sessions WHERE id = $1 AND owner_id = $2
-             RETURNING agent_id, sandbox_id, folder",
+             RETURNING agent_id, sandbox_id, folder, created_at",
         )
         .bind(id)
         .bind(by.user_id)
         .fetch_optional(&mut *change)
         .await?;
-        let Some((agent, sandbox, folder)) = deleted else {
+        let Some((agent, sandbox, folder, began)) = deleted else {
             return Ok(false);
         };
         if let Some(agent) = agent {
             sqlx::query(
-                "INSERT INTO deleted_sessions (id, agent_id, sandbox_id, folder)
-                 VALUES ($1, $2, $3, $4)",
+                "INSERT INTO deleted_sessions (id, agent_id, sandbox_id, folder, began_at, uncounted)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
             )
             .bind(id)
             .bind(agent)
             .bind(sandbox)
             .bind(&folder)
+            .bind(began)
+            .bind(uncounted)
             .execute(&mut *change)
             .await?;
             // Then its host deletes what it has of all of them.
