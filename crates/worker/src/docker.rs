@@ -26,7 +26,10 @@ use bollard::{
     },
 };
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
-use tokio::{sync::OnceCell, time::timeout};
+use tokio::{
+    sync::OnceCell,
+    time::{Instant, sleep, timeout},
+};
 use tokio_util::io::StreamReader;
 
 use crate::{
@@ -48,6 +51,9 @@ const HELPER: &str = "/.swarm/helper";
 const MOST_PROCESSES: i64 = 2048;
 const STOP_SECONDS: i32 = 5;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+/// Docker finishes what it was asked for, even if the request was dropped.
+const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(10);
+const LEFTOVER_PAUSE: Duration = Duration::from_millis(100);
 /// Without any progress.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -325,10 +331,25 @@ impl Backend for Docker {
             ..Default::default()
         };
         let api = self.api().await?;
-        let created = api
-            .create_container(Some(options), container)
-            .await
-            .map_err(explain)?;
+        let give_up = Instant::now() + LEFTOVER_TIMEOUT;
+        let created = loop {
+            let created = api.create_container(Some(options.clone()), container.clone());
+            match created.await {
+                // An earlier try was canceled, and its container only appeared now.
+                Err(error) if is_conflict(&error) && Instant::now() < give_up => {
+                    let all = self.list().await?;
+                    match all.iter().find(|found| found.id == sandbox.id) {
+                        Some(found) if found.condition == Condition::Incomplete => {
+                            self.delete(&sandbox.id).await?;
+                        }
+                        // It has files in it.
+                        Some(_) => return Err(explain(error)),
+                        None => sleep(LEFTOVER_PAUSE).await,
+                    }
+                }
+                created => break created.map_err(explain)?,
+            }
+        };
         self.fill(&created.id, true).await?;
         api.start_container(&created.id, None)
             .await
@@ -362,12 +383,20 @@ impl Backend for Docker {
             ..Default::default()
         };
         let api = self.api().await?;
-        match api.remove_container(&container, Some(options)).await {
-            Ok(())
-            | Err(Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => Ok(()),
-            Err(error) => Err(explain(error)),
+        let give_up = Instant::now() + LEFTOVER_TIMEOUT;
+        loop {
+            let removed = api.remove_container(&container, Some(options.clone()));
+            match removed.await {
+                Ok(())
+                | Err(Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => return Ok(()),
+                // It is being removed already.
+                Err(error) if is_conflict(&error) && Instant::now() < give_up => {
+                    sleep(LEFTOVER_PAUSE).await;
+                }
+                Err(error) => return Err(explain(error)),
+            }
         }
     }
 
@@ -429,6 +458,16 @@ impl Backend for Docker {
         };
         Ok(containers.into_iter().filter_map(size).collect())
     }
+}
+
+fn is_conflict(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::DockerResponseServerError {
+            status_code: 409,
+            ..
+        }
+    )
 }
 
 fn sandbox_id(container: &ContainerSummary) -> Option<String> {

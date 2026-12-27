@@ -102,6 +102,10 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        // A failed test says what its worker was doing.
+        if std::thread::panicking() {
+            eprintln!("The worker's log:\n{}", self.worker_files.log.text());
+        }
         // Stopped first, or it would make them again.
         let _ = self.worker.start_kill();
         let list = format!("docker ps -aq --filter label=swarm.host={}", id(&self.host));

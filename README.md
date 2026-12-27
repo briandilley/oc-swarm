@@ -87,8 +87,9 @@ sudo ./target/release/swarm-worker prepare-image
 ```
 
 On an ARM computer, install `qemu-system-arm` instead of `qemu-system-x86`. The second
-command downloads Alpine Linux, checks it, and makes an image of about 30 MB. Then choose QEMU and the
-image on the machine's settings page. If something is missing, the page says what to do.
+command downloads Alpine Linux, checks it, and makes an image of about 30 MB. Then choose
+QEMU and the image on the machine's settings page. If something is missing, the page says
+what to do.
 
 You can run the worker without root if its user is in the `kvm` group. Use the same
 user for every command.

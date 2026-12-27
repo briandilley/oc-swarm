@@ -189,8 +189,14 @@ async fn docker_replaces_a_half_made_sandbox() {
         condition(backend, &sandbox.id).await,
         Some(Condition::Incomplete)
     );
-    backend.delete(&sandbox.id).await.unwrap();
+    // It may only appear after the worker looked, because Docker finishes canceled requests.
     backend.create(&sandbox).await.unwrap();
+    assert_eq!(
+        condition(backend, &sandbox.id).await,
+        Some(Condition::Running)
+    );
+    // This one may have files in it.
+    assert!(backend.create(&sandbox).await.is_err());
     assert_eq!(
         condition(backend, &sandbox.id).await,
         Some(Condition::Running)
