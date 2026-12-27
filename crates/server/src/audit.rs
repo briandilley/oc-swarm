@@ -115,6 +115,25 @@ impl<'a> Entry<'a> {
         Self { detail, ..self }
     }
 
+    /// For events that strangers can cause. Skips it if the same thing was
+    /// recorded in the last ten minutes, so they can't fill the log.
+    pub async fn record_occasionally(self, pool: &PgPool) -> sqlx::Result<()> {
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM audit_events
+                 WHERE action = $1 AND subject IS NOT DISTINCT FROM $2 AND detail = $3
+                     AND at > now() - interval '10 minutes')",
+        )
+        .bind(self.action.key())
+        .bind(self.subject)
+        .bind(self.detail)
+        .fetch_one(pool)
+        .await?;
+        if recorded {
+            return Ok(());
+        }
+        self.record(pool).await
+    }
+
     /// Pass the transaction that makes the change, so neither happens alone.
     pub async fn record(self, executor: impl PgExecutor<'_>) -> sqlx::Result<()> {
         sqlx::query(
@@ -127,6 +146,15 @@ impl<'a> Entry<'a> {
         .execute(executor)
         .await?;
         Ok(())
+    }
+}
+
+/// Says what else a removal took away, or nothing if there wasn't anything.
+pub fn listed(what: &str, names: &[String]) -> String {
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("{what}: {}", names.join(", "))
     }
 }
 

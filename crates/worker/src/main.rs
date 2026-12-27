@@ -5,6 +5,7 @@ mod state;
 use std::{
     io::{IsTerminal, stderr, stdin},
     path::PathBuf,
+    thread,
     time::Duration,
 };
 
@@ -16,6 +17,7 @@ use state::{Joining, State};
 use swarm_protocol::address;
 use tokio::{
     signal::unix::{SignalKind, signal},
+    sync::oneshot,
     time::sleep,
 };
 use url::Url;
@@ -64,7 +66,11 @@ async fn main() -> anyhow::Result<()> {
     let work = async {
         match settings.command {
             Command::Join { server, ca_file } => join(settings.state_dir, server, ca_file).await,
-            Command::Run => run(State::load(&settings.state_dir)?).await,
+            Command::Run => {
+                let state = State::load(&settings.state_dir)?;
+                let _only = state::claim(&settings.state_dir)?;
+                run(state).await
+            }
         }
     };
     let mut terminate = signal(SignalKind::terminate())?;
@@ -82,8 +88,7 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
     if stdin().is_terminal() {
         eprint!("Code from the server's web settings: ");
     }
-    let mut code = String::new();
-    stdin().read_line(&mut code)?;
+    let code = read_line().await?;
     let code = code.trim();
     if code.is_empty() {
         bail!("enter the code from the host's page in web settings");
@@ -100,6 +105,16 @@ async fn join(folder: PathBuf, server: Url, ca_file: Option<PathBuf>) -> anyhow:
         }
         Err(Failure::Lost(error)) => Err(error).context("can't reach the server"),
     }
+}
+
+/// Waits on a thread of its own, so that Ctrl-C still works.
+async fn read_line() -> anyhow::Result<String> {
+    let (sender, line) = oneshot::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = sender.send(stdin().read_line(&mut line).map(|_| line));
+    });
+    Ok(line.await??)
 }
 
 async fn run(state: State) -> anyhow::Result<()> {

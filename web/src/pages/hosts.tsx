@@ -40,10 +40,10 @@ function HostStatus({ host }: { host: Host }) {
         Revoked
       </Badge>
     )
-  if (!host.online && host.outdated)
+  if (!host.online && host.needsUpdate)
     return (
       <Badge variant="light" color="yellow">
-        Needs an update
+        {host.needsUpdate === "worker" ? "Worker needs an update" : "Server needs an update"}
       </Badge>
     )
   if (!host.joined)
@@ -170,7 +170,6 @@ function HostDetails({ host }: { host: HostWithMachines }) {
         ],
       }),
   })
-  const stopsAt = host.lastSeenAt && new Date(Date.parse(host.lastSeenAt) + host.outageLimitSeconds * 1000)
 
   return (
     <Page
@@ -194,10 +193,10 @@ function HostDetails({ host }: { host: HostWithMachines }) {
                 ["Worker version", host.workerVersion],
               ] as [string, string][])
             : []),
-          ...(host.joined && !host.online && host.lastSeenAt && stopsAt
+          ...(!host.online && host.lastSeenAt && host.mayWorkUntil
             ? ([
                 ["Last seen", <When at={host.lastSeenAt} />],
-                ["Work stopped by", <When at={stopsAt} />],
+                ["Work stopped by", <When at={host.mayWorkUntil} />],
               ] as [string, React.ReactNode][])
             : []),
         ]}

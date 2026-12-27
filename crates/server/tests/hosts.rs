@@ -28,6 +28,8 @@ async fn host_joins_with_a_code_and_shows_its_status() {
     database
         .run("UPDATE host_codes SET expires_at = expires_at - interval '1 hour'")
         .await;
+    let output = TestHost::new().join(&server.url, &expired, &[]).await;
+    assert!(text(&output).contains("wrong, used or expired"));
     let replaced = create_code(&alex, &page).await;
     let code = create_code(&alex, &page).await;
     let host = TestHost::new();
@@ -67,13 +69,11 @@ async fn host_joins_with_a_code_and_shows_its_status() {
     let expected = [
         ["alex", "Added a host", "Home server", ""],
         ["alex", "Created a code for a host", "Home server", ""],
+        // Repeated within a few minutes, so recorded once.
+        ["", "Host refused", "", refused],
         ["alex", "Created a code for a host", "Home server", ""],
         ["alex", "Created a code for a host", "Home server", ""],
-        ["", "Host refused", "", refused],
-        ["", "Host refused", "", refused],
-        ["", "Host refused", "", refused],
         ["", "Host joined", "Home server", ""],
-        ["", "Host refused", "", refused],
     ];
     assert_eq!(hosts, expected.iter().collect::<Vec<_>>());
     assert!(!alex.json("/audit").await.to_string().contains(&code));
@@ -152,6 +152,65 @@ async fn impostors_are_refused() {
 }
 
 #[tokio::test]
+async fn strangers_cannot_stall_the_server_or_fill_the_audit_log() {
+    let (_database, server, alex) = set_up().await;
+    let key = SigningKey::from_bytes(&[3; 32]);
+    let mut workers = Vec::new();
+    for _ in 0..40 {
+        let worker = FakeWorker::connect(&server).await;
+        let hello = worker.hello(&key, "");
+        workers.push((worker, hello));
+    }
+    let started = Instant::now();
+    let mut answers = tokio::task::JoinSet::new();
+    for (mut worker, hello) in workers {
+        answers.spawn(async move { worker.introduce(hello).await });
+    }
+    let answers = answers.join_all().await;
+    assert!(
+        answers
+            .iter()
+            .all(|answer| *answer == Err(Reason::UnknownHost))
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // Some may be recorded at the same moment, but a second wave adds nothing.
+    let recorded = audit(&alex).await.len();
+    for _ in 0..5 {
+        let mut worker = FakeWorker::connect(&server).await;
+        let hello = worker.hello(&key, "");
+        assert_eq!(worker.introduce(hello).await, Err(Reason::UnknownHost));
+    }
+    assert_eq!(audit(&alex).await.len(), recorded);
+}
+
+#[tokio::test]
+async fn joining_can_be_interrupted_and_only_one_worker_runs() {
+    let (_database, server, alex) = set_up().await;
+    let host = TestHost::new();
+    let mut waiting = host
+        .command()
+        .args(["join", &server.url])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Held open, as if someone hadn't typed the code yet.
+    let _input = waiting.stdin.take();
+    // It saves a new identity just before asking.
+    while !host.state.path().join("worker/joining/key").exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    signal(&waiting, "-INT").await;
+    let exit = tokio::time::timeout(Duration::from_secs(3), waiting.wait()).await;
+    let exit = exit.expect("still waiting").unwrap();
+    assert!(exit.success(), "{exit}");
+
+    let (_page, host, _worker) = running_host(&server, &alex, "Tower").await;
+    let second = host.command().arg("run").output().await.unwrap();
+    assert!(text(&second).contains("already running"));
+}
+
+#[tokio::test]
 async fn incompatible_versions_are_explained() {
     let (_database, server, alex) = set_up().await;
     let page = add_host(&alex, "Old laptop").await;
@@ -176,7 +235,15 @@ async fn incompatible_versions_are_explained() {
     hello.protocol_version = 2;
     let answer = worker.introduce(hello).await;
     assert_eq!(answer, Err(Reason::ProtocolVersion));
-    alex.wait_for(&page, |host| host["outdated"] == true).await;
+    alex.wait_for(&page, |host| host["needsUpdate"] == "server")
+        .await;
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&key, "");
+    hello.protocol_version = 0;
+    let answer = worker.introduce(hello).await;
+    assert_eq!(answer, Err(Reason::ProtocolVersion));
+    alex.wait_for(&page, |host| host["needsUpdate"] == "worker")
+        .await;
 }
 
 #[tokio::test]
@@ -308,7 +375,7 @@ async fn hosts_and_machines_are_managed_in_web_settings() {
             "alex",
             "Removed a host",
             "Basement",
-            "And its machines: Linux containers",
+            "Its machines: Linux containers",
         ],
     ];
     assert_eq!(events[2..], expected);

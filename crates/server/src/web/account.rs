@@ -151,7 +151,7 @@ async fn sign_in(
                 .await?
         }
         None => {
-            identity.record_failure("").await?;
+            identity.record_failure("", false).await?;
             Attempt::Wrong
         }
     };

@@ -122,21 +122,30 @@ impl Identity {
     ) -> anyhow::Result<Option<Token>> {
         let password_hash = password.hash().await?;
         let mut change = self.pool.begin().await?;
+        // Every change holds the person's row first, so that none wait for each other.
         let user: Option<(Uuid, String)> = sqlx::query_as(
-            "WITH used AS (
-                 DELETE FROM setup_links WHERE token_hash = $1 AND expires_at > now()
-                 RETURNING user_id
-             )
-             UPDATE users SET password_hash = $2 FROM used WHERE id = used.user_id
-             RETURNING id, username",
+            "SELECT u.id, username FROM users u JOIN setup_links l ON l.user_id = u.id
+             WHERE token_hash = $1 FOR UPDATE OF u",
         )
         .bind(link.hash())
-        .bind(password_hash)
         .fetch_optional(&mut *change)
         .await?;
         let Some((id, username)) = user else {
             return Ok(None);
         };
+        let used =
+            sqlx::query("DELETE FROM setup_links WHERE token_hash = $1 AND expires_at > now()")
+                .bind(link.hash())
+                .execute(&mut *change)
+                .await?;
+        if used.rows_affected() == 0 {
+            return Ok(None);
+        }
+        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+            .bind(id)
+            .bind(password_hash)
+            .execute(&mut *change)
+            .await?;
         sqlx::query("DELETE FROM sign_ins WHERE user_id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -202,7 +211,7 @@ impl Identity {
         user_agent: &str,
     ) -> anyhow::Result<Attempt> {
         if !self.may_attempt(username).await? {
-            self.record_failure(username).await?;
+            self.record_failure(username, true).await?;
             return Ok(Attempt::TooManyAttempts);
         }
         let user: Option<(Uuid, Option<String>)> =
@@ -211,13 +220,23 @@ impl Identity {
                 .fetch_optional(&self.pool)
                 .await?;
         let (user_id, password_hash) = user.unzip();
-        let matches = password.matches(password_hash.flatten()).await?;
+        let password_hash = password_hash.flatten();
+        let matches = password.matches(password_hash.clone()).await?;
 
         let Some(user_id) = user_id.filter(|_| matches) else {
-            self.record_failure(username).await?;
+            self.record_failure(username, false).await?;
             return Ok(Attempt::Wrong);
         };
         let mut change = self.pool.begin().await?;
+        // A new password ends all sign-ins, so the old one can't start another.
+        let current: Option<Option<String>> =
+            sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 FOR SHARE")
+                .bind(user_id)
+                .fetch_optional(&mut *change)
+                .await?;
+        if current.flatten() != password_hash {
+            return Ok(Attempt::Wrong);
+        }
         sqlx::query("DELETE FROM sign_in_attempts WHERE username = $1")
             .bind(username)
             .execute(&mut *change)
@@ -228,15 +247,25 @@ impl Identity {
     }
 
     /// An unknown username may be a mistyped password, so it is left out.
-    pub async fn record_failure(&self, username: &str) -> sqlx::Result<()> {
+    pub async fn record_failure(&self, username: &str, had_to_wait: bool) -> sqlx::Result<()> {
         let known: Option<String> =
             sqlx::query_scalar("SELECT username FROM users WHERE username = $1")
                 .bind(username)
                 .fetch_optional(&self.pool)
                 .await?;
         let entry = Entry::new(Action::SignInFailed);
-        let entry = known.as_deref().map_or(entry, |name| entry.about(name));
-        entry.record(&self.pool).await
+        match known {
+            // Checking a password is slow, and there are only so many tries.
+            Some(name) if !had_to_wait => entry.about(&name).record(&self.pool).await,
+            Some(name) => {
+                let entry = entry.about(&name).detail("Too many attempts");
+                entry.record_occasionally(&self.pool).await
+            }
+            None => {
+                let entry = entry.detail("Unknown username");
+                entry.record_occasionally(&self.pool).await
+            }
+        }
     }
 
     /// Counts an attempt before checking it, so simultaneous guesses can't slip

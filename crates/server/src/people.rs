@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    audit::{Action, Entry},
+    audit::{Action, Entry, listed},
     hosts::Saved,
     identity::{SignedIn, lock_administrators},
     name::{Name, name_taken},
@@ -188,9 +188,23 @@ impl People {
     pub async fn remove(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Changed> {
         let mut change = self.pool.begin().await?;
         lock_administrators(&mut change).await?;
-        let Some((username, _)) = lock_person(&mut change, id).await? else {
+        let Some((username, administrator)) = lock_person(&mut change, id).await? else {
             return Ok(Changed::Missing);
         };
+        let groups = names(
+            &mut change,
+            "SELECT name FROM groups JOIN group_members ON group_id = id
+             WHERE user_id = $1 ORDER BY lower(name)",
+            id,
+        )
+        .await?;
+        let machines = names(
+            &mut change,
+            "SELECT name FROM machines JOIN runner_grants ON machine_id = id
+             WHERE user_id = $1 ORDER BY lower(name)",
+            id,
+        )
+        .await?;
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -198,9 +212,15 @@ impl People {
         if !has_administrator(&mut change).await? {
             return Ok(Changed::LastAdministrator);
         }
+        let role = if administrator { "Administrator" } else { "" };
         Entry::new(Action::PersonRemoved)
             .by(&by.username)
             .about(&username)
+            .detail(&sentences([
+                role.into(),
+                listed("Groups", &groups),
+                listed("Machines", &machines),
+            ]))
             .record(&mut *change)
             .await?;
         change.commit().await?;
@@ -271,6 +291,20 @@ impl People {
         let Some(name) = lock_group(&mut change, id).await? else {
             return Ok(());
         };
+        let members = names(
+            &mut change,
+            "SELECT username FROM users JOIN group_members ON user_id = id
+             WHERE group_id = $1 ORDER BY username",
+            id,
+        )
+        .await?;
+        let machines = names(
+            &mut change,
+            "SELECT name FROM machines JOIN runner_grants ON machine_id = id
+             WHERE group_id = $1 ORDER BY lower(name)",
+            id,
+        )
+        .await?;
         sqlx::query("DELETE FROM groups WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -278,6 +312,10 @@ impl People {
         Entry::new(Action::GroupRemoved)
             .by(&by.username)
             .about(&name)
+            .detail(&sentences([
+                listed("Members", &members),
+                listed("Machines", &machines),
+            ]))
             .record(&mut *change)
             .await?;
         change.commit().await
@@ -336,6 +374,19 @@ async fn lock_group(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<
         .bind(id)
         .fetch_optional(change)
         .await
+}
+
+async fn names(
+    change: &mut PgConnection,
+    query: &'static str,
+    id: Uuid,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(query).bind(id).fetch_all(change).await
+}
+
+fn sentences<const N: usize>(parts: [String; N]) -> String {
+    let used = parts.into_iter().filter(|part| !part.is_empty());
+    used.collect::<Vec<_>>().join(". ")
 }
 
 async fn has_administrator(change: &mut PgConnection) -> sqlx::Result<bool> {

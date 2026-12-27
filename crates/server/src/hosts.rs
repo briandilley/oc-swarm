@@ -16,7 +16,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
-    audit::{Action, Entry},
+    access,
+    audit::{Action, Entry, listed},
     identity::SignedIn,
     name::{Name, name_taken},
     token::Token,
@@ -38,7 +39,11 @@ pub struct Host {
     pub worker_version: String,
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_seen_at: Option<OffsetDateTime>,
-    pub outdated: bool,
+    /// Without contact, work there stops by this time.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub may_work_until: Option<OffsetDateTime>,
+    /// "worker" or "server", if one is too old to talk to the other.
+    pub needs_update: Option<String>,
     pub draining: bool,
     pub revoked: bool,
     pub outage_limit_seconds: i32,
@@ -126,7 +131,7 @@ pub enum Admission {
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, outdated, draining, revoked, outage_limit_seconds FROM hosts";
+    last_seen_at, may_work_until, needs_update, draining, revoked, outage_limit_seconds FROM hosts";
 
 impl Hosts {
     pub fn new(pool: PgPool) -> Self {
@@ -229,20 +234,29 @@ impl Hosts {
         let Some(name) = lock_host(&mut change, id).await? else {
             return Ok(());
         };
-        let machines: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM machines WHERE host_id = $1 ORDER BY lower(name)")
+        sqlx::query("SELECT 1 FROM machines WHERE host_id = $1 ORDER BY id FOR UPDATE")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        let machines: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id, name FROM machines WHERE host_id = $1 ORDER BY lower(name)")
                 .bind(id)
                 .fetch_all(&mut *change)
                 .await?;
+        let mut removed = Vec::new();
+        for (machine, name) in machines {
+            let users = access::holders(&mut change, machine).await?;
+            removed.push(if users.is_empty() {
+                name
+            } else {
+                format!("{name} (used by {})", users.join(", "))
+            });
+        }
         sqlx::query("DELETE FROM hosts WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
             .await?;
-        let detail = if machines.is_empty() {
-            String::new()
-        } else {
-            format!("And its machines: {}", machines.join(", "))
-        };
+        let detail = listed("Its machines", &removed);
         Entry::new(Action::HostRemoved)
             .by(&by.username)
             .about(&name)
@@ -352,6 +366,7 @@ impl Hosts {
         let Some(machine) = lock_machine(&mut change, id).await? else {
             return Ok(());
         };
+        let users = access::holders(&mut change, id).await?;
         sqlx::query("DELETE FROM machines WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -359,6 +374,7 @@ impl Hosts {
         Entry::new(Action::MachineRemoved)
             .by(&by.username)
             .about(&machine.name)
+            .detail(&listed("Used by", &users))
             .record(&mut *change)
             .await?;
         change.commit().await
@@ -367,84 +383,21 @@ impl Hosts {
     /// Decides whether a worker may connect, and registers its key if it has a
     /// code. `nonce` is the one this worker was just sent.
     pub async fn admit(&self, hello: &WorkerHello, nonce: &[u8]) -> sqlx::Result<Admission> {
-        if !signature_matches(hello, nonce) {
-            return self.refuse(None, Reason::BadSignature).await;
-        }
-        let mut change = self.pool.begin().await?;
-        let known: Option<(Uuid, String)> =
-            sqlx::query_as("SELECT id, name FROM hosts WHERE public_key = $1 FOR UPDATE")
-                .bind(&hello.public_key)
-                .fetch_optional(&mut *change)
-                .await?;
-        // Checked before the code, so an outdated worker doesn't use it up.
-        if hello.protocol_version != PROTOCOL_VERSION {
-            let Some((id, name)) = known else {
-                return self.refuse(None, Reason::ProtocolVersion).await;
-            };
-            sqlx::query("UPDATE hosts SET outdated = true, worker_version = $2 WHERE id = $1")
-                .bind(id)
-                .bind(shorten(&hello.worker_version))
-                .execute(&mut *change)
-                .await?;
+        let mut host = None;
+        let refused = if signature_matches(hello, nonce) {
+            let mut change = self.pool.begin().await?;
+            host = known_host(&mut change, &hello.public_key).await?;
+            let result = admit_known(&mut change, hello, host.clone()).await?;
+            // Finished before recording a refusal, which needs a connection too.
             change.commit().await?;
-            return self.refuse(Some(&name), Reason::ProtocolVersion).await;
-        }
-        let (id, name) = match known {
-            Some(host) => host,
-            None if hello.code.is_empty() => {
-                return self.refuse(None, Reason::UnknownHost).await;
+            match result {
+                Ok(welcome) => return Ok(welcome),
+                Err(reason) => reason,
             }
-            None => {
-                let retired = "SELECT EXISTS (SELECT 1 FROM retired_keys WHERE public_key = $1)";
-                if sqlx::query_scalar(retired)
-                    .bind(&hello.public_key)
-                    .fetch_one(&mut *change)
-                    .await?
-                {
-                    return self.refuse(None, Reason::KeyRetired).await;
-                }
-                let host: Option<(Uuid, String)> = sqlx::query_as(
-                    "WITH used AS (
-                         DELETE FROM host_codes WHERE token_hash = $1 AND expires_at > now()
-                         RETURNING host_id
-                     )
-                     UPDATE hosts SET public_key = $2, revoked = false FROM used WHERE id = used.host_id
-                     RETURNING id, name",
-                )
-                .bind(Token::received(&hello.code).hash())
-                .bind(&hello.public_key)
-                .fetch_optional(&mut *change)
-                .await?;
-                let Some((id, name)) = host else {
-                    return self.refuse(None, Reason::CodeInvalid).await;
-                };
-                Entry::new(Action::HostJoined)
-                    .about(&name)
-                    .record(&mut *change)
-                    .await?;
-                (id, name)
-            }
+        } else {
+            Reason::BadSignature
         };
-        let outage_limit: i32 = sqlx::query_scalar(
-            "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
-                 outdated = false
-             WHERE id = $1 RETURNING outage_limit_seconds",
-        )
-        .bind(id)
-        .bind(shorten(&hello.platform))
-        .bind(shorten(&hello.worker_version))
-        .fetch_one(&mut *change)
-        .await?;
-        change.commit().await?;
-        Ok(Admission::Welcome {
-            id,
-            name,
-            outage_limit_seconds: outage_limit.unsigned_abs(),
-        })
-    }
-
-    async fn refuse(&self, host: Option<&str>, reason: Reason) -> sqlx::Result<Admission> {
-        let detail = match reason {
+        let detail = match refused {
             Reason::ProtocolVersion => "Its worker and the server have incompatible versions",
             Reason::CodeInvalid => "The code was wrong, used or expired",
             Reason::UnknownHost => "Its key isn't registered",
@@ -452,9 +405,12 @@ impl Hosts {
             Reason::BadSignature | Reason::Unspecified => "It couldn't prove its identity",
         };
         let entry = Entry::new(Action::HostRefused).detail(detail);
-        let entry = host.map_or(entry, |name| entry.about(name));
-        entry.record(&self.pool).await?;
-        Ok(Admission::Refused(reason))
+        let entry = match &host {
+            Some((_, name)) => entry.about(name),
+            None => entry,
+        };
+        entry.record_occasionally(&self.pool).await?;
+        Ok(Admission::Refused(refused))
     }
 
     /// Marks the host online until the returned value is dropped. An earlier
@@ -467,8 +423,9 @@ impl Hosts {
     /// outage limit in seconds.
     pub async fn check_in(&self, id: Uuid, public_key: &[u8]) -> sqlx::Result<Option<u32>> {
         let limit: Option<i32> = sqlx::query_scalar(
-            "UPDATE hosts SET last_seen_at = now() WHERE id = $1 AND public_key = $2
-             RETURNING outage_limit_seconds",
+            "UPDATE hosts SET last_seen_at = now(),
+                 may_work_until = now() + make_interval(secs => outage_limit_seconds)
+             WHERE id = $1 AND public_key = $2 RETURNING outage_limit_seconds",
         )
         .bind(id)
         .bind(public_key)
@@ -487,10 +444,12 @@ impl Hosts {
             .bind(id)
             .execute(&mut *change)
             .await?;
-        sqlx::query("UPDATE hosts SET public_key = NULL, revoked = true WHERE id = $1")
-            .bind(id)
-            .execute(&mut *change)
-            .await?;
+        sqlx::query(
+            "UPDATE hosts SET public_key = NULL, revoked = true, needs_update = NULL WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
         Entry::new(Action::HostRevoked)
             .by(&by.username)
             .about(&name)
@@ -593,6 +552,111 @@ async fn lock_machine(change: &mut PgConnection, id: Uuid) -> sqlx::Result<Optio
     .bind(id)
     .fetch_optional(change)
     .await
+}
+
+async fn known_host(
+    change: &mut PgConnection,
+    public_key: &[u8],
+) -> sqlx::Result<Option<(Uuid, String)>> {
+    sqlx::query_as("SELECT id, name FROM hosts WHERE public_key = $1 FOR UPDATE")
+        .bind(public_key)
+        .fetch_optional(change)
+        .await
+}
+
+/// Lets in a worker that has proved it holds its key.
+async fn admit_known(
+    change: &mut PgConnection,
+    hello: &WorkerHello,
+    host: Option<(Uuid, String)>,
+) -> sqlx::Result<Result<Admission, Reason>> {
+    // Checked before the code, so an outdated worker doesn't use it up.
+    if hello.protocol_version != PROTOCOL_VERSION {
+        let older = if hello.protocol_version < PROTOCOL_VERSION {
+            "worker"
+        } else {
+            "server"
+        };
+        if let Some((id, _)) = host {
+            sqlx::query("UPDATE hosts SET needs_update = $2, worker_version = $3 WHERE id = $1")
+                .bind(id)
+                .bind(older)
+                .bind(shorten(&hello.worker_version))
+                .execute(change)
+                .await?;
+        }
+        return Ok(Err(Reason::ProtocolVersion));
+    }
+    let (id, name) = match host {
+        Some(host) => host,
+        None => match register(change, hello).await? {
+            Ok(host) => host,
+            Err(reason) => return Ok(Err(reason)),
+        },
+    };
+    let outage_limit: i32 = sqlx::query_scalar(
+        "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
+             may_work_until = now() + make_interval(secs => outage_limit_seconds),
+             needs_update = NULL
+         WHERE id = $1 RETURNING outage_limit_seconds",
+    )
+    .bind(id)
+    .bind(shorten(&hello.platform))
+    .bind(shorten(&hello.worker_version))
+    .fetch_one(change)
+    .await?;
+    Ok(Ok(Admission::Welcome {
+        id,
+        name,
+        outage_limit_seconds: outage_limit.unsigned_abs(),
+    }))
+}
+
+/// Uses up a code to give a host this worker's key.
+async fn register(
+    change: &mut PgConnection,
+    hello: &WorkerHello,
+) -> sqlx::Result<Result<(Uuid, String), Reason>> {
+    if hello.code.is_empty() {
+        return Ok(Err(Reason::UnknownHost));
+    }
+    let retired: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM retired_keys WHERE public_key = $1)")
+            .bind(&hello.public_key)
+            .fetch_one(&mut *change)
+            .await?;
+    if retired {
+        return Ok(Err(Reason::KeyRetired));
+    }
+    let code = Token::received(&hello.code).hash();
+    // Every change holds the host's row first, so that none wait for each other.
+    let host: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT h.id, h.name FROM hosts h JOIN host_codes ON host_id = h.id
+         WHERE token_hash = $1 FOR UPDATE OF h",
+    )
+    .bind(&code)
+    .fetch_optional(&mut *change)
+    .await?;
+    let Some((id, name)) = host else {
+        return Ok(Err(Reason::CodeInvalid));
+    };
+    let used = sqlx::query("DELETE FROM host_codes WHERE token_hash = $1 AND expires_at > now()")
+        .bind(&code)
+        .execute(&mut *change)
+        .await?;
+    if used.rows_affected() == 0 {
+        return Ok(Err(Reason::CodeInvalid));
+    }
+    sqlx::query("UPDATE hosts SET public_key = $2, revoked = false WHERE id = $1")
+        .bind(id)
+        .bind(&hello.public_key)
+        .execute(&mut *change)
+        .await?;
+    Entry::new(Action::HostJoined)
+        .about(&name)
+        .record(change)
+        .await?;
+    Ok(Ok((id, name)))
 }
 
 fn signature_matches(hello: &WorkerHello, nonce: &[u8]) -> bool {

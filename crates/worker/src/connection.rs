@@ -210,3 +210,16 @@ fn tls(settings: &Settings) -> anyhow::Result<ClientConfig> {
         .with_root_certificates(roots)
         .with_no_client_auth())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_which_side_to_update() {
+        let newer = explain(Reason::ProtocolVersion, PROTOCOL_VERSION + 1);
+        assert!(newer.contains("Update the worker"));
+        let older = explain(Reason::ProtocolVersion, PROTOCOL_VERSION - 1);
+        assert!(older.contains("Update the server"));
+    }
+}

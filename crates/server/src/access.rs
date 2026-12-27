@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
@@ -60,6 +60,19 @@ impl TryFrom<String> for Holder {
 pub struct Grant {
     pub holder: Holder,
     pub name: String,
+}
+
+/// Names everyone with the Runner role on a machine, people first.
+pub async fn holders(change: &mut PgConnection, machine: Uuid) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT coalesce(u.username, 'Group ' || g.name)
+         FROM runner_grants r LEFT JOIN users u ON u.id = r.user_id
+             LEFT JOIN groups g ON g.id = r.group_id
+         WHERE machine_id = $1 ORDER BY r.group_id IS NOT NULL, 1",
+    )
+    .bind(machine)
+    .fetch_all(change)
+    .await
 }
 
 impl Access {

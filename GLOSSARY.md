@@ -12,6 +12,9 @@ _Avoid_: Account, client
 **Sign-in**: One browser or device where a **User** is signed in. They can end it from any other.
 _Avoid_: Session
 
+**Sign-in link**: A private, one-time link where a **User** chooses a password. An **Administrator** creates it to invite someone or replace a forgotten password. The server prints the first one, which sets up the installation.
+_Avoid_: Invitation
+
 **Group**: A set of **Users** who can be assigned a **Role** together.
 
 **Role**: A named set of permissions that can be assigned to a **User** or **Group**.
@@ -41,6 +44,8 @@ _Avoid_: Account (unqualified)
 
 **Host**: A computer that joins the **Swarm** by running one **Host worker**. It can be physical or virtual and offers one or more **Machines**.
 _Avoid_: Machine, server
+
+**Host code**: A secret that lets one **Host worker** join as a particular **Host**. It works once, for one hour.
 
 **Machine**: Something a **Host** offers that a **User** can select to run **Agents**, such as Linux containers or Windows virtual machines.
 _Avoid_: Host

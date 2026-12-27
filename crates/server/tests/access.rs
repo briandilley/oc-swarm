@@ -77,8 +77,13 @@ async fn direct_and_group_access_combine() {
     set_access(alex, linux, &home.riley_path, true).await;
     set_access(alex, linux, &family, true).await;
     assert!(sees(riley, linux).await);
-    assert!(!sees(riley, &home.windows).await);
     assert!(!sees(alex, linux).await);
+    // Each of them has a machine the other can't see.
+    let me = person(alex, "alex").await;
+    set_access(alex, &home.windows, &me, true).await;
+    assert!(sees(alex, &home.windows).await && !sees(riley, &home.windows).await);
+    assert!(!sees(alex, linux).await && sees(riley, linux).await);
+    set_access(alex, &home.windows, &me, false).await;
 
     // Either one is enough. Neither needs a new sign-in to take effect.
     set_access(alex, linux, &home.riley_path, false).await;
@@ -104,6 +109,18 @@ async fn direct_and_group_access_combine() {
         ["alex", "Added someone to a group", "riley", "Group Family"],
         ["alex", "Gave access to a machine", "riley", machine],
         ["alex", "Gave access to a machine", "Group Family", machine],
+        [
+            "alex",
+            "Gave access to a machine",
+            "alex",
+            "Machine Windows VMs",
+        ],
+        [
+            "alex",
+            "Removed access to a machine",
+            "alex",
+            "Machine Windows VMs",
+        ],
         ["alex", "Removed access to a machine", "riley", machine],
         [
             "alex",
@@ -114,7 +131,12 @@ async fn direct_and_group_access_combine() {
         ["alex", "Gave access to a machine", "riley", machine],
         ["alex", "Added someone to a group", "riley", "Group Family"],
         ["alex", "Removed access to a machine", "riley", machine],
-        ["alex", "Removed a group", "Family", ""],
+        [
+            "alex",
+            "Removed a group",
+            "Family",
+            "Members: riley. Machines: Linux containers",
+        ],
     ];
     assert_eq!(events[added..], expected);
 }
@@ -194,6 +216,29 @@ async fn sign_in_links_work_once_and_can_be_replaced_or_canceled() {
 }
 
 #[tokio::test]
+async fn old_password_cannot_slip_in_during_a_reset() {
+    let (_database, server, alex) = set_up().await;
+    let (riley_path, _riley) = invite(&server, &alex, "riley").await;
+    for (old, new) in [(PASSWORD, WRONG), (WRONG, PASSWORD), (PASSWORD, WRONG)] {
+        let link = create_link(&alex, &riley_path).await;
+        let mut thieves = tokio::task::JoinSet::new();
+        for delay in 0..4 {
+            let thief = Browser::new(&server, "");
+            thieves.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay * 15)).await;
+                thief.sign_in("riley", old).await;
+                thief
+            });
+        }
+        let phone = Browser::new(&server, "");
+        done(phone.post(&link, choice("", new)).await).await;
+        for thief in thieves.join_all().await {
+            assert!(!thief.is_signed_in().await);
+        }
+    }
+}
+
+#[tokio::test]
 async fn links_survive_a_server_restart() {
     let (database, server, alex) = set_up().await;
     let person = add(&alex, "/people", json!({ "username": "riley" })).await;
@@ -242,6 +287,16 @@ async fn removing_someone_ends_their_sign_ins_and_access() {
     set_access(&home.alex, &home.linux, &home.riley_path, true).await;
     assert!(home.riley.is_signed_in().await);
     done(home.alex.delete(&home.riley_path).await).await;
+    let removed = audit(&home.alex).await.pop().unwrap();
+    assert_eq!(
+        removed,
+        [
+            "alex",
+            "Removed a person",
+            "riley",
+            "Machines: Linux containers"
+        ]
+    );
     assert!(!home.riley.is_signed_in().await);
     let back = home.riley.sign_in("riley", PASSWORD).await;
     refused(back, StatusCode::UNAUTHORIZED).await;

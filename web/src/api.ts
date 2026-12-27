@@ -28,7 +28,8 @@ export type Host = {
   platform: string
   workerVersion: string
   lastSeenAt: string | null
-  outdated: boolean
+  mayWorkUntil: string | null
+  needsUpdate: "worker" | "server" | null
   draining: boolean
   revoked: boolean
   outageLimitSeconds: number

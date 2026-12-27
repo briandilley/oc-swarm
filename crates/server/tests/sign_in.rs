@@ -216,9 +216,9 @@ async fn audit_log_is_complete_and_private() {
         ["alex", "Set up the server", "", ""],
         ["alex", "Signed in", "", ""],
         ["", "Failed to sign in", "alex", ""],
-        ["", "Failed to sign in", "", ""],
-        ["", "Failed to sign in", "", ""],
-        ["", "Failed to sign in", "alex", ""],
+        // Both unknown names, recorded once.
+        ["", "Failed to sign in", "", "Unknown username"],
+        ["", "Failed to sign in", "alex", "Too many attempts"],
         ["alex", "Signed in", "", ""],
         ["alex", "Signed out another browser", "", ""],
         ["alex", "Signed out", "", ""],

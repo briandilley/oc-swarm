@@ -1,7 +1,7 @@
 //! What a host keeps between runs. Its private key never leaves this folder.
 
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -97,6 +97,22 @@ impl Joining {
 
     pub fn abandon(self) -> anyhow::Result<()> {
         Ok(fs::remove_dir_all(self.folder.join(JOINING))?)
+    }
+}
+
+/// Keeps a second worker from running with the same identity, because the two
+/// would keep replacing each other's connection. Lasts until the file closes.
+pub fn claim(folder: &Path) -> anyhow::Result<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(folder.join("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!("the worker is already running on this host"),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 

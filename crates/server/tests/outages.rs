@@ -38,7 +38,7 @@ async fn draining_a_host_or_a_machine() {
     let (_database, server, alex) = set_up().await;
     let host = add_host(&alex, "Home server").await;
     let worker = joined(&server, &alex, &host).await;
-    let _worker = worker.run();
+    let mut running = worker.run();
     alex.wait_until_online(&host, true).await;
     let linux = add_machine(&alex, &host, "Linux containers", "linux").await;
     let windows = add_machine(&alex, &host, "Windows VMs", "windows").await;
@@ -54,6 +54,11 @@ async fn draining_a_host_or_a_machine() {
         done(alex.patch(path, json!({ "draining": draining })).await).await;
     };
     assert_eq!(states().await, ["online", "online"]);
+    running.kill().await.unwrap();
+    alex.wait_until_online(&host, false).await;
+    assert_eq!(states().await, ["offline", "offline"]);
+    let _running = worker.run();
+    alex.wait_until_online(&host, true).await;
     drain(&linux, true).await;
     assert_eq!(states().await, ["draining", "online"]);
     drain(&host, true).await;
@@ -88,7 +93,7 @@ async fn revoked_host_locks_at_once_and_needs_a_new_code_and_key() {
     let (_database, server, alex) = set_up().await;
     let host = add_host(&alex, "Laptop").await;
     let lost = joined(&server, &alex, &host).await;
-    let (_worker, log) = lost.run_logged();
+    let (mut worker, log) = lost.run_logged();
     log.wait_for_line("unlocked").await;
     let unused_code = create_code(&alex, &host).await;
 
@@ -98,7 +103,7 @@ async fn revoked_host_locks_at_once_and_needs_a_new_code_and_key() {
     assert!(revoked.elapsed() < Duration::from_secs(2));
     assert!(is_revoked(&alex, &host).await);
     // It isn't let back in, and earlier codes no longer work.
-    log.clear();
+    worker.kill().await.unwrap();
     let output = lost.command().arg("run").kill_on_drop(true).spawn();
     sleep(Duration::from_secs(2)).await;
     drop(output);
@@ -159,7 +164,7 @@ async fn host_locks_after_its_outage_limit_until_authorized_again() {
     set_limit(&alex, &short, 10).await;
     let short_host = joined(&server, &alex, &short).await;
     let long_host = joined(&server, &alex, &long).await;
-    let (_short_worker, short_log) = short_host.run_logged();
+    let (mut short_worker, short_log) = short_host.run_logged();
     let (_long_worker, long_log) = long_host.run_logged();
     short_log.wait_for_line("unlocked").await;
     long_log.wait_for_line("unlocked").await;
@@ -173,12 +178,11 @@ async fn host_locks_after_its_outage_limit_until_authorized_again() {
     assert!((4.0..11.0).contains(&locked_after), "{locked_after}");
 
     // Starting again doesn't unlock it. Only the server can.
-    let (mut restarted, restarted_log) = short_host.run_logged();
-    restarted_log.wait_for_line("connecting again").await;
-    assert!(!restarted_log.text().contains("unlocked"));
-    restarted.kill().await.unwrap();
+    short_worker.kill().await.unwrap();
+    let (_short_worker, short_log) = short_host.run_logged();
+    short_log.wait_for_line("connecting again").await;
+    assert!(!short_log.text().contains("unlocked"));
 
-    short_log.clear();
     let mut again = command(&database.url());
     again.env("SWARM_LISTEN", address);
     let server = Server::run(again).await;
@@ -213,6 +217,23 @@ async fn new_outage_limit_reaches_a_connected_host() {
     sleep(Duration::from_secs(6)).await;
     server.stop().await;
     log.wait_for_line(" locked").await;
+}
+
+#[tokio::test]
+async fn offline_host_keeps_the_limit_it_last_heard() {
+    let (_database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Home server").await;
+    set_limit(&alex, &host, 3600).await;
+    let worker = joined(&server, &alex, &host).await;
+    let mut running = worker.run();
+    alex.wait_until_online(&host, true).await;
+    running.kill().await.unwrap();
+    let before = alex.wait_until_online(&host, false).await;
+    set_limit(&alex, &host, 10).await;
+    done(alex.post(&format!("{host}/revoke"), Value::Null).await).await;
+    let after = alex.json(&host).await;
+    assert!(before["mayWorkUntil"].is_string());
+    assert_eq!(before["mayWorkUntil"], after["mayWorkUntil"]);
 }
 
 #[tokio::test]
