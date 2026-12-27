@@ -92,7 +92,7 @@ struct Sums {
 #[derive(Serialize, sqlx::FromRow)]
 struct Row {
     /// What tells it apart: a session or connection, or an AI service. `deleted` stands for all
-    /// deleted sessions.
+    /// deleted sessions, and `removed` for all removed connections of an AI service.
     id: Option<String>,
     name: Option<String>,
     /// The AI service of a connection, or the host of a machine.
@@ -227,7 +227,10 @@ pub async fn read(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<OwnUsa
     .await?;
     let day = Table::new("NULL", "day::text", "NULL");
     let model = Table::new("service", "model", "NULL").of_answers();
-    let connection = Table::new("connection_id::text", "connection", "service").of_answers();
+    // Without their names, nobody could tell the removed ones of an AI service apart.
+    let id = "CASE WHEN connection_id IS NOT NULL AND connection IS NULL THEN 'removed'
+         ELSE connection_id::text END";
+    let connection = Table::new(id, "connection", "service").of_answers();
     let machine = Table::new("nullif(session, session_id::text)", "machine", "host");
     let repository = Table::new("nullif(session, session_id::text)", "repository", "NULL");
     let session = Table::new("session", "title", "NULL");

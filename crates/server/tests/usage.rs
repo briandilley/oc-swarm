@@ -478,4 +478,31 @@ async fn people_see_all_of_their_own_usage() {
         { "kind": "waited", "waited": 6000000, "worked": 3000000 }
     ]);
     assert_eq!(riley.json("/usage?days=7").await["standsOut"], facts);
+
+    // Removed connections have no names any more, so there is one line for each AI service.
+    database
+        .run(
+            "INSERT INTO usage (user_id, day, connection_id, provider, model, answers, unfinished,
+                 input, output, reasoning, cache_read, cache_write, unpriced)
+             SELECT id, now()::date, gen_random_uuid(), provider, 'gpt', 1, 0, input, 0, 0, 0, 0, true
+             FROM users, (VALUES ('openai', 10), ('openai', 20), ('openrouter', 40))
+                 AS new (provider, input)
+             WHERE username = 'riley'",
+        )
+        .await;
+    let own = riley.json("/usage?days=7").await;
+    let connections = own["connections"].as_array().unwrap().iter();
+    let mut removed: Vec<_> = connections
+        .filter(|row| row["id"] == "removed")
+        .map(|row| json!([row["name"], row["of"], row["input"]]))
+        .collect();
+    removed.sort_by_key(|row| row[2].as_i64());
+    let expected = [
+        [json!(null), json!("openai"), json!(30)],
+        [json!(null), json!("openrouter"), json!(40)],
+    ];
+    assert_eq!(json!(removed), json!(expected));
+    let named = json!([connection, "Work", "compatible"]);
+    let mut connections = own["connections"].as_array().unwrap().iter();
+    assert!(connections.any(|row| json!([row["id"], row["name"], row["of"]]) == named));
 }
