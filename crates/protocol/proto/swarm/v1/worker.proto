@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package swarm.v1;
+
+// A message from a machine worker to the central server.
+message WorkerMessage {
+  oneof body {
+    WorkerHello hello = 1;
+  }
+}
+
+// The first message on every connection.
+message WorkerHello {
+  // Lets either side reject a peer it can't talk to.
+  uint32 protocol_version = 1;
+  string worker_version = 2;
+}

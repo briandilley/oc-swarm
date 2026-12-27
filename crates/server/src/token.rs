@@ -1,0 +1,27 @@
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use sha2::{Digest, Sha256};
+
+/// A random secret given to a person's browser. The database keeps only its hash.
+pub struct Token(String);
+
+impl Token {
+    pub fn new() -> Self {
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).expect("the system can't supply random numbers");
+        Self(BASE64_URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    pub fn received(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
+    /// The secret itself. Only send it to the person it belongs to.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+
+    /// A fast hash is enough, because the token is too random to guess.
+    pub fn hash(&self) -> Vec<u8> {
+        Sha256::digest(&self.0).to_vec()
+    }
+}

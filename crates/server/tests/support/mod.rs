@@ -1,0 +1,162 @@
+//! Runs the real server program against a real PostgreSQL. `./check` provides both.
+#![allow(dead_code, reason = "each test file uses a different part")]
+
+use std::{
+    process::Stdio,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
+
+use sqlx::{Connection, Executor, PgConnection};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::{Child, Command},
+    time::{sleep, timeout},
+};
+
+pub const PATIENCE: Duration = Duration::from_secs(20);
+
+pub fn postgres() -> String {
+    std::env::var("TEST_POSTGRES").expect("run the tests with ./check, which starts PostgreSQL")
+}
+
+/// An empty database of the test's own.
+pub struct TestDatabase {
+    pub name: String,
+}
+
+impl TestDatabase {
+    pub async fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "test_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let admin = Self {
+            name: "postgres".into(),
+        };
+        admin.run(&format!("CREATE DATABASE {name}")).await;
+        Self { name }
+    }
+
+    pub fn url(&self) -> String {
+        self.url_through(&postgres())
+    }
+
+    pub fn url_through(&self, address: &str) -> String {
+        format!("postgres://postgres:test@{address}/{}", self.name)
+    }
+
+    /// Arranges a state that would take too long to reach, such as an expiry.
+    pub async fn run(&self, sql: &str) {
+        let mut connection = PgConnection::connect(&self.url()).await.unwrap();
+        connection
+            .execute(sqlx::AssertSqlSafe(sql.to_owned()))
+            .await
+            .unwrap();
+    }
+
+    pub async fn text(&self, sql: &str) -> String {
+        let mut connection = PgConnection::connect(&self.url()).await.unwrap();
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+    }
+}
+
+pub fn command(database_url: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_swarm-server"));
+    command
+        .env_clear()
+        .env("SWARM_LISTEN", "127.0.0.1:0")
+        .env("DATABASE_URL", database_url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+pub struct Server {
+    process: Child,
+    output: Arc<Mutex<String>>,
+    pub url: String,
+}
+
+impl Server {
+    pub async fn start(database_url: &str) -> Self {
+        Self::run(command(database_url)).await
+    }
+
+    pub async fn run(mut command: Command) -> Self {
+        let mut process = command.stderr(Stdio::inherit()).spawn().unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        let output = Arc::<Mutex<String>>::default();
+        let seen = output.clone();
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut seen = seen.lock().unwrap();
+                seen.push_str(&line);
+                seen.push('\n');
+            }
+        });
+        let mut server = Self {
+            process,
+            output,
+            url: String::new(),
+        };
+        let line = server.wait_for_line("server started").await;
+        let (_, port) = line.trim().rsplit_once(':').unwrap();
+        server.url = format!("http://127.0.0.1:{port}");
+        server
+    }
+
+    /// Everything the server has printed so far.
+    pub fn output(&self) -> String {
+        self.output.lock().unwrap().clone()
+    }
+
+    pub async fn wait_for_line(&self, containing: &str) -> String {
+        timeout(PATIENCE, async {
+            loop {
+                let found = self
+                    .output()
+                    .lines()
+                    .find(|line| line.contains(containing))
+                    .map(str::to_owned);
+                if let Some(line) = found {
+                    return line;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never printed {containing:?}:\n{}", self.output()))
+    }
+
+    pub async fn status(&self, path: &str) -> u16 {
+        let response = reqwest::get(format!("{}{path}", self.url)).await.unwrap();
+        response.status().as_u16()
+    }
+
+    pub async fn wait_for_ready(&self, expected: u16) {
+        timeout(PATIENCE, async {
+            while self.status("/ready").await != expected {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("/ready never returned {expected}"));
+    }
+
+    pub async fn stop(mut self) {
+        let pid = self.process.id().unwrap().to_string();
+        Command::new("kill").arg(pid).status().await.unwrap();
+        let exit = timeout(PATIENCE, self.process.wait()).await.unwrap();
+        assert!(exit.unwrap().success(), "server should stop cleanly");
+    }
+}

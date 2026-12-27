@@ -2,9 +2,9 @@
 
 Run coding agents on machines you control from one [OpenCode](https://opencode.ai/) client.
 
-**Status: design and feasibility testing.** This repository contains the
-requirements, interactive walkthroughs, and integration findings. There is
-no installable plugin or server yet.
+**Status: early development.** You can start the central server, set up an
+administrator and sign in, but it can't manage hosts or run agents yet. There
+is no plugin.
 
 ## How it would work
 
@@ -17,6 +17,27 @@ terminal. Closing the laptop leaves the remote task running.
 The first deployment should fit on one Linux machine. Administrators can
 add machines over a VPN and decide who can use each machine or shared
 model. Users keep their own accounts, credentials, and workspaces.
+
+## Run the server
+
+You need Docker with Compose. This builds the server, starts it with PostgreSQL
+and waits until both are ready:
+
+```sh
+./deploy/start
+```
+
+The first time, it also prints a link for creating the administrator. The link
+works once, for one hour.
+
+The server is at `http://localhost:8080`, and only this computer can reach it.
+Set `SWARM_PORT` to use another port. To let others connect, put an HTTPS proxy
+in front and set `SWARM_URL` to the address people will use. After updating the
+source, run `./deploy/start --build`.
+
+## Work on the code
+
+You need Rust and Docker. Run `./check` for formatting, linting and tests.
 
 ## Explore the design
 

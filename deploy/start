@@ -1,0 +1,30 @@
+#!/bin/sh
+# Starts the server and its database, then waits until they are ready.
+# Pass --build after updating the source.
+set -eu
+cd "$(dirname "$0")"
+
+password=secrets/database-password
+if [ ! -s "$password" ]; then
+  mkdir -p -m 700 secrets
+  # The containers' own users read this file, and the folder keeps others out.
+  od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$password"
+  chmod 644 "$password"
+fi
+
+docker compose -p oc-swarm up -d "$@"
+
+url="http://localhost:${SWARM_PORT:-8080}"
+tries=0
+until curl -fsS -o /dev/null "$url/ready" 2>/dev/null; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 60 ]; then
+    echo "The server isn't ready. See: docker compose -p oc-swarm -f deploy/compose.yaml logs" >&2
+    exit 1
+  fi
+  sleep 1
+done
+echo "OpenCode Swarm is ready at $url"
+if curl -fsS "$url/sign-in" | grep -q "set up yet"; then
+  docker compose -p oc-swarm logs --no-log-prefix server | grep -B3 "/setup/" | tail -n 4
+fi

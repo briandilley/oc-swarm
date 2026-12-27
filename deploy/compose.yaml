@@ -1,0 +1,42 @@
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: oc-swarm-server:local
+    restart: unless-stopped
+    environment:
+      SWARM_LISTEN: 0.0.0.0:8080
+      SWARM_URL: ${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}
+      DATABASE_URL: postgres://swarm@database/swarm
+      DATABASE_PASSWORD_FILE: /run/secrets/database-password
+    secrets: [database-password]
+    # Only this computer can connect. Put an HTTPS proxy in front for others.
+    ports: ["127.0.0.1:${SWARM_PORT:-8080}:8080"]
+    networks: [database, web]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  database:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: swarm
+      POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+    secrets: [database-password]
+    volumes: ["database:/var/lib/postgresql/data"]
+    networks: [database]
+
+networks:
+  # No outside access, so only the server can reach the database.
+  database:
+    internal: true
+  web:
+
+volumes:
+  database:
+
+secrets:
+  database-password:
+    file: ./secrets/database-password

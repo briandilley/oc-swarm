@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs every check: formatting, linting and tests. Needs Rust and Docker.
+set -eu
+cd "$(dirname "$0")"
+
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+postgres=$(docker run --rm -d -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 postgres:17-alpine)
+trap 'docker stop "$postgres" >/dev/null' EXIT
+trap 'exit 1' INT TERM
+TEST_POSTGRES=$(docker port "$postgres" 5432/tcp | head -n 1)
+export TEST_POSTGRES
+# The image briefly runs a private server while it sets up, so check over TCP.
+tries=0
+until docker exec "$postgres" pg_isready -q -h 127.0.0.1; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "PostgreSQL did not start" >&2; exit 1; }
+  sleep 1
+done
+
+cargo test --workspace --locked
