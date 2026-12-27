@@ -32,12 +32,13 @@ pub struct Identity {
     pool: PgPool,
 }
 
-/// The person behind a request, and the browser they signed in with.
+/// The person behind a request, and the browser or device they signed in with.
 #[derive(sqlx::FromRow)]
 pub struct SignedIn {
     pub id: Uuid,
     pub user_id: Uuid,
     pub username: String,
+    /// Never for a device, whoever it belongs to.
     pub administrator: bool,
 }
 
@@ -45,11 +46,22 @@ pub struct SignedIn {
 #[serde(rename_all = "camelCase")]
 pub struct SignInSummary {
     pub id: Uuid,
+    /// What a device calls itself, or nothing for a browser.
+    pub device: Option<String>,
     pub user_agent: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub last_used_at: OffsetDateTime,
+}
+
+/// What someone signs in with.
+#[derive(Clone, Copy)]
+pub enum Client<'a> {
+    /// With what it says about itself.
+    Browser(&'a str),
+    /// With its name.
+    Device(&'a str),
 }
 
 /// Who a private link is for.
@@ -161,7 +173,7 @@ impl Identity {
             .by(&username)
             .record(&mut *change)
             .await?;
-        let token = start_sign_in(&mut change, id, &username, user_agent).await?;
+        let token = start_sign_in(&mut change, id, &username, Client::Browser(user_agent)).await?;
         change.commit().await?;
         Ok(Some(token))
     }
@@ -202,7 +214,8 @@ impl Identity {
             .by(username)
             .record(&mut *change)
             .await?;
-        let token = start_sign_in(&mut change, user_id, username, user_agent).await?;
+        let token =
+            start_sign_in(&mut change, user_id, username, Client::Browser(user_agent)).await?;
         change.commit().await?;
         Ok(SetUp::Done(token))
     }
@@ -244,7 +257,8 @@ impl Identity {
             .bind(username)
             .execute(&mut *change)
             .await?;
-        let token = start_sign_in(&mut change, user_id, username, user_agent).await?;
+        let token =
+            start_sign_in(&mut change, user_id, username, Client::Browser(user_agent)).await?;
         change.commit().await?;
         Ok(Attempt::Done(token))
     }
@@ -294,14 +308,16 @@ impl Identity {
         Ok(counted.rows_affected() == 1)
     }
 
-    /// Finds who sent a request.
-    pub async fn signed_in(&self, token: &Token) -> sqlx::Result<Option<SignedIn>> {
+    /// Finds who sent a request. A browser's token doesn't work for a device, or the
+    /// other way around.
+    pub async fn signed_in(&self, token: &Token, device: bool) -> sqlx::Result<Option<SignedIn>> {
         let signed_in: Option<SignedIn> = sqlx::query_as(
-            "SELECT s.id, s.user_id, u.username, u.administrator
+            "SELECT s.id, s.user_id, u.username, u.administrator AND device IS NULL AS administrator
              FROM current_sign_ins s JOIN users u ON u.id = s.user_id
-             WHERE s.token_hash = $1",
+             WHERE s.token_hash = $1 AND (device IS NOT NULL) = $2",
         )
         .bind(token.hash())
+        .bind(device)
         .fetch_optional(&self.pool)
         .await?;
         if let Some(signed_in) = &signed_in {
@@ -334,7 +350,7 @@ impl Identity {
     /// Where the person is signed in, most recently used first.
     pub async fn sign_ins(&self, of: &SignedIn) -> sqlx::Result<Vec<SignInSummary>> {
         sqlx::query_as(
-            "SELECT id, user_agent, created_at, last_used_at FROM current_sign_ins
+            "SELECT id, device, user_agent, created_at, last_used_at FROM current_sign_ins
              WHERE user_id = $1
              ORDER BY last_used_at DESC, created_at DESC",
         )
@@ -346,13 +362,17 @@ impl Identity {
     /// Ends one of the person's own sign-ins. Any other ID does nothing.
     pub async fn end_sign_in(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
-        let ended = sqlx::query("DELETE FROM sign_ins WHERE id = $1 AND user_id = $2")
-            .bind(id)
-            .bind(by.user_id)
-            .execute(&mut *change)
-            .await?;
-        if ended.rows_affected() == 1 {
-            let action = if id == by.id {
+        let was_device: Option<bool> = sqlx::query_scalar(
+            "DELETE FROM sign_ins WHERE id = $1 AND user_id = $2 RETURNING device IS NOT NULL",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .fetch_optional(&mut *change)
+        .await?;
+        if let Some(was_device) = was_device {
+            let action = if was_device {
+                Action::DeviceSignedOut
+            } else if id == by.id {
                 Action::SignedOut
             } else {
                 Action::SignInEnded
@@ -374,25 +394,29 @@ pub async fn lock_administrators(change: &mut sqlx::PgConnection) -> sqlx::Resul
     Ok(())
 }
 
-async fn start_sign_in(
+pub async fn start_sign_in(
     change: &mut sqlx::PgConnection,
     user_id: Uuid,
     username: &str,
-    user_agent: &str,
+    client: Client<'_>,
 ) -> sqlx::Result<Token> {
     sqlx::query("DELETE FROM sign_ins WHERE id NOT IN (SELECT id FROM current_sign_ins)")
         .execute(&mut *change)
         .await?;
     let token = Token::new();
-    sqlx::query("INSERT INTO sign_ins (token_hash, user_id, user_agent) VALUES ($1, $2, $3)")
-        .bind(token.hash())
-        .bind(user_id)
-        .bind(user_agent)
-        .execute(&mut *change)
-        .await?;
-    Entry::new(Action::SignedIn)
-        .by(username)
-        .record(&mut *change)
-        .await?;
+    let (action, user_agent, device) = match client {
+        Client::Browser(user_agent) => (Action::SignedIn, user_agent, None),
+        Client::Device(name) => (Action::DeviceSignedIn, "", Some(name)),
+    };
+    sqlx::query(
+        "INSERT INTO sign_ins (token_hash, user_id, user_agent, device) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(token.hash())
+    .bind(user_id)
+    .bind(user_agent)
+    .bind(device)
+    .execute(&mut *change)
+    .await?;
+    Entry::new(action).by(username).record(&mut *change).await?;
     Ok(token)
 }

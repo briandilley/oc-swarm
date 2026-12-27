@@ -20,7 +20,7 @@ pub fn router() -> Router<App> {
 
 /// A machine as its users see it. Leaves out which host it is on.
 #[derive(Serialize)]
-struct MachineView {
+pub struct MachineView {
     id: Uuid,
     name: String,
     system: System,
@@ -63,7 +63,7 @@ impl MachineView {
     }
 }
 
-async fn list(
+pub async fn list(
     State(access): State<Access>,
     State(hosts): State<Hosts>,
     State(sandboxes): State<Sandboxes>,

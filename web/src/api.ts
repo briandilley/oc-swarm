@@ -103,7 +103,15 @@ export type Person = {
   linkExpiresAt: string | null
 }
 export type Group = { id: string; name: string; members: { id: string; username: string }[] }
-export type SignIn = { id: string; current: boolean; userAgent: string; createdAt: string; lastUsedAt: string }
+export type SignIn = {
+  id: string
+  current: boolean
+  /** What a device calls itself. Missing for browsers. */
+  device: string | null
+  userAgent: string
+  createdAt: string
+  lastUsedAt: string
+}
 export type Provider = "anthropic" | "openai" | "openrouter" | "compatible"
 /** The person's own. The server never sends the key back. */
 export type AiConnection = { id: string; name: string; provider: Provider; address: string | null; createdAt: string }

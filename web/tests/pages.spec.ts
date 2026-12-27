@@ -386,6 +386,72 @@ test("Riley works with an agent", async () => {
   await expect(replies).toHaveCount(2)
 })
 
+/** What OpenCode with our plugin sends. */
+async function device(path: string, body?: object, token = "") {
+  const response = await fetch(`${swarm.url}/api/device${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  return { status: response.status, answer: await response.json() }
+}
+
+test("Riley connects a device", async () => {
+  await press(riley, "Account: riley")
+  await riley.getByRole("menuitem", { name: "Where you're signed in" }).click()
+  await riley.getByRole("link", { name: "Connect a device" }).click()
+  await heading(riley, "Connect a device")
+  const code = riley.getByRole("textbox", { name: "Code" })
+  await code.fill("BBBB-BBBB")
+  await press(riley, "Continue")
+  await expect(riley.getByText("That code is wrong, already used or too old.")).toBeVisible()
+  await riley.screenshot({ path: "test-results/device-code.png" })
+
+  // Its name is only text, whatever it contains.
+  const { answer: laptop } = await device("/start", { name: "Riley's laptop <img src=x>\u202e" })
+  await code.fill(laptop.code.toLowerCase())
+  await press(riley, "Continue")
+  const question = riley.getByRole("region", { name: "Let this device sign in as you?" })
+  await expect(question.getByText("Riley's laptop img srcx", { exact: true })).toBeVisible()
+  await expect(question.getByRole("img")).toHaveCount(0)
+  await expect(question.getByText("See the machines you can use")).toBeVisible()
+  await expect(question.getByText("Use administrator pages, even if you can")).toBeVisible()
+  await riley.screenshot({ path: "test-results/device-approve.png", fullPage: true })
+  expect((await device("/token", { secret: laptop.secret })).answer).toEqual({ state: "waiting" })
+  await press(riley, "Allow")
+  await expect(riley.getByRole("status")).toContainText("Allowed")
+  const { token } = (await device("/token", { secret: laptop.secret })).answer
+  expect((await device("/machines", undefined, token)).status).toBe(200)
+
+  await press(riley, "Connect another device")
+  const { answer: stranger } = await device("/start", { name: "Not mine" })
+  await code.fill(stranger.code)
+  await press(riley, "Continue")
+  await press(riley, "Refuse")
+  await expect(riley.getByRole("status")).toContainText("Refused")
+  expect((await device("/token", { secret: stranger.secret })).answer).toEqual({ state: "refused" })
+
+  await riley.getByRole("link", { name: "See where you're signed in" }).click()
+  await expect(riley.getByRole("row", { name: /Chrome on .*This browser/ })).toBeVisible()
+  await expect(riley.getByRole("row", { name: /Riley's laptop img srcx.*OpenCode/ })).toBeVisible()
+  await expect(riley.getByText("Not mine")).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/device-listed.png" })
+  await press(riley, "Sign out Riley's laptop img srcx")
+  await expect(riley.getByText("Riley's laptop img srcx")).toHaveCount(0)
+  expect((await device("/machines", undefined, token)).status).toBe(401)
+})
+
+test("the page for connecting a device waits until Riley signs in", async ({ browser }) => {
+  const phone = await open(browser)
+  await phone.goto("/device")
+  await heading(phone, "Sign in")
+  await phone.getByLabel("Username").fill("riley")
+  await phone.getByLabel("Password", { exact: true }).fill(PASSWORD)
+  await press(phone, "Sign in")
+  await heading(phone, "Connect a device")
+  await phone.context().close()
+})
+
 test("draining shows to users, and removing asks first", async () => {
   await riley.goto("/")
   await press(alex, "Start draining")
@@ -417,7 +483,7 @@ test("Alex can't remove the only administrator", async () => {
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/sessions", "/sessions/new", "/hosts", "/people", "/audit", "/ai", "/sign-ins"]
+  const pages = ["/", "/sessions", "/sessions/new", "/hosts", "/people", "/audit", "/ai", "/sign-ins", "/device"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })

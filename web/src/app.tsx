@@ -18,6 +18,7 @@ import { client, request, type Status, useApi, useChange } from "./api"
 import { NotFound, Trouble } from "./parts"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
+import { ConnectDevice } from "./pages/device"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
@@ -52,6 +53,7 @@ export function App() {
         <Route path="/sessions/:id" element={<SessionPage />} />
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/sign-ins" element={<SignIns />} />
+        <Route path="/device" element={<ConnectDevice />} />
         {user.administrator && (
           <>
             <Route path="/hosts" element={<Hosts />} />

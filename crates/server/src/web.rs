@@ -4,6 +4,7 @@
 mod account;
 mod ai;
 mod app;
+mod devices;
 mod hosts;
 mod machines;
 mod people;
@@ -24,13 +25,16 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, agents::Agents, ai::AiConnections, database::Database, hosts::Hosts,
-    identity::Identity, people::People, sandboxes::Sandboxes, sessions::Sessions, worker,
+    access::Access, agents::Agents, ai::AiConnections, database::Database, devices::Devices,
+    hosts::Hosts, identity::Identity, people::People, sandboxes::Sandboxes, sessions::Sessions,
+    worker,
 };
 use problem::Problem;
 use request::Cookies;
 
 const LONGEST_BODY: usize = 64 * 1024;
+/// Where devices send their requests.
+const DEVICE_PATH: &str = "/api/device/";
 
 #[derive(Clone, FromRef)]
 struct App {
@@ -39,6 +43,7 @@ struct App {
     ai: AiConnections,
     cookies: Cookies,
     database: Database,
+    devices: Devices,
     hosts: Hosts,
     identity: Identity,
     people: People,
@@ -63,6 +68,7 @@ pub fn router(
         agents,
         access,
         ai,
+        devices: Devices::new(database.pool.clone()),
         people: People::new(database.pool.clone(), hosts.clone()),
         cookies: Cookies {
             secure: url.scheme() == "https",
@@ -75,6 +81,8 @@ pub fn router(
     let api = Router::new()
         .merge(account::router())
         .merge(ai::router())
+        .merge(devices::router())
+        .nest("/device", devices::device_router())
         .merge(hosts::router())
         .merge(machines::router())
         .merge(people::router())
@@ -104,9 +112,12 @@ async fn ready(State(database): State<Database>) -> (StatusCode, &'static str) {
 /// Refuses changes sent by other sites and restricts what our pages can do.
 async fn protect(State(cookies): State<Cookies>, request: Request, next: Next) -> Response {
     let reads = [Method::GET, Method::HEAD].contains(request.method());
+    // Devices never send where a request came from. They don't use cookies either, which
+    // are what another site could misuse.
+    let from_device = request.uri().path().starts_with(DEVICE_PATH);
     let mut response = if !cookies.secure && !to_this_computer(request.headers()) {
         Problem::NEEDS_HTTPS.into_response()
-    } else if !reads && !from_our_page(request.headers()) {
+    } else if !reads && !from_device && !from_our_page(request.headers()) {
         Problem::OTHER_SITE.into_response()
     } else {
         next.run(request).await

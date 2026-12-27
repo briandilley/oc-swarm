@@ -1,0 +1,62 @@
+// Where this device is signed in. The token is as good as signing in, so the file and
+// its folder are only for this person's account on the computer.
+
+import { randomUUID } from "node:crypto"
+import { constants } from "node:fs"
+import { chmod, lstat, mkdir, open, rename, rm } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+import { parseAddress } from "./server.ts"
+
+export type Account = { server: string; username: string; token: string }
+
+const folder = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "oc-swarm")
+const file = join(folder, "device.json")
+
+/** Reads it every time, because another OpenCode may have signed in or out. */
+export async function load(): Promise<Account | undefined> {
+  try {
+    const opened = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      const { server, username, token } = JSON.parse(await opened.readFile("utf8"))
+      if (typeof username !== "string" || typeof token !== "string") return
+      return { server: parseAddress(String(server)), username, token }
+    } finally {
+      await opened.close()
+    }
+  } catch {
+    // Missing or damaged. Signing in again fixes both.
+    return
+  }
+}
+
+export async function save(account: Account) {
+  await prepare()
+  const unfinished = `${file}.${randomUUID()}`
+  try {
+    const opened = await open(unfinished, "wx", 0o600)
+    try {
+      await opened.writeFile(JSON.stringify(account))
+    } finally {
+      await opened.close()
+    }
+    await rename(unfinished, file)
+  } catch (error) {
+    await rm(unfinished, { force: true })
+    throw error
+  }
+}
+
+/** Makes the private folder, or fails if someone else controls it. */
+export async function prepare() {
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  const found = await lstat(folder)
+  if (!found.isDirectory() || found.uid !== process.getuid?.()) throw new Error(`${folder} isn't your own folder`)
+  await chmod(folder, 0o700)
+}
+
+/** Forgets this account, unless another OpenCode has signed in again since. */
+export async function forget(account: Account) {
+  if ((await load())?.token === account.token) await rm(file, { force: true })
+}

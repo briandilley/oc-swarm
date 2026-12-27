@@ -1,0 +1,418 @@
+mod support;
+
+use reqwest::{Client, Method, Response, StatusCode, header};
+use serde_json::{Value, json};
+use support::{
+    Server,
+    browser::{
+        Browser, PASSWORD, add_machine, audit, choice, create_link, done, invite, person, refused,
+        set_access, set_up,
+    },
+    worker::add_host,
+};
+
+/// OpenCode with our plugin on someone's computer. It sends no cookies, and nothing
+/// that says where a request came from.
+struct Device {
+    client: Client,
+    url: String,
+    token: String,
+}
+
+/// A device that shows a code and waits.
+struct Waiting {
+    device: Device,
+    code: String,
+    secret: String,
+}
+
+impl Device {
+    async fn start(server: &Server, name: &str) -> Waiting {
+        let mut device = Self {
+            client: Client::new(),
+            url: format!("{}/api/device", server.url),
+            token: String::new(),
+        };
+        let started = done(device.post("/start", json!({ "name": name })).await).await;
+        let text = |field: &str| started[field].as_str().unwrap().to_owned();
+        device.token.clear();
+        Waiting {
+            code: text("code"),
+            secret: text("secret"),
+            device,
+        }
+    }
+
+    /// One that this person approved.
+    async fn signed_in(server: &Server, by: &Browser, name: &str) -> Self {
+        let mut waiting = Self::start(server, name).await;
+        done(answer(by, &waiting.code, true).await).await;
+        assert_eq!(waiting.ask().await["state"], "approved");
+        waiting.device
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Response {
+        let request = self.client.post(format!("{}{path}", self.url)).json(&body);
+        request.bearer_auth(&self.token).send().await.unwrap()
+    }
+
+    async fn machines(&self) -> Response {
+        let request = self.client.get(format!("{}/machines", self.url));
+        request.bearer_auth(&self.token).send().await.unwrap()
+    }
+
+    async fn works(&self) -> bool {
+        self.machines().await.status() == StatusCode::OK
+    }
+}
+
+impl Waiting {
+    /// Asks whether it was approved, and keeps the token if so.
+    async fn ask(&mut self) -> Value {
+        let body = json!({ "secret": self.secret });
+        let told = done(self.device.post("/token", body).await).await;
+        if let Some(token) = told["token"].as_str() {
+            self.device.token = token.to_owned();
+        }
+        told
+    }
+}
+
+async fn find(by: &Browser, code: &str) -> Response {
+    let path = "/device-requests/find";
+    by.post(path, json!({ "code": code })).await
+}
+
+async fn answer(by: &Browser, code: &str, approve: bool) -> Response {
+    let path = "/device-requests/answer";
+    by.post(path, json!({ "code": code, "approve": approve }))
+        .await
+}
+
+#[tokio::test]
+async fn an_approved_device_sees_its_owners_machines() {
+    let (_database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let host = add_host(&alex, "Home server").await;
+    let linux = add_machine(&alex, &host, "Linux containers", "linux").await;
+    add_machine(&alex, &host, "Windows VMs", "windows").await;
+    set_access(&alex, &linux, &person(&alex, "riley").await, true).await;
+
+    let mut laptop = Device::start(&server, "Riley's \u{202e}<laptop>").await;
+    assert_eq!(laptop.ask().await, json!({ "state": "waiting" }));
+    assert!(!laptop.device.works().await);
+    // Its secret isn't a token.
+    laptop.device.token = laptop.secret.clone();
+    assert!(!laptop.device.works().await);
+
+    // However the code is typed.
+    let typed = laptop.code.to_lowercase().replace('-', " ");
+    let found = done(find(&riley, &typed).await).await;
+    assert_eq!(found, json!({ "name": "Riley's laptop" }));
+    assert_eq!(laptop.ask().await["state"], "waiting");
+    done(answer(&riley, &typed, true).await).await;
+    let told = laptop.ask().await;
+    assert_eq!(
+        (&told["state"], &told["username"]),
+        (&json!("approved"), &json!("riley"))
+    );
+
+    let machines = done(laptop.device.machines().await).await;
+    let machines = machines.as_array().unwrap();
+    assert_eq!(machines.len(), 1);
+    assert_eq!(machines[0]["name"], "Linux containers");
+    assert_eq!(machines[0]["state"], "offline");
+}
+
+#[tokio::test]
+async fn a_code_works_once_and_expires() {
+    let (database, server, alex) = set_up().await;
+    let mut laptop = Device::start(&server, "laptop").await;
+    done(answer(&alex, &laptop.code, true).await).await;
+    // Nobody can approve or refuse it again, before or after the device has its token.
+    refused(find(&alex, &laptop.code).await, StatusCode::NOT_FOUND).await;
+    refused(
+        answer(&alex, &laptop.code, false).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(laptop.ask().await["state"], "approved");
+    refused(
+        answer(&alex, &laptop.code, true).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    // Neither can someone who saw the secret get another token.
+    assert_eq!(laptop.ask().await, json!({ "state": "gone" }));
+    assert!(laptop.device.works().await);
+
+    let mut stranger = Device::start(&server, "stranger").await;
+    done(answer(&alex, &stranger.code, false).await).await;
+    assert_eq!(stranger.ask().await, json!({ "state": "refused" }));
+    refused(
+        answer(&alex, &stranger.code, true).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let (mut unseen, mut late) = (
+        Device::start(&server, "unseen").await,
+        Device::start(&server, "late").await,
+    );
+    done(answer(&alex, &late.code, true).await).await;
+    database
+        .run("UPDATE device_requests SET expires_at = expires_at - interval '10 minutes'")
+        .await;
+    refused(find(&alex, &unseen.code).await, StatusCode::NOT_FOUND).await;
+    refused(
+        answer(&alex, &unseen.code, true).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(unseen.ask().await["state"], "gone");
+    assert_eq!(late.ask().await["state"], "gone");
+}
+
+#[tokio::test]
+async fn asking_at_the_same_time_gives_one_token() {
+    let (_database, server, alex) = set_up().await;
+    let laptop = Device::start(&server, "laptop").await;
+    done(answer(&alex, &laptop.code, true).await).await;
+    let mut asking = tokio::task::JoinSet::new();
+    for _ in 0..10 {
+        let mut copy = Waiting {
+            device: Device {
+                client: Client::new(),
+                url: laptop.device.url.clone(),
+                token: String::new(),
+            },
+            code: String::new(),
+            secret: laptop.secret.clone(),
+        };
+        asking.spawn(async move { copy.ask().await["state"] == "approved" });
+    }
+    let answers = asking.join_all().await;
+    assert_eq!(answers.iter().filter(|approved| **approved).count(), 1);
+}
+
+#[tokio::test]
+async fn codes_cannot_be_guessed() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let laptop = Device::start(&server, "laptop").await;
+
+    // Guessing in parallel doesn't help, and neither does mixing both requests.
+    let mut guesses = Vec::new();
+    for n in 0..15 {
+        let (alex, guess) = (&alex, format!("BBBB-BBB{n}"));
+        guesses.push(async move {
+            let guessed = if n % 2 == 0 {
+                find(alex, &guess).await
+            } else {
+                answer(alex, &guess, true).await
+            };
+            guessed.status()
+        });
+    }
+    let answers = futures_util::future::join_all(guesses).await;
+    let checked = answers.iter().filter(|one| **one == StatusCode::NOT_FOUND);
+    assert_eq!(checked.count(), 10);
+    // Even the right code has to wait, but only for the person who guessed.
+    let early = answer(&alex, &laptop.code, true).await;
+    refused(early, StatusCode::TOO_MANY_REQUESTS).await;
+    done(find(&riley, &laptop.code).await).await;
+    database
+        .run("UPDATE wrong_device_codes SET since = since - interval '11 minutes'")
+        .await;
+    done(answer(&alex, &laptop.code, true).await).await;
+
+    // Only someone who is signed in can try at all.
+    let stranger = Browser::new(&server, "");
+    refused(find(&stranger, "BBBB-BBBB").await, StatusCode::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
+async fn a_flood_of_devices_stays_small() {
+    let (database, server, alex) = set_up().await;
+    database
+        .run(
+            "INSERT INTO device_requests (secret_hash, code_hash, name, created_at, expires_at)
+             SELECT sha256(n::text::bytea), sha256(n::text::bytea), 'flood',
+                 now() - interval '1 minute', now() + interval '9 minutes'
+             FROM generate_series(1, 3000) n",
+        )
+        .await;
+    let laptop = Device::start(&server, "laptop").await;
+    assert_eq!(database.count("device_requests").await, "1000");
+    done(find(&alex, &laptop.code).await).await;
+}
+
+#[tokio::test]
+async fn ending_a_device_takes_effect_at_once() {
+    let (_database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let laptop = Device::signed_in(&server, &alex, "Alex's laptop").await;
+    let desktop = Device::signed_in(&server, &alex, "Desktop").await;
+
+    let sign_ins = alex.json("/sign-ins").await;
+    let listed = |name: Value| {
+        let mut all = sign_ins.as_array().unwrap().iter();
+        all.find(|one| one["device"] == name).unwrap().clone()
+    };
+    assert_eq!(listed(Value::Null)["current"], true);
+    let one = listed(json!("Alex's laptop"));
+    assert_eq!(one["current"], false);
+    let path = format!("/sign-ins/{}", one["id"].as_str().unwrap());
+    done(riley.delete(&path).await).await;
+    assert!(laptop.works().await);
+    done(alex.delete(&path).await).await;
+    let reason = refused(laptop.machines().await, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(reason, "Sign in first.");
+
+    // The device can end itself too, and nothing else ends with it.
+    assert!(desktop.works().await);
+    done(desktop.post("/sign-out", Value::Null).await).await;
+    assert!(!desktop.works().await);
+    assert!(alex.is_signed_in().await);
+
+    done(answer(&alex, &Device::start(&server, "").await.code, false).await).await;
+    let events = audit(&alex).await;
+    let expected = [
+        "Signed in a device",
+        "Signed in a device",
+        "Signed out a device",
+        "Signed out a device",
+        "Refused a device",
+    ];
+    let events = &events[events.len() - expected.len()..];
+    assert!(events.iter().all(|event| event[0] == "alex"));
+    assert_eq!(
+        events.iter().map(|event| &*event[1]).collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn devices_end_with_a_new_password_and_with_the_person() {
+    let (_database, server, alex) = set_up().await;
+    let (path, riley) = invite(&server, &alex, "riley").await;
+    let laptop = Device::signed_in(&server, &riley, "laptop").await;
+    let mut approved = Device::start(&server, "just approved").await;
+    done(answer(&riley, &approved.code, true).await).await;
+
+    let link = create_link(&alex, &path).await;
+    assert!(laptop.works().await);
+    done(riley.post(&link, choice("", PASSWORD)).await).await;
+    assert!(!laptop.works().await);
+    // An approval from before the new password no longer counts.
+    assert_eq!(approved.ask().await["state"], "gone");
+
+    let laptop = Device::signed_in(&server, &riley, "laptop").await;
+    let mut approved = Device::start(&server, "just approved").await;
+    done(answer(&riley, &approved.code, true).await).await;
+    done(alex.delete(&path).await).await;
+    assert!(!laptop.works().await);
+    assert_eq!(approved.ask().await["state"], "gone");
+}
+
+#[tokio::test]
+async fn devices_stay_signed_in_until_unused() {
+    let (database, server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+    database
+        .run("UPDATE sign_ins SET created_at = now() - interval '1 year', last_used_at = now() - interval '29 days'")
+        .await;
+    assert!(!alex.is_signed_in().await);
+    assert!(laptop.works().await);
+    database
+        .run("UPDATE sign_ins SET last_used_at = now() - interval '31 days'")
+        .await;
+    assert!(!laptop.works().await);
+}
+
+/// Alex is an administrator, and still Alex's device can only do what the list says.
+#[tokio::test]
+async fn a_device_token_works_nowhere_else() {
+    let (_database, server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+    let waiting = Device::start(&server, "another").await;
+    let api = format!("{}/api", server.url);
+    let cookie = format!("sign-in={}", laptop.token);
+    let same_site = ("sec-fetch-site", "same-origin");
+    for (method, path) in [
+        (Method::GET, "/machines"),
+        (Method::GET, "/sign-ins"),
+        (Method::GET, "/sessions"),
+        (Method::GET, "/ai-connections"),
+        (Method::GET, "/audit"),
+        (Method::GET, "/people"),
+        (Method::GET, "/hosts"),
+        (Method::POST, "/people"),
+        (Method::POST, "/sign-out"),
+        (Method::POST, "/device-requests/find"),
+        (Method::POST, "/device-requests/answer"),
+    ] {
+        let request = || {
+            let body = json!({ "code": waiting.code, "approve": true, "username": "eve" });
+            let request = laptop
+                .client
+                .request(method.clone(), format!("{api}{path}"));
+            request.header(same_site.0, same_site.1).json(&body)
+        };
+        for request in [
+            request().bearer_auth(&laptop.token),
+            request().header(header::COOKIE, &cookie),
+        ] {
+            let status = request.send().await.unwrap().status();
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
+        // Where devices send their requests, these don't exist.
+        if path != "/machines" && path != "/sign-out" {
+            let request = laptop
+                .client
+                .request(method.clone(), format!("{api}/device{path}"));
+            let response = request.bearer_auth(&laptop.token).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+    assert!(laptop.works().await);
+}
+
+#[tokio::test]
+async fn cookies_and_device_tokens_stay_apart() {
+    let (_database, server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+
+    // Alex's browser isn't a device, so another site can't use its cookie here, where
+    // the server doesn't check which site a request came from.
+    let request = |path: &str| alex.client.post(format!("{}/api{path}", server.url));
+    let sent = request("/device/sign-out").send().await.unwrap();
+    assert_eq!(sent.status(), StatusCode::UNAUTHORIZED);
+    let sent = alex.get("/device/machines").await;
+    assert_eq!(sent.status(), StatusCode::UNAUTHORIZED);
+    // Adding a device's token doesn't get around that check for the rest.
+    let sent = request("/sign-out").bearer_auth(&laptop.token);
+    assert_eq!(sent.send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert!(alex.is_signed_in().await);
+
+    // Without HTTPS, devices elsewhere can't use the server either.
+    let request = laptop.client.get(format!("{}/machines", laptop.url));
+    let request = request.header(header::HOST, "192.168.1.20:8080");
+    let sent = request.bearer_auth(&laptop.token).send().await.unwrap();
+    assert_eq!(sent.status(), StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test]
+async fn the_database_and_log_never_hold_codes_or_tokens() {
+    let (database, server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "laptop").await;
+    let waiting = Device::start(&server, "another").await;
+    let tables = "SELECT (SELECT json_agg(d) FROM device_requests d)::text
+                      || (SELECT json_agg(s) FROM sign_ins s)::text";
+    let saved = database.text(tables).await;
+    let bare_code = waiting.code.replace('-', "");
+    for secret in [&laptop.token, &waiting.secret, &waiting.code, &bare_code] {
+        assert!(secret.len() >= 8);
+        assert!(!saved.contains(secret.as_str()) && !server.output().contains(secret.as_str()));
+    }
+}

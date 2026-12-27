@@ -1,0 +1,159 @@
+import { Alert, Button, Group, List, Stack, Text, TextInput, Title } from "@mantine/core"
+import { useState } from "react"
+import { Link } from "react-router"
+
+import { request, useChange } from "../api"
+import { Page, Section } from "../parts"
+
+type Asked = { code: string; name: string }
+
+/** Where someone lets OpenCode on their computer sign in, using the code it shows. */
+export function ConnectDevice() {
+  const [asked, setAsked] = useState<Asked>()
+  const [answered, setAnswered] = useState<{ name: string; approved: boolean }>()
+  const again = () => {
+    setAsked(undefined)
+    setAnswered(undefined)
+  }
+  return (
+    <Page title="Connect a device" up={[{ to: "/sign-ins", label: "Where you're signed in" }]}>
+      {answered ? (
+        <Answered {...answered} again={again} />
+      ) : asked ? (
+        <Decide asked={asked} done={(approved) => setAnswered({ name: asked.name, approved })} cancel={again} />
+      ) : (
+        <EnterCode done={setAsked} />
+      )}
+    </Page>
+  )
+}
+
+function EnterCode({ done }: { done: (asked: Asked) => void }) {
+  const [code, setCode] = useState("")
+  const find = useChange(
+    (code: string) => request<{ name: string }>("POST", "/device-requests/find", { code }),
+    { quiet: true, done: ({ name }) => done({ code, name }) },
+  )
+  return (
+    <Section title="Enter the code" about="OpenCode shows it after you run /swarm there. It works once, for ten minutes.">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          find.mutate(code)
+        }}
+      >
+        <Stack maw={320}>
+          <TextInput
+            label="Code"
+            placeholder="XXXX-XXXX"
+            value={code}
+            error={find.error?.message}
+            onChange={(event) => {
+              setCode(event.currentTarget.value.toUpperCase())
+              find.reset()
+            }}
+            required
+            withAsterisk={false}
+            autoFocus
+            maxLength={20}
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+          />
+          <Group>
+            <Button type="submit" loading={find.isPending}>
+              Continue
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Section>
+  )
+}
+
+function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel: () => void }) {
+  const { code, name } = props.asked
+  const answer = useChange(
+    async (approve: boolean) => {
+      await request("POST", "/device-requests/answer", { code, approve })
+      return approve
+    },
+    { quiet: true, done: props.done },
+  )
+  return (
+    <Section title="Let this device sign in as you?">
+      <Stack>
+        {answer.error && (
+          <Alert color="red" role="alert">
+            {answer.error.message}{" "}
+            <Button size="compact-sm" variant="subtle" onClick={props.cancel}>
+              Enter another code
+            </Button>
+          </Alert>
+        )}
+        <div>
+          <Text size="sm" c="dimmed">
+            It calls itself
+          </Text>
+          <Text size="lg" fw={600} style={{ overflowWrap: "anywhere" }}>
+            {name}
+          </Text>
+        </div>
+        <Alert color="yellow">
+          Only allow this if you just started it yourself, on a device you trust. If someone sent you the code, refuse.
+        </Alert>
+        <div>
+          <Title order={3} size="h5">
+            It will be able to
+          </Title>
+          <List size="sm" mt={4}>
+            <List.Item>See the machines you can use, and whether they're online</List.Item>
+          </List>
+        </div>
+        <div>
+          <Title order={3} size="h5">
+            It won't be able to
+          </Title>
+          <List size="sm" mt={4}>
+            <List.Item>Use administrator pages, even if you can</List.Item>
+            <List.Item>Change your password, or see where you're signed in</List.Item>
+            <List.Item>Connect other devices</List.Item>
+          </List>
+        </div>
+        <Text size="sm" c="dimmed">
+          It stays signed in until you sign it out, or until it isn't used for 30 days.
+        </Text>
+        <Group>
+          <Button onClick={() => answer.mutate(true)} loading={answer.isPending && answer.variables}>
+            Allow
+          </Button>
+          <Button variant="default" onClick={() => answer.mutate(false)} loading={answer.isPending && !answer.variables}>
+            Refuse
+          </Button>
+        </Group>
+      </Stack>
+    </Section>
+  )
+}
+
+function Answered({ name, approved, again }: { name: string; approved: boolean; again: () => void }) {
+  return (
+    <Alert color={approved ? "green" : "gray"} title={approved ? "Allowed" : "Refused"} role="status">
+      <Stack align="flex-start">
+        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          {approved
+            ? `Go back to OpenCode on ${name}. It continues by itself within a few seconds.`
+            : `${name} can't sign in with that code any more.`}
+        </Text>
+        <Group>
+          <Button size="xs" variant="default" component={Link} to="/sign-ins">
+            See where you're signed in
+          </Button>
+          <Button size="xs" variant="subtle" onClick={again}>
+            Connect another device
+          </Button>
+        </Group>
+      </Stack>
+    </Alert>
+  )
+}

@@ -2,7 +2,7 @@ import { Alert, Badge, Button, Center, Loader, Paper, PasswordInput, Stack, Tabl
 import { useForm } from "@mantine/form"
 import { useDocumentTitle } from "@mantine/hooks"
 import type { ReactNode } from "react"
-import { useLocation, useNavigate } from "react-router"
+import { Link, useLocation, useNavigate } from "react-router"
 
 import { client, Problem, request, type SignIn, useApi, useChange } from "../api"
 import { List, Loaded, Page, Trouble, When } from "../parts"
@@ -189,13 +189,34 @@ export function SignIns() {
   const signIns = useApi<SignIn[]>("/sign-ins")
   const end = useChange((id: string) => request("DELETE", `/sign-ins/${id}`))
   return (
-    <Page title="Where you're signed in" about="Sign out any browser you don't recognize.">
+    <Page
+      title="Where you're signed in"
+      about="Sign out any browser or device you don't recognize."
+      action={
+        <Button component={Link} to="/device" variant="default">
+          Connect a device
+        </Button>
+      }
+    >
       <Loaded query={signIns}>
         {(all) => (
-          <List head={["Browser", "Signed in", "Last used", ""]} minWidth={560}>
+          <List head={["Browser or device", "Signed in", "Last used", ""]} minWidth={560}>
             {all.map((one) => (
               <Table.Tr key={one.id}>
-                <Table.Td>{browser(one.userAgent)}</Table.Td>
+                <Table.Td>
+                  {one.device === null ? (
+                    browser(one.userAgent)
+                  ) : (
+                    <>
+                      <Text inherit style={{ overflowWrap: "anywhere" }}>
+                        {one.device}
+                      </Text>
+                      <Text size="sm" c="dimmed">
+                        OpenCode
+                      </Text>
+                    </>
+                  )}
+                </Table.Td>
                 <Table.Td>
                   <When at={one.createdAt} />
                 </Table.Td>
@@ -206,7 +227,12 @@ export function SignIns() {
                   {one.current ? (
                     <Badge variant="light">This browser</Badge>
                   ) : (
-                    <Button size="xs" variant="default" onClick={() => end.mutate(one.id)}>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      aria-label={one.device === null ? undefined : `Sign out ${one.device}`}
+                      onClick={() => end.mutate(one.id)}
+                    >
                       Sign out
                     </Button>
                   )}

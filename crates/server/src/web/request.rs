@@ -3,7 +3,7 @@
 use axum::{
     Json,
     extract::{FromRequest, FromRequestParts, Path, Request},
-    http::request::Parts,
+    http::{HeaderMap, header, request::Parts},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::de::DeserializeOwned;
@@ -48,18 +48,33 @@ impl Cookies {
     }
 }
 
+/// Marks the requests that come from a device instead of a browser. Only those are
+/// checked for a token in the `Authorization` header, and only the others for a cookie.
+#[derive(Clone, Copy)]
+pub struct FromDevice;
+
 impl FromRequestParts<App> for SignedIn {
     type Rejection = Problem;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Problem> {
-        let jar = CookieJar::from_headers(&parts.headers);
-        let cookie = jar.get(app.cookies.name()).ok_or(Problem::SIGN_IN)?;
-        let token = Token::received(cookie.value());
+        let device = parts.extensions.get::<FromDevice>().is_some();
+        let token = if device {
+            bearer(&parts.headers)
+        } else {
+            let jar = CookieJar::from_headers(&parts.headers);
+            let cookie = jar.get(app.cookies.name());
+            cookie.map(|cookie| Token::received(cookie.value()))
+        };
         app.identity
-            .signed_in(&token)
+            .signed_in(&token.ok_or(Problem::SIGN_IN)?, device)
             .await?
             .ok_or(Problem::SIGN_IN)
     }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<Token> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ").map(Token::received)
 }
 
 /// Every route that manages the swarm asks for this.

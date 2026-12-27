@@ -17,3 +17,6 @@
 /web/dist/
 /web/test-results/
 /web/playwright-report/
+
+# OpenCode plugin
+/plugin/node_modules/

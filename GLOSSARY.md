@@ -9,8 +9,13 @@ People use their own AI accounts and share computing capacity.
 **User**: A person with an individual identity on the platform.
 _Avoid_: Account, client
 
-**Sign-in**: One browser or device where a **User** is signed in. They can end it from any other.
+**Sign-in**: One browser or device where a **User** is signed in. They can end it from any browser.
 _Avoid_: Session
+
+**Device**: A computer where a **User** connected OpenCode with our plugin. It can do less than a browser, and never anything that needs an **Administrator**.
+
+**Device code**: A short code that a **Device** shows and its **User** enters in a browser to approve it. It works once, for ten minutes.
+_Avoid_: Host code
 
 **Sign-in link**: A private, one-time link where a **User** chooses a password. An **Administrator** creates it to invite someone or replace a forgotten password. The server prints the first one, which sets up the installation.
 _Avoid_: Invitation

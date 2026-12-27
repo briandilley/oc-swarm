@@ -2,7 +2,7 @@
 
 This page summarizes the agreed design. The linked decisions explain why. So far you
 can run the server, join hosts, choose who may use each machine, create Docker
-sandboxes and run commands in them. The rest is tracked in
+sandboxes, run commands in them, talk to agents and connect OpenCode. The rest is tracked in
 [GitHub Issues](https://github.com/briandilley/oc-swarm/issues).
 
 ```mermaid
@@ -34,7 +34,7 @@ flowchart TB
 
 | Part | Runs | Responsible for | Never does |
 | --- | --- | --- | --- |
-| Plugin | In the user's OpenCode | Showing remote work and sending prompts and approvals | Decide access |
+| Plugin | In the user's OpenCode | Showing machines now, and later remote work, prompts and approvals | Decide access |
 | Central server | Once per installation | Sign-in, web settings, access rules, credentials, task queue, relay, copied history | Run project code |
 | Host worker | Once per host | Sandboxes, agent daemons, local limits | Call AI models |
 | Agent daemon | Once per user per host | OpenCode sessions, model calls, tools | Control sandboxes directly |
@@ -56,6 +56,21 @@ to one of them.
 5. The daemon stops when none of the user's sessions there were active for 15 minutes. It
    keeps the sessions, and the next prompt starts it again.
 
+## How OpenCode connects
+
+The plugin runs in OpenCode's terminal interface, next to the user's local work. It
+starts no service and opens no port. Until the user runs `/swarm`, it does nothing, so
+a server that is offline can't slow OpenCode down.
+
+1. The plugin asks the server for a code, and shows it with the server's address.
+2. The user enters the code in their browser, reads what the device could do, and allows
+   or refuses it. Meanwhile the plugin asks every few seconds, using a long secret.
+3. Once allowed, the server gives the device a token, which the plugin keeps in a file
+   that only the user's account can read.
+
+Devices use `/api/device/` and send their token with each request. The server only
+answers what is listed there. Web pages use the rest of `/api/` with a cookie.
+
 ## Decisions
 
 - [OpenCode runs every managed agent](adr/0002-opencode-agent-runtime.md).
@@ -73,6 +88,7 @@ to one of them.
 - [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)
 - [AI credentials go to the agent daemon](adr/0009-send-ai-credentials-to-the-agent-daemon.md)
 - [Agent daemons run like sandboxes](adr/0015-agent-daemons-run-like-sandboxes.md)
+- [Devices sign in with a code and use only what is listed](adr/0017-devices-sign-in-with-a-code.md)
 
 ## First version
 

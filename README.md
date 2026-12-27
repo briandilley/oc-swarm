@@ -4,8 +4,9 @@ Run coding agents on machines you control from one [OpenCode](https://opencode.a
 
 **Status: early development.** You can start the central server, invite
 people, join hosts, choose who may use each machine, and work with agents in
-Docker sandboxes on them. You do all of that in the server's web pages. The OpenCode
-plugin doesn't exist yet, and agents don't ask before they act in their sandbox.
+Docker sandboxes on them. You do all of that in the server's web pages. From OpenCode
+you can only see your machines so far, and agents don't ask before they act in their
+sandbox.
 
 ## How it would work
 
@@ -83,6 +84,27 @@ You can close the browser while it works.
 Your agents run apart from their sandboxes, in a container on the host that can only
 reach the AI services you chose. It holds your key in memory while you use it, and stops
 15 minutes after your last session went quiet.
+
+## Connect OpenCode
+
+You need OpenCode on macOS or Linux, tested with version 2.6.7, and a copy of this
+repository.
+Nothing has to be built. Add the full path of its `plugin` folder to
+`~/.config/opencode/cli.json`, next to any plugins you already have:
+
+```json
+{
+  "plugins": ["/path/to/oc-swarm/plugin"]
+}
+```
+
+Run `opencode` as usual, then `/swarm`. Enter the server's address, open the page it
+shows in your browser and type in the code. OpenCode then lists the machines you can
+use. `/swarm` shows them again at any time, and `/swarm-sign-out` disconnects.
+
+You can also end it in the server's web pages, under **Where you're signed in**. The
+plugin keeps its token in `~/.local/share/oc-swarm`, which only your account on the
+computer can read. To remove the plugin, sign out and delete the line again.
 
 ## Work on the code
 

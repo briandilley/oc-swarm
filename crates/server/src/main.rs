@@ -4,6 +4,7 @@ mod ai;
 mod audit;
 mod commands;
 mod database;
+mod devices;
 mod hosts;
 mod identity;
 mod limits;

@@ -1,7 +1,7 @@
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 
-/// A random secret given to a person's browser. The database keeps only its hash.
+/// A random secret given to a person's browser or device. The database keeps only its hash.
 pub struct Token(String);
 
 impl Token {
