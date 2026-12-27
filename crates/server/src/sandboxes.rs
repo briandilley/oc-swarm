@@ -152,7 +152,7 @@ impl Row {
 pub struct Personal {
     id: Uuid,
     /// Why none can right now, if so.
-    unavailable: Option<String>,
+    pub unavailable: Option<String>,
 }
 
 /// Why someone can't do something with a sandbox or a machine.
@@ -287,9 +287,7 @@ impl Sandboxes {
         if let Some(existing) = existing {
             return Ok(Ok(existing));
         }
-        let created = self
-            .create_in(&mut change, by, machine, &Name::fixed(PERSONAL), true, None)
-            .await?;
+        let created = self.set_up_in(&mut change, by, machine).await?;
         let (id, machine) = match created {
             Ok(created) => created,
             Err(denied) => return Ok(Err(denied)),
@@ -297,6 +295,17 @@ impl Sandboxes {
         change.commit().await?;
         self.hosts.sync(machine.host_id);
         Ok(Ok(id))
+    }
+
+    /// Like [`Self::create_in`], for a person who has no personal sandbox there.
+    pub async fn set_up_in(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        machine: Uuid,
+    ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
+        let name = Name::fixed(PERSONAL);
+        self.create_in(change, by, machine, &name, true, None).await
     }
 
     /// The person's own personal sandboxes on each of these machines, the oldest first.
@@ -517,18 +526,6 @@ impl Sandboxes {
         }
         want(change, id, if running { "running" } else { "stopped" }).await?;
         Ok(Ok(found.host_id))
-    }
-
-    /// Deletes one of the person's own sandboxes. Returns whether it existed.
-    pub async fn delete(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
-        let mut change = self.pool.begin().await?;
-        lock_host_of(&mut change, id).await?;
-        let Some(host) = delete_in(&mut change, by, id).await? else {
-            return Ok(false);
-        };
-        change.commit().await?;
-        self.hosts.sync(host);
-        Ok(true)
     }
 
     /// Everything that should exist on a host. Its worker removes the rest.

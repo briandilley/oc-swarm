@@ -39,10 +39,10 @@ const MOST_LISTED: i64 = 200;
 
 #[derive(Clone)]
 pub struct Sessions {
-    pool: PgPool,
-    sandboxes: Sandboxes,
-    agents: Agents,
-    clones: Clones,
+    pub(crate) pool: PgPool,
+    pub(crate) sandboxes: Sandboxes,
+    pub(crate) agents: Agents,
+    pub(crate) clones: Clones,
 }
 
 pub struct NewSession {
@@ -366,7 +366,10 @@ impl Sessions {
             .set_running_in(&mut change, by, sandbox, true, agent)
             .await?;
         if let Err(denied) = started {
-            return Ok(Err(denied));
+            change.rollback().await?;
+            // Its owner may have just reset the sandbox, which the session can explain.
+            let row = self.find_open(by, id).await?;
+            return Ok(row.and(Err(denied)));
         }
         // Disconnecting it holds this row too, so nothing starts after that.
         let connected: Option<Option<Uuid>> =
@@ -796,7 +799,7 @@ pub async fn stop_using(
 
 /// Ends the work in a session that is locked. `not_cloned` tells its owner why there is no
 /// repository, if it still waits for that. Returns what to show on open pages.
-async fn stop_in(
+pub async fn stop_in(
     change: &mut sqlx::PgConnection,
     id: Uuid,
     not_cloned: &str,

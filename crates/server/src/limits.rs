@@ -99,6 +99,7 @@ impl Capacity {
             machine_id: Uuid,
             host_id: Uuid,
             running: bool,
+            goes: bool,
             cpu_millis: i32,
             memory_mb: i32,
         }
@@ -117,6 +118,7 @@ impl Capacity {
         .await?;
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT s.id, machine_id, host_id, wanted = 'running' AS running,
+                 wanted = 'deleted' AS goes,
                  s.cpu_millis, s.memory_mb
              FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE host_id = ANY($1)",
         )
@@ -148,6 +150,8 @@ impl Capacity {
         }
         for row in rows {
             let usage = reported.get(&row.id).and_then(|reported| reported.usage);
+            // Whoever deletes one can use its place at once.
+            let usage = usage.filter(|_| !row.goes);
             let storage = usage.and_then(|usage| usage.disk_bytes).unwrap_or_default();
             let host = all.hosts.get_mut(&row.host_id);
             let host = host.map(|host| &mut host.taken);

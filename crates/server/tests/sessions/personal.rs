@@ -425,3 +425,355 @@ async fn file_tools_ask_before_they_leave_the_folder() {
     let entries = turn(&place, &own, 0).await;
     assert_eq!(of(&entries, "result")[0]["failed"], false, "{entries:?}");
 }
+
+#[tokio::test]
+async fn resetting_says_what_is_lost_and_keeps_the_conversations() {
+    let (place, host) = Place::with_git().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    host.commit("shop", "main", &[("a.txt", "a"), ("b.txt", "b")])
+        .await;
+    let sandbox = place.home.set_up_machine().await;
+    place
+        .home
+        .inside(&sandbox, "echo planted > ~/sign-in")
+        .await;
+    let shop = json!({ "repository": format!("https://{}/shop", git::NAME) });
+    let edited = place.start_in(&sandbox, "say: Hello", shop.clone()).await;
+    let clean = place.start_in(&sandbox, "say: Hello", shop).await;
+    let plain = "write: notes.txt x\nsay: Hello";
+    let plain = place.start_in(&sandbox, plain, json!({})).await;
+    for session in [&edited, &clean, &plain] {
+        turn(&place, session, 0).await;
+    }
+    let edit = format!(
+        "cd {}; git config user.name Riley; git config user.email riley@swarm.test
+         echo 1 > a.txt; git stash -q; echo 2 > a.txt; git commit -qam Two; echo 3 > a.txt; touch c",
+        folder(&edited)
+    );
+    place.home.inside(&sandbox, &edit).await;
+    // One repository in the folder, and something beside it.
+    let nested = format!("cp -r {} {}/shop", folder(&edited), folder(&plain));
+    place.home.inside(&sandbox, &nested).await;
+    let work = "shell: env -i setsid sleep 4241 >/dev/null 2>&1 & sleep 4242\nsay: Never said";
+    let working = place.start_in(&sandbox, work, json!({})).await;
+    let question = asks(&place, &working, 0).await;
+    allow(&place, &working, &question).await;
+    wait_for_sleeping(&place, &sandbox, "2").await;
+    place.prompt(&working, "say: Never read").await;
+    let asking = place
+        .start_in(&sandbox, "shell: sleep 4243", json!({}))
+        .await;
+    let question = asks(&place, &asking, 0).await;
+
+    let list = format!("{sandbox}/sessions");
+    let affected = riley.json(&list).await;
+    let unsaved = |session: &str| {
+        let mut all = affected.as_array().unwrap().iter();
+        all.find(|one| one["id"] == id(session)).unwrap()["unsaved"].clone()
+    };
+    let count =
+        |files, commits, stashes| json!({ "files": files, "commits": commits, "stashes": stashes });
+    assert_eq!(unsaved(&edited), count(2, 1, 1));
+    assert_eq!(unsaved(&clean), count(0, 0, 0));
+    assert_eq!(unsaved(&plain), count(3, 1, 1));
+    assert_eq!(unsaved(&working), count(0, 0, 0));
+    assert_eq!(alex.get(&list).await.status(), StatusCode::NOT_FOUND);
+
+    // It does nothing if there is more than the person saw, or for someone else.
+    let reset = format!("{sandbox}/reset");
+    let all = [&edited, &clean, &plain, &working, &asking].map(|one| id(one));
+    let sessions = |shown: &[&str]| json!({ "sessions": shown });
+    let refusal = refused(
+        riley.post(&reset, sessions(&all[1..])).await,
+        StatusCode::CONFLICT,
+    );
+    assert!(refusal.await.contains("Another session started"));
+    let theirs = alex.post(&reset, sessions(&all)).await;
+    assert_eq!(theirs.status(), StatusCode::NOT_FOUND);
+    assert_eq!(sleeping(&place, &sandbox).await, "2");
+
+    // Prompts and answers arrive at the same moment, and so does another reset.
+    let asked = place.asked.all().len();
+    let prompts = format!("{plain}/prompts");
+    let answers = path(&asking, &question);
+    let (first, second, prompted, _) = tokio::join!(
+        riley.post(&reset, sessions(&all)),
+        riley.post(&reset, sessions(&all)),
+        riley.post(&prompts, json!({ "text": "shell: sleep 4244" })),
+        riley.post(&answers, json!({ "answer": "once" })),
+    );
+    let made: Vec<_> = [first, second]
+        .into_iter()
+        .filter(|answer| answer.status() == StatusCode::OK)
+        .collect();
+    let [made] = <[_; 1]>::try_from(made).unwrap();
+    let made: Value = made.json().await.unwrap();
+    let new = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    assert_ne!(new, sandbox);
+    if prompted.status() != StatusCode::NO_CONTENT {
+        let reason = refused(prompted, StatusCode::CONFLICT).await;
+        assert!(reason.contains("reset or deleted"), "{reason}");
+    }
+    place.home.wait_until_gone(&sandbox).await;
+    place.home.wait_until(&new, "running").await;
+    let empty = "ls -A /workspace; ls ~/sign-in 2>/dev/null; true";
+    assert_eq!(place.home.inside(&new, empty).await, "");
+    assert_eq!(sleeping(&place, &new).await, "0");
+    let known = riley.json(&place.home.machine).await["personal"].clone();
+    assert_eq!(known, json!([{ "id": id(&new), "unavailable": null }]));
+
+    // Nothing waits or works any more, and all of it can still be read.
+    for session in [&edited, &clean, &plain, &working, &asking] {
+        let over = |one: &Value| one["stopping"] == false && one["waiting"] == json!([]);
+        let shown = riley.wait_for(session, over).await;
+        assert_eq!(shown["state"], "idle");
+        let reason = shown["endedBecause"].as_str().unwrap();
+        assert!(
+            reason.contains("reset") && reason.contains("still read"),
+            "{reason}"
+        );
+        let entries = until(&place, session, 0, |all| !of(all, "ready").is_empty()).await;
+        assert!(!of(&entries, "prompt").is_empty());
+        let prompts = format!("{session}/prompts");
+        let late = riley.post(&prompts, json!({ "text": "say: Hi" })).await;
+        let late = refused(late, StatusCode::CONFLICT).await;
+        assert!(late.contains("reset or deleted"), "{late}");
+    }
+    let late = riley.post(&answers, json!({ "answer": "once" })).await;
+    refused(late, StatusCode::CONFLICT).await;
+    let read = |entries: &[Value]| of(entries, "dropped").len();
+    let entries = until(&place, &working, 0, |all| !of(all, "ready").is_empty()).await;
+    assert_eq!(read(&entries), 1, "{entries:?}");
+    assert_eq!(place.asked.all().len(), asked);
+
+    // Sessions start in the new one, and the old ones can go.
+    let next = place
+        .start_in(&new, "write: x y\nsay: Fresh", json!({}))
+        .await;
+    turn(&place, &next, 0).await;
+    done(riley.delete(&working).await).await;
+    place.host_deleted_all().await;
+    assert_eq!(place.changes(&next).await, json!(["x"]));
+
+    // Deleting it without a new one ends its sessions in the same way.
+    done(riley.delete(&new).await).await;
+    let shown = riley.json(&next).await;
+    assert!(shown["endedBecause"].is_string());
+    assert_eq!(riley.json(&place.home.machine).await["personal"], json!([]));
+    let log = format!("{:?}", audit(alex).await).to_lowercase();
+    assert!(!log.contains("session") && !log.contains("reset"), "{log}");
+}
+
+#[tokio::test]
+async fn a_personal_sandbox_follows_the_access_to_its_machine() {
+    let mut place = Place::new().await;
+    let sandbox = place.home.set_up_machine().await;
+    let work = "shell: sleep 4241\nsay: Never said";
+    let start = async |place: &Place| {
+        let mut sessions = Vec::new();
+        for count in ["1", "2"] {
+            let session = place.start_in(&sandbox, work, json!({})).await;
+            let question = asks(place, &session, 0).await;
+            allow(place, &session, &question).await;
+            wait_for_sleeping(place, &sandbox, count).await;
+            sessions.push(session);
+        }
+        sessions
+    };
+    let sessions = start(&place).await;
+    let me = person(&place.home.alex, "riley").await;
+    let access = async |place: &Place, given: bool| {
+        set_access(&place.home.alex, &place.home.settings, &me, given).await;
+    };
+    let reset = format!("{sandbox}/reset");
+    let shown = json!({ "sessions": sessions.iter().map(|one| id(one)).collect::<Vec<_>>() });
+
+    // Losing access ends the work of all of them. They keep everything.
+    access(&place, false).await;
+    place.home.wait_until(&sandbox, "stopped").await;
+    for session in &sessions {
+        assert!(stopped_because(&place, session).await.contains("access"));
+        assert_eq!(
+            place.home.riley.json(session).await["endedBecause"],
+            Value::Null
+        );
+    }
+    let late = place.home.riley.post(&reset, shown.clone()).await;
+    let late = refused(late, StatusCode::CONFLICT).await;
+    assert!(late.contains("can't use this machine"), "{late}");
+    access(&place, true).await;
+    place.prompt(&sessions[0], "say: Back").await;
+    let back = until(&place, &sessions[0], 0, |all| !of(all, "text").is_empty()).await;
+    assert_eq!(of(&back, "text")[0]["text"], "Back");
+    let known = place.home.riley.json(&place.home.machine).await["personal"].clone();
+    assert_eq!(known[0]["id"], id(&sandbox));
+
+    // On a draining machine, they can go on while the sandbox runs, but nothing new starts.
+    let drain = async |place: &Place, draining: bool| {
+        let change = json!({ "draining": draining });
+        done(place.home.alex.patch(&place.home.settings, change).await).await;
+    };
+    drain(&place, true).await;
+    place.prompt(&sessions[1], "say: Still").await;
+    until(&place, &sessions[1], 0, |all| !of(all, "text").is_empty()).await;
+    let late = place.home.riley.post(&reset, shown.clone()).await;
+    assert!(
+        refused(late, StatusCode::CONFLICT)
+            .await
+            .contains("draining")
+    );
+    drain(&place, false).await;
+
+    // Nor can it be reset while its machine is offline, but nothing is lost.
+    place.home.kill_worker().await;
+    let late = place.home.riley.post(&reset, shown).await;
+    assert!(
+        refused(late, StatusCode::CONFLICT)
+            .await
+            .contains("offline")
+    );
+    let affected = place.home.riley.json(&format!("{sandbox}/sessions")).await;
+    assert_eq!(affected[0]["unsaved"], Value::Null);
+    place.home.start_worker_again().await;
+    assert_eq!(place.home.set_up_machine().await, sandbox);
+}
+
+/// The number of the last entry in one session. Others count for themselves.
+async fn latest_in(place: &Place, session: &str) -> i64 {
+    let all = until(place, session, 0, |all| !of(all, "ready").is_empty());
+    last_number(&all.await)
+}
+
+#[tokio::test]
+async fn interruptions_end_all_work_in_a_shared_sandbox_and_nothing_else() {
+    let mut place = Place::new().await;
+    let sandbox = place.home.set_up_machine().await;
+    let work = "shell: echo ran >> runs.txt; (env -i setsid sleep 4241 &) ; sleep 4242\nsay: Never";
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let session = place.start_in(&sandbox, "say: Hello", json!({})).await;
+        turn(&place, &session, 0).await;
+        sessions.push(session);
+    }
+    for ends in ["daemon", "host", "stopped"] {
+        for (session, count) in sessions.iter().zip(["2", "4"]) {
+            let after = latest_in(&place, session).await;
+            place.prompt(session, work).await;
+            let question = asks(&place, session, after).await;
+            allow(&place, session, &question).await;
+            wait_for_sleeping(&place, &sandbox, count).await;
+        }
+        let daemon = place.daemon().await;
+        match ends {
+            "daemon" => drop(docker(&["kill", &daemon]).await),
+            "host" => {
+                place.home.kill_worker().await;
+                docker(&["kill", &daemon]).await;
+                place.home.kill_sandbox(&sandbox).await;
+                place.home.start_worker_again().await;
+            }
+            // Its owner can do that too. Then the agents see that their commands ended.
+            _ => {
+                let stop = json!({ "running": false });
+                done(place.home.riley.patch(&sandbox, stop).await).await;
+                place.home.wait_until(&sandbox, "stopped").await;
+            }
+        }
+        for session in &sessions {
+            if ends != "stopped" {
+                stopped_because(&place, session).await;
+            }
+            place.wait_for_state(session, "idle").await;
+        }
+
+        // One of them goes on, in the same files. That starts the sandbox, but not the other.
+        let asked = place.asked.all().len();
+        let after = latest_in(&place, &sessions[0]).await;
+        let next = "shell: echo ran >> runs.txt; wc -l < runs.txt\nsay: Back";
+        place.prompt(&sessions[0], next).await;
+        let entries = allowed_turn(&place, &sessions[0], after).await;
+        assert_eq!(of(&entries, "text").last().unwrap()["text"], "Back");
+        assert_eq!(sleeping(&place, &sandbox).await, "0", "{ends}");
+        assert_eq!(place.asked.all().len(), asked + 2, "{ends}");
+        place.wait_for_state(&sessions[1], "idle").await;
+    }
+    let runs = "cat /workspace/*/runs.txt | wc -l; ls /workspace | wc -l";
+    assert_eq!(place.home.inside(&sandbox, runs).await, "9\n2");
+}
+
+#[tokio::test]
+async fn a_revoked_host_keeps_no_one_from_deleting_their_sandbox() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: Hello", json!({})).await;
+    turn(&place, &session, 0).await;
+    let revoke = format!("{}/revoke", place.home.host);
+    done(place.home.alex.post(&revoke, json!({})).await).await;
+    let reset = json!({ "sessions": [id(&session)] });
+    let late = riley.post(&format!("{sandbox}/reset"), reset).await;
+    refused(late, StatusCode::CONFLICT).await;
+    assert_eq!(riley.json(&session).await["endedBecause"], Value::Null);
+    let set_up = format!("{}/set-up", place.home.machine);
+    let same = done(riley.post(&set_up, json!({})).await).await;
+    assert_eq!(same["id"], id(&sandbox));
+    done(riley.delete(&sandbox).await).await;
+    assert!(riley.json(&session).await["endedBecause"].is_string());
+}
+
+/// Undoes the migration that added personal sandboxes, for a server that wasn't updated yet.
+const BEFORE: &str = "
+    DROP TABLE left_folders;
+    DROP INDEX sessions_sandbox;
+    ALTER TABLE deleted_sessions DROP COLUMN folder;
+    ALTER TABLE sessions DROP COLUMN folder;
+    ALTER TABLE sandboxes DROP COLUMN personal;
+    DELETE FROM _sqlx_migrations WHERE version = 27";
+
+#[tokio::test]
+async fn sessions_from_before_keep_their_own_sandboxes() {
+    let mut place = Place::new().await;
+    let idle = place.start("write: notes.txt x\nsay: Hello").await;
+    turn(&place, &idle, 0).await;
+    let ended = place.start("say: Hello").await;
+    turn(&place, &ended, 0).await;
+    let gone = place.sandbox(&ended).await;
+    done(place.home.riley.delete(&gone).await).await;
+    let asking = place.start("shell: pwd; ls -A\nsay: Done").await;
+    let question = asks(&place, &asking, 0).await;
+    let working = place.start("shell: sleep 4241\nsay: Never").await;
+    let first = asks(&place, &working, 0).await;
+    allow(&place, &working, &first).await;
+    let busy = place.sandbox(&working).await;
+    wait_for_sleeping(&place, &busy, "1").await;
+    place.prompt(&working, "say: Later").await;
+
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.run(BEFORE).await;
+    place.home.start_server_again().await;
+
+    let riley = &place.home.riley;
+    riley.wait_for(&asking, |one| one["offline"] == false).await;
+    assert_eq!(
+        place.wait_for_state(&working, "working").await["sharesSandbox"],
+        false
+    );
+    assert_eq!(sleeping(&place, &busy).await, "1");
+    allow(&place, &asking, &question).await;
+    let entries = turn(&place, &asking, 0).await;
+    assert_eq!(of(&entries, "result")[0]["text"], "/workspace\n");
+    assert_eq!(place.changes(&idle).await, json!(["notes.txt"]));
+    assert!(riley.json(&ended).await["endedBecause"].is_string());
+    done(riley.post(&format!("{working}/stop"), json!({})).await).await;
+    place.wait_for_state(&working, "idle").await;
+    assert_eq!(sleeping(&place, &busy).await, "0");
+
+    // They stay out of the personal sandbox, and deleting one still deletes all it had.
+    let sandbox = place.home.set_up_machine().await;
+    assert_eq!(riley.json(&format!("{sandbox}/sessions")).await, json!([]));
+    done(riley.delete(&idle).await).await;
+    let own = place.sandbox(&asking).await;
+    done(riley.delete(&asking).await).await;
+    place.home.wait_until_gone(&own).await;
+    assert_eq!(place.home.inside(&sandbox, "ls -A /workspace").await, "");
+}

@@ -32,7 +32,8 @@ they can still start a session in a new sandbox of its own.
   never follows a link out of the folder.
 - A server that one session started in the background can be reached by the others, and ends
   with the session that started it.
-- Stopping the sandbox, or losing access to the machine, stops the work of all sessions in it.
+- Stopping the sandbox ends the commands of all sessions in it. Losing access to the machine
+  stops all of their work.
 - Changes, `AGENTS.md` and skills only cover the session's folder.
 - File tools ask before they leave that folder. OpenCode only compares names, so our daemon
   also looks where links lead. A command can change a link between that look and the use, which

@@ -21,6 +21,7 @@ mod people;
 mod providers;
 mod redact;
 mod repositories;
+mod resets;
 mod sandboxes;
 mod session;
 mod sessions;

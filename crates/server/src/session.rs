@@ -17,6 +17,8 @@ pub struct Session {
     machine_id: Option<Uuid>,
     machine_name: String,
     sandbox_id: Option<Uuid>,
+    /// Whether other sessions work in that too, each in its own folder.
+    shares_sandbox: bool,
     ai_connection_id: Option<Uuid>,
     model: String,
     /// What it started from, unless that was an empty folder.
@@ -127,7 +129,12 @@ impl Row {
             .as_deref()
             .is_none_or(|wanted| wanted == "deleted")
         {
-            Some("Its sandbox was deleted, so this session can't continue.")
+            Some(if self.folder.is_some() {
+                "Its sandbox was reset or deleted, and its files with it. So this session can't \
+                 continue, but you can still read it."
+            } else {
+                "Its sandbox was deleted, so this session can't continue."
+            })
         } else {
             None
         }
@@ -253,6 +260,7 @@ impl Row {
             machine_id: row.machine_id,
             machine_name: row.machine_name,
             sandbox_id: row.sandbox_id,
+            shares_sandbox: row.folder.is_some(),
             ai_connection_id: row.ai_connection_id,
             model: row.model,
             repository: row.repository,

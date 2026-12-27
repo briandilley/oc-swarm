@@ -25,7 +25,9 @@ use crate::{
     commands::{Event, LOST},
     identity::SignedIn,
     name::Name,
+    resets::Affected,
     sandboxes::{Denied, Sandbox, Sandboxes},
+    sessions::Sessions,
 };
 
 /// Shorter than proxies usually wait for more of an answer.
@@ -37,6 +39,8 @@ pub fn router() -> Router<App> {
         .route("/machines/{id}/sandboxes", get(list).post(create))
         .route("/sandboxes/{id}", get(show).patch(change).delete(remove))
         .route("/sandboxes/{id}/commands", post(run))
+        .route("/sandboxes/{id}/sessions", get(affected))
+        .route("/sandboxes/{id}/reset", post(reset))
 }
 
 async fn list(
@@ -113,15 +117,41 @@ impl From<Denied> for Problem {
 }
 
 async fn remove(
-    State(sandboxes): State<Sandboxes>,
+    State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
-    if sandboxes.delete(&by, id).await? {
+    if sessions.delete_sandbox(&by, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Problem::NOT_FOUND)
     }
+}
+
+/// What can't go on without this sandbox. May take a while, because it looks at their files.
+async fn affected(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<Vec<Affected>>, Problem> {
+    let affected = sessions.affected_by(&by, id).await?;
+    Ok(Json(affected.ok_or(Problem::NOT_FOUND)?))
+}
+
+#[derive(Deserialize)]
+struct Reset {
+    /// Those that the person saw before they decided.
+    sessions: Vec<Uuid>,
+}
+
+async fn reset(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Body(reset): Body<Reset>,
+) -> Result<Json<Added>, Problem> {
+    let id = sessions.reset(&by, id, &reset.sessions).await??;
+    Ok(Json(Added { id }))
 }
 
 #[derive(Deserialize)]
