@@ -15,6 +15,8 @@ use crate::{
 const FORMAT: i64 = 1;
 /// What the vault knows the certificate's key by.
 const CERTIFICATE_KEY: &str = "certificate key";
+/// And the checksums of a backup.
+const CHECKSUMS: &str = "checksums of a backup";
 
 #[derive(clap::Subcommand)]
 pub enum Task {
@@ -23,10 +25,16 @@ pub enum Task {
     /// Describe this installation for a backup. `deploy/backup` runs this by itself
     #[command(hide = true)]
     DescribeBackup,
+    /// Read the checksums of a backup, and print a seal for them
+    #[command(hide = true)]
+    SealBackup,
 }
 
 /// One `name=value` in each line, so that scripts can read it. Nothing in it is a secret: the
 /// certificate's key is encrypted, because whoever has it can pretend to be this server.
+///
+/// The database may be from any older version, because the first upgrade makes a backup too. So
+/// this only uses what has been there since migration 11.
 pub async fn describe(
     database: &Database,
     vault: &Vault,
@@ -48,7 +56,6 @@ pub async fn describe(
     let mut lines = vec![
         format!("format={FORMAT}"),
         format!("installation={installation}"),
-        format!("version={}", env!("CARGO_PKG_VERSION")),
         format!("schema={schema}"),
         format!("encryption-key={}", vault.number()),
     ];
@@ -62,4 +69,12 @@ pub async fn describe(
         ));
     }
     Ok(lines.join("\n"))
+}
+
+/// Proves later that whoever made a backup with these checksums had the encryption key. Whoever
+/// can write to the place where backups are kept could change one otherwise, for example to
+/// become an administrator.
+pub fn seal(checksums: &str, vault: &Vault) -> anyhow::Result<String> {
+    let sealed = vault.encrypt(&Secret::new(checksums.trim()), CHECKSUMS)?;
+    Ok(BASE64_STANDARD.encode(sealed))
 }

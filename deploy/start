@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 . ./common.sh
 
 make_secrets
+# Something ended ./restore or ./upgrade, and starting the database goes on with that.
+if [ -d secrets/restoring ] || [ -f secrets/going-back ]; then start_database; fi
 
 # Usage is added up for each day, and this says when one begins. Kept, so that it stays the same
 # if this computer travels.
@@ -117,16 +119,17 @@ export SWARM_PUBLISH SWARM_URL="$url"
 
 # Only asks this computer, and sends nothing that is secret.
 ask() {
-  curl -fsSk --noproxy 127.0.0.1 "$local$1" 2>/dev/null
+  # Older servers only answer HTTP/1.1 here, and an upgrade may go back to one.
+  curl -fsSk --http1.1 --noproxy 127.0.0.1 "$local$1" 2>/dev/null
 }
 
 wait_until_ready() {
   tries=0
   until ask /ready >/dev/null; do
     tries=$((tries + 1))
-    [ "$tries" -lt 60 ] ||
+    [ "$tries" -lt 300 ] ||
       fail "The server isn't ready. See: docker compose -p $project -f deploy/compose.yaml logs"
-    sleep 1
+    sleep 0.2
   done
 }
 
@@ -142,6 +145,7 @@ case $status in
     ;;
 esac
 
+rm -rf secrets/restored
 echo "OpenCode Swarm is ready at ${url%/}"
 fingerprint=$(echo "$status" | sed -n 's/.*"fingerprint":"\([0-9a-f]*\)".*/\1/p')
 if [ -n "$fingerprint" ] && [ "$open_to" != computer ]; then

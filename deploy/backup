@@ -17,7 +17,11 @@ start_database
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-ask_server server describe-backup > "$work/manifest" || fail "No backup was made."
+ask_server server describe-backup > "$work/manifest" || {
+  # That is how a program says that it doesn't know what it was asked.
+  [ $? != 2 ] || echo "The server here may be too old for this. ./deploy/upgrade makes a backup with the new version." >&2
+  fail "No backup was made."
+}
 number=$(value_of encryption-key "$work/manifest")
 installation=$(value_of installation "$work/manifest" | cut -c 1-8)
 [ -n "$number" ] && [ -n "$installation" ] || fail "The server didn't describe itself. No backup was made."
@@ -55,10 +59,12 @@ made=$(date -u +%Y%m%d-%H%M%S)
 if [ -f .env ]; then cat .env; fi > "$part/settings" || fail "$full"
 # One moment for all of it, whatever the server does meanwhile.
 in_database pg_dump -U swarm -Fc swarm > "$part/database" || fail "$full"
+(cd "$part" && checksums manifest settings database > checksums) || fail "$full"
+# Only who has the encryption key can make this, so nobody can change a backup unnoticed.
+ask_server server seal-backup < "$part/checksums" > "$part/seal" || fail "The backup can't be sealed, so there is none."
 export COPYFILE_DISABLE=1
 {
-  (cd "$part" && checksums manifest settings database > checksums) &&
-    tar -cf "$part/backup" -C "$part" checksums manifest settings database &&
+  tar -cf "$part/backup" -C "$part" checksums seal manifest settings database &&
     rm "$part/database"
 } || fail "$full"
 

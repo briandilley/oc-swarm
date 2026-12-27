@@ -30,11 +30,9 @@ if [ "$has" -ge 4194304 ]; then
   echo "work after a while without the server. Their owners can continue them afterward."
 fi
 
-old=$image
-new=${image%:*}:new
-before=${image%:*}:before-upgrade
-(export SWARM_IMAGE="$new" && compose build server) || fail "The new version can't be built. Nothing was changed, and the server still runs."
-./backup "$folder" || fail "Without a backup there is no upgrade. Nothing was changed, and the server still runs."
+with_new compose build server || fail "The new version can't be built. Nothing was changed, and the server still runs."
+# With the new version, because the first ones didn't know about backups.
+with_new ./backup "$folder" || fail "Without a backup there is no upgrade. Nothing was changed, and the server still runs."
 echo
 
 go_back() {
@@ -44,13 +42,9 @@ go_back() {
   [ "$code" != 0 ] || code=1
   echo >&2
   echo "The upgrade failed. Going back to the version from before." >&2
-  compose stop server >/dev/null 2>&1 || true
-  docker tag "$before" "$old" || true
-  if [ "$(sql "SELECT count(*) FROM pg_database WHERE datname = 'swarm_old'")" != 0 ]; then
-    swap swarm_old swarm_new || fail "The database from before can't be put back, so the server is stopped. That database is
-still there, as swarm_old, and the backup is in $folder."
-  fi
-  sql "DROP DATABASE IF EXISTS swarm_new" || true
+  undo_upgrade || fail "The database from before can't be put back now, so the server is stopped. Nothing is lost: that
+database is still there, and the backup is in $folder.
+Once Docker works, ./deploy/start tries this again."
   ./start || fail "The version from before doesn't start either. The backup is in $folder."
   echo >&2
   echo "The upgrade failed, as it says above. The version from before runs again, with all its data." >&2
@@ -61,15 +55,15 @@ still there, as swarm_old, and the backup is in $folder."
 # take an old one for the server's data.
 sql "DROP DATABASE IF EXISTS swarm_new"
 sql "DROP DATABASE IF EXISTS swarm_old"
-docker tag "$old" "$before"
+docker tag "$image" "$before"
 trap go_back EXIT
 trap 'exit 1' HUP INT TERM
 compose stop server
 # Copies files, which takes half as long as the usual way.
 sql "CREATE DATABASE swarm_new TEMPLATE swarm STRATEGY file_copy"
-(export SWARM_IMAGE="$new" && ask_server -e DATABASE_URL=postgres://swarm@database/swarm_new server migrate)
+with_new ask_server -e DATABASE_URL=postgres://swarm@database/swarm_new server migrate
 # In this order, the new version always has a database that it can use, even after a power cut.
-docker tag "$new" "$old"
+docker tag "$new" "$image"
 swap swarm_new swarm_old
 ./start
 trap - EXIT HUP INT TERM

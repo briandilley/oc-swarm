@@ -2,10 +2,15 @@
 
 mod support;
 
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 
 use serde_json::json;
-use support::{browser::add, installation::Installation, worker::add_host};
+use support::{
+    browser::{Browser, add},
+    installation::Installation,
+    worker::add_host,
+};
+use tokio::time::sleep;
 
 const KEY: &str = "sk-ant-SECRET-0123456789";
 
@@ -68,7 +73,7 @@ async fn a_backup_is_private_checked_and_doesnt_have_the_key() {
     // Only the newest stay, and nothing else goes.
     home.write("backups/holiday.jpg", "beach");
     for _ in 0..2 {
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        sleep(Duration::from_millis(1100)).await;
         let made = home.run("backup", &["backups"]).await;
         assert!(made.worked, "{}", made.text);
     }
@@ -211,7 +216,9 @@ const NO_WAY_BACK: &str = "case \"$*\" in *'DATABASE swarm_old RENAME'*) exit 1 
 
 #[tokio::test]
 async fn an_upgrade_that_cant_go_back_says_where_everything_is() {
-    let (home, _alex) = Installation::with_alex().await;
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    let old = home.runs();
     home.next_version("sql 'CREATE TABLE from_the_next_version ()'");
     // The new version doesn't start.
     home.break_docker(&format!(
@@ -220,13 +227,119 @@ async fn an_upgrade_that_cant_go_back_says_where_everything_is() {
     let failed = home.run("upgrade", &["backups"]).await;
     assert!(!failed.worked, "{}", failed.text);
     let backups = home.path("backups");
-    for words in ["can't be put back", "swarm_old", backups.to_str().unwrap()] {
+    for words in [
+        "can't be put back",
+        "./deploy/start",
+        backups.to_str().unwrap(),
+    ] {
         assert!(failed.text.contains(words), "no {words} in {}", failed.text);
     }
     assert!(!failed.text.contains("runs again"), "{}", failed.text);
-    let accounts = "SELECT count(*) FROM users";
-    assert_eq!(home.sql("swarm_old", accounts).await, "1");
     assert_eq!(home.backups().len(), 1);
+
+    home.break_docker("");
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    assert_eq!(home.runs(), old);
+    assert_eq!(home.names_of_hosts(&alex).await, ["Tower"]);
+}
+
+const UPDATED: &str = "sql 'CREATE TABLE IF NOT EXISTS from_the_next_version ()'";
+
+/// Checks that the server runs, and Alex is still signed in.
+async fn has_everything(home: &Installation, alex: &Browser, after: &str) {
+    let ready = alex.client.get(format!("{}/ready", home.url)).send().await;
+    assert!(
+        ready.is_ok_and(|ready| ready.status().is_success()),
+        "{after}"
+    );
+    assert_eq!(home.names_of_hosts(alex).await, ["Tower"], "{after}");
+}
+
+#[tokio::test]
+async fn an_upgrade_survives_a_power_cut_at_every_step() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    home.next_version(UPDATED);
+    let old = home.runs();
+    let mut calls = 1;
+    'all: loop {
+        for next in ["start", "upgrade"] {
+            // As it was before.
+            home.use_version(&old);
+            assert!(home.run("start", &[]).await.worked);
+            home.cut_power(" stop server", calls);
+            let ended = home.run("upgrade", &["backups"]).await;
+            home.break_docker("");
+            if ended.worked {
+                break 'all;
+            }
+            if next == "upgrade" {
+                // Backups have the second in their name.
+                sleep(Duration::from_millis(1100)).await;
+            }
+            let again = home
+                .run(next, &["backups"][..usize::from(next == "upgrade")])
+                .await;
+            let after = format!("{next} after {calls}: {}{}", ended.text, again.text);
+            assert!(again.worked, "{after}");
+            has_everything(&home, &alex, &after).await;
+        }
+        calls += 1;
+    }
+    assert!(calls > 6, "only {calls} steps");
+    has_everything(&home, &alex, "the end").await;
+}
+
+#[tokio::test]
+async fn going_back_survives_a_power_cut_at_every_step() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    home.next_version(UPDATED);
+    let old = home.runs();
+    let never = "[ \"$(cat \"$STAND_IN/images/oc-swarm-server:local\")\" != \"$(cat \"$STAND_IN/next\")\" ]";
+    for calls in 1.. {
+        home.use_version(&old);
+        assert!(home.run("start", &[]).await.worked);
+        // The new version never starts, and then the power goes while this goes back.
+        home.cut_power(" up -d", calls);
+        home.also_break_docker(&format!(
+            "case \"$*\" in *' up -d') {never} || exit 1 ;; esac"
+        ));
+        let ended = home.run("upgrade", &["backups"]).await;
+        home.break_docker("");
+        assert!(!ended.worked, "{}", ended.text);
+        if ended.text.contains("runs again") {
+            assert!(calls > 5, "only {calls} steps");
+            has_everything(&home, &alex, "the end").await;
+            return;
+        }
+        let again = home.run("start", &[]).await;
+        let after = format!("start after {calls}: {}{}", ended.text, again.text);
+        assert!(again.worked, "{after}");
+        has_everything(&home, &alex, &after).await;
+    }
+}
+
+#[tokio::test]
+async fn the_first_upgrade_makes_a_backup_of_a_version_that_cant() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    home.use_first_version();
+    assert!(home.run("start", &[]).await.worked);
+    let first = home.runs();
+    let alone = home.run("backup", &["backups"]).await;
+    assert!(
+        !alone.worked && alone.text.contains("./deploy/upgrade makes a backup"),
+        "{}",
+        alone.text
+    );
+    assert_eq!(home.backups().len(), 0);
+
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert_ne!(home.runs(), first);
+    has_everything(&home, &alex, "upgrade").await;
 }
 
 #[tokio::test]

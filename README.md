@@ -92,6 +92,9 @@ apart from the backups, such as in a password manager. It never changes:
 ./deploy/backup --show-key
 ```
 
+The server also seals each backup with that key. Without the key, nobody can change a backup
+unnoticed, for example to add an administrator.
+
 Files in sandboxes and people's Claude logins aren't in a backup either. They are on the hosts.
 Neither is a certificate of your own.
 
@@ -128,8 +131,12 @@ git pull
 This builds the new version and makes a backup while the old one runs. It then changes a copy of
 the database, so it needs room for that. If anything fails, the old version goes on with
 everything it had. The server is away for some seconds, or longer with a large database.
+If the new version doesn't start, going back takes a minute longer.
 Agents go on as long as that is shorter than the outage limit of their host, which is 60 seconds
 unless you change it.
+
+If something ends it, such as a power cut, run it again, or run `./deploy/start`. Both bring back
+a server with all data.
 
 Update your hosts afterward, in the same way as you installed them. Update OpenCode's plugin too.
 

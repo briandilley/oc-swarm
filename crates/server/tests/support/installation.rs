@@ -152,6 +152,7 @@ impl Installation {
         arguments: &[&str],
         settings: &[(&str, &str)],
     ) -> Ended {
+        let _ = fs::remove_file(self.path("stand-in/calls"));
         // Files, because the server that a script starts keeps running with its output.
         let (output, printed) = (self.path("output"), self.path("printed"));
         let status = Command::new(format!("./deploy/{script}"))
@@ -166,6 +167,8 @@ impl Installation {
             .env("SWARM_PORT", self.port.to_string())
             .env("SWARM_OPEN_TO", "computer")
             .envs(settings.iter().copied())
+            // So that a power cut can end all of it.
+            .process_group(0)
             .stdin(fs::File::open(self.path("input")).unwrap())
             .stdout(fs::File::create(&output).unwrap())
             .stderr(fs::File::create(&printed).unwrap())
@@ -207,6 +210,43 @@ impl Installation {
         let program = format!("#!/bin/sh\nreal={real}\n{script}\nexec \"$real\" \"$@\"\n");
         fs::write(&docker, program).unwrap();
         fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Runs this one too, after what is there.
+    pub fn also_break_docker(&self, script: &str) {
+        let docker = self.read("bin/docker");
+        let (first, last) = docker.rsplit_once("\nexec ").unwrap();
+        self.write("bin/docker", &format!("{first}\n{script}\nexec {last}"));
+    }
+
+    /// Ends the next script with everything it started, right before it uses Docker for the
+    /// `call`th time. Counts from the first time that has `from` in it.
+    pub fn cut_power(&self, from: &str, call: usize) {
+        self.break_docker(&format!(
+            "calls=$STAND_IN/calls\n\
+             case \"$*\" in *'{from}'*) [ -f \"$calls\" ] || echo 0 > \"$calls\" ;; esac\n\
+             if [ -f \"$calls\" ]; then\n\
+               n=$(($(cat \"$calls\") + 1)); echo $n > \"$calls\"\n\
+               [ $n != {call} ] || kill -9 0\n\
+             fi"
+        ));
+    }
+
+    /// Makes the server that runs one from before there were backups. It isn't started again.
+    pub fn use_first_version(&self) {
+        let program = self.path("first-version");
+        let server = env!("CARGO_BIN_EXE_swarm-server");
+        let text = format!(
+            "#!/bin/sh\n[ $# = 0 ] || {{ echo \"error: unexpected argument '$1' found\" >&2; exit 2; }}\n\
+             exec {server}\n"
+        );
+        fs::write(&program, text).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        self.use_version(program.to_str().unwrap());
+    }
+
+    pub fn use_version(&self, program: &str) {
+        self.write(&format!("stand-in/images/{CURRENT}"), program);
     }
 
     /// The next version, which also runs this script when it changes the database at `$url`.

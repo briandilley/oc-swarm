@@ -19,11 +19,18 @@ project=$(setting SWARM_PROJECT)
 project=${project:-oc-swarm}
 image=$(setting SWARM_IMAGE)
 image=${image:-oc-swarm-server:local}
+new=${image%:*}:new
+before=${image%:*}:before-upgrade
 files="-f compose.yaml"
 
 compose() {
   # shellcheck disable=SC2086 # Several words on purpose.
   docker compose -p "$project" $files "$@"
+}
+
+# Runs something with the version of this source, which was built but isn't in use yet.
+with_new() {
+  (export SWARM_IMAGE="$new" && "$@")
 }
 
 # Those that aren't there yet.
@@ -47,10 +54,11 @@ in_database() {
   compose exec -T database "$@"
 }
 
-# Runs SQL outside of the server's database, so that this may rename or copy it.
+# Runs SQL outside of the server's database, so that this may rename or copy it. Another
+# database can come second.
 sql() {
   in_database env PGOPTIONS=--client-min-messages=warning \
-    psql -qAtX -v ON_ERROR_STOP=1 -U swarm -d postgres -c "$1"
+    psql -qAtX -v ON_ERROR_STOP=1 -U swarm -d "${2:-postgres}" -c "$1"
 }
 
 # Gives the server one database, and the one that it had until now another name. All or nothing.
@@ -66,6 +74,66 @@ start_database() {
     [ "$tries" -lt 60 ] || fail "The database isn't ready. See: docker compose -p $project logs"
     sleep 1
   done
+  settle || fail "Nothing is lost, but the server can't run yet. Once Docker works, ./deploy/start tries this again."
+}
+
+# Waits for a swap that is still under way. If Ctrl+C ends Docker's command, what that started in
+# the container goes on.
+has_database() {
+  sql "BEGIN; LOCK TABLE pg_database IN SHARE MODE; SELECT count(*) FROM pg_database WHERE datname = '$1'; COMMIT"
+}
+
+# A power cut can end ./restore and ./upgrade between two steps that belong together. Both
+# write down first what they are about to do, and whichever script runs next goes on from
+# there. All steps can run twice, because the power may go again.
+settle() {
+  for note in secrets/restoring/process secrets/going-back; do
+    [ -s "$note" ] || continue
+    process=$(cat "$note")
+    if [ "$process" != $$ ] && ps -p "$process" -o args= 2>/dev/null | grep -Eq 'restore|upgrade'; then
+      echo "A restore or an upgrade is under way here. Wait until it is done." >&2
+      return 1
+    fi
+  done
+  [ ! -d secrets/restoring ] || settle_restore || return 1
+  [ ! -f secrets/going-back ] || undo_upgrade
+}
+
+# Gives the server the keys and the version that belong to the database it has now.
+settle_restore() {
+  notes=secrets/restoring
+  if [ -f "$notes/undo" ]; then
+    there=$(has_database swarm_old) || return 1
+    [ "$there" = 0 ] || swap swarm_old swarm_new || return 1
+  fi
+  # The restored database has this name until the server gets it.
+  there=$(has_database swarm_new) || return 1
+  if [ "$there" = 0 ]; then keys=new version=$new; else keys=old version=$before; fi
+  # Into the same files, which containers may have open.
+  for key in encryption-key certificate-key; do
+    cat "$notes/$keys-$key" > "secrets/$key" || return 1
+  done
+  # Someone may have deleted it. Not being able to ask is something else.
+  there=$(docker image ls -q "$version") || return 1
+  [ -z "$there" ] || docker tag "$version" "$image" || return 1
+  sync
+  rm -rf secrets/restored
+  mv "$notes" secrets/restored || return 1
+  # What is left tells ./restore that it has loaded this backup already.
+  rm -f secrets/restored/*-key || true
+  [ "$keys" = new ] || rm -rf secrets/restored
+  sql "DROP DATABASE IF EXISTS swarm_old" && sql "DROP DATABASE IF EXISTS swarm_new" || true
+}
+
+# Gives the version from before its database again.
+undo_upgrade() {
+  echo $$ > secrets/going-back && sync || return 1
+  compose stop server >/dev/null 2>&1 || true
+  docker tag "$before" "$image" || return 1
+  there=$(has_database swarm_old) || return 1
+  [ "$there" = 0 ] || swap swarm_old swarm_new || return 1
+  rm secrets/going-back
+  sql "DROP DATABASE IF EXISTS swarm_new" || true
 }
 
 # In a file of several lines like name=value.

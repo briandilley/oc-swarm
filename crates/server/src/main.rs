@@ -50,7 +50,7 @@ mod zip;
 
 use std::{
     future::pending,
-    io::{IsTerminal, stderr, stdout},
+    io::{IsTerminal, read_to_string, stderr, stdin, stdout},
     net::TcpListener,
     path::PathBuf,
     sync::Arc,
@@ -228,6 +228,7 @@ async fn run(
                 backup::describe(database, vault, certificate_key).await?
             );
         }
+        Task::SealBackup => println!("{}", backup::seal(&read_to_string(stdin())?, vault)?),
     }
     Ok(())
 }

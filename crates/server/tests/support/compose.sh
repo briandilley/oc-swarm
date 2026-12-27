@@ -30,6 +30,7 @@ case $1 in
   image)
     case $2 in
       inspect) exec test -f "$images/$3" ;;
+      ls) [ ! -f "$images/$4" ] || echo "$4"; exit ;;
       rm) exec rm "$images/$3" ;;
     esac ;;
   tag) exec cp "$images/$2" "$images/$3" ;;
@@ -48,6 +49,8 @@ case $command in
     while [ "$1" != server ]; do
       case $1 in
         -e) case $2 in DATABASE_URL=*) url=${2#*=} ;; esac; shift 2 ;;
+        # Another file in place of the key.
+        -v) key=${2%%:*}; shift 2 ;;
         *) shift ;;
       esac
     done
@@ -56,7 +59,9 @@ case $command in
   up)
     [ "${2-}" != database ] || exit 0
     now=$(cat "$images/${SWARM_IMAGE:-oc-swarm-server:local}")
-    [ "$(cat "$STAND_IN/runs" 2>/dev/null)" != "$now" ] || exit 0
+    # It may have ended without anyone asking for that.
+    if [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
+      kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
