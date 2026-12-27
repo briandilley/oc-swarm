@@ -1,8 +1,8 @@
 // One person's sessions on this host.
 
 import type { OpenCode } from "@opencode/sdk/effect"
-import { AbsolutePath, Location, Session, SessionMessage, Workspace } from "@opencode/sdk/effect"
-import { DateTime, Effect, Exit, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
+import { AbsolutePath, Location, type Session, SessionMessage } from "@opencode/sdk/effect"
+import { Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -11,6 +11,7 @@ import { type Changes, Starts } from "./changes"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, toEntry } from "./entries"
 import type { Guidances } from "./guidance"
+import { idOf, sandboxOf, sessionID, WORKSPACE, workspaceID } from "./ids"
 import type { Interrupted } from "./interrupted"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
@@ -70,20 +71,13 @@ export type Line =
 export type Positions = Record<string, number>
 
 const PROVIDER = "sandbox"
-const FOLDER = AbsolutePath.make("/workspace")
 /** How often stopping looks again for work that started in the meantime. */
 const MOST_STOPS = 5
 const LONGEST_WAIT = "2 seconds"
-/** How long OpenCode may take to come to interrupted work, in milliseconds. */
-const LONGEST_START = 30_000
 /** For commands that were left running. The server waits 20 seconds for all of it. */
 const LONGEST_LEFTOVERS = "10 seconds"
 /** Where OpenCode puts what is too long to show an agent, for a week. */
 const LONG_OUTPUTS = join(homedir(), ".local/share/opencode/tool-output")
-
-// The server's IDs, in the form that OpenCode expects.
-const sessionID = (id: string) => Session.ID.make(`ses_${id}`)
-const workspaceID = (sandbox: string) => Workspace.ID.make(`wrk_${sandbox}`)
 
 export class Sessions {
   /** Set while the server follows. */
@@ -97,15 +91,6 @@ export class Sessions {
   private readonly locks = new Map<string, Semaphore.Semaphore>()
   /** In case a prompt for one is still on its way. */
   private readonly removed = new Set<string>()
-  /** Those that this daemon ended when it started, until they get another prompt. */
-  private readonly restarted = new Set<string>()
-  /** Those that got a prompt from this daemon. */
-  private readonly given = new Set<string>()
-  /** Those where work from before this daemon started ends right now, or has ended. */
-  private readonly ending = new Set<string>()
-  private readonly ended = new Set<string>()
-  /** Since when a prompt waits for that. */
-  private readonly waiting = new Map<string, number>()
   /** Prompts that the server took back while they may still have been on their way. */
   private readonly takenBack = new Set<string>()
 
@@ -120,86 +105,14 @@ export class Sessions {
     this.starts = new Starts(folder)
     this.writing = new Writing(opencode, (session, writes) => this.follower?.tell({ session, ...writes }))
     this.questions = new Questions(opencode, (session, event) => this.follower?.tell({ session, ...event }), say)
-    interrupted.endWith((sessionID) => void Effect.runPromiseExit(this.endInterrupted(sessionID)))
-  }
-
-  /** Ends what an agent or its subagents did before this daemon started, for good. */
-  private endInterrupted = (sessionID: Session.ID) =>
-    rootOf(this.opencode, sessionID).pipe(
-      Effect.flatMap((root) => {
-        const id = root.slice("ses_".length)
-        const isOver = this.opencode.sessions
-          .active()
-          .pipe(Effect.map((active) => !(sessionID in active) || this.interrupted.hasBegun(sessionID)))
-        return Effect.gen({ self: this }, function* () {
-          // Ending one of them ended the others as well.
-          if (yield* isOver) return
-          if (!this.given.has(id)) yield* this.endBefore(id)
-          // Unless a new prompt came just before that.
-          if (yield* isOver) return
-          // There is a new prompt already, which has to stay. Then this only ends an old helper,
-          if (sessionID !== root) return yield* this.end(sessionID)
-          // or an old turn that OpenCode came to late. The prompt gets a turn of its own.
-          yield* this.opencode.sessions.interrupt({ sessionID, resume: true })
-        })
-      }),
-      // It must not go on, whatever went wrong.
-      Effect.catchCause((cause) => {
-        this.say(`can't end interrupted work: ${cause}`)
-        return this.opencode.sessions.interrupt({ sessionID }).pipe(Effect.ignore)
-      }),
-    )
-
-  /** Ends everything in a session from before this daemon started, unless it got a new prompt. */
-  private endBefore = (id: string) => {
-    this.ending.add(id)
-    const end = Effect.suspend(() => (this.given.has(id) ? Effect.void : this.end(sessionID(id))))
-    return this.alone(id, end).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          this.ending.delete(id)
-          this.ended.add(id)
-          if (this.given.has(id)) return
-          this.restarted.add(id)
-          this.follower?.tell({ session: id, type: "restarted" })
-        }),
-      ),
-    )
-  }
-
-  /**
-   * Whether a new prompt has to wait, because it would end along with interrupted work.
-   *
-   * OpenCode comes to that work some time after this daemon starts, and `Interrupted` ends it
-   * then. It doesn't say when it is done with that, and it may never come, for example if it
-   * couldn't save how the work ended. So after a while this ends it without OpenCode. If
-   * OpenCode still comes to it later, `Interrupted` holds that turn too, because only a turn
-   * that starts with a new prompt may go on.
-   */
-  private hasToWait = (id: string) =>
-    Effect.gen({ self: this }, function* () {
-      if (this.given.has(id)) return false
-      if (this.ending.has(id)) return true
-      const session = sessionID(id)
-      if (this.ended.has(id) || this.interrupted.hasBegun(session)) return false
-      const active = yield* this.opencode.sessions.active()
-      if (!(session in active) && !this.wasWorking(yield* this.find(session))) return false
-      const since = this.waiting.get(id) ?? Date.now()
-      this.waiting.set(id, since)
-      if (Date.now() - since > LONGEST_START && !this.ending.has(id)) {
-        this.say(`OpenCode didn't come to interrupted work in ${id}`)
-        void Effect.runPromiseExit(this.endBefore(id)).then((exit) => {
-          if (Exit.isFailure(exit)) this.say(`can't end interrupted work: ${exit.cause}`)
-        })
-      }
-      return true
+    interrupted.start({
+      opencode,
+      find: this.find,
+      end: this.end,
+      alone: this.alone,
+      tell: (session) => this.follower?.tell({ session, type: "restarted" }),
+      say,
     })
-
-  /** Whether an agent was at work when the last daemon ended, and that hasn't ended since. */
-  private wasWorking = (found: Session.Info | undefined) => {
-    if (!found?.time.busy) return false
-    const { busy, idle } = found.time
-    return !idle || DateTime.toEpochMillis(busy) > DateTime.toEpochMillis(idle)
   }
 
   /** Has to run all the time, or nobody hears what agents ask. */
@@ -269,7 +182,7 @@ export class Sessions {
 
   private tellHelping(root: string) {
     const helping = [...this.helpers.values()].includes(root)
-    this.follower?.tell({ session: root.slice("ses_".length), type: "helping", helping })
+    this.follower?.tell({ session: idOf(root), type: "helping", helping })
   }
 
   answer = (id: string, reply: Reply) => this.questions.answer(id, reply)
@@ -281,7 +194,7 @@ export class Sessions {
    */
   prompt = (id: string, prompt: Prompt): Effect.Effect<"taken" | "gone" | "later", unknown> =>
     Effect.gen({ self: this }, function* () {
-      if (yield* this.hasToWait(id)) return "later"
+      if (yield* this.interrupted.hasToWait(id)) return "later"
       if (!(yield* this.find(sessionID(id)))) {
         if (!prompt.first) return "gone"
         if (!(yield* Effect.promise(() => this.starts.has(id)))) {
@@ -327,16 +240,16 @@ export class Sessions {
           provider: PROVIDER,
           binding: { sandbox: prompt.sandbox },
         })
-        const location = Location.Ref.make({ directory: FOLDER, workspaceID: attached })
+        const location = Location.Ref.make({ directory: AbsolutePath.make(WORKSPACE), workspaceID: attached })
         yield* sessions.create({ id: session, location, model: chosen })
       } else {
         if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID)
           yield* sessions.switchModel({ sessionID: session, model: chosen })
       }
       if (this.takenBack.has(prompt.id)) return true
-      this.given.add(id)
+      this.interrupted.expectPrompt(id)
       yield* sessions.prompt({ sessionID: session, id: SessionMessage.ID.make(prompt.id), text: prompt.text })
-      this.restarted.delete(id)
+      this.interrupted.gotPrompt(id)
       this.follower?.follow(id)
       return true
     })
@@ -354,7 +267,7 @@ export class Sessions {
         this.removed.add(id)
         const found = yield* this.find(root)
         // Each session has a sandbox of its own.
-        const own = found?.location.workspaceID?.slice("wrk_".length) ?? sandbox
+        const own = sandboxOf(found?.location.workspaceID) ?? sandbox
         if (found && own) yield* this.end(root, own)
         if (found) yield* this.forgetOutputs(root)
         yield* Effect.promise(() => this.starts.forget(id))
@@ -393,7 +306,7 @@ export class Sessions {
         if (!waiting.has(prompt) && !(yield* this.hasRead(root, prompt))) missing.push(prompt)
       }
       yield* this.end(root, sandbox)
-      this.ended.add(id)
+      this.interrupted.wasStopped(id)
       let last = 0
       yield* Stream.runForEach(
         experimental.session.log({ sessionID: root, after: after as never, follow: false }),
@@ -430,7 +343,7 @@ export class Sessions {
         yield* interrupt([root])
         yield* Effect.sleep("200 millis")
       }
-      const own = sandbox ?? (yield* this.find(root))?.location.workspaceID?.slice("wrk_".length)
+      const own = sandbox ?? sandboxOf((yield* this.find(root))?.location.workspaceID)
       if (!own) return
       yield* Effect.tryPromise(() => endLeftovers(own, tree)).pipe(
         Effect.retry({ times: 2, schedule: Schedule.spaced("500 millis") }),
@@ -499,7 +412,7 @@ export class Sessions {
             if (event.type === "log.synced")
               return send({ session: id, type: "synced" }).pipe(
                 // After the prompt that was interrupted, which would say that all is well.
-                Effect.andThen(Effect.suspend(() => (this.restarted.has(id) ? send({ session: id, type: "restarted" }) : Effect.void))),
+                Effect.andThen(Effect.suspend(() => (this.interrupted.hasEnded(id) ? send({ session: id, type: "restarted" }) : Effect.void))),
               )
             const entry = "durable" in event && toEntry(event, this.redact)
             return entry ? send({ session: id, n: event.durable.seq, ...entry }) : Effect.void

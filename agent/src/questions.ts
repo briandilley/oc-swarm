@@ -2,10 +2,11 @@
 // hears about all of it again each time it connects.
 
 import type { OpenCode } from "@opencode/sdk/effect"
-import { type Permission, Session, SessionMessage } from "@opencode/sdk/effect"
+import { type Permission, type Session, SessionMessage } from "@opencode/sdk/effect"
 import { Effect, Stream } from "effect"
 
 import { type Answer, LONGEST_TEXT, type Question, type Settled, toolID } from "./entries"
+import { idOf, sessionID as sessionIDOf } from "./ids"
 
 type Open = {
   /** The server's session that this belongs to. The asker is either that or a subagent. */
@@ -17,7 +18,6 @@ type Open = {
 
 export type Reply = { id: string; answer: Answer; reason: string }
 
-const PREFIX = "ses_"
 /** How many settled questions to remember, in case the server missed what became of them. */
 const MOST_SETTLED = 1000
 const TOO_LONG = "This is too long for a person to check. Put it in a file, and run that instead."
@@ -117,7 +117,7 @@ export class Questions {
         const { sessionID, id } = request
         return yield* permission.reply({ sessionID, requestID: id, decision: "reject", message: TOO_LONG })
       }
-      const session = root.slice(PREFIX.length)
+      const session = idOf(root)
       this.open.set(request.id, { session, request, question })
       this.tell(session, question)
     }).pipe(
@@ -147,7 +147,7 @@ export class Questions {
       const others = [...this.open.values()].filter((other) => other !== open && !other.answered)
       if (answer === "session") {
         const similar = new Set(open.question.similar)
-        yield* this.allow([Session.ID.make(PREFIX + session), sessionID], action, [...similar])
+        yield* this.allow([sessionIDOf(session), sessionID], action, [...similar])
         const covers = ({ question }: Open) => question.similar.length > 0 && question.similar.every((one) => similar.has(one))
         same.push(...others.filter((other) => other.session === session && other.request.action === action && covers(other)))
       }

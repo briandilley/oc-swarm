@@ -7,10 +7,10 @@ import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 import { PassThrough } from "node:stream"
 
 import { endGroups, type Running, run } from "./helper"
+import { WORKSPACE } from "./ids"
 
 /** Where the worker puts its programs in every sandbox. */
 const SEARCH = "/.swarm/rg"
-const WORKSPACE = "/workspace"
 /** How much output may wait for OpenCode to read it. */
 const MOST_WAITING = 1024 * 1024
 /** OpenCode gives every command of an agent this variable. */

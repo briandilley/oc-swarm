@@ -7,6 +7,7 @@ import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises
 import { join, posix } from "node:path"
 
 import { type File, listFiles, readFile as readFromSandbox, Refused } from "./helper"
+import { WORKSPACE } from "./ids"
 
 /** `patch` is missing if `note` says why. */
 export type Change = {
@@ -42,7 +43,6 @@ type Saved = {
   problem?: string
 }
 
-const WORKSPACE = "/workspace"
 const LARGEST = 512 * 1024
 const MOST_KEPT = 256 * 1024 * 1024
 const MOST_SHOWN = 300

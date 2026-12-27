@@ -5,6 +5,7 @@ import type { OpenCode } from "@opencode/sdk/effect"
 import { Effect, Stream } from "effect"
 
 import { LONGEST_TEXT, textID } from "./entries"
+import { idOf, isOurs } from "./ids"
 
 export type Written = { id: string; text: string }
 /** Everything that is being written in a session, or more of one of those texts. */
@@ -40,9 +41,9 @@ export class Writing {
       (event) =>
         Effect.sync(() => {
           if (!("sessionID" in event.data)) return
-          const session = event.data.sessionID.slice("ses_".length)
-          // Subagents have IDs that OpenCode chose, and nobody sees what they write.
-          if (!session.includes("-")) return
+          // Nobody sees what subagents write.
+          if (!isOurs(event.data.sessionID)) return
+          const session = idOf(event.data.sessionID)
           switch (event.type) {
             case "session.text.delta":
               return this.add(session, textID("text", event.data), event.data.delta)

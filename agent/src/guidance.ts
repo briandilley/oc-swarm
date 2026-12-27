@@ -11,11 +11,11 @@ import { join } from "node:path"
 import { parse } from "yaml"
 
 import type { Start } from "./changes"
+import { sandboxOf, WORKSPACE } from "./ids"
 
 type Guidance = { instructions?: string; skills: SkillText[] }
 type SkillText = { id: string; name: string; description?: string; hidden: boolean; path: string; content: string }
 
-const WORKSPACE = "/workspace"
 const INSTRUCTIONS = "AGENTS.md"
 const SKILL = /^\.(?:agents|opencode)\/skills?\/(?:.+\/)?([A-Za-z0-9][\w.-]{0,63})\/SKILL\.md$/
 /** In characters. */
@@ -64,7 +64,7 @@ export class Guidances {
     id: "swarm-guidance",
     effect: (context) =>
       Effect.gen({ self: this }, function* () {
-        const sandbox = context.location.workspaceID?.slice("wrk_".length)
+        const sandbox = sandboxOf(context.location.workspaceID)
         const { instructions, skills } = sandbox
           ? yield* Effect.promise(() => this.read(sandbox))
           : { instructions: undefined, skills: [] }
