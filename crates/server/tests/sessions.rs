@@ -84,6 +84,10 @@ async fn answer(
         "shell" => json!({ "command": rest }),
         "read" => json!({ "path": rest }),
         "webfetch" => json!({ "url": rest }),
+        "glob" | "grep" => {
+            let (pattern, path) = rest.split_once(' ').unwrap();
+            json!({ "pattern": pattern, "path": path })
+        }
         "skill" => json!({ "id": rest }),
         // Its own steps are separated by a semicolon.
         "subagent" => json!({

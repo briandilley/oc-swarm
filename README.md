@@ -178,8 +178,8 @@ and `.opencode/skills` folders. They ignore its `opencode.json`, and the agents,
 plugins and MCP servers in `.opencode`, because those could run programs or change what an
 agent is allowed to do.
 
-An agent reads and changes files in its sandbox by itself, but asks before it runs a
-command. You see exactly what would run, and can allow it once, allow it and similar
+An agent reads and changes files in its session's folder by itself. In a sandbox that sessions
+share, it asks before it uses other files, and it always asks before it runs a command. You see exactly what would run, and can allow it once, allow it and similar
 commands for the rest of the session, or refuse. Give a reason when you refuse, and the
 agent tries something else. Without one, it stops. It waits for you however long that
 takes.

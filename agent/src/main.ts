@@ -7,6 +7,7 @@ import http from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
+import { borders, LEAVE_FOLDER } from "./borders"
 import { Claude, type Plan } from "./claude"
 import { byHand } from "./claude-files"
 import { type Connection, Connections } from "./connections"
@@ -42,7 +43,7 @@ const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
   events: { persist: true },
   models: { fetch: false },
-  plugins: [connections.plugin, claude.plugin, guidances.plugin, interrupted.plugin],
+  plugins: [connections.plugin, claude.plugin, guidances.plugin, interrupted.plugin, borders],
   workspaceProviders: { sandbox: sandboxes },
   // Nothing from a project may change how the daemon works. What it may tell agents
   // comes from the plugin above.
@@ -54,9 +55,9 @@ const opencode = OpenCode.create({
       update: "disable",
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
-        // They only work inside the sandbox, so any path there is fine.
-        ...[...TOOLS, "external_directory"].map((action) => ({ action, resource: "*", effect: "allow" })),
-        { action: ASK_FIRST, resource: "*", effect: "ask" },
+        ...TOOLS.map((action) => ({ action, resource: "*", effect: "allow" })),
+        // The plugin for folders decides when that is needed.
+        ...[ASK_FIRST, LEAVE_FOLDER].map((action) => ({ action, resource: "*", effect: "ask" })),
       ],
     }),
   },

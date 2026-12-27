@@ -36,6 +36,7 @@ message HelperRequest {
     Connect connect = 6;
     ListFiles list_files = 7;
     End end = 8;
+    Resolve resolve = 9;
   }
 }
 
@@ -98,6 +99,12 @@ message Remove {
   bool may_be_missing = 3;
 }
 
+// Finds out where a path really leads, through all links on the way. What it leads to may be
+// missing.
+message Resolve {
+  string path = 1;
+}
+
 message HelperReply {
   oneof body {
     // Any number of these, in order.
@@ -113,10 +120,17 @@ message HelperReply {
     Done done = 6;
     // In words to show the sandbox's owner.
     string problem = 7;
+    Resolved resolved = 9;
   }
 }
 
 message Done {}
+
+message Resolved {
+  string path = 1;
+  // Whether there is a folder.
+  bool folder = 2;
+}
 
 message File {
   // From the folder that was listed.

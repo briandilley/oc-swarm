@@ -9,8 +9,8 @@ use support::{Helper, IMAGE, TestDocker, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Connect, End, FilePart, ListFolder, ReadFile, Remove, Run, WriteFile, entry::Kind,
-        helper_reply::Body, helper_request::Body as Request,
+        Connect, End, FilePart, ListFolder, ReadFile, Remove, Resolve, Resolved, Run, WriteFile,
+        entry::Kind, helper_reply::Body, helper_request::Body as Request,
     },
 };
 use swarm_worker::backend::Backend;
@@ -404,6 +404,37 @@ async fn removing_a_folder_never_follows_a_link_out_of_it() {
     }
     let removed = reply(&mut sandbox.helper.ask(gone).await).await;
     assert!(matches!(removed, Some(Body::Done(_))), "{removed:?}");
+}
+
+#[tokio::test]
+async fn finds_out_where_a_path_really_leads() {
+    let sandbox = Sandbox::new().await;
+    let make = "cd /workspace; mkdir -p one/a two; echo x > two/file; ln -s ../two one/two;
+        ln -s /workspace/two/new one/new; ln -s two/../a one/back; ln -s round one/round;
+        ln -s /proc/self/cwd one/self; ln -s missing/../../two/file one/through";
+    sandbox.inside(make).await;
+    for (path, real, folder) in [
+        ("one", "/workspace/one", true),
+        ("one/a/../two/file", "/workspace/two/file", false),
+        ("/workspace/one/two", "/workspace/two", true),
+        // Nothing is there yet, but writing would make it.
+        ("one/new", "/workspace/two/new", false),
+        ("one/a/missing/more", "/workspace/one/a/missing/more", false),
+        ("one/back", "/workspace/a", false),
+        ("one/through", "/workspace/two/file", false),
+        ("one/self/one/a", "/proc/self/cwd/one/a", true),
+        ("../../..", "/", true),
+    ] {
+        let request = Request::Resolve(Resolve { path: path.into() });
+        let found = reply(&mut sandbox.helper.ask(request).await).await;
+        let path = real.into();
+        assert_eq!(found, Some(Body::Resolved(Resolved { path, folder })));
+    }
+    let round = Request::Resolve(Resolve {
+        path: "one/round".into(),
+    });
+    let problem = sandbox.problem(round).await;
+    assert!(problem.contains("too many links"), "{problem}");
 }
 
 #[tokio::test]

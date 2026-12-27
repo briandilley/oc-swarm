@@ -324,3 +324,104 @@ async fn deleting_a_session_deletes_only_its_folder() {
     assert!(!log.contains("session"), "{log}");
     assert_eq!(log.matches("sandbox\"").count(), 1, "{log}");
 }
+
+#[tokio::test]
+async fn file_tools_ask_before_they_leave_the_folder() {
+    let (place, host) = Place::with_git().await;
+    let riley = &place.home.riley;
+    let files = [
+        ("web/page.txt", "Hello"),
+        ("in", "->web"),
+        ("out", "->/home/agent/secret"),
+        // Writing to it would make a file there.
+        ("new", "->/home/agent/secret/new.txt"),
+        // OpenCode reads these by itself.
+        ("web/AGENTS.md", "->/home/agent/secret/notes"),
+        ("api/AGENTS.md", "->../in/page.txt"),
+        ("api/page.txt", "Hi"),
+    ];
+    host.commit("links", "main", &files).await;
+    let sandbox = place.home.set_up_machine().await;
+    let plant = "mkdir ~/secret; echo planted-notes > ~/secret/notes; cat ~/secret/notes";
+    assert_eq!(place.home.inside(&sandbox, plant).await, "planted-notes");
+    let other = place.start_in(
+        &sandbox,
+        "write: mine.txt planted-other\nsay: Done",
+        json!({}),
+    );
+    let other = other.await;
+    turn(&place, &other, 0).await;
+
+    // Inside, nothing asks. Nothing from outside gets to the AI service by itself.
+    let repository = json!({ "repository": format!("https://{}/links", git::NAME) });
+    let inside = "read: web/page.txt\nread: in/page.txt\nread: web/../in/page.txt\n\
+         write: in/new.txt x\ngrep: Hello in\nsay: Done";
+    let session = place.start_in(&sandbox, inside, repository).await;
+    let entries = turn(&place, &session, 0).await;
+    assert!(of(&entries, "asks").is_empty(), "{entries:?}");
+    let results = of(&entries, "result").into_iter();
+    let results: Vec<_> = results.map(|one| one["failed"].clone()).collect();
+    assert_eq!(results, vec![json!(false); 5], "{entries:?}");
+    let question = place.last_question();
+    assert!(!question.contains("planted"), "{question}");
+    assert!(!question.contains("Instructions from: "), "{question}");
+    place.prompt(&session, "read: api/page.txt").await;
+    let entries = turn(&place, &session, last_number(&entries)).await;
+    let question = place.last_question();
+    let instructions = format!("Instructions from: {}/api/AGENTS.md", folder(&session));
+    assert!(question.contains(&instructions), "{question}");
+
+    let work = [
+        "read: out/notes".into(),
+        "read: /home/agent/secret/notes".into(),
+        format!("read: ../{}/mine.txt", id(&other)),
+        "grep: planted out".into(),
+        "glob: * out".into(),
+        "write: new x".into(),
+        "shell: cat out/notes".into(),
+        "write: out/more.txt x".into(),
+        "read: out/more.txt".into(),
+        "say: Done".into(),
+    ];
+    let mut seen = last_number(&entries);
+    let begin = seen;
+    place.prompt(&session, &work.join("\n")).await;
+    let secret = "/home/agent/secret/*";
+    let others = format!("{}/*", folder(&other));
+    let expected = [
+        ("read", Some(secret), "once"),
+        ("read", Some(secret), "once"),
+        ("read", Some(others.as_str()), "once"),
+        ("grep", Some(secret), "once"),
+        ("glob", Some(secret), "once"),
+        ("write", Some(secret), "refuse"),
+        // Its owner sees the whole command, so one question is enough.
+        ("shell", None, "once"),
+        ("write", Some(secret), "session"),
+    ];
+    for (name, outside, answer) in expected {
+        let question = asks(&place, &session, seen).await;
+        assert_eq!(question["name"], name, "{question}");
+        let shown = question["input"].get("outside its folder");
+        assert_eq!(shown, outside.map(Value::from).as_ref(), "{question}");
+        seen = question["number"].as_i64().unwrap();
+        let answer = json!({ "answer": answer, "reason": "Not there" });
+        done(riley.post(&path(&session, &question), answer).await).await;
+    }
+    let entries = turn(&place, &session, begin).await;
+    assert_eq!(of(&entries, "asks").len(), expected.len());
+    let results = of(&entries, "result");
+    let there = place.home.inside(&sandbox, "ls -la ~/secret").await;
+    for (number, result) in results.iter().enumerate() {
+        assert_eq!(result["failed"], number == 5, "{results:?}\n{there}");
+    }
+    assert!(results[2]["text"].to_string().contains("planted-other"));
+    assert!(results[5]["text"].to_string().contains("Not there"));
+    let left = place.home.inside(&sandbox, "ls ~/secret").await;
+    assert_eq!(left, "more.txt\nnotes");
+
+    // A session with a sandbox of its own can go anywhere there.
+    let own = place.start("read: /etc/hostname\nsay: Done").await;
+    let entries = turn(&place, &own, 0).await;
+    assert_eq!(of(&entries, "result")[0]["failed"], false, "{entries:?}");
+}

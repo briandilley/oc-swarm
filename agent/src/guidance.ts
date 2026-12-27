@@ -11,12 +11,11 @@ import { basename, join } from "node:path"
 import { parse } from "yaml"
 
 import type { Start } from "./changes"
-import { directoryOf, type Place, sandboxOf, WORKSPACE } from "./ids"
+import { AGENTS_FILE, directoryOf, type Place, sandboxOf, WORKSPACE } from "./ids"
 
 type Guidance = { instructions?: string; skills: SkillText[] }
 type SkillText = { id: string; name: string; description?: string; hidden: boolean; path: string; content: string }
 
-const INSTRUCTIONS = "AGENTS.md"
 const SKILL = /^\.(?:agents|opencode)\/skills?\/(?:.+\/)?([A-Za-z0-9][\w.-]{0,63})\/SKILL\.md$/
 /** In characters. */
 const LONGEST_TEXT = 100_000
@@ -30,7 +29,7 @@ export class Guidances {
   /** Keeps what a workspace said when it started, for whenever OpenCode loads it. */
   record = async (place: Place, start: Start) => {
     const top = directoryOf(place)
-    const instructions = await start.read(INSTRUCTIONS)
+    const instructions = await start.read(AGENTS_FILE)
     const skills = new Map<string, SkillText>()
     for (const path of start.paths) {
       const id = SKILL.exec(path)?.[1]
@@ -39,7 +38,7 @@ export class Guidances {
       if (text) skills.set(id, toSkill(id, top, path, text))
     }
     const guidance: Guidance = {
-      ...(instructions?.trim() ? { instructions: cut(instructions, `${top}/${INSTRUCTIONS}`) } : {}),
+      ...(instructions?.trim() ? { instructions: cut(instructions, `${top}/${AGENTS_FILE}`) } : {}),
       skills: [...skills.values()],
     }
     await mkdir(this.folder, { recursive: true })
@@ -85,7 +84,7 @@ export class Guidances {
             })
         })
         if (!instructions) return
-        const text = `Instructions from: ${directory}/${INSTRUCTIONS}\n${instructions}`
+        const text = `Instructions from: ${directory}/${AGENTS_FILE}\n${instructions}`
         // Subagents get them as well.
         yield* context.session.hook("context", (event) => Effect.sync(() => void event.system.push({ type: "text", text })))
       }),

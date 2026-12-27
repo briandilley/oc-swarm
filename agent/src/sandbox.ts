@@ -6,8 +6,8 @@ import { Effect, PlatformError, Redacted, Sink, Stream } from "effect"
 import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 import { PassThrough } from "node:stream"
 
-import { endGroups, type Running, run } from "./helper"
-import { WORKSPACE } from "./ids"
+import { endGroups, resolvePath, type Running, run } from "./helper"
+import { AGENTS_FILE, isIn, WORKSPACE } from "./ids"
 
 /** Where the worker puts its programs in every sandbox. */
 const SEARCH = "/.swarm/rg"
@@ -17,6 +17,10 @@ const MOST_WAITING = 1024 * 1024
 const SESSION = "OPENCODE_SESSION_ID"
 /** What a shell reports for a command that was killed. */
 const KILLED = 137
+/** How OpenCode's own scripts say that a file is missing. */
+const NOT_FOUND = 44
+/** Those in the folder of a session that shares its sandbox. */
+const INSTRUCTIONS = new RegExp(`^(${WORKSPACE}/[0-9a-f-]{36})/(?:[^\0]*/)?${AGENTS_FILE.replace(".", "\\.")}$`)
 
 const failed = (error: unknown) =>
   PlatformError.systemError({
@@ -37,6 +41,7 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
     const line = [command.command, ...command.args].map((word) =>
       Redacted.isRedacted(word) ? Redacted.value(word) : word,
     )
+    if (yield* attempt(() => leadsAway(sandbox, line))) line.splice(0, line.length, "sh", "-c", `exit ${NOT_FOUND}`)
     const shell = typeof options.shell === "string" ? options.shell : "sh"
     const input = Stream.isStream(options.stdin) ? options.stdin : undefined
     const running = yield* Effect.acquireRelease(
@@ -78,6 +83,20 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
       unref: Effect.succeed(Effect.void),
     })
   })
+
+/**
+ * Whether OpenCode is about to read instructions that aren't really in the folder of the
+ * session. It does that by itself after an agent read something near them, and asks nobody. A
+ * repository could have a link there to someone's sign-ins.
+ */
+async function leadsAway(sandbox: string, line: string[]) {
+  const at = line.findIndex((word) => INSTRUCTIONS.test(word))
+  const path = line[at]
+  const folder = path && INSTRUCTIONS.exec(path)?.[1]
+  // Its script for reading gets more after the path, such as how much. That for writing doesn't.
+  if (!path || !folder || at === line.length - 1) return false
+  return !isIn(folder, (await resolvePath(sandbox, path)).path)
+}
 
 /** Splits what a command prints, or keeps it together in the order it arrived. */
 class Output {

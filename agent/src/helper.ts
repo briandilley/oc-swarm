@@ -34,7 +34,11 @@ export type Run = {
 }
 
 export type Reply = { stdout?: Uint8Array; stderr?: Uint8Array; exit?: number; problem?: string }
-type AnyReply = Reply & { contents?: Uint8Array; file?: FileReply; done?: object }
+type AnyReply = Reply & {
+  resolved?: Resolved
+  contents?: Uint8Array; file?: FileReply; done?: object }
+/** Where a path really leads. */
+export type Resolved = { path: string; folder: boolean }
 type FileReply = { path: string; kind: number; bytes: number | bigint; version: Uint8Array; contents?: Uint8Array }
 
 export type File = {
@@ -112,6 +116,21 @@ export async function endGroups(sandbox: string, groups: string[]) {
   }
 }
 
+/** Follows all links on the way, also if there is nothing at the end. */
+export async function resolvePath(sandbox: string, path: string): Promise<Resolved> {
+  const { socket, replies } = await ask(sandbox, { resolve: { path } })
+  socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
+  try {
+    for await (const { resolved, problem } of replies) {
+      if (problem !== undefined) throw new Refused(problem)
+      if (resolved) return { path: resolved.path, folder: resolved.folder }
+    }
+    throw new Error("The sandbox sent something damaged.")
+  } finally {
+    socket.destroy()
+  }
+}
+
 /** Every file where a session works. Those up to `withContents` bytes come with their contents. */
 export async function* listFiles(place: Place, withContents = 0, signal?: AbortSignal): AsyncGenerator<File> {
   const { socket, replies } = await ask(place.sandbox, { listFiles: { path: directoryOf(place), withContents } }, signal)
@@ -170,7 +189,7 @@ async function* replies(bytes: Bytes): AsyncGenerator<AnyReply> {
     if (length > LARGEST_MESSAGE) throw new Error("The sandbox sent something damaged.")
     const reply = HelperReply.decode(await bytes.take(length)) as protobuf.Message & AnyReply & { body?: string }
     yield { [String(reply.body)]: reply[reply.body as keyof AnyReply] }
-    if (["exit", "done", "problem"].includes(String(reply.body))) return
+    if (["exit", "done", "problem", "resolved"].includes(String(reply.body))) return
   }
 }
 

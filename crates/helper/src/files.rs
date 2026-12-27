@@ -2,14 +2,15 @@
 //! this can't reach anything they couldn't.
 
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
+    ffi::OsString,
     fs::Permissions,
     io::{self, ErrorKind, Read},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, PermissionsExt},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -17,7 +18,7 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 use swarm_protocol::{
     streams::{self, Stream},
-    v1::{self, Entries, Entry, FilePart, Remove, entry::Kind, helper_reply::Body},
+    v1::{self, Entries, Entry, FilePart, Remove, Resolved, entry::Kind, helper_reply::Body},
 };
 use tokio::{
     fs::{self, File, OpenOptions},
@@ -28,6 +29,8 @@ use tokio::{
 
 use crate::{DONE, Replies, Stop, WORKSPACE};
 
+/// As many as Linux follows.
+const MOST_LINKS: usize = 40;
 const PART: usize = 64 * 1024;
 const ENTRIES_AT_ONCE: usize = 200;
 const MOST_FILES: usize = 100_000;
@@ -243,6 +246,57 @@ fn walk(folder: &Path, largest: u64, to: &mpsc::Sender<v1::File>) -> bool {
         }
     }
     true
+}
+
+pub async fn resolve(path: &str) -> Result<Body, Stop> {
+    let full = follow(&absolute(path)).await;
+    let full = full.map_err(|error| explain(&error, path))?;
+    let found = fs::symlink_metadata(&full).await;
+    Ok(Body::Resolved(Resolved {
+        path: full.to_string_lossy().into_owned(),
+        folder: found.is_ok_and(|found| found.is_dir()),
+    }))
+}
+
+/// Follows links as the system does, but goes on where something is missing. Writing to a link
+/// that leads to nothing creates a file there.
+async fn follow(path: &Path) -> io::Result<PathBuf> {
+    let parts = |path: &Path| {
+        let parts = path.components();
+        parts
+            .map(|part| part.as_os_str().to_owned())
+            .collect::<Vec<OsString>>()
+    };
+    let mut left = VecDeque::from(parts(path));
+    let mut full = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(part) = left.pop_front() {
+        match Path::new(&part).components().next() {
+            Some(Component::RootDir) => full = "/".into(),
+            Some(Component::ParentDir) => drop(full.pop()),
+            Some(Component::Normal(name)) => {
+                full.push(name);
+                // What is in there depends on who asks.
+                if full == Path::new("/proc") {
+                    full.extend(left);
+                    return Ok(full);
+                }
+                let Ok(target) = fs::read_link(&full).await else {
+                    continue;
+                };
+                links += 1;
+                if links > MOST_LINKS {
+                    return Err(io::Error::other("too many links"));
+                }
+                full.pop();
+                for part in parts(&target).into_iter().rev() {
+                    left.push_front(part);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(full)
 }
 
 pub async fn remove(request: &Remove) -> Result<Body, Stop> {

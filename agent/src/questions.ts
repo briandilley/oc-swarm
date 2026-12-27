@@ -5,6 +5,7 @@ import type { OpenCode } from "@opencode/sdk/effect"
 import { type Permission, type Session, SessionMessage } from "@opencode/sdk/effect"
 import { Effect, Stream } from "effect"
 
+import { LEAVE_FOLDER } from "./borders"
 import { type Answer, LONGEST_TEXT, type Question, type Settled, toolID } from "./entries"
 import { idOf, sessionID as sessionIDOf } from "./ids"
 
@@ -21,6 +22,9 @@ export type Reply = { id: string; answer: Answer; reason: string }
 /** How many settled questions to remember, in case the server missed what became of them. */
 const MOST_SETTLED = 1000
 const TOO_LONG = "This is too long for a person to check. Put it in a file, and run that instead."
+
+/** What people read instead of what OpenCode calls it. */
+const NAMES: Record<string, string> = { [LEAVE_FOLDER]: "outside its folder" }
 
 const record = (input: unknown) => (typeof input === "object" && input !== null ? input : { input })
 
@@ -108,7 +112,11 @@ export class Questions {
           : request.id,
         name: call?.name ?? request.action,
         // What the request itself has is only an extract, so prefer the call.
-        input: call ? record(call.input) : { [request.action]: request.resources.join("\n") },
+        input: {
+          ...(call && record(call.input)),
+          // The path in the call may be a link, and doesn't say where that leads.
+          ...(call && request.action !== LEAVE_FOLDER ? {} : { [NAMES[request.action] ?? request.action]: request.resources.join("\n") }),
+        },
         similar: [...new Set(request.save)],
         subagent: root !== request.sessionID,
       }
