@@ -1,9 +1,9 @@
 #!/bin/sh
 # Makes an image for virtual machines with the same files as one for containers, unless
-# an earlier test did, and prints its name. All tests share them.
+# an earlier test did, and prints its name. All tests outside of the worker share them.
 set -eu
 target=$(cd "$(dirname "$0")/../../../../target" && pwd)
-state=$target/qemu-test
+state=$target/qemu-sessions
 name=test-$(docker image inspect -f '{{.Id}}' "$1" | cut -d : -f 2 | cut -c 1-12)
 mkdir -p "$state"
 exec 9>"$state/lock"

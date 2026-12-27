@@ -10,7 +10,7 @@ import { join } from "node:path"
 const programs = new URL("../../target/debug/", import.meta.url).pathname
 /** Has the images of virtual machines, which all tests share. Sandboxes have links to
  * them, so their host's folder is on the same disk. */
-const shared = new URL("../../target/qemu-test/", import.meta.url).pathname
+const shared = new URL("../../target/qemu-sessions/", import.meta.url).pathname
 /** Whether virtual machines run the sandboxes, instead of containers. */
 export const onQemu = process.env.SWARM_TEST_BACKEND === "qemu"
 

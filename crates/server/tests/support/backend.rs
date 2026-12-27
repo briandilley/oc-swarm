@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::process::Command;
 
-/// Where the images of virtual machines are, which all tests share.
-const SHARED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/qemu-test");
+/// Where the images of virtual machines are, which all tests of the server share. Those of
+/// the worker have others.
+const SHARED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/qemu-sessions");
 
 pub fn on_qemu() -> bool {
     match std::env::var("SWARM_TEST_BACKEND").as_deref() {
