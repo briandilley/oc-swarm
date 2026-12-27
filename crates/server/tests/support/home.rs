@@ -130,7 +130,7 @@ impl Home {
     }
 
     /// Runs a script in Riley's sandbox and returns what it prints, whatever runs the
-    /// sandbox. Waits for one that is only just back.
+    /// sandbox. Waits for one that is only just back. The script has to end well.
     pub async fn inside(&self, sandbox: &str, script: &str) -> String {
         let path = format!("{sandbox}/commands");
         let answers = async {
@@ -141,7 +141,13 @@ impl Home {
         };
         timeout(Duration::from_secs(20), answers).await.unwrap();
         let command = Running::start(&self.riley, sandbox, script).await;
-        command.output().await.trim().to_owned()
+        let (output, errors, code) = command.ended().await;
+        assert_eq!(code, 0, "{script} printed {output:?} and {errors:?}");
+        if output.is_empty() {
+            // Shows if the test fails, because it may have expected something.
+            eprintln!("{script} ended with {code} and printed only {errors:?}");
+        }
+        output.trim().to_owned()
     }
 
     /// Ends a sandbox the way a power cut does.

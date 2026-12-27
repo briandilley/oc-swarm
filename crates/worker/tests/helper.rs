@@ -198,7 +198,7 @@ async fn canceling_ends_everything_a_command_started() {
 #[tokio::test]
 async fn every_command_reports_its_own_exit_code() {
     let sandbox = Sandbox::new().await;
-    // Many at once, because the end of a command can be noticed in two ways.
+    // Many at once, because each has a supervisor of its own that says it.
     for _ in 0..40 {
         let runs = (0..16).map(async |_| {
             let run = Run {
@@ -446,6 +446,38 @@ async fn commands_can_read_input() {
         send_part(&mut stream, &[0; 200_000], last).await;
         drop(stream);
     }
+    sandbox.wait_until_quiet().await;
+}
+
+/// Its supervisor may only just start when the next command does.
+#[tokio::test]
+async fn a_canceled_command_never_touches_the_next_one() {
+    let sandbox = Sandbox::new().await;
+    let helper = &sandbox.helper;
+    const TIMES: usize = 200;
+    for time in 0..TIMES {
+        drop(helper.start("true").await);
+        let script = format!("echo {time}; echo {time} >> written; exit 3");
+        let (output, errors, code) = helper.shell(&script).await;
+        let expected = (format!("{time}\n"), String::new(), 3);
+        assert_eq!((output, errors, code), expected);
+
+        drop(helper.ask(with_input("cat")).await);
+        let mut stream = helper.ask(with_input("cat; exit 4")).await;
+        let input = format!("for {time}");
+        send_part(&mut stream, input.as_bytes(), true).await;
+        let ended = Helper::rest(stream).await;
+        assert_eq!(ended, (input, String::new(), 4));
+    }
+    // Nor does a command get anything of its supervisor's.
+    let open = "ls /proc/$$/fd | wc -l";
+    assert_eq!(helper.shell(open).await.0, "3\n");
+    let mut stream = helper.ask(with_input(open)).await;
+    send_part(&mut stream, b"", true).await;
+    assert_eq!(Helper::rest(stream).await.0, "3\n");
+    let written = sandbox.inside("cat written").await;
+    let expected: Vec<_> = (0..TIMES).map(|time| time.to_string()).collect();
+    assert_eq!(written, expected.join("\n"));
     sandbox.wait_until_quiet().await;
 }
 

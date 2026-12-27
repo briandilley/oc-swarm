@@ -57,13 +57,18 @@ impl Running {
     }
 
     /// What it prints, without errors, until it ends.
-    pub async fn output(mut self) -> String {
-        let mut output = String::new();
+    pub async fn output(self) -> String {
+        self.ended().await.0
+    }
+
+    /// What it prints until it ends, its errors, and its exit code.
+    pub async fn ended(mut self) -> (String, String, Value) {
+        let (mut output, mut errors) = (String::new(), String::new());
         loop {
             match self.next().await {
                 Some((kind, Value::String(text))) if kind == "stdout" => output += &text,
-                Some((kind, _)) if kind == "stderr" => {}
-                Some((kind, _)) if kind == "exit" => return output,
+                Some((kind, Value::String(text))) if kind == "stderr" => errors += &text,
+                Some((kind, code)) if kind == "exit" => return (output, errors, code),
                 other => panic!("{other:?}"),
             }
         }

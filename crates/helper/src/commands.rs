@@ -5,11 +5,15 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
-    fs::{self, File},
-    io::{self, ErrorKind, Write},
+    fs,
+    io::{self, ErrorKind, IoSlice, IoSliceMut, Write},
+    mem::MaybeUninit,
     os::{
-        fd::AsRawFd,
-        unix::process::{CommandExt, ExitStatusExt},
+        fd::{AsFd, OwnedFd},
+        unix::{
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::Path,
     process::Stdio,
@@ -17,13 +21,21 @@ use std::{
     time::Duration,
 };
 
-use rustix::process::{Pid, Signal, WaitOptions, WaitStatus, getpid, kill_process, wait};
+use rustix::{
+    cmsg_space,
+    io::{FdFlags, fcntl_setfd},
+    net::{
+        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+    },
+    process::{Pid, Signal, WaitOptions, WaitStatus, getpid, kill_process, wait},
+};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{FilePart, Run, helper_reply::Body},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, ReadHalf, stdin},
+    io::{AsyncReadExt, AsyncWriteExt, ReadHalf},
     net::unix::pipe::{Receiver, Sender, pipe},
     signal::unix::{SignalKind, signal},
     sync::{Semaphore, mpsc},
@@ -38,8 +50,6 @@ const GRACE: Duration = Duration::from_secs(2);
 const MOST_LEFT: usize = 2 * 1024 * 1024;
 /// How much input may wait for a command that doesn't read it.
 const MOST_WAITING: usize = 4 * 1024 * 1024;
-/// In place of a path, for a command without input.
-const NO_INPUT: &str = "-";
 pub const SUPERVISE: &str = "supervise";
 
 pub async fn run(
@@ -59,30 +69,27 @@ pub async fn run(
     let cant_start = |error: io::Error| Stop::Problem(format!("The command can't start: {error}."));
     let (stdout, mut output) = pipe().map_err(cant_start)?;
     let (stderr, mut errors) = pipe().map_err(cant_start)?;
-    // The supervisor opens this through /proc, so it doesn't have to inherit it.
     let input = run.input.then(pipe).transpose().map_err(cant_start)?;
     let (input, reader) = input.unzip();
-    let input_path = reader.as_ref().map_or(NO_INPUT.into(), |reader| {
-        format!("/proc/{}/fd/{}", std::process::id(), reader.as_raw_fd())
-    });
-    // It says here how the command ended, and may stay longer than that.
-    let (said, mut ended) = pipe().map_err(cant_start)?;
-    let said_path = format!("/proc/{}/fd/{}", std::process::id(), said.as_raw_fd());
+    // Its supervisor gets everything through this. It must not look for anything in this
+    // process, because that may belong to the next command by then.
+    let (control, its_control) = UnixStream::pair().map_err(cant_start)?;
+    let reader = reader.map(Receiver::into_blocking_fd).transpose();
+    send_file(&control, reader.map_err(cant_start)?).map_err(cant_start)?;
+    control.set_nonblocking(true).map_err(cant_start)?;
+    let mut control = tokio::net::UnixStream::from_std(control).map_err(cant_start)?;
     let mut supervisor = tokio::process::Command::new("/proc/self/exe")
         .arg(SUPERVISE)
         .arg(&run.group)
-        .arg(input_path)
-        .arg(said_path)
         .args(&run.command)
         .current_dir(folder)
         .envs(&run.environment)
-        // It ends the command once this closes, however that happens.
-        .stdin(Stdio::piped())
+        // It ends the command once the other end closes, however that happens.
+        .stdin(OwnedFd::from(its_control))
         .stdout(stdout.into_blocking_fd().map_err(cant_start)?)
         .stderr(stderr.into_blocking_fd().map_err(cant_start)?)
         .spawn()
         .map_err(cant_start)?;
-    let _until_canceled = supervisor.stdin.take();
 
     let work = async {
         let (mut stdout, mut stderr) = (vec![0; 32 * 1024], vec![0; 32 * 1024]);
@@ -104,19 +111,13 @@ pub async fn run(
                         replies.send(Body::Stderr(stderr[..length].into())).await?;
                     }
                 }
-                read = ended.read_exact(&mut code) => {
-                    // This process has the other end too, so it can't just close.
-                    read.map_err(cant_start)?;
-                    break i32::from_ne_bytes(code);
-                }
-                // Often at the same time, so what it said counts. If it said nothing, something
-                // else ended it.
-                status = supervisor.wait() => {
-                    let status = status.map_err(cant_start)?;
-                    drop(said);
-                    if ended.read_exact(&mut code).await.is_ok() {
+                // The supervisor says how the command ended, and may stay longer than that.
+                read = control.read_exact(&mut code) => {
+                    if read.is_ok() {
                         break i32::from_ne_bytes(code);
                     }
+                    // It said nothing, so something else ended it.
+                    let status = supervisor.wait().await.map_err(cant_start)?;
                     let failed = status.code().filter(|code| *code != 0);
                     break failed.unwrap_or(128 + status.signal().unwrap_or_default());
                 }
@@ -193,10 +194,41 @@ async fn send_rest(
     Ok(())
 }
 
+/// Sends the supervisor the file that its command reads as its input, if any.
+fn send_file(control: &UnixStream, file: Option<OwnedFd>) -> io::Result<()> {
+    let files: Vec<_> = file.iter().map(AsFd::as_fd).collect();
+    let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(1))];
+    let mut attached = SendAncillaryBuffer::new(&mut space);
+    if !files.is_empty() {
+        attached.push(SendAncillaryMessage::ScmRights(&files));
+    }
+    // A file can't go without at least one byte.
+    let byte = [IoSlice::new(&[0])];
+    sendmsg(control, &byte, &mut attached, SendFlags::empty())?;
+    Ok(())
+}
+
+fn receive_file(control: &UnixStream) -> io::Result<Option<OwnedFd>> {
+    let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(1))];
+    let mut attached = RecvAncillaryBuffer::new(&mut space);
+    let mut byte = [0];
+    let mut bytes = [IoSliceMut::new(&mut byte)];
+    recvmsg(control, &mut bytes, &mut attached, RecvFlags::empty())?;
+    let file = attached.drain().find_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(mut files) => files.next(),
+        _ => None,
+    });
+    if let Some(file) = &file {
+        // The command only gets it as its input.
+        fcntl_setfd(file, FdFlags::CLOEXEC)?;
+    }
+    Ok(file)
+}
+
 /// Runs one command and says how it ended. What the command left running in the
 /// background then stays until the sandbox stops, as in a normal shell, or until
-/// someone ends its group. If standard input closes before the command ends, ends the
-/// command and everything it started.
+/// someone ends its group. Its own standard input is a socket to whoever started it. If
+/// that closes before the command ends, ends the command and everything it started.
 pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     // Processes whose own parents have ended become children of this one.
     #[cfg(target_os = "linux")]
@@ -204,18 +236,18 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     let mut child_ended = signal(SignalKind::child())?;
     let mut end_all = signal(SignalKind::terminate())?;
     // `end` finds the group in the list of processes.
-    let [_group, input, said, program, arguments @ ..] = arguments.as_slice() else {
+    let [_group, program, arguments @ ..] = arguments.as_slice() else {
         return Err(ErrorKind::InvalidInput.into());
     };
-    let input = match input.to_str() {
-        Some(NO_INPUT) => Stdio::null(),
-        _ => File::open(input)?.into(),
-    };
-    let mut said = File::options().write(true).open(said)?;
-    let mut say = |code: i32| said.write_all(&code.to_ne_bytes());
+    let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let input = receive_file(&control)?;
+    control.set_nonblocking(true)?;
+    let mut until_canceled = tokio::net::UnixStream::from_std(control.try_clone()?)?;
+    // Never has to wait, because nothing else is said.
+    let say = |code: i32| (&control).write_all(&code.to_ne_bytes());
     let started = std::process::Command::new(program)
         .args(arguments)
-        .stdin(input)
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .process_group(0)
         .spawn();
     let main = match started {
@@ -233,9 +265,8 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
             return say(if missing { 127 } else { 126 });
         }
     };
-    let mut control = stdin();
     let mut byte = [0];
-    let canceled = control.read(&mut byte);
+    let canceled = until_canceled.read(&mut byte);
     tokio::pin!(canceled);
     let mut has_ended = false;
     loop {
