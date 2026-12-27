@@ -1,0 +1,351 @@
+// Signing in to ChatGPT plans, with the real agent daemon and a stand-in for OpenAI.
+
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import http from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, afterEach, before, beforeEach, test } from "node:test"
+import { fileURLToPath } from "node:url"
+
+import { OpenAI, SECRET } from "./openai.mjs"
+
+const DAEMON = fileURLToPath(new URL("../../target/sandbox/agent-daemon.mjs", import.meta.url))
+const HOME_PLAN = "11111111-1111-4111-8111-111111111111"
+const WORK_PLAN = "22222222-2222-4222-8222-222222222222"
+const THIRD_PLAN = "33333333-3333-4333-8333-333333333333"
+const RILEY = { sub: "user-riley-at-home", email: "riley@example.com" }
+const RILEY_AT_WORK = { sub: "user-riley-at-work", email: "r.jones@example.org" }
+const PATIENCE = 30_000
+
+/** @type {OpenAI} */
+let openai
+let daemon
+before(async () => (openai = await OpenAI.start()))
+after(() => openai.close())
+
+/** The real program, which the server talks to through the worker. */
+class Daemon {
+  home = mkdtempSync(join(tmpdir(), "daemon-"))
+  folder = join(this.home, ".swarm-daemon", "chatgpt")
+  log = ""
+  plans = new Map()
+
+  async start() {
+    const server = http.createServer().listen(0, "127.0.0.1")
+    await new Promise((resolve) => server.on("listening", resolve))
+    this.port = server.address().port
+    await new Promise((resolve) => server.close(resolve))
+    const { PATH } = process.env
+    const env = { PATH, HOME: this.home, TMPDIR: this.home, PORT: String(this.port), ...openai.environment() }
+    this.process = spawn(process.execPath, [DAEMON], { env, stdio: ["ignore", "pipe", "pipe"] })
+    let isReady = false
+    for (const stream of [this.process.stdout, this.process.stderr])
+      stream.on("data", (text) => {
+        this.log += text
+        isReady ||= String(text).includes("ready")
+      })
+    await until(() => isReady, () => this.log)
+    this.follow()
+  }
+
+  /** Hears what the server would hear. */
+  follow() {
+    this.plans.clear()
+    const request = http.request({ port: this.port, host: "127.0.0.1", path: "/follow", method: "POST" }, (answer) => {
+      let text = ""
+      answer.on("data", (part) => {
+        const lines = (text += part).split("\n")
+        text = lines.pop()
+        this.log += lines.join("\n")
+        for (const line of lines.map((one) => JSON.parse(one))) if (line.type === "plan") this.plans.set(line.id, line)
+      })
+      answer.on("error", () => {})
+    })
+    request.on("error", () => {}).end("{}")
+  }
+
+  async kill() {
+    const ended = new Promise((resolve) => this.process.on("exit", resolve))
+    this.process.kill("SIGKILL")
+    await ended
+  }
+
+  async ask(path, body) {
+    const answer = await fetch(`http://127.0.0.1:${this.port}/${path}`, { method: "POST", body: JSON.stringify(body) })
+    const text = await answer.text()
+    return { status: answer.status, body: text ? JSON.parse(text) : undefined }
+  }
+
+  allow = (...chatgpt) => this.ask("connections", { services: [], plan: false, chatgpt })
+  /** Has it look at a plan again right now. */
+  lookAgain = async (id, ...others) => {
+    await this.allow(...others)
+    this.plans.delete(id)
+    await this.allow(id, ...others)
+  }
+
+  begin = async (id, more = {}) => (await this.ask(`chatgpt/${id}/begin`, more)).body
+  finish = async (id, address) => (await this.ask(`chatgpt/${id}/finish`, { address })).body
+
+  signIn = async (id, account, how) => {
+    const { address } = await this.begin(id)
+    return this.finish(id, openai.signIn(address, account, how))
+  }
+
+  signOut = async (id) => {
+    let answer
+    await until(async () => (answer = await this.ask(`chatgpt/${id}/sign-out`, null)).status !== 425)
+    return answer
+  }
+
+  plan = async (id, expected) => {
+    const found = () => this.plans.has(id) && expected(this.plans.get(id))
+    await until(found, () => `${JSON.stringify([...this.plans])}\n${this.log}`)
+    return this.plans.get(id)
+  }
+
+  files = () => readdirSync(this.folder).sort()
+  read = (id) => JSON.parse(readFileSync(join(this.folder, `${id}.json`), "utf8"))
+}
+
+async function until(condition, explain = () => "") {
+  const end = Date.now() + PATIENCE
+  while (!(await condition())) {
+    if (Date.now() > end) throw new Error(`waited too long\n${explain()}`)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+/** Whether OpenAI heard that this login is over. */
+const isRevoked = (refresh) => openai.sessions.get(refresh).revoked === true
+const signedIn = (plan) => plan.signedIn && plan.problem === null
+const TOKEN = "/api/accounts/oauth/token"
+const REVOKE = "/api/accounts/oauth/revoke"
+
+beforeEach(async () => {
+  Object.assign(openai, { lifetime: 3600, trouble: {}, knowsClients: false, claims: {}, requests: [] })
+  for (const all of [openai.sessions, openai.clients, openai.codes]) all.clear()
+  daemon = new Daemon()
+  await daemon.start()
+  await daemon.allow(HOME_PLAN, WORK_PLAN)
+})
+
+afterEach(async () => {
+  await daemon.kill()
+  // Whatever happened, none of this may be in logs, or in what the server hears.
+  assert.ok(!daemon.log.includes(SECRET), daemon.log)
+  for (const name of ["opencode.db", "opencode.db-wal"]) {
+    const file = join(daemon.home, ".swarm-daemon", name)
+    const content = statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, "latin1") : ""
+    assert.ok(!content.includes(SECRET), name)
+  }
+  rmSync(daemon.home, { recursive: true, force: true })
+})
+
+test("a person signs in to two accounts", async () => {
+  const port = 50_123
+  const { address } = await daemon.begin(HOME_PLAN, { port })
+  const asked = new URL(address).searchParams
+  assert.equal(asked.get("redirect_uri"), `http://127.0.0.1:${port}/auth/callback`)
+  assert.equal(asked.get("agent_name_hint"), "OpenCode Swarm")
+  assert.deepEqual(await daemon.finish(HOME_PLAN, openai.signIn(address, RILEY)), { hint: "r…@example.com", alike: [] })
+  const plan = await daemon.plan(HOME_PLAN, signedIn)
+  assert.deepEqual(plan.models, [
+    { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+    { id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+  ])
+  assert.deepEqual(await daemon.signIn(WORK_PLAN, RILEY_AT_WORK), { hint: "r…@example.org", alike: [] })
+  await daemon.plan(WORK_PLAN, signedIn)
+
+  // Each has its own login, for the same daemon.
+  const [home, work] = [daemon.read(HOME_PLAN), daemon.read(WORK_PLAN)]
+  assert.notEqual(home.client, work.client)
+  assert.notEqual(home.tokens.refresh, work.tokens.refresh)
+  const hosts = new Set([...openai.clients].filter(([id]) => [home.client, work.client].includes(id)).map(([, { host }]) => host))
+  assert.equal(hosts.size, 1)
+
+  // Only this person's daemon can read them, and nothing in there says who they are.
+  assert.equal(statSync(daemon.folder).mode & 0o777, 0o700)
+  assert.deepEqual(daemon.files(), [`${HOME_PLAN}.json`, `${WORK_PLAN}.json`, "host"])
+  for (const name of daemon.files()) {
+    const file = join(daemon.folder, name)
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    assert.doesNotMatch(readFileSync(file, "utf8"), /example|riley|jones/i)
+  }
+  assert.doesNotMatch(daemon.log, /example\.(com|org)|riley/i)
+  for (const { headers } of openai.requests) assert.equal(headers["user-agent"], "opencode-swarm")
+
+  // Both are still there after a restart.
+  await daemon.kill()
+  await daemon.start()
+  await daemon.allow(HOME_PLAN, WORK_PLAN)
+  for (const id of [HOME_PLAN, WORK_PLAN]) await daemon.plan(id, signedIn)
+})
+
+test("only the right answer signs in, and only once", async () => {
+  const { address } = await daemon.begin(HOME_PLAN)
+  const back = openai.signIn(address, RILEY)
+  const change = (edit) => {
+    const url = new URL(back)
+    edit(url)
+    return url.href
+  }
+  const refused = async (answer, why) => assert.match((await daemon.finish(HOME_PLAN, answer)).problem, why)
+  await refused("hello", /isn't the address/)
+  await refused(change((url) => (url.hostname = "localhost")), /isn't the address/)
+  await refused(change((url) => (url.port = "50001")), /isn't the address/)
+  await refused(change((url) => (url.pathname = "/callback")), /isn't the address/)
+  await refused(change((url) => url.searchParams.set("state", "guessed")), /isn't open any more/)
+  await refused(change((url) => url.searchParams.delete("state")), /isn't open any more/)
+  // One plan can't take the answer for another.
+  assert.match((await daemon.finish(WORK_PLAN, back)).problem, /isn't open any more/)
+  assert.deepEqual(openai.requests, [])
+
+  // None of that ended it. Some browsers copy it without the start.
+  const { problem } = await daemon.finish(HOME_PLAN, ` ${back.replace("http://", "")}\n`)
+  assert.equal(problem, undefined)
+  await refused(back, /already signed in/)
+  await daemon.plan(HOME_PLAN, signedIn)
+  assert.match((await daemon.begin(HOME_PLAN)).problem, /already signed in/)
+
+  // A sign-in doesn't outlive the daemon.
+  const other = openai.signIn((await daemon.begin(WORK_PLAN)).address, RILEY_AT_WORK)
+  await daemon.kill()
+  await daemon.start()
+  assert.match((await daemon.finish(WORK_PLAN, other)).problem, /isn't open any more/)
+})
+
+test("nobody is signed in without agreeing", async () => {
+  assert.match((await daemon.signIn(HOME_PLAN, RILEY, { declines: true })).problem, /didn't allow this/)
+  const without = await daemon.signIn(HOME_PLAN, RILEY, { scope: "openid profile email" })
+  assert.match(without.problem, /didn't let agents use your ChatGPT plan/)
+  assert.deepEqual(openai.open(), [])
+
+  // OpenAI has to ask again, because it would remember the answer.
+  const { address } = await daemon.begin(HOME_PLAN)
+  assert.equal(new URL(address).searchParams.get("prompt"), "consent")
+  assert.equal((await daemon.finish(HOME_PLAN, openai.signIn(address, RILEY))).problem, undefined)
+  await daemon.plan(HOME_PLAN, signedIn)
+})
+
+test("a login that isn't for this sign-in is refused and ended", async () => {
+  for (const claims of [{ nonce: "another" }, { aud: "another" }, { azp: "another" }, { forged: true }]) {
+    openai.claims = claims
+    assert.match((await daemon.signIn(HOME_PLAN, RILEY)).problem, /didn't accept/, JSON.stringify(claims))
+    assert.deepEqual(openai.open(), [])
+  }
+  assert.deepEqual(daemon.files(), ["host"])
+})
+
+test("each account is renewed by itself", async () => {
+  openai.lifetime = 1
+  await daemon.signIn(HOME_PLAN, RILEY)
+  openai.lifetime = 3600
+  await daemon.signIn(WORK_PLAN, RILEY_AT_WORK)
+  await daemon.plan(WORK_PLAN, signedIn)
+  await daemon.plan(HOME_PLAN, signedIn)
+  const before = daemon.read(HOME_PLAN)
+  const work = daemon.read(WORK_PLAN)
+  await daemon.lookAgain(HOME_PLAN, WORK_PLAN)
+  await daemon.plan(HOME_PLAN, signedIn)
+  const renewed = daemon.read(HOME_PLAN)
+  assert.deepEqual(openai.open().sort(), [renewed.tokens.refresh, work.tokens.refresh].sort())
+  assert.equal(renewed.client, before.client)
+  assert.deepEqual(daemon.read(WORK_PLAN), work)
+})
+
+test("a login stays while OpenAI is away", async () => {
+  openai.lifetime = 0
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.plan(HOME_PLAN, (plan) => plan.signedIn)
+  for (const trouble of [503, 429, "away"]) {
+    openai.trouble = { [TOKEN]: trouble }
+    const before = daemon.read(HOME_PLAN)
+    await daemon.lookAgain(HOME_PLAN)
+    const plan = await daemon.plan(HOME_PLAN, (plan) => plan.problem !== null)
+    assert.match(plan.problem, /can't reach OpenAI right now/)
+    assert.equal(plan.signedIn, true)
+    assert.deepEqual(daemon.read(HOME_PLAN), before)
+  }
+  Object.assign(openai, { trouble: {}, lifetime: 3600 })
+  await daemon.lookAgain(HOME_PLAN)
+  await daemon.plan(HOME_PLAN, signedIn)
+})
+
+test("a login that is lost while it is renewed only ends that one", async () => {
+  await daemon.signIn(WORK_PLAN, RILEY_AT_WORK)
+  await daemon.plan(WORK_PLAN, signedIn)
+  openai.lifetime = 0
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.plan(HOME_PLAN, (plan) => plan.signedIn)
+  // OpenAI replaces the login, but the daemon dies before it hears of the new one.
+  openai.trouble = { [TOKEN]: "lost" }
+  const old = daemon.read(HOME_PLAN)
+  await daemon.lookAgain(HOME_PLAN, WORK_PLAN)
+  await until(() => openai.sessions.get(old.tokens.refresh).over)
+  await daemon.kill()
+  assert.deepEqual(daemon.read(HOME_PLAN), old)
+
+  Object.assign(openai, { trouble: {}, lifetime: 3600 })
+  await daemon.start()
+  await daemon.allow(HOME_PLAN, WORK_PLAN)
+  const ended = await daemon.plan(HOME_PLAN, (plan) => !plan.signedIn)
+  assert.match(ended.problem, /has ended. Sign in there again/)
+  await daemon.plan(WORK_PLAN, signedIn)
+  assert.equal(daemon.read(HOME_PLAN).tokens, undefined)
+
+  // Signing in again is for the same account, with the client that it has.
+  const other = await daemon.signIn(HOME_PLAN, RILEY_AT_WORK)
+  assert.match(other.problem, /another ChatGPT account/)
+  const { address } = await daemon.begin(HOME_PLAN)
+  assert.equal(new URL(address).searchParams.get("client_id"), old.client)
+  assert.equal((await daemon.finish(HOME_PLAN, openai.signIn(address, RILEY))).problem, undefined)
+  await daemon.plan(HOME_PLAN, signedIn)
+})
+
+test("signing out ends one login, here and at OpenAI", async () => {
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.signIn(WORK_PLAN, RILEY_AT_WORK)
+  const [home, work] = [daemon.read(HOME_PLAN), daemon.read(WORK_PLAN)]
+  await daemon.allow(WORK_PLAN)
+  assert.deepEqual(await daemon.signOut(HOME_PLAN), { status: 200, body: { confirmed: true } })
+  assert.ok(isRevoked(home.tokens.refresh))
+  assert.deepEqual(daemon.files(), [`${WORK_PLAN}.json`, "host"])
+  // Again changes nothing, for example if the server didn't hear the answer.
+  assert.deepEqual(await daemon.signOut(HOME_PLAN), { status: 200, body: { confirmed: true } })
+  assert.ok(!isRevoked(work.tokens.refresh))
+
+  // The login goes from here even if OpenAI can't hear that.
+  openai.trouble = { [REVOKE]: 503 }
+  assert.deepEqual(await daemon.signOut(WORK_PLAN), { status: 200, body: { confirmed: false } })
+  assert.deepEqual(daemon.files(), ["host"])
+  assert.ok(!isRevoked(work.tokens.refresh))
+})
+
+test("the same account twice doesn't end the first", async () => {
+  openai.knowsClients = true
+  await daemon.signIn(HOME_PLAN, RILEY)
+  await daemon.plan(HOME_PLAN, signedIn)
+  // OpenAI issued the same client, so this is certainly the same account.
+  assert.deepEqual(await daemon.signIn(WORK_PLAN, RILEY), { same: HOME_PLAN, hint: "r…@example.com" })
+  assert.deepEqual(daemon.files(), [`${HOME_PLAN}.json`, "host"])
+  await daemon.lookAgain(HOME_PLAN)
+  await daemon.plan(HOME_PLAN, signedIn)
+
+  // Also right after a restart, when nothing asked for the first one yet.
+  await daemon.kill()
+  await daemon.start()
+  assert.equal((await daemon.signIn(WORK_PLAN, RILEY)).same, HOME_PLAN)
+
+  // With another client, it can be another workspace of the same person. Both work by themselves.
+  openai.knowsClients = false
+  const both = await daemon.signIn(THIRD_PLAN, RILEY)
+  assert.deepEqual(both.alike, [HOME_PLAN])
+  await daemon.allow(HOME_PLAN, THIRD_PLAN)
+  for (const id of [HOME_PLAN, THIRD_PLAN]) await daemon.plan(id, signedIn)
+  await daemon.signOut(THIRD_PLAN)
+  await daemon.lookAgain(HOME_PLAN)
+  await daemon.plan(HOME_PLAN, signedIn)
+})

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs every check: formatting, linting and tests. Needs Rust with rustup, Node and
+# Runs every check: formatting, linting and tests. Needs Rust with rustup, Node, OpenSSL and
 # Docker, and on Linux also QEMU and KVM for the tests of virtual machines.
 set -eu
 cd "$(dirname "$0")"

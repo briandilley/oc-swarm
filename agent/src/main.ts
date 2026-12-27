@@ -9,6 +9,7 @@ import { join } from "node:path"
 
 import { borders, LEAVE_FOLDER } from "./borders"
 import { onlyChosen, subagents } from "./chosen"
+import { ChatGPT, type ChatGPTPlan } from "./chatgpt"
 import { Claude, type Plan } from "./claude"
 import { byHand } from "./claude-files"
 import { type Connection, Connections } from "./connections"
@@ -43,8 +44,11 @@ const data = join(homedir(), ".swarm-daemon")
 const guidances = new Guidances(join(data, "guidance"))
 const interrupted = new Interrupted()
 const refusals = new Refusals()
-const say = (message: string) => console.error(connections.redact(message))
+/** Keeps keys and logins out of whatever leaves this daemon or its memory. */
+const redact = (text: string): string => chatgpt.redact(connections.redact(text))
+const say = (message: string) => console.error(redact(message))
 const claude = new Claude(say, refusals.byClaude)
+const chatgpt = new ChatGPT(say)
 const usage = new Usage()
 const shared = new Shared()
 
@@ -96,9 +100,10 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   const [, kind, id, more] = (request.url ?? "").split("/")
   const body = await read(request)
   if (kind === "connections") {
-    const { services, plan } = body as { services: Connection[]; plan: boolean }
+    const { services, plan, chatgpt: plans } = body as { services: Connection[]; plan: boolean; chatgpt?: string[] }
     await Effect.runPromise(connections.set(services))
     await claude.allow(plan)
+    await chatgpt.allow(plans ?? [])
     response.writeHead(204).end()
   } else if (kind === "plan" && id === "sign-out") {
     response.writeHead((await claude.signOut()) ? TAKEN.taken : TAKEN.later).end()
@@ -108,6 +113,16 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   } else if (kind === "calls" && id) {
     shared.give(id, body as Returned)
     response.writeHead(204).end()
+  } else if (kind === "chatgpt" && id && more === "begin") {
+    const { port } = body as { port?: number }
+    send(response, 200, await chatgpt.begin(id, port))
+  } else if (kind === "chatgpt" && id && more === "finish") {
+    const { address } = body as { address: string }
+    send(response, 200, await chatgpt.finish(id, address))
+  } else if (kind === "chatgpt" && id && more === "sign-out") {
+    const confirmed = await chatgpt.signOut(id)
+    if (confirmed === undefined) response.writeHead(TAKEN.later).end()
+    else send(response, 200, { confirmed })
     // The second is for prompts with files. Older daemons don't know it, and would start without them.
   } else if (kind === "sessions" && id && (more === "prompts" || more === "prompts-with-files")) {
     const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))
@@ -143,7 +158,7 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
  * is `toWellFormed()` for the JSON, where it also reaches the names of fields.
  */
 const toText = (body: object) =>
-  connections.redact(JSON.stringify(body).replace(/\\(?:u(d[89a-f]..)|.)/g, (escaped, half) => (half ? "\ufffd" : escaped)))
+  redact(JSON.stringify(body).replace(/\\(?:u(d[89a-f]..)|.)/g, (escaped, half) => (half ? "\ufffd" : escaped)))
 
 const send = (response: http.ServerResponse, status: number, body: object) =>
   response.writeHead(status, { "content-type": "application/json" }).end(toText(body))
@@ -151,7 +166,7 @@ const send = (response: http.ServerResponse, status: number, body: object) =>
 /** Answers with one line of JSON for each entry, until the server leaves. */
 async function follow(sessions: Sessions, after: Positions, response: http.ServerResponse) {
   response.writeHead(200, { "content-type": "application/x-ndjson" }).flushHeaders()
-  const write = (line: Line | Plan | { type: "alive" }) => response.write(`${toText(line)}\n`)
+  const write = (line: Line | Plan | ChatGPTPlan | { type: "alive" }) => response.write(`${toText(line)}\n`)
   const send = (line: Line) =>
     Effect.suspend(() => {
       if (write(line) || response.destroyed) return Effect.void
@@ -164,11 +179,11 @@ async function follow(sessions: Sessions, after: Positions, response: http.Serve
       })
     })
   const alive = setInterval(() => write({ type: "alive" }), ALIVE_EVERY)
-  const leave = claude.follow(write)
+  const leave = [claude.follow(write), chatgpt.follow(write)]
   const left = Effect.callback<void>((resume) => void response.on("close", () => resume(Effect.void)))
   const exit = await Effect.runPromiseExit(Effect.race(Effect.scoped(sessions.follow(after, send)), left))
   clearInterval(alive)
-  leave()
+  for (const end of leave) end()
   if (Exit.isFailure(exit)) say(`can't follow sessions: ${exit.cause}`)
   response.end()
 }
@@ -193,7 +208,7 @@ Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).th
 const files = new Files(say)
 const starts = join(data, "starts")
 const sessions = new Sessions(
-  started, starts, guidances, interrupted, claude, usage, files, shared, connections.redact, say,
+  started, starts, guidances, interrupted, claude, usage, files, shared, redact, say,
 )
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.

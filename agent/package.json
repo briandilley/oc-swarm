@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc && node build.mjs",
     "check": "tsc",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test tests/*.test.mjs tests/*.test.ts"
   },
   "dependencies": {
     "@opencode/core": "2.6.7",
@@ -16,6 +16,7 @@
     "@opencode/sdk": "2.6.7",
     "diff": "8.0.4",
     "effect": "4.1.0",
+    "jose": "6.0.11",
     "protobufjs": "^8.0.0",
     "yaml": "^2.9.1"
   },
