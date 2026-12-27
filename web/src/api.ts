@@ -2,6 +2,7 @@ import { notifications } from "@mantine/notifications"
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 
 import type { Answer } from "../../plugin/src/conversation"
+import type { Used } from "../../plugin/src/used"
 
 export type { Answer }
 export type { ChangedFile, Changes } from "../../plugin/src/changes"
@@ -132,21 +133,42 @@ export type Person = {
   active: boolean
   linkExpiresAt: string | null
 }
-/** What agents used. Costs are estimates in US dollars. */
-export type Used = {
-  input: number
-  output: number
-  reasoning: number
-  cacheRead: number
-  cacheWrite: number
-  /** Missing without any known price. */
-  cost: number | null
-  /** Whether some of it has no known price, so the cost leaves that out. */
-  unpriced: boolean
-}
 export type UsageDay = { day: string; service: string; model: string | null } & Used
 /** What administrators see about one person, on days that are over. */
 export type UsageTotals = { from: string; to: string; timeZone: string; days: UsageDay[] }
+/** Someone's own usage, up to today. Times are in milliseconds. */
+export type OwnSums = {
+  answers: number
+  /** Those that ended early, so nobody knows what they used. */
+  unfinished: number
+  /** Includes the time that agents waited. */
+  worked: number
+  waited: number
+  toolsRan: number
+  toolsFailed: number
+  toolsRefused: number
+} & Used
+/** `deleted` as the ID stands for all deleted sessions. */
+export type OwnRow = { id: string | null; name: string | null; of: string | null } & OwnSums
+export type UsageFact =
+  | { kind: "day"; day: string; tokens: number; usual: number }
+  | { kind: "session"; id: string; title: string; tokens: number; all: number }
+  | { kind: "tools"; failed: number; ran: number }
+  | { kind: "waited"; waited: number; worked: number }
+  | { kind: "limit"; host: string; until: string }
+export type OwnUsage = {
+  from: string
+  to: string
+  timeZone: string
+  total: OwnSums
+  standsOut: UsageFact[]
+  days: OwnRow[]
+  models: OwnRow[]
+  connections: OwnRow[]
+  machines: OwnRow[]
+  repositories: OwnRow[]
+  sessions: OwnRow[]
+}
 export type PersonUsage = { id: string; username: string } & Used
 export type Group = { id: string; name: string; members: { id: string; username: string }[] }
 export type SignIn = {

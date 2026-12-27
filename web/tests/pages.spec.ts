@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test"
 
 import { Swarm } from "./swarm"
@@ -1050,8 +1052,23 @@ test("Riley sees exactly what administrators see about their usage", async () =>
 
   // The chart is one bar for each day, and all that it shows is also there as text.
   const chart = own.getByRole("img")
-  await expect(chart).toHaveAccessibleName(/^Tokens for each day from .* The most were 486K on /)
+  await expect(chart).toHaveAccessibleName(/^Tokens for each day from .* The most was 486K on /)
   await expect(chart.locator("[title]")).toHaveCount(30)
+
+  // All of it for themselves, and as a file.
+  const section = (name: string) => riley.getByRole("region", { name, exact: true })
+  await riley.screenshot({ path: "test-results/usage-own.png", fullPage: true })
+  await expect(section("In total")).toContainText("without Claude plans and models that have no known price")
+  await expect(section("Models").getByRole("row", { name: /a-model-of-their-own/ })).toContainText("Other service")
+  await expect(section("Sessions").getByRole("row", { name: /^Deleted sessions/ })).toBeVisible()
+  const bars = section("By day").getByRole("img")
+  await expect(bars).toHaveAccessibleName(/^Tokens for each day/)
+  await section("By day").getByRole("radio", { name: "Tokens" }).focus()
+  await riley.keyboard.press("ArrowRight")
+  await expect(bars).toHaveAccessibleName(/^Estimated cost for each day .* The most was \$/)
+  const file = riley.waitForEvent("download")
+  await riley.getByRole("link", { name: "Export as CSV" }).press("Enter")
+  expect(await readFile(await (await file).path(), "utf8")).toContain("a-model-of-their-own")
 
   // With only the keyboard.
   await riley.getByRole("radio", { name: "30 days" }).focus()

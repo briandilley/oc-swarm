@@ -1,8 +1,29 @@
-import { Anchor, Box, Button, Group, SegmentedControl, Stack, Table, Text } from "@mantine/core"
-import { useState } from "react"
+import {
+  Anchor,
+  Box,
+  Button,
+  Group,
+  List as MantineList,
+  SegmentedControl,
+  SimpleGrid,
+  Stack,
+  Table,
+  Text,
+} from "@mantine/core"
+import { type ReactNode, useState } from "react"
 import { Link } from "react-router"
 
-import { type PersonUsage, type UsageDay, type UsageTotals, useApi, type Used } from "../api"
+import {
+  type OwnRow,
+  type OwnSums,
+  type OwnUsage,
+  type PersonUsage,
+  type UsageDay,
+  type UsageFact,
+  type UsageTotals,
+  useApi,
+} from "../api"
+import { amount as number, dollars, inWords, tokensOf, type Used } from "../../../plugin/src/used"
 import { Empty, List, Loaded, Page, Section } from "../parts"
 
 const PLAN = "claude-plan"
@@ -18,28 +39,13 @@ const serviceLabel = (service: string) => SERVICES[service] ?? "Not known"
 const modelLabel = ({ service, model }: { service: string; model: string | null }) =>
   model ?? (service === "other" ? "Not shown" : "Other or not known")
 
-const KINDS: { key: keyof Tokens; label: string }[] = [
+const KINDS: { key: Exclude<keyof Used, "cost" | "unpriced">; label: string }[] = [
   { key: "input", label: "Input" },
   { key: "output", label: "Output" },
   { key: "reasoning", label: "Reasoning" },
   { key: "cacheRead", label: "Read from cache" },
   { key: "cacheWrite", label: "Written to cache" },
 ]
-type Tokens = Pick<Used, "input" | "output" | "reasoning" | "cacheRead" | "cacheWrite">
-
-const tokensOf = (used: Tokens) => KINDS.reduce((sum, { key }) => sum + used[key], 0)
-
-/** People can fake their own numbers, so these may be far too large. */
-const number = (amount: number) => {
-  if (amount >= 1e15) return "over 999T"
-  if (amount < 10_000) return amount.toLocaleString()
-  return amount.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 })
-}
-const dollars = (amount: number) => {
-  if (amount >= 1e9) return "over $1B"
-  if (amount < 0.01) return "under $0.01"
-  return amount.toLocaleString(undefined, { style: "currency", currency: "USD" })
-}
 /** With "or more" if some of it has no known price. */
 const cost = ({ cost, unpriced }: Pick<Used, "cost" | "unpriced">) =>
   cost === null ? "–" : dollars(cost) + (unpriced ? " or more" : "")
@@ -72,18 +78,20 @@ function daysBetween(from: string, to: string) {
   return days
 }
 
-/** One bar for each day. The table below has the same numbers. */
-function Bars({ days }: { days: { day: string; tokens: number }[] }) {
-  const most = Math.max(...days.map(({ tokens }) => tokens))
+/** One bar for each day. A table below has the same numbers. */
+function Bars({ label, days, show }: {
+  label: string
+  days: { day: string; amount: number }[]
+  show: (amount: number) => string
+}) {
+  const most = Math.max(...days.map(({ amount }) => amount))
   const [first, last] = [days[0]!, days.at(-1)!]
-  const top = days.find(({ tokens }) => tokens === most)!
+  const top = days.find(({ amount }) => amount === most)!
+  const about = most > 0 ? `The most was ${show(most)} on ${dayLabel(top.day)}.` : "There was none."
   return (
-    <div
-      role="img"
-      aria-label={`Tokens for each day from ${dayLabel(first.day)} to ${dayLabel(last.day)}. The most were ${number(most)} on ${dayLabel(top.day)}.`}
-    >
+    <div role="img" aria-label={`${label} for each day from ${dayLabel(first.day)} to ${dayLabel(last.day)}. ${about}`}>
       <Text size="xs" c="dimmed" mb={4}>
-        Up to {number(most)} tokens a day
+        {about}
       </Text>
       <Group
         gap={2}
@@ -92,14 +100,14 @@ function Bars({ days }: { days: { day: string; tokens: number }[] }) {
         wrap="nowrap"
         style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}
       >
-        {days.map(({ day, tokens }) => (
+        {days.map(({ day, amount }) => (
           <Box
             key={day}
-            title={`${dayLabel(day)}: ${number(tokens)}`}
+            title={`${dayLabel(day)}: ${show(amount)}`}
             bg="indigo"
             flex="1 1 0"
-            h={`${(tokens / most) * 100}%`}
-            mih={tokens > 0 ? 3 : 0}
+            h={most > 0 ? `${(amount / most) * 100}%` : 0}
+            mih={amount > 0 ? 3 : 0}
           />
         ))}
       </Group>
@@ -112,22 +120,6 @@ function Bars({ days }: { days: { day: string; tokens: number }[] }) {
         </Text>
       </Group>
     </div>
-  )
-}
-
-/** All of it in one sentence, which says what the cost leaves out. */
-function Sum({ days }: { days: UsageDay[] }) {
-  const used = add(days)
-  const leftOut = [
-    days.some(({ service }) => service === PLAN) && "Claude plans",
-    used.unpriced && "models that have no known price",
-  ].filter(Boolean)
-  if (used.cost === null) return <Text>{number(tokensOf(used))} tokens. No cost is known.</Text>
-  return (
-    <Text>
-      {number(tokensOf(used))} tokens, an estimated {dollars(used.cost)}
-      {leftOut.length > 0 && ` without ${leftOut.join(" and ")}`}.
-    </Text>
   )
 }
 
@@ -163,8 +155,12 @@ export function Totals({ totals }: { totals: UsageTotals }) {
   const models = sumBy(days, ({ service, model }) => `${service} ${model}`).sort((a, b) => tokensOf(b) - tokensOf(a))
   return (
     <Stack>
-      <Sum days={days} />
-      <Bars days={daysBetween(from, to).map((day) => ({ day, tokens: tokens.get(day) ?? 0 }))} />
+      <Text>{inWords({ ...add(days), plan: days.some(({ service }) => service === PLAN) })}.</Text>
+      <Bars
+        label="Tokens"
+        days={daysBetween(from, to).map((day) => ({ day, amount: tokens.get(day) ?? 0 }))}
+        show={number}
+      />
       <div role="group" aria-label="By model">
         <List head={["AI service", "Model", ...TOKENS]} minWidth={860}>
           {models.map((one) => (
@@ -220,12 +216,252 @@ function Period({ days, choose }: { days: string; choose: (days: string) => void
   )
 }
 
+/** Hours and minutes, which is as exact as this can be. */
+function duration(milliseconds: number) {
+  const minutes = Math.round(milliseconds / 60_000)
+  if (milliseconds === 0) return "0 min"
+  if (minutes < 1) return "under 1 min"
+  if (minutes < 60) return `${minutes} min`
+  return `${Math.floor(minutes / 60).toLocaleString()} h ${minutes % 60} min`
+}
+
+const count = (amount: number, one: string) => `${amount.toLocaleString()} ${one}${amount === 1 ? "" : "s"}`
+
+function Fact({ fact }: { fact: UsageFact }) {
+  switch (fact.kind) {
+    case "day":
+      return (
+        `On ${dayLabel(fact.day)}, your agents used ${number(fact.tokens)} tokens. ` +
+        `On the usual day, it was ${number(fact.usual)}.`
+      )
+    case "session":
+      return (
+        <>
+          The session{" "}
+          <Anchor component={Link} to={`/sessions/${fact.id}`}>
+            {fact.title || "New session"}
+          </Anchor>{" "}
+          used {number(fact.tokens)} of all {number(fact.all)} tokens.
+        </>
+      )
+    case "tools":
+      return `${fact.failed.toLocaleString()} of ${count(fact.ran, "tool")} that ran failed.`
+    case "waited":
+      return `Your agents waited ${duration(fact.waited)} for your answers, and worked ${duration(fact.worked)}.`
+    case "limit": {
+      const until = new Date(fact.until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+      return `Your Claude plan on ${fact.host} reached its limit. It can be used again after ${until}.`
+    }
+  }
+}
+
+function Stat({ label, value, about }: { label: string; value: string; about?: string | false }) {
+  return (
+    <div>
+      <Text size="sm" c="dimmed">
+        {label}
+      </Text>
+      <Text size="xl">{value}</Text>
+      {about && (
+        <Text size="xs" c="dimmed">
+          {about}
+        </Text>
+      )}
+    </div>
+  )
+}
+
+const FEW = 10
+/** The server sends one more if there are more. */
+const MOST = 100
+
+function OwnTable(props: {
+  title: string
+  head: string[]
+  rows: OwnRow[]
+  /** The first cells of a line. */
+  cells: (row: OwnRow) => ReactNode[]
+  /** Time belongs to no model or connection. */
+  noTime?: boolean
+}) {
+  const [all, setAll] = useState(false)
+  const rows = props.rows.slice(0, all ? MOST : FEW)
+  return (
+    <Section title={props.title}>
+      <List head={[...props.head, ...TOKENS, ...(props.noTime ? [] : ["Time worked"])]} minWidth={860}>
+        {rows.map((row, n) => (
+          <Table.Tr key={n}>
+            {props.cells(row).map((cell, n) => (
+              <Table.Td key={n} style={{ overflowWrap: "anywhere" }}>
+                {cell}
+              </Table.Td>
+            ))}
+            <TokenCells used={row} />
+            {!props.noTime && <Table.Td style={{ whiteSpace: "nowrap" }}>{duration(row.worked)}</Table.Td>}
+          </Table.Tr>
+        ))}
+      </List>
+      {props.rows.length > FEW && (
+        <Button variant="default" size="xs" mt="sm" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show ${props.rows.length > MOST ? `the first ${MOST}` : `all ${props.rows.length}`}`}
+        </Button>
+      )}
+      {all && props.rows.length > MOST && (
+        <Text size="sm" c="dimmed" mt="sm">
+          There are more. The CSV file has all of them.
+        </Text>
+      )}
+    </Section>
+  )
+}
+
+const DELETED = "Deleted sessions"
+
+const MEASURES = {
+  tokens: { label: "Tokens", of: tokensOf, show: number },
+  cost: {
+    label: "Estimated cost",
+    of: (sums: OwnSums) => sums.cost ?? 0,
+    show: (amount: number) => (amount > 0 ? dollars(amount) : "$0"),
+  },
+  worked: { label: "Time worked", of: (sums: OwnSums) => sums.worked, show: duration },
+}
+
+function Own({ usage, days }: { usage: OwnUsage; days: string }) {
+  const [measure, setMeasure] = useState<keyof typeof MEASURES>("tokens")
+  const { total, from, to } = usage
+  const { label, of, show } = MEASURES[measure]
+  const byDay = new Map(usage.days.map((day) => [day.name, of(day)]))
+  const plans = usage.models.some(({ id }) => id === PLAN)
+  const leftOut = [plans && "Claude plans", total.unpriced && "models that have no known price"].filter(Boolean)
+  return (
+    <>
+      <Section title="In total">
+        <SimpleGrid cols={{ base: 2, sm: 4 }}>
+          <Stat label="Tokens" value={number(tokensOf(total))} about={`in ${count(total.answers, "answer")}`} />
+          <Stat
+            label="Estimated cost"
+            value={total.cost === null ? "–" : dollars(total.cost)}
+            about={leftOut.length > 0 && `${total.cost === null ? "None for" : "without"} ${leftOut.join(" and ")}`}
+          />
+          <Stat
+            label="Time worked"
+            value={duration(total.worked)}
+            about={`waited ${duration(total.waited)} of that for you`}
+          />
+          <Stat
+            label="Tools that ran"
+            value={total.toolsRan.toLocaleString()}
+            about={`${total.toolsFailed.toLocaleString()} failed, and you refused ${total.toolsRefused.toLocaleString()} more`}
+          />
+        </SimpleGrid>
+        {total.unfinished > 0 && (
+          <Text size="sm" mt="md">
+            {count(total.unfinished, "answer")} ended early. What {total.unfinished === 1 ? "it" : "they"} used isn't known.
+          </Text>
+        )}
+      </Section>
+      {usage.standsOut.length > 0 && (
+        <Section title="What stands out">
+          <MantineList spacing="xs">
+            {usage.standsOut.map((fact) => (
+              <MantineList.Item key={fact.kind}>
+                <Fact fact={fact} />
+              </MantineList.Item>
+            ))}
+          </MantineList>
+        </Section>
+      )}
+      <Section
+        title="By day"
+        action={
+          <SegmentedControl
+            aria-label="What the bars show"
+            size="xs"
+            value={measure}
+            onChange={(value) => setMeasure(value as keyof typeof MEASURES)}
+            data={Object.entries(MEASURES).map(([value, { label }]) => ({ value, label }))}
+          />
+        }
+      >
+        <Bars
+          label={label}
+          days={daysBetween(from, to).map((day) => ({ day, amount: byDay.get(day) ?? 0 }))}
+          show={show}
+        />
+      </Section>
+      <OwnTable title="Each day" head={["Day"]} rows={usage.days} cells={({ name }) => [dayLabel(name!)]} />
+      <OwnTable
+        title="Models"
+        head={["Model", "AI service"]}
+        rows={usage.models}
+        cells={({ id, name }) => [name ?? "Not known", serviceLabel(id === "compatible" ? "other" : id!)]}
+        noTime
+      />
+      <OwnTable
+        title="AI connections"
+        head={["Connection", "AI service"]}
+        rows={usage.connections}
+        cells={({ id, name, of }) => [
+          name ?? (id ? "Disconnected" : "Not known"),
+          serviceLabel(of === "compatible" ? "other" : of!),
+        ]}
+        noTime
+      />
+      <OwnTable
+        title="Machines"
+        head={["Machine", "Host"]}
+        rows={usage.machines}
+        cells={({ id, name, of }) => (id ? [DELETED, "–"] : [name, of ?? "Removed"])}
+      />
+      <OwnTable
+        title="Repositories"
+        head={["Repository"]}
+        rows={usage.repositories}
+        cells={({ id, name }) => [id ? DELETED : (name?.replace("https://", "") ?? "None")]}
+      />
+      <OwnTable
+        title="Sessions"
+        head={["Session"]}
+        rows={usage.sessions}
+        cells={({ id, name }) => [
+          id === "deleted" ? (
+            DELETED
+          ) : (
+            <Anchor component={Link} to={`/sessions/${id}`}>
+              {name || "New session"}
+            </Anchor>
+          ),
+        ]}
+      />
+      <Text size="sm" c="dimmed">
+        {ABOUT_COSTS} Days begin at midnight in the time zone {usage.timeZone}.
+      </Text>
+      <div>
+        <Button component="a" href={`/api/usage/export?days=${days}`} download variant="default">
+          Export as CSV
+        </Button>
+      </div>
+    </>
+  )
+}
+
 /** A person's own usage. */
 export function Usage() {
   const [days, choose] = useState("30")
+  const own = useApi<OwnUsage>(`/usage?days=${days}`, 60)
   const shown = useApi<UsageTotals>(`/usage/shown?days=${days}`, 60)
   return (
-    <Page title="Usage" action={<Period days={days} choose={choose} />}>
+    <Page title="Usage" about="What your agents used." action={<Period days={days} choose={choose} />}>
+      <Loaded query={own}>
+        {(usage) =>
+          usage.days.length > 0 ? (
+            <Own usage={usage} days={days} />
+          ) : (
+            <Empty>Your agents used nothing in this time.</Empty>
+          )
+        }
+      </Loaded>
       <Section
         title="What administrators see about you"
         about="Only this. Never your sessions or how many you have, what is in them, or when you work."
