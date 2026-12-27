@@ -8,8 +8,8 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { borders, LEAVE_FOLDER } from "./borders"
-import { onlyChosen, subagents } from "./chosen"
 import { ChatGPT, type ChatGPTPlan } from "./chatgpt"
+import { onlyChosen, subagents } from "./chosen"
 import { Claude, type Plan } from "./claude"
 import { byHand } from "./claude-files"
 import { type Connection, Connections } from "./connections"
@@ -59,6 +59,8 @@ const opencode = OpenCode.create({
   plugins: [
     // Has to stay first, see there.
     onlyChosen,
+    // Before the next one, which removes what OpenCode knows.
+    chatgpt.plugin,
     connections.plugin,
     claude.plugin,
     guidances.plugin,
@@ -208,7 +210,7 @@ Effect.runPromiseExit(started.plugin.list({ location: { directory: data } })).th
 const files = new Files(say)
 const starts = join(data, "starts")
 const sessions = new Sessions(
-  started, starts, guidances, interrupted, claude, usage, files, shared, redact, say,
+  started, starts, guidances, interrupted, claude, chatgpt, usage, files, shared, redact, say,
 )
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.

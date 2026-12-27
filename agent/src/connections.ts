@@ -16,9 +16,9 @@ export type Connection = {
   models: string[]
 }
 
-const PLACEHOLDER = "kept-by-swarm"
+export const PLACEHOLDER = "kept-by-swarm"
 /** For models that OpenCode knows nothing about. */
-const CAUTIOUS = { context: 128_000, output: 16_000 }
+export const CAUTIOUS = { context: 128_000, output: 16_000 }
 
 /** How keys and logins at Anthropic start, and logins at GitHub. A program may show one. */
 const LOGIN = /sk-ant-[\w-]{8,}|(?:gh[oprsu]_|github_pat_)[\w.-]{20,}/g
@@ -27,7 +27,7 @@ const LOGIN = /sk-ant-[\w-]{8,}|(?:gh[oprsu]_|github_pat_)[\w.-]{20,}/g
 const SHORTEST_SECRET = 8
 
 const PREFIX = "ai-"
-const name = (id: string) => PREFIX + id
+export const name = (id: string) => PREFIX + id
 /** The server's ID of a connection, if it is one. */
 export const connectionOf = (providerID: string) =>
   providerID.startsWith(PREFIX) ? providerID.slice(PREFIX.length) : undefined
@@ -62,7 +62,8 @@ export class Connections {
       Effect.gen({ self: this }, function* () {
         yield* context.provider.transform((editor) => {
           const known = new Map(editor.list().map((record) => [String(record.provider.id), record]))
-          for (const id of known.keys()) editor.remove(id)
+          // The plans of ChatGPT are there already.
+          for (const id of known.keys()) if (!connectionOf(id)) editor.remove(id)
           for (const [id, connection] of this.all) {
             const like = known.get(connection.provider)
             const providerID = Provider.ID.make(id)
@@ -97,6 +98,8 @@ export class Connections {
 
         yield* context.session.hook("http.request", (event) =>
           Effect.sync(() => {
+            // A plan has answered already.
+            if (event.response) return
             // Its owner may have disconnected it since the agent began.
             const connection = this.all.get(event.model.providerID)
             if (!connection) throw new Error("This AI connection isn't available any more.")

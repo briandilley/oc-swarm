@@ -8,6 +8,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Changes, Starts } from "./changes"
+import type { ChatGPT } from "./chatgpt"
 import { type Claude, PROVIDER as CLAUDE } from "./claude"
 import { model } from "./connections"
 import { type Entry, type Question, type Settled, toEntry } from "./entries"
@@ -120,6 +121,7 @@ export class Sessions {
     private readonly guidances: Guidances,
     private readonly interrupted: Interrupted,
     private readonly claude: Claude,
+    private readonly chatgpt: ChatGPT,
     private readonly used: Usage,
     private readonly files: Files,
     private readonly shared: Shared,
@@ -229,6 +231,7 @@ export class Sessions {
     Effect.gen({ self: this }, function* () {
       if (yield* this.interrupted.hasToWait(id)) return "later"
       if (prompt.plan && !this.claude.isReady()) return "later"
+      if (this.chatgpt.isPending(prompt.connection)) return "later"
       if (!(yield* this.find(sessionID(id)))) {
         if (!prompt.first) return "gone"
         if (!(yield* Effect.promise(() => this.starts.has(id)))) {

@@ -11,6 +11,7 @@ import https from "node:https"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { zstdDecompressSync } from "node:zlib"
 
 import { exportJWK, SignJWT } from "jose"
 
@@ -24,6 +25,18 @@ const MODELS = [
   { slug: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", visibility: "list" },
   { slug: "gpt-hidden", display_name: "Hidden", visibility: "hide" },
 ]
+
+/** All that a request may have. Anything else is refused, so that a new OpenCode can't add to it. */
+const FIELDS = [
+  ...["model", "input", "instructions", "store", "stream", "include", "reasoning", "text"],
+  ...["tools", "tool_choice", "parallel_tool_calls", "prompt_cache_key"],
+]
+const HEADERS = [
+  ...["host", "connection", "authorization", "content-type", "content-length", "content-encoding", "accept"],
+  // Those that Node adds by itself.
+  ...["accept-language", "accept-encoding", "sec-fetch-mode", "user-agent"],
+]
+const LONGEST = 1024 * 1024
 
 const secret = (kind) => `${kind}-${SECRET}-${randomUUID()}`
 const json = (response, status, body) =>
@@ -46,6 +59,12 @@ export class OpenAI {
   keepsRefresh = false
   /** Whether this repeats secrets when it refuses something. */
   repeats = false
+  /** Accounts that have reached a limit, by `sub`. "late" says so after beginning to answer. */
+  limits = new Map()
+  /** Codes to refuse the next requests to a plan with, as `[status, code]`. */
+  refusals = []
+  /** What requests had that a plan doesn't take. OpenCode doesn't show that for titles. */
+  unsupported = []
   /** Changes what is in ID tokens. */
   claims = {}
 
@@ -157,7 +176,9 @@ export class OpenAI {
   async answer(request, response) {
     const parts = []
     for await (const part of request) parts.push(part)
-    const body = Buffer.concat(parts).toString()
+    const bytes = Buffer.concat(parts)
+    const isPacked = request.headers["content-encoding"] === "zstd"
+    const body = String(isPacked ? zstdDecompressSync(bytes) : bytes)
     const path = request.url
     const isForm = request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")
     const form = isForm ? Object.fromEntries(new URLSearchParams(body)) : undefined
@@ -174,7 +195,66 @@ export class OpenAI {
       if (!this.whose(request)) return json(response, 401, { detail: "Unauthorized" })
       return json(response, 200, { models: MODELS })
     }
+    if (host === "api.openai.com" && path === "/v1/responses") return this.respond(request, body, bytes.length, response)
     json(response, 404, { error: { message: `${host} has no ${path}` } })
+  }
+
+  /** Answers with whose plan it is and what it heard. "glob:" in a prompt asks for that tool first. */
+  respond(request, text, length, response) {
+    const session = this.whose(request)
+    if (!session) return json(response, 401, { detail: "Unauthorized" })
+    const refuse = (status, code, more) => json(response, status, { error: { code, message: `Refused: ${code}`, ...more } })
+    if (length > LONGEST) return json(response, 413, { detail: "Too large" })
+    const [refusal] = this.refusals.splice(0, 1)
+    if (refusal) return refuse(...refusal)
+    if (this.limits.get(session.account.sub) === "now") return refuse(429, "subscription_sharing_usage_limit_exceeded")
+    const unsupported = (param) => {
+      this.unsupported.push(param)
+      return refuse(400, "subscription_sharing_unsupported_capability", { param })
+    }
+    const body = JSON.parse(text)
+    for (const name of Object.keys(body)) if (!FIELDS.includes(name)) return unsupported(name)
+    for (const name of Object.keys(request.headers)) if (!HEADERS.includes(name)) return unsupported(`header ${name}`)
+    if (body.store !== false || body.stream !== true || !Array.isArray(body.input)) return unsupported("store")
+    if (body.input.some(({ role }) => role === "system")) return unsupported("input")
+    if ((body.tools ?? []).some(({ type }) => type !== "namespace" && type !== "web_search")) return unsupported("tools")
+    if (!MODELS.some(({ slug }) => slug === body.model)) return refuse(404, "model_not_found")
+
+    response.writeHead(200, { "content-type": "text/event-stream" })
+    const send = (event) => response.write(`event: ${event.type}\r\ndata: ${JSON.stringify(event)}\r\n\r\n`)
+    const id = randomUUID()
+    const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 }
+    const finish = (output) => {
+      send({ type: "response.output_item.done", output_index: 0, item: output })
+      send({ type: "response.completed", response: { id, status: "completed", output: [output], usage } })
+      response.end()
+    }
+    send({ type: "response.created", response: { id } })
+    const said = body.input.filter(({ role }) => role === "user").map(({ content }) => content.at(-1).text)
+    const tools = body.input.filter(({ type }) => type === "additional_tools").flatMap(({ tools }) => tools)
+    const results = body.input.filter(({ type }) => type === "function_call_output")
+    const pattern = /^glob: (.*)/.exec(said.at(-1) ?? "")?.[1]
+    if (pattern && !results.length && tools.some(({ name }) => name === "glob")) {
+      const call = { id: "call", type: "function_call", call_id: "one", name: "glob", arguments: JSON.stringify({ pattern }) }
+      send({ type: "response.output_item.added", output_index: 0, item: { ...call, arguments: "" } })
+      send({ type: "response.function_call_arguments.done", item_id: "call", output_index: 0, arguments: call.arguments })
+      return finish({ ...call, status: "completed" })
+    }
+    const answer = `${session.account.sub} heard: ${said.at(-1)} ${results.map(({ output }) => JSON.stringify(output))}`
+    const message = { id: "message", type: "message", role: "assistant" }
+    send({ type: "response.output_item.added", output_index: 0, item: { ...message, content: [] } })
+    if (this.limits.get(session.account.sub) === "late") {
+      const error = { code: "subscription_sharing_usage_limit_exceeded", message: "Limit" }
+      send({ type: "response.failed", response: { id, status: "failed", error } })
+      return response.end()
+    }
+    // In pieces that don't end with a line.
+    const delta = `data: ${JSON.stringify({ type: "response.output_text.delta", item_id: "message", output_index: 0, content_index: 0, delta: answer })}\n\n`
+    response.write(delta.slice(0, 20))
+    setTimeout(() => {
+      response.write(delta.slice(20))
+      finish({ ...message, content: [{ type: "output_text", text: answer }] })
+    }, 20)
   }
 
   async token(form, response) {

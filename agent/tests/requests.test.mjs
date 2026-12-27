@@ -1,0 +1,246 @@
+// What OpenCode asks of ChatGPT plans, with the real OpenCode, this daemon's plugins and a
+// stand-in for OpenAI. The whole daemon needs a sandbox, so the server's tests have the rest.
+
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import http from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, afterEach, before, beforeEach, test } from "node:test"
+import tls from "node:tls"
+import { fileURLToPath } from "node:url"
+
+import { OpenCode } from "@opencode/sdk/effect"
+import { Effect, Scope, Stream } from "effect"
+import { build } from "esbuild"
+
+import { OpenAI, SECRET } from "./openai.mjs"
+
+const HOME_PLAN = "11111111-1111-4111-8111-111111111111"
+const WORK_PLAN = "22222222-2222-4222-8222-222222222222"
+const RILEY = { sub: "riley-at-home", email: "riley@example.com" }
+const RILEY_AT_WORK = { sub: "riley-at-work", email: "r.jones@example.org" }
+const MODEL = "gpt-6.2-sol"
+const LIMIT = /has reached a limit. OpenAI doesn't say until when/
+
+const home = mkdtempSync(join(tmpdir(), "requests-"))
+const project = join(home, "project")
+const built = fileURLToPath(new URL("../node_modules/.swarm-tests/", import.meta.url))
+let log = ""
+/** @type {OpenAI} */
+let openai
+let chatgpt
+let connections
+let opencode
+let model
+const plans = new Map()
+const run = (effect) => Effect.runPromise(effect)
+
+before(async () => {
+  // Before anything reads it. The daemon keeps its files there.
+  process.env.HOME = home
+  for (const name of ["DATA", "CONFIG", "CACHE", "STATE"]) process.env[`XDG_${name}_HOME`] = join(home, name)
+  mkdirSync(project)
+  writeFileSync(join(project, "penguins.txt"), "Hello")
+  openai = await OpenAI.start()
+  http.setGlobalProxyFromEnv(openai.environment())
+  tls.setDefaultCACertificates([readFileSync(openai.certificate, "utf8")])
+
+  const options = { bundle: true, splitting: true, packages: "external", platform: "node", format: "esm" }
+  const entryPoints = ["chatgpt", "connections"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
+  await build({ ...options, entryPoints, outdir: built, outExtension: { ".js": ".mjs" } })
+  const { ChatGPT } = await import(join(built, "chatgpt.mjs"))
+  const { Connections, model: modelOf } = await import(join(built, "connections.mjs"))
+  model = modelOf
+  chatgpt = new ChatGPT((message) => (log += `${chatgpt.redact(message)}\n`))
+  connections = new Connections()
+  chatgpt.follow((plan) => plans.set(plan.id, plan))
+  const created = OpenCode.create({
+    database: { path: join(home, "opencode.db") },
+    events: { persist: true },
+    models: { fetch: false },
+    plugins: [chatgpt.plugin, connections.plugin],
+    config: {
+      directory: join(home, "config"),
+      claude: false,
+      project: false,
+      content: JSON.stringify({ update: "disable", permissions: [{ action: "*", resource: "*", effect: "allow" }] }),
+    },
+    log: { level: "debug", emit: (line) => (log += `${JSON.stringify(line)}\n`) },
+  })
+  opencode = await run(Scope.provide(created, Scope.makeUnsafe()))
+  await chatgpt.allow([HOME_PLAN, WORK_PLAN])
+  for (const [id, account] of [[HOME_PLAN, RILEY], [WORK_PLAN, RILEY_AT_WORK]]) {
+    const { address } = await chatgpt.begin(id)
+    assert.equal((await chatgpt.finish(id, openai.signIn(address, account))).problem, undefined)
+    await until(() => plans.get(id)?.signedIn)
+  }
+})
+
+after(() => {
+  assert.ok(!log.includes(SECRET))
+  for (const name of ["opencode.db", "opencode.db-wal"]) assert.ok(!readFileSync(join(home, name), "latin1").includes(SECRET))
+  openai.close()
+  rmSync(home, { recursive: true, force: true })
+  rmSync(built, { recursive: true, force: true })
+  // OpenCode goes on.
+  setTimeout(() => process.exit(), 100).unref()
+})
+
+beforeEach(() => {
+  Object.assign(openai, { requests: [], refusals: [], trouble: {}, lifetime: 3600 })
+  openai.limits.clear()
+})
+
+afterEach(() => assert.deepEqual(openai.unsupported, []))
+
+async function until(condition) {
+  const end = Date.now() + 30_000
+  while (!(await condition())) {
+    if (Date.now() > end) throw new Error(`waited too long\n${log.slice(-5000)}`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
+const start = (plan) => run(opencode.sessions.create({ location: { directory: project }, model: model(plan, MODEL) }))
+
+/** Sends a prompt and waits until the agent is done. Returns what happened since. */
+async function ask(session, text) {
+  const seen = async () => [...(await run(Stream.runCollect(opencode.experimental.session.log({ sessionID: session.id, follow: false }))))]
+  const before = (await seen()).length
+  await run(opencode.sessions.prompt({ sessionID: session.id, text }))
+  let events
+  const isOver = ({ type }) => ["session.execution.succeeded", "session.execution.failed"].includes(type)
+  await until(async () => (events = (await seen()).slice(before)).some(isOver))
+  const of = (type) => events.filter((event) => event.type === type).map(({ data }) => data)
+  return {
+    said: of("session.text.ended").map(({ text }) => text).join("\n"),
+    problem: of("session.execution.failed")[0]?.error.message,
+    retries: of("session.retry.scheduled").map(({ error }) => error.message),
+  }
+}
+
+const asked = () => openai.requests.filter(({ path }) => path === "/v1/responses")
+
+test("requests have only what a plan takes", async () => {
+  const session = await start(HOME_PLAN)
+  const { said, problem } = await ask(session, "glob: *.txt")
+  assert.equal(problem, undefined)
+  // The tool ran, and what it found went back.
+  assert.match(said, /^riley-at-home heard: glob: \*\.txt .*penguins\.txt/)
+  // Also the title, with a model that this account has.
+  await until(() => asked().length >= 3)
+  for (const { body } of asked()) assert.match(JSON.parse(body).model, /^gpt-6\.(2-sol|3-astra)$/)
+  assert.ok(asked().every(({ headers }) => headers["user-agent"] === "opencode-swarm"))
+  assert.ok(asked().some(({ body }) => JSON.parse(body).input[0].type === "additional_tools"))
+})
+
+test("long requests arrive too", async () => {
+  const { said, problem } = await ask(await start(HOME_PLAN), `Long ${"penguin ".repeat(200_000)}`)
+  assert.equal(problem, undefined)
+  assert.match(said, /heard: Long penguin/)
+  assert.ok(asked().some(({ headers }) => headers["content-encoding"] === "zstd"))
+})
+
+test("two accounts work at the same time, each with its own login", async () => {
+  const [one, two] = await Promise.all([start(HOME_PLAN), start(WORK_PLAN)])
+  const ask5 = async (session, name) => {
+    for (let i = 0; i < 5; i++) assert.match((await ask(session, `From ${name}`)).said, new RegExp(`^riley-${name} heard: From ${name}`))
+  }
+  await Promise.all([ask5(one, "at-home"), ask5(two, "at-work")])
+  for (const request of asked()) {
+    const { sub } = openai.whose(request).account
+    const other = sub === "riley-at-home" ? "From at-work" : "From at-home"
+    assert.ok(!request.body.includes(other))
+  }
+})
+
+test("a limit ends the work without another try, and only for its account", async () => {
+  const [one, two] = [await start(HOME_PLAN), await start(WORK_PLAN)]
+  await ask(one, "Hello")
+  await until(() => asked().length >= 2)
+  for (const how of ["now", "late"]) {
+    openai.limits.set(RILEY.sub, how)
+    openai.requests = []
+    const { problem, retries } = await ask(one, "More")
+    assert.match(problem, LIMIT)
+    // It must never lead to another account, or to paying.
+    assert.doesNotMatch(problem, /another|other|API key|connect/i)
+    assert.deepEqual(retries, [])
+    assert.equal(asked().length, 1)
+    await until(() => plans.get(HOME_PLAN).limited)
+    assert.equal(plans.get(WORK_PLAN).limited, false)
+    assert.match((await ask(two, "Hello")).said, /^riley-at-work heard/)
+    assert.ok(asked().slice(1).every((request) => openai.whose(request).account.sub === RILEY_AT_WORK.sub))
+  }
+  // Nobody says when it is over, so the next answer shows it.
+  openai.limits.clear()
+  assert.match((await ask(one, "Again")).said, /^riley-at-home heard: Again/)
+  await until(() => !plans.get(HOME_PLAN).limited)
+})
+
+test("a short outage only takes longer", async () => {
+  const session = await start(HOME_PLAN)
+  await ask(session, "Hello")
+  await until(() => asked().length >= 2)
+  openai.refusals = [[503, "subscription_sharing_usage_unavailable"], [500, "server_error"]]
+  const { said, retries } = await ask(session, "Still there?")
+  assert.match(said, /heard: Still there\?/)
+  assert.equal(retries.length, 2)
+  assert.match(retries[0], /doesn't answer for your ChatGPT plan right now/)
+  assert.equal(plans.get(HOME_PLAN).signedIn, true)
+})
+
+test("what OpenAI doesn't allow is said in our words, once", async () => {
+  const session = await start(HOME_PLAN)
+  await ask(session, "Hello")
+  await until(() => asked().length >= 2)
+  const cases = [
+    [[403, "subscription_sharing_user_not_eligible"], /doesn't let this ChatGPT account use its plan/],
+    [[403, "chatpass_v2_scope_not_authorized"], /doesn't let this ChatGPT account use its plan/],
+    [[429, "subscription_sharing_workplace_individual_usage_limit_exceeded"], /limit that your ChatGPT workspace set/],
+    [[400, "subscription_sharing_unsupported_capability", { param: "new_field" }], /It is about "new_field"/],
+  ]
+  for (const [refusal, words] of cases) {
+    openai.refusals = [refusal]
+    openai.requests = []
+    const { problem, retries } = await ask(session, "Hello")
+    assert.match(problem, words)
+    assert.doesNotMatch(problem, /API key|another|provider/i)
+    assert.deepEqual([retries.length, asked().length], [0, 1])
+  }
+})
+
+test("a refused login is renewed once for everyone who waits for it", async () => {
+  const sessions = await Promise.all([1, 2, 3, 4].map(() => start(HOME_PLAN)))
+  for (const session of sessions) await ask(session, "Hello")
+  await until(() => asked().length >= 8)
+  // OpenAI refuses it, although it looks fine here.
+  for (const login of openai.sessions.values()) if (login.account.sub === RILEY.sub) login.until = 0
+  openai.requests = []
+  const answers = await Promise.all(sessions.map((session) => ask(session, "Again")))
+  for (const { said, retries } of answers) {
+    assert.match(said, /^riley-at-home heard: Again/)
+    assert.deepEqual(retries, [])
+  }
+  assert.equal(openai.requests.filter(({ form }) => form?.grant_type === "refresh_token").length, 1)
+})
+
+test("an ended login ends the work, and only for its account", async () => {
+  const [one, two] = [await start(HOME_PLAN), await start(WORK_PLAN)]
+  for (const session of [one, two]) await ask(session, "Hello")
+  await until(() => asked().length >= 4)
+  // They disconnected it in ChatGPT.
+  for (const login of openai.sessions.values()) if (login.account.sub === RILEY.sub) login.revoked = true
+  openai.requests = []
+  const { problem, retries } = await ask(one, "Hello")
+  assert.match(problem, /login on this machine has ended. Sign in there again/)
+  assert.deepEqual(retries, [])
+  assert.equal(asked().length, 1)
+  await until(() => !plans.get(HOME_PLAN).signedIn)
+  assert.match((await ask(two, "Hello")).said, /^riley-at-work heard/)
+  // Nothing takes the other one instead, and the server may take a plan away at any time.
+  assert.match((await ask(one, "Hello")).problem, /has ended/)
+  await chatgpt.allow([])
+  assert.match((await ask(two, "Hello")).problem, /isn't available|not available|unavailable/i)
+})
