@@ -557,7 +557,10 @@ async fn transfers_end_when_riley_may_not_use_the_sandbox_any_more() {
         let (answer, started) = tokio::join!(timeout(Duration::from_secs(60), half), lose);
         // While the old one is being deleted, and after that.
         let why: &[&str] = if reset {
-            &["This sandbox isn't running.", "This sandbox was deleted."]
+            &[
+                "This sandbox was reset or deleted.",
+                "This sandbox was deleted.",
+            ]
         } else {
             &["You can't use this machine any more."]
         };
