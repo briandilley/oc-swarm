@@ -51,7 +51,7 @@ use crate::{
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a sandbox may say nothing after the server is done with a request.
+/// How long a program at a port may say nothing after the server has sent everything.
 const LONGEST_SILENCE: Duration = Duration::from_secs(30);
 
 /// The server finds out from the next hello.
@@ -296,8 +296,8 @@ async fn next(
     }
 }
 
-/// Connects one request to its sandbox. If the sandbox is done, so is the server. If the server is,
-/// the sandbox hears that and may still answer, because some programs only do so then.
+/// Connects one request to its sandbox. If either end leaves, so does the other. Only a program at a
+/// port may still answer after the server has sent everything.
 async fn relay(keeper: Arc<Keeper>, mut request: streams::Stream) {
     let Ok(open) = streams::read::<OpenSandbox>(&mut request).await else {
         return;
@@ -327,6 +327,9 @@ async fn relay(keeper: Arc<Keeper>, mut request: streams::Stream) {
     let passed = AtomicU64::new(0);
     let there = async {
         let _ = copy(&mut from_server, &mut to_sandbox).await;
+        if !open.port {
+            return;
+        }
         let _ = to_sandbox.shutdown().await;
         // The server may also have left, and a program could keep this open for ever.
         let mut before = None;

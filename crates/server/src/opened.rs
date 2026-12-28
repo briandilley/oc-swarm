@@ -150,7 +150,7 @@ impl OpenedPorts {
     /// The inner problem is about the program, and the outer one about its sandbox.
     async fn reach(&self, opened: &Opened) -> Result<Result<Stream, String>, String> {
         let hosts = &self.sandboxes.hosts;
-        let open = hosts.open_sandbox(opened.host, opened.sandbox, opened.by, false);
+        let open = hosts.open_port(opened.host, opened.sandbox, opened.by);
         let mut stream = open.await?;
         let connect = Connect {
             port: opened.port.into(),

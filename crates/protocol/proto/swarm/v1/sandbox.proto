@@ -26,6 +26,9 @@ message OpenSandbox {
   // Asks for this next to the agent daemon in there. The stream then goes on as after the
   // same request to a helper, and takes no other one.
   ClaudeSignIn claude_sign_in = 4;
+  // Leads to a port. Some programs only answer once they know that nothing more comes, so the
+  // sandbox hears when the server has sent everything, and that doesn't cancel the request.
+  bool port = 5;
 }
 
 message Opened {

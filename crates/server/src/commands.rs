@@ -134,7 +134,18 @@ impl Hosts {
             sandbox_id: id.to_string(),
             owner_id: owner.to_string(),
             agent,
-            claude_sign_in: None,
+            ..Default::default()
+        };
+        self.open_stream(host, open).await
+    }
+
+    /// The same for a request that leads to a port.
+    pub async fn open_port(&self, host: Uuid, id: Uuid, owner: Uuid) -> Result<Stream, String> {
+        let open = OpenSandbox {
+            sandbox_id: id.to_string(),
+            owner_id: owner.to_string(),
+            port: true,
+            ..Default::default()
         };
         self.open_stream(host, open).await
     }
@@ -153,6 +164,7 @@ impl Hosts {
             owner_id: owner.to_string(),
             agent: true,
             claude_sign_in: Some(asked),
+            port: false,
         };
         self.open_stream(host, open).await
     }
