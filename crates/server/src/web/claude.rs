@@ -1,21 +1,26 @@
-//! Where people see and end their own Claude logins. Signing in starts here too, but has no
-//! page yet.
+//! Where people sign in to their own Claude plans, see them and sign out. Not for devices,
+//! because Claude Code's own sign-in needs a person and a browser.
 
 use axum::{
     Json, Router,
     extract::State,
     http::StatusCode,
-    routing::{delete, get},
+    response::Response,
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use swarm_protocol::v1::ClaudeAccount;
 use uuid::Uuid;
 
 use super::{
     App, Problem,
     request::{Body, Ids},
+    terminals::{Show, Size, show_until},
 };
 use crate::{
     claude::Plan,
+    claude_sign_in::ClaudeSignIns,
     identity::SignedIn,
     plans::{CLAUDE, Plans},
 };
@@ -24,6 +29,11 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/claude-plans", get(list).post(start))
         .route("/claude-plans/{id}", delete(sign_out))
+        .route(
+            "/claude-plans/{id}/sign-in",
+            get(is_running).post(sign_in).delete(cancel),
+        )
+        .route("/claude-plans/{id}/sign-in/show", post(show))
 }
 
 async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
@@ -58,6 +68,78 @@ async fn sign_out(
 ) -> Result<StatusCode, Problem> {
     // Goes on if the browser leaves.
     let ending = tokio::spawn(async move { plans.sign_out(&by, CLAUDE, id).await });
+    if ending.await.map_err(anyhow::Error::from)?? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Problem::NOT_FOUND)
+    }
+}
+
+/// Says whether Claude Code waits for the person in a terminal, wherever they started that.
+async fn is_running(
+    State(sign_ins): State<ClaudeSignIns>,
+    by: SignedIn,
+    Ids(plan): Ids<Uuid>,
+) -> Result<Json<Value>, Problem> {
+    let running = sign_ins.is_running(&by, plan).await??;
+    Ok(Json(json!({ "running": running })))
+}
+
+/// The ways that Claude Code offers. The worker makes the command.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Account {
+    Plan,
+    Sso,
+    Console,
+}
+
+impl From<Account> for ClaudeAccount {
+    fn from(account: Account) -> Self {
+        match account {
+            Account::Plan => Self::Plan,
+            Account::Sso => Self::Sso,
+            Account::Console => Self::Console,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SignIn {
+    account: Account,
+    size: Size,
+}
+
+/// Does nothing if it runs already.
+async fn sign_in(
+    State(sign_ins): State<ClaudeSignIns>,
+    by: SignedIn,
+    Ids(plan): Ids<Uuid>,
+    Body(new): Body<SignIn>,
+) -> Result<StatusCode, Problem> {
+    let (account, size) = (new.account.into(), new.size.into());
+    sign_ins.start(&by, plan, account, size).await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Answers like any other terminal.
+async fn show(
+    State(sign_ins): State<ClaudeSignIns>,
+    by: SignedIn,
+    Ids(plan): Ids<Uuid>,
+    Body(show): Body<Show>,
+) -> Result<Response, Problem> {
+    let shown = sign_ins.show(&by, plan, show.of(plan, &by)).await??;
+    Ok(show_until(shown, sign_ins.over(by, plan)))
+}
+
+async fn cancel(
+    State(sign_ins): State<ClaudeSignIns>,
+    by: SignedIn,
+    Ids(plan): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    // Goes on if the browser leaves.
+    let ending = tokio::spawn(async move { sign_ins.cancel(&by, plan).await });
     if ending.await.map_err(anyhow::Error::from)?? {
         Ok(StatusCode::NO_CONTENT)
     } else {

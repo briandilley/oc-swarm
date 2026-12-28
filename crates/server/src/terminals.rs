@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
+    claude_sign_in::ClaudeSignIns,
     commands::LOST_HOST,
     identity::SignedIn,
     lasting::Lasting,
@@ -41,12 +42,13 @@ const LONGEST_WRITE: Duration = Duration::from_secs(10);
 pub struct Terminals {
     sandboxes: Sandboxes,
     lasting: Lasting,
+    sign_ins: ClaudeSignIns,
     views: Views,
 }
 
-/// All that pages show right now.
+/// All that pages show right now, wherever it runs.
 #[derive(Clone, Default)]
-struct Views(Arc<Mutex<HashMap<Uuid, View>>>);
+pub struct Views(Arc<Mutex<HashMap<Uuid, View>>>);
 
 /// A terminal that a page shows right now.
 #[derive(Clone)]
@@ -75,11 +77,17 @@ pub struct Typed {
 }
 
 impl Terminals {
-    pub fn new(sandboxes: Sandboxes, lasting: Lasting) -> Self {
+    pub fn new(
+        sandboxes: Sandboxes,
+        lasting: Lasting,
+        sign_ins: ClaudeSignIns,
+        views: Views,
+    ) -> Self {
         Self {
             sandboxes,
             lasting,
-            views: Views::default(),
+            sign_ins,
+            views,
         }
     }
 
@@ -125,9 +133,15 @@ impl Terminals {
         Ok(ended.map(|answer| !matches!(answer, Body::TerminalBusy(_))))
     }
 
-    /// Ends a person's terminals on all hosts that are online. Elsewhere, they end by themselves
-    /// a day after someone used them last.
+    /// Ends a person's terminals on all hosts that are online, also those where they sign in to
+    /// Claude. Elsewhere, they end by themselves a while after someone used them last.
     pub fn end_later(&self, owner: Uuid, which: Which) {
+        let (sign_ins, also) = (self.sign_ins.clone(), which.clone());
+        tokio::spawn(async move {
+            if let Err(error) = sign_ins.end_all(owner, also).await {
+                tracing::warn!(%error, "can't end signing in to Claude");
+            }
+        });
         let sandboxes = self.sandboxes.clone();
         tokio::spawn(async move {
             let running = match sandboxes.running_of(owner).await {
@@ -191,7 +205,7 @@ impl Terminals {
 
 impl Views {
     /// Shows what comes from a stream, if this person hasn't too many already.
-    fn open(&self, by: Uuid, sign_in: Uuid, stream: Stream) -> Result<Shown, String> {
+    pub fn open(&self, by: Uuid, sign_in: Uuid, stream: Stream) -> Result<Shown, String> {
         let (from, to) = split(stream);
         let mut views = lock(&self.0);
         let own: Vec<_> = views.values().filter(|view| view.by == by).collect();

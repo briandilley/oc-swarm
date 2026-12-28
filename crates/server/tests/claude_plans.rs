@@ -26,8 +26,11 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
-    browser::{Browser, audit, done, person, refused, sent_file, set_access},
+    browser::{
+        Browser, PASSWORD, audit, choice, create_link, done, person, refused, sent_file, set_access,
+    },
     home::{Home, docker, id},
+    terminals::{Page, show, size},
 };
 use tokio::{
     net::TcpListener,
@@ -174,7 +177,20 @@ impl Place {
         person.post("/claude-plans", machine).await
     }
 
-    /// What a terminal or a page of its own does later. Returns the ID of the plan.
+    /// As the page does, up to where Claude Code asks for the code. Returns the way to it.
+    async fn open_sign_in(&self, by: &Browser, account: &str) -> (String, Page) {
+        let plan = done(self.begin_sign_in_of(by).await).await;
+        let ready = |all: &Value| all[0]["canSignIn"] == true;
+        by.wait_within(PATIENCE, "/claude-plans", ready).await;
+        let sign_in = format!("/claude-plans/{}/sign-in", plan["id"].as_str().unwrap());
+        let new = json!({ "account": account, "size": size() });
+        done(by.post(&sign_in, new).await).await;
+        let mut page = Page::open(by, &sign_in, show("page")).await;
+        page.until(by, "prompted > ").await;
+        (sign_in, page)
+    }
+
+    /// Without its questions, because that needs a terminal. Returns the ID of the plan.
     async fn sign_in(&self, arguments: &str) -> String {
         let plan = done(self.begin_sign_in().await).await;
         self.plan(|plan| plan["canSignIn"] == true).await;
@@ -1065,7 +1081,7 @@ async fn a_login_stays_while_claude_code_is_broken() {
     place.in_daemon(&format!("touch {CONFIG}/slow")).await;
     docker(&["kill", &place.daemon().await]).await;
     place.delete_last(&second).await;
-    assert!(place.files().await.contains("/.credentials.json"));
+    assert!(place.files().await.contains("/.claude.json"));
 
     // Once there certainly is none, the daemon goes with its last session.
     let new = place.new_session(&work, "Hello");
@@ -1341,4 +1357,209 @@ async fn claude_code_gets_no_result_while_the_sandbox_is_gone() {
     let idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
     place.home.riley.wait_within(PATIENCE, &session, idle).await;
     assert_eq!(place.in_daemon(results).await, before);
+}
+
+#[tokio::test]
+async fn riley_signs_in_to_claude_and_nobody_else_can() {
+    let place = Place::new().await;
+    let Home { alex, riley, .. } = &place.home;
+    let alex_person = person(alex, "alex").await;
+    set_access(alex, &place.home.settings, &alex_person, true).await;
+    let (sign_in, mut page) = place.open_sign_in(riley, "plan").await;
+    let running = json!({ "running": true });
+    assert_eq!(riley.json(&sign_in).await, running);
+
+    // An administrator, a stranger, and Riley's own browser as a device or from another site.
+    let new = json!({ "account": "plan", "size": size() });
+    let shown = format!("{sign_in}/show");
+    for stranger in [alex, &Browser::new(&place.home.server, "")] {
+        for answer in [
+            stranger.get(&sign_in).await,
+            stranger.post(&sign_in, new.clone()).await,
+            stranger.post(&shown, show("page")).await,
+            stranger.delete(&sign_in).await,
+            stranger
+                .post(&page.input, page.typed(page.at, "right\r"))
+                .await,
+        ] {
+            let status = answer.status().as_u16();
+            assert!([401, 404, 410].contains(&status), "{status}");
+        }
+    }
+    for path in [&sign_in, &shown] {
+        let device = format!("{}/api/device{path}", riley.url);
+        let device = riley.client.post(device).json(&new).send().await.unwrap();
+        assert!(!device.status().is_success());
+        let site = riley.client.post(format!("{}/api{path}", riley.url));
+        let site = site.header("sec-fetch-site", "cross-site").json(&new);
+        assert_eq!(
+            site.send().await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+    // Only the ways that we know, and never a command.
+    for account in ["setup-token", "--sso", "", "plan --console"] {
+        let odd = json!({ "account": account, "size": size() });
+        assert!(riley.post(&sign_in, odd).await.status().is_client_error());
+    }
+
+    // A wrong code. Riley sees what Claude Code says about it, and starts again.
+    page.type_in(riley, "wrong-4711\r").await;
+    page.until(riley, "That code isn't valid.").await;
+    assert_eq!(page.end().await, Some(json!({ "exit": 1 })));
+    assert_eq!(riley.json(&sign_in).await, json!({ "running": false }));
+    let (_, mut page) = place.open_sign_in(riley, "sso").await;
+    // On the phone it is still the same one, whatever kind that asks for.
+    done(riley.post(&sign_in, new).await).await;
+    let phone = Browser::new(&place.home.server, "phone");
+    done(phone.sign_in("riley", PASSWORD).await).await;
+    assert_eq!(phone.json(&sign_in).await, running);
+    let mut other = Page::open(&phone, &sign_in, show("phone")).await;
+    let seen = other.until(&phone, "prompted > ").await;
+    assert_eq!(page.end().await, Some(json!({ "moved": true })));
+    let link = seen.split("visit: ").nth(1).unwrap().replace("\r\n", "");
+    assert!(
+        link.starts_with("https://claude.ai/oauth/authorize?kind=sso&state=0123"),
+        "{link}"
+    );
+    assert!(link.contains("&end=1"), "{link}");
+
+    // Looking at it gives Riley their full time again.
+    let change = "UPDATE plans SET signing_in_until = now() + interval '20 seconds'";
+    place.home.database.run(change).await;
+    drop(other);
+    let mut other = Page::open(&phone, &sign_in, show("phone")).await;
+    let left = "SELECT max(signing_in_until) > now() + interval '14 minutes' FROM plans";
+    let extended = async {
+        while place
+            .home
+            .database
+            .text(&format!("SELECT ({left})::text"))
+            .await
+            != "true"
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), extended).await.unwrap();
+    other.type_in(&phone, "right-4711\r").await;
+    assert_eq!(other.end().await, Some(json!({ "exit": 0 })));
+    let plan = place.plan(|plan| plan["signedIn"] == true).await;
+    assert_eq!(plan["login"], true);
+    assert_eq!(alex.json("/claude-plans").await, json!([]));
+
+    // Nothing of it is anywhere else.
+    let dump = "SELECT string_agg(query_to_xml(format('SELECT * FROM %I', tablename), true, true, '')::text, '')
+        FROM pg_tables WHERE schemaname = 'public'";
+    let tables = place.home.database.text(dump).await;
+    assert!(tables.contains("riley"));
+    let logs = [
+        tables,
+        place.home.server.log(),
+        place.home.worker_files.log.text(),
+    ];
+    for marker in [
+        "4711",
+        LOGIN,
+        "0123456789abcdef0123456789abcdef",
+        "authorize",
+    ] {
+        for log in &logs {
+            assert!(!log.contains(marker), "{marker} was kept");
+        }
+    }
+
+    // Changing the mind about a new sign-in keeps the login from before.
+    let (_, mut page) = place.open_sign_in(riley, "plan").await;
+    done(riley.delete(&sign_in).await).await;
+    page.end().await;
+    let kept = place.plan(|plan| plan["signedIn"] == true).await;
+    assert_eq!(kept["signingOut"], false);
+    // An account that pays for each use has no file for its login. The daemon notices anyway.
+    let (_, mut page) = place.open_sign_in(riley, "console").await;
+    page.type_in(riley, "right\r").await;
+    assert_eq!(page.end().await, Some(json!({ "exit": 0 })));
+    let paid = place.plan(|plan| plan["signedIn"] == false).await;
+    let problem = paid["problem"].as_str().unwrap();
+    assert!(problem.contains("pays for each use"), "{problem}");
+    assert_eq!(paid["login"], true);
+}
+
+/// Claude Code only hears from Anthropic after Riley had to stop, and nothing but force ends it.
+#[tokio::test]
+async fn nobody_is_signed_in_after_they_had_to_stop() {
+    let place = Place::new().await;
+    let Home {
+        alex,
+        riley,
+        settings,
+        ..
+    } = &place.home;
+    let account = person(alex, "riley").await;
+    let phone = Browser::new(&place.home.server, "phone");
+    let has_login = async || place.files().await.contains("/.credentials.json");
+    let approve_late = async |by: &Browser| {
+        let (sign_in, mut page) = place.open_sign_in(by, "plan").await;
+        page.type_in(by, "right-late\r").await;
+        page.until(by, "Checking the code").await;
+        (sign_in, page)
+    };
+    let gone = |all: &Value| *all == json!([]);
+
+    for stop in [
+        "cancel",
+        "access",
+        "sign out of Claude",
+        "daemon",
+        "browser",
+        "password",
+        "machine",
+    ] {
+        println!("{stop}");
+        done(phone.sign_in("riley", PASSWORD).await).await;
+        let (sign_in, mut page) = approve_late(&phone).await;
+        match stop {
+            "cancel" => drop(done(phone.delete(&sign_in).await).await),
+            "sign out of Claude" => {
+                let plan = sign_in.strip_suffix("/sign-in").unwrap();
+                done(phone.delete(plan).await).await;
+            }
+            "access" => set_access(alex, settings, &account, false).await,
+            "machine" => drop(done(alex.delete(settings).await).await),
+            "daemon" => drop(place.in_daemon("pkill -f 'swarm-daemon[.]mjs$'").await),
+            "browser" => drop(done(phone.post("/sign-out", Value::Null).await).await),
+            _ => {
+                let link = create_link(alex, &account).await;
+                done(riley.post(&link, choice("", PASSWORD)).await).await;
+            }
+        }
+        // It never says that this worked.
+        assert_ne!(page.end().await, Some(json!({ "exit": 0 })), "{stop}");
+        // Longer than the approval takes.
+        sleep(Duration::from_secs(7)).await;
+        assert!(!has_login().await, "signed in after: {stop}");
+        if ["cancel", "access", "sign out of Claude", "machine"].contains(&stop) {
+            let riley = if stop == "machine" { &phone } else { riley };
+            riley.wait_within(PATIENCE, "/claude-plans", gone).await;
+            assert!(!place.files().await.contains("/claude/"), "{stop}");
+        }
+        if stop == "access" {
+            set_access(alex, settings, &account, true).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_late_approval_counts_if_nobody_stopped_it() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let (sign_in, mut page) = place.open_sign_in(riley, "plan").await;
+    page.type_in(riley, "right-late\r").await;
+    page.until(riley, "Checking the code").await;
+    // Riley's phone goes to sleep in the meantime.
+    drop(page);
+    place.plan(|plan| plan["signedIn"] == true).await;
+    assert!(place.files().await.contains("/.credentials.json"));
+    assert_eq!(riley.json(&sign_in).await, json!({ "running": false }));
 }

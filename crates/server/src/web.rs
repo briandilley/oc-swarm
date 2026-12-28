@@ -34,11 +34,27 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, agents::Agents, ai::AiConnections, backup, database::Database,
-    devices::Devices, files::Files, git::GitConnections, hosts::Hosts, identity::Identity,
-    lasting::Lasting, people::People, plans::Plans, prompt_files::PromptFiles,
-    repositories::Clones, sandboxes::Sandboxes, sessions::Sessions, sharing::Sharing,
-    terminals::Terminals, worker,
+    access::Access,
+    agents::Agents,
+    ai::AiConnections,
+    backup,
+    claude_sign_in::ClaudeSignIns,
+    database::Database,
+    devices::Devices,
+    files::Files,
+    git::GitConnections,
+    hosts::Hosts,
+    identity::Identity,
+    lasting::Lasting,
+    people::People,
+    plans::Plans,
+    prompt_files::PromptFiles,
+    repositories::Clones,
+    sandboxes::Sandboxes,
+    sessions::Sessions,
+    sharing::Sharing,
+    terminals::{Terminals, Views},
+    worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -60,6 +76,7 @@ struct App {
     access: Access,
     agents: Agents,
     ai: AiConnections,
+    claude_sign_ins: ClaudeSignIns,
     plans: Plans,
     clones: Clones,
     cookies: Cookies,
@@ -103,6 +120,15 @@ pub fn router(
         git.clone(),
     );
     let lasting = Lasting::new(identity.clone(), sandboxes.clone());
+    let plans = Plans::new(
+        database.pool.clone(),
+        hosts.clone(),
+        agents.clone(),
+        clones.clone(),
+    );
+    let views = Views::default();
+    let claude_sign_ins =
+        ClaudeSignIns::new(hosts.clone(), plans.clone(), lasting.clone(), views.clone());
     let app = App {
         sessions: Sessions::new(
             database.pool.clone(),
@@ -110,15 +136,16 @@ pub fn router(
             agents.clone(),
             clones.clone(),
         ),
-        plans: Plans::new(
-            database.pool.clone(),
-            hosts.clone(),
-            agents.clone(),
-            clones.clone(),
-        ),
+        plans,
         clones,
         files: Files::new(sandboxes.clone(), lasting.clone()),
-        terminals: Terminals::new(sandboxes.clone(), lasting.clone()),
+        terminals: Terminals::new(
+            sandboxes.clone(),
+            lasting.clone(),
+            claude_sign_ins.clone(),
+            views,
+        ),
+        claude_sign_ins,
         lasting,
         sandboxes,
         sharing: agents.sharing().clone(),

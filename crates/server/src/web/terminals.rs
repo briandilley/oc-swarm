@@ -65,7 +65,7 @@ async fn list(
 }
 
 #[derive(Clone, Copy, Deserialize)]
-struct Size {
+pub struct Size {
     columns: u32,
     rows: u32,
 }
@@ -113,7 +113,7 @@ async fn end(
 }
 
 #[derive(Deserialize)]
-struct Show {
+pub struct Show {
     size: Size,
     /// Any random text, to recognize the page when it connects again.
     page: String,
@@ -123,7 +123,19 @@ struct Show {
     have: Option<u64>,
 }
 
-/// Answers with one line of JSON for each event, until the terminal ends or another page shows it.
+impl Show {
+    pub fn of(self, terminal: Uuid, by: &SignedIn) -> ShowTerminal {
+        ShowTerminal {
+            id: terminal.to_string(),
+            size: Some(self.size.into()),
+            sign_in: by.id.to_string(),
+            page: self.page.chars().take(LONGEST_NAME).collect(),
+            again: self.again,
+            have: self.have,
+        }
+    }
+}
+
 async fn show(
     State(terminals): State<Terminals>,
     State(lasting): State<Lasting>,
@@ -131,15 +143,16 @@ async fn show(
     Ids((sandbox, id)): Ids<(Uuid, Uuid)>,
     Body(show): Body<Show>,
 ) -> Result<Response, Problem> {
-    let show = ShowTerminal {
-        id: id.to_string(),
-        size: Some(show.size.into()),
-        sign_in: by.id.to_string(),
-        page: show.page.chars().take(LONGEST_NAME).collect(),
-        again: show.again,
-        have: show.have,
-    };
-    let shown = terminals.show(&by, sandbox, show).await??;
+    let shown = terminals.show(&by, sandbox, show.of(id, &by)).await??;
+    Ok(show_until(shown, lasting.sandbox_lost(by, sandbox)))
+}
+
+/// Answers with one line of JSON for each event, until the terminal ends, another page shows it,
+/// or `lost` says why its person may not see it any more.
+pub fn show_until(
+    shown: Shown,
+    lost: impl Future<Output = Option<String>> + Send + 'static,
+) -> Response {
     let lines = unfold(Some(shown), async |shown| {
         let mut shown = shown?;
         let Some((event, last)) = event(&mut shown).await else {
@@ -148,8 +161,7 @@ async fn show(
         };
         Some((format!("{event}\n"), (!last).then_some(shown)))
     });
-    let lost = lasting.sandbox_lost(by, sandbox);
-    Ok(as_they_happen(while_allowed(lines, lost)))
+    as_they_happen(while_allowed(lines, lost))
 }
 
 /// The next event, and whether it is the last one. Nothing if the connection ended, so the page

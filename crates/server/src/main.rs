@@ -6,6 +6,7 @@ mod backup;
 mod certificate;
 mod chatgpt;
 mod claude;
+mod claude_sign_in;
 mod commands;
 mod database;
 mod devices;

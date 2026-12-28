@@ -343,9 +343,10 @@ flowchart LR
    and Anthropic's package for it, and checks both. It copies them into the daemons of people
    who use a plan there. `GET /api/claude-plans` says how much has arrived, what went wrong, and
    when Riley can sign in.
-2. Riley signs in with `claude auth login` of Claude Code itself. This has no page yet.
-   `node ~/.swarm-daemon.mjs claude auth login` runs it in the daemon's container, with the right
-   folder for the login.
+2. Riley signs in with `claude auth login` of Claude Code itself, in a terminal on the page. The
+   helper in the daemon's container keeps it, as in a sandbox, but the worker decides what runs
+   there, and that is only this. It starts through the daemon's program, which knows the right
+   folder for the login. See [ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md).
 3. The daemon notices the login and asks Claude Code whether it is a plan and which models it
    has. It tells the server only that, and the plan then appears next to the AI connections.
 4. A prompt goes to the daemon as with any AI connection. OpenCode starts a Claude Code for
@@ -363,8 +364,9 @@ what the daemon still has open there. The internet access of a machine doesn't m
 because it is only for sandboxes.
 
 When a daemon ends for any reason, the worker ends every Claude Code it left. To sign out, the
-server first stops the work that uses the plan. Then the daemon runs `claude auth logout` and
-deletes the folder, and only after that the server forgets the plan.
+server first stops the work that uses the plan, and ends a sign-in that still goes on. Then the
+daemon runs `claude auth logout` and deletes the folder, and only after that the server forgets
+the plan.
 
 ## How an agent uses a ChatGPT plan
 
@@ -632,6 +634,7 @@ that is newer than the server is refused, so the server always goes first.
 - [Passkeys belong to the server's one address](adr/0040-passkeys-belong-to-one-address.md)
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
+- [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
 
 ## First version
 

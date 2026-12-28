@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::{
     ai::AiConnections,
     chatgpt, claude,
+    claude_sign_in::{Daemon, which},
     folders::Folders,
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
@@ -1226,6 +1227,16 @@ impl Inner {
         } else {
             format!("chatgpt/{plan}/sign-out")
         };
+        if provider == plans::CLAUDE {
+            // First, or it could still write a login after everything was deleted.
+            let daemon = Daemon {
+                host_id: agent.host_id,
+                agent_id: agent.id,
+                owner_id: agent.owner_id,
+            };
+            let ended = self.hosts.end_claude_sign_in(daemon, which(plan)).await;
+            ended.map_err(|error| anyhow!("can't end signing in to Claude: {error}"))?;
+        }
         let answer = self.ask(agent, &path, &()).await?;
         let status = answer.status();
         if status == StatusCode::TOO_EARLY {

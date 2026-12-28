@@ -23,6 +23,8 @@ const MODELS = [
 const config = process.env.CLAUDE_CONFIG_DIR
 if (!config) throw new Error("CLAUDE_CONFIG_DIR is missing")
 const credentials = join(config, ".credentials.json")
+/** Where the login of an account that pays for each use goes. */
+const settings = join(config, ".claude.json")
 /** Makes it never answer, like one that is too slow. */
 const slow = join(config, "slow")
 /** Makes it end at once. */
@@ -34,11 +36,38 @@ const blind = join(config, "blind")
 
 const args = process.argv.slice(2)
 if (args[0] === "auth") {
-  if (args[1] === "login") writeFileSync(credentials, JSON.stringify({ login: LOGIN, paid: args[2] === "--console" }), { mode: 0o600 })
-  if (args[1] === "logout") rmSync(credentials, { force: true })
-  console.log(existsSync(credentials) ? "Signed in." : "Signed out.")
+  // Only a terminal has someone to ask.
+  if (args[1] === "login" && process.stdin.isTTY) await askForCode()
+  if (args[1] === "login" || args[1] === "logout") for (const file of [credentials, settings]) rmSync(file, { force: true })
+  if (args[1] === "login") {
+    // Also if someone deleted the folder in the meantime.
+    mkdirSync(config, { recursive: true, mode: 0o700 })
+    writeFileSync(args[2] === "--console" ? settings : credentials, JSON.stringify({ login: LOGIN }), { mode: 0o600 })
+  }
+  console.log(existsSync(credentials) || existsSync(settings) ? "Signed in." : "Signed out.")
   process.exit(0)
 }
+
+/** Shows a link and waits for the code that its page gives. One with "right" is right. One with
+ * "late" is approved some seconds later, and nothing but force stops that. */
+async function askForCode() {
+  const kind = args[2]?.slice(2) ?? "plan"
+  const site = kind === "console" ? "platform.claude.com" : "claude.ai"
+  const long = "0123456789abcdef".repeat(20)
+  console.log(`Opening browser to sign in...\nIf that doesn't work, visit: https://${site}/oauth/authorize?kind=${kind}&state=${long}&end=1`)
+  process.stdout.write("Paste code here if prompted > ")
+  for (const signal of ["SIGHUP", "SIGTERM"]) process.on(signal, () => {})
+  const lines = createInterface({ input: process.stdin })
+  const code = await new Promise((resolve) => lines.once("line", resolve))
+  lines.close()
+  if (!code.includes("right")) {
+    console.log("That code isn't valid.")
+    process.exit(1)
+  }
+  console.log("Checking the code")
+  if (code.includes("late")) await new Promise((resolve) => setTimeout(resolve, 5_000))
+}
+
 if (existsSync(broken)) process.exit(1)
 for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "PORT"])
   if (process.env[name]) throw new Error(`${name} doesn't belong here`)
@@ -50,11 +79,10 @@ const option = (name) => {
 }
 if (option("--tools") !== "" || option("--permission-mode") !== "dontAsk") throw new Error("its own tools are on")
 
-const login = () => (existsSync(credentials) ? JSON.parse(readFileSync(credentials, "utf8")) : undefined)
+const login = () => existsSync(credentials)
 const account = () => {
-  const found = login()
-  if (!found) return { tokenSource: "none", apiProvider: "firstParty" }
-  if (found.paid) return { tokenSource: "none", apiKeySource: "/login managed key", apiProvider: "firstParty" }
+  if (!login() && !existsSync(settings)) return { tokenSource: "none", apiProvider: "firstParty" }
+  if (!login()) return { tokenSource: "none", apiKeySource: "/login managed key", apiProvider: "firstParty" }
   return { tokenSource: "claude.ai", subscriptionType: "max", email: "alex@example.com", apiProvider: "firstParty" }
 }
 

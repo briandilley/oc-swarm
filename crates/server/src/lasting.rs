@@ -59,6 +59,15 @@ impl Lasting {
                 Denied::Full(full) => full.reason,
             }))
         });
+        self.unless_signed_out(&by, access).await
+    }
+
+    /// Returns what `access` does, or nothing as soon as the person is signed out.
+    pub async fn unless_signed_out(
+        &self,
+        by: &SignedIn,
+        access: impl Future<Output = Option<String>>,
+    ) -> Option<String> {
         tokio::select! {
             biased;
             () = self.identity.ended(by.id) => None,
@@ -73,21 +82,28 @@ impl Lasting {
         sandbox: Uuid,
         work: impl Future<Output = Result<T, String>>,
     ) -> Result<T, String> {
-        let lost = self.clone().sandbox_lost(by.clone(), sandbox);
-        tokio::pin!(lost);
-        let ended = tokio::select! {
-            biased;
-            why = &mut lost => return Err(why.unwrap_or(NOT_ALLOWED.into())),
-            ended = work => ended,
-        };
-        match ended {
-            // A sandbox that stops can be quicker than whoever knows why.
-            Err(problem) if problem == LOST_HOST => match timeout(FIND_OUT_WHY, lost).await {
-                Ok(Some(why)) => Err(why),
-                _ => Err(problem),
-            },
-            ended => ended,
-        }
+        work_unless(self.clone().sandbox_lost(by.clone(), sandbox), work).await
+    }
+}
+
+/// Drops `work` once `lost` returns, and says why, or that they are signed out.
+pub async fn work_unless<T>(
+    lost: impl Future<Output = Option<String>>,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::pin!(lost);
+    let ended = tokio::select! {
+        biased;
+        why = &mut lost => return Err(why.unwrap_or(NOT_ALLOWED.into())),
+        ended = work => ended,
+    };
+    match ended {
+        // What stops can be quicker than whoever knows why.
+        Err(problem) if problem == LOST_HOST => match timeout(FIND_OUT_WHY, lost).await {
+            Ok(Some(why)) => Err(why),
+            _ => Err(problem),
+        },
+        ended => ended,
     }
 }
 

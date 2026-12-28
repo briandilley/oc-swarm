@@ -4,7 +4,10 @@ use std::{collections::HashMap, io, time::Duration};
 
 use swarm_protocol::{
     streams::{self, CantOpen, Stream},
-    v1::{HelperReply, HelperRequest, OpenSandbox, Opened, Run, helper_reply, helper_request},
+    v1::{
+        ClaudeSignIn, HelperReply, HelperRequest, OpenSandbox, Opened, Run, helper_reply,
+        helper_request,
+    },
 };
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -21,7 +24,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub const LOST_HOST: &str = "The connection to this machine was lost. Try again.";
-const SILENT: &str = "The sandbox isn't answering.";
+const SILENT: &str = "This machine isn't answering.";
 pub const LOST: &str = "The connection to the sandbox was lost, so the command was stopped.";
 
 /// A running command. Dropping it stops the command and everything it started.
@@ -127,17 +130,39 @@ impl Hosts {
         owner: Uuid,
         agent: bool,
     ) -> Result<Stream, String> {
-        let opener = self.opener(host).ok_or("This machine is offline.")?;
-        let mut stream = opener.open().await.map_err(|problem| match problem {
-            CantOpen::Busy => "This machine is doing too much. Try again.",
-            CantOpen::Closed => "This machine is offline.",
-        })?;
         let open = OpenSandbox {
             sandbox_id: id.to_string(),
             owner_id: owner.to_string(),
             agent,
             claude_sign_in: None,
         };
+        self.open_stream(host, open).await
+    }
+
+    /// Asks a worker for something about signing in to Claude next to an agent daemon. The
+    /// answer comes through the stream.
+    pub async fn open_claude_sign_in(
+        &self,
+        host: Uuid,
+        agent: Uuid,
+        owner: Uuid,
+        asked: ClaudeSignIn,
+    ) -> Result<Stream, String> {
+        let open = OpenSandbox {
+            sandbox_id: agent.to_string(),
+            owner_id: owner.to_string(),
+            agent: true,
+            claude_sign_in: Some(asked),
+        };
+        self.open_stream(host, open).await
+    }
+
+    async fn open_stream(&self, host: Uuid, open: OpenSandbox) -> Result<Stream, String> {
+        let opener = self.opener(host).ok_or("This machine is offline.")?;
+        let mut stream = opener.open().await.map_err(|problem| match problem {
+            CantOpen::Busy => "This machine is doing too much. Try again.",
+            CantOpen::Closed => "This machine is offline.",
+        })?;
         let start = async {
             streams::write(&mut stream, &open).await?;
             let opened: Opened = streams::read(&mut stream).await?;
@@ -166,15 +191,23 @@ impl Hosts {
         };
         let answer = async {
             streams::write(&mut stream, &request).await?;
-            streams::read::<HelperReply>(&mut stream).await
+            streams::read(&mut stream).await
         };
-        match timeout(ANSWER_TIMEOUT, answer).await {
-            Ok(Ok(HelperReply { body: Some(body) })) => match body {
-                helper_reply::Body::Problem(problem) => Err(problem.chars().take(300).collect()),
-                body => Ok(body),
-            },
-            Ok(_) => Err(LOST_HOST.into()),
-            Err(_) => Err(SILENT.into()),
-        }
+        only_answer(answer).await
+    }
+}
+
+/// What a helper says to something that has one answer. Otherwise says why there is none, in
+/// words to show the owner.
+pub async fn only_answer(
+    answer: impl Future<Output = io::Result<HelperReply>>,
+) -> Result<helper_reply::Body, String> {
+    match timeout(ANSWER_TIMEOUT, answer).await {
+        Ok(Ok(HelperReply { body: Some(body) })) => match body {
+            helper_reply::Body::Problem(problem) => Err(problem.chars().take(300).collect()),
+            body => Ok(body),
+        },
+        Ok(_) => Err(LOST_HOST.into()),
+        Err(_) => Err(SILENT.into()),
     }
 }

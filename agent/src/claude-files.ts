@@ -3,7 +3,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process"
 import { constants, existsSync } from "node:fs"
-import { access, mkdir, readdir, rm, stat } from "node:fs/promises"
+import { access, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -18,6 +18,8 @@ export const SDK = join(PROGRAMS, "sdk.mjs")
 const OWN = join(homedir(), ".swarm-daemon", "claude")
 const CONFIG = join(OWN, "config")
 const LOGIN = join(CONFIG, ".credentials.json")
+/** Changes with each sign-in. Some kinds of accounts have no file of their own for the login. */
+const SIGNED_IN = join(OWN, "signed-in")
 /** It names its copies of conversations after the folder it runs in, so that never changes. */
 const WORK = join(OWN, "work")
 const HOME = join(OWN, "home")
@@ -57,8 +59,8 @@ export const hasAnything = () => existsSync(OWN)
 
 /** Changes when the programs arrive, and when somebody signs in or out. */
 export async function look() {
-  const login = await stat(LOGIN).catch(() => undefined)
-  return `${await isInstalled()} ${login?.mtimeMs ?? "none"}`
+  const [login, signedIn] = await Promise.all([LOGIN, SIGNED_IN].map((file) => stat(file).catch(() => undefined)))
+  return `${await isInstalled()} ${login?.mtimeMs ?? "none"} ${signedIn?.mtimeMs ?? "none"}`
 }
 
 const running = new Set<ChildProcess>()
@@ -110,6 +112,16 @@ export async function byHand(args: string[], stdio: "inherit" | "ignore") {
   return new Promise<number>((resolve) => {
     child.on("exit", (code) => resolve(code ?? 1)).on("error", () => resolve(1))
   })
+}
+
+/**
+ * What the worker runs in a terminal next to the daemon, for the person to sign in. The daemon
+ * then looks again, but not after a try that failed, because that changed nothing.
+ */
+export async function signIn(args: string[]) {
+  const code = await byHand(args, "inherit")
+  if (code === 0) await writeFile(SIGNED_IN, "").catch(() => {})
+  return code
 }
 
 /** Deletes the login and everything else that Claude Code wrote. */

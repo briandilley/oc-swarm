@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
+    claude_sign_in::Daemon,
     identity::SignedIn,
     plans::{LONGEST_PROBLEM, PlanMachine, Plans, SIGN_IN_MINUTES, Usable, shorten},
     sandboxes::Denied,
@@ -31,6 +32,8 @@ pub struct Plan {
     /// The person's machines where it works.
     machines: Vec<PlanMachine>,
     signed_in: bool,
+    /// Whether there is any login, also one that can't be used.
+    login: bool,
     signing_out: bool,
     /// How much of Claude Code has arrived, in percent, while the person waits to sign in.
     preparing: Option<i32>,
@@ -85,6 +88,7 @@ impl PlanRow {
             id: self.id,
             machines: self.machines.0,
             signed_in,
+            login: self.login == Some(true),
             signing_out,
             preparing,
             can_sign_in,
@@ -145,9 +149,8 @@ impl Plans {
     /// keeps it running for a while. The host downloads Claude Code if it doesn't have it yet.
     /// Doing this again tries again, or gives them more time. Returns the ID of the plan.
     ///
-    /// Signing in itself is `node ~/.swarm-daemon.mjs claude auth login` in that daemon's
-    /// container. It runs the unmodified Claude Code, which has to be shown to the person as
-    /// it is. The daemon notices when that is done, and [`crate::plans::heard`] then learns of it.
+    /// Signing in itself is for [`crate::claude_sign_in`]. The daemon notices when that is
+    /// done, and [`crate::plans::heard`] then learns of it.
     pub async fn start_claude(
         &self,
         by: &SignedIn,
@@ -200,6 +203,91 @@ impl Plans {
         self.hosts.sync(host);
         self.agents.look(host).await?;
         Ok(Ok(id))
+    }
+
+    /// The daemon where the person may sign in to one of their own plans right now.
+    pub async fn signing_in(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+    ) -> sqlx::Result<Result<Daemon, Denied>> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            daemon: Daemon,
+            signing_out: bool,
+            signing_in: bool,
+            has_access: bool,
+        }
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT host_id, agent_id, owner_id, signing_out, signing_in, EXISTS (
+                 SELECT 1 FROM machines m JOIN runners r ON r.machine_id = m.id
+                 WHERE m.host_id = p.host_id AND r.user_id = p.owner_id) AS has_access
+             FROM usable_plans p
+             WHERE id = $1 AND owner_id = $2 AND provider = 'claude-plan'",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match row {
+            None => Err(Denied::Missing),
+            Some(row) if !row.has_access => {
+                Denied::unavailable("You can't use this machine any more.")
+            }
+            Some(row) if row.signing_out => {
+                Denied::unavailable("Claude is being signed out on this machine.")
+            }
+            Some(row) if !row.signing_in => {
+                Denied::unavailable("This sign-in is over. Start again.")
+            }
+            Some(row) => Ok(row.daemon),
+        })
+    }
+
+    /// Gives someone who signs in right now their full time again.
+    pub async fn extend_sign_in(&self, id: Uuid) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE plans SET signing_in_until =
+                 greatest(signing_in_until, now() + make_interval(mins => $2))
+             WHERE id = $1 AND NOT signing_out AND signing_in_until > now()",
+        )
+        .bind(id)
+        .bind(SIGN_IN_MINUTES)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Lets nobody go on signing in to one of the person's own plans that has a login from
+    /// before, which stays. Returns its daemon, or nothing without such a login.
+    pub async fn keep_old_login(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Daemon>> {
+        let daemon: Option<Daemon> = sqlx::query_as(
+            "UPDATE plans p SET signing_in_until = NULL
+             FROM ai_connections c JOIN agents a ON a.id = agent_id
+             WHERE p.id = $1 AND c.id = p.id AND c.owner_id = $2 AND login
+                 AND c.provider = 'claude-plan'
+             RETURNING host_id, agent_id, c.owner_id",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(daemon) = &daemon {
+            self.hosts.sync(daemon.host_id);
+        }
+        Ok(daemon)
+    }
+
+    /// Where a person has a Claude plan, or is signing in to one.
+    pub async fn claude_daemons_of(&self, owner: Uuid) -> sqlx::Result<Vec<Daemon>> {
+        sqlx::query_as(
+            "SELECT host_id, agent_id, owner_id FROM usable_plans
+             WHERE owner_id = $1 AND provider = 'claude-plan'",
+        )
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Saves what a host says about Claude Code.

@@ -11,7 +11,7 @@ import { borders, LEAVE_FOLDER } from "./borders"
 import { ChatGPT, type ChatGPTPlan } from "./chatgpt"
 import { onlyChosen, subagents } from "./chosen"
 import { Claude, type Plan } from "./claude"
-import { byHand } from "./claude-files"
+import { signIn } from "./claude-files"
 import { type Connection, Connections } from "./connections"
 import { addResizer, Files } from "./files"
 import { Guidances } from "./guidance"
@@ -37,7 +37,7 @@ const LONGEST_BODY = 16 * 1024 * 1024
 
 // Signing in to a Claude plan is `claude auth login` from Claude Code itself, which a
 // person has to see and answer. This runs it where the agents here find the login.
-if (process.argv[2] === "claude") process.exit(await byHand(process.argv.slice(3), "inherit"))
+if (process.argv[2] === "claude") process.exit(await signIn(process.argv.slice(3)))
 
 addResizer()
 const connections = new Connections()
