@@ -43,7 +43,7 @@ use crate::{
 pub const PROGRAMS_SINCE: u32 = 44;
 /// Unpacked. A worker takes no larger one either.
 const LARGEST: u64 = 64 * 1024 * 1024;
-const LARGEST_PACKED: u64 = 32 * 1024 * 1024;
+pub const LARGEST_PACKED: u64 = 32 * 1024 * 1024;
 const LONGEST_LABEL: usize = 8 * 1024;
 const BEFORE_LABEL: &str = "// swarm-agent ";
 const LONGEST_PROBLEM: usize = 500;
@@ -77,7 +77,7 @@ pub struct Label {
 
 impl Label {
     /// Returns nothing for what no build of ours says. Hosts can say anything.
-    fn read(text: &str) -> Option<Self> {
+    pub fn read(text: &str) -> Option<Self> {
         if text.len() > LONGEST_LABEL {
             return None;
         }
@@ -96,19 +96,28 @@ impl Label {
     }
 }
 
-/// One that came with this server.
-struct Own {
-    sha256: [u8; 32],
-    label: Box<RawValue>,
-    packed: Vec<u8>,
-    size: i64,
+/// A program for hosts, whether it came with this server or was built beside it.
+#[derive(Debug)]
+pub struct Program {
+    pub sha256: [u8; 32],
+    /// What it says about itself, exactly as it does.
+    pub label: Box<RawValue>,
+    /// With gzip, as hosts get it.
+    pub packed: Vec<u8>,
+    /// Unpacked.
+    pub size: i64,
 }
 
-impl Own {
-    fn read(file: &Path) -> anyhow::Result<Self> {
+impl Program {
+    fn open(file: &Path) -> anyhow::Result<Self> {
         let mut packed = Vec::new();
         let mut file = File::open(file)?.take(LARGEST_PACKED + 1);
         file.read_to_end(&mut packed)?;
+        Self::read(packed)
+    }
+
+    /// Never runs it.
+    pub fn read(packed: Vec<u8>) -> anyhow::Result<Self> {
         ensure!(packed.len() as u64 <= LARGEST_PACKED, "it is too large");
         let mut contents = Vec::new();
         let mut unpacked = MultiGzDecoder::new(packed.as_slice()).take(LARGEST + 1);
@@ -133,11 +142,11 @@ impl Own {
 /// nobody needs any more. The one from before stays, so that people can go back.
 ///
 /// A server without a program works, and so does one that can't read it. Its hosts then keep what
-/// they have.
-pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<()> {
+/// they have. Returns what the program says about itself.
+pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<Option<Label>> {
     let own = match file.map(Path::to_owned) {
         None => None,
-        Some(file) => match spawn_blocking(move || Own::read(&file)).await? {
+        Some(file) => match spawn_blocking(move || Program::open(&file)).await? {
             Ok(own) => Some(own),
             Err(error) => {
                 let error = format!("{error:#}");
@@ -146,6 +155,7 @@ pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<()> 
             }
         },
     };
+    let label = own.as_ref().and_then(|own| Label::read(own.label.get()));
     let mut change = pool.begin().await?;
     sqlx::query("UPDATE agent_programs SET own = false WHERE own AND sha256 IS DISTINCT FROM $1")
         .bind(own.as_ref().map(|own| own.sha256.to_vec()))
@@ -176,7 +186,7 @@ pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<()> 
     .execute(&mut *change)
     .await?;
     change.commit().await?;
-    Ok(())
+    Ok(label)
 }
 
 /// Whether a person's agent daemon on a host has everything since this version of the protocol. A
