@@ -24,7 +24,7 @@ async function load(): Promise<typeof import("../src/commands")> {
   return import(outfile)
 }
 
-const { atMost, stillRunning } = await load()
+const { atMost, Background, stillRunning } = await load()
 
 const wait = (milliseconds: number) => new Promise((done) => setTimeout(done, milliseconds))
 
@@ -75,4 +75,32 @@ test("a prompt that is interrupted meanwhile doesn't go on", async () => {
   await wait(400)
   assert.ok(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause))
   assert.equal(wentOn, false)
+})
+
+test("a command whose sandbox went away never counts as completed", async () => {
+  const said: { text: string; metadata?: Record<string, unknown> }[] = []
+  // Only what this asks of OpenCode. The conversation is empty.
+  const opencode = {
+    message: { list: () => Effect.succeed({ data: [], cursor: {} }) },
+    sessions: {
+      inbox: { list: () => Effect.succeed([]) },
+      synthetic: (notice: (typeof said)[number]) => Effect.sync(() => void said.push(notice)),
+    },
+  }
+  const background = new Background(opencode as never, (text) => text, () => {}, assert.fail)
+  const notice = (command: string, state: object) => ({
+    text: `<background-result state="completed" command="${command}">\nundefined\n</background-result>`,
+    description: command,
+    metadata: { source: "shell", state: "completed", ...state },
+  })
+  const session = "ses_1" as never
+  background.keep(session, "sh_1", notice("sleep 1", {}))
+  background.keep(session, "sh_2", notice("exit 3", { exit: 3 }))
+  await Effect.runPromise(background.sayEnded(session))
+  const [gone, done] = said
+  assert.equal(said.length, 2)
+  assert.match(gone!.text, /state="cancelled" command="sleep 1">\nCommand cancelled\n/)
+  assert.equal(done!.text, notice("exit 3", {}).text)
+  // Neither wakes the agent.
+  for (const { metadata } of said) assert.equal(metadata?.waits, true)
 })

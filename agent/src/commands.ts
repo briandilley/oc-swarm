@@ -147,6 +147,10 @@ export class Background {
 
   /** Something that OpenCode said about a command, but that its agent hasn't read yet. */
   keep = (sessionID: Session.ID, id: string, notice: Notice) => {
+    const { state, exit, signal } = notice.metadata ?? {}
+    // OpenCode also says so if the sandbox went away under a command, before anyone heard of the stop.
+    if (state === "completed" && exit === undefined && signal === undefined)
+      return this.keepEnded(sessionID, id, notice.description ?? "", "cancelled")
     const kept = this.untold.get(sessionID) ?? new Map<string, Notice>()
     this.untold.set(sessionID, kept.set(id, { ...notice, metadata: { ...notice.metadata, ...QUIET } }))
   }
