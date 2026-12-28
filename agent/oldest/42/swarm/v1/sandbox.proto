@@ -1,0 +1,326 @@
+syntax = "proto3";
+
+package swarm.v1;
+
+import "swarm/v1/ports.proto";
+import "swarm/v1/terminal.proto";
+
+// Each request to a sandbox has its own stream. The server first tells the worker
+// which sandbox it is for. After a good answer, the worker only passes bytes
+// between the server and the helper inside that sandbox.
+//
+// Closing a stream at any time cancels its request. A stream that ends without a
+// final reply was cut off.
+//
+// The helper also opens streams, one for each connection to the HTTP proxy it offers
+// inside the sandbox. Those have no messages, only the bytes sent to the proxy. Programs that
+// need a login at a Git host connect to a name of ours in the same way. See logins.proto.
+
+message OpenSandbox {
+  string sandbox_id = 1;
+  // The worker checks this too.
+  string owner_id = 2;
+  // Connects to the agent daemon in there instead of the helper. The stream then
+  // carries HTTP.
+  bool agent = 3;
+  // Asks for this next to the agent daemon in there. The stream then goes on as after the
+  // same request to a helper, and takes no other one.
+  ClaudeSignIn claude_sign_in = 4;
+  // Leads to a port. Some programs only answer once they know that nothing more comes, so the
+  // sandbox hears when the server has sent everything, and that doesn't cancel the request.
+  bool port = 5;
+  // Connects to a model server instead, and to no sandbox. The stream then carries one HTTP
+  // request.
+  OpenModelServer model_server = 6;
+}
+
+// An administrator put this address on the list of what the host may reach. The worker can't
+// check that. So it checks each address itself, and lets only requests to models through.
+message OpenModelServer {
+  // With scheme, host and port, such as `http://127.0.0.1:11434`.
+  string address = 1;
+}
+
+message Opened {
+  // Why it can't be reached, in words to show its owner. Empty if it can.
+  string problem = 1;
+}
+
+message HelperRequest {
+  oneof body {
+    Run run = 1;
+    ReadFile read_file = 2;
+    WriteFile write_file = 3;
+    ListFolder list_folder = 4;
+    Remove remove = 5;
+    Connect connect = 6;
+    ListFiles list_files = 7;
+    End end = 8;
+    Resolve resolve = 9;
+    StartTerminal start_terminal = 10;
+    ShowTerminal show_terminal = 11;
+    ListTerminals list_terminals = 12;
+    EndTerminals end_terminals = 13;
+    PackFolder pack_folder = 14;
+    Upload upload = 15;
+    PromptFile prompt_file = 16;
+    ListPorts list_ports = 17;
+    AskFolders ask_folders = 18;
+  }
+}
+
+// Paths may be relative to the workspace, which is /workspace in containers and virtual machines.
+
+message Run {
+  // The program and its arguments. Nothing is added, such as a shell.
+  repeated string command = 1;
+  string folder = 2;
+  map<string, string> environment = 3;
+  // Followed by the command's standard input in FileParts. Otherwise it has none.
+  bool input = 4;
+  // To end this command later, along with everything it left running. May be empty.
+  string group = 5;
+}
+
+// Ends every command in these groups, and everything that those commands started,
+// whether or not they still run themselves.
+message End {
+  repeated string groups = 1;
+}
+
+// Connects to a program that listens on 127.0.0.1 or ::1 in the sandbox. After Done, the
+// stream carries only the bytes of that connection.
+message Connect {
+  uint32 port = 1;
+}
+
+// Starts with what was Found. Then come as many bytes as that says, and Done.
+message ReadFile {
+  // Paths that people choose are bytes, because Linux allows names that aren't text.
+  bytes path = 1;
+}
+
+// Followed by the contents in FileParts. The old file stays until the last part has
+// arrived. Missing folders are created.
+message WriteFile {
+  string path = 1;
+}
+
+message FilePart {
+  bytes contents = 1;
+  bool last = 2;
+}
+
+// Lists the first entries of a folder, folders before everything else, and ends with Listed.
+// The answer for anything but a folder is only what was Found.
+message ListFolder {
+  bytes path = 1;
+  // Goes on after this one. Only its name and whether it is a folder matter.
+  Entry after = 2;
+  // Only names that contain this, in upper or lower case.
+  string search = 3;
+  // Also lists names that start with a dot, instead of only counting them.
+  bool with_hidden = 4;
+}
+
+// Sends every file in a folder and in the folders below it: what was Found, with its path from
+// there as its name, and its contents. LeftOut can come at any place. Ends with Packed.
+message PackFolder {
+  bytes path = 1;
+  // Otherwise sends only what is left out, and how much there is.
+  bool contents = 2;
+  // Also what starts with a dot, or is in a folder that does.
+  bool with_hidden = 3;
+}
+
+// Followed by the contents in FileParts. Its folder has to exist. The answer is what was
+// Found under the new name. If another file has the name already, it is Exists instead,
+// maybe before all parts have arrived, and nothing changes.
+message Upload {
+  bytes path = 1;
+  // Replaces the file with this version, but no other.
+  optional string replace = 2;
+  // Adds a number to the name if there is such a file already.
+  bool keep_both = 3;
+}
+
+// Puts a file of a prompt where the agent finds it and Git doesn't see it. Followed by the
+// contents in FileParts. The answer is what was Found, with its path from the session's folder
+// as its name. Doing it again replaces the file.
+message PromptFile {
+  // Where the session works.
+  string folder = 1;
+  // Each prompt has a folder of its own.
+  string prompt = 2;
+  string name = 3;
+}
+
+// Lists every file in a folder and in the folders below it. Leaves out what Git keeps
+// for itself.
+message ListFiles {
+  string path = 1;
+  // Files up to this many bytes come with their contents.
+  uint32 with_contents = 2;
+}
+
+message Remove {
+  string path = 1;
+  // Needed for a folder that isn't empty. Never follows links.
+  bool recursive = 2;
+  bool may_be_missing = 3;
+}
+
+// Finds out where a path really leads, through all links on the way. What it leads to may be
+// missing.
+message Resolve {
+  string path = 1;
+}
+
+// Answered with Folders.
+message AskFolders {}
+
+// Where things are in this sandbox. The same for as long as it exists.
+message Folders {
+  // Where commands start, and sessions work or have their folders.
+  string workspace = 1;
+  string home = 2;
+  // What the worker brings, such as `rg`.
+  string programs = 3;
+}
+
+message HelperReply {
+  oneof body {
+    // Any number of these, in order.
+    bytes stdout = 1;
+    bytes stderr = 2;
+    bytes contents = 3;
+    Entries entries = 4;
+    File file = 8;
+    // Comes last for some requests.
+    Entry found = 14;
+    LeftOut left_out = 15;
+    TerminalShown terminal_shown = 10;
+
+    // One of these comes last.
+    // The exit code, or 128 plus the number of the signal that ended it.
+    int32 exit = 5;
+    Done done = 6;
+    // In words to show the sandbox's owner.
+    string problem = 7;
+    Resolved resolved = 9;
+    Listed listed = 16;
+    Packed packed = 17;
+    Entry exists = 18;
+    Terminals terminals = 11;
+    TerminalBusy terminal_busy = 12;
+    TerminalMoved terminal_moved = 13;
+    Ports ports = 19;
+    Folders folders = 20;
+  }
+}
+
+message Done {}
+
+message Resolved {
+  string path = 1;
+  // Whether there is a folder.
+  bool folder = 2;
+}
+
+message File {
+  // From the folder that was listed.
+  string path = 1;
+  // A file or a link. Others are left out.
+  Entry.Kind kind = 2;
+  uint64 bytes = 3;
+  // Differs once the file does. Empty if `.gitignore` leaves the file out.
+  bytes version = 4;
+  // For a link, where it points.
+  optional bytes contents = 5;
+}
+
+message Entries {
+  repeated Entry entries = 1;
+}
+
+message Entry {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_FILE = 1;
+    KIND_FOLDER = 2;
+    KIND_LINK = 3;
+    KIND_OTHER = 4;
+  }
+  bytes name = 1;
+  Kind kind = 2;
+  // For a link, this and what follows is about what it leads to.
+  uint64 bytes = 3;
+  // In seconds since 1970.
+  int64 changed = 4;
+  // Differs once the file does.
+  string version = 5;
+  bool executable = 6;
+  // Where a link points, and what is there. That is unspecified if nothing is.
+  bytes target = 7;
+  Kind target_kind = 8;
+}
+
+message Listed {
+  // All that fit the request, also those before and after the listed ones.
+  uint64 total = 1;
+  // How many of them start with a dot. They aren't in the total if they weren't asked for.
+  uint64 hidden = 2;
+  bool more = 3;
+}
+
+message LeftOut {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_LINK = 1;
+    // Such as a pipe or a device.
+    REASON_SPECIAL = 2;
+    // Such as what the system shows in /proc.
+    REASON_OTHER_DISK = 3;
+    REASON_UNREADABLE = 4;
+    // Its first part was sent already.
+    REASON_CUT_SHORT = 5;
+  }
+  bytes path = 1;
+  Reason reason = 2;
+  // Where a link points.
+  bytes target = 3;
+}
+
+message Packed {
+  uint32 files = 1;
+  uint64 bytes = 2;
+  // Hidden files, whether or not they were asked for.
+  uint32 hidden = 3;
+  // There may be more of them, because there is too much to look at.
+  bool more_hidden = 4;
+}
+
+// A virtual machine opens one stream to the worker for each connection that a program makes
+// without the proxy. With the normal network, it also opens one for each pair of addresses
+// that exchange datagrams. After a good answer, both sides send parts: two bytes with the length, and
+// that many bytes. A part of a connection can end anywhere, but each datagram is one
+// part. An empty part means that no more follow in that direction. After a second one,
+// nobody needs what would still come in the other direction. A stream that ends without
+// either was cut off.
+message Dial {
+  // An IPv4 address.
+  fixed32 address = 1;
+  uint32 port = 2;
+  bool datagrams = 3;
+  // What the program looked up, instead of an address. Only from sandboxes that don't have
+  // the normal network, because those look names up themselves. An IPv6 address is in brackets.
+  string name = 4;
+  // Only asks whether that name exists. The answer is also yes if it isn't approved, because
+  // then nobody looks it up.
+  bool only_name = 5;
+}
+
+message Dialed {
+  // Whether there is a connection. Nothing else follows if there isn't.
+  bool connected = 1;
+}

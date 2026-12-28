@@ -1,23 +1,29 @@
 // What the whole agent daemon needs around it: a stand-in for the worker that runs its commands in
-// folders of its own, one for an AI service, and what the server asks.
+// folders of its own, one for an AI service, and what the server asks. The worker is the oldest one
+// that this daemon still has to run on.
 
+import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
 
 import protobuf from "protobufjs"
 
+const OLDEST = new URL("../oldest/", import.meta.url)
+/** The only folder there, which `oldest.test.mjs` checks. */
+const [VERSION] = readdirSync(OLDEST).filter((name) => /^\d+$/.test(name))
+/** What such a worker gives a daemon. */
+export const WORKER = JSON.parse(readFileSync(new URL(`${VERSION}/worker.json`, OLDEST), "utf8"))
 const { root } = protobuf.parse(proto("sandbox"))
 for (const name of ["terminal", "ports"]) protobuf.parse(proto(name), root)
 const [HelperRequest, HelperReply] = ["HelperRequest", "HelperReply"].map((name) => root.lookupType(`swarm.v1.${name}`))
 
 function proto(name) {
-  return readFileSync(fileURLToPath(new URL(`../../crates/protocol/proto/swarm/v1/${name}.proto`, import.meta.url)), "utf8")
+  return readFileSync(new URL(`${VERSION}/swarm/v1/${name}.proto`, OLDEST), "utf8")
 }
 
 export const CONNECTION = "33333333-3333-4333-8333-333333333333"
@@ -55,6 +61,12 @@ export class Whole {
   /** What it says to each request of an agent. */
   answer = says
   log = ""
+  /** Which requests the helper got. */
+  used = new Set()
+  /** What this worker doesn't know. A real one would skip fields and say nothing. */
+  unknown = []
+  /** What runs in the sandbox, with its group. */
+  running = new Map()
   /** The entries of each session that the server would have. */
   entries = new Map()
   settled = new Set()
@@ -80,7 +92,18 @@ export class Whole {
     this.worker.close()
     this.service.closeAllConnections()
     this.service.close()
+    for (const child of this.running.keys()) this.kill(child)
     rmSync(this.top, { recursive: true, force: true })
+    assert.deepEqual(this.unknown, [], "the oldest worker doesn't know this, see oldest/README.md")
+  }
+
+  /** A command, and what it started. */
+  kill(child) {
+    try {
+      process.kill(-child.pid, "SIGKILL")
+    } catch {
+      // It has ended.
+    }
   }
 
   /** Like the sandbox's helper, as far as these tests need it. */
@@ -96,7 +119,10 @@ export class Whole {
     const message = async (type) => {
       while (buffer.length < 4 || buffer.length < 4 + buffer.readUInt32BE()) await more()
       const end = 4 + buffer.readUInt32BE()
-      const decoded = type.decode(buffer.subarray(4, end))
+      const sent = buffer.subarray(4, end)
+      const decoded = type.decode(sent)
+      // Decoding leaves out what the type doesn't have.
+      if (!sent.equals(type.encode(decoded).finish())) this.unknown.push(`${type.name} ${JSON.stringify(decoded)} from ${sent.toString("hex")}`)
       buffer = buffer.subarray(end)
       return decoded
     }
@@ -109,7 +135,9 @@ export class Whole {
     while (!buffer.includes("\r\n\r\n")) await more()
     buffer = buffer.subarray(buffer.indexOf("\r\n\r\n") + 4)
     socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
-    const { askFolders, resolve: asked, run, readFile } = await message(HelperRequest)
+    const request = await message(HelperRequest)
+    const { askFolders, resolve: asked, run, readFile, listFiles, end } = request
+    this.used.add(request.body)
     const { workspace } = this.folders
     if (askFolders) say({ folders: this.folders })
     else if (asked) {
@@ -119,14 +147,29 @@ export class Whole {
     } else if (readFile) {
       say({ contents: readFileSync(Buffer.from(readFile.path).toString()) })
       say({ done: {} })
+    } else if (listFiles) {
+      for (const entry of readdirSync(listFiles.path, { recursive: true, withFileTypes: true })) {
+        const [link, full] = [entry.isSymbolicLink(), join(entry.parentPath, entry.name)]
+        if (!link && !entry.isFile()) continue
+        const contents = link ? Buffer.from(readlinkSync(full)) : readFileSync(full)
+        const version = createHash("sha256").update(contents).digest()
+        const isSmall = link || contents.length <= listFiles.withContents
+        const path = full.slice(listFiles.path.length + 1)
+        say({ file: { path, kind: link ? 3 : 1, bytes: contents.length, version, ...(isSmall && { contents }) } })
+      }
+      say({ done: {} })
+    } else if (end) {
+      for (const [child, group] of this.running) if (end.groups.includes(group)) this.kill(child)
+      say({ done: {} })
     } else if (run) {
       const [program, ...words] = run.command
-      const child = spawn(program, words, { cwd: run.folder || workspace, env: { PATH, ...run.environment } })
-      socket.on("close", () => child.kill("SIGKILL"))
+      const child = spawn(program, words, { cwd: run.folder || workspace, env: { PATH, ...run.environment }, detached: true })
+      this.running.set(child, run.group)
+      socket.on("close", () => this.kill(child))
       child.stdin.on("error", () => {})
       for (const name of ["stdout", "stderr"]) child[name].on("data", (part) => say({ [name]: part }))
       child.on("error", ({ message }) => say({ problem: message }))
-      child.on("close", (code) => (say({ exit: code ?? 137 }), socket.end()))
+      child.on("close", (code) => (this.running.delete(child), say({ exit: code ?? 137 }), socket.end()))
       const FilePart = root.lookupType("swarm.v1.FilePart")
       for (let last = !run.input; !last; ) {
         const part = await message(FilePart)
@@ -134,8 +177,14 @@ export class Whole {
         last = part.last
       }
       return void child.stdin.end()
-    } else say({ done: {} })
+    } else say({ problem: "This sandbox is too old for that." })
     socket.end()
+  }
+
+  /** What a program next to the daemon gets, with the folders and ports of this test. */
+  environment(port = 0) {
+    const given = Object.entries(WORKER.environment).map(([name, value]) => [name, /^https?_proxy$/i.test(name) ? this.proxy : value])
+    return { ...Object.fromEntries(given), PATH, HOME: this.home, TMPDIR: this.top, PORT: String(port) }
   }
 
   /** Runs this program as the person's daemon. */
@@ -143,8 +192,7 @@ export class Whole {
     const port = await listen(this.free ??= net.createServer())
     await new Promise((resolve) => this.free.close(resolve))
     this.at = `http://127.0.0.1:${port}`
-    const env = { PATH, HOME: this.home, TMPDIR: this.top, PORT: String(port), http_proxy: this.proxy }
-    const child = (this.daemon = spawn(process.execPath, [program], { env, stdio: ["ignore", "pipe", "pipe"] }))
+    const child = (this.daemon = spawn(process.execPath, [program], { env: this.environment(port), stdio: ["ignore", "pipe", "pipe"] }))
     this.ended = new Promise((resolve) => child.on("exit", resolve))
     let isReady = false
     for (const stream of [child.stdout, child.stderr])

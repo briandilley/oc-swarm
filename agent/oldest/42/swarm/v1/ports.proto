@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package swarm.v1;
+
+// Ports in a sandbox that programs there listen on, such as a development server. Connect in
+// sandbox.proto leads to one of them.
+
+// Lists the ports that Connect can reach. The answer is Ports.
+message ListPorts {}
+
+message Ports {
+  // By number.
+  repeated Port ports = 1;
+  // Whether there are more, which were left out.
+  bool more = 2;
+}
+
+message Port {
+  uint32 number = 1;
+  // The start of the command that listens there. Empty if nobody can tell. The program chooses
+  // this text itself.
+  string command = 2;
+}

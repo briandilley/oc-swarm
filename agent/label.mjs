@@ -6,6 +6,15 @@ import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
+/**
+ * The protocol of the oldest worker that can run this daemon. It doesn't rise with
+ * `PROTOCOL_VERSION`, or people would have to update every worker by hand before a new OpenCode.
+ *
+ * Raise it only when the daemon needs something from its worker, or from the helper in a sandbox,
+ * that older ones don't have. `oldest/` has what this one offers, and `tests/oldest.test.mjs` runs
+ * the daemon with only that.
+ */
+const OLDEST_WORKER = 42
 /** What decides how the program is built, besides everything that gets into it. */
 const BUILD = ["build.mjs", "label.mjs", "threads.mjs", "tsconfig.json", "package-lock.json"]
 
@@ -43,12 +52,10 @@ const CLAUDE = "../crates/worker/src/claude.rs"
 
 /** `files` are all that got into the program, from this folder. Those of packages are in the lock file. */
 function label(files, hasOlder) {
-  const protocol = Number(find("../crates/protocol/src/lib.rs", "PROTOCOL_VERSION: u32 = (\\d+);"))
   const all = {
     openCode: versionOf("."),
-    protocol,
-    // Nobody tried it with older ones.
-    oldestWorker: protocol,
+    protocol: Number(find("../crates/protocol/src/lib.rs", "PROTOCOL_VERSION: u32 = (\\d+);")),
+    oldestWorker: OLDEST_WORKER,
     goesBackTo: hasOlder ? older() : [],
     // The worker has these, and downloads both.
     claude: {

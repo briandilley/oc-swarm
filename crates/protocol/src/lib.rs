@@ -14,7 +14,8 @@ use std::net::Ipv4Addr;
 
 /// Raise it with every change to the messages between the server and workers, or to what the
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
-/// one number says what all of them know.
+/// one number says what all of them know. Which worker a daemon needs at least is in
+/// `agent/label.mjs`, and doesn't rise with this.
 pub const PROTOCOL_VERSION: u32 = 42;
 
 /// Workers from this version on are let in, so that hosts can be updated after their server.

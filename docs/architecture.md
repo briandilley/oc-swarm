@@ -759,6 +759,13 @@ that is newer than the server is refused, so the server always goes first. While
 connected, the server knows its version. On a host that is too old for it, nobody can sign in to
 Claude, npm or `gh` from the page, which says so before anything opens there.
 
+The built agent daemon says in its first line what it is, such as its OpenCode, its protocol and
+which OpenCode people can go back to (`agent/label.mjs`). `source` is a checksum of what it was
+built from, and the same on every system. `oldestWorker` is the protocol of the oldest worker that
+it runs on. That only rises when the daemon needs something new from its worker, so that a new
+OpenCode doesn't need every worker to be updated first. `agent/oldest/` has what that worker offers,
+and the tests run the daemon with only that.
+
 ## Decisions
 
 - [One personal sandbox per person on each machine](adr/0024-one-personal-sandbox-per-machine.md)
