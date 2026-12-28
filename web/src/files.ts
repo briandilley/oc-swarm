@@ -79,8 +79,11 @@ export const filesPage = (sandbox: string, path = WORKSPACE, session?: string | 
 export const filesApi = (sandbox: string, what: "" | "/view" | "/picture" | "/download", asked: Record<string, string>) =>
   `/sandboxes/${sandbox}/files${what}?${new URLSearchParams(asked)}`
 
-/** Longer than the server waits for a sandbox. */
-const LONGEST_START = 40_000
+/**
+ * Longer than the server waits: 45 seconds until a stuck host opens the way to the sandbox
+ * (`OPEN_TIMEOUT`), and 30 for the first answer of the sandbox (`SILENCE`).
+ */
+const LONGEST_START = 80_000
 
 /**
  * A link that saves what it leads to, and says why if the server refuses. `download` keeps the
