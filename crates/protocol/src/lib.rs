@@ -63,6 +63,16 @@ pub const NAME_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 /// Where the helper offers its HTTP proxy, inside the sandbox only.
 pub const PROXY_PORT: u16 = 3128;
 
+/// Says what in a sandbox needs this port for the swarm itself, if anything does. Nobody can open
+/// such a port, and lists leave it out. All such ports belong here.
+pub fn own_port(port: u16, with_proxy: bool) -> Option<String> {
+    let user = match port {
+        PROXY_PORT if with_proxy => "The sandbox's proxy uses",
+        _ => return None,
+    };
+    Some(format!("{user} port {port}."))
+}
+
 /// Tells the helper to leave that out, because the sandbox has the normal network.
 pub const NO_PROXY: &str = "no-proxy";
 

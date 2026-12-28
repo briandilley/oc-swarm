@@ -11,7 +11,7 @@ use std::{
 };
 
 use swarm_protocol::{
-    PROXY_PORT,
+    own_port,
     streams::{self, Stream},
     v1::{Connect, HelperReply, HelperRequest, helper_reply::Body, helper_request},
 };
@@ -86,15 +86,14 @@ impl OpenedPorts {
         if self.sandboxes.hosts.is_too_old_for_ports(host) {
             return Ok(Denied::unavailable(WORKER_TOO_OLD));
         }
-        // The helper listens there, and the list leaves it out too. With the normal network, it
-        // is a port like any other. If that changes later, the helper refuses.
-        if port == PROXY_PORT {
+        // The list leaves out what the helper needs. That can depend on the network, and if that
+        // changes later, the helper refuses.
+        if own_port(port, true).is_some() {
             let sandbox = self.sandboxes.get(by, sandbox).await?;
             let network = sandbox.and_then(|sandbox| sandbox.network);
-            if network != Some(NetworkKind::Normal) {
-                return Ok(Err(Denied::Unavailable(format!(
-                    "The sandbox's proxy uses port {PROXY_PORT}. Choose another one."
-                ))));
+            if let Some(problem) = own_port(port, network != Some(NetworkKind::Normal)) {
+                let problem = format!("{problem} Choose another one.");
+                return Ok(Err(Denied::Unavailable(problem)));
             }
         }
         // Looks again, because they may have lost it since.

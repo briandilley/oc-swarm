@@ -8,7 +8,7 @@ use std::{
 };
 
 use swarm_protocol::{
-    PROXY_PORT,
+    own_port,
     v1::{Port, Ports, helper_reply::Body},
 };
 use tokio::task::spawn_blocking;
@@ -21,7 +21,7 @@ const LONGEST_COMMAND: usize = 200;
 /// What Linux calls a socket that listens.
 const LISTENS: &str = "0A";
 
-/// Leaves out the port of the helper's own proxy, if it has one.
+/// Leaves out those that the helper itself needs.
 pub async fn list(with_proxy: bool) -> Result<Body, Stop> {
     // Elsewhere, because there can be many programs and other requests shouldn't wait for it.
     let found = spawn_blocking(move || find(with_proxy)).await;
@@ -46,9 +46,7 @@ fn find(with_proxy: bool) -> io::Result<Ports> {
             }
         }
     }
-    if with_proxy {
-        sockets.remove(&PROXY_PORT);
-    }
+    sockets.retain(|&port, _| own_port(port, with_proxy).is_none());
 
     let more = sockets.len() > MOST_PORTS;
     let sockets: Vec<_> = sockets.into_iter().take(MOST_PORTS).collect();

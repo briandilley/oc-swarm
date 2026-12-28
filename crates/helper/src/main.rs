@@ -29,7 +29,7 @@ use std::{
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
+    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, own_port,
     streams::{self, End, Opener, Stream},
     v1::{Connect, Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
@@ -246,8 +246,8 @@ async fn pass_on(mut stream: Stream, to: Connect, with_proxy: bool) {
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ];
-    let program = if with_proxy && port == PROXY_PORT {
-        Err(format!("The sandbox's proxy uses port {PROXY_PORT}."))
+    let program = if let Some(problem) = own_port(port, with_proxy) {
+        Err(problem)
     } else {
         let program = TcpStream::connect(&places[..]).await;
         program.map_err(|_| format!("Nothing answers on port {}.", to.port))
