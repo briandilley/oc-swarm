@@ -21,7 +21,7 @@ async fn setup_link_works_once_and_only_on_a_new_server() {
         browser.json("/status").await,
         json!({
             "setUp": false, "fingerprint": null, "passkeysAt": "http://localhost:8080",
-            "closed": false, "backupMadeAt": null, "user": null
+            "signInProvider": null, "closed": false, "backupMadeAt": null, "user": null
         })
     );
     assert_eq!(browser.json(&path).await["username"], Value::Null);
