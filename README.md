@@ -377,7 +377,8 @@ before you agree. The tools work outside the sandbox, so each session asks befor
 server for the first time. Playwright gets an empty profile for each session, unless you choose
 your own. This only works while OpenCode is open on the laptop. Run `/swarm-share` again to stop,
 which also ends what agents do with it right now. In the web interface, "Tools you share" in the
-menu of your account shows what your agents did. MCP servers at a web address can't be shared yet.
+menu of your account shows what your agents did. MCP servers at a web address can't be shared yet,
+and sharing doesn't work on Windows yet.
 
 You can close the laptop or change networks at any time, and a short restart of the server
 does no harm either. Agents keep working. OpenCode says when the connection is lost, tries again by itself, and then shows

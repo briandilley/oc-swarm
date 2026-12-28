@@ -15,6 +15,7 @@ import { Link } from "../src/link.ts"
 import type { Tool } from "../src/mcp.ts"
 import type { Order, Returned, SharedServer } from "../src/server.ts"
 import { VERSION } from "../src/server.ts"
+import { chooseShared } from "../src/share.ts"
 import { accountOf, type Choice, type Kept, returnedBy, Sharing } from "../src/sharing.ts"
 
 const PROGRAM = new URL("mcp.mjs", import.meta.url).pathname
@@ -325,6 +326,14 @@ test("secrets of the shell are taken out too, and nothing else of it", () => {
   const address = { DATABASE_URL: "postgres://alex:in-address@localhost:5432/shop", HOMEPAGE: "http://localhost:3000/a@b" }
   const secrets = secretsOf(local, { ...secret, ...harmless, ...address })
   assert.deepEqual(new Set(secrets), new Set([...Object.values(secret), "in-address"]))
+})
+
+test("on Windows, Alex hears at once that sharing doesn't work there", async () => {
+  const told: { title: string }[] = []
+  const context = { ui: { dialog: { alert: async (what: { title: string }) => void told.push(what) } } }
+  // It must not look at anything else.
+  await chooseShared({ context, system: "win32" } as unknown as Parameters<typeof chooseShared>[0])
+  assert.equal(told[0]?.title, "Not on Windows yet")
 })
 
 test("results have only what agents can use, as far as it fits", () => {

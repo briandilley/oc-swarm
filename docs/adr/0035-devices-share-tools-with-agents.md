@@ -89,6 +89,10 @@ confirmation, where "Don't share" is selected.
 With a profile from the settings, only one session can use the browser at a time, because the
 browser locks its profile.
 
+Sharing doesn't work on Windows yet, and `/swarm-share` says so before anything else. The process that
+ends a copy after a hard end of OpenCode needs `/bin/sh` and process groups, which Windows doesn't
+have. It needs something like a job object there.
+
 MCP servers at a web address can't be shared yet. OpenCode has the sign-in for those, and plugins
 can't use it. They need a sign-in for the plugin's own copy, kept as safely as the device's token, a
 rule for which addresses are allowed, and a question that names the address.

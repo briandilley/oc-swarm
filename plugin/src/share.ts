@@ -24,9 +24,15 @@ export async function chooseShared(from: {
   configured: Configured[]
   left: AbortSignal
   patiently: <T>(answer: Promise<T>, message: string) => Promise<T>
+  system?: NodeJS.Platform
 }) {
-  const { context, sharing, account, directory, configured } = from
+  const { context, sharing, account, directory, configured, system = process.platform } = from
   const { dialog, format, toast } = context.ui
+  if (system === "win32") {
+    // Nothing there would surely end everything that an MCP server started.
+    const message = "On Windows, OpenCode can't share MCP servers with remote agents yet. It works on macOS and Linux."
+    return dialog.alert({ title: "Not on Windows yet", message })
+  }
   const shared = sharing.choices(account)
   const names = new Set([...configured.map(({ name }) => name), ...shared.map(({ name }) => name)])
   if (!names.size) {
