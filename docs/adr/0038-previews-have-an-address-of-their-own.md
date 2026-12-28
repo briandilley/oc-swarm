@@ -90,7 +90,8 @@ Previews have a certificate of their own, which the server makes like
 - After a restore, there are no previews and no list of ports until an administrator opens the
   server. Browsers can't use what they had before.
 - Previews work the same with the [normal network](0026-machines-can-have-a-normal-network.md). With
-  the proxy, port 3128 is the sandbox helper's, so nobody can open that one.
+  the proxy, port 3128 is the sandbox helper's, so nobody can open that one. Port 3129 belongs to
+  shared models with every network.
 - A server with its own domain has no previews yet, because its certificate only fits that name.
 - People who open the server by its name get previews at its first IPv4 address. They have to be
   able to reach that.

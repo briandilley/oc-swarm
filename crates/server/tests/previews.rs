@@ -436,10 +436,15 @@ async fn only_the_owner_opens_previews() {
         let answer = home.riley.post(&path, wrong).await;
         assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
-    // The helper's own way to the internet.
-    let own = home.riley.post(&path, json!({ "port": 3128 })).await;
-    let problem = refused(own, StatusCode::CONFLICT).await;
-    assert!(problem.contains("proxy uses port 3128"), "{problem}");
+    // The helper's own way to the internet, and to models.
+    for (port, reason) in [
+        (3128, "proxy uses port 3128"),
+        (3129, "models use port 3129"),
+    ] {
+        let own = home.riley.post(&path, json!({ "port": port })).await;
+        let problem = refused(own, StatusCode::CONFLICT).await;
+        assert!(problem.contains(reason), "{problem}");
+    }
     // Also not from Riley's other browser, which has its own.
     let preview = Preview::open(&home.riley, &sandbox, 3000).await;
     let phone = Browser::new(&home.server, "phone");
@@ -620,6 +625,11 @@ async fn previews_work_the_same_with_the_normal_network() {
     let other = Preview::open(riley, &sandbox, 3128).await;
     let seen = other.get("/", &[]).await.text().await.unwrap();
     assert!(seen.contains("localhost:3128"), "{seen}");
+    // Models have theirs with every network.
+    let previews = format!("{sandbox}/previews");
+    let own = riley.post(&previews, json!({ "port": 3129 })).await;
+    let problem = refused(own, StatusCode::CONFLICT).await;
+    assert!(problem.contains("models use port 3129"), "{problem}");
 
     // Taking the network away restarts the sandbox, so its programs and connections end. Whether
     // the previews close too depends on how fast that is.
@@ -636,7 +646,6 @@ async fn previews_work_the_same_with_the_normal_network() {
     listen(&home, &sandbox, 3000).await;
     let preview = Preview::open(riley, &sandbox, 3000).await;
     assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
-    let previews = format!("{sandbox}/previews");
     let own = riley.post(&previews, json!({ "port": 3128 })).await;
     let problem = refused(own, StatusCode::CONFLICT).await;
     assert!(problem.contains("proxy uses port 3128"), "{problem}");

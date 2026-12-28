@@ -81,6 +81,7 @@ pub const PROXY_PORT: u16 = 3128;
 pub fn own_port(port: u16, with_proxy: bool) -> Option<String> {
     let user = match port {
         PROXY_PORT if with_proxy => "The sandbox's proxy uses",
+        MODELS_PORT => "Shared models use",
         _ => return None,
     };
     Some(format!("{user} port {port}."))

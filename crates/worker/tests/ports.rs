@@ -85,14 +85,19 @@ fn greet(address: &str, port: u32) -> String {
 #[tokio::test]
 async fn lists_what_can_be_reached_and_connects_to_it() {
     let sandbox = Sandbox::new().await;
-    // Not the helper's own proxy, which doesn't let anyone in from outside either.
+    // Not the helper's own proxy or models, which don't let anyone in from outside either.
     sandbox.wait_for(&[]).await;
-    let proxy = Request::Connect(Connect { port: 3128 });
-    let refused = reply(&mut sandbox.helper.ask(proxy).await).await;
-    let Some(Body::Problem(problem)) = refused else {
-        panic!("{refused:?}");
-    };
-    assert_eq!(problem, "The sandbox's proxy uses port 3128.");
+    for (port, reason) in [
+        (3128, "The sandbox's proxy uses port 3128."),
+        (3129, "Shared models use port 3129."),
+    ] {
+        let own = Request::Connect(Connect { port });
+        let refused = reply(&mut sandbox.helper.ask(own).await).await;
+        let Some(Body::Problem(problem)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(problem, reason);
+    }
 
     let own = sandbox.helper.start(&greet("127.0.0.1", 8001)).await;
     let _all = sandbox.helper.start(&greet("0.0.0.0", 8000)).await;
