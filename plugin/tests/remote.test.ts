@@ -35,6 +35,7 @@ const MACHINE = "Linux containers"
 /** Two that would be the same folder if only their letters counted. */
 const ALIKE = ["dev.one", "dev-one"]
 const folder = (name = MACHINE) => join(dirname(laptop.account), "sessions", agentOf(name))
+const inFolder = (name = MACHINE) => `?location[directory]=${encodeURIComponent(folder(name))}`
 const START = { machine: MACHINE, model: "test-model" }
 
 let swarm: Swarm
@@ -219,13 +220,22 @@ const becomes = (id: string, wanted: string) =>
     const { state, stopping } = await alex("GET", `/sessions/${id}`)
     return state === wanted && !stopping
   })
-const startOf = (person: typeof alex, text: string, aiConnectionId = connection) =>
-  person("POST", "/sessions", { machineId: machine, aiConnectionId, model: "test-model", text }).then(
+const startOf = (person: typeof alex, text: string, aiConnectionId = connection, more: object = {}) =>
+  person("POST", "/sessions", { machineId: machine, aiConnectionId, model: "test-model", text, ...more }).then(
     ({ id }) => id as string,
   )
 
 /** How many prompts of devices a session got. */
 const promptsIn = (id: string) => Number(swarm.database(`SELECT count(*) FROM prompt_ids WHERE session_id = '${id}'`))
+
+/** Adds what an agent did to its session, as if the host had said so. */
+const adds = (id: string, entries: object[]) =>
+  swarm.database(
+    `INSERT INTO session_entries (session_id, number, entry)
+     SELECT '${id}', (SELECT max(number) FROM session_entries WHERE session_id = '${id}') + n, entry
+     FROM jsonb_array_elements('${JSON.stringify(entries)}') WITH ORDINALITY AS new (entry, n);
+     UPDATE sessions SET active_at = now() WHERE id = '${id}'`,
+  )
 
 async function signIn(address: string) {
   const started = await start({ server: address }, "laptop")
@@ -865,6 +875,68 @@ test("everything arrives once and in order, also from elsewhere and while OpenCo
   assert.equal(promptsIn(remote), 4)
 })
 
+test("what an agent does without a new prompt appears by itself, once, and asks no AI", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const before = [ai.seen.length, promptsIn(remote)]
+  // Such as after a command in the background ended.
+  const goesOn = (text: string) =>
+    adds(remote, [{ type: "started" }, { type: "text", id: `text_${text}`, text }, { type: "ended" }])
+  goesOn("By itself")
+  await session.ends("Agent: By itself")
+  // Also what happened while OpenCode was closed.
+  laptop.run("service", "stop")
+  goesOn("While it was closed")
+  laptop.run("service", "start")
+  // Every app of OpenCode asks for this when it shows a session, and only then does our part start in its folder.
+  await api("GET", `/agent${inFolder()}`)
+  const all = await session.ends("Agent: While it was closed")
+  await sleep(8_000)
+  assert.deepEqual(await session.story(), all)
+  assert.deepEqual(all, ["Alex: One", "Agent: One", "Agent: By itself", "Agent: While it was closed"])
+  assert.deepEqual([ai.seen.length, promptsIn(remote)], before)
+  // The next prompt goes on from there.
+  await session.send("Two")
+  assert.deepEqual(await session.ends("Agent: Two"), [...all, "Alex: Two", "Agent: Two"])
+})
+
+test("an answer that waits for a place still comes, and a session shows a prompt before its agent reads it", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const { sandboxId } = await alex("GET", `/sessions/${remote}`)
+  const elsewhere = await startOf(alex, "In the browser", connection, { sandboxId })
+  await becomes(elsewhere, "idle")
+  const [{ id: host }] = await alex("GET", "/hosts")
+  const agents = (sandboxAgents: number | null) =>
+    alex("PATCH", `/hosts/${host}/machines/${machine}`, { shares: { ...swarm.shares, sandboxAgents } })
+  await agents(1)
+  try {
+    await startOf(alex, "First ... last", connection, { sandboxId })
+    const finish = await half()
+    await session.send("After the wait")
+    await until("the wait", async () => (await alex("GET", `/sessions/${remote}`)).waits)
+    // `/swarm` opens one from the browser like this.
+    await alex("POST", `/sessions/${elsewhere}/prompts`, { text: "Not read yet" })
+    const opened = await onMachine({ metadata: { swarm: { remote: elsewhere, machine } } })
+    assert.equal((await api("POST", `/rpc/oc-swarm/follow${inFolder()}`, { input: { session: opened.id } })).status, 200)
+    await until("the prompt", async () => (await opened.story()).includes("Alex: Not read yet"))
+    // Long enough that whoever gives up on it does.
+    await sleep(10_000)
+    finish()
+    const [mine, other] = [await session.ends("Agent: After the wait"), await opened.ends("Agent: Not read yet")]
+    assert.equal(mine.filter((line) => line === "Alex: After the wait").length, 1)
+    for (const text of ["In the browser", "Not read yet"])
+      assert.equal(other.filter((line) => line === `Alex: ${text}`).length, 1, other.join("\n"))
+    assert.equal(promptsIn(remote), 2)
+  } finally {
+    await agents(null)
+  }
+})
+
 test("Esc stops the remote agent, and closing OpenCode doesn't", async () => {
   const session = await onMachine()
   await session.send("Half ... rest")
@@ -894,12 +966,7 @@ test("what another agent of a plan wrote doesn't look like Alex's in a normal se
     { type: "text", id: "text_from_another", text: "Thanks" },
     { type: "ended" },
   ]
-  swarm.database(
-    `INSERT INTO session_entries (session_id, number, entry)
-     SELECT '${remote}', (SELECT max(number) FROM session_entries WHERE session_id = '${remote}') + n, entry
-     FROM jsonb_array_elements('${JSON.stringify(entries)}') WITH ORDINALITY AS new (entry, n);
-     UPDATE sessions SET active_at = now() WHERE id = '${remote}'`,
-  )
+  adds(remote, entries)
   const lines = await session.ends("Agent: Thanks")
   assert.equal(lines.at(-2), "Alex: From the agent for “Fix the parser”, not from you:\n\nUse 1f3a.")
 })

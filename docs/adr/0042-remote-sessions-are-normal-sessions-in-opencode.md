@@ -62,6 +62,19 @@ When a prompt wakes up a [sleeping sandbox](0045-unused-sandboxes-sleep.md), its
 programs that ended, because that reaches every client. Until then, only our part of the terminal can say that the sandbox
 is asleep. A plugin can't show that anywhere else without adding messages that nobody asked for.
 
+### Everything appears, whatever began it
+
+The plugin follows a remote session from the moment Alex opens it. Every three seconds, one request for the list of
+sessions says where something changed. A session of OpenCode only shows what an answer brings, so something has to
+begin one:
+
+- **A prompt from elsewhere** goes into the local session as a prompt, also while the agent hasn't read it yet.
+- **An agent that goes on by itself** gets a notice there, "The agent goes on", such as after a wait, a lost connection or
+  a command in the background. OpenCode then asks our own model for an answer. Nothing goes to the remote agent or to an
+  AI service, and no agent of this computer runs.
+
+Both have an ID that comes from what they stand for, so each is there once, also after a restart of OpenCode.
+
 A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
 takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
 there is one that it hasn't taken yet, it sends nothing.

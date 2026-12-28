@@ -79,10 +79,13 @@ export function sayWho(prompt: Pick<FromRemote, "id" | "text" | "message">) {
   return from === undefined ? text : `From the agent for “${inLine(from)}”, not from you:\n\n${visible(text)}`
 }
 
+/** The ID of a message in OpenCode, which is there only once. */
+export const messageId = (from: string) => `msg_${createHash("sha256").update(from).digest("hex").slice(0, 26)}`
+
 /** A prompt from a remote session, for the local one. The ID has it there once. */
 export const repeated = (local: string, { id, files, ...prompt }: FromRemote) => ({
   sessionID: local,
-  id: `msg_${createHash("sha256").update(`${local}/${id}`).digest("hex").slice(0, 26)}`,
+  id: messageId(`${local}/${id}`),
   text: sayWho({ id, ...prompt }),
   ...(files?.length && { files: files.map(({ name }) => instead(name)) }),
   metadata: { swarm: { entry: id } },
@@ -107,12 +110,6 @@ export async function entriesAfter(access: Access, remote: string, seen: number,
     over.abort()
   }
   return found
-}
-
-/** The one that the session began with, which never is a message from another agent. */
-export async function firstPrompt(access: Access, remote: string, left: AbortSignal) {
-  const found = (await entriesAfter(access, remote, 0, left)).find((entry) => entry.type === "prompt" && !entry.message)
-  return found?.type === "prompt" ? found : undefined
 }
 
 /** What the terminal's part of the plugin asks the one in OpenCode's server. */
@@ -155,6 +152,16 @@ export const State = Rpc.define({
         type: "object",
         properties: { session: { type: "string" }, model: { type: "string" } },
         required: ["session", "model"],
+        additionalProperties: false,
+      },
+      output: { type: "object", additionalProperties: false },
+    },
+    /** The person opened a remote session as this one, so it shows everything from now on. */
+    follow: {
+      input: {
+        type: "object",
+        properties: { session: { type: "string" } },
+        required: ["session"],
         additionalProperties: false,
       },
       output: { type: "object", additionalProperties: false },

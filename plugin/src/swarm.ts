@@ -17,7 +17,7 @@ import { type Dropped, onDrop } from "./drop.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
-import { agentOf, firstPrompt, folderOf, prepareFolder, PROVIDER, repeated, type Start, State } from "./native-session.ts"
+import { agentOf, folderOf, prepareFolder, PROVIDER, type Start, State } from "./native-session.ts"
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
 import { Ports } from "./ports.ts"
@@ -401,11 +401,17 @@ export class Swarm {
       const { session } = this.context.client
       await session.switchAgent({ sessionID: known.id, agent: agentOf(remote.machineName) })
       await session.switchModel({ sessionID: known.id, model: { providerID: PROVIDER, id: model } })
-      return this.goTo(known.id)
+      this.goTo(known.id)
+      return this.follow(known.id, remote.machineName)
     }
     const id = await this.createNative(remote.machineName, { remote: remote.id, ...(remote.machineId && { machine: remote.machineId }) }, model, titleOf(remote))
-    const first = await this.ask((access) => firstPrompt(access, remote.id, this.stopped.signal))
-    if (first) await this.context.client.session.prompt(repeated(id, first) as never)
+    await this.follow(id, remote.machineName)
+  }
+
+  /** Has everything appear here that happened in the remote session, and that still happens. */
+  private follow = async (session: string, machine: string) => {
+    const at = { location: { directory: folderOf(machine) } }
+    await this.patiently(this.inServer((state) => state.follow({ session }, at)))
   }
 
   private async createNative(machine: string, start: Start, model: string, title?: string) {
