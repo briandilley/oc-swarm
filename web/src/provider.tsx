@@ -5,6 +5,10 @@ import { request } from "./api"
 
 const AFTER_SIGN_IN = "after-sign-in"
 
+/** The path of a page here, or the first page. Anyone can write an address such as `https://swarm.example//evil.test/`,
+ * and by itself, its path `//evil.test/` is the address of another site. */
+const ownPath = (path: string) => (/^\/(?!\/)[^\\]*$/.test(path) ? path : "/")
+
 /** Sends this browser to the sign-in provider, which sends it back to one of our pages. */
 export async function leave(path: string) {
   const { address } = await request<{ address: string }>("POST", path, null)
@@ -16,7 +20,7 @@ export async function leave(path: string) {
 /** The same to sign in. The server always sends them to the first page then, so this one remembers where they were. */
 export async function leaveToSignIn(pathname: string) {
   if (pathname === "/sign-in") sessionStorage.removeItem(AFTER_SIGN_IN)
-  else sessionStorage.setItem(AFTER_SIGN_IN, pathname)
+  else sessionStorage.setItem(AFTER_SIGN_IN, ownPath(pathname))
   await leave("/sign-in/provider/start")
 }
 
@@ -27,7 +31,7 @@ export function useWantedPage() {
   useEffect(() => {
     const wanted = sessionStorage.getItem(AFTER_SIGN_IN)
     sessionStorage.removeItem(AFTER_SIGN_IN)
-    if (wanted && pathname === "/") navigate(wanted, { replace: true })
+    if (wanted && pathname === "/") navigate(ownPath(wanted), { replace: true })
   }, [])
 }
 
@@ -41,7 +45,7 @@ export function useReturned() {
     return { problem: sent.get("problem"), account: sent.get("account") }
   })
   useEffect(() => {
-    if (returned.problem || returned.account) navigate(pathname, { replace: true })
+    if (returned.problem || returned.account) navigate(ownPath(pathname), { replace: true })
   }, [])
   return { ...returned, forget: () => setReturned({ problem: null, account: null }) }
 }

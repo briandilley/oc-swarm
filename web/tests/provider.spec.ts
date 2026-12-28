@@ -251,6 +251,29 @@ test("people come back to the page that they had wanted", async ({ browser }) =>
   await phone.context().close()
 })
 
+test("an address that looks like another site leads to our first page", async ({ browser }) => {
+  const phone = await open(browser)
+  await phone.goto(`${swarm.url}//evil.test/?problem=canceled`)
+  await expect(phone.getByRole("alert")).toContainText("You didn't finish signing in at Authentik.")
+  await isAt(phone, "/")
+
+  await phone.goto(`${swarm.url}//evil.test/`)
+  await press(phone, "Sign in with Authentik")
+  await choose(phone, "riley.home")
+  await heading(phone, "Your machines")
+  await isAt(phone, "/")
+
+  // Also if it was remembered some other way. Browsers read the second one like the first.
+  for (const path of ["//evil.test/", "/\\evil.test/"]) {
+    await phone.evaluate((path) => sessionStorage.setItem("after-sign-in", path), path)
+    await phone.goto("/")
+    await heading(phone, "Your machines")
+    await isAt(phone, "/")
+    expect(await phone.evaluate(() => sessionStorage.getItem("after-sign-in"))).toBeNull()
+  }
+  await phone.context().close()
+})
+
 test("pages say what went wrong, and forget it", async ({ browser }) => {
   const phone = await open(browser)
   const alert = phone.getByRole("alert")
@@ -293,8 +316,11 @@ test("pages say what went wrong, and forget it", async ({ browser }) => {
 
 test("Riley confirms there, also if it doesn't say when it asked", async () => {
   later()
-  await riley.goto("/ways-to-sign-in")
+  // Anyone can write this address, but it doesn't make it so.
+  await riley.goto("/ways-to-sign-in?account=confirmed")
   await expect(riley.getByRole("region", { name: "Confirm that it's you" })).toBeVisible()
+  await isAt(riley, "/ways-to-sign-in")
+  await expect(riley.getByText("You confirmed that it's you.")).toHaveCount(0)
   await pictures(riley, "confirm")
   provider.askedAt = () => Date.now() / 1000 - 3600
   await press(riley, "Confirm with Authentik")

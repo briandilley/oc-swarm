@@ -158,7 +158,9 @@ nobody can write an address that has our page say something, and nobody sends an
 - The sign-in page starts at the provider only at the server's own address, because the cookie belongs
   to that. At any other, it says where to go.
 - Someone who wanted another page than the first one gets there after signing in. The browser's tab
-  remembers it. The server never sends anyone to an address from a request.
+  remembers it, but only a path of our own: `https://swarm.example//evil.test/` leads to the first page.
+  The server never sends anyone to an address from a request.
+- The page says "You confirmed that it's you" only if the server says so too.
 - After a problem with a sign-in link, the page can't know the link any more. It says to open the same
   one again, which still works.
 - The cookie for the way back can't be `Strict`, because the provider is another site. The tests go

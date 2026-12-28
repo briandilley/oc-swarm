@@ -32,6 +32,7 @@ export function WaysToSignIn({ username, status }: { username: string; status: S
                 {...returned}
                 provider={account?.provider ?? "the sign-in provider"}
                 others={password || working.length > 0}
+                confirmed={confirmed}
               />
               {!confirmed && (
                 <Confirm
@@ -137,13 +138,15 @@ export function WaysToSignIn({ username, status }: { username: string; status: S
 }
 
 /** What came of a visit to the sign-in provider. */
-function Returned({ problem, account, provider, others, forget }: ReturnType<typeof useReturned> & {
+function Returned({ problem, account, provider, others, confirmed, forget }: ReturnType<typeof useReturned> & {
   provider: string
   /** Whether they have another way to sign in. */
   others: boolean
+  /** Whether the server says so too. Anyone can write an address that does. */
+  confirmed: boolean
 }) {
   if (account === "found") return <Agree forget={forget} />
-  if (account === "confirmed")
+  if (account === "confirmed" && confirmed)
     return (
       <Alert color="green" role="status" withCloseButton closeButtonLabel="Close" onClose={forget}>
         You confirmed that it's you. You can change things here for ten minutes.
