@@ -3,7 +3,8 @@
 
 use std::{
     ffi::{CStr, CString},
-    fs,
+    fs::{self, File},
+    io::{self, Read},
     os::fd::{AsFd, OwnedFd},
     path::Path,
 };
@@ -15,7 +16,7 @@ use nix::{
     fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, openat, openat2, renameat},
     libc::{S_IWGRP, S_IWOTH},
     sys::stat::{Mode, fchmod, fstat, fstatat, mkdirat},
-    unistd::{Gid, Uid, UnlinkatFlags, fchown, fsync, unlinkat},
+    unistd::{Gid, Uid, UnlinkatFlags, fchown, fsync, symlinkat, unlinkat},
 };
 
 /// Opens a folder that has root's folders all the way up, so that nobody can put another one in its
@@ -75,6 +76,50 @@ pub fn open_for(folder: &OwnedFd, group: u32) -> nix::Result<()> {
     fchown(folder, None, Some(Gid::from_raw(group)))?;
     fchmod(folder, Mode::from_bits_truncate(0o710))?;
     fsync(folder)
+}
+
+/// Puts these files into the sandbox's folder for programs, where its account can only read and run
+/// them. Nothing may run in there.
+pub fn fill(
+    parent: &OwnedFd,
+    number: u32,
+    from: &mut impl Read,
+    files: impl Iterator<Item = ((&'static str, u32), u64)>,
+) -> Result<(), String> {
+    let problem = |error: Errno| format!("Can't write the sandbox's programs: {error}.");
+    let own = open(Some(parent), number.to_string().as_str()).map_err(problem)?;
+    let programs = open(Some(&own), c"programs").map_err(problem)?;
+    let group = Some(Gid::from_raw(number));
+    for ((name, mode), length) in files {
+        delete_file(&programs, name).map_err(problem)?;
+        let flags = OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_WRONLY | OFlag::O_CLOEXEC;
+        let file =
+            openat(&programs, name, flags, Mode::S_IRUSR | Mode::S_IWUSR).map_err(problem)?;
+        let mut file = File::from(file);
+        let written = io::copy(&mut from.take(length), &mut file);
+        let written =
+            written.map_err(|error| format!("Can't write the program {name}: {error}."))?;
+        if written != length {
+            return Err("The worker left before it had sent the sandbox's programs.".into());
+        }
+        fchown(&file, Some(Uid::from_raw(0)), group).map_err(problem)?;
+        fchmod(&file, Mode::from_bits_truncate(mode)).map_err(problem)?;
+    }
+    // `gh` in the sandbox is the helper too.
+    let bin = match open(Some(&programs), c"bin") {
+        Err(Errno::ENOENT) => make_folder(&programs, "bin", 0, number, 0o750),
+        opened => opened,
+    };
+    let bin = bin.map_err(problem)?;
+    delete_file(&bin, "gh").map_err(problem)?;
+    symlinkat("../helper", &bin, "gh").map_err(problem)
+}
+
+fn delete_file(within: &OwnedFd, name: &str) -> nix::Result<()> {
+    match unlinkat(within, name, UnlinkatFlags::NoRemoveDir) {
+        Err(Errno::ENOENT) => Ok(()),
+        result => result,
+    }
 }
 
 pub fn exists(within: &OwnedFd, name: &str) -> Result<bool, String> {

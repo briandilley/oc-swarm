@@ -1,4 +1,4 @@
-//! The real program with the real systemd, in a virtual machine.
+//! The real program with the real systemd, in a virtual machine: everything about sandboxes that run.
 //! `machine.pl` has the tests, and runs in there as root.
 #![cfg(target_os = "linux")]
 
@@ -22,7 +22,7 @@ systemctl --no-block poweroff
 
 #[test]
 #[ignore = "needs /dev/kvm"]
-fn works_with_systemd() {
+fn sandboxes_run_in_their_accounts() {
     let kvm = File::options().read(true).write(true).open("/dev/kvm");
     assert!(
         kvm.is_ok(),

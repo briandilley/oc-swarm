@@ -2,9 +2,9 @@
 //! environment and no shell.
 
 use std::{
-    os::unix::ffi::OsStrExt,
+    fs::File,
+    os::unix::{ffi::OsStrExt, net::UnixStream},
     path::Path,
-    process::{Command, Output, Stdio},
 };
 
 use nix::errno::Errno;
@@ -13,8 +13,10 @@ use crate::{
     folders, programs,
     ranges::Ranges,
     records::{NOBODYS_NUMBER, Records, Stage},
-    request::Id,
+    request::{Id, Size, Upload},
     settings::Settings,
+    tools::{explain, output, run},
+    unit,
 };
 
 const GETENT: &str = "/usr/bin/getent";
@@ -27,6 +29,8 @@ const USERMOD: &str = "/usr/sbin/usermod";
 /// In bytes. The helper's socket for logins is in there, and Linux has room for 107 bytes, but macOS
 /// only for 103.
 const LONGEST_HOME: usize = 103 - "/.swarm-logins/socket".len();
+/// What the worker brings along for a sandbox, in this order, and the rights of each.
+pub const FILES: [(&str, u32); 3] = [("helper", 0o750), ("rg", 0o750), ("gitconfig", 0o640)];
 /// Where `cron`, `at` and mail keep files of accounts. Depends on the computer.
 const SPOOLS: [&str; 6] = [
     "/var/spool/cron",
@@ -96,13 +100,74 @@ pub fn make(settings: &Settings, records: &Records, id: &Id) -> Result<(), Strin
     records.write(id, &record)
 }
 
+/// Starts a sandbox with the worker's connection. Returns the folder of its group in Linux, or nothing
+/// if it has ended already.
+pub fn start(
+    worker: &UnixStream,
+    settings: &Settings,
+    records: &Records,
+    id: &Id,
+    size: &Size,
+    lengths: [u64; FILES.len()],
+) -> Result<Option<File>, String> {
+    let _lock = records.lock(id)?;
+    let record = records.get(id)?;
+    let Some(record) = record.filter(|record| record.stage == Stage::Ready) else {
+        return Err("This sandbox doesn't exist, or it isn't complete.".into());
+    };
+    let number = record.number;
+    if Ranges::read()?.share(number) {
+        return Err(
+            "Somebody else's containers may use this sandbox's number by now, by /etc/subuid or \
+             /etc/subgid. Change their range, or delete the sandbox."
+                .into(),
+        );
+    }
+    let most = settings.most_accounts.max(records.all()?.len());
+    unit::check_room(most)?;
+    unit::wait_until_gone(number)?;
+    programs::stop(id, number)?;
+
+    let parent = folders::open_parent(&record.parent, false)?;
+    let mut upload = Upload::new(worker);
+    folders::fill(&parent, number, &mut upload, FILES.into_iter().zip(lengths))?;
+    // They would hold for the helper too.
+    let unlimited = worker.set_read_timeout(None);
+    unlimited.map_err(|error| format!("Can't pass on the connection: {error}."))?;
+    let started = unit::start(worker, number, &record.parent, size);
+    if started.is_err() {
+        // It could still begin in a moment, and nobody would watch it.
+        let _ = unit::stop(number);
+    }
+    started
+}
+
 /// Ends everything that runs in a sandbox, and keeps its files.
 pub fn stop(records: &Records, id: &Id) -> Result<(), String> {
     let _lock = records.lock(id)?;
     match records.get(id)? {
-        Some(record) => programs::stop(id, record.number),
+        Some(record) => end_everything(id, record.number),
         None => Ok(()),
     }
+}
+
+/// The same, for the process that waited for the end of this start of the sandbox.
+pub fn stop_after(records: &Records, id: &Id, group: &File) -> Result<(), String> {
+    let _lock = records.lock(id)?;
+    match records.get(id)? {
+        Some(record) if !unit::is_another(record.number, group) => {
+            end_everything(id, record.number)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// systemd first, so that it doesn't start anything any more. The signal then reaches whatever isn't in
+/// the unit, also if systemd has a problem.
+fn end_everything(id: &Id, number: u32) -> Result<(), String> {
+    let unit = unit::stop(number);
+    programs::stop(id, number)?;
+    unit
 }
 
 /// Deletes a sandbox's files and account. Goes on with what an earlier request didn't finish.
@@ -130,7 +195,7 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
 
     record.stage = Stage::Deleting;
     records.write(id, &record)?;
-    programs::stop(id, number)?;
+    end_everything(id, number)?;
     folders::remove(&parent, &number.to_string()).map_err(|error| match error {
         Errno::EXDEV | Errno::EBUSY => mounted(&folder.to_string()),
         error => format!("Can't delete {folder}: {error}."),
@@ -212,27 +277,6 @@ fn look_up(list: &str, key: &str) -> Result<Option<String>, String> {
         Some(2) => Ok(None),
         _ => Err(explain(GETENT, &done)),
     }
-}
-
-fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
-    let done = output(program, arguments)?;
-    if done.status.success() {
-        Ok(())
-    } else {
-        Err(explain(program, &done))
-    }
-}
-
-fn output(program: &str, arguments: &[&str]) -> Result<Output, String> {
-    let mut command = Command::new(program);
-    let command = command.args(arguments).env_clear().env("LC_ALL", "C");
-    let done = command.current_dir("/").stdin(Stdio::null()).output();
-    done.map_err(|error| format!("Can't run {program}: {error}."))
-}
-
-fn explain(program: &str, done: &Output) -> String {
-    let said = String::from_utf8_lossy(&done.stderr);
-    format!("{program} failed ({}): {}", done.status, said.trim())
 }
 
 /// Only takes files, and only those of this number.

@@ -3,6 +3,8 @@
 
 use std::{fs, io::ErrorKind, ops::Range, path::Path};
 
+use crate::records::NOBODYS_NUMBER;
+
 /// For users and for groups. Our accounts have the same number as both.
 const FILES: [&str; 2] = ["/etc/subuid", "/etc/subgid"];
 
@@ -38,6 +40,11 @@ impl Ranges {
             }
         }
         Ok(Self(all))
+    }
+
+    /// Whether somebody could reach a sandbox with this number, or would be ended with it.
+    pub fn share(&self, number: u32) -> bool {
+        self.cover(number) || self.cover(NOBODYS_NUMBER)
     }
 
     pub fn cover(&self, number: u32) -> bool {

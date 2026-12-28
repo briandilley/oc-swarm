@@ -5,7 +5,7 @@ make and delete accounts, and the worker doesn't have those rights. So it asks t
 small enough to read before you install it. **It isn't used yet.**
 
 systemd listens on a Unix socket and starts the program for each connection. It answers one request
-and ends.
+and ends. Only after `start`, it stays until the sandbox ends.
 
 ## What it can do
 
@@ -13,6 +13,7 @@ and ends.
 | --- | --- |
 | `list` | Says which sandboxes there are, whether they are complete, and whether somebody's containers may use their number by now |
 | `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
+| `start`, an ID, three limits, and the helper with two more files | Runs the worker's helper in the account. The connection is then the helper's input and output, and when it ends, so does everything in the sandbox |
 | `stop` and an ID | Ends everything that runs in its account, and keeps its files |
 | `delete` and an ID | Stops it, then deletes these folders with everything in them, the account and its group |
 
@@ -21,10 +22,16 @@ and ends.
 | Rule | Where |
 | --- | --- |
 | Only answers the worker. Linux says who is connected | `work` in `lib.rs` |
-| Takes nothing but these words and a sandbox's ID: no path, command, name or setting | `Request::parse` and `Id::parse` in `request.rs` |
-| Reads at most 64 bytes, for at most 5 seconds in total | `read_line` in `request.rs` |
+| Takes nothing but these words, a sandbox's ID and numbers: no path, command, name or setting. The files for `start` have fixed names | `Request::parse` and `Id::parse` in `request.rs` |
+| Reads a line of at most 128 bytes, for at most 5 seconds in total. The files for `start` have at most 64 MB, for 30 seconds | `read_line`, `Upload` and `MOST_UPLOAD` in `request.rs` |
 | Only follows settings that nobody but root can change | `Settings::read` in `settings.rs` |
-| Runs no shell, and only the six tools at the top of `accounts.rs`, with an empty environment | `output` in `accounts.rs` |
+| Runs no shell, and only the tools at the top of `accounts.rs` and `unit.rs`, with an empty environment | `command` in `tools.rs` |
+| Never runs what the worker sends as root, only as the sandbox's account, which can't change it | `fill` in `folders.rs`, and `start` in `unit.rs` |
+| Gives every sandbox the same settings for systemd: no more rights than its account, and little to see of the computer | `SETTINGS` in `unit.rs` |
+| Starts nothing unless the limits for all sandboxes really apply | `limits.rs` |
+| While a sandbox runs, only waits: with an empty environment, no open records or locks, and nothing read from the worker or the sandbox. It needs root only for the end, to stop the unit and send the signal | `become_waiting` and `wait` in `unit.rs` |
+| Leaves nothing running that nobody watches. If the waiting program is ended, systemd ends the sandbox | `BindsTo` in `unit.rs` |
+| Starts nothing unless there is room for requests such as `stop` besides all sandboxes | `check_room` in `unit.rs` |
 | Touches no account or folder without its own record of it | `delete` in `accounts.rs` |
 | Only gives out numbers from 70000 to 99998, never one twice, and none that something else has | `Records::add` in `records.rs`, and `make` in `accounts.rs` |
 | Leaves out numbers that somebody's containers may use, by `/etc/subuid` and `/etc/subgid`. Makes nothing if it can't read or understand these files | `Ranges` in `ranges.rs`, and `Records::add` in `records.rs` |
@@ -57,6 +64,15 @@ Each step is on disk before the next one begins, in `/var/lib/swarm-accounts`:
 
 So whatever is left has a record, and asking for `delete` again goes on with it. A test ends the
 program at each of its calls that change something.
+
+## If something is restarted
+
+| What | What happens to sandboxes that run |
+| --- | --- |
+| The worker | They end, because their connections do. Virtual machines do the same, containers go on |
+| `swarm-accounts.socket`, or systemd itself | They go on, and each still has its waiting program |
+| This program is replaced by a new version | They go on. The waiting programs stay the old version until their sandboxes end |
+| `systemctl stop 'swarm-accounts@*.service'` | They all end. Do this before you remove the program |
 
 ## Numbers for containers
 

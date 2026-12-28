@@ -10,7 +10,7 @@ workspace = true
 
 # It runs as root, so it has as few of these as possible.
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.32", default-features = false, features = ["dir", "fs", "signal", "socket", "user"] }
+nix = { version = "0.32", default-features = false, features = ["dir", "fs", "poll", "signal", "socket", "user"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

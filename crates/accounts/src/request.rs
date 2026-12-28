@@ -2,24 +2,41 @@
 
 use std::{
     fmt,
-    io::{ErrorKind, Read},
+    io::{self, ErrorKind, Read},
     os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
+
+use crate::accounts::FILES;
 
 /// Of the requests and answers. The worker says the same one.
 pub const VERSION: &str = "1";
 /// How long a connection may take to send its request, and to take the answer.
 pub const LONGEST: Duration = Duration::from_secs(5);
-/// The longest request has 45 bytes.
-const MOST_BYTES: usize = 64;
+/// The longest request has 104 bytes.
+const MOST_BYTES: usize = 128;
+/// Of a sandbox's programs together, and how long they may take.
+const MOST_UPLOAD: u64 = 64 << 20;
+const LONGEST_UPLOAD: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
     List,
     Make(Id),
+    /// The files come after the line, with these lengths.
+    Start(Id, Size, [u64; FILES.len()]),
     Stop(Id),
     Delete(Id),
+}
+
+/// What one sandbox may use. Never more than all of them together, see `limits`.
+#[derive(Debug, PartialEq)]
+pub struct Size {
+    /// In MB.
+    pub memory: u32,
+    pub processes: u32,
+    /// In percent of one processor.
+    pub processors: u32,
 }
 
 impl Request {
@@ -41,11 +58,34 @@ impl Request {
         match request {
             ["list"] => Ok(Self::List),
             ["make", id] => Ok(Self::Make(Id::parse(id)?)),
+            ["start", id, memory, processes, processors, lengths @ ..] => {
+                let size = Size {
+                    memory: number(memory)?,
+                    processes: number(processes)?,
+                    processors: number(processors)?,
+                };
+                let lengths: Result<Vec<u64>, _> = lengths
+                    .iter()
+                    .map(|&one| number(one).map(Into::into))
+                    .collect();
+                let lengths: [u64; FILES.len()] = lengths?.try_into().map_err(|_| NOT_ALLOWED)?;
+                if lengths.iter().sum::<u64>() > MOST_UPLOAD {
+                    return Err("The sandbox's programs are too large.".into());
+                }
+                Ok(Self::Start(Id::parse(id)?, size, lengths))
+            }
             ["stop", id] => Ok(Self::Stop(Id::parse(id)?)),
             ["delete", id] => Ok(Self::Delete(Id::parse(id)?)),
             _ => Err(NOT_ALLOWED.into()),
         }
     }
+}
+
+/// Only digits, and more than zero.
+fn number(text: &str) -> Result<u32, String> {
+    let is_plain = !text.starts_with('0') && text.bytes().all(|digit| digit.is_ascii_digit());
+    let number = text.parse().ok().filter(|_| is_plain);
+    number.ok_or_else(|| NOT_ALLOWED.into())
 }
 
 const NOT_ALLOWED: &str = "The program for accounts doesn't know this request.";
@@ -75,27 +115,56 @@ impl fmt::Display for Id {
     }
 }
 
+/// Reads what the worker sends, until a time that holds for all of it.
+pub struct Upload<'a> {
+    worker: &'a UnixStream,
+    late: Instant,
+}
+
+impl<'a> Upload<'a> {
+    pub fn new(worker: &'a UnixStream) -> Self {
+        Self::within(worker, LONGEST_UPLOAD)
+    }
+
+    fn within(worker: &'a UnixStream, longest: Duration) -> Self {
+        let late = Instant::now() + longest;
+        Self { worker, late }
+    }
+}
+
+impl Read for Upload<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let left = self.late.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(ErrorKind::TimedOut, "it took too long"));
+            }
+            self.worker.set_read_timeout(Some(left))?;
+            match self.worker.read(into) {
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                done => return done,
+            }
+        }
+    }
+}
+
 /// Takes one byte at a time, so that whatever follows the line stays in the connection.
-fn read_line(mut worker: &UnixStream, longest: Duration) -> Result<String, String> {
-    let late = Instant::now() + longest;
+fn read_line(worker: &UnixStream, longest: Duration) -> Result<String, String> {
+    let mut worker = Upload::within(worker, longest);
     let mut line = Vec::with_capacity(MOST_BYTES);
     loop {
-        let left = late.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("The request took too long.".into());
-        }
-        let limited = worker.set_read_timeout(Some(left));
-        limited.map_err(|error| format!("Can't read the request: {error}."))?;
         let mut byte = [0];
-        match worker.read(&mut byte) {
-            Ok(0) => return Err("The request isn't complete.".into()),
-            Ok(_) if byte == *b"\n" => break,
-            Ok(_) if line.len() == MOST_BYTES => return Err("The request is too long.".into()),
-            Ok(_) => line.extend(byte),
-            Err(error) => match error.kind() {
-                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted => {}
-                _ => return Err(format!("Can't read the request: {error}.")),
-            },
+        let read = worker.read(&mut byte);
+        let read = read.map_err(|error| match error.kind() {
+            ErrorKind::TimedOut => "The request took too long.".into(),
+            _ => format!("Can't read the request: {error}."),
+        })?;
+        match read {
+            0 => return Err("The request isn't complete.".into()),
+            _ if byte == *b"\n" => break,
+            _ if line.len() == MOST_BYTES => return Err("The request is too long.".into()),
+            _ => line.extend(byte),
         }
     }
     String::from_utf8(line).map_err(|_| NOT_ALLOWED.into())
@@ -115,6 +184,18 @@ mod tests {
         for (line, request) in [
             ("1 list".into(), Request::List),
             (format!("1 make {ID}"), Request::Make(id())),
+            (
+                format!("1 start {ID} 512 100 50 7 8 9"),
+                Request::Start(
+                    id(),
+                    Size {
+                        memory: 512,
+                        processes: 100,
+                        processors: 50,
+                    },
+                    [7, 8, 9],
+                ),
+            ),
             (format!("1 stop {ID}"), Request::Stop(id())),
             (format!("1 delete {ID}"), Request::Delete(id())),
         ] {
@@ -137,9 +218,29 @@ mod tests {
             &format!("1 make {ID} root"),
             &format!("1 delete {ID}/"),
             &format!("1 run {ID}"),
+            &format!("1 start {ID}"),
+            &format!("1 start {ID} 512 100 50"),
+            &format!("1 start {ID} 512 100 50 7 8"),
+            &format!("1 start {ID} 512 100 50 7 8 9 9"),
+            &format!("1 start {ID} 512 100 50 7 8 0"),
+            &format!("1 start {ID} 0 100 50 7 8 9"),
+            &format!("1 start {ID} 512 -1 50 7 8 9"),
+            &format!("1 start {ID} 512 100 +50 7 8 9"),
+            &format!("1 start {ID} 512 100 max 7 8 9"),
+            &format!("1 start {ID} 512 100 5000000000 7 8 9"),
+            &format!("1 start {ID} 512 100 50 7 8 67108864"),
+            "1 start ../../etc 512 100 50 7 8 9",
         ] {
             assert!(Request::parse(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn the_longest_request_fits() {
+        let (most, file) = (u32::MAX, MOST_UPLOAD / 3);
+        let line = format!("1 start {ID} {most} {most} {most} {file} {file} {file}");
+        assert_eq!(line.len(), 104);
+        assert!(Request::parse(&line).is_ok());
     }
 
     #[test]
@@ -173,10 +274,10 @@ mod tests {
         assert_eq!(read(b"1 list\nmore".into(), false), Ok("1 list".into()));
         assert_eq!(
             read(vec![b'x'; 1 << 16], false),
-            read(vec![b'x'; 65], false)
+            read(vec![b'x'; 129], false)
         );
         let problem = |sent: &[u8], ends| read(sent.into(), ends).unwrap_err();
-        assert_eq!(problem(&[b'x'; 65], false), "The request is too long.");
+        assert_eq!(problem(&[b'x'; 129], false), "The request is too long.");
         assert_eq!(problem(b"1 list", false), "The request took too long.");
         assert_eq!(problem(b"1 list", true), "The request isn't complete.");
         assert_eq!(problem(b"1 \xff\n", false), NOT_ALLOWED);

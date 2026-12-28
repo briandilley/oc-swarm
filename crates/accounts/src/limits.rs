@@ -14,8 +14,8 @@ use crate::settings::Limits;
 
 /// The word that starts this program as the check.
 pub const CHECK: &str = "limits";
-const SLICE: &str = "swarm-sandboxes.slice";
-const GROUPS: &str = "/sys/fs/cgroup";
+pub const SLICE: &str = "swarm-sandboxes.slice";
+pub const GROUPS: &str = "/sys/fs/cgroup";
 const MB: u64 = 1 << 20;
 
 /// Only makes sense for a program in a unit of the slice.
@@ -232,7 +232,8 @@ mod tests {
     fn our_files_fit_together() {
         let page = include_str!("../README.md");
         let settings = page.split("```").find(|part| part.contains("\nworker = "));
-        let limits = Settings::parse(settings.unwrap()).unwrap().all;
+        let settings = Settings::parse(settings.unwrap()).unwrap();
+        let limits = &settings.all;
         let slice = include_str!("../systemd/swarm-sandboxes.slice");
         for line in [
             format!("MemoryMax={}M", limits.memory),
@@ -242,5 +243,10 @@ mod tests {
         ] {
             assert!(slice.lines().any(|one| one == line), "{line}");
         }
+        let socket = include_str!("../systemd/swarm-accounts.socket");
+        let value = |key| socket.lines().find_map(|line| line.strip_prefix(key));
+        assert_eq!(value("SocketUser="), Some(&*settings.worker.to_string()));
+        let connections: usize = value("MaxConnections=").unwrap().parse().unwrap();
+        assert!(connections >= settings.most_accounts + crate::unit::SPARE);
     }
 }
