@@ -5,10 +5,13 @@
 //! passes through here is the link to OpenAI's page and that answer, which works once and only
 //! for the daemon. Neither they nor the hint at the account are saved or logged.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json;
 use time::OffsetDateTime;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
@@ -23,6 +26,8 @@ pub const DESTINATIONS: [&str; 2] = ["api.openai.com", "auth.openai.com"];
 
 const LONGEST_HINT: usize = 100;
 const LONGEST_LINK: usize = 4000;
+/// How long to wait until the daemon knows the models of a new account.
+const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 
 const OFFLINE: &str = "This machine is offline. Sign in once it is back.";
 const NOT_OPEN: &str = "This sign-in isn't open any more. Start signing in again.";
@@ -325,12 +330,29 @@ impl Plans {
         if same.is_some() {
             plans::forget(&self.pool, agent, id, true).await?;
         }
+        let id = same.as_ref().map_or(id, |(other, _)| *other);
+        // Otherwise the list could still say "Not signed in" to someone who was just told that
+        // agents can use it. If it takes longer, the login is there anyway.
+        if let Ok(shown) = timeout(MODELS_TIMEOUT, self.shows_login(id)).await {
+            shown?;
+        }
         Ok(Ok(Finished {
-            id: same.as_ref().map_or(id, |(other, _)| *other),
+            id,
             hint: told.hint.map(|hint| shorten(&hint, LONGEST_HINT)),
             same: same.map(|(_, name)| name),
             alike: told.alike.iter().filter_map(name).collect(),
         }))
+    }
+
+    /// Waits until the daemon has said that somebody is signed in to a plan, or it is gone.
+    async fn shows_login(&self, id: Uuid) -> sqlx::Result<()> {
+        loop {
+            let query = sqlx::query_scalar("SELECT signed_in FROM plans WHERE id = $1").bind(id);
+            if query.fetch_optional(&self.pool).await?.unwrap_or(true) {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Where the person themselves should make sure at OpenAI that they are signed out.

@@ -154,6 +154,11 @@ impl Place {
         let address = self.agree(&link, sub, json!({})).await;
         let finished = done(self.finish(person, &plan, &address).await).await;
         if finished["same"].is_null() {
+            // The person looks at the list right after they heard that it worked.
+            let all = person.json("/chatgpt-plans").await;
+            let mut all = all.as_array().unwrap().iter();
+            let shown = all.find(|one| one["id"] == *plan).unwrap();
+            assert_eq!(shown["signedIn"], true, "{shown}");
             self.plan(person, &plan, |plan| plan["usable"] == true)
                 .await;
         }
