@@ -153,11 +153,15 @@ function takesOurClaude(agent) {
   return false
 }
 
+export function copySource(folder) {
+  const isOurs = (path) => !/\/(node_modules|\.DS_Store)$/.test(path)
+  for (const part of SOURCE) cpSync(join(repository, part), join(folder, part), { recursive: true, filter: isOurs })
+}
+
 /** Our source with the lock file for this version. All that we have already stays as it is. */
 async function prepare(version, folder) {
   rmSync(folder, { recursive: true, force: true })
-  const isOurs = (path) => !/\/(node_modules|\.DS_Store)$/.test(path)
-  for (const part of SOURCE) cpSync(join(repository, part), join(folder, part), { recursive: true, filter: isOurs })
+  copySource(folder)
   const agent = join(folder, "agent")
   // As in an update: the version that we have becomes the one to go back to.
   for (const file of ["package.json", "package-lock.json"]) copyFileSync(join(agent, file), join(agent, "older", file))
