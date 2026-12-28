@@ -411,7 +411,8 @@ export class Swarm {
       let left = docker(containers)
       if (left.length) {
         const ids = left.map((one) => one.slice(0, one.indexOf(" ")))
-        docker(["rm", "-f", ...ids], ["is already in progress", "No such container"])
+        // The last one is a kill that Docker hasn't finished after ten seconds.
+        docker(["rm", "-f", ...ids], ["is already in progress", "No such container", "did not receive an exit event"])
       } else {
         // Most tests never make one.
         docker(["network", "rm", network], ["not found", "has active endpoints"])
