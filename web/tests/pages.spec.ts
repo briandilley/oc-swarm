@@ -1037,6 +1037,18 @@ test("Alex shares models of their own server", async () => {
   await expect(form).toBeHidden()
   await alex.screenshot({ path: "test-results/model-server.png", fullPage: true })
 
+  // One that the server doesn't list.
+  await press(alex, "Enter by hand")
+  await form.getByRole("textbox", { name: "Model" }).fill("mistral:7b")
+  await form.getByRole("textbox", { name: "Name" }).fill("Writer")
+  await form.getByRole("textbox", { name: "Context" }).fill("65536")
+  await expect(form.getByRole("switch", { name: "It can use tools" })).not.toBeChecked()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/model-by-hand.png" })
+  await choose(form, "Publish")
+  await expect(models.getByRole("row", { name: /Writer 65,536 tokens alex Published/ })).toBeVisible()
+  await expect(form).toBeHidden()
+
   await alex.getByRole("link", { name: "Coder" }).click()
   await heading(alex, "Coder")
   await alex.getByRole("combobox", { name: "Person or group" }).click()
