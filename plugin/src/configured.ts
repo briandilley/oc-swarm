@@ -92,13 +92,21 @@ export function playwright({ command, environment }: NonNullable<Configured["loc
   return { isolated: flags.includes("--isolated"), anywhere }
 }
 
-const SECRET = /key|token|secret|passw|auth|credential/i
+/** Not the author of a commit. */
+const SECRET = /key|token|secret|passw|passphr|(^|_)(pass|pat)(_|$)|auth(?!or(?!i))|credential|cookie/i
+/** The password in an address. */
+const IN_ADDRESS = /:\/\/[^/\s:@]*:([^/\s@]+)@/g
 /** Shorter ones would match by chance. */
 const SHORTEST_SECRET = 6
 
-/** Everything in the settings that nobody else may see, also if a tool returns it. */
-export function secretsOf({ command, environment }: NonNullable<Configured["local"]>) {
+/** Everything that nobody else may see, also if a tool returns it: all values in the settings,
+ * and what looks secret in the environment that MCP servers get from OpenCode. */
+export function secretsOf({ command, environment }: NonNullable<Configured["local"]>, inherited = process.env) {
   const all = Object.values(environment)
+  for (const [name, value = ""] of Object.entries(inherited)) {
+    if (SECRET.test(name)) all.push(value)
+    for (const [, password] of value.matchAll(IN_ADDRESS)) all.push(password!)
+  }
   for (const [index, one] of command.entries()) {
     const [name = "", ...value] = one.split("=")
     if (!SECRET.test(name)) continue

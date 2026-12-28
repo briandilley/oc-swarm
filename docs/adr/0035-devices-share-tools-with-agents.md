@@ -65,8 +65,12 @@ It reads their commands from OpenCode's settings, with the values that OpenCode 
   different later, it isn't shared until Alex chooses it again. So a project that has another MCP
   server with the same name doesn't get shared.
 - The settings often have secrets. They stay on the laptop. The server and agents only get the
-  name and the tools, and the plugin takes the secrets out of everything a tool returns. It finds them
-  by their text, so a tool that encodes one can still give it away.
+  name and the tools, and the plugin takes all values of the settings out of everything a tool returns.
+- A copy also gets the environment that OpenCode has, as OpenCode's own MCP servers do, because
+  many need something of it to start. Only variables of OpenCode itself are missing. That environment
+  often has keys and tokens of the shell. The plugin takes out the values whose names look like a
+  secret, such as `GITHUB_TOKEN`, and passwords in addresses. It can miss a secret with another name.
+- It finds secrets by their text, so a tool that encodes one can still give it away.
 - Each session has its own copy, which starts with its first call. It ends when it wasn't used for
   10 minutes, when a call is stopped, and with OpenCode. There are up to 4 on a device, and an unused
   one makes room for another. If OpenCode is killed, a copy ends because its input does. One that

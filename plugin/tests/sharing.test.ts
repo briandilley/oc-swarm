@@ -102,7 +102,7 @@ async function place(context: TestContext, limits = {}) {
   const id = randomUUID()
   const choice: Choice = {
     id, name: "tools", directory: folder, salt: "salt", mark: markOf(local, "salt"),
-    emptyProfile: false, tools: ["echo", "shot", "slow", "crash"].map(tool), account: accountOf(account),
+    emptyProfile: false, tools: ["echo", "shot", "slow", "crash", "shell"].map(tool), account: accountOf(account),
   }
   await sharing.add(choice)
   await until(() => shared.length)
@@ -140,6 +140,10 @@ test("each session has a copy of its own, which starts with the first call and e
 
   await until(() => pids.every((pid) => !isRunning(pid)))
   assert.match((await here.use("echo", { text: "d" })).text, / d"/)
+  // A copy has the environment of the shell, but agents don't get its secrets.
+  Object.assign(process.env, { SHELL_TOKEN: "token-of-the-shell", SHELL_NAME: "of-the-shell" })
+  assert.match((await here.use("shell", {}, { session: "three" })).text, /"\[secret\] of-the-shell"/)
+  assert.ok(!here.heard().includes("token-of-the-shell"))
   // Whatever happened, none of the settings left this computer.
   assert.ok(!here.heard().includes(SECRET) && !here.heard().includes(here.log) && !here.heard().includes(PROGRAM))
 })
@@ -305,10 +309,22 @@ test("secrets in the settings are taken out of everything", () => {
     command: ["npx", "thing", "--api-key", "key-in-command", "--token=token-in-command", "--port", "123456"],
     environment: { A: "one-secret", B: "one-secret-that-is-longer", C: "short" },
   }
-  const secrets = secretsOf(local)
+  const secrets = secretsOf(local, {})
   assert.deepEqual(new Set(secrets), new Set(["key-in-command", "token-in-command", "one-secret", "one-secret-that-is-longer"]))
   const value = { content: [{ text: "one-secret-that-is-longer, one-secret, key-in-command, short" }], "token-in-command": 5, none: null }
   assert.deepEqual(without(secrets, value), { content: [{ text: "[secret], [secret], [secret], short" }], "[secret]": 5, none: null })
+})
+
+test("secrets of the shell are taken out too, and nothing else of it", () => {
+  const secret = {
+    ANTHROPIC_API_KEY: "sk-ant-1", GITHUB_TOKEN: "ghp-22", GH_PAT: "pat-333", PGPASSWORD: "pg-4444", DB_PASS: "db-55555",
+    HTTP_AUTHORIZATION: "Bearer 6", AWS_SECRET_ACCESS_KEY: "aws-7777",
+  }
+  const harmless = { PATH: "/usr/bin", HOME: "/home/alex", GIT_AUTHOR_NAME: "Alex Doe", LANG: "en_US.UTF-8", COMPASS: "north-east" }
+  const local = { command: ["thing"], environment: {} }
+  const address = { DATABASE_URL: "postgres://alex:in-address@localhost:5432/shop", HOMEPAGE: "http://localhost:3000/a@b" }
+  const secrets = secretsOf(local, { ...secret, ...harmless, ...address })
+  assert.deepEqual(new Set(secrets), new Set([...Object.values(secret), "in-address"]))
 })
 
 test("results have only what agents can use, as far as it fits", () => {

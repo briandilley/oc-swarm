@@ -15,7 +15,7 @@ if (stubborn) {
   setInterval(() => log("goes on"), 200)
 }
 const about = existsSync(`${process.env.LOG}.changed`) ? "Does something else" : `Knows ${process.env.API_KEY}`
-const tools = ["echo", "shot", "slow", "crash"].map((name) => ({ name, description: about, inputSchema: { type: "object", properties: {} } }))
+const tools = ["echo", "shot", "slow", "crash", "shell"].map((name) => ({ name, description: about, inputSchema: { type: "object", properties: {} } }))
 
 // OpenCode itself doesn't accept this.
 if (process.argv.includes("--chatty")) console.log("This line isn't a message.")
@@ -35,6 +35,7 @@ createInterface({ input: process.stdin })
     log(`uses ${params.name}`)
     if (params.name === "echo") answer({ type: "text", text: `${process.pid} ${process.env.API_KEY} ${params.arguments.text}` })
     if (params.name === "shot") answer({ type: "text", text: "Half \ud83d" }, { type: "image", mimeType: "image/png", data: PIXEL })
+    if (params.name === "shell") answer({ type: "text", text: `${process.env.SHELL_TOKEN} ${process.env.SHELL_NAME}` })
     if (params.name === "crash") process.exit(1)
     if (params.name === "slow")
       setTimeout(() => {
