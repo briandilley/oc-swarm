@@ -6,6 +6,8 @@ mod boot;
 #[cfg(target_os = "linux")]
 mod browse;
 mod commands;
+#[cfg(target_os = "linux")]
+mod device;
 mod files;
 #[cfg(any(target_os = "linux", test))]
 mod kept;

@@ -4,12 +4,10 @@
 
 use std::{
     collections::HashMap,
-    fs,
+    fs::{self, File},
     future::{pending, poll_fn},
-    io::{self, ErrorKind},
-    mem,
+    io::{self, ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddrV4},
-    os::fd::AsRawFd,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll},
@@ -22,7 +20,7 @@ use rustix::net::{
 };
 use smoltcp::{
     iface::{Config, Interface, PollResult, SocketHandle, SocketSet},
-    phy::{self, ChecksumCapabilities, Device, DeviceCapabilities, Medium, TunTapInterface},
+    phy::{self, ChecksumCapabilities, Device, DeviceCapabilities, Medium},
     socket::tcp::{self, RecvError, State},
     time::Instant,
     wire::{
@@ -43,6 +41,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+use crate::device;
+
 const NAME: &str = "net0";
 /// Neither exists on any real network.
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -62,8 +62,8 @@ const GONE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Makes the network that programs see, and leads everything there that isn't for the
 /// virtual machine itself.
-pub fn create() -> io::Result<TunTapInterface> {
-    let device = TunTapInterface::new(NAME, Medium::Ip)?;
+pub fn create() -> io::Result<File> {
+    let device = device::open(NAME)?;
     // There is no way to the internet with IPv6, so programs shouldn't try.
     fs::write(format!("/proc/sys/net/ipv6/conf/{NAME}/disable_ipv6"), "1")?;
     let index = fs::read_to_string(format!("/sys/class/net/{NAME}/ifindex"))?;
@@ -72,11 +72,7 @@ pub fn create() -> io::Result<TunTapInterface> {
     add_address(index)?;
     add_route(index)?;
     fs::write("/etc/resolv.conf", format!("nameserver {NAME_SERVER}\n"))?;
-    // It still has the size from before.
-    let larger = TunTapInterface::from_fd(device.as_raw_fd(), Medium::Ip, LARGEST_PACKET)?;
-    // Now belongs to the other one.
-    mem::forget(device);
-    Ok(larger)
+    Ok(device)
 }
 
 /// Every connection, and who to tell when one changes.
@@ -102,16 +98,19 @@ impl Connections {
 type Pair = (SocketAddrV4, SocketAddrV4);
 
 /// Works for as long as the virtual machine does.
-pub async fn run(device: TunTapInterface, opener: Opener) -> io::Result<()> {
+pub async fn run(device: File, opener: Opener) -> io::Result<()> {
     #[expect(
         deprecated,
         reason = "the other way is unsafe, for files that close too early. This one never does"
     )]
-    let mut device = AsyncFd::new(device)?;
+    let device = AsyncFd::new(device)?;
+    // Kept for the next packet, because new memory for each one costs a lot of time.
+    let mut arrived = vec![0; LARGEST_PACKET];
+    let mut leaving = vec![0; LARGEST_PACKET];
     let now = Instant::now();
     let mut interface = Interface::new(
         Config::new(HardwareAddress::Ip),
-        &mut Taken(None, device.get_mut()),
+        &mut Taken(None, device.get_ref(), &mut leaving),
         now,
     );
     // Takes packets for every address.
@@ -139,11 +138,15 @@ pub async fn run(device: TunTapInterface, opener: Opener) -> io::Result<()> {
         let next = {
             let mut all = connections.lock();
             let now = Instant::now();
-            while taken < AT_ONCE
-                && let Some(packet) = first.take().or_else(|| receive(device.get_mut()))
-            {
+            while taken < AT_ONCE {
+                let length = match first.take() {
+                    None => receive(device.get_ref(), &mut arrived)?,
+                    length => length,
+                };
+                let Some(length) = length else { break };
+                let packet = &arrived[..length];
                 taken += 1;
-                match Arrived::read(&packet) {
+                match Arrived::read(packet) {
                     Some(Arrived::Datagram(pair, contents)) => flows.pass_on(pair, contents),
                     Some(Arrived::Connection { from, to, new }) => {
                         if new && let Some(handle) = all.add(from, to) {
@@ -156,13 +159,13 @@ pub async fn run(device: TunTapInterface, opener: Opener) -> io::Result<()> {
                             };
                             tokio::spawn(connect(connection, to, opener.clone()));
                         }
-                        let mut device = Taken(Some(packet), device.get_mut());
+                        let mut device = Taken(Some(packet), device.get_ref(), &mut leaving);
                         interface.poll_ingress_single(now, &mut device, &mut all.sockets);
                     }
                     None => {}
                 }
             }
-            let mut device = Taken(None, device.get_mut());
+            let mut device = Taken(None, device.get_ref(), &mut leaving);
             while interface.poll_egress(now, &mut device, &mut all.sockets) != PollResult::None {}
             all.clean_up();
             interface.poll_delay(now, &all.sockets)
@@ -178,64 +181,81 @@ pub async fn run(device: TunTapInterface, opener: Opener) -> io::Result<()> {
             }
         };
         tokio::select! {
-            ready = device.readable_mut() => {
+            ready = device.readable() => {
                 let mut ready = ready?;
-                first = receive(ready.get_inner_mut());
+                first = receive(ready.get_inner(), &mut arrived)?;
                 if first.is_none() {
                     // Doesn't forget a packet that has come since.
                     ready.clear_ready();
                 }
             }
-            Some(packet) = answered.recv() => send(device.get_mut(), &packet),
+            Some(packet) = answered.recv() => send(device.get_ref(), &packet),
             () = connections.changed.notified() => {}
             () = wait => {}
         }
     }
 }
 
-fn receive(device: &mut TunTapInterface) -> Option<Vec<u8>> {
-    let (packet, _) = device.receive(Instant::now())?;
-    Some(phy::RxToken::consume(packet, <[u8]>::to_vec))
-}
-
-fn send(device: &mut TunTapInterface, packet: &[u8]) {
-    if let Some(place) = device.transmit(Instant::now()) {
-        phy::TxToken::consume(place, packet.len(), |to| to.copy_from_slice(packet));
+/// Returns the length of the next packet, if there is one.
+fn receive(mut device: &File, packet: &mut [u8]) -> io::Result<Option<usize>> {
+    match device.read(packet) {
+        Ok(length) => Ok(Some(length)),
+        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
-/// Offers one packet that was already taken from a device, and sends with that device.
-struct Taken<'a>(Option<Vec<u8>>, &'a mut TunTapInterface);
+/// Packets may get lost, as on any network. If the device itself is broken, reading says so.
+fn send(mut device: &File, packet: &[u8]) {
+    let _ = device.write(packet);
+}
 
-struct Packet(Vec<u8>);
+/// Offers one packet that was already taken from a device, and sends with that device. Packets
+/// are put together in the memory that comes last.
+struct Taken<'a>(Option<&'a [u8]>, &'a File, &'a mut [u8]);
 
-impl phy::RxToken for Packet {
+struct Packet<'a>(&'a [u8]);
+
+impl phy::RxToken for Packet<'_> {
     fn consume<R, F: FnOnce(&[u8]) -> R>(self, read: F) -> R {
-        read(&self.0)
+        read(self.0)
     }
 }
 
-impl Device for Taken<'_> {
+struct Place<'a>(&'a File, &'a mut [u8]);
+
+impl phy::TxToken for Place<'_> {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, length: usize, write: F) -> R {
+        let packet = &mut self.1[..length];
+        let result = write(packet);
+        send(self.0, packet);
+        result
+    }
+}
+
+impl<'p> Device for Taken<'p> {
     type RxToken<'a>
-        = Packet
+        = Packet<'p>
     where
         Self: 'a;
     type TxToken<'a>
-        = <TunTapInterface as Device>::TxToken<'a>
+        = Place<'a>
     where
         Self: 'a;
 
-    fn receive(&mut self, now: Instant) -> Option<(Packet, Self::TxToken<'_>)> {
-        let packet = self.0.take()?;
-        Some((Packet(packet), self.1.transmit(now)?))
+    fn receive(&mut self, _: Instant) -> Option<(Packet<'p>, Place<'_>)> {
+        Some((Packet(self.0.take()?), Place(self.1, self.2)))
     }
 
-    fn transmit(&mut self, now: Instant) -> Option<Self::TxToken<'_>> {
-        self.1.transmit(now)
+    fn transmit(&mut self, _: Instant) -> Option<Place<'_>> {
+        Some(Place(self.1, self.2))
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
-        self.1.capabilities()
+        let mut capabilities = DeviceCapabilities::default();
+        capabilities.medium = Medium::Ip;
+        capabilities.max_transmission_unit = LARGEST_PACKET;
+        capabilities
     }
 }
 
