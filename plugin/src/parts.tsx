@@ -1,6 +1,7 @@
 // What our pages are made of.
 
 import type { BoxRenderable, MouseEvent, PasteEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { useKeyboard } from "@opentui/solid"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
@@ -12,6 +13,9 @@ import type { Tone } from "./state.ts"
 import type { Swarm } from "./swarm.ts"
 import { inLine, size } from "./text.ts"
 
+/** How long no key was pressed before one can decide something, in milliseconds. Someone who still
+ * types hasn't read it, so their keys were for something else. */
+const TOO_SOON = 500
 /** How long to wait at most while the server doesn't answer, in milliseconds. */
 const LONGEST_WAIT = 20_000
 
@@ -106,6 +110,26 @@ export function useClick(run: () => void) {
       pressed = false
     },
   }
+}
+
+/** Whether keys that decide something count by now. `ours` are those. */
+export function useQuiet(ours: RegExp, pause = () => false) {
+  const [ready, setReady] = createSignal(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const wait = () => {
+    clearTimeout(timer)
+    setReady(false)
+    timer = setTimeout(() => setReady(true), TOO_SOON)
+  }
+  wait()
+  useKeyboard(({ name, ctrl, meta }) => {
+    if (pause()) return
+    // Other letters mean that someone writes, and the next one may be one of ours.
+    const writes = (name.length === 1 || name === "space") && !ctrl && !meta && !ours.test(name)
+    if (!ready() || writes) wait()
+  })
+  onCleanup(() => clearTimeout(timer))
+  return { ready, wait }
 }
 
 /** Something to read to its end. It starts at the top, and always says when there is more

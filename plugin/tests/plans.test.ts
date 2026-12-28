@@ -181,7 +181,7 @@ test("a mistake in a plan says which agent it is about, and saves nothing", asyn
     [[task("")], /a title and a prompt/],
     [[task("Good"), task("Bad", { machine: "Elsewhere" })], /“Bad”: Choose the machine by its name: “Linux containers”/],
     [[task("Bad", { connection: "Theirs" })], /“Bad”: Choose the AI connection by its name: “Work”/],
-    [[task("Bad", { repository: "/home/alex/shop" })], /“Bad”: Its repository can't be used, because the address only works/],
+    [[task("Bad", { repository: "/home/alex/shop" })], /“Bad”: That repository can't be used, because its address only works/],
     [[task("Bad", { branch: "main" })], /“Bad”: A branch needs a repository/],
     [[task("Same"), task("same")], /another title/],
   ] as const)

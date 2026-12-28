@@ -166,6 +166,7 @@ export type PlanTask = {
   title: string
   /** The first prompt of its session. */
   brief: string
+  machineId: string | null
   machineName: string
   /** Missing if it gets a new one. */
   sandboxName: string | null
@@ -173,6 +174,9 @@ export type PlanTask = {
   git: boolean
   connectionName: string
   model: string
+  /** What the person chose instead, after that connection was gone. */
+  replacedBy: string | null
+  replacedModel: string | null
   repository: string | null
   branch: string | null
   /** MCP servers on the person's devices. */
@@ -186,8 +190,9 @@ export type PlanTask = {
 /** Work for several agents that the person approves as a whole. The server calls it a delegation. */
 export type Plan = {
   id: string
-  /** The local chat that proposed it. */
+  /** The local chat that proposed it, and what its computer called itself. */
   chat: string
+  device: string
   /** The one that runs or ran, or the newest. */
   version: number
   hours: number
@@ -436,8 +441,14 @@ export const stopSharing = (access: Access, window: string) =>
 export const proposePlan = (access: Access, body: NewPlan) =>
   ask<{ id: string; version: number }>(access, "POST", "/delegations", { body })
 export const plan = (access: Access, id: string) => ask<Plan>(access, "GET", planAt(id))
+export const plans = (access: Access) => ask<Plan[]>(access, "GET", "/delegations")
+/** Only for the person, who has read exactly this version. The server takes no other. */
+export const approvePlan = (access: Access, id: string, body: Pick<Plan, "version" | "hours" | "messages">) =>
+  ask<void>(access, "POST", `${planAt(id)}/approve`, { body })
 /** Stops all of its agents, or takes it back if nobody approved it yet. */
 export const endPlan = (access: Access, id: string, who?: Who) => ask<void>(access, "POST", `${planAt(id)}/end`, { body: who })
+/** What servers from before plans can't say themselves. */
+export const NO_PLANS = "The swarm's server doesn't have plans for several agents yet. Its administrator has to update it first."
 const planAt = (id: string) => `/delegations/${encodeURIComponent(id)}`
 
 /** Everything in a session after an entry, and then whatever happens. */

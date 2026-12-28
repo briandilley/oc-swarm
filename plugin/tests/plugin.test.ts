@@ -1566,8 +1566,8 @@ test("what is on its way when an agent stops or loses its AI connection has a tr
   await terminal.command("other-model")
   await terminal.shows("The connection was lost while you chose another AI connection.")
   cable.change()
-  // What Alex typed is back, and still nothing was sent without them.
-  await terminal.shows(/● Ready .* other-model .*Hello penguins enter send/)
+  // What Alex typed is back, and still nothing was sent without them. So the agent is still stopped.
+  await terminal.shows(/● Stopped .* other-model .*Hello penguins enter send/)
   assert.doesNotMatch(terminal.line(), /wasn't sent|Choose another one|Finding out/)
   const { aiConnectionId, model, waiting } = await look(session)
   assert.deepEqual([aiConnectionId, model, waiting], [spare, "other-model", []])
@@ -2721,6 +2721,11 @@ test("answers become plain text, and what an agent does stays exact", () => {
   assert.deepEqual(safe(asks), { type: "asks", name: "to⟨U+200B⟩ol", similar: ["rm⟨U+202E⟩ *"], reason: "x" })
   const file = { path: "a\u202eb", kind: "new", patch: "+a\x1b[2Jb\n+c" }
   assert.deepEqual(safe({ files: [file] }), { files: [{ path: "a⟨U+202E⟩b", kind: "new", patch: "+a⟨U+001B⟩[2Jb\n+c" }] })
+  // What someone approves in a plan never loses anything either.
+  assert.deepEqual(safe({ device: "a\x1b[2Jb", tasks: [{ title: "Fi\u200bx", brief: "One\nrm\x1b[8m \u202e" }] }), {
+    device: "ab",
+    tasks: [{ title: "Fi⟨U+200B⟩x", brief: "One\nrm⟨U+001B⟩[8m ⟨U+202E⟩" }],
+  })
   // Two names never become one.
   assert.deepEqual(safe({ input: { "a\u200b": 1, "a⟨U+200B⟩": 2 } }), {
     input: { "a⟨U+200B⟩": 1, "a⟨U+200B⟩ (another)": 2 },

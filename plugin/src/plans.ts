@@ -4,16 +4,17 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { load } from "./account.ts"
+import { modelFor, named, repositoryOf, words } from "./named.ts"
 import { all, ask, marked, nameOf, reach, SIGN_IN, stateOf } from "./remote.ts"
-import { localRepository, webAddress } from "./repository.ts"
+import { localRepository } from "./repository.ts"
 import {
   aiConnections,
   type Choice,
   endPlan,
   type Machine,
   machines,
-  models,
   type NewPlan,
+  NO_PLANS,
   type Plan,
   plan as planWith,
   type PlanTask,
@@ -31,7 +32,6 @@ const MOST_MESSAGES = 200
 /** How long one call may wait, in seconds, and how often it looks, in milliseconds. */
 const LONGEST_WAIT = 600
 const OFTEN = 2_000
-const MOST_LISTED = 30
 
 /** The chat that a tool was used in. */
 export type Around = {
@@ -46,7 +46,7 @@ export type Around = {
 type Input = Record<string, unknown>
 /** What the agent hears, and the sessions that its person approved with the plan. */
 type Told = { text: string; sessions?: string[] }
-type PlanTool = {
+export type PlanTool = {
   name: string
   description: string
   properties: Record<string, object>
@@ -63,7 +63,8 @@ export const PLAN_TOOLS: PlanTool[] = [
       "Proposes a plan for several remote agents that work side by side on the person's machines. This starts nothing: the " +
       "person reads the whole plan and approves or refuses it. Then the server starts exactly what it says. Each agent gets " +
       "only its own prompt, and can't see this chat or local files. Agents of a plan can't use tools that the person shares " +
-      "from their devices yet, so don't promise that. They can write short messages to each other. Use this when parts of the work can happen at the same time, and remote_start for one agent.",
+      "from their devices yet, so don't promise that. They can write short messages to each other. Use " +
+      "this when parts of the work can happen at the same time, and remote_start for one agent.",
     properties: {
       tasks: {
         type: "array",
@@ -166,44 +167,33 @@ async function propose(input: Input, { chat, folder, signal, idFor }: Around): P
   return { text: lines.join("\n") }
 }
 
-/** Finds what a task names. The server checks all of it again. */
-async function taskOf(one: Input, where: Machine[], connections: Choice[], known: Session[]) {
+/** Finds what a task names. The agent hears which one is wrong. */
+async function taskOf(one: Input, where: Machine[], connections: Choice[], known: Session[]): Promise<NewPlan["tasks"][number]> {
   const [title, brief] = [words(one.title), words(one.prompt)]
   if (!title || !brief) throw new Problem("Give each agent a title and a prompt.")
-  const wrong = (problem: string) => new Problem(`${nameOf(title)}: ${problem}`)
-  const machine = named(where, words(one.machine), "machine", wrong)
-  const [personal] = machine.personal
-  if (!one.own_sandbox && !personal)
-    throw wrong(`The person has no sandbox on ${nameOf(machine.name)} yet. Use own_sandbox, or have them set it up with /swarm-new.`)
-  const usable = connections.filter((connection) => !connection.machines || connection.machines.includes(machine.id))
-  const connection = named(usable, words(one.connection), "AI connection", wrong)
-  const model = words(one.model) || known.find(({ aiConnectionId }) => aiConnectionId === connection.id)?.model
-  if (!model) {
-    const names = (await reach((access) => models(access, connection.id))).map(({ id }) => id)
-    throw wrong(`Name a model. This AI connection has: ${names.slice(0, MOST_LISTED).map(inLine).join(", ") || "none that it lists"}.`)
+  try {
+    const machine = named(where, words(one.machine), ({ name }) => name, "machine", true)
+    const [personal] = machine.personal
+    if (!one.own_sandbox && !personal)
+      throw new Problem(`The person has no sandbox on ${nameOf(machine.name)} yet. Use own_sandbox, or have them set it up with /swarm-new.`)
+    const usable = connections.filter((connection) => !connection.machines || connection.machines.includes(machine.id))
+    const connection = named(usable, words(one.connection), ({ name }) => name, "AI connection", true)
+    const model = await modelFor(connection, words(one.model), known)
+    const repository = repositoryOf(one)
+    if (!repository && words(one.branch)) throw new Problem("A branch needs a repository.")
+    return {
+      title,
+      brief,
+      machineId: machine.id,
+      ...(!one.own_sandbox && personal && { sandboxId: personal.id }),
+      aiConnectionId: connection.id,
+      model,
+      ...repository,
+    }
+  } catch (error) {
+    if (!(error instanceof Problem)) throw error
+    throw new Problem(`${nameOf(title)}: ${error.message}`, error.status)
   }
-  const address = words(one.repository)
-  const repository = address ? webAddress(address) : undefined
-  if (repository && "problem" in repository) throw wrong(`Its repository can't be used, because the address ${repository.problem}.`)
-  if (!repository && words(one.branch)) throw wrong("A branch needs a repository.")
-  return {
-    title,
-    brief,
-    machineId: machine.id,
-    ...(!one.own_sandbox && personal && { sandboxId: personal.id }),
-    aiConnectionId: connection.id,
-    model,
-    ...(repository && { repository: repository.address, branch: words(one.branch) }),
-  }
-}
-
-/** The one with a name, or the only one. */
-function named<T extends { id: string; name: string }>(all: T[], name: string, what: string, wrong: (problem: string) => Problem): T {
-  const [only, ...more] = name ? all.filter((one) => one.name.toLowerCase() === name.toLowerCase()) : all
-  if (only && !more.length) return only
-  if (!all.length) throw wrong(`There is no ${what} that can be used. The person can add one on the swarm's web page.`)
-  const names = all.slice(0, MOST_LISTED).map((one) => nameOf(one.name)).join(", ")
-  throw wrong(`${more.length && name ? "Several have that name" : `Choose the ${what} by its name`}: ${names}.`)
 }
 
 /** What the agents won't see of the repository that the person works in, if they start from it. */
@@ -256,7 +246,7 @@ async function ofChat(id: string, chat: string): Promise<Plan> {
 /** Servers from before plans don't know the address. */
 const notThere = (error: unknown, isNew: boolean) =>
   isNew && error instanceof Problem && (error.status === 404 || error.status === 405)
-    ? new Problem("The swarm's server doesn't have plans for several agents yet. Its administrator has to update it first.", error.status)
+    ? new Problem(NO_PLANS, error.status)
     : error
 
 /** The page where the person reads it. */
@@ -302,7 +292,6 @@ function aboutTask({ title, machineName, state, problem, session }: PlanTask, in
   return `${name}: ${[now, visible(problem)].filter(Boolean).join(" ")}`
 }
 
-const words = (value: unknown) => (typeof value === "string" ? value.trim() : "")
 const count = (amount: number, what: string) => `${amount} ${what}${amount === 1 ? "" : "s"}`
 
 function whole(value: unknown, what: string) {

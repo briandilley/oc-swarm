@@ -7,6 +7,7 @@ import { Show } from "solid-js"
 import { ChangesPage } from "./changes.tsx"
 import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
+import { PlanPage } from "./plan.tsx"
 import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
 import { ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
@@ -35,6 +36,14 @@ export default Plugin.define({
         render: ({ data }) => (
           <Show when={data?.id} keyed>
             {(id: string) => <ChangesPage swarm={swarm} id={id} native={data?.from === "native"} />}
+          </Show>
+        ),
+      }),
+      router.register({
+        name: "plan",
+        render: ({ data }) => (
+          <Show when={data?.plan} keyed>
+            {(id: string) => <PlanPage swarm={swarm} id={id} />}
           </Show>
         ),
       }),
@@ -99,6 +108,15 @@ export default Plugin.define({
           slash: { name: "swarm-answer" },
           // The key belongs to others while nothing waits.
           run: (_input, event) => (event && !swarm.asking().length ? false : void swarm.answerNext()),
+        },
+        {
+          id: "oc-swarm.plans",
+          title: "Read a plan for several agents",
+          description: "Approve what your agent wants remote agents to do",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-plan" },
+          run: swarm.plans,
         },
         {
           id: "oc-swarm.share",

@@ -831,6 +831,17 @@ agent gets only the prompt, which says that a local agent wrote it. Questions of
 you alone. One chat can start 5 sessions, and have 3 at work at once. To forbid all of this, add a rule to
 `opencode.json`: `"permissions": [{ "action": "remote_sessions*", "resource": "*", "effect": "deny" }]`.
 
+For work that several agents can do side by side, ask for that: "have one agent fix the parser on the Linux machine, and
+another one test it on Windows". The local agent then proposes a plan, and nothing starts yet. Run `/swarm-plan` to read it, or
+open the link that the agent gives you, for example on your phone. You see what each agent is told, word for word, and where it works. Read
+it to the end, then press `a` to approve it or `r` to refuse it. If the plan changes, read it again. The server starts the agents by
+itself, also if you close the laptop right after. They can write to each other, up to the number of messages in the plan. They
+still ask you before they run commands. All of them stop after the hours in the plan, or once you or the local agent ends it. To
+approve other hours or another number of messages, use the web page.
+
+`/swarm-plan` also shows how a plan goes on. Press `o` to open the session of one agent and correct it, while the others
+go on, or `e` to end the plan. If you stop an agent yourself, no other agent can continue it.
+
 If someone in the swarm shares models with you, `/models` has them under "Shared local models", for
 your sessions on this computer. Choose one as you would any other. What you write then goes through the
 swarm to that model, and so do the files that the agent reads and the output of its commands. Whoever

@@ -1,0 +1,36 @@
+// What a local agent names when it wants a remote one to work: a machine, an AI connection, a model
+// and a repository. The server checks all of it again.
+
+import { nameOf, reach } from "./remote.ts"
+import { webAddress } from "./repository.ts"
+import { type Choice, models, Problem, type Session } from "./server.ts"
+import { inLine } from "./text.ts"
+
+const MOST_LISTED = 30
+
+export const words = (value: unknown) => (typeof value === "string" ? value.trim() : "")
+
+/** The one with a name, or the only one. Unless the agent may know all names, it hears none of them. */
+export function named<T>(all: T[], name: string, nameOfOne: (one: T) => string, what: string, listed: boolean): T {
+  const [only, ...more] = name ? all.filter((one) => nameOfOne(one).toLowerCase() === name.toLowerCase()) : all
+  if (only && !more.length) return only
+  if (!listed) throw new Problem(`Choose the ${what} by its exact name. remote_list has all names.`)
+  const names = all.slice(0, MOST_LISTED).map((one) => nameOf(nameOfOne(one))).join(", ")
+  if (!all.length) throw new Problem(`There is no ${what} that can be used. The person can add one on the swarm's web page.`)
+  throw new Problem(`${more.length && name ? "Several have that name" : `Choose the ${what} by its name`}: ${names}.`)
+}
+
+/** The model with this name, or the one that was used last with an AI connection. */
+export async function modelFor(connection: Choice, name: string, known: Session[]) {
+  const model = name || known.find(({ aiConnectionId }) => aiConnectionId === connection.id)?.model
+  if (model) return model
+  const names = (await reach((access) => models(access, connection.id))).map(({ id }) => id)
+  throw new Problem(`Name a model. This AI connection has: ${names.slice(0, MOST_LISTED).map(inLine).join(", ") || "none that it lists"}.`)
+}
+
+export function repositoryOf(input: Record<string, unknown>) {
+  if (!words(input.repository)) return
+  const read = webAddress(words(input.repository))
+  if ("problem" in read) throw new Problem(`That repository can't be used, because its address ${read.problem}.`)
+  return { repository: read.address, branch: words(input.branch) }
+}

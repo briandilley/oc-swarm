@@ -20,7 +20,16 @@ import { LocalAi } from "./local-ai.ts"
 import { Computer } from "./terminal.ts"
 
 const PATIENCE = 60_000
-const TOOLS = ["remote_list", "remote_read", "remote_send", "remote_start", "remote_stop"]
+const TOOLS = [
+  "remote_list",
+  "remote_plan",
+  "remote_plan_end",
+  "remote_plan_read",
+  "remote_read",
+  "remote_send",
+  "remote_start",
+  "remote_stop",
+]
 const MACHINE = "Linux containers"
 /** Two that would be the same folder if only their letters counted. */
 const ALIKE = ["dev.one", "dev-one"]
@@ -495,6 +504,97 @@ test("the terminal asks before a local agent uses remote sessions", async () => 
   await terminal.shows("Start sessions on “Linux containers” with your AI connection “Work”")
   await terminal.shows("This counts for the whole chat.")
   await terminal.capture("remote-permission")
+  await terminal.close()
+})
+
+test("a plan of a local agent starts once Alex has read and approved it in the terminal", async () => {
+  const before = (await sessions()).length
+  const local = await chat()
+  const task = (title: string, prompt: string, more: object = {}) => ({ ...START, title, prompt, ...more })
+  // Longer than the screen, with something at its end that Alex has to see.
+  const long = `${Array.from({ length: 60 }, (_, n) => `Step ${n + 1}`).join("\n")}\nThe end \u202e of it`
+  const { asked, returned } = await allowed(local, "remote_plan", { tasks: [task("Fix the parser", long), task("Test it", "Test")] })
+  assert.match(asked.action, /See the names of your machines/)
+  const id = idIn(returned)
+  assert.match(returned, /Nothing started yet\.[^]*\/swarm-plan/)
+
+  const terminal = await laptop.opencode()
+  await terminal.shows("ctrl+p commands")
+  await terminal.command("/swarm-plan")
+  await terminal.shows(/Plan for 2 agents ● Waits for you .* Version 1\./)
+  await terminal.shows(/Fix the parser Machine: Linux containers, Linux, Through the proxy .* What it should do: Step 1 /)
+  await terminal.shows(/↓ \d+ more lines below/)
+  await terminal.capture("plan")
+  // Neither Enter nor a yes before the end starts anything.
+  await sleep(600)
+  await terminal.enter()
+  await terminal.type("a")
+  await terminal.shows("Read it to the end first, then you can approve it.")
+  await terminal.end()
+  await terminal.shows(/Step 60 The end ⟨U\+202E⟩ of it .*Test it .*What it should do: Test If you approve this, the server starts these agents/)
+  await terminal.shows("This is the end")
+  await terminal.capture("plan-end")
+
+  // Another version is on the screen by itself, and has to be read too.
+  await used(local, "remote_plan", { plan: id, tasks: [task("Fix the parser", long), task("Test it", "Test twice")], hours: 1 })
+  await terminal.shows(/Version 2\. .*This plan was just changed\. Read it again/)
+  await sleep(3_600)
+  await terminal.type("a")
+  await terminal.shows("Read it to the end first, then you can approve it.")
+  assert.equal((await alex("GET", `/delegations/${id}`)).approvedAt, null)
+  assert.equal((await sessions()).length, before)
+  await terminal.end()
+  await terminal.shows(/Test twice .*After 1 hour, all of them stop/)
+  await terminal.shows("This is the end")
+  await terminal.type("a")
+  await terminal.shows(/● Running .*This plan runs until .*0 of 30 messages sent/)
+  assert.deepEqual((({ version, hours }) => [version, hours])(await alex("GET", `/delegations/${id}`)), [2, 1])
+
+  // The local agent goes on with exactly these, without another question.
+  const read = await used(local, "remote_plan_read", { plan: id, wait: 60 })
+  assert.match(read, /“Fix the parser” on “Linux containers”, session \S+: It is done/)
+  assert.match(read, /“Test it” on “Linux containers”, session \S+: It is done/)
+  const [, second] = (await alex("GET", `/delegations/${id}`)).tasks as { session: { id: string } }[]
+  assert.match(await used(local, "remote_read", { session: second!.session.id }), /Agent: Test twice/)
+  assert.match(await used(local, "remote_send", { session: second!.session.id, prompt: "More" }), /was sent/)
+  await terminal.shows(/1 of 30 messages sent.* ● \w+ Fix the parser ● \w+ Test it Fix the parser ●/)
+  await becomes(second!.session.id, "idle")
+  await terminal.capture("plan-runs")
+
+  // Alex corrects one of them in its session. That doesn't count as a message.
+  await terminal.type("o")
+  await terminal.shows("Open which agent?")
+  await terminal.command("Test it")
+  await terminal.shows(/Works? on this machine|Linux Containers · test-model/i)
+  await terminal.command("From Alex")
+  await until("the reply", async () => terminal.text().split("From Alex").length === 3)
+  assert.equal((await alex("GET", `/delegations/${id}`)).messagesSent, 1)
+
+  // It is the only one that isn't over, so it opens at once.
+  await terminal.command("/swarm-plan")
+  await terminal.shows("This plan runs until")
+  await terminal.type("e")
+  await terminal.shows("End this plan?")
+  await terminal.escape()
+  await terminal.hides("End this plan?")
+  assert.equal((await alex("GET", `/delegations/${id}`)).endedAt, null)
+  await terminal.type("e")
+  await terminal.shows("End this plan?")
+  await terminal.enter()
+  await terminal.shows("This plan has ended. You ended it.")
+  assert.match(await used(local, "remote_plan_read", { plan: id }), /It has ended\. The person ended it\./)
+  assert.match(await used(local, "remote_send", { session: second!.session.id, prompt: "Never" }), /The plan of this agent has ended|Only the person/)
+
+  // Refusing needs no reading, and starts nothing.
+  const refused = idIn(await used(local, "remote_plan", { tasks: [task("Never", "Never")] }))
+  await terminal.escape()
+  await terminal.command("/swarm-plan")
+  await terminal.shows(/Plan for 1 agent ● Waits for you/)
+  await sleep(600)
+  await terminal.type("r")
+  await terminal.shows(/● Refused .*You refused it, so nothing started\./)
+  assert.match(await used(local, "remote_plan_read", { plan: refused }), /The person refused it, so nothing started/)
+  assert.equal((await sessions()).length, before + 2)
   await terminal.close()
 })
 

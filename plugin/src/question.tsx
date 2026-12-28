@@ -1,16 +1,11 @@
-import { useKeyboard } from "@opentui/solid"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 
 import { type Answer, type Question, REFUSING, wanted } from "./conversation.ts"
 import { Answered } from "./items.tsx"
-import { Composer, Keys, Readable, reasonOf, useClick, useTone } from "./parts.tsx"
+import { Composer, Keys, Readable, reasonOf, useClick, useQuiet, useTone } from "./parts.tsx"
 import type { OpenSession } from "./server.ts"
 import { inLine } from "./text.ts"
-
-/** How long no key was pressed before one can answer, in milliseconds. Someone who still types
- * hasn't read the question, so their keys were for something else. */
-const TOO_SOON = 500
 
 /** Something the agent only does once the person allows it. Shows exactly what that is. It
  * only opens when they ask for it, so nothing they type elsewhere can answer. */
@@ -30,26 +25,10 @@ export function QuestionView(props: {
   const [refusing, setRefusing] = createSignal(false)
   const [sending, setSending] = createSignal(false)
   const [problem, setProblem] = createSignal<string>()
-  const [ready, setReady] = createSignal(false)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const waitForQuiet = () => {
-    clearTimeout(timer)
-    setReady(false)
-    timer = setTimeout(() => setReady(true), TOO_SOON)
-  }
-  waitForQuiet()
-  useKeyboard(({ name, ctrl, meta }) => {
-    // What they write as a reason goes there.
-    if (refusing()) return
-    // Other letters mean that someone writes, and the next one may be one of ours.
-    const writes = (name.length === 1 || name === "space") && !ctrl && !meta && !/^[asrn]$/.test(name)
-    if (!ready() || writes) waitForQuiet()
-  })
+  // What they write as a reason goes there.
+  const { ready, wait: waitForQuiet } = useQuiet(/^[asrn]$/, refusing)
   let left = false
-  onCleanup(() => {
-    left = true
-    clearTimeout(timer)
-  })
+  onCleanup(() => (left = true))
   // Nobody can allow something before all of it was on the screen.
   const [read, setRead] = createSignal(false)
   const seen = () => {

@@ -5,9 +5,10 @@ import type { Plugin } from "@opencode/plugin"
 import { createHash, randomUUID } from "node:crypto"
 
 import { careful } from "./careful.ts"
-import { all, about, ask, begin, connectionsFor, excerpt, look, marked, nameOf, type Place, places, reach, read, send, settled, stateOf } from "./remote.ts"
-import { webAddress } from "./repository.ts"
-import { aiConnections, arrived, models, Problem, type Session, stop } from "./server.ts"
+import { modelFor, named, repositoryOf, words } from "./named.ts"
+import { PLAN_TOOLS, type PlanTool } from "./plans.ts"
+import { all, about, ask, begin, connectionsFor, excerpt, look, marked, nameOf, places, reach, read, send, settled, stateOf } from "./remote.ts"
+import { aiConnections, arrived, Problem, type Session, stop } from "./server.ts"
 import { inLine, titleOf, visible } from "./text.ts"
 
 type Context = Plugin.Context
@@ -28,6 +29,7 @@ const LONGEST_WAIT = 600
 const DAY = 24 * 60 * 60_000
 const SENT = "sent/"
 const LIST = "list"
+const SEE_NAMES = "See the names of your machines, AI connections and remote sessions"
 
 /** So that people can tell these prompts from their own. */
 const FROM_AGENT = "Written by the agent in a local OpenCode chat:"
@@ -37,6 +39,8 @@ type Chat = {
   allowed: Set<string>
   /** The sessions that this chat started. */
   started: Set<string>
+  /** Those of its plans, which the person approved there. */
+  approved: Set<string>
   /** One after the other, so that two calls don't ask the same or pass a limit together. */
   last: Promise<unknown>
 }
@@ -124,12 +128,14 @@ export class Tools {
         ["session"],
         (input, context) => this.stop(input, context),
       )
+      for (const { name, description, properties, required, run } of PLAN_TOOLS)
+        add(name, description, properties, required, (input, context) => this.plan(run, input, context))
     }))
     void this.forgetOld().catch(() => {})
   }
 
   private async list(context: ToolContext) {
-    await this.allow(context, LIST, "See the names of your machines, AI connections and remote sessions")
+    await this.allow(context, LIST, SEE_NAMES)
     const [where, connections, known] = await Promise.all([places(), reach(aiConnections), all()])
     const lines = [
       "Machines:",
@@ -149,8 +155,8 @@ export class Tools {
     return this.inTurn(root, async (chat) => {
       // Names go to the AI service too, so they need the person's answer.
       const listed = chat.allowed.has(LIST)
-      const place = named(await places(), text(input.machine), ({ machine }) => machine.name, "machine", listed)
-      const connection = named(await connectionsFor(place.machine.id), text(input.connection), ({ name }) => name, "AI connection", listed)
+      const place = named(await places(), words(input.machine), ({ machine }) => machine.name, "machine", listed)
+      const connection = named(await connectionsFor(place.machine.id), words(input.connection), ({ name }) => name, "AI connection", listed)
       const repository = repositoryOf(input)
       const with_ = repository ? `, starting from ${inLine(repository.repository)}` : ""
       await this.allowNow(
@@ -160,11 +166,7 @@ export class Tools {
         `Start sessions on ${nameOf(place.machine.name)} with your AI connection ${nameOf(connection.name)}${with_}, and work with those`,
       )
       const known = await all()
-      const model = text(input.model) || known.find(({ aiConnectionId }) => aiConnectionId === connection.id)?.model
-      if (!model) {
-        const names = (await reach((access) => models(access, connection.id))).map(({ id }) => id)
-        throw new Problem(`Name a model. This AI connection has: ${names.slice(0, MOST_LISTED).map(inLine).join(", ") || "none that it lists"}.`)
-      }
+      const model = await modelFor(connection, words(input.model), known)
       const what = { machineId: place.machine.id, sandboxId: place.sandbox, aiConnectionId: connection.id, model, text: written(input), ...repository }
       const { id: promptId, again } = await this.idFor(root, context, what)
       const before = again ? await reach((access) => arrived(access, promptId)) : undefined
@@ -202,18 +204,34 @@ export class Tools {
 
   private async stop(input: Record<string, unknown>, context: ToolContext) {
     const [root, id] = await this.maySee(input, context)
-    if (!this.chat(root).started.has(id)) throw new Problem("Only the person can stop this session, because this chat didn't start it.")
+    const { started, approved } = this.chat(root)
+    if (!started.has(id) && !approved.has(id)) throw new Problem("Only the person can stop this session, because this chat didn't start it.")
     await ask((access) => stop(access, id, { byAgent: true }))
     return "The remote agent is stopping."
   }
 
-  /** Sessions of the person need an answer of their own. This chat's don't. */
-  private async maySee(input: Record<string, unknown>, context: ToolContext): Promise<[root: string, id: string]> {
-    const id = text(input.session)
+  /** Names of machines and AI connections are in every plan, so the agent has to be allowed to know them. */
+  private async plan(run: PlanTool["run"], input: Record<string, unknown>, context: ToolContext) {
+    await this.allow(context, LIST, SEE_NAMES)
     const root = await this.rootOf(context.sessionID)
-    const { started, allowed } = this.chat(root)
+    const { location } = await this.context.session.get({ sessionID: context.sessionID as never })
+    const { text, sessions = [] } = await run(input, {
+      chat: root,
+      folder: location.directory,
+      signal: context.signal,
+      idFor: async (what) => (await this.idFor(root, context, what)).id,
+    })
+    for (const id of sessions) this.chat(root).approved.add(id)
+    return text
+  }
+
+  /** Sessions of the person need an answer of their own. This chat's and those of its plans don't. */
+  private async maySee(input: Record<string, unknown>, context: ToolContext): Promise<[root: string, id: string]> {
+    const id = words(input.session)
+    const root = await this.rootOf(context.sessionID)
+    const { started, approved, allowed } = this.chat(root)
     // Without asking the server again, whose answer could get lost.
-    if (started.has(id) || allowed.has(id)) return [root, id]
+    if (started.has(id) || approved.has(id) || allowed.has(id)) return [root, id]
     // The same for one that doesn't exist and one that is someone else's.
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Problem("There is no such remote session. Use an id from remote_list.")
     const one = await look(id)
@@ -240,7 +258,7 @@ export class Tools {
 
   private chat(root: string): Chat {
     let chat = this.chats.get(root)
-    if (!chat) this.chats.set(root, (chat = { allowed: new Set(), started: new Set(), last: Promise.resolve() }))
+    if (!chat) this.chats.set(root, (chat = { allowed: new Set(), started: new Set(), approved: new Set(), last: Promise.resolve() }))
     return chat
   }
 
@@ -296,26 +314,8 @@ type Sent = { id: string; sessionID: string; messageID: string; call: string; at
 const MOST_LISTED = 30
 const SESSION = { type: "string", description: "The id of the remote session" }
 
-const text = (value: unknown) => (typeof value === "string" ? value.trim() : "")
 const written = (input: Record<string, unknown>) => {
-  const prompt = text(input.prompt)
+  const prompt = words(input.prompt)
   if (!prompt) throw new Problem("Write a prompt.")
   return `${FROM_AGENT}\n\n${prompt}`
-}
-
-function repositoryOf(input: Record<string, unknown>) {
-  if (!text(input.repository)) return
-  const read = webAddress(text(input.repository))
-  if ("problem" in read) throw new Problem(`That repository can't be used, because its address ${read.problem}.`)
-  return { repository: read.address, branch: text(input.branch) }
-}
-
-/** The one with a name, or the only one. */
-function named<T extends Place | { id: string; name: string }>(all: T[], name: string, nameOfOne: (one: T) => string, what: string, listed: boolean): T {
-  const [only, ...more] = name ? all.filter((one) => nameOfOne(one).toLowerCase() === name.toLowerCase()) : all
-  if (only && !more.length) return only
-  if (!listed) throw new Problem(`Choose the ${what} by its exact name. remote_list has all names.`)
-  const names = all.map((one) => nameOf(nameOfOne(one))).join(", ")
-  if (!all.length) throw new Problem(`There is no ${what} that can be used. The person can add one on the swarm's web page.`)
-  throw new Problem(`${more.length && name ? "Several have that name" : `Choose the ${what} by its name`}: ${names}.`)
 }

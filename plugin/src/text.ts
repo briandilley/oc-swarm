@@ -34,6 +34,8 @@ export function safe(value: unknown, exact = false): unknown {
   if (Array.isArray(value)) return value.map((one) => safe(one, exact))
   if (value === null || typeof value !== "object") return value
   const asks = "type" in value && value.type === "asks"
+  // What one agent of a plan would do, which the person approves.
+  exact ||= "brief" in value
   const parts = new Map<string, unknown>()
   for (const [name, part] of Object.entries(value)) {
     let shown = visible(name)

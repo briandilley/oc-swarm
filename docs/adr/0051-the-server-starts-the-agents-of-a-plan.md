@@ -104,4 +104,7 @@ refused them after the backup.
   program on that computer from leaving that out, so this limit is against agents that go on and on,
   and not against attacks.
 - A person can have ten plans that wait for approval, and a plan can have fifty versions.
-- OpenCode doesn't propose plans yet. The routes for that are there.
+- In OpenCode, the local agent proposes, reads and ends the plans of its own chat. No tool of it approves one. The
+  person does that on a page of the plugin with `/swarm-plan`, or on the web page. On both, the brief is there in full. In the
+  terminal they have to see its end first, and Enter does nothing, so that nobody approves by accident.
+- The local agent may read, stop and write to the agents of its plan without another question, because the person approved those.

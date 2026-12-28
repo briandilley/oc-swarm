@@ -19,6 +19,7 @@ import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { agentOf, firstPrompt, folderOf, prepareFolder, PROVIDER, repeated, type Start, State } from "./native-session.ts"
 import { checkPlace } from "./place.ts"
+import { choosePlan } from "./planned.ts"
 import { Ports } from "./ports.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
@@ -26,20 +27,26 @@ import {
   addConnection,
   aiConnections,
   answer,
+  approvePlan,
   arrived,
   type Asking,
   type Choice,
   connectionChoices,
   connectionsToExtend,
   create,
+  endPlan,
   type Machine,
   machines,
   modelOf,
   models,
   needsApproval,
+  NO_PLANS,
   type NewConnection,
   type NewSession,
   parseAddress,
+  type Plan,
+  plan,
+  plans,
   Problem,
   progress,
   prompt,
@@ -432,6 +439,41 @@ export class Swarm {
     this.setDraft({ ...place, connection, model, modelName, local, repository: repository.address ? repository : undefined })
     this.show("new")
   }
+
+  /** Shows a plan for several agents, which starts nothing before the person approves it there. */
+  plans = () =>
+    this.signedInFirst(async () => {
+      const all = await this.patiently(this.ask(plans)).catch((error) => {
+        throw error instanceof Problem && error.status === 404 ? new Problem(NO_PLANS, error.status) : error
+      })
+      const id = await choosePlan(this.context, all)
+      // Not as `id`, which is a session on all other pages.
+      if (id) this.show("plan", { plan: id })
+    })
+
+  /** Has the server start exactly this version. Only once the person has read it. */
+  approve = ({ id, version, hours, messages }: Plan) =>
+    this.once(
+      id,
+      async (access) => (await approvePlan(access, id, { version, hours, messages }), true),
+      async (access) => {
+        const now = await plan(access, id)
+        return (now.approvedAt !== null && now.version === version) || undefined
+      },
+      "The connection was lost before your approval arrived, so nothing started.",
+    )
+
+  endPlan = (id: string) =>
+    this.once(
+      id,
+      async (access) => (await endPlan(access, id), true),
+      async (access) => (await plan(access, id)).endedAt !== null || undefined,
+      "The connection was lost before that arrived, so nothing changed.",
+    )
+
+  /** Opens a remote session as `/swarm` does. */
+  openRemote = (remote: Session) =>
+    this.explain(async () => ((await this.problemHere()) ? this.openSession(remote.id) : this.openNative(remote)))
 
   /** Lets the person choose which of their MCP servers remote agents can use. */
   share = () =>
@@ -1408,7 +1450,7 @@ const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { 
 
 /** OpenCode looks after its own prompt. */
 const nowhere = () => {}
-const aboutMachine = ({ system, network }: Machine) =>
+export const aboutMachine = ({ system, network }: Machine) =>
   [SYSTEMS[system] ?? system, network && NETWORKS[network]].filter(Boolean).join(", ")
 
 /** Someone with more than one sandbox on a machine needs to tell them apart. */
