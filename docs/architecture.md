@@ -472,6 +472,12 @@ flowchart LR
 5. As soon as Riley signs out or loses the sandbox, the answer ends in the middle of whatever it
    shows. On signing out, the server also has the helper end the programs.
 
+Signing in to npm or `gh` uses such a terminal too, with the tool's own command instead of a shell. The
+server has a fixed list of these commands. To show whether a login still works, it runs a script
+in the sandbox (`logins.sh`) that asks the tool and prints a single word. Nothing that the tool says
+leaves the sandbox, and the script changes nothing there. "Can't be checked" is one of the answers,
+because someone would otherwise sign in again for nothing.
+
 ## How agents use tools on a device
 
 People can share MCP servers of their own computer, such as a browser, with their agents. The

@@ -20,6 +20,7 @@ use support::{
         set_access, set_up,
     },
     commands::Running,
+    git::make_image,
     home::{Home, id},
     terminals::{Page, end, show, size, start},
     worker::{FakeWorker, add_host, create_code},
@@ -687,4 +688,120 @@ async fn one_person_can_only_open_so_many() {
     drop(pages.pop());
     sleep(Duration::from_secs(1)).await;
     Page::open(&home.riley, &more, show("page")).await;
+}
+
+/// Stand-ins for npm and `gh`. They do what the files in `/tmp` say, and note what they are
+/// asked.
+const TOOLS: &str = r#"
+cat > /usr/local/bin/npm <<'END'
+#!/bin/sh
+echo "$PWD npm $*" >> /tmp/asked
+if [ "$1" = login ]; then
+  echo "Login at: https://www.npmjs.com/login?next=/login/cli/1"; read -r key
+  echo "$key" > /tmp/key; exit 0
+fi
+echo riley-at-npm; echo note > "$npm_config_cache/note"; cat /tmp/errors >&2; exit "$(cat /tmp/code)"
+END
+cat > /usr/local/bin/gh <<'END'
+#!/bin/sh
+echo "$PWD gh $*" >> /tmp/asked
+case "$PATH $*" in
+  /.swarm/bin:*) echo works; exit 0 ;;
+  *--help) cat /tmp/help; exit 0 ;;
+  *--no-refresh*) cat /tmp/word; exit 0 ;;
+esac
+cat /tmp/errors >&2; exit "$(cat /tmp/code)"
+END
+chmod +x /usr/local/bin/npm /usr/local/bin/gh"#;
+
+#[tokio::test]
+async fn riley_signs_in_to_tools_and_sees_whether_that_still_works() {
+    let home = Home::new().await;
+    make_image("tools", "swarm-test-tools").await;
+    home.use_image("swarm-test-tools").await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    let riley = &home.riley;
+    let [npm, gh] = ["npm", "gh"].map(|tool| format!("{sandbox}/logins/{tool}"));
+    assert_eq!(riley.json(&npm).await, "missing");
+    assert_eq!(riley.json(&gh).await, "missing");
+    home.inside(&sandbox, TOOLS).await;
+    let ours = home.inside(&sandbox, "command -v gh").await;
+    assert_eq!(ours, "/.swarm/bin/gh");
+
+    let says = async |code: u8, errors: &str| {
+        let script = format!("echo {code} > /tmp/code; echo '{errors}' > /tmp/errors");
+        home.inside(&sandbox, &script).await;
+    };
+    for (code, errors, login) in [
+        (0, "npm http fetch GET 200 https://a.test/-/whoami", "works"),
+        // It only read a name from its settings.
+        (0, "", "unknown"),
+        (1, "npm error code ENEEDAUTH", "none"),
+        (1, "npm error code E401", "ended"),
+        (1, "npm error code ENOTFOUND", "unknown"),
+    ] {
+        says(code, errors).await;
+        assert_eq!(riley.json(&npm).await, login, "{errors}");
+    }
+    // One that never renews anything by itself.
+    home.inside(&sandbox, "echo Display > /tmp/help").await;
+    for (code, errors, login) in [
+        (0, "", "works"),
+        (4, "please run: gh auth login", "none"),
+        (1, "gh: Bad credentials (HTTP 401)", "ended"),
+        (1, "error connecting to api.github.com", "unknown"),
+    ] {
+        says(code, errors).await;
+        assert_eq!(riley.json(&gh).await, login, "{errors}");
+    }
+    // One that renews logins, and may lose one if that is cut off.
+    let ask = "echo 'It is refreshed, unless --no-refresh' > /tmp/help; echo ended > /tmp/word";
+    home.inside(&sandbox, ask).await;
+    assert_eq!(riley.json(&gh).await, "ended");
+    home.inside(&sandbox, "echo riley-at-github > /tmp/word")
+        .await;
+    assert_eq!(riley.json(&gh).await, "unknown");
+    let cant = "echo 'It is refreshed' > /tmp/help; echo > /tmp/asked";
+    home.inside(&sandbox, cant).await;
+    assert_eq!(riley.json(&gh).await, "unknown");
+    let asked = home.inside(&sandbox, "cat /tmp/asked").await;
+    assert_eq!(asked, "/ gh auth status --help");
+    // The folders for the notes of the tools are gone again.
+    let left = home.inside(&sandbox, "ls -A /tmp | tr '\\n' ' '").await;
+    assert_eq!(left, "asked code errors help word");
+
+    // Starting again leads to the same terminal.
+    let size = json!({ "size": size() });
+    let mut id = Value::Null;
+    for _ in 0..2 {
+        id = done(riley.post(&npm, size.clone()).await).await["id"].clone();
+    }
+    start(riley, &sandbox, "").await;
+    let list = riley.json(&format!("{sandbox}/terminals")).await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!((&list[0]["id"], &list[0]["login"]), (&id, &json!("npm")));
+    assert_eq!(
+        (&list[0]["folder"], &list[1]["login"]),
+        (&json!("/"), &json!(null))
+    );
+    let terminal = format!("{sandbox}/terminals/{}", id.as_str().unwrap());
+    let mut page = Page::open(riley, &terminal, show("page")).await;
+    page.until(riley, "/login/cli/1").await;
+    page.type_in(riley, "done\r").await;
+    assert_eq!(page.end().await.unwrap()["exit"], 0);
+    assert_eq!(home.inside(&sandbox, "cat /tmp/key").await, "done");
+
+    // Nothing else can be started like that, and nobody else can ask.
+    let other = format!("{sandbox}/logins/sh");
+    refused(riley.get(&other).await, StatusCode::NOT_FOUND).await;
+    let answer = riley.post(&other, size.clone()).await;
+    refused(answer, StatusCode::NOT_FOUND).await;
+    for stranger in [&home.alex, &Browser::new(&home.server, "")] {
+        assert!(!stranger.get(&npm).await.status().is_success());
+        let answer = stranger.post(&npm, size.clone()).await;
+        assert!(!answer.status().is_success());
+    }
+    done(riley.patch(&sandbox, json!({ "running": false })).await).await;
+    refused(riley.get(&npm).await, StatusCode::CONFLICT).await;
 }

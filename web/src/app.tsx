@@ -43,6 +43,7 @@ import { ConnectDevice } from "./pages/device"
 import { FilesPage } from "./pages/files"
 import { GitConnections } from "./pages/git"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
+import { LoginPage } from "./pages/logins"
 import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { ChatgptPrivacy } from "./pages/privacy"
@@ -88,6 +89,7 @@ export function App() {
         <Route path="/sandboxes/:id" element={<SandboxPage />} />
         <Route path="/sandboxes/:id/files" element={<FilesPage />} />
         <Route path="/sandboxes/:id/terminals" element={<TerminalsPage />} />
+        <Route path="/sandboxes/:id/logins/:tool" element={<LoginPage />} />
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/sessions/new" element={<NewSession />} />
         <Route path="/sessions/:id" element={<SessionPage />} />

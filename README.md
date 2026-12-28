@@ -381,6 +381,9 @@ later. You get a sandbox on each that stays, and only do that once. The page the
 done and what is left on each machine, such as signing in to your Claude plan. You can leave it
 and come back, also on your phone.
 
+It also shows whether your npm and `gh` logins in the sandbox still work, and lets you sign in there.
+If it can't tell, it says so, and the login may still work. For any other tool, open a terminal.
+
 All your sessions on the machine can work in the sandbox, each in a folder of its own with its own
 copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session.
 
@@ -531,8 +534,9 @@ On a machine that uses the proxy, `gh` also needs `api.github.com` among the app
 machines have it, and so do older ones whose list nobody changed. If yours doesn't, `gh` and the
 sandbox's page say so.
 
-Pull requests in other people's projects don't work with the connection. Run `gh auth login` in
-the sandbox for those. When you disconnect, the login ends at GitHub too, and the page shows where
+Pull requests in other people's projects don't work with the connection. Sign in to `gh` for those,
+under **Set up your machines**. That login reaches everything that your account does. If you let `gh`
+set up `git` too, `git` in that sandbox uses it instead of the connection. When you disconnect, the login ends at GitHub too, and the page shows where
 to delete the app.
 
 ## Connect OpenCode

@@ -1,8 +1,30 @@
 import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 
 import { expect, type Locator, type Page, test } from "@playwright/test"
 
 import { Swarm } from "./swarm"
+
+const TOOLS_IMAGE = new URL("../../crates/server/tests/support/tools.Dockerfile", import.meta.url)
+/** Stand-ins for the tools that people sign in to in their sandboxes. */
+const TOOLS = `cat > /usr/local/bin/npm <<'END'
+#!/bin/sh
+if [ "$1" = whoami ]; then
+  if [ -f /tmp/signed-in ]; then echo "npm http fetch GET 200 https://a.test/-/whoami" >&2; exit 0; fi
+  echo "npm error code ENEEDAUTH" >&2; exit 1
+fi
+printf 'Login at:\\nhttps://www.npmjs.com/login?next=/login/cli/1\\nPress ENTER to open in the browser...'
+read -r key; touch /tmp/signed-in
+END
+cat > /usr/local/bin/gh <<'END'
+#!/bin/sh
+case "$*" in
+  *--help) ;;
+  api*) exit 1 ;;
+  *) echo "Press Enter to open https://github.example/login/device"; read -r key; exit 1 ;;
+esac
+END
+chmod +x /usr/local/bin/npm /usr/local/bin/gh`
 
 /** Nothing listens there, so this can't be downloaded. Other runs may use the same Docker. */
 const MISSING = `localhost:1/build-box-${crypto.randomUUID()}:1`
@@ -53,8 +75,9 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await add(away, "Garage")
     await swarm.joinHost(host, (await send("POST", `/hosts/${host}/code`)).code)
     await expect.poll(async () => (await send("GET", `/hosts/${host}`)).online).toBe(true)
+    execFileSync("docker", ["build", "-q", "-t", "swarm-test-tools", "-"], { input: readFileSync(TOOLS_IMAGE) })
     await send("PATCH", `/hosts/${host}/machines/${linux}`, {
-      sandboxes: await swarm.sandboxes("alpine:3.20"),
+      sandboxes: await swarm.sandboxes("swarm-test-tools"),
       network: { network: "proxy" },
     })
     await send("PATCH", `/hosts/${host}/machines/${box}`, {
@@ -156,6 +179,59 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await expect(riley.getByRole("link", { name: "Back to Set up your machines" })).toHaveCount(0)
     await riley.goto("/set-up")
 
+    // Other tools keep their logins in the sandbox itself, and say whether those work.
+    await expect(containers).toContainText("This sandbox's image doesn't have npm.")
+    await expect(containers.getByRole("link", { name: /^Sign in to (npm|gh)/ })).toHaveCount(0)
+    const inside: { id: string; machineId: string }[] = await send("GET", "/sandboxes")
+    const place = inside.find((one) => one.machineId === linux)!.id
+    const answer = await riley.request.post(`/api/sandboxes/${place}/commands`, { data: { command: TOOLS }, headers: { "sec-fetch-site": "same-origin" } })
+    expect(await answer.text()).toContain('"exit":0')
+    await riley.reload()
+    await expect(containers).toContainText("only sign in again if gh says that you have to. You probably don't need this")
+    await picture("set-up-tools")
+    await tabTo(containers.getByRole("link", { name: "Sign in to npm on Linux containers" }))
+    await riley.keyboard.press("Enter")
+    await expect(riley.getByText("npm keeps the login in this sandbox.")).toBeVisible()
+    await riley.getByRole("button", { name: "Sign in to npm" }).click()
+    const terminal = riley.getByRole("region", { name: "Terminal", exact: true })
+    await expect(terminal).toContainText("Press ENTER")
+    // It goes on without the page, which finds it again.
+    await riley.reload()
+    await expect(terminal).toContainText("Press ENTER")
+    await riley.getByRole("button", { name: "Open the link" }).click()
+    await expect(dialog).toContainText("https://www.npmjs.com/login?next=/login/cli/1")
+    await expect(dialog.getByRole("alert")).toHaveCount(0)
+    await picture("set-up-npm")
+    await riley.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await terminal.click()
+    await riley.keyboard.press("Enter")
+    await riley.getByRole("link", { name: "Back to Set up your machines" }).click({ timeout: 30_000 })
+    await expect(containers.getByRole("link", { name: "Sign in to npm on Linux containers" })).toHaveCount(0)
+    await expect(containers.getByText("Signed in", { exact: true })).toHaveCount(2)
+    await phone.goto(`/sandboxes/${place}/logins/gh?from=set-up`)
+    await expect(phone.getByText("instead of the GitHub connection")).toBeVisible()
+    await expect(phone.getByText("so you probably don't need this")).toBeVisible()
+    await phone.screenshot({ path: "test-results/phone-set-up-gh-before.png", fullPage: true })
+    await phone.getByRole("button", { name: "Sign in to gh" }).click()
+    await phone.getByRole("button", { name: "Open the link" }).click({ timeout: 20_000 })
+    await expect(phone.getByRole("alert")).toContainText("This address isn't at github.com.")
+    await phone.keyboard.press("Escape")
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    await phone.screenshot({ path: "test-results/phone-set-up-gh.png", fullPage: true })
+    await phone.getByRole("button", { name: "Cancel" }).click()
+    await expect(phone).toHaveURL(/\/set-up$/)
+    expect(await send("GET", `/sandboxes/${place}/terminals`)).toEqual([])
+    // An address can't start anything else.
+    await phone.goto(`/sandboxes/${place}/logins/sh`)
+    await expect(phone.getByText("Sign in to")).toHaveCount(0)
+    await buildBox.getByRole("link", { name: "Open a terminal on Build box" }).click()
+    await expect(terminal).toContainText("$", { timeout: 20_000 })
+    await riley.goto("/set-up")
+    const idle = inside.find((one) => one.machineId === box)!.id
+    await send("PATCH", `/sandboxes/${idle}`, { running: false })
+    await expect(buildBox).toContainText("Unknown, because the sandbox isn't running.", { timeout: 30_000 })
+
     // The login stays while another machine needs it.
     await buildBox.getByRole("button", { name: "Remove Build box" }).click()
     await expect(dialog).toContainText("No session works in it.", { timeout: 30_000 })
@@ -163,7 +239,8 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await dialog.getByRole("button", { name: "Remove", exact: true }).click()
     await expect(choice("Build box")).toBeEnabled({ timeout: 10_000 })
     await expect(choice("Build box")).not.toBeChecked()
-    await expect(containers.getByText("Signed in", { exact: true })).toBeVisible()
+    // For Claude and npm.
+    await expect(containers.getByText("Signed in", { exact: true })).toHaveCount(2)
     await tabTo(containers.getByRole("button", { name: "Remove Linux containers" }))
     await riley.keyboard.press("Enter")
     await expect(dialog).toContainText("No session works in it.", { timeout: 30_000 })

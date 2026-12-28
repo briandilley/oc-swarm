@@ -6,6 +6,7 @@ import { type ClaudePlan, client, type GitConnection, type Machine, request, typ
 import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
 import { PlanState } from "./ai"
 import { GitSwitch, settingUp } from "./git"
+import { OtherSignIns } from "./logins"
 import { GoesAway, RunButton, SandboxState } from "./sandboxes"
 
 /** Where people get their machines ready, once for each. Everything they see here comes from the
@@ -195,6 +196,7 @@ function Card({ machine, machines, sandbox, plans, git }: CardProps) {
           </Claude>
         ))
       )}
+      {sandbox && <OtherSignIns sandbox={sandbox} machine={machine} git={git} />}
     </Section>
   )
 }

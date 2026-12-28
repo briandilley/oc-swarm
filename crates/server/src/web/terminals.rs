@@ -1,4 +1,4 @@
-//! Terminals in a person's own sandboxes. Browsers only need ordinary requests for them, because
+//! Terminals in a person's own sandboxes, and signing in to tools there. Browsers only need ordinary requests for them, because
 //! Safari refuses WebSockets where someone accepted the server's certificate in a warning.
 
 use axum::{
@@ -24,6 +24,8 @@ use super::{
 use crate::{
     identity::SignedIn,
     lasting::Lasting,
+    logins::{Login, Tool},
+    sandboxes::Sandboxes,
     terminals::{Shown, Terminals, Typed},
 };
 
@@ -36,6 +38,7 @@ pub fn router() -> Router<App> {
         .route("/sandboxes/{id}/terminals/{terminal}/end", post(end))
         .route("/sandboxes/{id}/terminals/{terminal}/show", post(show))
         .route("/terminal-input/{view}", post(input))
+        .route("/sandboxes/{id}/logins/{tool}", get(login).post(sign_in))
 }
 
 #[derive(Serialize)]
@@ -45,6 +48,8 @@ struct Terminal {
     number: u32,
     folder: String,
     idle_seconds: u64,
+    /// The tool that its person signs in to there.
+    login: Option<Tool>,
 }
 
 async fn list(
@@ -56,6 +61,7 @@ async fn list(
         return Err(Problem::conflict("The sandbox isn't answering."));
     };
     let describe = |one: swarm_protocol::v1::Terminal| Terminal {
+        login: Tool::of_terminal(&one.id),
         id: one.id,
         number: one.number,
         folder: one.folder,
@@ -93,6 +99,31 @@ async fn start(
     let size = new.size.into();
     let id = terminals.start(&by, sandbox, new.folder, size).await??;
     Ok(Json(json!({ "id": id })))
+}
+
+async fn login(
+    State(sandboxes): State<Sandboxes>,
+    by: SignedIn,
+    Ids((sandbox, tool)): Ids<(Uuid, Tool)>,
+) -> Result<Json<Login>, Problem> {
+    Ok(Json(sandboxes.login(&by, sandbox, tool).await??))
+}
+
+#[derive(Deserialize)]
+struct SignIn {
+    size: Size,
+}
+
+/// Answers as if it started, if it already runs.
+async fn sign_in(
+    State(terminals): State<Terminals>,
+    by: SignedIn,
+    Ids((sandbox, tool)): Ids<(Uuid, Tool)>,
+    Body(SignIn { size }): Body<SignIn>,
+) -> Result<Json<Value>, Problem> {
+    let started = terminals.sign_in(&by, sandbox, tool, size.into()).await?;
+    started?;
+    Ok(Json(json!({ "id": tool.terminal() })))
 }
 
 #[derive(Deserialize)]

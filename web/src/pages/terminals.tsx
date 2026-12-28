@@ -26,7 +26,7 @@ import { confirm, Loaded, Page } from "../parts"
 import type { TerminalScreen } from "../screen"
 import { asKeys, Connection, type State, withoutControls } from "../terminal"
 
-type Terminal = { id: string; number: number; folder: string; idleSeconds: number }
+type Terminal = { id: string; number: number; folder: string; idleSeconds: number; login: string | null }
 
 /** Where a session's own terminals start, if it shares its sandbox with others. */
 export const terminalsPath = (sandbox: string, folder?: string) =>
@@ -62,7 +62,7 @@ function Terminals({ sandbox }: { sandbox: Sandbox }) {
   useEffect(() => {
     if (!all.data || opened.current) return
     opened.current = true
-    const fitting = all.data.filter((one) => !folder || one.folder.endsWith(`/${folder}`))
+    const fitting = all.data.filter((one) => !one.login && (!folder || one.folder.endsWith(`/${folder}`)))
     const last = fitting.sort((a, b) => a.idleSeconds - b.idleSeconds)[0]
     if (last) choose(last.id)
     else start.mutate()
@@ -102,9 +102,9 @@ function Terminals({ sandbox }: { sandbox: Sandbox }) {
       {all.error && !chosen && <Alert color="yellow">{all.error.message}</Alert>}
       <Tabs value={chosen} onChange={choose}>
         <Tabs.List aria-label="Terminals">
-          {all.data?.map(({ id, number, folder }) => (
+          {all.data?.map(({ id, number, folder, login }) => (
             <Tabs.Tab key={id} value={id} title={folder}>
-              Terminal {number}
+              {login ? `Sign-in to ${login}` : `Terminal ${number}`}
             </Tabs.Tab>
           ))}
         </Tabs.List>
@@ -132,6 +132,13 @@ function Terminals({ sandbox }: { sandbox: Sandbox }) {
       {!chosen && all.data?.length === 0 && !start.isPending && opened.current && <Text c="dimmed">No terminal is open.</Text>}
     </Page>
   )
+}
+
+/** Looks at the site itself, because the rest of an address can say anything. */
+export function isAt(address: string, sites: readonly string[]) {
+  if (!URL.canParse(address)) return false
+  const { protocol, hostname } = new URL(address)
+  return protocol === "https:" && sites.some((site) => hostname === site || hostname.endsWith(`.${site}`))
 }
 
 /** What a dialog asks or shows about the terminal. */

@@ -30,11 +30,14 @@ use crate::{
     commands::LOST_HOST,
     identity::SignedIn,
     lasting::Lasting,
+    logins::Tool,
     sandboxes::{Denied, Sandboxes},
 };
 
 /// For each person, with the pages they forgot in other tabs.
 const MOST_VIEWS: usize = 16;
+/// How long people have to come back to signing in with a tool.
+const SIGN_IN_WAITS_SECONDS: u32 = 15 * 60;
 /// The helper reads what is typed at once, so its host is gone or stuck after this long.
 const LONGEST_WRITE: Duration = Duration::from_secs(10);
 
@@ -114,6 +117,27 @@ impl Terminals {
         };
         let started = self.ask(by, sandbox, Request::StartTerminal(start)).await?;
         Ok(started.map(|_| id))
+    }
+
+    /// Lets a tool sign its person in, unless it already does.
+    pub async fn sign_in(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        tool: Tool,
+        size: TerminalSize,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let start = StartTerminal {
+            id: tool.terminal().to_string(),
+            // Not where people work, so that settings of a project don't count.
+            folder: "/".into(),
+            size: Some(size),
+            sign_in: by.id.to_string(),
+            command: tool.sign_in(),
+            forgotten_after_seconds: SIGN_IN_WAITS_SECONDS,
+        };
+        let started = self.ask(by, sandbox, Request::StartTerminal(start)).await?;
+        Ok(started.map(|_| ()))
     }
 
     /// Ends a terminal with everything that was started there. Returns false if it did nothing,

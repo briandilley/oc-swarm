@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { type ClaudePlan, type Machine, request, useApi, useChange } from "../api"
 import { confirm, Empty, Loaded, Page } from "../parts"
 import { BeforeSigningIn, machinesOf, SignOutOfClaude } from "./ai"
-import { Shown } from "./terminals"
+import { isAt, Shown } from "./terminals"
 
 /** Where the person came from, and goes back to. In the address, so that a reload keeps it. */
 function useWayBack() {
@@ -156,7 +156,7 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
           key={shown}
           path={path}
           author="Claude Code"
-          warning={(address) => (isAnthropic(address) ? undefined : ELSEWHERE)}
+          warning={(address) => (isAt(address, SITES) ? undefined : ELSEWHERE)}
           link="Open the link"
           box="Code from Claude"
           height="max(200px, 36dvh)"
@@ -273,10 +273,3 @@ function Checking({ children }: { children: ReactNode }) {
 
 const SITES = ["claude.ai", "claude.com", "anthropic.com"]
 const ELSEWHERE = "This address isn't at claude.ai, claude.com or anthropic.com. Don't sign in there or enter anything."
-
-/** Looks at the site itself, because the rest of an address can say anything. */
-function isAnthropic(address: string) {
-  if (!URL.canParse(address)) return false
-  const { protocol, hostname } = new URL(address)
-  return protocol === "https:" && SITES.some((site) => hostname === site || hostname.endsWith(`.${site}`))
-}
