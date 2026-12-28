@@ -1,0 +1,7 @@
+# Added by ./start if the server makes its own certificate. Each port shows one program that runs
+# in a sandbox. Browsers have to find them under the numbers that the server knows.
+services:
+  server:
+    environment:
+      SWARM_PREVIEW_PORTS: ${SWARM_PREVIEW_PORTS}
+    ports: ["${SWARM_PUBLISH:-127.0.0.1}:${SWARM_PREVIEW_RANGE}:${SWARM_PREVIEW_RANGE}"]

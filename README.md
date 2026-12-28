@@ -74,6 +74,7 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_OPEN_TO=computer` | Only this computer can open the server, at `http://localhost:8080` |
 | `SWARM_OPEN_TO=network` | Opens it to the network even if the computer has a public address |
 | `SWARM_PORT=9000` | Uses another port |
+| `SWARM_PREVIEW_PORT=30000` | The first of eight more ports, which show programs that run in sandboxes. Usually 28080 to 28087 |
 | `SWARM_TIME_ZONE=Europe/Berlin` | When a day begins for usage. `./deploy/start` adds this computer's time zone the first time |
 | `SWARM_URL=https://swarm.example` | The address people use, if you have a domain of your own |
 | `SWARM_TLS_CERT=/path/to/cert.pem` | Your own certificate for that domain, with all certificates it needs |

@@ -108,6 +108,23 @@ else
     url=https://$(echo "$all" | head -n 1):$port
   fi
   local=https://127.0.0.1:$port
+
+  # Eight more ports, which show programs that run in sandboxes.
+  first=$(setting SWARM_PREVIEW_PORT)
+  first=${first:-28080}
+  case $first in
+    *[!0-9]* | ??????*) fail "Set SWARM_PREVIEW_PORT to a number up to 65528." ;;
+  esac
+  last=$((first + 7))
+  [ "$first" -ge 1024 ] && [ "$last" -le 65535 ] ||
+    fail "Set SWARM_PREVIEW_PORT to a number from 1024 to 65528."
+  if [ "$port" -ge "$first" ] && [ "$port" -le "$last" ]; then
+    fail "Port $port is among the eight for previews. Set SWARM_PREVIEW_PORT or SWARM_PORT to another."
+  fi
+  SWARM_PREVIEW_PORTS=$(seq -s , "$first" "$last" | sed 's/,$//')
+  SWARM_PREVIEW_RANGE=$first-$last
+  export SWARM_PREVIEW_PORTS SWARM_PREVIEW_RANGE
+  files="$files -f previews.yaml"
 fi
 SWARM_PUBLISH=127.0.0.1
 [ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0

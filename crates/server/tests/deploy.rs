@@ -186,6 +186,27 @@ fn days_begin_in_the_time_zone_of_the_computer() {
 }
 
 #[test]
+fn eight_more_ports_show_previews() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    for open_to in ["network", "computer"] {
+        let started = home.start(&[("SWARM_OPEN_TO", open_to)]);
+        started.has("SWARM_PREVIEW_RANGE", "28080-28087");
+        let all = "28080,28081,28082,28083,28084,28085,28086,28087";
+        started.has("SWARM_PREVIEW_PORTS", all);
+    }
+    let compose = fs::read_to_string(home.path("compose")).unwrap();
+    assert!(compose.contains("-f previews.yaml"));
+    let started = home.start(&[("SWARM_PREVIEW_PORT", "30000")]);
+    started.has("SWARM_PREVIEW_RANGE", "30000-30007");
+    for wrong in ["80", "65529", "no", "8080x", "999999999999"] {
+        let started = home.start(&[("SWARM_PREVIEW_PORT", wrong)]);
+        assert!(!started.worked && started.text.contains("SWARM_PREVIEW_PORT"));
+    }
+    let started = home.start(&[("SWARM_PORT", "28083")]);
+    assert!(!started.worked && started.text.contains("Port 28083"));
+}
+
+#[test]
 fn an_own_address_or_certificate_stays_as_it_is() {
     let home = Computer::with(&[("eth0", "192.168.1.20")]);
     let url = ("SWARM_URL", "https://swarm.example");
@@ -193,6 +214,8 @@ fn an_own_address_or_certificate_stays_as_it_is() {
     proxied.has("SWARM_PUBLISH", "127.0.0.1");
     proxied.has("SWARM_URL", "https://swarm.example");
     assert!(!proxied.settings.contains("CERTIFICATE_NAMES"));
+    // Previews need an address of their own there, which nobody can choose yet.
+    assert!(!proxied.settings.contains("PREVIEW"));
     // That would be plain HTTP.
     let open = home.start(&[url, ("SWARM_OPEN_TO", "network")]);
     assert!(!open.worked && open.text.contains("proxy"));
@@ -207,7 +230,7 @@ fn an_own_address_or_certificate_stays_as_it_is() {
     own.has("SWARM_URL", "https://swarm.example");
     assert!(!own.settings.contains("CERTIFICATE_NAMES"));
     let compose = fs::read_to_string(home.path("compose")).unwrap();
-    assert!(compose.contains("-f own-certificate.yaml"));
+    assert!(compose.contains("-f own-certificate.yaml") && !compose.contains("previews"));
     let copy = home.path("deploy/secrets/tls-key");
     assert_eq!(fs::read_to_string(copy).unwrap(), "key");
     assert!(!home.start(&[certificate, key]).worked);
