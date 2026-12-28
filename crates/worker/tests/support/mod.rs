@@ -470,9 +470,11 @@ impl Backend for Elsewhere {
             home,
             programs,
         } = Self::all(&sandbox.id);
-        // Without the usual ones, so that nothing can use them by mistake.
+        // Docker says that it runs shortly before its first program does, whose file has to be there
+        // until then. Without the usual folders, so that nothing can use them by mistake.
         let script = format!(
-            "mkdir -p {workspace} {home} && chown 1000:1000 {workspace} {home} &&
+            "until [ \"$(readlink /proc/1/exe)\" = /.swarm/helper ]; do sleep 0.01; done;
+            mkdir -p {workspace} {home} && chown 1000:1000 {workspace} {home} &&
             mv /.swarm {programs} && ln -sf {programs}/helper {programs}/bin/gh &&
             rm -r /workspace /home/agent"
         );
