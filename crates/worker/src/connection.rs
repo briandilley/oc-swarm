@@ -19,7 +19,7 @@ use rustls::{
 };
 use swarm_protocol::{
     HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, LARGEST_FROM_SERVER,
-    PROTOCOL_VERSION, WORKER_PATH, fingerprint, proof,
+    PROTOCOL_VERSION, WORKER_PATH, boot_id, fingerprint, proof,
     streams::{self, End, Tunnel},
     v1::{
         Authorized, Backend, Backends, Challenge, Heartbeat, OpenSandbox, Opened, Rejected,
@@ -146,6 +146,7 @@ pub async fn open(
         locked,
         earlier_host_ids: state.settings.earlier_host_ids.clone(),
         backends: backends.borrow().clone(),
+        boot_id: boot_id(),
     };
     let asked_at = Moment::now();
     connection.send(worker_message::Body::Hello(hello)).await?;

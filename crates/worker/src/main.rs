@@ -491,6 +491,7 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             normal_network_warning: normal.warning.unwrap_or_default(),
             proxy_only_images: state.proxy_only_images,
             device_problem: state.device_problem.unwrap_or_default(),
+            most: None,
         });
     }
     all.sort_by(|a, b| a.label.cmp(&b.label));

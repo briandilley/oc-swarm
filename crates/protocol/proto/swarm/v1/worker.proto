@@ -53,6 +53,9 @@ message WorkerHello {
   repeated string earlier_host_ids = 8;
   // Empty while joining.
   repeated Backend backends = 9;
+  // Linux makes a new one at each start of the computer. If the server has the same, they surely
+  // share a computer. Empty on other systems, and from older workers.
+  string boot_id = 10;
 }
 
 // A way of making sandboxes that this worker has.
@@ -83,6 +86,9 @@ message Backend {
   // Why programs in some of its sandboxes can only use the proxy right now, although they should
   // be able to connect without it. In words that tell an administrator what to do.
   string device_problem = 13;
+  // What all its sandboxes may take together on this host, whatever the server allows. Missing if it
+  // has no limits of its own, or can't know them now. Storage and running ones are never in here.
+  Limits most = 14;
 }
 
 enum NetworkKind {

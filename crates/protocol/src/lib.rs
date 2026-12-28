@@ -16,7 +16,7 @@ use std::net::Ipv4Addr;
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
 /// one number says what all of them know. Which worker a daemon needs at least is in
 /// `agent/label.mjs`, and doesn't rise with this.
-pub const PROTOCOL_VERSION: u32 = 44;
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// Workers from this version on are let in, so that hosts can be updated after their server.
 ///
@@ -31,6 +31,10 @@ pub const OLDEST_WORKER: u32 = 27;
 
 /// Where workers connect.
 pub const WORKER_PATH: &str = "/worker";
+
+/// The name of the backend whose sandboxes run in accounts directly on the host. Nothing runs there
+/// before an administrator has turned it on for that host.
+pub const ACCOUNTS: &str = "accounts";
 
 /// The largest message that is accepted from most places.
 pub const LARGEST_MESSAGE: usize = 1024 * 1024;
@@ -136,6 +140,13 @@ pub const WORKSPACE: (&str, &str) = ("SWARM_WORKSPACE", "/workspace");
 
 /// Where agent daemons listen, inside their own containers only.
 pub const AGENT_PORT: u16 = 4096;
+
+/// What a host and a server on one computer have in common until that starts again. Containers have
+/// it too, but virtual machines don't. Empty if there is none.
+pub fn boot_id() -> String {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    id.trim().to_owned()
+}
 
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/swarm.v1.rs"));
