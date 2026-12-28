@@ -185,6 +185,11 @@ export class Usage {
         cost: used.cost ?? 0,
         unfinished: used.unfinished,
       })
+    /** The daemon ended before OpenCode saved how an answer did. */
+    const endAnswer = () => {
+      if (cursor.answering) add(cursor.answering.model, cursor.answering.model?.id ?? null, { unfinished: true })
+      delete cursor.answering
+    }
     /** Counts the time up to then. */
     const work = (to: number) => {
       if (isRoot && cursor.since !== undefined && to > cursor.since) portion?.worked.push({ from: cursor.since, to })
@@ -200,11 +205,13 @@ export class Usage {
         // The daemon may have been gone in between. Then nobody worked.
         work(cursor.last < STARTED ? cursor.last : at)
         delete cursor.since
+        endAnswer()
         break
       case "session.execution.succeeded":
       case "session.execution.failed":
         work(at)
         delete cursor.since
+        endAnswer()
         break
       case "session.step.started":
         cursor.model = event.data.model

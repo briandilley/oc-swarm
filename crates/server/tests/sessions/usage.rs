@@ -566,7 +566,15 @@ async fn deleting_a_session_keeps_its_numbers() {
     place.home.database.run(ONLY_DELETED).await;
     let new = "subagent: say: Helped\nsay: Done";
     let offline = place.start(new).await;
-    turn(&place, &offline, 0).await;
+    // Its subagent works in the background, and wakes it when that is done.
+    let is_over = |entries: &[Value]| {
+        let texts = of(entries, "text");
+        texts
+            .last()
+            .is_some_and(|last| last["text"] == "Nothing left")
+            && entries.last().unwrap()["type"] == "ended"
+    };
+    until(&place, &offline, 0, is_over).await;
     place.home.kill_worker().await;
     place.delete(&offline).await;
     place.home.server.process.kill().await.unwrap();
