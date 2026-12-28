@@ -148,6 +148,7 @@ pub const ADMINISTRATORS: &[&str] = &[
     "DELETE /api/people/{person}/link",
     "GET /api/people/{person}/shares",
     "GET /api/people/{person}/usage?days=30",
+    "GET /api/programs",
     "GET /api/sign-in-provider",
     "POST /api/sign-in-provider",
     "PATCH /api/sign-in-provider",
