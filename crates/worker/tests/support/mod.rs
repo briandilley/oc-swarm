@@ -43,6 +43,7 @@ pub fn spec(image: &str) -> Spec {
         cpu_millis: 500,
         memory_mb: 128,
         network: PROXY,
+        daemon: false,
     }
 }
 

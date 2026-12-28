@@ -20,6 +20,10 @@ use, and it can ask the worker to run commands in sandboxes of the same person.
 - The key for an AI service is added to each request as it leaves the daemon. OpenCode
   works with a placeholder, so its database, logs and errors never contain the key.
 - Project code never runs beside the daemon's memory, which holds the keys.
+- A daemon's container has a user number that nobody on the host has, 61000. Sandboxes have 1000,
+  which images expect, but so does the first person on many Linux computers. A program of theirs
+  could read a container with that number without root. Daemons from before keep 1000, because
+  Docker can't change it. They need a new container with a copy of their files.
 - Each active person needs memory for a daemon, about 500 MB in a first test. The
   worker stops it when idle and counts it toward the host's limits.
 - The daemon ships as one JavaScript file that the worker copies into a standard Node

@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 use support::{PROXY, TestDocker, spec};
 use swarm_protocol::v1::{Agent, Machine, Network, Sandbox, Sandboxes, sandbox::Wanted};
 use swarm_worker::{
-    agents::Program,
-    backend::Backend,
+    agents::{self, Program},
+    backend::{Backend, Spec},
     claude::{Claude, Source},
     docker::Docker,
     keeper::Keeper,
@@ -26,9 +26,11 @@ use swarm_worker::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    process::Command,
     sync::watch,
     time::{Instant, sleep, timeout},
 };
+use uuid::Uuid;
 
 /// Tells what the proxy answers to a request for the destination in the path.
 const PROGRAM: &str = r#"
@@ -173,6 +175,102 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     let after = get("started").await;
     assert_ne!(before, after);
     assert!(!after.contains("Error"), "{after}");
+}
+
+#[tokio::test]
+async fn users_of_the_host_cant_read_a_daemon() {
+    let docker = TestDocker::new();
+    let daemon = Spec {
+        daemon: true,
+        ..spec(agents::IMAGE)
+    };
+    docker.backend.create(&daemon).await.unwrap();
+    let inside = async |script: &str| docker.inside(&daemon.id, script).await;
+    let name = "node -p 'os.userInfo().username + os.userInfo().uid'";
+    assert_eq!(inside(name).await, "agent61000");
+    // Another run of this test may be looking for its own.
+    let time = 100_000 + Uuid::new_v4().as_u128() % 1_000_000;
+    let start = format!(
+        "echo mine > ~/login; echo mine > /workspace/file
+        LOGIN=mine sleep {time} > /dev/null 2>&1 &"
+    );
+    assert_eq!(inside(&start).await, "");
+
+    // Containers that see the host's processes stand in for its users.
+    let as_user = async |user: &str| {
+        let script = format!(
+            "p=$(pgrep -f '^sleep {time}$'); [ -n \"$p\" ] || echo missing
+            grep -c LOGIN=mine /proc/$p/environ; cat /proc/$p/root/home/agent/login
+            head -c 1 /proc/$p/mem 2>&1 | grep -c denied; kill -0 $p && echo can end it"
+        );
+        let user = format!("--user={user}");
+        let run = [
+            "run",
+            "--rm",
+            "--pid=host",
+            "--network=none",
+            "--security-opt=apparmor=unconfined",
+            &user,
+            support::IMAGE,
+            "sh",
+            "-c",
+            &script,
+        ];
+        let output = Command::new("docker").args(run).output().await.unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(as_user("1000:1000").await, "1\n");
+    // This would notice if they could.
+    let same = as_user("61000:61000").await;
+    assert!(same.starts_with("1\nmine\n"), "{same}");
+    assert!(same.ends_with("can end it\n"), "{same}");
+}
+
+#[tokio::test]
+async fn a_daemon_from_before_keeps_its_number_and_its_files() {
+    let docker = TestDocker::new();
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("agent-daemon.mjs"), PROGRAM).unwrap();
+    // They were made like sandboxes.
+    let before = Spec {
+        machine: String::new(),
+        ..spec(agents::IMAGE)
+    };
+    docker.backend.create(&before).await.unwrap();
+    let inside = async |script: &str| docker.inside(&before.id, script).await;
+    inside("umask 077; mkdir ~/.swarm-daemon; echo kept > ~/.swarm-daemon/login").await;
+    docker.backend.stop(&before.id).await.unwrap();
+
+    let backend = Docker::new(&docker.host, support::helpers());
+    let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let program = Program {
+        folders: vec![folder.path().into()],
+        claude: support::no_claude(),
+    };
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
+    keeper.want(Sandboxes {
+        sandboxes: vec![Sandbox {
+            id: before.id.clone(),
+            owner_id: before.owner.clone(),
+            wanted: Wanted::Running.into(),
+            has_run: true,
+            backend: "docker".into(),
+            cpu_millis: 500,
+            memory_mb: 256,
+            agent: Some(Agent::default()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let answers = async || {
+        while keeper.open_agent(&before.id, &before.owner).await.is_err() {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), answers()).await.unwrap();
+    let state = "id -u; cat ~/.swarm-daemon/login";
+    assert_eq!(inside(state).await, "1000\nkept");
 }
 
 const CLAUDE: &str = "#!/bin/sh\necho stand-in\n";

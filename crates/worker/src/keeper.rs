@@ -743,6 +743,7 @@ impl Work {
                         cpu_millis: sandbox.cpu_millis,
                         memory_mb: sandbox.memory_mb,
                         network,
+                        daemon: sandbox.agent.is_some(),
                     };
                     backend.create(&spec).await
                 }

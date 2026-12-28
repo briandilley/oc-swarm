@@ -51,6 +51,14 @@ const MACHINE: &str = "swarm.machine";
 
 /// The user that everything in a sandbox runs as.
 const USER: u64 = 1000;
+/// Agent daemons hold logins, and the host's own user 1000 could read those of a container with the
+/// same number. People and services don't get this one. Docker with user namespaces only knows
+/// numbers below 65536. Daemons from before keep the other one. The number belongs to the container,
+/// so older and newer workers can run both.
+const DAEMON: u64 = 61000;
+/// Node and what OpenCode uses of it expect that a user has a name.
+const DAEMON_USERS: &str =
+    "root:x:0:0:root:/root:/bin/sh\nagent:x:61000:61000::/home/agent:/bin/sh\n";
 const HELPER: &str = "/.swarm/helper";
 const MOST_PROCESSES: i64 = 2048;
 const STOP_SECONDS: i32 = 5;
@@ -247,8 +255,8 @@ impl Docker {
         )))
     }
 
-    /// Puts the helper in a container, and in a new one also the sandbox's folders.
-    async fn fill(&self, container: &str, new: bool) -> Result<(), Failure> {
+    /// Puts the helper in a container, and in a new one also the folders of its user.
+    async fn fill(&self, container: &str, new_for: Option<u64>) -> Result<(), Failure> {
         let processor = processor(self.api().await?).await?;
         let [helper, search] = self.programs.read(processor)?;
 
@@ -263,9 +271,12 @@ impl Docker {
             Some(GIT_SETTINGS.as_bytes()),
         )?;
         add(&mut archive, ".swarm/bin/", 0, None)?;
-        if new {
-            add(&mut archive, "workspace/", USER, None)?;
-            add(&mut archive, "home/agent/", USER, None)?;
+        if let Some(user) = new_for {
+            add(&mut archive, "workspace/", user, None)?;
+            add(&mut archive, "home/agent/", user, None)?;
+        }
+        if new_for == Some(DAEMON) {
+            add(&mut archive, "etc/passwd", 0, Some(DAEMON_USERS.as_bytes()))?;
         }
         let mut link = tar::Header::new_gnu();
         link.set_entry_type(tar::EntryType::Symlink);
@@ -383,7 +394,7 @@ impl Backend for Docker {
         let image = with_tag(&sandbox.image);
         self.pull_if_missing(&image).await?;
         self.refuse_volumes(&image).await?;
-        let user = format!("{USER}:{USER}");
+        let user = if sandbox.daemon { DAEMON } else { USER };
         // Those for the proxy come with each connection too. This is for whoever runs something
         // by hand, such as signing in to Claude Code.
         let mut environment = vec![format!("{}={}", HOME.0, HOME.1)];
@@ -400,7 +411,7 @@ impl Backend for Docker {
         let container = ContainerCreateBody {
             image: Some(image),
             hostname: Some("sandbox".into()),
-            user: Some(user),
+            user: Some(format!("{user}:{user}")),
             working_dir: Some("/workspace".into()),
             env: Some(environment),
             entrypoint: Some(vec![HELPER.into()]),
@@ -438,7 +449,7 @@ impl Backend for Docker {
                 created => break created.map_err(explain)?,
             }
         };
-        self.fill(&created.id, true).await?;
+        self.fill(&created.id, Some(user)).await?;
         // Certainly new, because it was made just now and only starts after this.
         self.name_user(&created.id, true).await?;
         self.set_network(&created.id, sandbox.network).await?;
@@ -554,7 +565,7 @@ impl Backend for Docker {
             (self.guard)();
         }
         // The sandbox may be older than this worker, and its helper with it.
-        self.fill(&container, false).await?;
+        self.fill(&container, None).await?;
         let variables = proxy_variables().into_iter().map(|(name, value)| {
             if normal {
                 // Without a value, Docker takes it away. Sandboxes made for the proxy have these.

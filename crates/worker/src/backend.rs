@@ -172,6 +172,8 @@ pub struct Spec {
     pub cpu_millis: u32,
     pub memory_mb: u32,
     pub network: NetworkKind,
+    /// Whether it is for an agent daemon, which holds logins.
+    pub daemon: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
