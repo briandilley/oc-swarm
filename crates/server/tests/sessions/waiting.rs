@@ -7,7 +7,7 @@ use crate::support::{backend::sandboxes, home::only};
 
 impl Place {
     /// How many sandboxes each person may have on the machine, and run at once.
-    async fn share(&self, sandboxes: u32, running: u32) {
+    pub(super) async fn share(&self, sandboxes: u32, running: u32) {
         let change = json!({ "shares": shares(sandboxes, running) });
         let settings = &self.home.settings;
         done(self.home.alex.patch(settings, change).await).await;
@@ -18,13 +18,13 @@ impl Place {
         done(self.home.alex.patch(of, change).await).await;
     }
 
-    async fn run(&self, sandbox: &str, running: bool) {
+    pub(super) async fn run(&self, sandbox: &str, running: bool) {
         let change = json!({ "running": running });
         done(self.home.riley.patch(sandbox, change).await).await;
     }
 
     /// Waits until a session waits for a place, and returns why.
-    async fn has_to_wait(&self, session: &str) -> String {
+    pub(super) async fn has_to_wait(&self, session: &str) -> String {
         let waits = |session: &Value| session["waits"].is_object();
         let shown = self.home.riley.wait_for(session, waits).await;
         assert_eq!(shown["state"], "starting", "{shown}");
@@ -35,7 +35,7 @@ impl Place {
     }
 
     /// Long enough for the server to look again a few times.
-    async fn stays_stopped(&self, sandbox: &str) {
+    pub(super) async fn stays_stopped(&self, sandbox: &str) {
         for _ in 0..30 {
             let shown = self.home.riley.json(sandbox).await;
             let state = shown["state"].as_str().unwrap();

@@ -12,9 +12,10 @@ use crate::{
     history::{add_entry, lock_session},
     live::Update,
     redact::Keys,
+    repositories::DISCONNECTED as NOT_CLONED,
     sandboxes::Denied,
     session::Row,
-    sessions::drop_unsent,
+    sessions::{drop_unsent, take_back},
 };
 
 const CHOSEN_MEANWHILE: &str = "Another model was chosen for this session in the meantime. Look at \
@@ -134,6 +135,7 @@ const READY: &str = "SELECT s.id, n.ai_connection_id, EXISTS (SELECT 1 FROM sess
              JOIN active_sessions a ON a.id = s.id JOIN sandboxes b ON b.id = s.sandbox_id
          WHERE s.agent_id = $1 AND ($2::uuid IS NULL OR s.id = $2)
              AND NOT working AND NOT helping AND NOT stopping AND NOT behind
+             AND waits_since IS NULL
              AND coalesce(clone, 'done') = 'done'
              AND b.wanted = 'running' AND b.reported = 'running'
              AND EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
@@ -215,8 +217,9 @@ async fn change_now(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Ve
 }
 
 /// Forgets every choice of an AI connection that is about to go. Prompts that waited for it are
-/// taken back, because they were never meant for the one from before. Both the connection and
-/// the sessions have to be locked. Returns what to show on open pages of each.
+/// taken back, because they were never meant for the one from before. So is their place in the
+/// line, if they waited for one. Both the connection and the sessions have to be locked. Returns
+/// what to show on open pages of each.
 pub async fn forget(
     change: &mut PgConnection,
     connection: Uuid,
@@ -230,7 +233,17 @@ pub async fn forget(
     .await?;
     let mut dropped = Vec::new();
     for session in sessions {
-        let updates = drop_unsent(change, session, keys, DISCONNECTED).await?;
+        let waits: bool =
+            sqlx::query_scalar("SELECT waits_since IS NOT NULL FROM sessions WHERE id = $1")
+                .bind(session)
+                .fetch_one(&mut *change)
+                .await?;
+        let updates = if waits {
+            // Or its sandbox would still start later, with nothing to do.
+            take_back(change, session, NOT_CLONED, DISCONNECTED, keys).await?
+        } else {
+            drop_unsent(change, session, keys, DISCONNECTED).await?
+        };
         dropped.push((session, updates));
     }
     Ok(dropped)

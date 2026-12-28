@@ -33,6 +33,11 @@ impl Asked {
     }
 }
 
+fn place_of(entries: &[Value], kind: &str) -> usize {
+    let mut kinds = entries.iter().map(|entry| &entry["type"]);
+    kinds.position(|one| one == kind).unwrap()
+}
+
 fn pair(key: &str, model: &str) -> (String, String) {
     (key.into(), model.into())
 }
@@ -314,6 +319,8 @@ async fn an_agent_that_read_a_prompt_counts_as_working_before_it_starts() {
     let has_read = |entries: &[Value]| !of(entries, "prompt").is_empty();
     let read = until(&place, &session, before, has_read).await;
     assert!(of(&read, "started").is_empty());
+    // It has its place among those at work, so nobody else gets that.
+    assert_eq!(place.home.database.count("busy_sessions").await, "1");
     assert_eq!(place.home.riley.json(&session).await["state"], "working");
     done(choose(&laptop, &session, &place.connection, "other-model", 0).await).await;
     place.prompt(&session, "ls after that").await;
@@ -493,4 +500,180 @@ async fn a_new_model_comes_after_what_the_server_missed() {
     assert_eq!(of(&all, "text")[1]["text"], "Next");
     let place_of = |kind: &str| all.iter().position(|entry| entry["type"] == kind).unwrap();
     assert!(place_of("ended") < place_of("model"));
+}
+
+/// Someone can do something about a missing place, so the session says that first. What comes next
+/// shows beside it.
+#[tokio::test]
+async fn a_prompt_waits_for_a_place_and_for_a_new_model() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let personal = place.home.set_up_machine().await;
+    let first = place.start_in(&personal, "say: One", json!({})).await;
+    let before_first = last_number(&turn(&place, &first, 0).await);
+    let other = place.start_in(&personal, "say: Two", json!({})).await;
+    let before_other = last_number(&turn(&place, &other, 0).await);
+    let mut one = crate::support::home::shares(9, 9);
+    one["sandboxAgents"] = 1.into();
+    let change = json!({ "shares": one });
+    done(place.home.alex.patch(&place.home.settings, change).await).await;
+    note_times(&place).await;
+    let asked = place.asked.by_agents().len();
+
+    // One waits for its own turn to end, and the other one for a place.
+    place.asked.hold(true);
+    place.prompt(&first, "say: Busy|!").await;
+    being_written(&place, &first, "Busy").await;
+    done(choose(&laptop, &first, &second, "first-model", 0).await).await;
+    place.prompt(&first, "say: Goes on").await;
+    done(choose(&laptop, &other, &second, "other-model", 0).await).await;
+    place.prompt(&other, "say: At last").await;
+    let why = place.has_to_wait(&other).await;
+    assert!(why.starts_with("As many agents as possible"), "{why}");
+    // Long enough for the server to look at both again.
+    sleep(Duration::from_secs(4)).await;
+    for (session, next, waits) in [
+        (&first, "first-model", json!(null)),
+        (&other, "other-model", json!("agents")),
+    ] {
+        let shown = riley.json(session).await;
+        assert_eq!(shown["model"], "test-model");
+        assert_eq!(shown["next"]["model"], next);
+        assert_eq!(shown["waits"]["for"], waits, "{shown}");
+    }
+
+    // The first one keeps its place while its model changes.
+    place.asked.hold(false);
+    let all = turns(&place, &first, before_first, 2).await;
+    assert_eq!(of(&all, "model").len(), 1);
+    let all = turn(&place, &other, before_other).await;
+    assert!(
+        place_of(&all, "model") < place_of(&all, "prompt"),
+        "{all:?}"
+    );
+    assert_eq!(of(&all, "text")[0]["text"], "At last");
+    assert_eq!(
+        place.asked.by_agents()[asked..],
+        [
+            pair(KEY, "test-model"),
+            pair(NEW_KEY, "first-model"),
+            pair(NEW_KEY, "other-model")
+        ]
+    );
+    // The end of one had the other go on, and not the next regular look.
+    let waited = waited_for_model(&place).await;
+    assert!(waited < 5000, "{waited}");
+}
+
+#[tokio::test]
+async fn a_sandbox_starts_for_a_prompt_with_a_new_model() {
+    let place = Place::new().await;
+    place.share(3, 1).await;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let personal = place.home.set_up_machine().await;
+    let session = place.start_in(&personal, "say: One", json!({})).await;
+    let before = last_number(&turn(&place, &session, 0).await);
+    place.run(&personal, false).await;
+    place.home.wait_until(&personal, "stopped").await;
+    let in_the_way = place.start("say: Two").await;
+    turn(&place, &in_the_way, 0).await;
+    let in_the_way = place.sandbox(&in_the_way).await;
+
+    // Without its connection, the prompt goes, and so does its place in the line.
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    place.prompt(&session, "say: Only for the second").await;
+    place.has_to_wait(&session).await;
+    place.disconnect(&second).await;
+    let shown = place.home.riley.json(&session).await;
+    for gone in ["waits", "next"] {
+        assert_eq!(shown[gone], json!(null), "{shown}");
+    }
+    assert_eq!(shown["waiting"], json!([]));
+    let entries = until(&place, &session, before, |all| {
+        !of(all, "dropped").is_empty()
+    })
+    .await;
+    let before = last_number(&entries);
+    place.run(&in_the_way, false).await;
+    place.stays_stopped(&personal).await;
+
+    // With another one, the model changes once the sandbox runs, and before the prompt.
+    place.run(&in_the_way, true).await;
+    place.home.wait_until(&in_the_way, "running").await;
+    let third = place.connect("Third").await;
+    done(choose(&laptop, &session, &third, "third-model", 1).await).await;
+    place.prompt(&session, "say: At last").await;
+    place.has_to_wait(&session).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["waits"]["for"], "share");
+    assert_eq!(shown["model"], "test-model");
+    assert_eq!(shown["next"]["model"], "third-model");
+    let asked = place.asked.by_agents().len();
+    place.run(&in_the_way, false).await;
+    let all = turn(&place, &session, before).await;
+    assert!(
+        place_of(&all, "model") < place_of(&all, "prompt"),
+        "{all:?}"
+    );
+    assert_eq!(of(&all, "text")[0]["text"], "At last");
+    assert_eq!(
+        place.asked.by_agents()[asked..],
+        [pair(NEW_KEY, "third-model")]
+    );
+    let everything = format!("{:?}", place.asked.all());
+    assert!(!everything.contains("Only for the second"));
+}
+
+/// An agent asks for nothing while its sandbox is gone. That isn't the end of its turn.
+#[tokio::test]
+async fn a_new_model_waits_for_a_sandbox_that_is_gone() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let session = place.start("shell: sleep 4247\nsay: Went on").await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let sandbox = place.sandbox(&session).await;
+    wait_for_sleeping(&place, &sandbox, "1").await;
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    place
+        .prompt(&session, "shell: sleep 4248\nsay: Never said")
+        .await;
+
+    // It crashes and starts again, and the turn ends with the model that it began with.
+    place.home.kill_sandbox(&sandbox).await;
+    let all = turn(&place, &session, 0).await;
+    assert_eq!(of(&all, "text")[0]["text"], "Went on");
+    let before = last_number(&all);
+    let question = asks(&place, &session, before).await;
+    let old = pair(KEY, "test-model");
+    let new = pair(NEW_KEY, "other-model");
+    assert_eq!(place.asked.by_agents(), [old.clone(), old, new]);
+
+    // Riley stops it. The next prompt waits for it, and so does the next model.
+    allow(&place, &session, &question).await;
+    wait_for_sleeping(&place, &sandbox, "1").await;
+    done(choose(&laptop, &session, &second, "third-model", 1).await).await;
+    place.prompt(&session, "say: Back").await;
+    let asked = place.asked.by_agents().len();
+    place.run(&sandbox, false).await;
+    place.home.wait_until(&sandbox, "stopped").await;
+    let has_stopped = |session: &Value| session["stopping"] == false;
+    riley.wait_within(RESTART, &session, has_stopped).await;
+    sleep(Duration::from_secs(4)).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["model"], "other-model");
+    assert_eq!(shown["next"]["model"], "third-model");
+    assert_eq!(shown["waiting"][0]["text"], "say: Back");
+    place.run(&sandbox, true).await;
+    let all = turns(&place, &session, before, 2).await;
+    assert_eq!(of(&all, "text").last().unwrap()["text"], "Back");
+    assert_eq!(
+        place.asked.by_agents()[asked..],
+        [pair(NEW_KEY, "third-model")]
+    );
 }
