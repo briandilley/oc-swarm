@@ -57,6 +57,7 @@ const ENTRY = `
   export { ClaudePlans } from "./src/claude-plans"
   export { onlyChosen, subagents } from "./src/chosen"
   export { Connections, model } from "./src/connections"
+  export { SharedModels } from "./src/shared-models"
   export { Usage } from "./src/usage"`
 
 before(async () => {
@@ -87,6 +88,7 @@ before(async () => {
   claude.follow((plan) => plans.set(plan.id ?? "first", plan))
   connections = new swarm.Connections()
   usage = new swarm.Usage()
+  const shared = new swarm.SharedModels()
   const spawner = await run(swarm.ChildProcessSpawner.ChildProcessSpawner.pipe(swarm.Effect.provide(swarm.NodeServices.layer)))
   // Works in a folder of this computer, but is a sandbox to OpenCode.
   const sandbox = swarm.WorkspaceDriver.make({
@@ -100,7 +102,7 @@ before(async () => {
     database: { path: join(home, "opencode.db") },
     events: { persist: true },
     models: { fetch: false },
-    plugins: [swarm.onlyChosen, connections.plugin, claude.plugin, borrow, usage.plugin, swarm.subagents],
+    plugins: [swarm.onlyChosen(shared), connections.plugin, claude.plugin, borrow, usage.plugin, swarm.subagents(shared)],
     workspaceProviders: { sandbox },
     config: {
       directory: join(home, "config"),
