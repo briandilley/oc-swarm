@@ -1938,6 +1938,7 @@ test("an old question stays within reach, and an answer that is too late says so
 test("a prompt that waits for a place says why, and can be taken back", async () => {
   const problem = "You already run as many sandboxes as you may. To take it back, stop the session."
   const full = { for: "share", reason: "You run too many." }
+  const personal = [{ ...MINE[0], name: "Personal sandbox" }, { id: "g", name: "Games", unavailable: null, full }]
   const session = {
     ...{ id: "s", title: "Later", machineId: "m", machineName: "Somewhere", model: "m", state: "starting", stopping: false },
     ...{ problem, waits: { for: "share", since: new Date().toISOString() }, waiting: [{ id: "p", text: "Do it" }], answered: [] },
@@ -1951,7 +1952,7 @@ test("a prompt that waits for a place says why, and can be taken back", async ()
     }
     if (path === "/machines")
       return response.end(
-        JSON.stringify([{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: [{ ...MINE[0], full }] }]),
+        JSON.stringify([{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal }]),
       )
     if (path === "/questions") return response.end("[]")
     if (path === "/sessions") return response.end(JSON.stringify([session]))
@@ -1964,7 +1965,8 @@ test("a prompt that waits for a place says why, and can be taken back", async ()
     await signedInTo(port)
     const terminal = await laptop.opencode()
     await terminal.command("/swarm-new")
-    await terminal.shows(/Somewhere Linux Has to wait for a place/)
+    await terminal.shows(/Somewhere, Personal sandbox Linux Online/)
+    await terminal.shows(/Somewhere, Games Linux Has to wait for a place/)
     await terminal.escape()
     await terminal.command("/swarm")
     await terminal.shows(/Later/)

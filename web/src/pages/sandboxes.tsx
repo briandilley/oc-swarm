@@ -97,7 +97,7 @@ export function askToDelete(
   done?: () => void,
 ) {
   if (sandbox.personal)
-    return void openForm("Delete your sandbox?", <GoesAway sandbox={sandbox} machine={machine} done={done} />)
+    return void openForm(`Delete ${sandbox.name}?`, <GoesAway sandbox={sandbox} machine={machine} done={done} />)
   confirm({
     title: `Delete ${sandbox.name}?`,
     text: "This also deletes all files in it.",
@@ -138,10 +138,33 @@ export function Sandboxes({ machine, setUp }: { machine: Machine; setUp: ReactNo
 
 /** Where all of the person's sessions on a machine can work. */
 function PersonalSandbox({ machine, sandboxes, setUp }: { machine: Machine; sandboxes: Sandbox[]; setUp: ReactNode }) {
+  const { share } = machine
+  const add = () =>
+    openForm(
+      "Add another sandbox",
+      <Stack gap="sm">
+        <Text size="sm">
+          It stays like your first one, with its own files, tools and sign-ins. You choose between them when you start a session.
+        </Text>
+        {share.sandboxes - share.takenSandboxes === 1 && (
+          <Text size="sm">
+            This takes your last place here, so there is no room for a separate sandbox for code you don't trust.
+          </Text>
+        )}
+        <NewSandbox machine={machine} personal />
+      </Stack>,
+    )
   return (
     <Section
-      title="Your sandbox"
+      title={sandboxes.length > 1 ? "Your sandboxes" : "Your sandbox"}
       about="All your sessions on this machine can work here, each in its own folder. What you install or sign in to stays until you reset it."
+      action={
+        sandboxes.length > 0 && (
+          <Button size="xs" variant="default" onClick={add} disabled={Boolean(machine.unavailable)}>
+            Add another
+          </Button>
+        )
+      }
     >
       {sandboxes.length > 0 ? (
         <SandboxList machine={machine} sandboxes={sandboxes} />
@@ -159,20 +182,22 @@ function PersonalSandbox({ machine, sandboxes, setUp }: { machine: Machine; sand
   )
 }
 
+function NewSandbox({ machine, personal }: { machine: Machine; personal: boolean }) {
+  return (
+    <NameForm
+      label="Name"
+      button={personal ? "Add sandbox" : "Create sandbox"}
+      save={async (name) => {
+        await request("POST", `/machines/${machine.id}/sandboxes`, { name, personal })
+        modals.closeAll()
+        await client.invalidateQueries()
+      }}
+    />
+  )
+}
+
 function OtherSandboxes({ machine, sandboxes }: { machine: Machine; sandboxes: Sandbox[] }) {
-  const create = () =>
-    openForm(
-      "Create a sandbox",
-      <NameForm
-        label="Name"
-        button="Create sandbox"
-        save={async (name) => {
-          await request("POST", `/machines/${machine.id}/sandboxes`, { name })
-          modals.closeAll()
-          await client.invalidateQueries()
-        }}
-      />,
-    )
+  const create = () => openForm("Create a sandbox", <NewSandbox machine={machine} personal={false} />)
   return (
     <Section
       title="Other sandboxes"
@@ -250,8 +275,8 @@ export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Mac
   const press = () => {
     if (stopped || !sandbox.personal) return run.mutate(stopped)
     confirm({
-      title: "Stop your sandbox?",
-      text: "This ends everything that runs in it, for all your sessions on this machine. Their files stay. It starts again when a session needs it.",
+      title: `Stop ${sandbox.name}?`,
+      text: "This ends everything that runs in it, for all your sessions in it. Their files stay. It starts again when a session needs it.",
       action: "Stop",
       run: () => run.mutate(false),
     })
@@ -277,7 +302,7 @@ export function ResetButton({ sandbox, machine, done }: { sandbox: Sandbox; mach
       variant="light"
       disabled={machine.state !== "online"}
       aria-label={`Reset ${sandbox.name}`}
-      onClick={() => openForm("Reset your sandbox?", <GoesAway sandbox={sandbox} machine={machine} reset done={done} />)}
+      onClick={() => openForm(`Reset ${sandbox.name}?`, <GoesAway sandbox={sandbox} machine={machine} reset done={done} />)}
     >
       Reset
     </Button>
@@ -318,7 +343,7 @@ function GoesAway(props: {
   return (
     <Stack>
       <div>
-        <Text size="sm">This deletes everything in your sandbox:</Text>
+        <Text size="sm">This deletes everything in this sandbox:</Text>
         <Points size="sm" mt={4} withPadding>
           <Points.Item>
             All files of its sessions, also those that Git ignores, such as <Code>.env</Code>
@@ -396,8 +421,8 @@ function GoesAway(props: {
 function whyUnknown(sandbox: Sandbox, machine: Machine | undefined) {
   if (machine?.state === "offline") return "This machine is offline, so nobody can tell at the moment what isn't saved."
   if (sandbox.state === "running") return "Git couldn't tell for every session. The sandbox may not have it."
-  if (canStart(sandbox, machine)) return "Your sandbox isn't running. Start it first to see what isn't saved."
-  return "Your sandbox isn't running and can't be started now, so nobody can tell what isn't saved."
+  if (canStart(sandbox, machine)) return "This sandbox isn't running. Start it first to see what isn't saved."
+  return "This sandbox isn't running and can't be started now, so nobody can tell what isn't saved."
 }
 
 function unsavedIn({ unsaved }: Affected) {

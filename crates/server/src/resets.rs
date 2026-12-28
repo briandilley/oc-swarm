@@ -11,6 +11,7 @@ use crate::{
     commands::{Command, Event},
     hosts::lock_host_of_machine,
     identity::SignedIn,
+    name::Name,
     people::lock_owner,
     sandboxes::{Denied, delete_in},
     sessions::{Sessions, stop_in},
@@ -166,15 +167,15 @@ impl Sessions {
         // Sessions that start or go on lock it first too.
         lock_host_of_machine(&mut change, machine).await?;
         // Everyone else takes the sandbox before its sessions.
-        let personal: Option<bool> = sqlx::query_scalar(
-            "SELECT personal FROM sandboxes WHERE id = $1 AND wanted <> 'deleted' FOR UPDATE",
+        let found: Option<(bool, String)> = sqlx::query_as(
+            "SELECT personal, name FROM sandboxes WHERE id = $1 AND wanted <> 'deleted' FOR UPDATE",
         )
         .bind(sandbox)
         .fetch_optional(&mut *change)
         .await?;
-        let personal = match (personal, then) {
-            (None, _) | (Some(false), Then::Renew) => return Ok(Err(Denied::Missing)),
-            (Some(personal), _) => personal,
+        let (personal, name) = match (found, then) {
+            (None, _) | (Some((false, _)), Then::Renew) => return Ok(Err(Denied::Missing)),
+            (Some(found), _) => found,
         };
         let sessions: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM sessions WHERE sandbox_id = $1 ORDER BY id FOR UPDATE",
@@ -198,7 +199,11 @@ impl Sessions {
             return Ok(Err(Denied::Missing));
         };
         let new = match then {
-            Then::Renew => match self.sandboxes.set_up_in(&mut change, by, machine).await? {
+            Then::Renew => match self
+                .sandboxes
+                .create_in(&mut change, by, machine, &Name::again(name), true, None)
+                .await?
+            {
                 Ok((new, ..)) => Some(new),
                 // The sandbox itself is there, so it must be the machine.
                 Err(Denied::Missing) => {

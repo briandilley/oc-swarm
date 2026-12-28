@@ -13,6 +13,7 @@ use crate::{
     access::Access,
     hosts::{Hosts, Machine, NetworkSettings, System},
     identity::SignedIn,
+    limits::OwnShare,
     line::Full,
     sandboxes::{Opening, Personal, Sandboxes},
 };
@@ -42,6 +43,8 @@ pub struct MachineView {
     no_agents: Option<String>,
     /// How many more sandboxes fit, or nothing if none can.
     room: Option<u64>,
+    /// What the person may have there, and has.
+    share: Option<OwnShare>,
     #[serde(flatten)]
     network: NetworkSettings,
 }
@@ -74,6 +77,7 @@ impl MachineView {
             unavailable: opening.unavailable,
             full: opening.full,
             room: opening.room,
+            share: opening.share,
             network: machine.network,
         }
     }

@@ -29,9 +29,13 @@ export type Status = {
   backupMadeAt: string | null
   user: { username: string; administrator: boolean } | null
 }
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; personal: Personal[] } & NetworkSettings
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[] } & NetworkSettings
 /** Where all of the person's sessions on a machine work, once they set it up. */
-export type Personal = { id: string; unavailable: string | null; full: Full | null }
+export type Personal = { id: string; name: string; unavailable: string | null; full: Full | null }
+/** What the person may have on a machine, and has. */
+export type OwnShare = Share & { exception: boolean; takenSandboxes: number; takenRunning: number }
+/** How many sandboxes someone may have on a machine, and run at once. */
+export type Share = { sandboxes: number; running: number }
 /** Why a sandbox can't run now. A session waits for a place, which may be the person's own. */
 export type Full = { for: WaitsFor; reason: string }
 export type WaitsFor = "share" | "room" | "draining"

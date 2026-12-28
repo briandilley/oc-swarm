@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     hosts::{Hosts, MACHINE, Machine, lock_host},
-    limits::Capacity,
+    limits::{Capacity, OwnShare},
     people::lock_owner,
     sandboxes::{need, want},
     sessions::{AGENT, Sessions, take_back},
@@ -229,6 +229,10 @@ impl Line {
 
     pub fn room(&self, machine: &Machine, person: Uuid) -> Option<u64> {
         self.capacity.room(machine, person)
+    }
+
+    pub fn own_share(&self, machine: &Machine, person: Uuid) -> OwnShare {
+        self.capacity.own_share(machine, person)
     }
 
     /// Why something would have to wait behind everyone else, if so. Takes no place.

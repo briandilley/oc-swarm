@@ -21,6 +21,11 @@ something about that.
 Slots are first come, first served, and the shares of all people may add up to more than there
 are. Reserving them would leave most of a host unused, because people rarely all work at once.
 
+Someone with a free slot can also use it for another personal sandbox with a name of its own,
+for example to keep the tools of two kinds of work apart. They choose between them when a session
+starts, on the page and in OpenCode. If it takes their last slot, the page says that there is no
+room for a separate sandbox then. That is their choice, so nothing keeps them from it.
+
 ## Prompts wait for a place
 
 If the sandbox of a session or the agent daemon beside it can't run yet, the prompt is saved and

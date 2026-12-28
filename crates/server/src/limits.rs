@@ -193,6 +193,18 @@ impl Exceptions {
     }
 }
 
+/// What a person may have on a machine, and what they have. For themselves.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnShare {
+    #[serde(flatten)]
+    most: Share,
+    /// It isn't the same as everyone's.
+    exception: bool,
+    taken_sandboxes: u64,
+    taken_running: u64,
+}
+
 /// What sandboxes take, for administrators.
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,6 +406,18 @@ impl Capacity {
                 reason: reached?.explain(whose),
             })
         })
+    }
+
+    /// What this person may have on a machine, and has.
+    pub fn own_share(&self, machine: &Machine, person: Uuid) -> OwnShare {
+        let key = (machine.id, person);
+        let taken = self.people.get(&key).copied().unwrap_or_default();
+        OwnShare {
+            most: self.exceptions.share(machine, person),
+            exception: self.exceptions.0.contains_key(&key),
+            taken_sandboxes: taken.sandboxes,
+            taken_running: taken.running,
+        }
     }
 
     /// How many more sandboxes this person can have on a machine.

@@ -963,6 +963,9 @@ async fn the_worker_keeps_everyone_to_their_share() {
 
 /// Undoes the migration that added shares, for a server that wasn't updated yet.
 const BEFORE_SHARES: &str = "
+    DROP INDEX sandboxes_personal;
+    CREATE UNIQUE INDEX sandboxes_personal ON sandboxes (machine_id, owner_id)
+        WHERE personal AND wanted <> 'deleted';
     DROP VIEW busy_sessions;
     CREATE OR REPLACE VIEW active_sessions AS
     SELECT s.id, agent_id, ai_connection_id, model

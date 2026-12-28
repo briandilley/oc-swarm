@@ -1020,3 +1020,52 @@ async fn people_work_in_a_terminal_next_to_their_agents() {
     docker(&["unpause", &daemon]).await;
     place.home.wait_until_gone(&sandbox).await;
 }
+
+#[tokio::test]
+async fn someone_can_have_several_and_choose_between_them() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let change = json!({ "shares": shares(2, 2) });
+    done(place.home.alex.patch(&place.home.settings, change).await).await;
+    let first = place.home.set_up_machine().await;
+    let list = format!("{}/sandboxes", place.home.machine);
+    let add = async |name: &str| {
+        let new = json!({ "name": name, "personal": true });
+        riley.post(&list, new).await
+    };
+    let reason = refused(add("personal SANDBOX").await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("already have"), "{reason}");
+    let second = done(add("Games").await).await;
+    let second = format!("/sandboxes/{}", second["id"].as_str().unwrap());
+    let reason = refused(add("Third").await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("your sandbox limit"), "{reason}");
+    let machine = riley.json(&place.home.machine).await;
+    let names = machine["personal"].as_array().unwrap();
+    let names: Vec<_> = names.iter().map(|one| &one["name"]).collect();
+    assert_eq!(names, ["Personal sandbox", "Games"]);
+    let share = json!({ "sandboxes": 2, "running": 2, "exception": false, "takenSandboxes": 2,
+        "takenRunning": 2 });
+    assert_eq!(machine["share"], share);
+
+    // Each has its own files. Asking to set up the machine again doesn't add one.
+    assert_eq!(place.home.set_up_machine().await, first);
+    let write = "shell: echo kept > ~/kept\nsay: Done";
+    let one = place.start_in(&first, write, json!({})).await;
+    allowed_turn(&place, &one, 0).await;
+    let look = "shell: ls ~/kept || echo nothing\nsay: Done";
+    let other = place.start_in(&second, look, json!({})).await;
+    let entries = allowed_turn(&place, &other, 0).await;
+    let said = of(&entries, "result")[0]["text"].as_str().unwrap();
+    assert!(said.contains("nothing"), "{said}");
+
+    // A new one keeps the name, and the other one stays.
+    let reset = json!({ "sessions": [id(&other)] });
+    let new = done(riley.post(&format!("{second}/reset"), reset).await).await;
+    let new = format!("/sandboxes/{}", new["id"].as_str().unwrap());
+    assert_eq!(riley.json(&new).await["name"], "Games");
+    let after = last_number(&turn(&place, &one, 0).await);
+    place.prompt(&one, "shell: cat ~/kept\nsay: Done").await;
+    let entries = allowed_turn(&place, &one, after).await;
+    let said = of(&entries, "result")[0]["text"].as_str().unwrap();
+    assert!(said.contains("kept"), "{said}");
+}

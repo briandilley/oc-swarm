@@ -789,9 +789,12 @@ export class Swarm {
       const chosen = await this.context.ui.dialog.select<{ machine: Machine; id?: string; unavailable: string | null }>({
         title: "Where should the agent work?",
         placeholder: "Search machines",
-        current: usable.find(({ machine }) => machine.id === earlier[0]?.machineId) ?? usable[0],
+        current:
+          usable.find(({ id }) => id === earlier[0]?.sandboxId) ??
+          usable.find(({ machine }) => machine.id === earlier[0]?.machineId) ??
+          usable[0],
         options: [...places, ...others.map((machine) => ({ machine, unavailable: machine.unavailable, full: null }))].map((place) => ({
-          title: "id" in place ? place.machine.name : `Set up ${place.machine.name}`,
+          title: "id" in place ? nameOf(place) : `Set up ${place.machine.name}`,
           value: place,
           description: aboutMachine(place.machine),
           footer: footerOf(place),
@@ -1111,6 +1114,10 @@ const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { 
 const nowhere = () => {}
 const aboutMachine = ({ system, network }: Machine) =>
   [SYSTEMS[system] ?? system, network && NETWORKS[network]].filter(Boolean).join(", ")
+
+/** Someone with more than one sandbox on a machine needs to tell them apart. */
+const nameOf = ({ machine, name }: { machine: Machine; name?: string }) =>
+  machine.personal.length > 1 && name ? `${machine.name}, ${name}` : machine.name
 
 const footerOf = ({ machine: { state }, unavailable, full }: Omit<Machine["personal"][number], "id"> & { machine: Machine }) => {
   if (state !== "online") return STATES[state] ?? state

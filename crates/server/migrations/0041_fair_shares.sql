@@ -33,6 +33,12 @@ WHERE wanted <> 'deleted'
 GROUP BY m.id, owner_id
 HAVING count(*) > least(person_sandboxes, person_running);
 
+-- A person may have more than one long-lived sandbox on a machine, as long as they can tell them
+-- apart.
+DROP INDEX sandboxes_personal;
+CREATE UNIQUE INDEX sandboxes_personal ON sandboxes (machine_id, owner_id, lower(name))
+    WHERE personal AND wanted <> 'deleted';
+
 -- Since when a session waits for a place on its machine, and for what. Its prompts are saved, and
 -- it goes on by itself.
 ALTER TABLE sessions

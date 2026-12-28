@@ -65,7 +65,7 @@ export type Machine = {
   unavailable: string | null
   /** The person's own sandboxes there, which all their sessions share. Empty until they set
    * the machine up. */
-  personal: { id: string; unavailable: string | null; full?: Full | null }[]
+  personal: { id: string; name?: string; unavailable: string | null; full?: Full | null }[]
 }
 /** Why its agent would wait for a place. Older servers don't say. */
 type Full = { for: string }
@@ -97,6 +97,7 @@ export type Session = {
   title: string
   machineId: string | null
   machineName: string
+  sandboxId: string | null
   aiConnectionId: string | null
   model: string
   /** What its sandbox clones before the agent starts. */

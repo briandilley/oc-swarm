@@ -23,7 +23,7 @@ use crate::{
         lock_host, lock_host_of_machine,
     },
     identity::SignedIn,
-    limits::{Capacity, Exceptions, Limits, of_machine},
+    limits::{Capacity, Exceptions, Limits, OwnShare, of_machine},
     line::{Full, Line, Start, Waits},
     name::Name,
     people::lock_owner,
@@ -197,6 +197,7 @@ pub struct Networks {
 #[derive(serde::Serialize)]
 pub struct Personal {
     id: Uuid,
+    name: String,
     /// Why none can right now, if so.
     pub unavailable: Option<String>,
     /// Why one would have to wait there, if so.
@@ -325,19 +326,20 @@ impl Sandboxes {
         Ok(counted.into_iter().map(of).collect())
     }
 
-    /// Returns the new sandbox's ID.
+    /// Returns the new sandbox's ID. The person's sessions can work together in a `personal` one.
     pub async fn create(
         &self,
         by: &SignedIn,
         machine: Uuid,
         name: &Name,
+        personal: bool,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
         // So that nobody else can take the same place or change the machine.
         lock_host_of_machine(&mut change, machine).await?;
         let created = self
-            .create_in(&mut change, by, machine, name, false, None)
+            .create_in(&mut change, by, machine, name, personal, None)
             .await?;
         let (id, machine, _) = match created {
             Ok(created) => created,
@@ -372,7 +374,10 @@ impl Sandboxes {
         if let Some(existing) = existing {
             return Ok(Ok(existing));
         }
-        let created = self.set_up_in(&mut change, by, machine).await?;
+        let name = Name::fixed(PERSONAL);
+        let created = self
+            .create_in(&mut change, by, machine, &name, true, None)
+            .await?;
         let (id, machine, _) = match created {
             Ok(created) => created,
             Err(denied) => return Ok(Err(denied)),
@@ -380,17 +385,6 @@ impl Sandboxes {
         change.commit().await?;
         self.hosts.sync(machine.host_id);
         Ok(Ok(id))
-    }
-
-    /// Like [`Self::create_in`], for a person who has no personal sandbox there.
-    pub async fn set_up_in(
-        &self,
-        change: &mut PgConnection,
-        by: &SignedIn,
-        machine: Uuid,
-    ) -> sqlx::Result<Result<Created, Denied>> {
-        let name = Name::fixed(PERSONAL);
-        self.create_in(change, by, machine, &name, true, None).await
     }
 
     /// The person's own personal sandboxes on each of these machines, the oldest first.
@@ -426,6 +420,7 @@ impl Sandboxes {
             let line = lines.get(&machine.host_id);
             all.entry(machine.id).or_default().push(Personal {
                 id: row.id,
+                name: row.name,
                 unavailable: self.why_closed(machine).map(String::from),
                 full: line.and_then(|line| line.why_full(machine, &start)),
             });
@@ -469,8 +464,8 @@ impl Sandboxes {
     }
 
     /// As part of a change that has locked the host. `agent` is what an agent daemon
-    /// needs along with it. Tell the host afterward. A second personal one fails. If there is no
-    /// place for it to run, it is there but stopped.
+    /// needs along with it. Tell the host afterward. If there is no place for it to run, it is
+    /// there but stopped.
     pub async fn create_in(
         &self,
         change: &mut PgConnection,
@@ -485,6 +480,23 @@ impl Sandboxes {
         };
         if let Some(reason) = self.why_closed(&machine) {
             return Ok(Denied::unavailable(reason));
+        }
+        if personal {
+            // Nobody can add another one meanwhile, because the host is locked.
+            let same = sqlx::query(
+                "SELECT 1 FROM sandboxes WHERE machine_id = $1 AND owner_id = $2 AND personal
+                     AND wanted <> 'deleted' AND lower(name) = lower($3)",
+            )
+            .bind(machine.id)
+            .bind(by.user_id)
+            .bind(name.as_str())
+            .fetch_optional(&mut *change)
+            .await?;
+            if same.is_some() {
+                return Ok(Denied::unavailable(
+                    "You already have a sandbox with this name there. Choose another one.",
+                ));
+            }
         }
         let mut line = Line::on(change, &self.hosts, machine.host_id).await?;
         if let Some(reason) = line.why_no_more(&machine, by.user_id) {
@@ -573,6 +585,7 @@ impl Sandboxes {
                     .room(machine, of.user_id)
                     .filter(|_| unavailable.is_none()),
                 full: line.why_full(machine, &start),
+                share: Some(line.own_share(machine, of.user_id)),
                 unavailable,
             }
         };
@@ -1056,6 +1069,8 @@ pub struct Opening {
     pub full: Option<Full>,
     /// How many more fit, or nothing if it can't.
     pub room: Option<u64>,
+    /// Always there for a machine that exists.
+    pub share: Option<OwnShare>,
 }
 
 const WORKER_TOO_OLD: &str = "The worker on this host is too old for the normal network. An \

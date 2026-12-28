@@ -77,6 +77,9 @@ async fn show(
 #[derive(Deserialize)]
 struct NewSandbox {
     name: String,
+    /// Whether it stays for all of the person's sessions there.
+    #[serde(default)]
+    personal: bool,
 }
 
 #[derive(Serialize)]
@@ -91,7 +94,9 @@ async fn create(
     Body(sandbox): Body<NewSandbox>,
 ) -> Result<Json<Added>, Problem> {
     let name = Name::parse(&sandbox.name).map_err(Problem::mistake)?;
-    let id = sandboxes.create(&by, machine, &name).await??;
+    let id = sandboxes
+        .create(&by, machine, &name, sandbox.personal)
+        .await??;
     Ok(Json(Added { id }))
 }
 

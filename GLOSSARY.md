@@ -112,7 +112,7 @@ _Avoid_: Open network, bridge
 
 **Persistent sandbox**: A **Sandbox** whose local state is retained for later use across stops and starts.
 
-**Personal sandbox**: The long-lived **Sandbox** that a **User** has on a **Machine** after they set it up. Their **Sessions** there share its files, tools and sign-ins, and each works in its own **Session folder**.
+**Personal sandbox**: A long-lived **Sandbox** that a **User** has on a **Machine**. They get the first when they set it up, and can add more with names of their own while they have a free **Slot**. **Sessions** in one share its files, tools and sign-ins, and each works in its own **Session folder**.
 _Avoid_: Shared sandbox, home
 
 **Set up**: What a **User** does once with a **Machine** to get their **Personal sandbox** there. OpenCode only offers **Machines** that are set up.

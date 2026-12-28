@@ -1,5 +1,9 @@
 # One personal sandbox per person on each machine
 
+Someone with more than one slot can add more of them since
+[ADR 0036](0036-give-each-person-a-share-of-a-machine.md), each with a name of its own. The rest
+still holds for each of them.
+
 A person sets up a machine once, on its web page. That creates their personal sandbox there,
 which stays until they reset it. All of their sessions on the machine work in it, each in a
 folder of its own with its own copy of the code. Sign-ins such as `gh`, installed tools and

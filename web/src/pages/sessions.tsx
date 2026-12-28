@@ -235,7 +235,7 @@ function StartForm(props: {
 
   /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
   const placesOn = ({ personal, unavailable, full, noAgents }: Machine) =>
-    [...personal, { id: NEW, unavailable, full }].map(({ unavailable, ...place }) => ({ ...place, whyNot: unavailable ?? noAgents }))
+    [...personal, { id: NEW, name: "A new sandbox", unavailable, full }].map(({ unavailable, ...place }) => ({ ...place, whyNot: unavailable ?? noAgents }))
   /** Nothing if there is a place. */
   const whyNot = (machine: Machine) => {
     const reasons = placesOn(machine).map(({ whyNot }) => whyNot)
@@ -340,12 +340,13 @@ function StartForm(props: {
                 }
               />
             )}
-            {places.map(({ id, whyNot }) => (
+            {places.map(({ id, name, whyNot }) => (
               <Radio
                 key={id}
                 value={id}
                 disabled={Boolean(whyNot)}
-                label={id === NEW ? "A new sandbox" : "Your sandbox"}
+                // With more than one, only their names tell them apart.
+                label={id === NEW || places.length > 2 ? name : "Your sandbox"}
                 description={
                   whyNot ??
                   (id === NEW

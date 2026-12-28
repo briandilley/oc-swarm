@@ -1154,6 +1154,22 @@ test("Riley sets up a machine, works there and resets it", async () => {
   const own = riley.getByRole("region", { name: "Your sandbox" })
   await expect(own.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
   await riley.screenshot({ path: "test-results/set-up-done.png" })
+  // They can have more, and choose where a session works.
+  await press(riley, "Add another")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/add-another.png" })
+  await fill(riley, "Name", "Games", "Add sandbox")
+  const several = riley.getByRole("region", { name: "Your sandboxes" })
+  await expect(several.getByRole("row", { name: /Games/ })).toBeVisible()
+  await riley.getByRole("link", { name: "Start session" }).click()
+  await expect(riley.getByRole("radio", { name: "Personal sandbox" })).toBeChecked()
+  await riley.getByRole("radio", { name: "Games" }).check()
+  await riley.screenshot({ path: "test-results/choose-sandbox.png", fullPage: true })
+  await riley.goBack()
+  await press(riley, "Delete Games")
+  await expect(dialog(riley)).toContainText("No session works in it.", { timeout: 30_000 })
+  await choose(dialog(riley), "Delete")
+  await expect(own).toBeVisible({ timeout: 30_000 })
 
   const start = async (prompt: string, repository = "") => {
     await go(riley, "Sessions")
@@ -1231,7 +1247,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await riley.getByRole("link", { name: "Linux containers" }).click()
   // Nobody can look into it while it is stopped, but starting it helps.
   await press(riley, "Stop Personal sandbox")
-  await expect(dialog(riley)).toContainText("for all your sessions on this machine")
+  await expect(dialog(riley)).toContainText("for all your sessions in it")
   await choose(dialog(riley), "Stop")
   await expect(own.getByText("Stopped", { exact: true })).toBeVisible({ timeout: 30_000 })
   await press(riley, "Reset Personal sandbox")

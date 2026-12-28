@@ -22,6 +22,11 @@ impl Name {
         Self(name.into())
     }
 
+    /// Of something that is made again.
+    pub fn again(name: String) -> Self {
+        Self(name)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
