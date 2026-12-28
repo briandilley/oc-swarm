@@ -112,11 +112,15 @@ pub async fn store(
             .bind(session)
             .execute(&mut *change)
             .await?;
-        // The agent has something new to do, unless this is from before it had to stop.
-        sqlx::query("UPDATE sessions SET stopped_because = NULL WHERE id = $1 AND NOT stopping")
-            .bind(session)
-            .execute(&mut *change)
-            .await?;
+        // The agent has something new to do, unless this is from before it had to stop. That it
+        // starts comes as an entry of its own, and until then it isn't idle either.
+        sqlx::query(
+            "UPDATE sessions SET stopped_because = NULL, working = true
+             WHERE id = $1 AND NOT stopping",
+        )
+        .bind(session)
+        .execute(&mut *change)
+        .await?;
     }
     let added = add_entry(&mut change, session, Some(source), entry).await?;
     change.commit().await?;

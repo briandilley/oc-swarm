@@ -218,9 +218,10 @@ pub async fn stopped_by_restart(
     Ok(())
 }
 
-/// An agent daemon has confirmed it, and the server has everything that happened before.
+/// An agent daemon has confirmed it, and the server has everything that happened before. If the
+/// agent had read a prompt but not started, nothing else says that it doesn't work any more.
 pub async fn has_stopped(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
-    sqlx::query("UPDATE sessions SET stopping = false WHERE id = $1")
+    sqlx::query("UPDATE sessions SET stopping = false, working = false WHERE id = $1")
         .bind(session)
         .execute(pool)
         .await?;

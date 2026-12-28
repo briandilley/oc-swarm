@@ -1,6 +1,9 @@
 //! Changing the model or the AI connection of a session that goes on.
 
+use std::{fs, path::Path};
+
 use reqwest::Response;
+use swarm_protocol::OLDEST_WORKER;
 
 use super::{personal::latest_in, shared::Laptop, *};
 
@@ -279,6 +282,72 @@ async fn only_a_conversation_that_is_too_long_is_called_that() {
     let problem = of(&failed, "ended")[0]["problem"].as_str().unwrap();
     assert!(problem.contains("Incorrect API key"), "{problem}");
     assert!(!problem.contains("couldn't shorten"), "{problem}");
+}
+
+/// "Read" and "started" are two entries, and other sessions get their prompts in between.
+#[tokio::test]
+async fn an_agent_that_read_a_prompt_counts_as_working_before_it_starts() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let stand_in = format!("../protocol/oldest/{OLDEST_WORKER}/agent-daemon.mjs");
+    let stand_in = fs::read_to_string(here.join(stand_in)).unwrap();
+    let starts = r#"    this.add({ type: "started" })
+"#;
+    assert_eq!(stand_in.matches(starts).count(), 1);
+    let late = format!(
+        r#"    if (text !== "start late") return this.start(id, text, connection, model)
+    setTimeout(() => this.start(id, text, connection, model), 6000)
+  }}
+
+  start(id, text, connection, model) {{
+{starts}"#
+    );
+    let daemon = usage::daemon(|_| stand_in.replace(starts, &late));
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("ls").await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let before = last_number(&turn(&place, &session, 0).await);
+
+    place.prompt(&session, "start late").await;
+    let has_read = |entries: &[Value]| !of(entries, "prompt").is_empty();
+    let read = until(&place, &session, before, has_read).await;
+    assert!(of(&read, "started").is_empty());
+    assert_eq!(place.home.riley.json(&session).await["state"], "working");
+    done(choose(&laptop, &session, &place.connection, "other-model", 0).await).await;
+    place.prompt(&session, "ls after that").await;
+    let question = asks(&place, &session, before).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["model"], "test-model");
+    assert_eq!(shown["next"]["model"], "other-model");
+    allow(&place, &session, &question).await;
+    let prompted = |entries: &[Value]| of(entries, "prompt").len() == 2;
+    let all = until(&place, &session, before, prompted).await;
+    let place_of = |kind: &str| all.iter().position(|entry| entry["type"] == kind).unwrap();
+    assert!(place_of("started") < place_of("ended") && place_of("ended") < place_of("model"));
+    let last = all
+        .iter()
+        .rposition(|entry| entry["type"] == "prompt")
+        .unwrap();
+    assert!(place_of("model") < last);
+
+    // Someone who stops an agent before it starts never hears that a turn ended.
+    let question = asks(&place, &session, last_number(&all)).await;
+    allow(&place, &session, &question).await;
+    let before = last_number(&turn(&place, &session, last_number(&all)).await);
+    place.prompt(&session, "start late").await;
+    until(&place, &session, before, has_read).await;
+    done(
+        place
+            .home
+            .riley
+            .post(&format!("{session}/stop"), json!({}))
+            .await,
+    )
+    .await;
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    place.home.riley.wait_within(5, &session, is_idle).await;
 }
 
 /// Everyone locks an AI connection before its sessions. In another order, a disconnect and a new
