@@ -25,6 +25,12 @@ _Avoid_: Security key (that is one place to keep a **Passkey**), WebAuthn creden
 **Sign-in link**: A private, one-time link where a **User** chooses a password or a **Passkey**, which ends everything they signed in with before. An **Administrator** creates it to invite someone, or for someone who lost their way in. The server prints the first one, which sets up the installation, and whoever runs the server can print one for anyone.
 _Avoid_: Invitation
 
+**Sign-in provider**: A service outside the installation where **Users** can sign in instead, such as Authentik. It only says who someone is, and never decides what they may do. An **Administrator** connects at most one.
+_Avoid_: Provider (unqualified), SSO, identity provider
+
+**Linked account**: The one account at the **Sign-in provider** that belongs to a **User**. The link counts by the ID that the provider gives it, never by a name or email address.
+_Avoid_: Provider account (that is at an AI provider)
+
 **Group**: A set of **Users** who can be assigned a **Role** together.
 
 **Role**: A named set of permissions that can be assigned to a **User** or **Group**.

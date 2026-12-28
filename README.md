@@ -298,9 +298,9 @@ now. In a terminal, `restore` asks you to confirm this. Elsewhere, `--without-ke
 ### If you lose the encryption key
 
 A running server goes on until it restarts, and won't start with another key. This deletes all
-saved AI and Git connections and the keys of model servers, and drops prompts that still wait with
-files, so that it can use a new one. People then enter their keys again and connect Git again. Nothing
-else is lost:
+saved AI and Git connections, the keys of model servers and the sign-in provider's client secret, and
+drops prompts that still wait with files, so that it can use a new one. People then enter their keys
+again and connect Git again. Nothing else is lost:
 
 ```sh
 docker compose -p oc-swarm -f deploy/compose.yaml run --rm server --replace-encryption-key

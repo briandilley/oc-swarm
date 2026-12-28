@@ -4187,6 +4187,7 @@ dependencies = [
  "uuid",
  "webauthn-rs",
  "webpki-roots 1.0.12",
+ "x509-cert",
 ]
 
 [[package]]

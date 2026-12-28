@@ -392,7 +392,7 @@ impl ModelServers {
         if found.is_empty() {
             return Ok(Err(unreachable(url)));
         }
-        let database = self.database().await;
+        let database = database_addresses(&self.pool).await;
         for address in &found {
             if let Some(problem) = refused(*address, &database, url.scheme() == "http") {
                 return Ok(Err(problem.into()));
@@ -408,14 +408,15 @@ impl ModelServers {
             .build()?;
         Ok(Ok(client))
     }
+}
 
-    async fn database(&self) -> Vec<SocketAddr> {
-        let options = self.pool.connect_options();
-        let place = (options.get_host(), options.get_port());
-        let found = timeout(TIMEOUT, lookup_host(place)).await;
-        let found = found.ok().and_then(Result::ok);
-        found.into_iter().flatten().collect()
-    }
+/// Where nobody may have the server send anything.
+pub async fn database_addresses(pool: &PgPool) -> Vec<SocketAddr> {
+    let options = pool.connect_options();
+    let place = (options.get_host(), options.get_port());
+    let found = timeout(TIMEOUT, lookup_host(place)).await;
+    let found = found.ok().and_then(Result::ok);
+    found.into_iter().flatten().collect()
 }
 
 pub const OLD_WORKER: &str =

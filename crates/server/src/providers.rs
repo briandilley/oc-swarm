@@ -339,7 +339,7 @@ impl Checker {
     }
 }
 
-fn public_authorities() -> RootCertStore {
+pub fn public_authorities() -> RootCertStore {
     RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
 }
 

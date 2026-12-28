@@ -13,6 +13,7 @@ pub mod left;
 pub mod link;
 pub mod models;
 pub mod passkey;
+pub mod provider;
 pub mod terminals;
 pub mod worker;
 

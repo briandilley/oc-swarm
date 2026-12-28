@@ -25,6 +25,7 @@ pub mod sandbox_models;
 mod sandboxes;
 mod sessions;
 mod sharing;
+mod sign_in_provider;
 mod terminals;
 mod usage;
 
@@ -67,6 +68,7 @@ use crate::{
     sandboxes::Sandboxes,
     sessions::Sessions,
     sharing::Sharing,
+    sign_in_provider::SignInProvider,
     terminals::{Terminals, Views},
     vault::Vault,
     worker,
@@ -112,6 +114,7 @@ struct App {
     sandboxes: Sandboxes,
     sessions: Sessions,
     sharing: Sharing,
+    sign_in_provider: SignInProvider,
     terminals: Terminals,
     address: Address,
 }
@@ -185,7 +188,13 @@ pub fn router(
         agents,
         access,
         ai,
-        models: Models::new(database.pool.clone(), vault, hosts.clone())?,
+        models: Models::new(database.pool.clone(), vault.clone(), hosts.clone())?,
+        sign_in_provider: SignInProvider::new(
+            database.pool.clone(),
+            vault,
+            identity.clone(),
+            &address.url,
+        ),
         devices: Devices::new(database.pool.clone()),
         people: People::new(database.pool.clone(), hosts.clone(), identity.clone()),
         cookies: Cookies {
@@ -218,6 +227,7 @@ pub fn router(
         .merge(sandboxes::router())
         .merge(sessions::router())
         .merge(sharing::router())
+        .merge(sign_in_provider::router())
         .merge(terminals::router())
         .merge(usage::router())
         .layer(middleware::from_fn_with_state(app.clone(), while_closed))
@@ -290,6 +300,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
     }
     match parts[..] {
         ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
+        // One that was removed since the backup is back, and could let people in.
+        | ["sign-in-provider"]
         | [
             "setup" | "sign-in" | "sign-ins" | "people" | "groups" | "model-servers",
             ..,

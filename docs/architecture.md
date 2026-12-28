@@ -735,6 +735,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
 - [Previews with a domain need a second one](adr/0047-previews-with-a-domain-need-a-second-one.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
+- [A sign-in provider only says who someone is](adr/0053-a-sign-in-provider-only-says-who-someone-is.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [ChatGPT plans on a host are each person's own decision](adr/0033-chatgpt-plans-are-each-persons-own-decision.md)

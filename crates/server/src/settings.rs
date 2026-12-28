@@ -61,7 +61,8 @@ pub struct Settings {
     pub encryption_key_file: Option<PathBuf>,
 
     /// Accept a new encryption key because the old one is lost, delete all saved AI and Git
-    /// connections and the keys of model servers, drop prompts that wait with files, and stop
+    /// connections, the keys of model servers and the sign-in provider's client secret, drop
+    /// prompts that wait with files, and stop
     #[arg(long)]
     pub replace_encryption_key: bool,
 

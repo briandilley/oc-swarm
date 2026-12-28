@@ -52,6 +52,7 @@ mod sessions;
 mod settings;
 mod shared_calls;
 mod sharing;
+mod sign_in_provider;
 mod site;
 mod sleep;
 mod stops;
@@ -114,8 +115,8 @@ const RELOAD_CERTIFICATE_EVERY: Duration = Duration::from_secs(60 * 60);
 const WRONG_KEY: &str = "SWARM_ENCRYPTION_KEY_FILE has a different key than the one that \
     protects this server's saved secrets. Put the original key back, for example from your \
     password manager. If it is lost, so are the secrets. Then run the server once with \
-    --replace-encryption-key, which deletes all saved AI and Git connections and the keys of \
-    model servers, and drops prompts that wait with files";
+    --replace-encryption-key, which deletes all saved AI and Git connections, the keys of model \
+    servers and the sign-in provider's client secret, and drops prompts that wait with files";
 const TOO_NEW: &str = "a newer version of the server has used this database. Use that version, or \
     restore the backup from before you upgraded";
 

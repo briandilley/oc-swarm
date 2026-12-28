@@ -37,7 +37,7 @@ pub struct Person {
     pub link_expires_at: Option<OffsetDateTime>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(sqlx::FromRow, serde::Serialize, serde::Deserialize)]
 pub struct Member {
     pub id: Uuid,
     pub username: String,
