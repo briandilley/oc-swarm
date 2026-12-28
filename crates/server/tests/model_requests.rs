@@ -10,7 +10,8 @@ use support::{
     Server, TestDatabase,
     browser::{Browser, add, audit, done, invite, refused, set_up_with, sign_in_device},
     models::{
-        ANSWER, KEY, Kind, MESSAGES_ANSWER, ModelServer, OLLAMA_ANSWER, RESPONSES_ANSWER, SETTING,
+        ANSWER, CALL, KEY, Kind, MESSAGES_ANSWER, MESSAGES_CALL, ModelServer, OLLAMA_ANSWER,
+        OLLAMA_CALL, RESPONSES_ANSWER, RESPONSES_CALL, SETTING,
     },
     worker::{TestHost, running_host},
 };
@@ -186,6 +187,14 @@ impl Answer {
             if let Some(status) = line["status"].as_u64() {
                 return (status, line["type"].as_str().unwrap().to_owned());
             }
+        }
+    }
+
+    /// Waits for the first part of the answer itself.
+    async fn begin(&mut self) {
+        while self.rest.is_empty() {
+            let more = self.response.chunk().await.unwrap();
+            self.rest.extend(more.expect("it ended"));
         }
     }
 
@@ -402,6 +411,98 @@ async fn ollamas_own_requests_keep_the_context_that_was_published() {
     let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     let problem = last["error"].as_str().unwrap();
     assert!(problem.contains("stopped in the middle"), "{text}");
+}
+
+/// Has the model use a tool, and then gives it the result.
+async fn uses_a_tool(shared: &Shared, path: &str, steps: [(Value, &str); 2]) {
+    for (request, whole) in steps {
+        let response = shared.laptop.send(path, request.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rest = Vec::new();
+        let mut answer = Answer { response, rest };
+        assert_eq!(answer.start().await.0, 200, "{path}");
+        answer.begin().await;
+        if whole.contains("a.txt") {
+            // Each part comes as soon as the model has it.
+            assert_eq!(shared.models.running(), 1, "{path} came all at once");
+        }
+        assert_eq!(answer.rest().await, (whole.into(), false), "{path}");
+        let mut sent = request;
+        sent["model"] = "org/real-coder".into();
+        assert_eq!(shared.models.sent(), [sent.to_string()], "{path}");
+    }
+}
+
+#[tokio::test]
+async fn models_use_tools_with_every_protocol() {
+    let schema = json!({ "type": "object", "properties": { "path": { "type": "string" } } });
+    let function = json!({ "name": "read", "description": "Reads a file", "parameters": schema });
+    let wish = json!({ "role": "user", "content": "use a tool" });
+    let request = |list: &str, tools: &Value, messages: Value| {
+        let mut request = json!({ "model": "Coder", "stream": true });
+        request["tools"] = json!([tools]);
+        request[list] = messages;
+        request
+    };
+
+    let shared = Shared::new(2).await;
+    let speaks = async |protocol: &str| {
+        let change = json!({
+            "name": "Coder", "protocol": protocol, "context": 65536, "longestAnswer": 8192,
+            "tools": true, "pictures": true, "mostRequests": null,
+        });
+        done(shared.alex.patch(&shared.coder, change).await).await;
+    };
+    let tool = json!({ "type": "function", "function": function });
+    let call = json!({ "id": "call_1", "type": "function",
+        "function": { "name": "read", "arguments": "{\"path\":\"a.txt\"}" } });
+    let after = json!([wish, { "role": "assistant", "content": null, "tool_calls": [call] },
+        { "role": "tool", "tool_call_id": "call_1", "content": "hello" }]);
+    let steps = [
+        (request("messages", &tool, json!([wish])), CALL),
+        (request("messages", &tool, after), ANSWER),
+    ];
+    uses_a_tool(&shared, "/v1/chat/completions", steps).await;
+
+    speaks("messages").await;
+    let tool = json!({ "name": "read", "description": "Reads a file", "input_schema": schema });
+    let call = json!({ "type": "tool_use", "id": "call_1", "name": "read",
+        "input": { "path": "a.txt" } });
+    let result = json!({ "type": "tool_result", "tool_use_id": "call_1", "content": "hello" });
+    let after = json!([wish, { "role": "assistant", "content": [call] },
+        { "role": "user", "content": [result] }]);
+    let steps = [
+        (request("messages", &tool, json!([wish])), MESSAGES_CALL),
+        (request("messages", &tool, after), MESSAGES_ANSWER),
+    ];
+    uses_a_tool(&shared, "/v1/messages", steps).await;
+
+    speaks("responses").await;
+    let mut tool = function.clone();
+    tool["type"] = "function".into();
+    let after = json!([wish,
+        { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read",
+          "arguments": "{\"path\":\"a.txt\"}" },
+        { "type": "function_call_output", "call_id": "call_1", "output": "hello" }]);
+    let steps = [
+        (request("input", &tool, json!([wish])), RESPONSES_CALL),
+        (request("input", &tool, after), RESPONSES_ANSWER),
+    ];
+    uses_a_tool(&shared, "/v1/responses", steps).await;
+
+    let shared = Shared::of(Kind::Ollama, "org/real-coder", "ollama", 2).await;
+    let tool = json!({ "type": "function", "function": function });
+    let call = json!({ "id": "call_1",
+        "function": { "name": "read", "arguments": { "path": "a.txt" } } });
+    let after = json!([wish, { "role": "assistant", "content": "", "tool_calls": [call] },
+        { "role": "tool", "tool_name": "read", "tool_call_id": "call_1", "content": "hello" }]);
+    let steps = [(json!([wish]), OLLAMA_CALL), (after, OLLAMA_ANSWER)].map(|(messages, whole)| {
+        let mut request = request("messages", &tool, messages);
+        request["truncate"] = false.into();
+        request["options"] = json!({ "num_ctx": 65536 });
+        (request, whole)
+    });
+    uses_a_tool(&shared, "/api/chat", steps).await;
 }
 
 #[tokio::test]

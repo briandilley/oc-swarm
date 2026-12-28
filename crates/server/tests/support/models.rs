@@ -31,6 +31,58 @@ pub const RESPONSES_ANSWER: &str = "event: response.output_text.delta\n\
     event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n";
 pub const OLLAMA_ANSWER: &str = "{\"message\":{\"content\":\"Hi\"},\"done\":false}\n\
     {\"done\":true,\"done_reason\":\"stop\"}\n";
+/// What it answers when asked to "use a tool", which is to read `a.txt`.
+pub const CALL: &str = r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":""}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.txt\"}"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+"#;
+pub const MESSAGES_CALL: &str = r#"event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"read","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+pub const RESPONSES_CALL: &str = r#"event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":""}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"path\":"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"\"a.txt\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{\"path\":\"a.txt\"}","status":"completed"}}
+
+event: response.completed
+data: {"type":"response.completed"}
+
+"#;
+/// Ollama never sends a call in pieces.
+pub const OLLAMA_CALL: &str = r#"{"message":{"role":"assistant","content":"","thinking":"Hm"},"done":false}
+{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","function":{"name":"read","arguments":{"path":"a.txt"}}}]},"done":false}
+{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}
+"#;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -132,13 +184,17 @@ async fn answer(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let answer = match (shared.kind, &*asked) {
-        (Kind::Vllm, "POST /v1/chat/completions") => return chat(&shared, ANSWER, &body),
+        (Kind::Vllm, "POST /v1/chat/completions") => return chat(&shared, (ANSWER, CALL), &body),
         (Kind::Vllm, "POST /v1/messages") => {
             assert_eq!(headers["anthropic-version"], "2023-06-01");
-            return chat(&shared, MESSAGES_ANSWER, &body);
+            return chat(&shared, (MESSAGES_ANSWER, MESSAGES_CALL), &body);
         }
-        (Kind::Vllm, "POST /v1/responses") => return chat(&shared, RESPONSES_ANSWER, &body),
-        (Kind::Ollama, "POST /api/chat") => return chat(&shared, OLLAMA_ANSWER, &body),
+        (Kind::Vllm, "POST /v1/responses") => {
+            return chat(&shared, (RESPONSES_ANSWER, RESPONSES_CALL), &body);
+        }
+        (Kind::Ollama, "POST /api/chat") => {
+            return chat(&shared, (OLLAMA_ANSWER, OLLAMA_CALL), &body);
+        }
         (Kind::Vllm, "GET /v1/models") => json!({ "object": "list", "data": [
             { "id": "small", "object": "model", "owned_by": "vllm", "max_model_len": 8192 },
         ]}),
@@ -177,14 +233,21 @@ async fn answer(
     (json, answer.to_string()).into_response()
 }
 
-/// Does what the last message says. Gives `whole` if that is to answer.
-fn chat(shared: &Shared, whole: &'static str, body: &[u8]) -> Response {
+/// Does what the last message says. Gives `whole` if that is to answer, and also after a tool.
+fn chat(shared: &Shared, (whole, call): (&'static str, &'static str), body: &[u8]) -> Response {
     let text = str::from_utf8(body).unwrap().to_owned();
     let request: Value = serde_json::from_str(&text).unwrap();
     shared.sent.lock().unwrap().push(text);
     let messages = request.get("messages").or(request.get("input"));
     let messages = messages.unwrap().as_array().unwrap();
-    let wish = messages.last().unwrap()["content"].as_str().unwrap();
+    let last = messages.last().unwrap();
+    // Two protocols have results of tools as messages of the person or without a role.
+    let theirs = last["role"] == "user" && last["content"].is_string();
+    let wish = if theirs {
+        last["content"].as_str().unwrap()
+    } else {
+        "answer"
+    };
     let json = [(header::CONTENT_TYPE, "application/json")];
     let stream = match shared.kind {
         Kind::Ollama => "application/x-ndjson",
@@ -195,6 +258,20 @@ fn chat(shared: &Shared, whole: &'static str, body: &[u8]) -> Response {
     let word = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"word \"}}]}\n\n";
     match wish {
         "answer" => (events, whole).into_response(),
+        "use a tool" => {
+            let end = if shared.kind == Kind::Ollama {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            let parts = (hold, call.split_inclusive(end));
+            let parts = stream::unfold(parts, async |(hold, mut parts)| {
+                let part = parts.next()?;
+                sleep(Duration::from_millis(200)).await;
+                Some((Ok::<_, io::Error>(part), (hold, parts)))
+            });
+            (events, Body::from_stream(parts)).into_response()
+        }
         "go on" => {
             let words = stream::unfold((hold, word), async |(hold, word)| {
                 sleep(Duration::from_millis(50)).await;
