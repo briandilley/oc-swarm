@@ -206,10 +206,13 @@ async fn faked_numbers_only_spoil_their_own_line() {
 #[tokio::test]
 async fn administrators_learn_nothing_about_sessions() {
     let (database, server, alex) = set_up().await;
-    let (riley_path, _riley) = invite(&server, &alex, "riley").await;
+    let (riley_path, riley) = invite(&server, &alex, "riley").await;
     let host = add_host(&alex, "Tower").await;
     let machine = add_machine(&alex, &host, "Linux containers", "linux").await;
     let machine_id = machine.rsplit('/').next().unwrap();
+    // With 13 digits, because no part of a random ID has more than 12.
+    let counts = [4711, 4712, 4713, 4714, 4715].map(|count: i64| count * 1_000_000_000);
+    let [answers, unfinished, worked, waited, tools_ran] = counts;
     // Two sessions with everything that nobody else may learn.
     let secrets = [
         "11111111-1111-4111-8111-111111111111",
@@ -242,10 +245,10 @@ async fn administrators_learn_nothing_about_sessions() {
                  FROM users, unnest(ARRAY['{one}', '{two}']) AS session WHERE username = 'riley';
              INSERT INTO usage (user_id, session_id, day, connection_id, provider, model, answers,
                      unfinished, input, output, reasoning, cache_read, cache_write, unpriced)
-                 SELECT owner_id, id, {TODAY} - 1, ai_connection_id, 'compatible', model, 4711,
-                     4712, 10, 10, 0, 0, 0, true FROM sessions;
+                 SELECT owner_id, id, {TODAY} - 1, ai_connection_id, 'compatible', model, {answers},
+                     {unfinished}, 10, 10, 0, 0, 0, true FROM sessions;
              INSERT INTO usage_activity (user_id, session_id, day, worked, waited, tools_ran)
-                 SELECT owner_id, id, {TODAY} - 1, 4713, 4714, 4715 FROM sessions"
+                 SELECT owner_id, id, {TODAY} - 1, {worked}, {waited}, {tools_ran} FROM sessions"
         ))
         .await;
     let mut paths: Vec<String> = [
@@ -272,12 +275,20 @@ async fn administrators_learn_nothing_about_sessions() {
         format!("/usage?{DAYS}"),
         format!("/usage/export?{DAYS}"),
     ]);
-    let counts = ["4711", "9422", "4712", "9424", "4713", "4714", "4715"];
+    // Riley sees what both sessions have together, so these are what could leak.
+    let own = riley.json(&format!("/usage?{DAYS}")).await.to_string();
+    let together = counts.map(|count| (2 * count).to_string());
+    for count in &together {
+        assert!(own.contains(count), "{count} is missing: {own}");
+    }
+    let counts = counts.map(|count| count.to_string());
+    let counts = counts.iter().chain(&together).map(String::as_str);
+    let hidden: Vec<_> = secrets.into_iter().chain(counts).collect();
     for path in paths {
         let answer = alex.get(&path).await;
         assert_eq!(answer.status(), StatusCode::OK, "{path}");
         let text = answer.text().await.unwrap();
-        for secret in secrets.iter().chain(&counts) {
+        for secret in &hidden {
             assert!(!text.contains(secret), "{path} says {secret}: {text}");
         }
     }

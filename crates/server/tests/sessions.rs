@@ -32,8 +32,9 @@ use tokio::{
 
 const IMAGE: &str = "alpine:3.20";
 const KEY: &str = "sk-planted-0123456789";
-/// Of a connection that no session uses, so the agent daemon doesn't know it.
-const OTHER_KEY: &str = r#"other"key\5678"#;
+/// Of a connection that no session uses, so the agent daemon doesn't know it. No random ID
+/// has a part of it.
+const OTHER_KEY: &str = r#"other"key\wxyz-wxyz"#;
 /// Agents say the first part of a key before the rest.
 const HALF: usize = 9;
 
@@ -2836,7 +2837,7 @@ async fn keys_never_reach_the_history() {
          FROM session_entries";
     let saved = place.home.database.text(saved).await;
     for (place, text) in [("page", sent), ("session", shown), ("database", saved)] {
-        for part in [&KEY[..HALF], &KEY[HALF..], "other\\\"", "5678"] {
+        for part in [&KEY[..HALF], &KEY[HALF..], "other\\\"", "wxyz-wxyz"] {
             assert!(!text.contains(part), "{part} in {place}: {text}");
         }
     }
