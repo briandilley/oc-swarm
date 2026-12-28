@@ -232,6 +232,7 @@ test("Alex sees which OpenCode each host runs", async () => {
   const size = alex.viewportSize()
   await alex.setViewportSize({ width: 375, height: 700 })
   await expect(alex.getByRole("button", { name: "Go back to OpenCode 2.6.4" })).toBeVisible()
+  await alex.waitForTimeout(300)
   expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await alex.screenshot({ path: "test-results/opencode-on-hosts-phone.png", fullPage: true })
   if (size) await alex.setViewportSize(size)
