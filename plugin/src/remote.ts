@@ -130,20 +130,33 @@ export const upload = (file: NewFile, left: AbortSignal) =>
     left,
   )
 
-/** Repeats a request that can arrive more than once, as long as the connection may come back. */
+/** Repeats a request that can arrive more than once, as long as the connection may come back. A prompt goes after it,
+ * so this fails if it only worked much later. The person may have changed their mind by then. */
 export async function untilHeard<T>(request: (access: Access) => Promise<T>, lost: string, left: AbortSignal): Promise<T> {
   const pace = new Pace(new Link(() => {}), 0, LONGEST_REST)
-  let end = 0
-  for (;;) {
+  // By the clock, because timers stand still while the computer sleeps.
+  const end = Date.now() + LONGEST_DOUBT
+  const inTime = () => {
+    if (Date.now() > end) throw new Problem(lost)
+  }
+  for (let again = false; ; again = true) {
+    if (again) {
+      await pace.rest(false, left)
+      left.throwIfAborted()
+      inTime()
+    }
+    let got: T
     try {
-      return await ask(request)
+      got = await ask(request)
     } catch (error) {
       left.throwIfAborted()
       if (!(error instanceof Problem) || !error.passes) throw error
-      end ||= Date.now() + LONGEST_DOUBT
-      if (Date.now() > end) throw new Problem(lost)
+      inTime()
+      continue
     }
-    await pace.rest(false, left)
+    // A large file may take its time, if nothing went wrong.
+    if (again) inTime()
+    return got
   }
 }
 
