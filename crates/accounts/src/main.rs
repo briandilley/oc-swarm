@@ -8,6 +8,7 @@ fn main() -> ExitCode {
     let done = match &arguments[..] {
         [] => swarm_accounts::answer_worker(),
         [word, id] if word == swarm_accounts::END => swarm_accounts::end_programs(id),
+        [word] if word == swarm_accounts::CHECK => swarm_accounts::check_limits(),
         _ => Err("systemd starts this program when the worker asks for something.".into()),
     };
     match done {

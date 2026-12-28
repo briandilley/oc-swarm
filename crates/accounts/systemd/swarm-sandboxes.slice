@@ -1,0 +1,14 @@
+# What all sandboxes directly on this host may use together. Goes to /etc/systemd/system.
+# The same numbers have to be in /etc/swarm-accounts.conf. Leave enough for the computer's owner: at
+# most half of its memory and processors is a careful choice.
+# After a change, run `systemctl daemon-reload`.
+
+[Unit]
+Description=Sandboxes of the swarm, directly on this host
+
+[Slice]
+MemoryMax=4096M
+MemorySwapMax=0
+TasksMax=4000
+# Of one processor, so this is two of them.
+CPUQuota=200%

@@ -16,7 +16,8 @@ const DOCKERFILE: &str = include_str!("computer.Dockerfile");
 const WORKER: u32 = 1500;
 /// Of an ordinary person on the computer.
 const RILEY: u32 = 1501;
-const SETTINGS: &str = "worker = 1500\nfolder = /var/lib/swarm-sandboxes\nmost-accounts = 5\n";
+const SETTINGS: &str = "worker = 1500\nfolder = /var/lib/swarm-sandboxes\nmost-accounts = 5\n\
+     all-memory = 4096\nall-processes = 4000\nall-processors = 200\n";
 /// Everything that belongs to one of our accounts, wherever it is.
 const LEFT: &str = "find / -xdev \\( -uid +69999 -uid -100000 -o -gid +69999 -gid -100000 \\) \
      -not -path '/proc/*'; cat /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/subuid \
@@ -137,6 +138,12 @@ fn only_the_worker_may_ask() {
     assert!(answer.contains("Can't tell who asks"), "{answer}");
     let answer = computer.run(WORKER, "/accounts 2>&1 < /dev/null");
     assert!(answer.contains("needs root rights"), "{answer}");
+    let answer = computer.root("/accounts limits 2>&1; echo code $?");
+    assert!(
+        answer.contains("doesn't run in swarm-sandboxes.slice"),
+        "{answer}"
+    );
+    assert!(answer.ends_with("code 1\n"), "{answer}");
 }
 
 #[test]

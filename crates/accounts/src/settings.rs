@@ -19,6 +19,17 @@ pub struct Settings {
     pub folder: PathBuf,
     /// How many sandboxes there can be at once.
     pub most_accounts: usize,
+    pub all: Limits,
+}
+
+/// What all sandboxes may use together. systemd has to have the same, see `limits`.
+#[derive(Debug, PartialEq)]
+pub struct Limits {
+    /// In MB.
+    pub memory: u64,
+    pub processes: u64,
+    /// In percent of one processor.
+    pub processors: u64,
 }
 
 impl Settings {
@@ -44,8 +55,9 @@ impl Settings {
     }
 
     /// Lines such as `worker = 1000`. Each has to be there once, and nothing else.
-    fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         let (mut worker, mut folder, mut most_accounts) = (None, None, None);
+        let (mut memory, mut processes, mut processors) = (None, None, None);
         let lines = text.lines().map(str::trim);
         for line in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
             let (key, value) = line.split_once('=').unwrap_or((line, ""));
@@ -54,6 +66,9 @@ impl Settings {
                 "worker" => &mut worker,
                 "folder" => &mut folder,
                 "most-accounts" => &mut most_accounts,
+                "all-memory" => &mut memory,
+                "all-processes" => &mut processes,
+                "all-processors" => &mut processors,
                 other => return Err(format!("{other:?} isn't a setting.")),
             };
             if place.replace(value).is_some() {
@@ -66,6 +81,10 @@ impl Settings {
             let wrong = |_| format!("{key:?} has to be a number.");
             value.parse::<u32>().map_err(wrong)
         };
+        let limit = |key, value| match number(key, value)? {
+            0 => Err(format!("{key:?} has to be more than 0.")),
+            limit => Ok(limit.into()),
+        };
         let folder = folder.ok_or_else(|| missing("folder"))?;
         if !is_plain(folder) {
             return Err(
@@ -77,6 +96,11 @@ impl Settings {
             worker: number("worker", worker)?,
             folder: folder.into(),
             most_accounts: number("most-accounts", most_accounts)? as usize,
+            all: Limits {
+                memory: limit("all-memory", memory)?,
+                processes: limit("all-processes", processes)?,
+                processors: limit("all-processors", processors)?,
+            },
         })
     }
 }
@@ -103,8 +127,8 @@ mod tests {
 
     use super::*;
 
-    const GOOD: &str =
-        "# Who asks\nworker = 1000\n\nfolder=/var/lib/swarm-sandboxes\n most-accounts = 20 \n";
+    const GOOD: &str = "# Who asks\nworker = 1000\n\nfolder=/var/lib/swarm-sandboxes\n most-accounts = 20 \n\
+         all-memory = 4096\nall-processes = 4000\nall-processors = 200\n";
 
     #[test]
     fn every_setting_is_there_once() {
@@ -112,6 +136,11 @@ mod tests {
             worker: 1000,
             folder: "/var/lib/swarm-sandboxes".into(),
             most_accounts: 20,
+            all: Limits {
+                memory: 4096,
+                processes: 4000,
+                processors: 200,
+            },
         };
         assert_eq!(Settings::parse(GOOD), Ok(expected));
         for (from, to) in [
@@ -129,6 +158,10 @@ mod tests {
             ("/var/lib/swarm-sandboxes", "/var/my files"),
             ("/var/lib/swarm-sandboxes", "/var/a:b"),
             ("most-accounts = 20", ""),
+            ("all-memory = 4096", ""),
+            ("all-memory = 4096", "all-memory = 4G"),
+            ("all-processes = 4000", "all-processes = 0"),
+            ("all-processors = 200", "all-processors = max"),
         ] {
             let text = GOOD.replace(from, to);
             assert_ne!(text, GOOD);

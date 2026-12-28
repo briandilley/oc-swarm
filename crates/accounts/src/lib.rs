@@ -4,6 +4,7 @@
 
 mod accounts;
 mod folders;
+mod limits;
 mod programs;
 mod ranges;
 mod records;
@@ -24,6 +25,7 @@ use nix::{
     unistd::geteuid,
 };
 
+pub use limits::CHECK;
 pub use programs::END;
 use ranges::Ranges;
 use records::{NOBODYS_NUMBER, Record, Records};
@@ -91,6 +93,11 @@ fn work(worker: &UnixStream) -> Result<String, String> {
 pub fn end_programs(id: &str) -> Result<(), String> {
     let records = Records::open(Path::new(RECORDS))?;
     programs::end(&records, &Id::parse(id)?)
+}
+
+/// Whether the limits of all sandboxes apply to this process. See `limits`.
+pub fn check_limits() -> Result<(), String> {
+    limits::check(&Settings::read(Path::new(SETTINGS), 0)?.all)
 }
 
 fn one_line(problem: &str) -> String {

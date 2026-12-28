@@ -79,4 +79,19 @@ worker = 1000
 # Where the sandboxes' folders are. Has to be short, because of the sockets in there.
 folder = /var/lib/swarm-sandboxes
 most-accounts = 20
+# What all sandboxes may use together: memory in MB, processes, and processors in percent of one.
+all-memory = 4096
+all-processes = 4000
+all-processors = 200
 ```
+
+## Limits for all sandboxes together
+
+systemd limits them, with [`swarm-sandboxes.slice`](systemd/swarm-sandboxes.slice). It belongs into
+`/etc/systemd/system` and needs the same numbers as the settings. Leave enough for the computer's owner:
+at most half of its memory and processors is a careful choice.
+
+**If that file is missing, systemd sets no limits and doesn't say so.** That's why the numbers are in
+both places, and why `limits.rs` compares the settings with what Linux really limits. If they differ, it
+names the line to change, also if you made the slice stricter on purpose. After a change of the slice,
+run `systemctl daemon-reload`.
