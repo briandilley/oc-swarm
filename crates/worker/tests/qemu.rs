@@ -312,7 +312,9 @@ async fn virtual_machines_stay_within_limits() {
 
     // Something that wants all memory ends, and the virtual machine goes on.
     let hog = "head -c 1000000000 /dev/zero | tail > /dev/null; echo survived";
-    assert!(inside(hog).await.contains("survived"));
+    let helper = Helper::connect(&qemu.backend, id).await;
+    let (survived, ..) = helper.use_up_memory(hog).await;
+    assert!(survived.contains("survived"), "{survived}");
     let process = process_of(&sandbox).unwrap();
     let status = fs::read_to_string(format!("{process}/status")).unwrap();
     let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
