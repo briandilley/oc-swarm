@@ -160,12 +160,9 @@ export class Swarm {
     env.SWARM_TEST_CLAUDE = `http://127.0.0.1:${model}/claude ${createHash("sha256").update(claude).digest("hex")}`
     // Where to find Docker.
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
-    if (onQemu) {
-      // Now, so that the host has them from the start.
-      for (const image of ["alpine:3.20", "swarm-test-git-hosts"]) machineImage(image)
-      await mkdir(join(this.folder, "worker/qemu"), { recursive: true })
-      await symlink(join(shared, "qemu/images"), join(this.folder, "worker/qemu/images"))
-    }
+    // Now, so that the host has them from the start.
+    if (onQemu) for (const image of ["alpine:3.20", "swarm-test-git-hosts"]) machineImage(image)
+    await shareImages(env.SWARM_STATE_DIR!)
     const joining = this.run("swarm-worker", command.split(" ").slice(1), env)
     joining.stdin?.end(`${code}\n`)
     const status = await new Promise((done) => joining.on("exit", done))
@@ -175,12 +172,15 @@ export class Swarm {
 
   /** Joins one more host and keeps its worker running. The others here are only about the first one. */
   async joinAnother(id: string, code: string) {
-    const env = { ...this.worker!.env, SWARM_STATE_DIR: join(this.folder, `worker-${id}`) }
+    const folder = join(this.folder, `worker-${id}`)
+    const env = { ...this.worker!.env, SWARM_STATE_DIR: folder }
+    await shareImages(folder)
     const joining = this.run("swarm-worker", ["join", this.url], env)
     joining.stdin?.end(`${code}\n`)
     const status = await new Promise((done) => joining.on("exit", done))
     if (status !== 0) throw new Error(`swarm-worker join failed with ${status}`)
     this.run("swarm-worker", ["run"], env)
+    if (onQemu) await this.offers(id, machineImage("alpine:3.20"))
   }
 
   /** Lets everyone have more sandboxes than they start with. */
@@ -191,14 +191,19 @@ export class Swarm {
   async sandboxes(image: string, cpuMillis = 500, memoryMb = 192) {
     if (!onQemu) return { backend: "docker", image, cpuMillis, memoryMb }
     const name = machineImage(image)
+    await this.offers(this.host, name)
+    return { backend: "qemu", image: name, cpuMillis, memoryMb }
+  }
+
+  /** Waits until a host offers an image for virtual machines. */
+  private async offers(host: string, name: string) {
     const offer = JSON.stringify([{ name: "qemu", images: [name] }])
-    const offered = `SELECT count(*) FROM hosts WHERE id = '${this.host}' AND backends @> '${offer}'`
+    const offered = `SELECT count(*) FROM hosts WHERE id = '${host}' AND backends @> '${offer}'`
     const deadline = Date.now() + 30_000
     while (this.database(offered) !== "1") {
       if (Date.now() > deadline) throw new Error(`the host doesn't offer ${name}`)
       await new Promise((wake) => setTimeout(wake, 200))
     }
-    return { backend: "qemu", image: name, cpuMillis, memoryMb }
   }
 
   /** Has the next virtual machine stand still as it starts, like on a very busy host.
@@ -543,6 +548,13 @@ function docker(args: string[], normal: string[] = []) {
   const known = problems.length > 0 && problems.every((line) => normal.some((one) => line.includes(one)))
   if (status !== 0 && !known) throw new Error(`docker ${args.join(" ")}: ${stderr}`)
   return stdout.split("\n").filter(Boolean)
+}
+
+/** Gives a worker the images that all tests share. It looks for them in its own folder. */
+async function shareImages(worker: string) {
+  if (!onQemu) return
+  await mkdir(join(worker, "qemu"), { recursive: true })
+  await symlink(join(shared, "qemu/images"), join(worker, "qemu/images"))
 }
 
 /** The name of an image for virtual machines with the same files as one for containers. */
