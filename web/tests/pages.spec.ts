@@ -229,6 +229,12 @@ test("Alex sees which OpenCode each host runs", async () => {
   ] as const)
     await expect(alex.getByRole("row", { name: new RegExp(`^${name} .*${text.replaceAll(".", "\\.")}`) })).toBeVisible()
   await alex.screenshot({ path: "test-results/opencode-on-hosts.png", fullPage: true })
+  const size = alex.viewportSize()
+  await alex.setViewportSize({ width: 375, height: 700 })
+  await expect(alex.getByRole("button", { name: "Go back to OpenCode 2.6.4" })).toBeVisible()
+  expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await alex.screenshot({ path: "test-results/opencode-on-hosts-phone.png", fullPage: true })
+  if (size) await alex.setViewportSize(size)
 
   const others: string[] = []
   await alex.route("**/api/hosts/*/program/retry", (route) => {
@@ -268,6 +274,37 @@ test("Alex sees which OpenCode each host runs", async () => {
   await expect(alex.getByRole("button", { name: "Update all hosts" })).toHaveCount(0)
   expect(chosen).toEqual([{ program: "ab12", mark: "as shown" }, { program: "ab12", mark: "as shown" }])
   await alex.unroute("**/api/programs/use")
+  await alex.unroute("**/api/programs")
+
+  // A newer version of the swarm often has the same OpenCode. Then the version says nothing.
+  const same = { openCode: "2.6.7", goesBackTo: "2.6.7" }
+  const alike = [
+    host("attic", "ready", { openCode: "2.6.7" }),
+    host("den", "current", { ...same, chosen: true }),
+    host("hall", "ready", { openCode: "2.6.7", change: { state: "changing", percent: 0, problem: "" } }),
+  ]
+  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ["2.6.4"], mark: "as shown", hosts: alike } }))
+  await alex.reload()
+  const row = (name: string) => alex.getByRole("row", { name: new RegExp(`^${name} `) })
+  await expect(row("attic")).toContainText("This server has another agent program with the same OpenCode.")
+  await expect(row("hall")).toContainText("Changes to the agent program from before, with the same OpenCode.")
+  await press(alex, "Update all hosts")
+  await expect(dialog(alex).getByText("Use this server's agent program on all hosts?")).toBeVisible()
+  await expect(dialog(alex).getByText("OpenCode stays at 2.6.7.")).toBeVisible()
+  await expect(dialog(alex).getByText("You can't go back")).toHaveCount(0)
+  await alex.screenshot({ path: "test-results/same-opencode.png", animations: "disabled" })
+  await choose(dialog(alex), "Cancel")
+  await press(alex, "Go back to the agent program from before")
+  await expect(dialog(alex).getByText("OpenCode stays at 2.6.7. All conversations stay")).toBeVisible()
+  await choose(dialog(alex), "Cancel")
+  // Some have another version.
+  alike.push(host("office", "ready", { goesBackTo: "2.6.3" }))
+  await alex.reload()
+  await expect(alex.getByRole("button", { name: "Go back to the versions from before" })).toBeVisible()
+  await press(alex, "Update all hosts")
+  await expect(dialog(alex).getByText("Use OpenCode 2.6.7 on all hosts?")).toBeVisible()
+  await expect(dialog(alex).getByText("On attic, hall: OpenCode stays at 2.6.7.")).toBeVisible()
+  await choose(dialog(alex), "Cancel")
   await alex.unroute("**/api/programs")
 })
 

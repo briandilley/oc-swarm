@@ -961,6 +961,67 @@ async fn nobody_goes_back_to_what_was_never_tried() {
     assert_eq!(shown["hosts"][0]["goesBackTo"], "2.6.4");
 }
 
+/// As after most updates of the swarm.
+#[tokio::test]
+async fn a_program_with_the_same_open_code_can_always_go_back() {
+    let mut place = Place::new().await;
+    let version = |source| label("2.6.7", source, PROTOCOL_VERSION, 42);
+    let first = place.bring(&version('b')).await;
+    let choose = async |place: &Place| {
+        let shown = place.overview().await;
+        let choice = json!({ "program": shown["program"], "mark": shown["mark"] });
+        done(place.alex.post("/programs/use", choice).await).await;
+    };
+    let goes_back = async |place: &Place| {
+        let back = json!({ "mark": place.overview().await["mark"] });
+        place.alex.post("/programs/back", back).await
+    };
+    let wants = "SELECT coalesce(encode(wanted_program, 'hex'), 'own') FROM hosts";
+    let hex = |sum: &[u8]| {
+        sum.iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let mut worker = place.host_with(&version('a')).await;
+    let ready = told(&version('a'), vec![state(&first, State::Ready, 0, "")]);
+    worker.send(Body::Programs(ready)).await;
+    place.shows(json!("ready")).await;
+    choose(&place).await;
+    assert_eq!(place.overview().await["hosts"][0]["goesBackTo"], "2.6.7");
+
+    // From one of the server's to another, and back again.
+    let second = place.bring(&version('c')).await;
+    let mut worker = place.host_with(&version('a')).await;
+    let ready = [&first, &second].map(|sum| state(sum, State::Ready, 0, ""));
+    let ready = told(&version('a'), ready.into());
+    worker.send(Body::Programs(ready)).await;
+    place.shows(json!("ready")).await;
+    choose(&place).await;
+    assert_eq!(place.database.text(wants).await, hex(&second));
+    assert_eq!(place.overview().await["hosts"][0]["goesBackTo"], "2.6.7");
+    done(goes_back(&place).await).await;
+    assert_eq!(place.database.text(wants).await, hex(&first));
+    let events = place.alex.json("/audit").await.to_string();
+    for one in [
+        "To another agent program",
+        "Back to the agent program from before",
+    ] {
+        let detail = format!("{one}, with the same OpenCode 2.6.7");
+        assert!(events.contains(&detail), "{events}");
+    }
+    assert!(!events.contains("From 2.6.7 to 2.6.7"), "{events}");
+
+    // One whose worker came with the same program has nothing to go back to.
+    let _worker = place.host_with(&version('c')).await;
+    place.shows(json!("current")).await;
+    choose(&place).await;
+    place
+        .database
+        .run("UPDATE hosts SET program_before = NULL")
+        .await;
+    refused(goes_back(&place).await, StatusCode::CONFLICT).await;
+}
+
 #[tokio::test]
 async fn a_failure_stops_the_other_daemons_until_someone_tries_again() {
     let mut working = Working::new().await;

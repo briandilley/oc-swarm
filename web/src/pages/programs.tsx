@@ -9,14 +9,24 @@ function UpdateAll({ programs: { openCode, program, goesBackTo, mark, hosts } }:
   const update = useChange(() => request("POST", "/programs/use", { program, mark }), { quiet: true })
   const waiting = hosts.filter(({ chosen, state }) => !chosen && state !== "current" && state !== "refuses")
   if (!program || waiting.length === 0) return null
-  const stuck = waiting.filter((host) => host.openCode && !goesBackTo.includes(host.openCode)).map(({ name }) => name)
+  // A newer version of the swarm often has the same OpenCode.
+  const same = waiting.filter((host) => host.openCode === openCode).map(({ name }) => name)
+  const isSame = same.length === waiting.length
+  const stuck = waiting
+    .filter((host) => host.openCode && host.openCode !== openCode && !goesBackTo.includes(host.openCode))
+    .map(({ name }) => name)
   const ask = () =>
     confirm({
-      title: `Use OpenCode ${openCode} on all hosts?`,
+      title: isSame ? "Use this server's agent program on all hosts?" : `Use OpenCode ${openCode} on all hosts?`,
       text: (
         <>
           Agents finish what they do first, and conversations stay. New prompts can wait for up to 10 minutes. Hosts that are offline or need a newer worker
           follow later. Hosts that take no programs from the server stay as they are.
+          {same.length > 0 && (
+            <Text size="sm" mt="sm">
+              {`${isSame ? "" : `On ${same.join(", ")}: `}OpenCode stays at ${openCode}. Only the swarm's own part of the program that runs agents changes.`}
+            </Text>
+          )}
           {stuck.length > 0 && <Text size="sm" mt="sm">{`You can't go back afterward on: ${stuck.join(", ")}. Nobody tried that with the version there.`}</Text>}
         </>
       ),
@@ -40,11 +50,13 @@ function GoBack({ programs: { mark, hosts } }: { programs: HostPrograms }) {
   const able = hosts.filter(({ goesBackTo }) => goesBackTo)
   if (able.length === 0) return null
   const versions = [...new Set(able.map(({ goesBackTo }) => goesBackTo))]
-  const what = versions.length === 1 ? `OpenCode ${versions[0]}` : "the versions from before"
+  const same = able.filter(({ openCode, goesBackTo }) => openCode === goesBackTo)
+  const isSame = same.length === able.length
+  const what = isSame ? "the agent program from before" : versions.length === 1 && same.length === 0 ? `OpenCode ${versions[0]}` : "the versions from before"
   const ask = () =>
     confirm({
       title: `Go back to ${what}?`,
-      text: `All conversations stay, also those from after the update. Agents finish what they do first, and new prompts can wait for up to 10 minutes. This is for: ${able.map(({ name }) => name).join(", ")}.`,
+      text: `${isSame && versions.length === 1 ? `OpenCode stays at ${versions[0]}. ` : ""}All conversations stay, also those from after the update. Agents finish what they do first, and new prompts can wait for up to 10 minutes. This is for: ${able.map(({ name }) => name).join(", ")}.`,
       action: "Go back",
       harmless: true,
       run: back.mutate,
@@ -90,7 +102,7 @@ export function Programs() {
                     </Table.Td>
                     <Table.Td>{host.openCode ? `OpenCode ${host.openCode}` : "Unknown"}</Table.Td>
                     <Table.Td>
-                      <Progressing host={host} hasOne={openCode !== null} />
+                      <Progressing host={host} own={openCode} />
                     </Table.Td>
                   </Table.Tr>
                 ))}
@@ -104,17 +116,23 @@ export function Programs() {
   )
 }
 
-function Progressing({ host, hasOne }: { host: ProgramOnHost; hasOne: boolean }) {
+function Progressing({ host, own }: { host: ProgramOnHost; own: string | null }) {
   const retry = useChange(() => request("POST", `/hosts/${host.id}/program/retry`))
   const { change } = host
-  if (!hasOne && !change) return null
+  if (own === null && !change) return null
+  const isSame = own !== null && host.openCode === own
   // What an administrator chose for it comes first.
   const { state, percent, problem } = change ?? host
   const failed = state === "failed" || state === "failedForSome"
   const goesOn = state === null || ["waiting", "fetching", "checking", "changing"].includes(state)
   return (
     <Stack gap={4} align="flex-start" style={{ overflowWrap: "anywhere" }}>
-      {change && <Text size="sm">{`Changes to OpenCode ${host.openCode ?? "from its worker"}.`}</Text>}
+      {change && (
+        <Text size="sm">{isSame ? "Changes to the agent program from before, with the same OpenCode." : `Changes to OpenCode ${host.openCode ?? "from its worker"}.`}</Text>
+      )}
+      {!change && isSame && !host.chosen && state !== "current" && state !== "refuses" && (
+        <Text size="sm">This server has another agent program with the same OpenCode.</Text>
+      )}
       <Text size="sm">{!host.online && goesOn ? "Offline. It goes on once the host is back." : describe({ state, percent, problem })}</Text>
       {host.online && state === "fetching" && <Progress w="100%" value={percent} size="sm" aria-label={`${host.name} is fetching it`} />}
       {problem && (

@@ -46,14 +46,26 @@ update. Going back to a copy from before the update would lose them.
 
 Not every older version can do that. So the page only offers it if the program that would be left names
 that version in its label (`goesBackTo`). Each build of the agent daemon tests that with one version.
-If a host has another one, the page says before the update that there is no way back. The version of
-the swarm doesn't matter for this, only OpenCode's.
+If a host has another one, the page says before the update that there is no way back.
+
+**A new version of the swarm often has the same OpenCode.** Then only our own part of the program
+changes, and going back always works. That part keeps some files next to OpenCode's: how workspaces
+were when sessions started, what their projects tell agents, and logins of plans. All programs since
+protocol 44, the first ones that can change, write and read them with the same code. **So a change to
+these files has to stay readable for older programs with the same OpenCode.** If that isn't possible,
+the label has to say so first. The page and the audit log speak of the "agent program" only where the
+version of OpenCode doesn't tell the two apart.
 
 A program that never worked on a host is nothing to go back to. Hosts keep the one from before, so
 that going back needs no download.
 
 ## Consequences
 
-- Someone who always has a question open or a command running can keep an old version for long. The
-  page only says that some agents are still at work.
+- Someone who is never done keeps the old version. A question stops counting after a day, and so does a
+  command that an agent waits for. One that was left running on purpose, such as a development server,
+  counts until nobody has used its sandbox for some hours, which is a setting of the host. So who
+  works there every day and never ends it keeps the old version too. The page only says that some
+  agents are still at work.
+- Administrators can't stop that work to update sooner. It would be other people's, and nothing
+  needs the newer version that urgently.
 - While a restored server is closed, nothing changes.

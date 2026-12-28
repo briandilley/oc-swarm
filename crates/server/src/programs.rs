@@ -654,7 +654,7 @@ impl Programs {
         .bind(sha256)
         .fetch_all(&mut *change)
         .await?;
-        let ids = chosen(&mut change, by, changed).await?;
+        let ids = chosen(&mut change, by, changed, "To another agent program").await?;
         change.commit().await?;
         Ok(Ok(ids))
     }
@@ -688,7 +688,13 @@ impl Programs {
         if changed.is_empty() || hosts.is_some() && changed.len() < ids.len() {
             return Ok(Denied::unavailable(NO_WAY_BACK));
         }
-        let ids = chosen(&mut change, by, changed).await?;
+        let ids = chosen(
+            &mut change,
+            by,
+            changed,
+            "Back to the agent program from before",
+        )
+        .await?;
         change.commit().await?;
         Ok(Ok(ids))
     }
@@ -758,25 +764,29 @@ async fn locked(
     Ok(Ok(ids))
 }
 
-/// Notes who chose this, and returns the hosts.
+/// Notes who chose this, and returns the hosts. `another` says it where the version of OpenCode stays
+/// the same.
 async fn chosen(
     change: &mut PgConnection,
     by: &SignedIn,
     changed: Vec<Chosen>,
+    another: &str,
 ) -> sqlx::Result<Vec<Uuid>> {
     for one in &changed {
         let version = |version: &Option<String>| match version {
             Some(version) => version.clone(),
             None => "an unknown version".into(),
         };
+        let (before, now) = (version(&one.before), version(&one.now));
+        let detail = if one.now.is_some() && before == now {
+            format!("{another}, with the same OpenCode {now}")
+        } else {
+            format!("From {before} to {now}")
+        };
         Entry::new(Action::OpenCodeChosen)
             .by(&by.username)
             .about(&one.name)
-            .detail(&format!(
-                "From {} to {}",
-                version(&one.before),
-                version(&one.now)
-            ))
+            .detail(&detail)
             .record(&mut *change)
             .await?;
     }
