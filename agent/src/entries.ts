@@ -4,14 +4,15 @@
 import type { ExperimentalSessionLogOutput } from "@opencode/client/effect/api"
 
 import type { FileEntry } from "./files"
+import { WITHOUT } from "./refusals"
 
 export type Entry =
   | { type: "prompt"; id: string; text: string; files?: FileEntry[] }
   | { type: "title"; title: string }
   | { type: "started" }
   | { type: "ended"; problem?: string; stopped?: true }
-  /** The service failed, and the agent will ask it again. */
-  | { type: "retry"; problem: string }
+  /** The service failed, and the agent will ask it again. With `pictures`, without those. */
+  | { type: "retry"; problem: string; pictures?: true }
   | { type: "text" | "thinking"; id: string; text: string }
   /** The agent chose a tool. What to do with it follows. */
   | { type: "tool"; id: string; name: string }
@@ -80,8 +81,11 @@ export function toEntry(event: ExperimentalSessionLogOutput, redact: (text: stri
       return event.data.reason === "user"
         ? { type: "ended", stopped: true }
         : { type: "ended", problem: "The agent was interrupted." }
-    case "session.retry.scheduled":
-      return { type: "retry", problem: cut(event.data.error.message) }
+    case "session.retry.scheduled": {
+      const { message } = event.data.error
+      if (!message.startsWith(WITHOUT)) return { type: "retry", problem: cut(message) }
+      return { type: "retry", problem: cut(message.slice(WITHOUT.length)), pictures: true }
+    }
     case "session.text.ended":
       return { type: "text", id: textID("text", event.data), text: cut(event.data.text) }
     case "session.reasoning.ended":

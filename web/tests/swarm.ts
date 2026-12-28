@@ -30,6 +30,8 @@ export class Swarm {
   private databaseUrl = process.env.TEST_PAGES_DATABASE!
   /** Lets the AI service finish its reply. */
   finishReply = () => {}
+  /** Whether the AI service is one that takes no pictures. */
+  refusesPictures = false
   /** The host has only half of Claude Code until this is over. */
   download = Promise.resolve()
   /** Lets the Git host answer. */
@@ -171,6 +173,10 @@ export class Swarm {
       let body = ""
       for await (const part of request) body += part
       const { messages, tools } = JSON.parse(body)
+      if (this.refusesPictures && body.includes("image_url")) {
+        response.writeHead(400, { "content-type": "application/json" })
+        return void response.end(JSON.stringify({ error: { message: "This model can't see" } }))
+      }
       const last = messages.findLastIndex((message: { role: string }) => message.role === "user")
       const done = messages.slice(last).filter((message: { role: string }) => message.role === "tool").length
       const { content } = messages[last]

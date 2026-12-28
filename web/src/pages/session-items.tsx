@@ -28,15 +28,17 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import { answerOf, inputs } from "../../../plugin/src/conversation"
+import { answerOf, inputs, NO_PICTURES, PICTURES, type PromptFile } from "../../../plugin/src/conversation"
 import { inLine, visible } from "../../../plugin/src/text"
 import type { Item, Settled, Tool } from "../conversation"
+import { size } from "../parts"
+import { FileIcon } from "./prompt-files"
 
 /** Something in a conversation. */
 export const ItemView = memo(function ItemView({ item }: { item: Item }) {
   switch (item.kind) {
     case "prompt":
-      return <Prompt text={item.text} dropped={item.dropped} />
+      return <Prompt text={item.text} files={item.files} note={item.dropped} />
     case "text":
       return <Reply text={item.text} />
     case "thinking":
@@ -53,7 +55,11 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
       return <Answered settled={item.settled} about={item.input.command ?? item.name} />
     case "retry":
       return (
-        <Alert color="yellow" title="The AI service had a problem. Trying again.">
+        <Alert
+          color="yellow"
+          title={item.pictures ? NO_PICTURES : "The AI service had a problem. Trying again."}
+          style={{ overflowWrap: "anywhere" }}
+        >
           {item.problem}
         </Alert>
       )
@@ -92,20 +98,32 @@ function Answered({ settled, about }: { settled: Settled; about?: unknown }) {
   )
 }
 
-export function Prompt({ text, waiting, dropped }: { text: string; waiting?: boolean; dropped?: true | undefined }) {
+export function Prompt({ text, files, note }: { text: string; files: PromptFile[]; note: string | undefined }) {
   return (
     <Stack component="article" aria-label="Your prompt" align="flex-end" gap={4}>
       <Paper bg="var(--mantine-primary-color-light)" px="md" py="sm" maw="85%">
         <Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{text}</Text>
+        {files.length > 0 && (
+          <Stack gap={6} mt="sm" role="list" aria-label="Files">
+            {files.map(({ name, bytes, picture }, index) => (
+              <Group key={index} role="listitem" gap={6} wrap="nowrap" align="flex-start">
+                <Box pt={2} lh={0}>
+                  <FileIcon isPicture={picture !== undefined} />
+                </Box>
+                <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+                  {inLine(name)}{" "}
+                  <Text span size="xs" c="dimmed">
+                    {[size(bytes), picture && PICTURES[picture]].filter(Boolean).join(" · ")}
+                  </Text>
+                </Text>
+              </Group>
+            ))}
+          </Stack>
+        )}
       </Paper>
-      {waiting && (
+      {note && (
         <Text size="xs" c="dimmed">
-          Not delivered yet
-        </Text>
-      )}
-      {dropped && (
-        <Text size="xs" c="dimmed">
-          The agent stopped before it read this
+          {note}
         </Text>
       )}
     </Stack>

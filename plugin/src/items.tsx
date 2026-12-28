@@ -1,9 +1,10 @@
 import { type MarkdownInlineHook, SyntaxStyle } from "@opentui/core"
 import { usePlugin } from "@opencode/plugin/tui"
-import { createSignal, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
+import { createSignal, For, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 
-import { answerOf, type Item, type Settled, type Tool } from "./conversation.ts"
+import { answerOf, type Item, NO_PICTURES, PICTURES, type PromptFile, type Settled, type Tool } from "./conversation.ts"
 import { Notice, type Tone, useTone } from "./parts.tsx"
+import { inLine, size } from "./text.ts"
 
 const FEW_LINES = 8
 /** Drawing more would slow OpenCode down. */
@@ -19,7 +20,7 @@ export function ItemView(props: { item: Item; style: SyntaxStyle }) {
     <Switch>
       <Match when={is("prompt")}>
         {(item) => (
-          <Prompt text={item().text} note={item().dropped && "The agent stopped before it read this"} />
+          <Prompt text={item().text} files={item().files} note={item().dropped} />
         )}
       </Match>
       <Match when={is("text")}>
@@ -53,7 +54,9 @@ export function ItemView(props: { item: Item; style: SyntaxStyle }) {
       <Match when={is("retry")}>
         {(item) => (
           <Notice tone="warning">
-            <text fg={context.theme.text.base}>The AI service had a problem. Trying again.</text>
+            <text fg={context.theme.text.base}>
+              {item().pictures ? NO_PICTURES : "The AI service had a problem. Trying again."}
+            </text>
             <text fg={context.theme.text.muted}>{item().problem}</text>
           </Notice>
         )}
@@ -95,7 +98,7 @@ export function Answered(props: { settled: Settled; about?: string }) {
 }
 
 /** What the person asked for. */
-export function Prompt(props: { text: string; note?: string | undefined }) {
+export function Prompt(props: { text: string; files?: PromptFile[] | undefined; note?: string | undefined }) {
   const context = usePlugin()
   return (
     <box
@@ -107,6 +110,14 @@ export function Prompt(props: { text: string; note?: string | undefined }) {
       flexShrink={0}
     >
       <text fg={context.theme.text.base}>{props.text}</text>
+      <For each={props.files}>
+        {({ name, bytes, picture }) => (
+          <text fg={context.theme.text.muted}>
+            <span style={{ fg: context.theme.text.base }}>{inLine(name)}</span>{" "}
+            {[size(bytes), picture && PICTURES[picture]].filter(Boolean).join(" · ")}
+          </text>
+        )}
+      </For>
       <Show when={props.note}>
         <text fg={context.theme.text.muted}>{props.note}</text>
       </Show>

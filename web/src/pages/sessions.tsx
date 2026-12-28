@@ -35,11 +35,14 @@ import {
   useApi,
   useChange,
 } from "../api"
-import { missed } from "../../../plugin/src/conversation"
+import { missed, type PromptFile } from "../../../plugin/src/conversation"
+import { inLine } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
 import { filesPage } from "../files"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
+import { usePromptFiles } from "../prompt-files"
+import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
 import { QuestionCard } from "./session-questions"
@@ -181,6 +184,8 @@ type Again = {
   repository: string
   branch: string
   text: string
+  /** Names of files that the server doesn't have any more. */
+  files: string[]
 }
 
 /** Stands for a sandbox that doesn't exist yet. */
@@ -208,6 +213,7 @@ function StartForm(props: {
   const git = useApi<GitConnection[]>("/git-connections", 30).data?.find(({ account }) => account)
   const reach = useApi<GitReach>(git?.signedIn ? `/git-connections/${git.id}/repositories` : undefined, 60)
   const suggested = reach.data?.repositories.map(({ address }) => address) ?? []
+  const files = usePromptFiles()
 
   /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
   const placesOn = ({ personal, unavailable, noAgents }: Machine) =>
@@ -233,7 +239,7 @@ function StartForm(props: {
   const model = chosenModel ?? lastModel(earlier, connection)
 
   const start = useChange(
-    () =>
+    (files: string[]) =>
       request<{ id: string }>("POST", "/sessions", {
         machineId: machine,
         sandboxId: place === NEW ? null : place,
@@ -243,11 +249,15 @@ function StartForm(props: {
         repository,
         branch,
         text,
+        files,
       }),
     { quiet: true, done: ({ id }) => navigate(`/sessions/${id}`) },
   )
-  const ready = Boolean(machine && place && connection && model.trim() && text.trim())
-  const send = () => ready && !start.isPending && start.mutate()
+  const ready = Boolean(machine && place && connection && model.trim() && text.trim() && files.ready)
+  const send = () => {
+    const chosen = ready && !start.isPending && files.take()
+    if (chosen) start.mutate(chosen)
+  }
 
   if (props.connections.length === 0 && plans.length === 0)
     return (
@@ -383,6 +393,7 @@ function StartForm(props: {
           value={text}
           onChange={(event) => setText(event.currentTarget.value)}
           onKeyDown={sendWithEnter(send)}
+          onPaste={pasteFiles(files)}
           autosize
           minRows={4}
           maxRows={16}
@@ -390,7 +401,12 @@ function StartForm(props: {
           required
           data-autofocus
         />
-        <Group justify="flex-end">
+        {again && again.files.length > 0 && files.files.length === 0 && (
+          <Alert color="yellow">Add these files again: {again.files.map(inLine).join(", ")}</Alert>
+        )}
+        <FileList files={files} />
+        <Group justify="space-between">
+          <AddFiles files={files} labeled />
           <Button type="submit" disabled={!ready} loading={start.isPending}>
             Start
           </Button>
@@ -573,8 +589,8 @@ function Talk({ session }: { session: OpenSession }) {
         {items.map((item) => (
           <ItemView key={item.id} item={item} />
         ))}
-        {waiting.map(({ id, text }) => (
-          <Prompt key={id} text={text} waiting />
+        {waiting.map(({ id, text, files }) => (
+          <Prompt key={id} text={text} files={files} note="Not delivered yet" />
         ))}
         {/* Last, so that nobody has to look for them. */}
         {questions.map((question) => (
@@ -587,7 +603,7 @@ function Talk({ session }: { session: OpenSession }) {
         ))}
         {ready && <Missed session={session} />}
         {session.state === "notCloned" ? (
-          <NotCloned session={session} text={(waiting[0] ?? items.find((item) => item.kind === "prompt"))?.text ?? ""} />
+          <NotCloned session={session} prompt={waiting[0] ?? items.find((item) => item.kind === "prompt")} />
         ) : session.offline ? null : session.problem ? (
           <Alert color="yellow">{session.problem}</Alert>
         ) : (
@@ -680,7 +696,7 @@ function DeleteButton({ session }: { session: Session }) {
 }
 
 /** The agent has nothing to work on yet. */
-function NotCloned({ session, text }: { session: Session; text: string }) {
+function NotCloned({ session, prompt }: { session: Session; prompt: { text: string; files: PromptFile[] } | undefined }) {
   const clone = useChange(() => request("POST", `/sessions/${session.id}/clone`))
   const again: Again = {
     machine: session.machineId,
@@ -689,7 +705,8 @@ function NotCloned({ session, text }: { session: Session; text: string }) {
     model: session.model,
     repository: session.repository ?? "",
     branch: session.branch ?? "",
-    text,
+    text: prompt?.text ?? "",
+    files: prompt?.files.map(({ name }) => name) ?? [],
   }
   return (
     <Alert color="red" title="The agent hasn't started">
@@ -787,13 +804,19 @@ function Reconnect({ session }: { session: Session }) {
 
 function Composer({ session, busy }: { session: Session; busy: boolean }) {
   const [text, setText] = useState("")
-  const prompt = useChange((text: string) => request("POST", `/sessions/${session.id}/prompts`, { text }), {
+  const files = usePromptFiles()
+  const prompt = useChange((files: string[]) => request("POST", `/sessions/${session.id}/prompts`, { text, files }), {
     quiet: true,
-    done: () => setText(""),
+    done: () => {
+      setText("")
+      files.clear()
+    },
   })
   const stop = useChange(() => request("POST", `/sessions/${session.id}/stop`))
   const send = () => {
-    if (text.trim() && !prompt.isPending) prompt.mutate(text)
+    if (!text.trim() || !files.ready || prompt.isPending) return
+    const chosen = files.take()
+    if (chosen) prompt.mutate(chosen)
   }
   return (
     <Paper
@@ -805,7 +828,9 @@ function Composer({ session, busy }: { session: Session; busy: boolean }) {
         send()
       }}
     >
+      <FileList files={files} />
       <Group align="flex-end" gap="xs" wrap="nowrap">
+        <AddFiles files={files} />
         <Textarea
           aria-label="Prompt"
           placeholder={busy ? "Correct the agent while it works" : "Ask for something else"}
@@ -813,6 +838,7 @@ function Composer({ session, busy }: { session: Session; busy: boolean }) {
           value={text}
           onChange={(event) => setText(event.currentTarget.value)}
           onKeyDown={sendWithEnter(send)}
+          onPaste={pasteFiles(files)}
           autosize
           minRows={1}
           maxRows={8}
@@ -825,7 +851,7 @@ function Composer({ session, busy }: { session: Session; busy: boolean }) {
             Stop
           </Button>
         )}
-        <Button type="submit" disabled={!text.trim()} loading={prompt.isPending}>
+        <Button type="submit" disabled={!text.trim() || !files.ready} loading={prompt.isPending}>
           Send
         </Button>
       </Group>

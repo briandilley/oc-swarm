@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { CannotCheck, canCheck, fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
 import type { Changes } from "./changes.ts"
-import type { Answer } from "./conversation.ts"
+import type { Answer, PromptFile } from "./conversation.ts"
 import { safe } from "./text.ts"
 import type { SessionUsed } from "./used.ts"
 
@@ -87,7 +87,8 @@ export type Session = {
 export type OpenSession = Session & {
   /** Older servers don't say. */
   used?: SessionUsed
-  waiting: { id: string; text: string }[]
+  /** Older servers say nothing about files. */
+  waiting: { id: string; text: string; files?: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
 }
 /** Something that an agent waits for the person to answer. */

@@ -24,7 +24,10 @@ import type { UseQueryResult } from "@tanstack/react-query"
 import { type ReactNode, useState } from "react"
 import { Link } from "react-router"
 
+import { bytes, size } from "../../plugin/src/text"
 import { Problem } from "./api"
+
+export { bytes, size }
 
 export function Page(props: {
   title: string
@@ -206,19 +209,6 @@ export const When = ({ at }: { at: string | Date }) => (
 )
 
 const percent = (used: number, total: number) => (total > 0 ? Math.round((used / total) * 100) : 0)
-
-export const bytes = (amount: number) => {
-  if (amount < 1024 ** 3) return `${Math.round(amount / 1024 ** 2)} MB`
-  const gigabytes = amount / 1024 ** 3
-  const [value, unit] = gigabytes >= 1000 ? [gigabytes / 1024, "TB"] : [gigabytes, "GB"]
-  return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`
-}
-
-/** The same for files, which can be small. */
-export const size = (amount: number) => {
-  if (amount < 1024) return amount === 1 ? "1 byte" : `${amount} bytes`
-  return amount < 1024 ** 2 ? `${Math.round(amount / 1024)} KB` : bytes(amount)
-}
 
 /** How full something is. Stands out when little is left. */
 export function Gauge(props: { label: string; used: number; total: number; about?: string; compact?: boolean }) {

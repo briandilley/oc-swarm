@@ -193,6 +193,44 @@ test("a session continues after the last entry, and nothing in it is there twice
   assert.equal(all.working, false)
 })
 
+test("pictures that the AI service refused aren't called shown, unless it wasn't about them", async () => {
+  const prompt = (number: number, id: string) => ({
+    type: "prompt",
+    number,
+    id,
+    text: "Look",
+    files: [
+      { name: "a.png", bytes: 5, picture: "shown" },
+      { name: "b.png", bytes: 5, picture: "large" },
+      { name: "c.txt", bytes: 5, picture: "painted" },
+      { name: 7 },
+    ],
+  })
+  const left = { type: "retry", problem: "Can't see", pictures: true }
+  const { all } = await followed([
+    [
+      prompt(1, "first"),
+      { type: "text", number: 2, id: "one", text: "I see" },
+      prompt(3, "second"),
+      { ...left, number: 4 },
+      { type: "text", number: 5, id: "two", text: "I can't see" },
+      prompt(6, "third"),
+      { ...left, number: 7 },
+      { type: "ended", number: 8, problem: "No money left" },
+    ],
+  ])
+  const pictures = all.items.flatMap((item) => (item.kind === "prompt" ? [item.files.map(({ picture }) => picture)] : []))
+  assert.deepEqual(pictures, [
+    ["shown", "large", undefined],
+    ["refused", "large", undefined],
+    ["shown", "large", undefined],
+  ])
+  assert.deepEqual(
+    all.items.map(({ kind }) => kind),
+    ["prompt", "text", "prompt", "retry", "text", "prompt", "ended"],
+  )
+})
+
 test("what a newer server sends is left out, and nobody can allow what they can't see", async () => {
   const asks = { type: "asks", tool: "t", name: "shell", input: { command: "ls" }, similar: ["ls *"], subagent: false }
   const { all } = await followed([

@@ -340,7 +340,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             <text fg={context.theme.text.muted}>Earlier parts are in the server's web pages.</text>
           </Show>
           <For each={talk.items}>{(item) => <ItemView item={item} style={style} />}</For>
-          <For each={waiting()}>{(one) => <Prompt text={one.text} note="Not delivered yet" />}</For>
+          <For each={waiting()}>{(one) => <Prompt text={one.text} files={one.files} note="Not delivered yet" />}</For>
           <For each={questions()}>
             {(question) => (
               <Notice tone="warning">

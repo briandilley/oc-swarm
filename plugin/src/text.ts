@@ -47,3 +47,16 @@ export function safe(value: unknown, exact = false): unknown {
 export const inFours = (fingerprint: string) => fingerprint.match(/.{1,4}/g)?.join(" ") ?? ""
 
 export const titleOf = ({ title }: { title: string }) => title.replace(/\s+/g, " ").trim() || "New session"
+
+export const bytes = (amount: number) => {
+  if (amount < 1024 ** 3) return `${Math.round(amount / 1024 ** 2)} MB`
+  const gigabytes = amount / 1024 ** 3
+  const [value, unit] = gigabytes >= 1000 ? [gigabytes / 1024, "TB"] : [gigabytes, "GB"]
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`
+}
+
+/** The same for files, which can be small. */
+export const size = (amount: number) => {
+  if (amount < 1024) return amount === 1 ? "1 byte" : `${amount} bytes`
+  return amount < 1024 ** 2 ? `${Math.round(amount / 1024)} KB` : bytes(amount)
+}

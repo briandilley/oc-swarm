@@ -8,17 +8,18 @@ export type Answer = "once" | "session" | "refuse"
 
 /** What happened in a session, in order. The server keeps those with a number. */
 export type Entry = { number?: number } & (
-  | { type: "prompt"; id: string; text: string }
+  | { type: "prompt"; id: string; text: string; files?: PromptFile[] }
   | { type: "title"; title: string }
   | { type: "started" }
   | { type: "ended"; problem?: string; stopped?: true }
-  | { type: "retry"; problem: string }
+  /** With `pictures`, the service refused some, and the agent asked again without them. */
+  | { type: "retry"; problem: string; pictures?: true }
   | { type: "text" | "thinking"; id: string; text: string }
   | { type: "tool"; id: string; name: string }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
-  /** The agent stopped before it read this prompt. */
-  | { type: "dropped"; id: string }
+  /** The agent never read this prompt. Without a problem, because it stopped before. */
+  | { type: "dropped"; id: string; problem?: string }
   /** One of another kind than now needs more than allowing or refusing what it shows. */
   | ({ type: "asks"; tool: string; kind?: string } & Asked)
   /** Answered, or the agent doesn't wait for it any more. */
@@ -32,6 +33,25 @@ export type Entry = { number?: number } & (
 )
 /** Quiet sessions say from time to time that the connection still works. */
 export type Line = Entry | { running: true }
+
+/** A file that came with a prompt. */
+export type PromptFile = {
+  name: string
+  bytes: number
+  /** What became of it, if it is a picture and the agent has read the prompt. */
+  picture?: "shown" | "large" | "damaged" | "kind" | "refused"
+}
+
+/** Whether the AI saw a picture, in words. */
+export const PICTURES: Record<NonNullable<PromptFile["picture"]>, string> = {
+  shown: "Shown to the AI",
+  large: "Not shown to the AI, because it has too many pixels",
+  damaged: "Not shown to the AI, because it is damaged",
+  kind: "Not shown to the AI, because it can't open this kind",
+  refused: "Not shown to the AI, because its service refused it",
+}
+export const NO_PICTURES = "The AI service refused a picture, so the agent went on without it."
+export const DROPPED = "The agent stopped before it read this"
 
 /** Something the agent only does once its owner allows it. */
 type Asked = {
@@ -110,11 +130,12 @@ export type Tool = {
   asked?: "waiting" | Settled | undefined
 }
 export type Item =
-  | { kind: "prompt"; id: string; text: string; dropped?: true }
+  /** `dropped` says why the agent never read it. */
+  | { kind: "prompt"; id: string; text: string; files: PromptFile[]; dropped?: string }
   | { kind: "text" | "thinking"; id: string; text: string; writing: boolean }
   | Tool
   | Question
-  | { kind: "retry"; id: string; problem: string }
+  | { kind: "retry"; id: string; problem: string; pictures: boolean }
   | { kind: "ended"; id: string; problem?: string }
 
 export type Conversation = {
@@ -163,6 +184,15 @@ function isEntry(line: unknown): line is Entry {
   if (line.type === "writing" && !(Array.isArray(line.texts) && line.texts.every((one) => isRecord(one) && isText(one.id) && isText(one.text))))
     return false
   return NEEDS[line.type as Entry["type"]].every((name) => isText(line[name]))
+}
+
+/** Leaves out what a newer server says about files in another way. */
+function filesOf(files: unknown): PromptFile[] {
+  if (!Array.isArray(files)) return []
+  const known = files.filter((one) => isRecord(one) && isText(one.name) && typeof one.bytes === "number")
+  return known.map(({ name, bytes, picture }) =>
+    Object.hasOwn(PICTURES, String(picture)) ? { name, bytes, picture } : { name, bytes },
+  )
 }
 
 /**
@@ -266,11 +296,12 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       }
       continue
     }
-    // It is over once anything else happens.
-    if (items.at(-1)?.kind === "retry") items.pop()
+    // It is over once anything else happens. But the AI never sees a picture that it refused.
+    const last = items.at(-1)
+    if (last?.kind === "retry" && !last.pictures) items.pop()
     switch (entry.type) {
       case "prompt":
-        items.push({ kind: "prompt", id: entry.id, text: entry.text })
+        items.push({ kind: "prompt", id: entry.id, text: entry.text, files: filesOf(entry.files) })
         break
       case "started":
         working = true
@@ -282,13 +313,25 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
           if (isWriting(item)) items[index] = { ...item, writing: false }
           if (item.kind === "tool" && !item.result) items[index] = { ...item, left: true }
         }
+        // The service refused the same without pictures, so it wasn't about them.
+        const left = items.at(-1)
+        if (entry.problem && left?.kind === "retry" && left.pictures) {
+          items.pop()
+          markPictures(items, "refused", "shown")
+        }
         const id = `ended-${entry.number}`
         if (entry.problem) items.push({ kind: "ended", id, problem: entry.problem })
         else if (entry.stopped) items.push({ kind: "ended", id })
         break
       }
       case "retry":
-        items.push({ kind: "retry", id: `retry-${entry.number}`, problem: entry.problem })
+        if (entry.pictures) markPictures(items, "shown", "refused")
+        items.push({
+          kind: "retry",
+          id: `retry-${entry.number}`,
+          problem: entry.problem,
+          pictures: entry.pictures ?? false,
+        })
         break
       case "text":
       case "thinking": {
@@ -310,7 +353,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       case "dropped": {
         const index = find(entry.id)
         const prompt = items[index]
-        if (prompt?.kind === "prompt") items[index] = { ...prompt, dropped: true }
+        if (prompt?.kind === "prompt") items[index] = { ...prompt, dropped: entry.problem ?? DROPPED }
         break
       }
       case "asks": {
@@ -344,4 +387,14 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
     }
   }
   return { ...before, items, working, ready }
+}
+
+/** Says what became of the pictures that came since the agent last did something. */
+function markPictures(items: Item[], from: "shown" | "refused", to: "shown" | "refused") {
+  const last = items.findLastIndex(({ kind }) => kind === "text" || kind === "tool" || kind === "ended")
+  for (const [index, item] of items.entries()) {
+    if (index <= last || item.kind !== "prompt") continue
+    const files = item.files.map((file) => (file.picture === from ? { ...file, picture: to } : file))
+    items[index] = { ...item, files }
+  }
 }

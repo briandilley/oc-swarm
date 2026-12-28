@@ -379,11 +379,8 @@ async fn a_refused_picture_ends_no_session() {
     let retries = of(&second, "retry");
     assert_eq!(retries.len(), 1, "{second:?}");
     let problem = retries[0]["problem"].as_str().unwrap();
-    assert!(
-        problem.starts_with("The AI service refused a request with pictures"),
-        "{problem}"
-    );
-    assert!(problem.contains("Could not process image"), "{problem}");
+    assert!(problem.starts_with("Could not process image"), "{problem}");
+    assert_eq!(retries[0]["pictures"], true);
     assert_eq!(of(&second, "text")[0]["text"], "Two");
     assert_eq!(pictures(&place), std::slice::from_ref(&good));
     let asked = place.last_question();

@@ -728,6 +728,115 @@ test("Riley works with an agent", async () => {
   await expect(replies).toHaveCount(3)
 })
 
+test("Riley adds files to prompts", async () => {
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  )
+  const file = (name: string, buffer: Buffer | string = pixel, mimeType = "image/png") => ({ name, mimeType, buffer: Buffer.from(buffer) })
+  /** What the button gives the page, and what it asks the browser for. */
+  const add = async (what: "Pictures" | "Any files", files: ReturnType<typeof file>[]) => {
+    await press(riley, "Add files")
+    const [chooser] = await Promise.all([
+      riley.waitForEvent("filechooser"),
+      riley.getByRole("menuitem", { name: what }).click(),
+    ])
+    const accept = await chooser.element().getAttribute("accept")
+    await chooser.setFiles(files)
+    return accept
+  }
+  /** Files that someone drops on the page or pastes, which only a page can make. */
+  const give = (kind: "drop" | "paste", name: string, text = "") =>
+    riley.getByRole("textbox", { name: "Prompt" }).evaluate(
+      (field, [kind, name, text]) => {
+        const data = new DataTransfer()
+        data.items.add(new File(["dropped"], name!, { type: "text/plain" }))
+        if (text) data.setData("text/plain", text)
+        const settings = { bubbles: true, cancelable: true }
+        if (kind === "drop") {
+          field.dispatchEvent(new DragEvent("dragover", { ...settings, dataTransfer: data }))
+          field.dispatchEvent(new DragEvent("drop", { ...settings, dataTransfer: data }))
+        } else field.dispatchEvent(new ClipboardEvent("paste", { ...settings, clipboardData: data }))
+      },
+      [kind, name, text],
+    )
+
+  await go(riley, "Machines")
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await riley.getByRole("link", { name: "Start session" }).click()
+  await heading(riley, "Start a session")
+  const added = riley.getByRole("list", { name: "Files of this prompt" }).getByRole("listitem")
+  const start = riley.getByRole("button", { name: "Start", exact: true })
+  await riley.getByRole("combobox", { name: "Model" }).fill("test-model")
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("$ cat .swarm-files/*/notes.txt\nI looked at all of it.")
+  // An iPhone only turns its photos into something that an AI service opens if the page asks for that.
+  expect(await add("Pictures", [file("shot one.png")])).toBe("image/jpeg,image/png,image/gif,image/webp")
+  expect(await add("Any files", [file("a.log", "a log"), file("odd \u202egpj.exe", "x")])).toBeNull()
+  await give("drop", "notes.txt")
+  await expect(added).toHaveCount(4)
+  await expect(added.nth(2)).toContainText("odd ⟨U+202E⟩gpj.exe")
+  await choose(added.nth(2), "Remove odd ⟨U+202E⟩gpj.exe")
+  await expect(added).toHaveCount(3)
+  // Office programs also give a picture of the text that someone copies.
+  await give("paste", "picture.txt", "just text")
+  await expect(added).toHaveCount(3)
+  await give("paste", "pasted.txt")
+  await expect(added).toHaveCount(4)
+  await add("Any files", [file("large.iso", Buffer.alloc(20 * 1024 ** 2))])
+  await expect(riley.getByText("up to 20 MB together")).toBeVisible()
+  await expect(added).toHaveCount(4)
+  await expect(start).toBeEnabled()
+  await riley.screenshot({ path: "test-results/new-session-files.png", fullPage: true })
+  await start.click()
+
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  const prompts = talk.getByRole("article", { name: "Your prompt" })
+  const replies = talk.getByRole("article", { name: "Reply" })
+  await choose(talk.getByRole("region", { name: "The agent asks" }), "Allow once")
+  await expect(replies).toHaveText("I looked at all of it.", { timeout: 60_000 })
+  const files = prompts.first().getByRole("listitem")
+  await expect(files).toHaveCount(4)
+  await expect(files.first()).toHaveText(`shot one.png ${pixel.length} bytes · Shown to the AI`)
+  await expect(files.nth(1)).toHaveText("a.log 5 bytes")
+  await talk.getByRole("button", { name: /notes\.txt/ }).click()
+  await expect(talk.getByText("dropped", { exact: true })).toBeVisible()
+
+  // One that didn't arrive holds the prompt back until someone decides about it.
+  const send = riley.getByRole("button", { name: "Send", exact: true })
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("I can't see it.")
+  await riley.route("**/api/prompt-files/*", (route) => route.abort())
+  await add("Pictures", [file("screen.png")])
+  await expect(added.getByRole("alert")).toHaveText("This was cut off. Check your connection and that the file is still there.")
+  await expect(send).toBeDisabled()
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-files-phone.png" })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.unroute("**/api/prompt-files/*")
+  await choose(added, "Try again")
+  await expect(added.getByRole("alert")).toHaveCount(0)
+
+  // The conversation keeps saying that the AI didn't see it.
+  swarm.refusesPictures = true
+  await send.click()
+  await expect(replies).toHaveCount(2, { timeout: 20_000 })
+  swarm.refusesPictures = false
+  await expect(added).toHaveCount(0)
+  await expect(prompts.last().getByRole("listitem")).toContainText(
+    "Not shown to the AI, because its service refused it",
+  )
+  await expect(talk.getByText("The AI service refused a picture, so the agent went on without it.")).toBeVisible()
+  await expect(talk.getByText("This model can't see")).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-files-refused-phone.png" })
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await riley.screenshot({ path: "test-results/session-files.png" })
+
+  await press(riley, "Delete")
+  await choose(dialog(riley), "Delete")
+  await heading(riley, "Sessions")
+})
+
 test("Riley starts from a Git repository", async () => {
   // Its machine gets an image with Git, and may reach the Git host.
   await changeMachine({
