@@ -266,8 +266,8 @@ function MachineForm(props: {
 
 /** Without anything about whose they were. */
 function Unowned({ host }: { host: HostWithDetails }) {
-  const { count, diskBytes } = host.unowned
-  const remove = useChange(() => request("POST", `/hosts/${host.id}/delete-unowned`, { count }))
+  const { count, diskBytes, mark } = host.unowned
+  const remove = useChange((seen: { mark: string }) => request("POST", `/hosts/${host.id}/delete-unowned`, seen))
   const what = count === 1 ? "1 sandbox" : `${count} sandboxes`
   return (
     <Section
@@ -284,7 +284,8 @@ function Unowned({ host }: { host: HostWithDetails }) {
               title: `Delete ${what} without an owner?`,
               text: "They can have work that isn't anywhere else, so ask the people who used this host first. You can't undo this.",
               action: "Delete",
-              run: remove.mutate,
+              // What the question is about, even if there are others by the time of the answer.
+              run: () => remove.mutate({ mark }),
             })
           }
         >

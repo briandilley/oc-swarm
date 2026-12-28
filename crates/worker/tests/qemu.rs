@@ -110,6 +110,29 @@ async fn virtual_machines_are_isolated() {
     assert_eq!(inside("pgrep sleep").await, "");
 }
 
+/// The worker deletes what never ran, so this has to be right even if it ends at any moment.
+#[tokio::test]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn a_sandbox_counts_as_used_before_it_first_runs() {
+    let qemu = TestQemu::new();
+    let sandbox = spec(image::NAME);
+    let sandboxes = qemu.folder.join("sandboxes").join(&qemu.host);
+    let folder = sandboxes.join(&sandbox.id);
+    let runs = async {
+        while !folder.join("unsaved").exists() {
+            sleep(Duration::from_millis(1)).await;
+        }
+        assert!(folder.join("ready").exists());
+    };
+    tokio::select! {
+        created = qemu.backend.create(&sandbox) => panic!("too fast: {created:?}"),
+        () = runs => {}
+    }
+    // It was canceled, so nobody could use it.
+    let found = qemu.backend.list().await.unwrap().remove(0);
+    assert_eq!(found.condition, Condition::Incomplete);
+}
+
 /// A sandbox on a slow disk, with this much left to save.
 async fn unsaved(qemu: &mut TestQemu) -> Spec {
     qemu.backend.for_tests.disk_speed = Some(5 * MB);

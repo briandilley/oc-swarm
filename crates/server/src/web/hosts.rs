@@ -214,7 +214,7 @@ async fn revoke(
 /// What the administrator saw before they decided.
 #[derive(Deserialize)]
 struct Seen {
-    count: usize,
+    mark: String,
 }
 
 async fn delete_unowned(
@@ -223,7 +223,7 @@ async fn delete_unowned(
     Ids(id): Ids<Uuid>,
     Body(seen): Body<Seen>,
 ) -> Result<StatusCode, Problem> {
-    sandboxes.delete_unowned(&by, id, seen.count).await??;
+    sandboxes.delete_unowned(&by, id, &seen.mark).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 

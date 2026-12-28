@@ -58,8 +58,20 @@ People get back what a host kept for them, if its machine and the person still e
 can only do that for its own machines, and for people who had a sandbox there, because it can't
 guess their ID. The sandbox is stopped, and has a general name, because hosts don't know its real
 one. It is never the personal sandbox, even if it was before. They may have a new one by then, and
-there can be only one. The rest belongs to nobody. Administrators see how many those are and how
-much space they take, and can delete them. They don't learn whose they were.
+there can be only one. A host can have at most 1000 of these, so that one that lies can't add them
+without end. It keeps any others, and the server doesn't show them.
+
+The rest belongs to nobody: its owner or its machine isn't here any more. Administrators see how many
+those are and how much space they take, and can delete them. They don't learn whose they were. What
+still waits to be given back doesn't count, and deleting is refused if it isn't exactly what they saw.
+
+The restored server doesn't know hosts that joined after the backup. They join again as new hosts,
+with new machines, so nothing from before can be given back there. It stays on the host, stopped,
+until someone deletes it by hand. The README says how.
+
+Hosts still delete a sandbox by themselves if creating it was interrupted before it ever ran. So a
+virtual machine is marked on the disk before its first start. Docker remembers by itself whether a
+container ever started.
 
 A daemon from before a restore may have sessions that the server doesn't know. So it stays, even
 without any that the server does know, until its host or its owner is removed. If its owner already

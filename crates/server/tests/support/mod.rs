@@ -73,6 +73,14 @@ impl TestDatabase {
             .unwrap();
     }
 
+    /// Runs this in a change that only ends once the connection is closed.
+    pub async fn hold(&self, sql: &str) -> PgConnection {
+        let mut connection = PgConnection::connect(&self.url()).await.unwrap();
+        let sql = sqlx::AssertSqlSafe(format!("BEGIN; {sql}"));
+        connection.execute(sql).await.unwrap();
+        connection
+    }
+
     pub async fn count(&self, table: &str) -> String {
         self.text(&format!("SELECT count(*)::text FROM {table}"))
             .await

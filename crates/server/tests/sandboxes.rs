@@ -1121,7 +1121,8 @@ async fn alex_deletes_what_nobody_owns() {
     let sandbox = home.create("Private").await;
     home.wait_until(&sandbox, "running").await;
     let unowned = async || home.alex.json(&home.host).await["unowned"].clone();
-    assert_eq!(unowned().await, json!({ "count": 0, "diskBytes": 0 }));
+    let nothing = unowned().await;
+    assert_eq!(nothing["count"], 0);
 
     // Riley was invited after the backup.
     home.forget("users", "username = 'riley'").await;
@@ -1135,10 +1136,11 @@ async fn alex_deletes_what_nobody_owns() {
     assert!(!known.contains(id(&sandbox)), "{known}");
 
     let path = format!("{}/delete-unowned", home.host);
-    let other = home.alex.post(&path, json!({ "count": 2 })).await;
+    let mark = |of: &Value| json!({ "mark": of["mark"] });
+    let other = home.alex.post(&path, mark(&nothing)).await;
     refused(other, StatusCode::CONFLICT).await;
     assert!(home.exists(&sandbox).await);
-    done(home.alex.post(&path, json!({ "count": 1 })).await).await;
+    done(home.alex.post(&path, mark(&host["unowned"])).await).await;
     assert_eq!(unowned().await["count"], 0);
     home.wait_until_removed(&sandbox).await;
     let events = audit(&home.alex).await;
@@ -1160,6 +1162,130 @@ async fn an_offline_host_deletes_later_what_was_removed() {
     assert_eq!(host["unowned"]["count"], 0);
 }
 
+/// One that keeps whatever we say.
+async fn other_host(home: &Home) -> (String, FakeWorker) {
+    let host = add_host(&home.alex, "Other").await;
+    let code = create_code(&home.alex, &host).await;
+    let mut worker = FakeWorker::connect(&home.server).await;
+    let hello = worker.hello(&SigningKey::from_bytes(&[5; 32]), &code);
+    worker.introduce(hello).await.unwrap();
+    (host, worker)
+}
+
+fn kept(id: &str, machine: &str, owner: &str) -> Kept {
+    Kept {
+        id: id.into(),
+        owner_id: owner.into(),
+        machine_id: machine.into(),
+        backend: "docker".into(),
+        disk_bytes: Some(1),
+    }
+}
+
+async fn keeps(worker: &mut FakeWorker, kept: Vec<Kept>) {
+    let reports = SandboxReports {
+        kept,
+        ..Default::default()
+    };
+    let reports = worker_message::Body::SandboxReports(reports);
+    worker.send(reports).await;
+}
+
+/// The number of a sandbox that only a host knows.
+fn unknown(number: u32) -> String {
+    format!("00000000-0000-4000-8000-{number:012}")
+}
+
+#[tokio::test]
+async fn what_is_about_to_be_given_back_has_an_owner() {
+    let home = Home::new().await;
+    let riley = "SELECT id::text FROM users WHERE username = 'riley'";
+    let riley = home.database.text(riley).await;
+    let (host, mut worker) = other_host(&home).await;
+    let machine = add_machine(&home.alex, &host, "Others", "linux").await;
+    let machine = id(&machine);
+    let count = |expected: u64| move |host: &Value| host["unowned"]["count"] == expected;
+    let mark = |host: &Value| json!({ "mark": host["unowned"]["mark"] });
+    let path = format!("{host}/delete-unowned");
+
+    // Giving them back has to wait for this.
+    let lock = "SELECT 1 FROM users WHERE username = 'riley' FOR UPDATE";
+    let held = home.database.hold(lock).await;
+    let (sandbox, daemon) = (unknown(1), unknown(2));
+    let all = vec![
+        kept(&sandbox, machine, &riley),
+        kept(&daemon, "", &riley),
+        kept(&unknown(3), machine, "nobody"),
+    ];
+    keeps(&mut worker, all).await;
+    let seen = home.alex.wait_for(&host, count(1)).await;
+    done(home.alex.post(&path, mark(&seen)).await).await;
+    assert_eq!(home.database.count("sandboxes").await, "0");
+    let removed = "SELECT string_agg(id::text, ' ') FROM removed_sandboxes";
+    assert_eq!(home.database.text(removed).await, unknown(3));
+
+    held.close().await.unwrap();
+    let given = |all: &Value| all.as_array().unwrap().len() == 1;
+    let theirs = home.riley.wait_for("/sandboxes", given).await;
+    assert_eq!(theirs[0]["id"], *sandbox);
+    // Riley has a daemon there by now, so another one is nobody's.
+    keeps(&mut worker, vec![kept(&unknown(4), "", &riley)]).await;
+    let before = home.alex.wait_for(&host, count(1)).await;
+    let daemons = "SELECT string_agg(id::text, ' ') FROM agents";
+    assert_eq!(home.database.text(daemons).await, daemon);
+
+    // As many as before, but not the same.
+    keeps(&mut worker, vec![kept(&unknown(5), "", "nobody")]).await;
+    let changed = |host: &Value| mark(host) != mark(&before);
+    let after = home.alex.wait_for(&host, changed).await;
+    assert_eq!(after["unowned"]["count"], 1);
+    let old = home.alex.post(&path, mark(&before)).await;
+    refused(old, StatusCode::CONFLICT).await;
+    assert_eq!(home.database.text(removed).await, unknown(3));
+
+    // A host that makes them up comes to an end. What is too much isn't nobody's either.
+    let fill = format!(
+        "INSERT INTO sandboxes (id, machine_id, owner_id, name, backend, image, cpu_millis,
+             memory_mb, wanted, has_run)
+         SELECT gen_random_uuid(), machine_id, owner_id, name, backend, image, cpu_millis,
+             memory_mb, wanted, has_run
+         FROM sandboxes, generate_series(1, 999) WHERE id = '{sandbox}'"
+    );
+    home.database.run(&fill).await;
+    let more = vec![kept(&unknown(6), machine, &riley)];
+    keeps(&mut worker, more.clone()).await;
+    home.alex.wait_for(&host, count(0)).await;
+    // The server only reads this after it is done with the one before.
+    let nobodys = kept(&unknown(7), "", "nobody");
+    keeps(&mut worker, [more, vec![nobodys]].concat()).await;
+    home.alex.wait_for(&host, count(1)).await;
+    assert_eq!(home.database.count("sandboxes").await, "1000");
+}
+
+#[tokio::test]
+async fn a_host_that_is_newer_than_a_restored_backup_keeps_everything() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    home.kill_worker().await;
+    home.forget("hosts", "true").await;
+    home.worker = home.worker_files.run();
+    home.wait_until_ended(&sandbox).await;
+    home.worker.kill().await.unwrap();
+
+    let again = add_host(&home.alex, "Again").await;
+    let code = create_code(&home.alex, &again).await;
+    let joined = home.worker_files.join(&home.server.url, &code, &[]).await;
+    assert!(joined.status.success(), "{joined:?}");
+    (home.worker, home.worker_files.log) = home.worker_files.run_logged();
+    let measured = |host: &Value| !host["usage"].is_null();
+    let host = home.alex.wait_for(&again, measured).await;
+    // It belonged to the earlier host, so the server never hears about it.
+    assert_eq!(host["unowned"]["count"], 0);
+    assert!(home.exists(&sandbox).await);
+}
+
 #[tokio::test]
 async fn a_host_gives_nobody_a_sandbox_elsewhere() {
     let home = Home::new().await;
@@ -1169,32 +1295,15 @@ async fn a_host_gives_nobody_a_sandbox_elsewhere() {
     let riley = "SELECT id::text FROM users WHERE username = 'riley'";
     let riley = home.database.text(riley).await;
 
-    let other = add_host(&home.alex, "Other").await;
-    let code = create_code(&home.alex, &other).await;
-    let mut worker = FakeWorker::connect(&home.server).await;
-    let hello = worker.hello(&SigningKey::from_bytes(&[5; 32]), &code);
-    worker.introduce(hello).await.unwrap();
-    let kept = |id: &str, machine: &str, owner: &str| Kept {
-        id: id.into(),
-        owner_id: owner.into(),
-        machine_id: machine.into(),
-        backend: "docker".into(),
-        disk_bytes: Some(1),
-    };
+    let (other, mut worker) = other_host(&home).await;
     let new = "00000000-0000-4000-8000-000000000002";
-    let kept = vec![
+    let all = vec![
         kept(id(&sandbox), id(&home.machine), &riley),
         kept(new, id(&home.machine), &riley),
         kept("nonsense", "nonsense", "nonsense"),
         kept("00000000-0000-4000-8000-000000000003", "", "nonsense"),
     ];
-    let reports = SandboxReports {
-        kept,
-        ..Default::default()
-    };
-    worker
-        .send(worker_message::Body::SandboxReports(reports))
-        .await;
+    keeps(&mut worker, all).await;
     let counted = |host: &Value| host["unowned"]["count"] == 2;
     home.alex.wait_for(&other, counted).await;
     let theirs = home.riley.json("/sandboxes").await;

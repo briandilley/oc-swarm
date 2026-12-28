@@ -27,7 +27,8 @@ pub trait Backend: Send + Sync {
     async fn list(&self) -> Result<Vec<Found>, Failure>;
 
     /// Creates a sandbox and starts it. After a failure, whatever it left behind
-    /// is listed as [`Condition::Incomplete`].
+    /// is listed as [`Condition::Incomplete`]. One that somebody may have used never is, even
+    /// if the worker or the whole computer ends at any moment.
     async fn create(&self, sandbox: &Spec) -> Result<(), Failure>;
 
     /// Starts a stopped sandbox with its files as they were. Does nothing if it is

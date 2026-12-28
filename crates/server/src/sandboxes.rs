@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
     capacity::Need,
@@ -17,7 +19,7 @@ use crate::{
     audit::{Action, Entry},
     git,
     hosts::{
-        Hosts, Kept, MACHINE, Machine, Refused, Reported, SandboxUsage, lock_host,
+        Hosts, Kept, MACHINE, MOST_KEPT, Machine, Refused, Reported, SandboxUsage, lock_host,
         lock_host_of_machine,
     },
     identity::SignedIn,
@@ -655,6 +657,10 @@ impl Sandboxes {
                  FROM machines m, users u
                  WHERE m.id::text = $2 AND host_id = $3 AND u.id = $4
                      AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)
+                     -- Or a host could make them up without end.
+                     AND $7 > (
+                         SELECT count(*) FROM sandboxes s JOIN machines o ON o.id = s.machine_id
+                         WHERE o.host_id = $3 AND s.name = $5)
                  ON CONFLICT DO NOTHING
                  RETURNING (SELECT name FROM machines WHERE id = machine_id),
                      (SELECT username FROM users WHERE id = owner_id)",
@@ -665,6 +671,7 @@ impl Sandboxes {
             .bind(owner)
             .bind(GIVEN_BACK)
             .bind(kept.backend)
+            .bind(MOST_KEPT as i64)
             .fetch_optional(&mut *change)
             .await?;
             if let Some((machine, owner)) = given {
@@ -688,38 +695,53 @@ impl Sandboxes {
         Ok(Unowned {
             count: kept.len(),
             disk_bytes: sizes.fold(0, u64::saturating_add),
+            mark: mark(&kept),
         })
     }
 
     async fn unowned_in(&self, change: &mut PgConnection, host: Uuid) -> sqlx::Result<Vec<Kept>> {
         let mut kept = self.hosts.kept(host);
-        let ids: Vec<Uuid> = kept.iter().map(|kept| kept.id).collect();
-        let known: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM removed_sandboxes WHERE id = ANY($1)
-             UNION SELECT id FROM sandboxes WHERE id = ANY($1)
-             UNION SELECT id FROM agents WHERE id = ANY($1)",
+        // Not those that `give_back` may only not have reached yet.
+        let unowned: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT k.id FROM unnest($2::uuid[], $3::uuid[], $4::text[]) AS k (id, owner, machine)
+             WHERE NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = k.id)
+                 AND NOT EXISTS (SELECT 1 FROM sandboxes WHERE id = k.id)
+                 AND NOT EXISTS (SELECT 1 FROM agents WHERE id = k.id)
+                 AND NOT (EXISTS (SELECT 1 FROM users WHERE id = k.owner) AND CASE
+                     WHEN k.machine IS NULL THEN NOT EXISTS (
+                         SELECT 1 FROM agents WHERE host_id = $1 AND owner_id = k.owner)
+                     ELSE EXISTS (
+                         SELECT 1 FROM machines WHERE host_id = $1 AND id::text = k.machine)
+                     END)",
         )
-        .bind(ids)
+        .bind(host)
+        .bind(kept.iter().map(|kept| kept.id).collect::<Vec<_>>())
+        .bind(kept.iter().map(|kept| kept.owner).collect::<Vec<_>>())
+        .bind(
+            kept.iter()
+                .map(|kept| kept.machine.clone())
+                .collect::<Vec<_>>(),
+        )
         .fetch_all(change)
         .await?;
-        let known: HashSet<Uuid> = known.into_iter().collect();
-        kept.retain(|kept| !known.contains(&kept.id));
+        let unowned: HashSet<Uuid> = unowned.into_iter().collect();
+        kept.retain(|kept| unowned.contains(&kept.id));
         Ok(kept)
     }
 
-    /// Deletes what nobody owns on a host, if it is still as many as the administrator saw.
+    /// Deletes what nobody owns on a host, if it is still what the administrator saw.
     pub async fn delete_unowned(
         &self,
         by: &SignedIn,
         host: Uuid,
-        count: usize,
+        seen: &str,
     ) -> sqlx::Result<Result<(), Denied>> {
         let mut change = self.pool.begin().await?;
         let Some(name) = lock_host(&mut change, host).await? else {
             return Ok(Err(Denied::Missing));
         };
         let kept = self.unowned_in(&mut change, host).await?;
-        if kept.len() != count {
+        if mark(&kept) != seen {
             return Ok(Denied::unavailable(
                 "What this host keeps has changed in the meantime. Look at it again.",
             ));
@@ -734,7 +756,7 @@ impl Sandboxes {
         Entry::new(Action::KeptDeleted)
             .by(&by.username)
             .about(&name)
-            .detail(&count.to_string())
+            .detail(&kept.len().to_string())
             .record(&mut *change)
             .await?;
         change.commit().await?;
@@ -816,6 +838,15 @@ pub struct Unowned {
     count: usize,
     /// Of those that were measured.
     disk_bytes: u64,
+    /// Another one for any others.
+    mark: String,
+}
+
+/// Nobody can tell the IDs from it.
+fn mark(kept: &[Kept]) -> String {
+    let mut ids: Vec<[u8; 16]> = kept.iter().map(|kept| kept.id.into_bytes()).collect();
+    ids.sort_unstable();
+    BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(ids.concat()))
 }
 
 #[derive(sqlx::FromRow)]

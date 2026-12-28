@@ -229,7 +229,7 @@ impl Home {
 
     /// Has the server forget something, as if it was newer than a backup that was restored.
     pub async fn forget(&self, table: &str, which: &str) {
-        let tables = ["sandboxes", "agents"];
+        let tables = ["sandboxes", "agents", "hosts"];
         let triggers = |what: &str| {
             tables
                 .map(|table| format!("ALTER TABLE {table} {what} TRIGGER USER;"))

@@ -134,6 +134,20 @@ Sandboxes that are newer than the backup stay on their hosts. Once a host is con
 theirs again, stopped and with the name "From before the restore". The page of the host says if it
 has some without an owner, for example of someone who was invited after the backup.
 
+The server doesn't know hosts that joined after the backup. They stop their work, and have to join
+again as new hosts. Add them under "Hosts" and run what their pages say. Their earlier sandboxes stay
+there, stopped, but the server can't show them or give them back. The host's earlier ID is in
+`/var/lib/swarm-worker/settings.json`, under `earlier_host_ids`. With it, you can find the containers
+and copy what people still need:
+
+```sh
+sudo docker ps --all --filter label=swarm.host=the-earlier-id
+sudo docker cp the-name:/workspace ./copy
+```
+
+The disks of virtual machines are in `/var/lib/swarm-worker/qemu/sandboxes/the-earlier-id`. Nothing
+deletes any of this by itself. Once nobody needs it, use `sudo docker rm` and delete that folder.
+
 If something ends this, such as a power cut, run the same command again.
 
 If you lost the encryption key, `./deploy/restore --without-key /path/to/file.backup` brings back

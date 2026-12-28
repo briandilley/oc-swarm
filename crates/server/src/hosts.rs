@@ -1380,7 +1380,7 @@ pub struct Kept {
     pub disk_bytes: Option<u64>,
 }
 
-const MOST_KEPT: usize = 1000;
+pub const MOST_KEPT: usize = 1000;
 
 impl Kept {
     fn new(told: &v1::Kept) -> Option<Self> {

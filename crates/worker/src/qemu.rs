@@ -47,7 +47,7 @@ const QEMU: &str = "qemu-system-aarch64";
 const ABOUT: &str = "about.json";
 /// Everything that is different from the image.
 const CHANGES: &str = "changes";
-/// Exists once the sandbox has run.
+/// Exists from just before the sandbox first runs. Without it, nobody can have used it.
 const READY: &str = "ready";
 /// Exists if the sandbox ended too early the last time, for as long as it runs again.
 const LOST: &str = "lost";
@@ -334,8 +334,16 @@ impl Backend for Qemu {
             let problem = String::from_utf8_lossy(&made.stderr).into_owned();
             return Err(anyhow::anyhow!("qemu-img failed: {problem}").into());
         }
-        self.run(&sandbox.id, &folder).await?;
+        // From here on it is kept, also after a power cut. So the disk first has everything that
+        // it needs to start again.
+        File::open(folder.join(CHANGES))?.sync_all()?;
+        let mut first = FirstStart(Some(folder.join(READY)));
         File::create(folder.join(READY))?;
+        for changed in [Some(folder.as_path()), folder.parent()] {
+            File::open(changed.context("no folder")?)?.sync_all()?;
+        }
+        self.run(&sandbox.id, &folder).await?;
+        first.0 = None;
         Ok(())
     }
 
@@ -452,6 +460,17 @@ pub async fn wait_until_saved(folder: &Path) {
 fn made(folder: &Path) -> anyhow::Result<Made> {
     let made = fs::read(folder.join(ABOUT)).context("can't read about a sandbox")?;
     serde_json::from_slice(&made).context("a sandbox's description is damaged")
+}
+
+/// Forgets that a sandbox may have run, if its first start fails or is canceled.
+struct FirstStart(Option<PathBuf>);
+
+impl Drop for FirstStart {
+    fn drop(&mut self) {
+        if let Some(ready) = &self.0 {
+            let _ = fs::remove_file(ready);
+        }
+    }
 }
 
 /// Where a sandbox is while it is being made or removed.
