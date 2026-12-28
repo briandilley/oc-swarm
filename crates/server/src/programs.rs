@@ -526,7 +526,8 @@ impl OnHostRow {
         // Those of others are from before something changed.
         let told = matches!(state, Some("waiting" | "fetching" | "checking" | "failed"));
         let problem = match state {
-            Some("failedForSome") => self.agent_problem,
+            // Its own can also be too old for the files of some agents, and then those can't start.
+            Some("failedForSome" | "refuses") => self.agent_problem,
             _ => self.problem.filter(|_| told),
         };
         let own_version = self.host.own_program.map(|label| label.0.open_code);

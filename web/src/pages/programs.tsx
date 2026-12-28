@@ -145,7 +145,7 @@ function Progressing({ host, own }: { host: ProgramOnHost; own: string | null })
   const isSame = own !== null && host.openCode === own
   // What an administrator chose for it comes first.
   const { state, percent, problem } = change ?? host
-  const failed = state === "failed" || state === "failedForSome"
+  const failed = state === "failed" || state === "failedForSome" || state === "refuses"
   const goesOn = state === null || ["waiting", "fetching", "checking", "changing"].includes(state)
   return (
     <Stack gap={4} align="flex-start" style={{ overflowWrap: "anywhere" }}>
@@ -175,7 +175,9 @@ function Progressing({ host, own }: { host: ProgramOnHost; own: string | null })
 function describe({ state, percent, problem }: Pick<ProgramOnHost, "state" | "percent" | "problem">) {
   switch (state) {
     case "refuses":
-      return "This host takes no programs from the server. Update it by hand, together with its worker."
+      return problem
+        ? "Some agents can't start here: the program that came with the worker can't go on with their files, and this host takes none from the server. Install a newer worker, or start the worker without SWARM_ONLY_OWN_AGENT=1 to allow them again."
+        : "This host takes no programs from the server. Update it by hand, together with its worker."
     case "tooOld":
       return "Update the worker on this host once."
     case "current":

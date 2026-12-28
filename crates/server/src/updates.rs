@@ -128,20 +128,26 @@ pub async fn report(
         "UPDATE agents a SET program = $3,
              changing_since = CASE WHEN NOT failed AND wanted IS DISTINCT FROM $3
                  THEN changing_since END,
-             failed_program = CASE WHEN failed THEN $4 ELSE failed_program END,
-             program_problem = CASE WHEN failed THEN $6 ELSE program_problem END,
+             -- What runs now doesn't count as failed any more.
+             failed_program = CASE WHEN failed THEN $4 ELSE nullif(failed_program, $3) END,
+             program_problem = CASE WHEN failed THEN $6
+                 WHEN failed_program = $3 THEN '' ELSE program_problem END,
              -- It goes on with what it had.
              wanted_program = CASE WHEN failed
                  THEN (SELECT sha256 FROM agent_programs WHERE sha256 = $3)
                  ELSE a.wanted_program END
          FROM (
-             SELECT o.id, coalesce(o.wanted_program, own_program_sum) AS wanted,
-                 coalesce(coalesce(o.wanted_program, own_program_sum) = $4 AND $4 <> $3
-                     AND program_asked = $5, false) AS failed
+             SELECT o.id, sum AS wanted,
+                 -- A host that refuses all others goes to its own without being asked.
+                 coalesce(sum = $4 AND $4 <> $3 AND (only_own_program OR program_asked = $5),
+                     false) AS failed
              FROM agents o JOIN hosts h ON h.id = host_id
+                 CROSS JOIN LATERAL (SELECT CASE WHEN only_own_program THEN own_program_sum
+                     ELSE coalesce(o.wanted_program, own_program_sum) END AS sum) wanted
          ) told
          WHERE a.id = $1 AND host_id = $2 AND told.id = a.id
-             AND (program IS DISTINCT FROM $3 OR failed
+             AND (program IS DISTINCT FROM $3 OR failed_program = $3
+                 OR failed AND (failed_program, program_problem) IS DISTINCT FROM ($4, $6)
                  OR changing_since IS NOT NULL AND wanted = $3)",
     )
     .bind(agent)

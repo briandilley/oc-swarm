@@ -202,6 +202,7 @@ test("Alex sees which OpenCode each host runs", async () => {
     host("old-laptop", "tooOld", { openCode: null }),
     host("safe", "refuses", { online: false }),
     host("shed", null),
+    host("studio", "refuses", { problem: "go on with an older session" }),
   ]
   let ways = ["2.6.4"]
   await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ways, mark: "as shown", hosts } }))
@@ -226,6 +227,7 @@ test("Alex sees which OpenCode each host runs", async () => {
     ["old-laptop", "Unknown Update the worker on this host once."],
     ["safe", "Update it by hand, together with its worker."],
     ["shed", "The host hasn't said yet."],
+    ["studio", "without SWARM_ONLY_OWN_AGENT=1 to allow them again. The check failed at this step: go on with an older session."],
   ] as const)
     await expect(alex.getByRole("row", { name: new RegExp(`^${name} .*${text.replaceAll(".", "\\.")}`) })).toBeVisible()
   await alex.screenshot({ path: "test-results/opencode-on-hosts.png", fullPage: true })

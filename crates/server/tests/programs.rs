@@ -877,6 +877,45 @@ async fn a_host_that_begins_to_refuse_runs_its_own() {
     };
     working.worker.send(Body::Programs(only_own)).await;
     working.should_run(&[]).await;
+
+    // Its own can't go on with these files, so nothing runs. The host wasn't asked for this.
+    let raise = "UPDATE agents SET program_asked = 3";
+    working.place.database.run(raise).await;
+    let id = "SELECT id::text FROM agents";
+    let stuck = SandboxReport {
+        id: working.place.database.text(id).await,
+        status: Status::Failed.into(),
+        problem: "An administrator has to look at it.".into(),
+        program: Some(DaemonProgram {
+            sha256: sum.clone(),
+            failed_sha256: OWN.into(),
+            problem: "go on with a session".into(),
+            asked: 0,
+        }),
+        ..Default::default()
+    };
+    let reports = SandboxReports {
+        reports: vec![stuck],
+        ..Default::default()
+    };
+    working.worker.send(Body::SandboxReports(reports)).await;
+    let shown = working.shows(|host| host["problem"] != "").await;
+    assert_eq!(shown["state"], "refuses");
+    assert_eq!(shown["problem"], "go on with a session");
+    // Its owner hears it where they work.
+    let works =
+        format!("UPDATE sessions SET working = true, active_at = now() WHERE id = '{SESSION}'");
+    working.place.database.run(&works).await;
+    let session = format!("/sessions/{SESSION}");
+    let says = |one: &Value| one["problem"] == "An administrator has to look at it.";
+    working.place.alex.wait_for(&session, says).await;
+
+    // A newer one can.
+    working.runs(runs(&OWN)).await;
+    working.shows(|host| host["problem"] == "").await;
+    working
+        .is("failed_program IS NULL AND program_problem = ''")
+        .await;
 }
 
 fn runs(sha256: &[u8]) -> DaemonProgram {
