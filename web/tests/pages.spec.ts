@@ -2958,6 +2958,7 @@ test("Alex opens the server after a restore", async () => {
   const closed = alex.getByRole("region", { name: "This server is closed" })
   await expect(closed).toContainText(/restored from a backup of .*2026/)
   await expect(closed).toContainText("may have the normal network again although it was taken away since")
+  await expect(closed).toContainText("Give them a new sign-in link there before you open the server")
   await expect(unowned.getByText("You can delete them once the server is open.")).toBeVisible({ timeout: 20_000 })
   await expect(unowned.getByRole("button", { name: "Delete" })).toBeDisabled()
   await alex.screenshot({ path: "test-results/closed.png", fullPage: true })

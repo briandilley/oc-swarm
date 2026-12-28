@@ -646,6 +646,13 @@ async fn the_database_only_listens_on_its_socket() {
     assert_eq!(docker(&client).await, "found");
 }
 
+/// Everyone has an account at a sign-in provider.
+const LINKED: &str = "WITH provider AS (INSERT INTO sign_in_provider
+        (id, name, issuer, client_id, client_secret, certificates, returns_to)
+        VALUES (gen_random_uuid(), 'Authentik', '', '', 'encrypted', '{}', '') RETURNING id)
+    INSERT INTO linked_accounts (provider_id, subject, user_id)
+    SELECT provider.id, username, users.id FROM provider, users";
+
 /// Alex's server with something of everything, and its backup.
 async fn backed_up() -> (Installation, String) {
     let (home, alex) = Installation::with_alex().await;
@@ -655,6 +662,7 @@ async fn backed_up() -> (Installation, String) {
     let daemon = "INSERT INTO agents (host_id, owner_id, backend)
         SELECT h.id, u.id, 'docker' FROM hosts h, users u";
     home.sql("swarm", daemon).await;
+    home.sql("swarm", LINKED).await;
     let made = home.run("backup", &["backups"]).await;
     assert!(made.worked, "{}", made.text);
     let backup = home.backups()[0].to_str().unwrap().to_owned();
@@ -706,6 +714,10 @@ async fn a_backup_restores_on_an_empty_computer() {
     let list = alex.json("/ai-connections").await;
     assert_eq!(list[0]["name"], "Work");
     assert_eq!(new.sql("swarm", "SELECT count(*) FROM sign_ins").await, "1");
+    let linked = "SELECT client_secret, subject FROM sign_in_provider, linked_accounts";
+    let expected = home.sql("swarm", linked).await;
+    assert!(expected.ends_with("|alex"), "{expected}");
+    assert_eq!(new.sql("swarm", linked).await, expected);
     // They may have sessions from after the backup.
     let daemons = "SELECT string_agg(outlived_restore::text, ' ') FROM agents";
     assert_eq!(home.sql("swarm", daemons).await, "false");
@@ -818,6 +830,9 @@ async fn without_the_key_everything_but_ai_keys_comes_back() {
     done(alex.post("/open", json!({})).await).await;
     assert_eq!(new.names_of_hosts(&alex).await, ["Tower"]);
     assert_eq!(alex.json("/ai-connections").await, json!([]));
+    // The links stay, for when Alex enters the client secret again.
+    let linked = "SELECT client_secret IS NULL, subject FROM sign_in_provider, linked_accounts";
+    assert_eq!(new.sql("swarm", linked).await, "t|alex");
     let again = json!({ "name": "Work", "provider": "anthropic", "address": "", "key": KEY });
     add(&alex, "/ai-connections", again).await;
 }
@@ -1315,4 +1330,17 @@ async fn someone_with_only_a_passkey_counts_and_gets_back_in() {
     let nobody = home.run("sign-in-link", &["nobody"]).await;
     assert!(!nobody.worked && nobody.text.contains("nobody called nobody"));
     assert!(!home.run("sign-in-link", &[]).await.worked);
+}
+
+#[tokio::test]
+async fn someone_who_only_has_the_provider_counts_too() {
+    let (home, backup) = backed_up().await;
+    let gone = "UPDATE users SET password_hash = NULL";
+    home.sql("swarm", gone).await;
+    let refused = home.run("restore", &[&backup]).await;
+    assert!(
+        !refused.worked && refused.text.contains("already has a server with people"),
+        "{}",
+        refused.text
+    );
 }

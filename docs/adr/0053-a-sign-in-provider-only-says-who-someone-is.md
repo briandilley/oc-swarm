@@ -164,6 +164,27 @@ Everyone who reaches the server can press the button and make up answers.
 - What a stranger could have made up doesn't replace a problem from the last hour on the provider's
   page. What the provider signed always does.
 
+## After a restore or a lost key
+
+A [restore](0030-back-up-restore-and-upgrade.md) brings back the provider, its client secret and the
+links as they were. So an account that Riley unlinked since then works again, and one that they linked
+is unknown. The server stays closed as usual, and lets only administrators in, also through the provider.
+
+- **Nobody goes on with anything from before.** Whoever was at the provider, or was back and hadn't
+  said yet that the account is theirs, starts again. That counts for signing in, confirming, linking
+  and sign-in links. The server doesn't even use the code that such a browser brings. The old sign-in
+  links themselves end too, like for a password.
+- While the server is closed, administrators can remove or correct the provider and unlink their own
+  account, but not link another. If one of Riley's is back that shouldn't be, Alex gives Riley a new
+  sign-in link before opening the server. Using it ends the old account, like an old password. It
+  already works while the server is closed, but lets Riley in only after that.
+- A server where people only come through the provider has people too, so `deploy/restore` only replaces
+  it with `--replace`.
+
+If the encryption key is lost, the client secret goes, and with it everyone who is on the way. The links
+stay. Until Alex enters the secret again, nobody comes through the provider. So nobody can use a
+sign-in link for it either, and end up without a way in.
+
 ## What counts as signed
 
 The library `jsonwebtoken` checks the signature. The server is stricter than it in some places:

@@ -12,6 +12,7 @@ use support::{
         Browser, PASSWORD, add, audit, choice, cookie, create_link, done, invite, person, refused,
         set_up,
     },
+    command,
     provider::{Does, Provider, Signs},
 };
 use time::OffsetDateTime;
@@ -24,6 +25,7 @@ const START: &str = "/sign-in/provider/start";
 const CONFIRM: &str = "/confirm/provider/start";
 const ACCOUNT: &str = "/setup-account";
 const FOUND: &str = "/setup?account=found";
+const EXPIRED: &str = "/sign-in?problem=expired";
 const UNKNOWN: &str = "/sign-in?problem=unknown";
 const CONFIRMED: &str = "/ways-to-sign-in?account=confirmed";
 const NOT_AGAIN: &str = "/ways-to-sign-in?problem=not-again";
@@ -632,4 +634,138 @@ async fn the_last_password_of_an_administrator_stays() {
     done(home.alex.patch(&home.riley_path, role).await).await;
     done(phone.post(ACCOUNT, Value::Null).await).await;
     assert!(phone.is_signed_in().await && !home.alex.is_signed_in().await);
+}
+
+/// Browsers that were on their way when something ended that.
+struct OnTheWay {
+    /// Each with the address that the provider sends it back to.
+    away: Vec<(Browser, String)>,
+    /// Came back with a sign-in link, and didn't agree yet.
+    back: Browser,
+    link: String,
+}
+
+impl Home {
+    /// Someone signs in, Alex confirms, Riley links an account, and two others have Riley's link.
+    async fn on_the_way(&self) -> OnTheWay {
+        done(self.riley.delete("/linked-account").await).await;
+        let link = create_link(&self.alex, &self.riley_path).await;
+        let back = self.stranger();
+        assert_eq!(self.use_link(&back, &link, "riley-1").await, FOUND);
+        let with_link = format!("{link}/provider/start");
+        let mut away = Vec::new();
+        for (by, to, account) in [
+            (self.stranger(), START, "alex-1"),
+            (self.alex.clone(), CONFIRM, "alex-1"),
+            (self.riley.clone(), "/linked-account/start", "riley-1"),
+            (self.stranger(), &with_link, "riley-1"),
+        ] {
+            let address = self.provider.sign_in(&leave(&by, to).await, account);
+            away.push((by, address));
+        }
+        assert_eq!(self.database.count("provider_questions").await, "4");
+        assert_eq!(self.database.count("found_accounts").await, "1");
+        self.provider.asked();
+        OnTheWay { away, back, link }
+    }
+
+    /// Nobody goes on, and the provider doesn't even hear of them.
+    async fn all_start_again(&self, on_the_way: &OnTheWay) {
+        for table in ["provider_questions", "found_accounts"] {
+            assert_eq!(self.database.count(table).await, "0", "{table}");
+        }
+        for (by, address) in &on_the_way.away {
+            let ended = by.open(address).await;
+            assert!(ended.ends_with("?problem=expired"), "{ended}");
+        }
+        let back = &on_the_way.back;
+        refused(back.get(ACCOUNT).await, StatusCode::CONFLICT).await;
+        let agreed = back.post(ACCOUNT, Value::Null).await;
+        refused(agreed, StatusCode::CONFLICT).await;
+        assert!(!back.is_signed_in().await);
+        assert_eq!(self.provider.asked(), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn nobody_goes_on_after_a_restore() {
+    let mut home = home().await;
+    let on_the_way = home.on_the_way().await;
+    home.server.process.kill().await.unwrap();
+    let backup = home.database.back_up().await;
+    home.database.restore(backup).await;
+    home.server.start_again(&home.database, &[]).await;
+
+    home.all_start_again(&on_the_way).await;
+    for (by, address) in &on_the_way.away {
+        // They aren't signed in any more either.
+        assert_eq!(by.open(address).await, EXPIRED);
+        assert!(!by.is_signed_in().await);
+    }
+    // The old link does nothing, whatever someone chooses.
+    let link = &on_the_way.link;
+    let stranger = home.stranger();
+    refused(stranger.get(link).await, StatusCode::NOT_FOUND).await;
+    let password = stranger.post(link, choice("", PASSWORD)).await;
+    refused(password, StatusCode::NOT_FOUND).await;
+    let start = format!("{link}/provider/start");
+    let account = stranger.post(&start, Value::Null).await;
+    refused(account, StatusCode::NOT_FOUND).await;
+    assert_eq!(home.provider.asked(), [""; 0]);
+}
+
+#[tokio::test]
+async fn what_was_unlinked_since_the_backup_can_end_before_the_server_opens() {
+    let mut home = home().await;
+    home.server.process.kill().await.unwrap();
+    let backup = home.database.back_up().await;
+    home.server.start_again(&home.database, &[]).await;
+    done(home.alex.delete("/linked-account").await).await;
+    assert_eq!(home.come(&home.stranger(), "alex-1").await, UNKNOWN);
+    home.server.process.kill().await.unwrap();
+    home.database.restore(backup).await;
+    home.server.start_again(&home.database, &[]).await;
+
+    // It's back, as the backup has it.
+    let phone = home.stranger();
+    assert_eq!(home.come(&phone, "alex-1").await, "/");
+    let more = phone.post("/linked-account/start", Value::Null).await;
+    let reason = refused(more, StatusCode::CONFLICT).await;
+    assert!(reason.contains("closed"), "{reason}");
+    done(phone.delete("/linked-account").await).await;
+    assert_eq!(home.come(&home.stranger(), "alex-1").await, UNKNOWN);
+    assert_eq!(phone.json("/status").await["closed"], true);
+}
+
+#[tokio::test]
+async fn a_lost_key_ends_the_way_through_the_provider_until_its_secret_is_back() {
+    let mut home = home().await;
+    let on_the_way = home.on_the_way().await;
+    home.server.process.kill().await.unwrap();
+    let key = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(key.path(), "cd".repeat(32)).unwrap();
+    let key = key.path().to_str().unwrap().to_owned();
+    let new_key = [("SWARM_ENCRYPTION_KEY_FILE".to_owned(), key)];
+    let mut replace = command(&home.database.url());
+    replace
+        .envs(new_key.clone())
+        .arg("--replace-encryption-key");
+    let replaced = replace.output().await.unwrap();
+    assert!(replaced.status.success(), "{replaced:?}");
+    home.server.start_again(&home.database, &new_key).await;
+
+    home.all_start_again(&on_the_way).await;
+    let phone = home.stranger();
+    assert!(phone.json("/status").await["signInProvider"].is_null());
+    let start = format!("{}/provider/start", on_the_way.link);
+    for start in [START, &start] {
+        let sent = phone.post(start, Value::Null).await;
+        refused(sent, StatusCode::NOT_FOUND).await;
+    }
+    // Everyone goes on with what they have here, and the links stay.
+    done(phone.sign_in("alex", PASSWORD).await).await;
+    assert_eq!(home.database.count("linked_accounts").await, "1");
+    let settings = home.provider.settings();
+    done(phone.patch("/sign-in-provider", settings).await).await;
+    assert_eq!(home.come(&home.stranger(), "alex-1").await, "/");
 }

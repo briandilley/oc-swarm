@@ -340,6 +340,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         // One that was removed since the backup is back.
         | ["hosts", _, "model-addresses", ..] => true,
         ["hosts", _] | ["hosts", _, "machines", _] => method != Method::DELETE,
+        // One that was unlinked since the backup is linked again.
+        ["linked-account"] => method == Method::DELETE,
         _ => false,
     }
 }
@@ -496,6 +498,9 @@ mod tests {
             (Method::POST, "/confirm/provider/start", true),
             (Method::POST, "/setup/link/provider/start", true),
             (Method::POST, "/setup-account", true),
+            (Method::DELETE, "/linked-account", true),
+            (Method::POST, "/linked-account", false),
+            (Method::POST, "/linked-account/start", false),
             (Method::DELETE, "/people/1", true),
             (Method::PUT, "/groups/1/members/2", true),
             (Method::POST, "/hosts/1/code", true),

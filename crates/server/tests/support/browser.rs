@@ -14,6 +14,7 @@ pub const PASSWORD: &str = "correct horse battery";
 pub const WRONG: &str = "wrong horse battery";
 
 /// One person's browser, which keeps its cookies.
+#[derive(Clone)]
 pub struct Browser {
     pub client: Client,
     pub url: String,

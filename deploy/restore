@@ -96,13 +96,16 @@ look_for_people() {
   case $there in
     f) people=0 ;;
     t)
-      # Older servers have no passkeys.
-      case $(sql "SELECT to_regclass('public.passkeys') IS NOT NULL" swarm) in
-        t) or_passkey="OR id IN (SELECT user_id FROM passkeys)" ;;
-        f) or_passkey= ;;
-        *) fail "$unknown" ;;
-      esac
-      people=$(sql "SELECT count(*) FROM users WHERE password_hash IS NOT NULL $or_passkey" swarm) || fail "$unknown" ;;
+      # Older servers only have passwords.
+      or_other=
+      for table in passkeys linked_accounts; do
+        case $(sql "SELECT to_regclass('public.$table') IS NOT NULL" swarm) in
+          t) or_other="$or_other OR id IN (SELECT user_id FROM $table)" ;;
+          f) ;;
+          *) fail "$unknown" ;;
+        esac
+      done
+      people=$(sql "SELECT count(*) FROM users WHERE password_hash IS NOT NULL $or_other" swarm) || fail "$unknown" ;;
     *) fail "$unknown" ;;
   esac
 }
@@ -152,7 +155,7 @@ load() {
     printf %s "$key" | tr -d ' \r' > "$work/key"
     check || fail "$(cat "$work/problem")
 If the key is lost, --without-key restores the rest. Everyone then has to enter their AI keys
-again, and every host has to join again."
+again, you the client secret of your sign-in provider, and every host has to join again."
   fi
 
   # Without the key, nobody knows whose settings they are.
@@ -277,11 +280,17 @@ Before you open it:
 2. If this computer has another address than the old one, run this on each host:
      sudo ./target/release/swarm-worker move https://the-new-address:8080
 3. What was removed after the backup is back: people, hosts, access, AI and Git connections.
-   Passwords that changed since are the old ones again, and passkeys that were removed work again.
-4. Hosts that joined after the backup have to join again as new hosts. Add them under "Hosts".
+   Passwords that changed since are the old ones again. Passkeys that were removed work again, and
+   so do accounts at your sign-in provider that were unlinked.
+4. Whoever changed their password, removed a passkey or unlinked an account since the backup should
+   get a new link from "People". The old ones work until they use it.
+5. Hosts that joined after the backup have to join again as new hosts. Add them under "Hosts".
 
 Passkeys only work if the server has the same name as before. Otherwise, whoever has no password
 needs a new link from "People". If you can't sign in yourself, run ./deploy/sign-in-link <username>.
+
+If you connected a sign-in provider, its settings are the old ones again too, such as its client secret.
+If the server has another address now, the provider has to know the new one.
 
 Whoever connected GitHub has to sign in there again after that, on the page "Git connections".
 T

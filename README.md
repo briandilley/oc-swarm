@@ -238,17 +238,23 @@ first.
    ```
 
 4. Sign in as an administrator. What was removed after the backup is back, such as people,
-   administrators, hosts, access and AI keys, and so are passwords that changed and passkeys that
-   people removed. Look through "People"
+   administrators, hosts, access and AI keys, and so are passwords that changed, passkeys that
+   people removed, and accounts at your sign-in provider that they unlinked. Look through "People"
    first, and remove whoever shouldn't be there or be an administrator any more. Then look under
    "Hosts" how the sandboxes of each machine connect, because one may have the
    [normal network](#choose-how-sandboxes-connect) again although you took it away. Each host's page
    also shows which [model servers it reaches](#share-models-that-run-on-a-host), and an address that
    you removed is back too.
-5. Press "Open the server".
+5. Whoever changed their password, removed a passkey or unlinked an account since the backup should get
+   a new sign-in link, under "People". The old ones work until they use it, and the link already works
+   while the server is closed.
+6. Press "Open the server".
 
 Passkeys only work if the server still has the same name. Otherwise, people sign in with their
 password or need a new link. If you can't sign in yourself, run `./deploy/sign-in-link <username>`.
+
+If you connected a sign-in provider, its settings are the old ones again too, such as its client
+secret. If the server has another address now, the provider has to know the new one.
 
 The server is closed until then. Only administrators can sign in, nothing runs, and hosts delete
 nothing. So if it was the wrong backup, you can still restore another one with `--replace`. Once the
@@ -287,8 +293,9 @@ deletes any of this by itself. Once nobody needs it, use `sudo docker rm` and de
 If something ends this, such as a power cut, run the same command again.
 
 If you lost the encryption key, `./deploy/restore --without-key /path/to/file.backup` brings back
-everything else. People enter their AI keys again, and every host has to join again. The settings in
-the backup aren't used, and are in `deploy/.env.from-backup`.
+everything else. People enter their AI keys again, you enter the client secret of your sign-in
+provider, and every host has to join again. The settings in the backup aren't used, and are in
+`deploy/.env.from-backup`.
 
 **Only do this if nobody else could write to the place where the backup was kept.** Without the key,
 nothing can tell whether it was changed. A changed backup can add an administrator, and loading it

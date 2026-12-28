@@ -161,9 +161,13 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
           . Only administrators can sign in, and no work runs until you open it.
         </Text>
         <Text size="sm">
-          What was removed or changed since the backup is back, such as people, access, old passwords and passkeys, and
-          disconnected AI keys. First look through <Anchor component={Link} to="/people" size="sm">People</Anchor>, and remove whoever
+          What was removed or changed since the backup is back, such as people, access, old passwords and passkeys,
+          unlinked accounts at the sign-in provider, and disconnected AI keys. First look through <Anchor component={Link} to="/people" size="sm">People</Anchor>, and remove whoever
           shouldn't be there or be an administrator any more.
+        </Text>
+        <Text size="sm">
+          Did someone change their password, remove a passkey or unlink an account since the backup? Give them a new
+          sign-in link there before you open the server. The old ones work until they use it.
         </Text>
         <Text size="sm">
           A machine may have the normal network again although it was taken away since. Look under{" "}

@@ -112,9 +112,11 @@ back one that its owner has settled, and lose one that is newer than the backup.
 ## Closed until an administrator opens it
 
 A backup also brings back what was taken away since: people who left, administrators who aren't any
-more, access, old passwords and passkeys, disconnected AI keys and the normal network of machines. Only a person
-can tell what of that is wrong. So a restored server is closed. It remembers that in its database,
-with the date of the backup, until an administrator opens it on the page.
+more, access, old passwords and passkeys, unlinked accounts at the
+[sign-in provider](0053-a-sign-in-provider-only-says-who-someone-is.md), disconnected AI keys and the
+normal network of machines. Only a person can tell what of that is wrong. So a restored server is
+closed. It remembers that in its database, with the date of the backup, until an administrator opens
+it on the page.
 
 Until then:
 
