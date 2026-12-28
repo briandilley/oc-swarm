@@ -113,8 +113,12 @@ async fn riley_uses_a_virtual_machine() {
     assert!(output.contains("403 Forbidden"), "{output}");
     // Going around the proxy leads nowhere.
     let output = run("unset http_proxy; wget -T 3 -O - http://1.1.1.1/ 2>&1").await;
-    assert!(output.contains("unreachable"), "{output}");
-    let has_refused = |sandbox: &Value| sandbox["refused"][0]["destination"] == "blocked.test";
+    assert!(output.contains("Connection refused"), "{output}");
+    let has_refused = |sandbox: &Value| {
+        let refused = sandbox["refused"].as_array().unwrap();
+        let has = |name| refused.iter().any(|one| one["destination"] == name);
+        has("blocked.test") && has("1.1.1.1")
+    };
     home.riley.wait_for(&sandbox, has_refused).await;
     let is_measured = |sandbox: &Value| {
         let usage = &sandbox["usage"];
