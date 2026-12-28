@@ -11,7 +11,7 @@ import { borders, LEAVE_FOLDER } from "./borders"
 import { ChatGPT, type ChatGPTPlan } from "./chatgpt"
 import { onlyChosen, subagents } from "./chosen"
 import type { Plan } from "./claude"
-import { addThread, Folder } from "./claude-files"
+import { addThread, deleteUnfinished, Folder } from "./claude-files"
 import { ClaudePlans } from "./claude-plans"
 import { type Connection, Connections } from "./connections"
 import { addResizer, Files } from "./files"
@@ -43,6 +43,7 @@ const LONGEST_BODY = 16 * 1024 * 1024
 if (process.argv[2] === "claude") process.exit(await new Folder().signIn(process.argv.slice(3)))
 if (process.argv[2] === "claude-plan") process.exit(await new Folder(process.argv[3] ?? "").signIn(process.argv.slice(4)))
 
+deleteUnfinished()
 addResizer()
 addThread()
 const connections = new Connections()

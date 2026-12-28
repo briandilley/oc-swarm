@@ -5,6 +5,7 @@
 mod support;
 
 use std::{
+    cell::Cell,
     convert::Infallible,
     process::Stdio,
     sync::{
@@ -236,6 +237,28 @@ impl Place {
         let command = format!("node ~/.swarm-daemon.mjs claude-plan {plan} auth {arguments}");
         self.daemon_says(&command, "Signed in.").await;
         plan.into()
+    }
+
+    /// Signs in with an account that pays for each use, as versions did that let this replace a
+    /// login. Returns the ID of the plan.
+    async fn sign_in_with_old_key(&self) -> String {
+        done(self.begin_sign_in().await).await;
+        let plan = self.plan(|plan| plan["canSignIn"] == true).await;
+        let plan = plan["id"].as_str().unwrap();
+        self.by_claude_code(plan, "login --console", "Signed in.")
+            .await;
+        plan.into()
+    }
+
+    /// Runs Claude Code right in the folder of a plan, and has the daemon look again.
+    async fn by_claude_code(&self, plan: &str, arguments: &str, expected: &str) {
+        let command = format!(
+            "own=~/.swarm-daemon/claude-plans/{plan} && cd $own &&
+             mkdir -p config home tmp work && touch signed-out && cd work &&
+             CLAUDE_CONFIG_DIR=$own/config HOME=$own/home TMPDIR=$own/tmp \
+                 ~/.swarm-claude/claude auth {arguments} && touch $own/signed-out"
+        );
+        self.daemon_says(&command, expected).await;
     }
 
     /// Signs in to a plan as the version before folders of their own left it. Returns its ID.
@@ -1053,7 +1076,7 @@ async fn a_plan_that_cannot_be_used_says_why() {
     let riley = &place.home.riley;
     let work = place.connect().await;
     // One that pays for each use isn't a plan.
-    let plan = place.sign_in("login --console").await;
+    let plan = place.sign_in_with_old_key().await;
     let config = config(&plan);
     let paid = place.plan(|plan| plan["problem"].is_string()).await;
     let paid = paid["problem"].as_str().unwrap().to_owned();
@@ -1209,7 +1232,7 @@ async fn a_login_stays_while_claude_code_is_broken() {
     assert_eq!(place.said(&second, 1).await, "Claude opus heard: Hello");
 
     // The same for a login that isn't a plan, in a daemon that hasn't said anything yet.
-    place.sign_in("login --console").await;
+    place.sign_in_with_old_key().await;
     let paid = |plan: &Value| {
         let problem = plan["problem"].as_str();
         problem.is_some_and(|problem| problem.contains("pays for each use"))
@@ -1227,8 +1250,7 @@ async fn a_login_stays_while_claude_code_is_broken() {
     let third = format!("/sessions/{}", third["id"].as_str().unwrap());
     assert_eq!(place.said(&third, 1).await, "Not Claude");
     place.daemon_says(&repair, "done").await;
-    let sign_out = format!("node ~/.swarm-daemon.mjs claude-plan {plan} auth logout");
-    place.daemon_says(&sign_out, "Signed out.").await;
+    place.by_claude_code(&plan, "logout", "Signed out.").await;
     let signed_out = |plan: &Value| {
         let problem = plan["problem"].as_str();
         problem.is_some_and(|problem| problem.contains("aren't signed in"))
@@ -1921,14 +1943,116 @@ async fn riley_signs_in_to_claude_and_nobody_else_can() {
     page.end().await;
     let kept = place.plan(|plan| plan["signedIn"] == true).await;
     assert_eq!(kept["signingOut"], false);
-    // An account that pays for each use has no file for its login. The daemon notices anyway.
+}
+
+/// Claude Code can delete the old login before it saves another, and can be stopped at any moment.
+#[tokio::test]
+async fn a_sign_in_that_is_not_finished_changes_nothing() {
+    let place = Place::new().await;
+    let plan = place.sign_in_as("Your Claude plan", "alex").await;
+    place.keeps_its_login(&plan).await;
+}
+
+#[tokio::test]
+async fn a_plan_from_before_keeps_its_login_too() {
+    let place = Place::new().await;
+    let plan = place.sign_in_from_before().await;
+    place.keeps_its_login(&plan).await;
+}
+
+impl Place {
+    /// Tries to sign in again to this plan of "alex" in every way that must not count.
+    async fn keeps_its_login(&self, plan: &str) {
+        let riley = &self.home.riley;
+        let who = "claude: WHO";
+        let session = self.start_with(plan, "Penguins").await;
+        self.said(&session, 1).await;
+        let turns = Cell::new(1);
+        let is_left = async || {
+            let files = self.files().await;
+            files.contains("/new/first-") || files.contains(&format!("/new/{plan}-"))
+        };
+        // Only a daemon that starts again reads everything from the disk.
+        let restart = async || drop(docker(&["kill", &self.daemon().await]).await);
+        let is_kept = async |after: &str| {
+            println!("{after}");
+            self.plan_with(plan, |plan| plan["usable"] == true).await;
+            self.prompt(&session, who).await;
+            turns.set(turns.get() + 1);
+            let said = self.said(&session, turns.get()).await;
+            assert!(said.starts_with("alex heard: Penguins"), "{after}: {said}");
+            assert!(!is_left().await, "{after}");
+        };
+        let name = "Your Claude plan";
+        for (stuck, says) in [
+            ("between", "The old login is gone"),
+            ("almost", "The new login is there"),
+        ] {
+            for by in ["Riley", "the daemon"] {
+                let (sign_in, mut page) = self.open_sign_in_to(riley, name, "plan").await;
+                page.type_in(riley, &format!("right-new {stuck}\r")).await;
+                page.until(riley, says).await;
+                match by {
+                    "Riley" => drop(done(riley.delete(&sign_in).await).await),
+                    _ => restart().await,
+                }
+                assert_ne!(page.end().await, Some(json!({ "exit": 0 })));
+                let left = is_left().await;
+                if by == "Riley" {
+                    restart().await;
+                }
+                is_kept(&format!("{stuck}, stopped by {by}")).await;
+                // Nothing could delete it before the daemon started again.
+                assert!(left);
+            }
+        }
+        // Claude Code says that it worked, but the disk was full.
+        for lost in ["unsaved", "empty"] {
+            let (_, mut page) = self.open_sign_in_to(riley, name, "plan").await;
+            page.type_in(riley, &format!("right-new {lost}\r")).await;
+            let end = page.end().await;
+            let left = is_left().await;
+            restart().await;
+            is_kept(lost).await;
+            assert_eq!((end, left), (Some(json!({ "exit": 1 })), false));
+        }
+        // One that is finished takes its place, and nothing else in the folder changes.
+        let config = match self.files().await.contains("/claude/config/") {
+            true => "~/.swarm-daemon/claude/config".into(),
+            false => config(plan),
+        };
+        self.in_daemon(&format!("echo mine > {config}/settings.json"))
+            .await;
+        let copies = format!("find {config}/projects -type f | sort");
+        let before = self.in_daemon(&copies).await;
+        assert!(!before.is_empty());
+        self.sign_in_as(name, "new").await;
+        assert_eq!(self.in_daemon(&copies).await, before);
+        let settings = format!("cat {config}/settings.json");
+        assert_eq!(self.in_daemon(&settings).await, "mine");
+        self.prompt(&session, who).await;
+        self.hears(&session, "new heard: Penguins").await;
+    }
+}
+
+#[tokio::test]
+async fn an_account_that_pays_for_each_use_replaces_no_plan() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let plan = place.sign_in_as("Your Claude plan", "alex").await;
+    let session = place.start_with(&plan, "Penguins").await;
+    place.said(&session, 1).await;
     let (_, mut page) = place.open_sign_in(riley, "console").await;
     page.type_in(riley, "right\r").await;
-    assert_eq!(page.end().await, Some(json!({ "exit": 0 })));
-    let paid = place.plan(|plan| plan["signedIn"] == false).await;
-    let problem = paid["problem"].as_str().unwrap();
-    assert!(problem.contains("pays for each use"), "{problem}");
-    assert_eq!(paid["login"], true);
+    let end = page.end().await;
+    docker(&["kill", &place.daemon().await]).await;
+    let kept = place.plan(|plan| plan["usable"] == true).await;
+    assert_eq!(kept["signedIn"], true);
+    assert!(!place.files().await.contains("/.claude.json"));
+    place.prompt(&session, "claude: WHO").await;
+    place.hears(&session, "alex heard: Penguins").await;
+    // The page has words for this one.
+    assert_eq!(end, Some(json!({ "exit": 64 })));
 }
 
 /// Claude Code only hears from Anthropic after Riley had to stop, and nothing but force ends it.

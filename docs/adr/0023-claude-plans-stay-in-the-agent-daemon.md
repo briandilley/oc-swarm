@@ -49,7 +49,8 @@ through the server would break Anthropic's rules.
   or without a login, the session says so and waits. Extra usage that someone turned on at
   Anthropic is their own choice there. We can't see it.
 - Someone who signs in to Claude Code with an account that pays for each use can't use it
-  here, because they chose a plan.
+  here, because they chose a plan. Such a login never gets to the folder of a plan, so a plan that
+  is there stays signed in.
 - Signing out, or losing the last machine on a host, deletes the folder of the plan with everything
   that Claude Code wrote. If the host is offline, that happens once it is back.
 - A daemon can only reach Anthropic for a plan while its owner has a login there, or signs in

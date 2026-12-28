@@ -28,6 +28,25 @@ offer it. Without a limit, people can change the plan of a session as they like,
 [ADR 0041](0041-a-new-model-waits-for-the-next-prompt.md) says. Someone could change to an API key
 first and to another plan after that, or start a new session. We can't tell why they do that.
 
+## Only a finished login takes the place of an old one
+
+When someone signs in again, Claude Code can delete the old login before it has saved the new one.
+Its documentation says so for versions before 2.1.318. A sign-in can also end at any moment: its
+owner cancels, or the host restarts. Then the old login was gone, or a new one counted
+that nobody wanted any more.
+
+So each sign-in runs in a new folder, `new/<ID of the plan>-<random>`. Once Claude Code says that
+it worked, and its file for the login is there and not empty, we rename that file to its place in the
+folder of the plan. That is one step, so there is always either the old login or the new one. We don't
+read the file, and Claude Code's settings and conversations stay as they are. The new folder is
+deleted after that. If the sign-in was ended by force, it is deleted when someone signs in to this
+plan again or signs out of it, or when the daemon starts, whichever comes first.
+
+Only `.credentials.json` moves. `.claude.json` also has details of the account in it, next to
+settings and what Claude Code knows about projects. Its documentation only needs these details to be
+right for sessions in Anthropic's cloud, which we don't use. So we leave that file alone, and it can
+name an account from before.
+
 ## What Claude Code writes elsewhere
 
 We ran the real Claude Code 2.1.301 once, without a network and without a login. Outside its folder it

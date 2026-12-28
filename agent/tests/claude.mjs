@@ -42,20 +42,35 @@ const blind = join(config, "blind")
 const args = process.argv.slice(2)
 if (args[0] === "auth") {
   // Only a terminal has someone to ask.
-  const person = args[1] === "login" && process.stdin.isTTY ? await askForCode() : "alex"
+  const { person, code } = args[1] === "login" && process.stdin.isTTY ? await askForCode() : { person: "alex", code: "" }
   if (args[1] === "login" || args[1] === "logout") for (const file of [credentials, settings]) rmSync(file, { force: true })
   if (args[1] === "login") {
+    if (code.includes("between")) await stuck("The old login is gone")
     // Also if someone deleted the folder in the meantime.
     mkdirSync(config, { recursive: true, mode: 0o700 })
-    writeFileSync(args[2] === "--console" ? settings : credentials, JSON.stringify({ login: LOGIN, person }), { mode: 0o600 })
+    const login = code.includes("empty") ? "" : JSON.stringify({ login: LOGIN, person })
+    if (!code.includes("unsaved")) writeFileSync(args[2] === "--console" ? settings : credentials, login, { mode: 0o600 })
+    if (code.includes("unsaved") || code.includes("empty")) {
+      console.log("Login successful.")
+      process.exit(0)
+    }
+    if (code.includes("almost")) await stuck("The new login is there")
   }
   console.log(existsSync(credentials) || existsSync(settings) ? "Signed in." : "Signed out.")
   process.exit(0)
 }
 
+/** Stays at this point until someone ends it by force. */
+async function stuck(where) {
+  console.log(where)
+  await new Promise((resolve) => setTimeout(resolve, 600_000))
+}
+
 /** Shows a link and waits for the code that its page gives. One with "right" is right. One with
- * "late" is approved some seconds later, and nothing but force stops that. Returns whose account
- * it is, which can come after "right-". */
+ * "late" is approved some seconds later, and nothing but force stops that. With "between" and
+ * "almost" it gets stuck before and after it saves the login, and with "unsaved" and "empty" it
+ * can't save it, but says so nowhere. Also returns whose account it is, which can come after
+ * "right-". */
 async function askForCode() {
   const kind = args[2]?.slice(2) ?? "plan"
   const site = kind === "console" ? "platform.claude.com" : "claude.ai"
@@ -72,7 +87,7 @@ async function askForCode() {
   }
   console.log("Checking the code")
   if (code.includes("late")) await new Promise((resolve) => setTimeout(resolve, 5_000))
-  return /right-(\w+)/.exec(code)?.[1] ?? "alex"
+  return { person: /right-(\w+)/.exec(code)?.[1] ?? "alex", code }
 }
 
 if (existsSync(broken)) process.exit(1)
