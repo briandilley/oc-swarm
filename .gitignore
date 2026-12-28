@@ -11,6 +11,7 @@
 
 # Agent daemon
 /agent/node_modules/
+/agent/older/node_modules/
 
 # Web pages
 /web/node_modules/

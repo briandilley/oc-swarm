@@ -23,6 +23,8 @@ cd "$(dirname "$0")"
   npm ci --no-audit --no-fund --loglevel=error
   npm run build
   npm test
+  # With a second OpenCode, whose packages only this uses.
+  npm run test:older
 )
 
 cargo fmt --all --check

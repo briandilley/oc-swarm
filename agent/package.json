@@ -8,7 +8,8 @@
   "scripts": {
     "build": "tsc && node build.mjs",
     "check": "tsc",
-    "test": "node --test tests/*.test.mjs tests/*.test.ts"
+    "test": "node --test tests/*.test.mjs tests/*.test.ts",
+    "test:older": "npm ci --prefix older --no-audit --no-fund --loglevel=error && node --test older/*.test.mjs"
   },
   "dependencies": {
     "@opencode/core": "2.6.7",

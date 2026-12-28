@@ -1,5 +1,5 @@
-// Whether the built program notices when it doesn't work. With the whole daemon, because the check
-// gets copies of what that leaves behind.
+// What the built program says about itself, and whether its check notices when it doesn't work. With
+// the whole daemon, because the check gets copies of what that leaves behind.
 
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
@@ -11,6 +11,7 @@ import { after, before, test } from "node:test"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
 
+import { labelOf } from "../label.mjs"
 import { CONNECTION, KEY, PATH, until, Whole } from "./whole.mjs"
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
@@ -56,6 +57,20 @@ before(async () => {
 after(async () => {
   await riley.close()
   rmSync(others, { recursive: true, force: true })
+})
+
+test("a program says what it is", () => {
+  const { goesBackTo, ...label } = labelOf(PROGRAM)
+  const worker = readFileSync(here("../../crates/worker/src/claude.rs"), "utf8")
+  assert.equal(label.openCode, JSON.parse(readFileSync(here("../package.json"), "utf8")).dependencies["@opencode/core"])
+  assert.match(readFileSync(here("../../crates/protocol/src/lib.rs"), "utf8"), new RegExp(`PROTOCOL_VERSION: u32 = ${label.protocol};`))
+  assert.equal(label.oldestWorker, label.protocol)
+  // `older/back.test.mjs` goes back to these.
+  assert.equal(goesBackTo.length, 1)
+  const { claude, claudePackage } = label
+  for (const one of [claude.version, claude.sums["linux-x64-musl"], claude.sums["linux-arm64-musl"], claudePackage.sum])
+    assert.ok(one && worker.includes(`"${one}"`), one)
+  assert.ok(worker.includes(`claude-agent-sdk-${claudePackage.version}.tgz`))
 })
 
 test("the check passes in an empty folder", async () => {
