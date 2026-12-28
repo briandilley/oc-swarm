@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     commands::LOST_HOST,
+    hosts::NetworkKind,
     identity::SignedIn,
     lasting::Lasting,
     ports::WORKER_TOO_OLD,
@@ -83,11 +84,16 @@ impl OpenedPorts {
         if self.sandboxes.hosts.is_too_old_for_ports(host) {
             return Ok(Denied::unavailable(WORKER_TOO_OLD));
         }
-        // The helper listens there, and the list leaves it out too.
+        // The helper listens there, and the list leaves it out too. With the normal network, it
+        // is a port like any other. If that changes later, the helper refuses.
         if port == PROXY_PORT {
-            return Ok(Err(Denied::Unavailable(format!(
-                "The sandbox uses port {PROXY_PORT} itself. Choose another one."
-            ))));
+            let sandbox = self.sandboxes.get(by, sandbox).await?;
+            let network = sandbox.and_then(|sandbox| sandbox.network);
+            if network != Some(NetworkKind::Normal) {
+                return Ok(Err(Denied::Unavailable(format!(
+                    "The sandbox's proxy uses port {PROXY_PORT}. Choose another one."
+                ))));
+            }
         }
         // Looks again, because they may have lost it since.
         let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);

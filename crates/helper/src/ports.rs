@@ -21,15 +21,16 @@ const LONGEST_COMMAND: usize = 200;
 /// What Linux calls a socket that listens.
 const LISTENS: &str = "0A";
 
-pub async fn list() -> Result<Body, Stop> {
+/// Leaves out the port of the helper's own proxy, if it has one.
+pub async fn list(with_proxy: bool) -> Result<Body, Stop> {
     // Elsewhere, because there can be many programs and other requests shouldn't wait for it.
-    let found = spawn_blocking(find).await;
+    let found = spawn_blocking(move || find(with_proxy)).await;
     let found = found.unwrap_or_else(|error| Err(error.into()));
     let problem = |error| Stop::Problem(format!("The sandbox's ports can't be listed: {error}."));
     Ok(Body::Ports(found.map_err(problem)?))
 }
 
-fn find() -> io::Result<Ports> {
+fn find(with_proxy: bool) -> io::Result<Ports> {
     // For each port, the first is what a connection reaches.
     let mut sockets = BTreeMap::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -45,8 +46,9 @@ fn find() -> io::Result<Ports> {
             }
         }
     }
-    // The helper's own.
-    sockets.remove(&PROXY_PORT);
+    if with_proxy {
+        sockets.remove(&PROXY_PORT);
+    }
 
     let more = sockets.len() > MOST_PORTS;
     let sockets: Vec<_> = sockets.into_iter().take(MOST_PORTS).collect();

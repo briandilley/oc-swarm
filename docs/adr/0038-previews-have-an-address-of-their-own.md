@@ -34,6 +34,8 @@ worked.
    development servers refuse everyone else. It never gets our cookie.
 4. Closing the preview, signing out, losing access, stopping the sandbox or a day without use cuts
    every connection at once. So does a restart of the server, which keeps all of this in memory.
+   If the worker restarts the sandbox itself, because an administrator changed its network, the
+   preview stays open and finds the program again.
 
 ## What a hostile preview can still do
 
@@ -84,6 +86,8 @@ Previews have a certificate of their own, which the server makes like
   says so without asking them.
 - After a restore, there are no previews and no list of ports until an administrator opens the
   server. Browsers can't use what they had before.
+- Previews work the same with the [normal network](0026-machines-can-have-a-normal-network.md). With
+  the proxy, port 3128 is the sandbox helper's, so nobody can open that one.
 - A server with its own domain has no previews yet, because its certificate only fits that name.
 - People who open the server by its name get previews at its first IPv4 address. They have to be
   able to reach that.

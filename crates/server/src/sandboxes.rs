@@ -65,7 +65,7 @@ pub struct Sandbox {
     /// Connections that weren't allowed, the latest first.
     refused: Vec<Refused>,
     /// What it has, as its host said last. Missing while it doesn't run.
-    network: Option<NetworkKind>,
+    pub network: Option<NetworkKind>,
     /// What it gets the next time it starts.
     machine_network: Option<NetworkKind>,
 }

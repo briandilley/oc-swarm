@@ -410,7 +410,7 @@ async fn only_the_owner_opens_previews() {
     // The helper's own way to the internet.
     let own = home.riley.post(&path, json!({ "port": 3128 })).await;
     let problem = refused(own, StatusCode::CONFLICT).await;
-    assert!(problem.contains("uses port 3128 itself"), "{problem}");
+    assert!(problem.contains("proxy uses port 3128"), "{problem}");
     // Also not from Riley's other browser, which has its own.
     let preview = Preview::open(&home.riley, &sandbox, 3000).await;
     let phone = Browser::new(&home.server, "phone");
@@ -562,4 +562,47 @@ async fn a_restored_server_shows_nothing_until_it_is_open() {
     listen(&home, &sandbox, 3000).await;
     let preview = Preview::open(&home.riley, &sandbox, 3000).await;
     assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn previews_work_the_same_with_the_normal_network() {
+    let home = Home::with_both(&[("SWARM_TEST_NETWORK_CHECK", "on")], PORTS).await;
+    home.use_image("alpine:3.20").await;
+    home.choose_normal_network().await;
+    let sandbox = ready(&home, "Tests").await;
+    let riley = &home.riley;
+    assert_eq!(riley.json(&sandbox).await["network"], "normal");
+    let preview = Preview::open(riley, &sandbox, 3000).await;
+    let seen = preview.get("/", &[]).await.text().await.unwrap();
+    assert!(seen.contains("localhost:3000"), "{seen}");
+    // There is no proxy, so this is a port like any other.
+    listen(&home, &sandbox, 3128).await;
+    let list = riley.json(&format!("{sandbox}/ports")).await;
+    let numbers: Vec<_> = list["ports"].as_array().unwrap().iter().collect();
+    let numbers: Vec<_> = numbers.iter().map(|one| &one["number"]).collect();
+    assert_eq!(numbers, [3000, 3128]);
+    let other = Preview::open(riley, &sandbox, 3128).await;
+    let seen = other.get("/", &[]).await.text().await.unwrap();
+    assert!(seen.contains("localhost:3128"), "{seen}");
+
+    // Taking the network away restarts the sandbox, so its programs and connections end. It is
+    // still Riley's, and the preview finds the program again once that listens.
+    let busy = preview.busy().await;
+    let proxy = json!({ "network": { "network": "proxy" } });
+    done(home.alex.patch(&home.settings, proxy).await).await;
+    timeout(PATIENCE, end(busy)).await.unwrap();
+    let again = |one: &Value| one["state"] == "running" && one["network"] == "proxy";
+    riley.wait_for(&sandbox, again).await;
+    listen(&home, &sandbox, 3000).await;
+    assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
+    // This port is the helper's now, also for whoever had it open.
+    let answer = other.get("/", &[]).await;
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    let problem = answer.text().await.unwrap();
+    assert!(problem.contains("proxy uses port 3128"), "{problem}");
+    done(riley.delete(&format!("/previews/{}", other.id)).await).await;
+    let previews = format!("{sandbox}/previews");
+    let own = riley.post(&previews, json!({ "port": 3128 })).await;
+    let problem = refused(own, StatusCode::CONFLICT).await;
+    assert!(problem.contains("proxy uses port 3128"), "{problem}");
 }

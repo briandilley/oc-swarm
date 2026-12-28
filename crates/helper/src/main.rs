@@ -62,8 +62,9 @@ async fn main() -> ExitCode {
         Some("init") => init().await,
         Some("serve") => {
             let end = End::Far(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
-            let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
             let alone = arguments.next().is_some_and(|how| how == NO_PROXY);
+            let handle = move |stream| handle(stream, !alone);
+            let (opener, work) = streams::connect(join(stdin(), stdout()), end, handle);
             tokio::select! {
                 () = work => {}
                 () = proxy(opener.clone()), if !alone => {}
@@ -185,12 +186,12 @@ async fn connect_to_worker(mut program: impl AsyncRead + AsyncWrite + Unpin, ope
 }
 
 /// Answers one request. Fails quietly if whoever asked has left.
-async fn handle(mut stream: Stream) {
+async fn handle(mut stream: Stream, with_proxy: bool) {
     let Ok(request) = streams::read::<HelperRequest>(&mut stream).await else {
         return;
     };
     if let Some(Body::Connect(connect)) = request.body {
-        return pass_on(stream, connect).await;
+        return pass_on(stream, connect, with_proxy).await;
     }
     let (mut from, to) = split(stream);
     let mut replies = Replies(to);
@@ -222,7 +223,7 @@ async fn handle(mut stream: Stream) {
         #[cfg(target_os = "linux")]
         Some(Body::EndTerminals(end)) => terminals::end(end).await,
         #[cfg(target_os = "linux")]
-        Some(Body::ListPorts(_)) => ports::list().await,
+        Some(Body::ListPorts(_)) => ports::list(with_proxy).await,
         _ => Err(Stop::Problem("This sandbox is too old for that.".into())),
     };
     let last = match result {
@@ -238,17 +239,22 @@ async fn handle(mut stream: Stream) {
 }
 
 /// Connects whoever asked to a program in the sandbox.
-async fn pass_on(mut stream: Stream, to: Connect) {
+async fn pass_on(mut stream: Stream, to: Connect, with_proxy: bool) {
     let port = u16::try_from(to.port).unwrap_or_default();
     // Where `localhost` leads, some development servers only listen on the newer kind of address.
     let places = [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ];
-    let program = TcpStream::connect(&places[..]).await;
+    let program = if with_proxy && port == PROXY_PORT {
+        Err(format!("The sandbox's proxy uses port {PROXY_PORT}."))
+    } else {
+        let program = TcpStream::connect(&places[..]).await;
+        program.map_err(|_| format!("Nothing answers on port {}.", to.port))
+    };
     let body = match &program {
         Ok(_) => DONE,
-        Err(_) => helper_reply::Body::Problem(format!("Nothing answers on port {}.", to.port)),
+        Err(problem) => helper_reply::Body::Problem(problem.clone()),
     };
     let reply = HelperReply { body: Some(body) };
     if streams::write(&mut stream, &reply).await.is_err() {
