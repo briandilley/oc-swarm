@@ -3,13 +3,14 @@
 //! they may lead, whatever the virtual machine says, and makes the real connections.
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs,
     future::pending,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -24,7 +25,7 @@ use tokio::{
     io::{AsyncWriteExt, split},
     net::{TcpStream, UdpSocket},
     sync::Semaphore,
-    time::timeout,
+    time::{Instant, timeout},
 };
 
 use crate::{docker::any_is_dockers, network::is_same_network};
@@ -38,6 +39,9 @@ const QUIET_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const NAMES_QUIET_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a name server may take before the next one is asked.
 const NAME_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long one that didn't answer is only asked after the others. Otherwise, every question
+/// would wait for it again.
+const SILENT_TIME: Duration = Duration::from_secs(60);
 const NAME_PORT: u16 = 53;
 /// How many of the host's name servers are used, as in its own programs.
 const MOST_NAME_SERVERS: usize = 3;
@@ -52,11 +56,38 @@ pub struct Outside {
 
 /// How many connections one virtual machine has.
 #[derive(Clone)]
-pub struct Places(Arc<Semaphore>);
+pub struct Places {
+    free: Arc<Semaphore>,
+    /// When each name server last didn't answer this virtual machine. Not shared with others,
+    /// because it can cause that with strange questions.
+    silent: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
+}
 
 impl Default for Places {
     fn default() -> Self {
-        Self(Arc::new(Semaphore::new(VM_NETWORK_CONNECTIONS)))
+        Self {
+            free: Arc::new(Semaphore::new(VM_NETWORK_CONNECTIONS)),
+            silent: Arc::default(),
+        }
+    }
+}
+
+impl Places {
+    /// Whoever was silent just now comes last.
+    fn in_order(&self, servers: &[SocketAddr]) -> Vec<SocketAddr> {
+        let silent = self.silent.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut servers = servers.to_vec();
+        servers.sort_by_key(|server| {
+            let last = silent.get(server);
+            last.is_some_and(|last| last.elapsed() < SILENT_TIME)
+        });
+        servers
+    }
+
+    fn was_silent(&self, server: SocketAddr) {
+        let mut silent = self.silent.lock().unwrap_or_else(PoisonError::into_inner);
+        silent.retain(|_, last| last.elapsed() < SILENT_TIME);
+        silent.insert(server, Instant::now());
     }
 }
 
@@ -85,17 +116,17 @@ impl Outside {
     pub async fn serve(&self, places: Places, stream: Stream) {
         // The helper should keep to this by itself, but may be hostile. It can also know a
         // little earlier than this side that another connection has ended.
-        let Ok(Ok(_place)) = timeout(DIAL_TIMEOUT, places.0.acquire()).await else {
+        let Ok(Ok(_place)) = timeout(DIAL_TIMEOUT, places.free.acquire()).await else {
             return;
         };
         let Ok(_shared) = self.connections.try_acquire() else {
             return;
         };
         // Whoever asked has left, or hears that it was cut off.
-        let _ = self.try_serve(stream).await;
+        let _ = self.try_serve(&places, stream).await;
     }
 
-    async fn try_serve(&self, mut stream: Stream) -> io::Result<()> {
+    async fn try_serve(&self, places: &Places, mut stream: Stream) -> io::Result<()> {
         let dial: Dial = timeout(DIAL_TIMEOUT, streams::read(&mut stream)).await??;
         let address = Ipv4Addr::from_bits(dial.address);
         let port = u16::try_from(dial.port).unwrap_or_default();
@@ -113,7 +144,7 @@ impl Outside {
         if dial.datagrams {
             answer(&mut stream, !to.is_empty()).await?;
             return match (names, to.first()) {
-                (true, _) => ask(stream, &to).await,
+                (true, _) => ask(stream, &to, places).await,
                 (false, Some(to)) => exchange(stream, *to).await,
                 (false, None) => Ok(()),
             };
@@ -176,7 +207,7 @@ async fn exchange(stream: Stream, to: SocketAddr) -> io::Result<()> {
 }
 
 /// Asks the host's name servers, and passes the answers on.
-async fn ask(stream: Stream, servers: &[SocketAddr]) -> io::Result<()> {
+async fn ask(stream: Stream, servers: &[SocketAddr], places: &Places) -> io::Result<()> {
     let (mut from, mut to) = split(stream);
     let mut question = vec![0; LARGEST_PART];
     let mut answer = vec![0; 2 + LARGEST_PART];
@@ -189,15 +220,20 @@ async fn ask(stream: Stream, servers: &[SocketAddr]) -> io::Result<()> {
         if length == 0 {
             return Ok(());
         }
-        for server in servers {
+        for server in places.in_order(servers) {
             let asked = async {
-                let socket = open_socket(*server).await?;
+                let socket = open_socket(server).await?;
                 socket.send(&question[..length]).await?;
                 socket.recv(&mut answer[2..]).await
             };
-            if let Ok(Ok(length @ 1..)) = timeout(NAME_TIMEOUT, asked).await {
-                write_part(&mut to, &mut answer, length).await?;
-                break;
+            match timeout(NAME_TIMEOUT, asked).await {
+                Ok(Ok(length @ 1..)) => {
+                    write_part(&mut to, &mut answer, length).await?;
+                    break;
+                }
+                // It refused, which takes no time.
+                Ok(_) => {}
+                Err(_) => places.was_silent(server),
             }
         }
     }

@@ -173,7 +173,7 @@ fn split_time(answer: &str) -> (&str, u64) {
 fn outside() -> Outside {
     let leads_to = |address| (address == HERE).then_some(Ipv4Addr::LOCALHOST);
     Outside::with_rules(4096, leads_to, || {
-        // Nobody answers at the first.
+        // The first never answers.
         [NOBODY, NAMES]
             .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
             .into()
@@ -246,6 +246,11 @@ async fn serve() -> JoinSet<()> {
     each(CUTS_OFF, cuts_off).await;
     let bind = async |port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
     let (datagrams, names) = (bind(DATAGRAMS).await, bind(NAMES).await);
+    let silent = bind(NOBODY).await;
+    all.spawn(async move {
+        let _silent = silent;
+        std::future::pending().await
+    });
     all.spawn(async move {
         let mut datagram = vec![0; 65535];
         loop {
@@ -320,11 +325,13 @@ async fn virtual_machines_can_have_the_normal_network() {
 
     // Names work although the first server is silent, and so does one with an IPv6 address.
     let name = run(&helper, "name").await;
-    assert_eq!(split_time(&name).0, "198.51.100.1");
+    let (name, time) = split_time(&name);
+    assert_eq!(name, "198.51.100.1");
+    assert!((2000..4000).contains(&time), "{time} ms");
     let both = run(&helper, "both").await;
     let (both, time) = split_time(&both);
     assert_eq!(both, "198.51.100.1");
-    // Two questions may each wait for the silent one, but nothing waits for IPv6.
+    // From then on, nothing waits for the silent one, nor for IPv6.
     assert!(time < 1000, "{time} ms");
     assert_eq!(
         helper
