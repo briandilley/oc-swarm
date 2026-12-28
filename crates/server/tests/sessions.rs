@@ -95,6 +95,11 @@ async fn answer(
         }
         kind = "say";
     }
+    // Then the conversation is too long, and OpenCode asks for a summary next.
+    let is_full = kind == "full";
+    if is_full {
+        kind = "say";
+    }
     if kind == "refuse" {
         let error = json!({ "error": { "message": format!("{rest} {KEY}") } });
         return (StatusCode::UNAUTHORIZED, Json(error)).into_response();
@@ -112,6 +117,22 @@ async fn answer(
         "subagent" => json!({
             "agent": "general", "description": "Helps", "prompt": rest.replace("; ", "\n")
         }),
+        // With a model of its own choice, or for one that it had before.
+        "delegate" => {
+            let (model, steps) = rest.split_once(' ').unwrap();
+            json!({
+                "agent": "general", "description": "Helps", "prompt": steps.replace("; ", "\n"),
+                "model": model
+            })
+        }
+        "again" => {
+            let all = question.to_string();
+            let (_, last) = all.rsplit_once("(sessionID: ").unwrap();
+            json!({
+                "agent": "general", "description": "Helps", "prompt": rest.replace("; ", "\n"),
+                "sessionID": last.split(')').next().unwrap()
+            })
+        }
         "write" => {
             let (path, content) = rest.split_once(' ').unwrap();
             json!({ "path": path, "content": content })
@@ -133,7 +154,11 @@ async fn answer(
         });
         words.collect()
     } else {
-        let function = json!({ "name": kind, "arguments": input.to_string() });
+        let name = match kind {
+            "delegate" | "again" => "subagent",
+            kind => kind,
+        };
+        let function = json!({ "name": name, "arguments": input.to_string() });
         let call = json!({ "index": 0, "id": format!("call-{done}"), "type": "function", "function": function });
         vec![(false, json!({ "tool_calls": [call] }))]
     };
@@ -149,7 +174,8 @@ async fn answer(
     };
     let deltas = deltas.into_iter();
     let deltas = deltas.map(|(waits, delta)| (waits, chunk(delta, Value::Null), None));
-    let spent = usage::Spent::new(question["model"].as_str().unwrap(), count);
+    let used = if is_full { 1_000_000 } else { count };
+    let spent = usage::Spent::new(question["model"].as_str().unwrap(), used);
     let with_usage = chunk(json!({}), finish.into()).replacen(
         "data: {",
         &format!("data: {{\"usage\":{},", spent.reported()),
@@ -1963,6 +1989,115 @@ async fn disconnecting_an_ai_connection_ends_its_work() {
     let shown = place.wait_for_state(&session, "idle").await;
     assert_eq!(shown["stoppedBecause"], Value::Null);
     assert!(last_number(&first) < after);
+}
+
+/// Each may cost its owner something, and sends the conversation to another service.
+#[tokio::test]
+async fn a_session_and_its_subagents_use_one_ai_connection() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let second = place.connect("Second").await;
+    // These work all the time, so that the daemon has both connections and all models.
+    place.asked.hold(true);
+    for (connection, model, prompt) in [
+        (&second, "test-model", "say: Of the |second"),
+        (&place.connection, "other-model", "say: Of the |first"),
+    ] {
+        let mut new = place.new_session(prompt);
+        new["aiConnectionId"] = connection.as_str().into();
+        new["model"] = model.into();
+        let added = done(riley.post("/sessions", new).await).await;
+        let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+        being_written(&place, &session, "Of the ").await;
+    }
+
+    let work = [
+        format!("delegate: ai-{second}/test-model say: Helped"),
+        format!("subagent: delegate: ai-{second}/test-model say: Helped; say: Passed on"),
+        format!(
+            "delegate: ai-{}/other-model say: Helped well",
+            place.connection
+        ),
+        "say: Went on".into(),
+    ];
+    let session = place.start(&work.join("\n")).await;
+    let asked_by = |key: &str, text: &str| {
+        let key = format!("Bearer {key}");
+        let all = place.asked.all().into_iter();
+        let all = all.filter(|(used, one)| *used == key && one.to_string().contains(text));
+        all.map(|(_, question)| question).collect::<Vec<_>>()
+    };
+    let is_done = async {
+        let results = ["Helped well", "Passed on"];
+        let results = results.map(|said| format!("{said}\\n</background-result>"));
+        while !results.iter().all(|one| !asked_by(KEY, one).is_empty()) {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let is_done = timeout(Duration::from_secs(60), is_done).await;
+    place.wait_for_state(&session, "idle").await;
+    let bearer = format!("Bearer {NEW_KEY}");
+    for (key, question) in place.asked.all() {
+        let text = question.to_string();
+        assert!(key != bearer || text.contains("Of the |second"), "{text}");
+    }
+    is_done.unwrap();
+    // Both agents heard why, and went on. Another model of the same connection is fine.
+    let nested = asked_by(KEY, "subagent spawned by another session.\\ndelegate");
+    let nested = nested.last().unwrap().to_string();
+    for heard in [place.last_question(), nested] {
+        assert!(heard.contains("its own AI connection"), "{heard}");
+    }
+    let helped = asked_by(
+        KEY,
+        "subagent spawned by another session.\\nsay: Helped well",
+    );
+    assert_eq!(helped[0]["model"], "other-model");
+
+    // OpenCode chooses the model for a summary by itself.
+    let before = place.asked.all().len();
+    place.prompt(&session, "full: Enough").await;
+    place
+        .until_asked(&session, "You MUST summarize the conversation")
+        .await;
+    assert_eq!(place.keys_since(before), [format!("Bearer {KEY}")]);
+}
+
+impl Place {
+    /// Waits until an agent sent something that ends with this, and then until its session is done.
+    async fn until_asked(&self, session: &str, end: &str) {
+        let is = |(_, one): &(String, Value)| {
+            let messages = one["messages"].as_array().unwrap();
+            messages.last().unwrap().to_string().contains(end)
+        };
+        let asked = async {
+            while !self.asked.all().iter().any(is) {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let asked = timeout(Duration::from_secs(60), asked).await;
+        self.wait_for_state(session, "idle").await;
+        assert!(asked.is_ok(), "{}", self.last_question());
+    }
+}
+
+#[tokio::test]
+async fn subagents_go_on_with_the_new_ai_connection() {
+    let place = Place::new().await;
+    let session = place.start("subagent: say: Helped\nsay: Went on").await;
+    place.until_asked(&session, "</background-result>").await;
+    let second = place.connect("Second").await;
+    place.disconnect(&place.connection).await;
+    let asked = place.asked.all().len();
+    let chosen = json!({ "aiConnectionId": second, "model": "other-model" });
+    let path = format!("{session}/ai-connection");
+    done(place.home.riley.post(&path, chosen).await).await;
+    place
+        .prompt(&session, "again: say: Helped again\nsay: Done")
+        .await;
+    // With quotes, because that is all that the subagent hears.
+    place.until_asked(&session, r#""say: Helped again""#).await;
+    assert_eq!(place.keys_since(asked), [format!("Bearer {NEW_KEY}")]);
 }
 
 /// Everyone who changes sessions takes the person first, then hosts, AI connections and

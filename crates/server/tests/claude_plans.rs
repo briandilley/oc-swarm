@@ -43,7 +43,7 @@ const CONFIG: &str = "/home/agent/.swarm-daemon/claude/config";
 /// OpenCode and the slow start of a daemon on a busy computer.
 const PATIENCE: u64 = 90;
 
-/// Another AI service, which says the same to everyone.
+/// Another AI service, which says the same to everyone, or uses a tool that a prompt names.
 async fn answer(Json(question): Json<Value>) -> impl IntoResponse {
     assert!(!question.to_string().contains(LOGIN));
     let chunk = |delta: Value, finish: Value| {
@@ -54,8 +54,23 @@ async fn answer(Json(question): Json<Value>) -> impl IntoResponse {
         });
         format!("data: {chunk}\n\n")
     };
-    let said = chunk(json!({ "content": "Not Claude" }), Value::Null);
-    let body = said + &chunk(json!({}), "stop".into()) + "data: [DONE]\n\n";
+    let last = question["messages"].as_array().unwrap().last().unwrap();
+    let text = match &last["content"] {
+        Value::String(text) => text,
+        parts => parts[0]["text"].as_str().unwrap_or_default(),
+    };
+    let tool = text
+        .strip_prefix("TOOL ")
+        .filter(|_| last["role"] == "user");
+    let (said, finish) = if let Some((name, input)) = tool.and_then(|tool| tool.split_once(' ')) {
+        let function = json!({ "name": name, "arguments": input });
+        let call = json!({ "index": 0, "id": "call", "type": "function", "function": function });
+        (json!({ "tool_calls": [call] }), "tool_calls")
+    } else {
+        (json!({ "content": "Not Claude" }), "stop")
+    };
+    let said = chunk(said, Value::Null);
+    let body = said + &chunk(json!({}), finish.into()) + "data: [DONE]\n\n";
     ([("content-type", "text/event-stream")], body)
 }
 
@@ -516,6 +531,48 @@ async fn an_agent_uses_its_owners_claude_plan() {
             "{what} knows the account"
         );
     }
+}
+
+/// A plan has a limit, and a key costs money. Neither may be used where its owner chose the other.
+#[tokio::test]
+async fn a_plan_and_a_key_are_never_mixed() {
+    let (place, plan) = Place::signed_in().await;
+    let key = place.connect().await;
+    let subagent = |model: &str, prompt: &str| {
+        json!({
+            "agent": "general", "description": "Helps",
+            "model": model, "prompt": prompt
+        })
+    };
+    let with_plan = place.start(&plan, "Hello").await;
+    place.said(&with_plan, 1).await;
+    // OpenCode asks for it separately.
+    let has_title = |session: &Value| session["title"] == "Work with a plan";
+    place.home.riley.wait_for(&with_plan, has_title).await;
+    let with_key = place.start(&key, "Hello").await;
+    place.said(&with_key, 1).await;
+
+    let steps = subagent("claude-agent/opus", "Only for the key");
+    place
+        .prompt(&with_key, &format!("TOOL subagent {steps}"))
+        .await;
+    let turn = place
+        .until(&with_key, |all| of(all, "ended").len() >= 2)
+        .await;
+    place
+        .home
+        .riley
+        .wait_for(&with_key, |one| one["state"] == "idle")
+        .await;
+    let find = format!("grep -rl 'Only for the key' {CONFIG}/projects; true");
+    assert_eq!(place.in_daemon(&find).await, "", "{turn:?}");
+
+    let steps = subagent(&format!("ai-{key}/opus"), "Only for the plan");
+    place
+        .prompt(&with_plan, &format!("claude: TOOL subagent {steps}"))
+        .await;
+    let said = place.hears(&with_plan, "The tool said: ").await;
+    assert!(said.contains("its own AI connection"), "{said}");
 }
 
 #[tokio::test]

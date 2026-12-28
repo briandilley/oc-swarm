@@ -8,6 +8,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { borders, LEAVE_FOLDER } from "./borders"
+import { onlyChosen, subagents } from "./chosen"
 import { Claude, type Plan } from "./claude"
 import { byHand } from "./claude-files"
 import { type Connection, Connections } from "./connections"
@@ -45,7 +46,17 @@ const opencode = OpenCode.create({
   database: { path: join(data, "opencode.db") },
   events: { persist: true },
   models: { fetch: false },
-  plugins: [connections.plugin, claude.plugin, guidances.plugin, interrupted.plugin, usage.plugin, borders],
+  plugins: [
+    // Has to stay first, see there.
+    onlyChosen,
+    connections.plugin,
+    claude.plugin,
+    guidances.plugin,
+    interrupted.plugin,
+    usage.plugin,
+    borders,
+    subagents,
+  ],
   workspaceProviders: { sandbox: sandboxes },
   // Nothing from a project may change how the daemon works. What it may tell agents
   // comes from the plugin above.

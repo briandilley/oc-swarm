@@ -19,9 +19,15 @@ import type { Context, Plugin } from "@opencode/plugin/effect/plugin"
 import type { Session } from "@opencode/sdk/effect"
 import { Effect, Option, Schedule, Stream } from "effect"
 
+import { checkConnection } from "./chosen"
 import * as files from "./claude-files"
 
 export const PROVIDER = ClaudeProvider.ID
+
+/** Where OpenCode names the session of every request. */
+const SESSION = "x-opencode-session-id"
+
+type Model = { doStream: (options: { headers?: Record<string, string | undefined> }) => Promise<unknown> }
 
 /** What the server hears of the plan. Never anything about the login itself. */
 export type Plan = {
@@ -283,6 +289,29 @@ export class Claude {
       return Effect.sync(() => this.answering.delete(one))
     })
 
+  /** Refuses what a session's owner didn't choose this for. `run` is too late, because it isn't
+   * told whose title it writes. */
+  private onlyWhereChosen = (context: Context) =>
+    context.aisdk.hook(
+      "sdk",
+      (event) =>
+        Effect.sync(() => {
+          const sdk: { languageModel: (id: string) => Model } | undefined = event.sdk
+          if (!sdk) return
+          const languageModel = (id: string) => {
+            const model = sdk.languageModel(id)
+            const answer = model.doStream.bind(model)
+            model.doStream = async (options) => {
+              await Effect.runPromise(checkConnection(context, options.headers?.[SESSION], PROVIDER))
+              return answer(options)
+            }
+            return model
+          }
+          event.sdk = { ...sdk, languageModel }
+        }),
+      { providerID: PROVIDER },
+    )
+
   /** Puts what goes wrong into words that help, and remembers what the server has to know. */
   private watch = (request: ClaudeSessions.Request): ClaudeSessions.Request => {
     let until: number | null = null
@@ -366,6 +395,7 @@ export class Claude {
               Effect.mapError(explain),
             ),
         })
+        yield* this.onlyWhereChosen(context)
         yield* ClaudeSessionHooks.register(context).pipe(
           // It only looks for a limit to the length of answers there.
           Effect.provideService(Config.Service, { entries: () => Effect.succeed([]) } as never),
