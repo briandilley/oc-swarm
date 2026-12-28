@@ -706,7 +706,9 @@ class Native {
         void this.halt(local, bound).catch(() => {})
       }
       const { item, inboxID } = event.data
-      if (this.working.has(local) && here.agent === this.name && item?.type === "user" && item.delivery === "steer") {
+      // One that a phone began doesn't name its agent, and then the machine's answers.
+      const isOurs = (here.agent ?? this.name) === this.name
+      if (this.working.has(local) && isOurs && item?.type === "user" && item.delivery === "steer") {
         const prompt: Prompted = { ...item.payload, id: inboxID }
         const { why, entry } = noteOf(prompt)
         // The agent reads it as soon as it can. The local session takes it up once it did, and says what went wrong.

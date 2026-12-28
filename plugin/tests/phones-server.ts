@@ -110,19 +110,22 @@ export class PhonesServer {
   private async answer(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url!, "http://swarm")
     const path = url.pathname.replace("/api/device", "")
-    let text = ""
-    for await (const part of request) text += part
-    const body = text && JSON.parse(text)
+    const parts: Buffer[] = []
+    for await (const part of request) parts.push(part)
+    const sent = Buffer.concat(parts)
+    const isFile = path.startsWith("/prompt-files/")
+    const body = isFile ? sent.toString() : sent.length > 0 && JSON.parse(sent.toString())
     response.setHeader("swarm-device-version", VERSION)
     const say = (what?: unknown, status = what === undefined ? 204 : 200) => {
       response.statusCode = status
       response.end(what === undefined ? undefined : JSON.stringify(what))
     }
-    this.paths.add(`${request.method} ${path.replace(/(sessions|prompts|questions)\/[^/]+/g, "$1/…")}`)
+    this.paths.add(`${request.method} ${path.replace(/(sessions|prompts|questions|prompt-files)\/[^/]+/g, "$1/…")}`)
     if (request.headers.authorization) return say({ error: "nobody has a token here" }, 400)
     if (request.method !== "GET") this.asked.push({ path, body })
     const [, kind, id = "", what, question] = path.split("/")
     const session = this.sessions.find((one) => one.id === id)
+    if (isFile) return say()
     if (path === "/machines") return say(this.machines)
     if (path === "/ai-connections") return say([{ id: "work", name: "Work" }])
     if (kind === "ai-connections") return say([{ id: "large", name: "Large" }, { id: "small", name: "Small" }])

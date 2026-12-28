@@ -14,7 +14,7 @@ import { agentOf, entriesAfter, folderOf, machineAt, prepareFolder, PROVIDER, ty
 import { historyOf } from "./phones-history.ts"
 import { all, reach } from "./remote.ts"
 import { machines, modelOf, type Session } from "./server.ts"
-import { titleOf } from "./text.ts"
+import { inLine, titleOf } from "./text.ts"
 
 /** How many sessions are always there. Older ones stay on the web page. */
 const NEWEST = 50
@@ -24,6 +24,7 @@ const AT_ONCE = 6
 const OFTEN = 3_000
 const LONGEST_REST = 15_000
 const MOST_LISTED = 200
+const LONGEST_NAME = 60
 
 const PHONES = "oc-swarm-phones"
 const Phones = Rpc.define({
@@ -53,7 +54,16 @@ const Phones = Rpc.define({
   events: {},
 })
 
-type Local = { id: string; location: { directory: string }; metadata?: { swarm?: Start } }
+type Local = {
+  id: string
+  /** One that began on a phone has none at first. */
+  title?: string
+  time: { archived?: number }
+  location: { directory: string }
+  metadata?: { swarm?: Start }
+}
+/** What the server said about a session when it was copied, and which name it has had from there since. */
+type Copied = { when: string; title: string }
 
 export async function register(context: Plugin.Context, left: AbortSignal) {
   const isMachine = (await machineAt(context.location.directory)) !== undefined
@@ -74,7 +84,6 @@ export async function register(context: Plugin.Context, left: AbortSignal) {
 
 /** The same one each time, so that the app still knows it after the copies here were thrown away. */
 const localId = (remote: string) => `ses_${createHash("sha256").update(remote).digest("hex").slice(0, 26)}`
-/** What the server said about a session when it was copied. */
 const copiedIn = (local: string) => `phones/${local}`
 const boundIn = (local: string) => `native/${local}`
 const whenOf = ({ activeAt, state }: Session) => [activeAt, state].join()
@@ -132,17 +141,18 @@ class Sessions {
     const active = new Set(Object.keys((await this.ask<{ data: object }>("GET", "/api/session/active")).data))
     const known = new Map(local.flatMap((one) => (one.metadata?.swarm?.remote ? [[one.metadata.swarm.remote, one]] : [])))
     const isStarting = local.some(({ id, metadata }) => !metadata?.swarm?.remote && active.has(id))
-    const missing: { session: Session; before?: string }[] = []
+    let worked = true
+    const missing: { session: Session; before?: Local }[] = []
     for (const session of wanted) {
       const before = known.get(session.id)
       if (!before) {
         if (!isStarting) missing.push({ session })
       } else if (first && !active.has(before.id) && (await this.isOld(before.id, session)))
-        missing.push({ session, before: before.id })
+        missing.push({ session, before })
+      else if (!(await this.name(before, session).then(() => true, this.report))) worked = false
     }
     // The oldest first, because OpenCode takes the last one that came for the newest.
     missing.reverse()
-    let worked = true
     for (let at = 0; at < missing.length; at += AT_ONCE) {
       const some = missing.slice(at, at + AT_ONCE)
       const entries = some.map(({ session }) => entriesAfter(forPhones!, session.id, 0, this.left))
@@ -164,16 +174,37 @@ class Sessions {
 
   /** Whether something happened in it that isn't here. A prompt that never left stays, and is followed instead. */
   private async isOld(local: string, session: Session) {
-    if ((await this.context.storage.get(copiedIn(local))) === whenOf(session)) return false
+    if ((await this.copied(local))?.when === whenOf(session)) return false
     const bound = (await this.context.storage.get(boundIn(local))) as Bound | undefined
     if (bound?.prompt && !bound.prompt.done) return false
     const messages = await this.context.session.context({ sessionID: local as never })
     return !messages.some((one) => (one as { metadata?: { swarm?: { why?: string } } }).metadata?.swarm?.why)
   }
 
-  private async copy(session: Session, entries: Parameters<typeof historyOf>[0], before?: string) {
+  private copied = async (local: string) => (await this.context.storage.get(copiedIn(local))) as Copied | undefined
+
+  /** The AI names a session after its first prompt. A name that someone gave it on the phone stays. */
+  private async name({ id, title }: Local, session: Session) {
+    const copied = (await this.copied(id)) ?? { when: "", title: title ?? "" }
+    const now = session.title ? titleOf(session) : (title ?? (await this.firstWords(id)))
+    if (!now || copied.title === now) return
+    if (!title || title === copied.title) await this.ask("PATCH", `/api/session/${id}`, { title: now })
+    await this.context.storage.set(copiedIn(id), { ...copied, title: now } satisfies Copied)
+  }
+
+  /** What stands in for a name until the server knows one. */
+  private async firstWords(local: string) {
+    const messages = await this.context.session.context({ sessionID: local as never })
+    const first = messages.find(({ type }) => type === "user")
+    return first?.type === "user" ? inLine(first.text).slice(0, LONGEST_NAME) : ""
+  }
+
+  private async copy(session: Session, entries: Parameters<typeof historyOf>[0], before?: Local) {
     const { machineName, machineId } = session
-    const local = before ?? localId(session.id)
+    const local = before?.id ?? localId(session.id)
+    const archived = before?.time.archived
+    const title = titleOf(session)
+    const own = before?.title && before.title !== (await this.copied(local))?.title ? before.title : title
     const directory = folderOf(machineName)
     const id = modelOf(session) ?? `none/${session.model}`
     const at = Date.parse(session.activeAt ?? "") || Date.now()
@@ -181,7 +212,7 @@ class Sessions {
     const model = { providerID: PROVIDER, id }
     const { messages, seen, prompt } = historyOf(entries, { local, agent, model, at, working: session.state !== "idle" })
     await this.ask("POST", `/api/rpc/${PHONES}/offer${within(directory)}`, { input: { model: id } })
-    if (before) await this.remove(before)
+    if (before) await this.remove(local)
     const bound: Bound = { machine: machineId ?? "", remote: session.id, model: id, seen, ...(prompt && { prompt: { ...prompt, done: true } }) }
     // Before it is there, so that nobody goes on with it from the beginning.
     await this.context.storage.set(boundIn(local), bound)
@@ -193,18 +224,18 @@ class Sessions {
         projectID: "global",
         agent,
         model,
-        title: titleOf(session),
+        title: own,
         cost: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
         // Nobody has to be told about what happened before.
-        time: { created: at, updated: at, idle: at, viewed: at },
+        time: { created: at, updated: at, idle: at, viewed: at, ...(archived && { archived }) },
         location: { directory },
         metadata: { swarm: start },
       },
       messages,
       location: { directory },
     })
-    await this.context.storage.set(copiedIn(local), whenOf(session))
+    await this.context.storage.set(copiedIn(local), { when: whenOf(session), title } satisfies Copied)
   }
 
   private async remove(local: string) {
@@ -226,6 +257,7 @@ class Sessions {
       }
   }
 
+  /** Also the archived ones. */
   private async list() {
     const found: Local[] = []
     let cursor = ""

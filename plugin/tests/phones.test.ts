@@ -206,18 +206,103 @@ test("someone goes on with a session, and its agent asks something", async () =>
 test("a new session in the folder of a machine starts there, and is there once", async () => {
   const { server } = phones
   const directory = phones.folder("Linux Containers")
-  const { id } = await phones.post("/api/session", { location: { directory } })
-  await phones.post(`/api/session/${id}/prompt`, { text: "Something new" })
+  const id = "ses_fromphone000000000000001"
+  const model = { providerID: "swarm", id: "work/small" }
+  const prompt = { id: "msg_fromphone000000000000001", text: "Something new", delivery: "steer" }
+  // The app sends both again if an answer got lost.
+  for (let twice = 0; twice < 2; twice++) await phones.post("/api/session", { id, location: { directory }, model })
+  for (let twice = 0; twice < 2; twice++) await phones.post(`/api/session/${id}/prompt`, prompt)
   const started = await eventually("it starts", async () => server.asked.find(({ path }) => path === "/sessions"))
   assert.equal(started.body.machineId, "m-1")
   assert.equal(started.body.sandboxId, "s-1")
+  assert.equal(started.body.model, "small")
   const remote = server.sessions[0]!.id
   await eventually("it belongs to it", async () => (await phones.local(remote))?.id === id)
   // Long enough for the list to be looked at again.
   await sleep(4_000)
   assert.equal((await phones.local(remote)).id, id)
+  assert.equal(server.asked.filter(({ path }) => path === "/sessions").length, 1)
+  server.sessions[0]!.title = "Building something"
+  await eventually("its name", async () => (await phones.local(remote)).title === "Building something")
+  await phones.post(`/api/session/${id}/prompt`, { ...prompt, id: "msg_fromphone000000000000002", text: "And more" })
+  await phones.post(`/api/session/${id}/prompt`, { ...prompt, id: "msg_fromphone000000000000002", text: "And more" })
+  await eventually("the next prompt", async () => server.asked.some(({ body }) => body?.text === "And more"))
   await phones.post(`/api/session/${id}/interrupt`, {})
   await eventually("it stops", async () => server.asked.some(({ path }) => path === `/sessions/${remote}/stop`))
+  // OpenCode would now make a name of its own.
+  await sleep(1_000)
+  assert.equal((await phones.local(remote)).title, "Building something")
+  assert.equal(server.asked.filter(({ body }) => body?.text === "And more").length, 1)
+})
+
+test("without a name from the server, a new session is called like its prompt, and no AI is asked", async () => {
+  const { server } = phones
+  const { directory } = (await phones.local("office")).location
+  const { id } = await phones.post("/api/session", { location: { directory } })
+  const uri = `data:image/png;base64,${Buffer.from("a picture").toString("base64")}`
+  await phones.post(`/api/session/${id}/prompt`, { text: "Water the plants", files: [{ uri, name: "plants.png" }] })
+  const started = await eventually("it starts", async () => server.asked.find(({ body }) => body?.text === "Water the plants"))
+  assert.equal(started.body.machineId, "m-2")
+  const [file] = started.body.files
+  assert.equal(server.asked.find(({ path }) => path === `/prompt-files/${file}`)?.body, "a picture")
+  const remote = server.sessions[0]!.id
+  server.happens(remote, { type: "text", id: "plants", text: "Done." }, { type: "ended" })
+  await eventually("its name", async () => (await phones.local(remote))?.title === "Water the plants")
+  assert.equal((await phones.local(remote)).id, id)
+})
+
+test("an archived session stays archived, and a name from the phone stays", async () => {
+  const { server } = phones
+  const change = async (remote: string, body: object) => {
+    const { id } = await phones.local(remote)
+    assert.ok((await phones.ask("PATCH", `/api/session/${id}`, body)).ok)
+    return id
+  }
+  const archived = await change("old-40", { archived: true })
+  await change("old-41", { title: "Mine" })
+  server.sessions.find(({ id }) => id === "old-42")!.title = "The AI's name for it"
+  await eventually("the new title", async () => (await phones.local("old-42")).title === "The AI's name for it")
+  for (const id of ["old-40", "old-41"]) server.turn(id, "Later", "Yes")
+  await phones.stop()
+  for (const id of ["old-40", "old-41"]) server.turn(id, "Even later", "Yes")
+  await phones.start()
+  assert.ok((await phones.local("old-40")).time.archived)
+  assert.equal((await phones.local("old-41")).title, "Mine")
+  assert.equal((await phones.shown(archived)).at(-2), "> Even later")
+})
+
+test("a question from before, and an agent at work, are there after a start", async () => {
+  const { server } = phones
+  await phones.stop()
+  const shell = (id: string) => [
+    { type: "tool", id, name: "shell" },
+    { type: "input", id, input: { command: "make" } },
+  ] as Entry[]
+  server.start("asks")
+  server.turn("asks", "First", "Done")
+  server.happens("asks", { type: "prompt", id: "p-asks", text: "Second" }, { type: "started" }, ...shell("t-asks"))
+  server.happens("asks", { type: "asks", id: "q-asks", tool: "t-asks", name: "shell", input: { command: "make" }, similar: [], subagent: false })
+  server.start("works")
+  server.happens("works", { type: "prompt", id: "p-works", text: "Work" }, { type: "started" }, { type: "text", id: "x-works", text: "I begin." })
+  await phones.start()
+  const asks = await phones.local("asks")
+  const [form] = await eventually("the question", async () => {
+    const forms: any[] = await phones.get(`/api/session/${asks.id}/form`)
+    return forms.length > 0 && forms
+  })
+  await phones.post(`/api/session/${asks.id}/form/${form.id}/reply`, { answer: { answer: "once" } })
+  await eventually("the answer arrives", async () => server.asked.some(({ path }) => path === "/sessions/asks/questions/q-asks"))
+  server.happens("asks", { type: "result", id: "t-asks", failed: false, text: "built" }, { type: "text", id: "x-asks", text: "It works." }, { type: "ended" })
+  const works = await phones.local("works")
+  // OpenCode ends while the agent works, such as because nobody looks.
+  await eventually("it follows", async () => (await phones.shown(works.id)).includes("I begin."))
+  await phones.stop()
+  server.happens("works", { type: "text", id: "y-works", text: "I am done." }, { type: "ended" })
+  await phones.start()
+  await eventually("the rest", async () => (await phones.shown(works.id)).at(-1) === "I am done.")
+  assert.deepEqual(await phones.shown(works.id), ["> Work", "I begin.", "I am done."])
+  await eventually("the end", async () => (await phones.shown(asks.id)).at(-1) === "It works.")
+  assert.deepEqual(await phones.shown(asks.id), ["> First", "Done", "> Second", "It works."])
 })
 
 test("after a restart, each session is the same one with what happened meanwhile", async () => {
@@ -249,6 +334,7 @@ test("nothing runs or answers here", async () => {
     "POST /sessions/…/prompts",
     "POST /sessions/…/questions/…",
     "POST /sessions/…/stop",
+    "PUT /prompt-files/…",
   ])
 })
 
