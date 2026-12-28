@@ -1,0 +1,16 @@
+[package]
+name = "swarm-accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# It runs as root, so it has as few of these as possible.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["fs", "socket", "user"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

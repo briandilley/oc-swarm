@@ -1,0 +1,378 @@
+//! What this program made. It touches no account, process or folder without a record of it.
+
+use std::{
+    fs::{self, File, OpenOptions, Permissions},
+    io::{self, ErrorKind, Write},
+    ops::RangeInclusive,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use nix::{
+    errno::Errno,
+    fcntl::{Flock, FlockArg},
+    unistd::geteuid,
+};
+
+use crate::{request::Id, settings::is_plain};
+
+/// The numbers of our accounts. People get up to 60000, and containers with numbers of their own
+/// start at 100000.
+pub const NUMBERS: RangeInclusive<u32> = 70000..=99999;
+/// The next number that no account had yet.
+const NEXT: &str = "next";
+const NUMBERS_LOCK: &str = "numbers.lock";
+/// How long another request for the same sandbox may take.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage {
+    /// Its account or folders may be missing. It can only be deleted.
+    Making,
+    Ready,
+    /// Some of it may be gone already.
+    Deleting,
+}
+
+impl Stage {
+    const ALL: [Self; 3] = [Self::Making, Self::Ready, Self::Deleting];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Making => "making",
+            Self::Ready => "ready",
+            Self::Deleting => "deleting",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    /// Of the account and its group.
+    pub number: u32,
+    pub stage: Stage,
+    /// Where the sandbox's own folder is. The settings may say something else by now.
+    pub parent: PathBuf,
+}
+
+impl Record {
+    fn parse(text: &str) -> Option<Self> {
+        let mut words = text.strip_suffix('\n')?.split(' ');
+        let number = words.next()?.parse().ok()?;
+        let stage = words.next()?;
+        let parent = words.next().filter(|parent| is_plain(parent))?;
+        if words.next().is_some() || !NUMBERS.contains(&number) {
+            return None;
+        }
+        Some(Self {
+            number,
+            stage: Stage::ALL.into_iter().find(|one| one.name() == stage)?,
+            parent: parent.into(),
+        })
+    }
+}
+
+/// A folder that only root can open. A file for each sandbox is named after its ID.
+pub struct Records(PathBuf);
+
+impl Records {
+    pub fn open(folder: &Path) -> Result<Self, String> {
+        let problem = |error: io::Error| format!("Can't open {}: {error}.", folder.display());
+        match fs::create_dir(folder) {
+            Ok(()) => {
+                let only_ours = Permissions::from_mode(0o700);
+                fs::set_permissions(folder, only_ours).map_err(problem)?;
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(problem(error)),
+        }
+        let about = fs::symlink_metadata(folder).map_err(problem)?;
+        let is_ours = about.uid() == geteuid().as_raw() && about.mode() & 0o077 == 0;
+        if !about.is_dir() || !is_ours {
+            let folder = folder.display();
+            return Err(format!(
+                "{folder} has to be a folder that only root can open."
+            ));
+        }
+        Ok(Self(folder.into()))
+    }
+
+    pub fn all(&self) -> Result<Vec<(Id, Record)>, String> {
+        let entries = fs::read_dir(&self.0).map_err(|error| self.problem("records", &error))?;
+        let mut all = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| self.problem("records", &error))?;
+            let id = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| Id::parse(name).ok());
+            let Some(id) = id else {
+                continue;
+            };
+            // It may have been deleted since.
+            if let Some(record) = self.get(&id)? {
+                all.push((id, record));
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn get(&self, id: &Id) -> Result<Option<Record>, String> {
+        let name = id.to_string();
+        let Some(text) = self.read(&name)? else {
+            return Ok(None);
+        };
+        let record = Record::parse(&text);
+        let damaged = || format!("The record {} is damaged.", self.0.join(name).display());
+        record.map(Some).ok_or_else(damaged)
+    }
+
+    pub fn write(&self, id: &Id, record: &Record) -> Result<(), String> {
+        let (number, stage) = (record.number, record.stage.name());
+        let text = format!("{number} {stage} {}\n", record.parent.display());
+        self.replace(&id.to_string(), &text)
+    }
+
+    /// The very last step of deleting.
+    pub fn remove(&self, id: &Id) -> Result<(), String> {
+        let name = id.to_string();
+        fs::remove_file(self.0.join(&name))
+            .and_then(|()| self.save_names())
+            .map_err(|error| self.problem(&name, &error))
+    }
+
+    /// Records a new sandbox with a number that nobody ever had. `is_taken` says whether something
+    /// else on this computer has one.
+    pub fn add(
+        &self,
+        id: &Id,
+        parent: &Path,
+        most: usize,
+        is_taken: impl Fn(u32) -> Result<bool, String>,
+    ) -> Result<Record, String> {
+        let _lock = self.lock_file(NUMBERS_LOCK)?;
+        let all = self.all()?;
+        if all.len() >= most {
+            return Err(format!(
+                "This host already has {most} sandboxes directly on it, as many as its \
+                 administrator allows."
+            ));
+        }
+        let next = match self.read(NEXT)? {
+            Some(text) => text
+                .trim()
+                .parse()
+                .map_err(|_| format!("The file {} is damaged.", self.0.join(NEXT).display()))?,
+            None => *NUMBERS.start(),
+        };
+        let used = all.iter().map(|(_, record)| record.number + 1).max();
+        let mut number = next.max(used.unwrap_or(0));
+        loop {
+            if !NUMBERS.contains(&number) {
+                return Err("This host has used up all numbers for accounts.".into());
+            }
+            // Before anything has this number, so that it's never given out twice.
+            self.replace(NEXT, &format!("{}\n", number + 1))?;
+            if !is_taken(number)? {
+                break;
+            }
+            number += 1;
+        }
+        let record = Record {
+            number,
+            stage: Stage::Making,
+            parent: parent.into(),
+        };
+        self.write(id, &record)?;
+        Ok(record)
+    }
+
+    /// Waits for other requests about the same sandbox.
+    pub fn lock(&self, id: &Id) -> Result<Locked<'_>, String> {
+        Ok(Locked {
+            _lock: self.lock_file(&lock_of(id))?,
+            records: self,
+            id: id.clone(),
+        })
+    }
+
+    fn lock_file(&self, name: &str) -> Result<Flock<File>, String> {
+        let late = Instant::now() + LONGEST_WAIT;
+        let path = self.0.join(name);
+        loop {
+            let mut options = OpenOptions::new();
+            let file = options.create(true).truncate(false).write(true).open(&path);
+            let file = file.map_err(|error| self.problem(name, &error))?;
+            match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+                // Whoever had it may have removed the file, and somebody else may have a new one.
+                Ok(lock) if lock.metadata().is_ok_and(|about| about.nlink() > 0) => {
+                    return Ok(lock);
+                }
+                Ok(_) | Err((_, Errno::EWOULDBLOCK | Errno::EINTR)) => {}
+                Err((_, error)) => return Err(self.problem(name, &error.into())),
+            }
+            if Instant::now() >= late {
+                return Err("Another request for the same sandbox still runs.".into());
+            }
+            sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
+        match fs::read_to_string(self.0.join(name)) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(self.problem(name, &error)),
+        }
+    }
+
+    /// After a power cut, there is either the old text or the new one. Returns once it's on disk.
+    fn replace(&self, name: &str, text: &str) -> Result<(), String> {
+        let new = self.0.join(format!("{name}.new"));
+        let write = || {
+            let mut file = File::create(&new)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            fs::rename(&new, self.0.join(name))?;
+            self.save_names()
+        };
+        write().map_err(|error| self.problem(name, &error))
+    }
+
+    fn save_names(&self) -> io::Result<()> {
+        File::open(&self.0)?.sync_all()
+    }
+
+    fn problem(&self, name: &str, error: &io::Error) -> String {
+        format!("Problem with {} in {}: {error}.", name, self.0.display())
+    }
+}
+
+fn lock_of(id: &Id) -> String {
+    format!("{id}.lock")
+}
+
+/// Nobody else works on this sandbox as long as this exists.
+pub struct Locked<'a> {
+    _lock: Flock<File>,
+    records: &'a Records,
+    id: Id,
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        let folder = &self.records.0;
+        // Nobody will ask for it any more. What a power cut left half written goes as well.
+        if !folder.join(self.id.to_string()).exists() {
+            let _ = fs::remove_file(folder.join(format!("{}.new", self.id)));
+            let _ = fs::remove_file(folder.join(lock_of(&self.id)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Mutex, thread};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn records() -> (TempDir, Records) {
+        let folder = tempfile::tempdir().unwrap();
+        let records = Records::open(&folder.path().join("records")).unwrap();
+        (folder, records)
+    }
+
+    fn id(number: u32) -> Id {
+        Id::parse(&format!("0b1c2d3e-4f50-4a6b-8c7d-9e8f{number:08}")).unwrap()
+    }
+
+    fn add(records: &Records, one: u32) -> Result<u32, String> {
+        let record = records.add(&id(one), Path::new("/a"), 5, |_| Ok(false));
+        record.map(|record| record.number)
+    }
+
+    #[test]
+    fn a_number_is_never_used_twice() {
+        let (_folder, records) = records();
+        assert_eq!(add(&records, 1), Ok(70000));
+        assert_eq!(add(&records, 2), Ok(70001));
+        records.remove(&id(2)).unwrap();
+        assert_eq!(add(&records, 3), Ok(70002));
+
+        let is_taken = |number| Ok(number < 70005);
+        let record = records.add(&id(4), Path::new("/a"), 5, is_taken).unwrap();
+        assert_eq!(record.number, 70005);
+        // Not even if the file with the next one is gone.
+        fs::remove_file(records.0.join(NEXT)).unwrap();
+        assert_eq!(add(&records, 5), Ok(70006));
+
+        // Or damaged.
+        fs::write(records.0.join(NEXT), "").unwrap();
+        assert!(add(&records, 6).is_err());
+        fs::write(records.0.join(NEXT), "100000\n").unwrap();
+        assert!(add(&records, 6).unwrap_err().contains("used up"));
+        fs::write(records.0.join(NEXT), "0\n").unwrap();
+        assert_eq!(add(&records, 6), Ok(70007));
+        assert!(add(&records, 7).unwrap_err().contains("already has 5"));
+        assert_eq!(records.get(&id(7)), Ok(None));
+    }
+
+    #[test]
+    fn damaged_records_are_never_guessed() {
+        let (_folder, records) = records();
+        add(&records, 1).unwrap();
+        let path = records.0.join(id(1).to_string());
+        let good = fs::read_to_string(&path).unwrap();
+        assert_eq!(good, "70000 making /a\n");
+        for bad in [
+            "",
+            "70000 making /a",
+            "0 ready /a\n",
+            "1000 ready /a\n",
+            "100000 ready /a\n",
+            "70000 gone /a\n",
+            "70000 ready\n",
+            "70000 ready /\n",
+            "70000 ready /a/..\n",
+            "70000 ready /a b\n",
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(records.get(&id(1)).is_err(), "{bad}");
+            assert!(records.all().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn requests_for_one_sandbox_wait_for_each_other() {
+        let (_folder, records) = records();
+        let at_work = Mutex::new(());
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        let lock = records.lock(&id(1)).unwrap();
+                        let alone = at_work.try_lock().expect("two at once");
+                        sleep(Duration::from_millis(1));
+                        drop(alone);
+                        drop(lock);
+                    }
+                });
+            }
+        });
+        // Without a record, nothing stays.
+        assert_eq!(fs::read_dir(&records.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_root_can_open_them() {
+        let (_folder, records) = records();
+        for mode in [0o750, 0o705, 0o770] {
+            fs::set_permissions(&records.0, Permissions::from_mode(mode)).unwrap();
+            assert!(Records::open(&records.0).is_err(), "{mode:o}");
+        }
+    }
+}
