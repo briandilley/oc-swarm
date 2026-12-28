@@ -125,7 +125,11 @@ impl Page {
                 let rest = self.text.split_off(found + text.len());
                 return std::mem::replace(&mut self.text, rest);
             }
-            self.send(by, self.at, "").await;
+            // Like the page, this still reads what is on its way when the terminal has ended.
+            let said = by.post(&self.input, self.typed(self.at, "")).await;
+            if said.status() != StatusCode::GONE {
+                done(said).await;
+            }
             let next = self.next().await;
             let output = next
                 .as_ref()

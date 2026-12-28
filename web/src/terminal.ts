@@ -47,6 +47,8 @@ const TYPED_AT_ONCE = 40_000
 const TOO_LATE = 60_000
 /** When trying again doesn't help. */
 const FINAL = [400, 401, 403, 404]
+/** This view of the terminal is over. */
+const GONE = 410
 
 /**
  * Shows one terminal and types in it. Whatever breaks on the way, everything that is typed arrives
@@ -239,6 +241,11 @@ export class Connection {
         view.shown = shown
       } catch (error) {
         view.due = true
+        // Why it is over, and the last output, may still be on their way here.
+        if (error instanceof Problem && error.status === GONE) {
+          if (this.view === view) this.view = undefined
+          break
+        }
         // The request may have arrived. The server knows, so sending it again is safe.
         if (error instanceof Problem && error.status === 0) await sleep(1000)
         else view.connection.abort()

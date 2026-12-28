@@ -311,6 +311,47 @@ test("nothing is typed twice while requests break", async () => {
   expect(count).toBeGreaterThanOrEqual(6)
 })
 
+test("Riley sees the last words of a program, also if they come late", async () => {
+  const page = await newPage()
+  // Holds back what terminals show, like a slow connection.
+  await page.addInitScript(() => {
+    const real = window.fetch
+    let wait = Promise.resolve()
+    Object.assign(window, {
+      hold: () => {
+        wait = new Promise((go) => Object.assign(window, { go }))
+      },
+    })
+    window.fetch = async (address, how) => {
+      const response = await real(address, how)
+      if (!response.body || !String(address).endsWith("/show")) return response
+      const late = new TransformStream({
+        transform: async (part, to) => {
+          await wait
+          // Nothing more comes through a connection that the page gave up.
+          how?.signal?.throwIfAborted()
+          to.enqueue(part)
+        },
+      })
+      return new Response(response.body.pipeThrough(late), response)
+    }
+  })
+  await fresh(page)
+  await run(page, "clear; read; echo last wo''rds; exit 3")
+  await expect(terminal(page)).not.toContainText("$")
+  await page.evaluate("hold()")
+  const refused = page.waitForResponse((response) => response.url().includes("/terminal-input/") && response.status() === 410)
+  await page.keyboard.press("Enter")
+  await expect.poll(() => send("GET", `${sandbox}/terminals`)).toEqual([])
+  // Whatever the page sends now comes too late, also what it sends by itself.
+  await page.keyboard.press("x")
+  await refused
+  await page.evaluate("go()")
+  await shows(page, "last words")
+  await expect(page.getByText("This terminal has ended.")).toBeVisible()
+  await page.close()
+})
+
 test("more tabs than connections all work", async () => {
   await fresh(riley)
   await riley.goto("about:blank")
