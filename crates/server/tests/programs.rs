@@ -264,7 +264,9 @@ async fn only_hosts_that_take_a_program_get_it() {
     refuses(worker).await;
 
     // Another program than the one that it should have.
-    let worker = place.host_with(&older).await;
+    let mut worker = place.host_with(&older).await;
+    // Until then, the server still knows what the host told before.
+    wanted(&mut worker, Some(1)).await;
     let other = async |asks: Fetching| {
         for sum in [&[0; 32][..], b"x", &[0; 1000]] {
             Fetching::read(&mut asks.ask(sum).await).await.unwrap_err();
