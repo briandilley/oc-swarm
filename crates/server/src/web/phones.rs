@@ -413,10 +413,15 @@ async fn pass_on(
                 .retain(is_machine);
         }
         Answer::Sessions => {
-            let all = body["data"].as_array_mut().map(|all| all.iter_mut());
-            correct_times(phones, by, all.into_iter().flatten().collect()).await?;
+            let all = body.get_mut("data").and_then(Value::as_array_mut);
+            let all = all.ok_or_else(|| anyhow::anyhow!("sessions aren't a list"))?;
+            correct_times(phones, by, all.iter_mut().collect()).await?;
         }
-        Answer::Session => correct_times(phones, by, vec![&mut body["data"]]).await?,
+        Answer::Session => {
+            let one = body.get_mut("data");
+            let one = one.ok_or_else(|| anyhow::anyhow!("a session isn't one"))?;
+            correct_times(phones, by, vec![one]).await?;
+        }
         Answer::AsItIs | Answer::Info => {}
     }
     Ok((status, Json(body)).into_response())

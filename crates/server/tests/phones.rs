@@ -887,3 +887,26 @@ async fn odd_answers_of_the_container_lead_nowhere() {
     // Everything else goes on.
     assert_eq!(swarm.alex.json("/status").await["phones"], true);
 }
+
+/// Only the server's log says what was wrong, without what the answer had in it.
+#[tokio::test]
+async fn an_answer_of_another_form_ends_only_that_request() {
+    let swarm = Swarm::new().await;
+    let phone = Phone::added(&swarm.server, &swarm.alex).await;
+    for (path, odd) in [
+        ("/api/session", json!([])),
+        ("/api/session", json!("data")),
+        ("/api/session", json!({})),
+        ("/api/session", json!({ "data": { "id": INNER } })),
+        ("/api/session/ses_1", json!([])),
+        ("/api/session/ses_1", json!(null)),
+        ("/api/project", json!({ "data": [] })),
+    ] {
+        swarm.keeper.answer(path, odd.clone());
+        let answer = phone.get(path).await;
+        let status = answer.status();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path} {odd}");
+    }
+    let log = swarm.server.log();
+    assert!(!log.contains("panicked") && !log.contains(INNER), "{log}");
+}
