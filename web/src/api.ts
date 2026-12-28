@@ -201,15 +201,17 @@ export type Host = {
   AgentSize &
   SleepTimes
 /** The program of this server that agents run in, with OpenCode, and how far each host is with it. */
-export type HostPrograms = { openCode: string | null; hosts: ProgramOnHost[] }
+export type HostPrograms = { openCode: string | null; program: string | null; mark: string; hosts: ProgramOnHost[] }
 
 export type ProgramOnHost = {
   id: string
   name: string
   online: boolean
-  /** What its agents run. */
+  /** What its agents run, or change to. */
   openCode: string | null
-  state: "refuses" | "tooOld" | "current" | "waiting" | "fetching" | "checking" | "ready" | "failed" | null
+  state: "refuses" | "tooOld" | "current" | "waiting" | "fetching" | "checking" | "ready" | "failed" | "changing" | "failedForSome" | null
+  /** Whether an administrator chose this server's version for it. */
+  chosen: boolean
   percent: number
   problem: string
 }

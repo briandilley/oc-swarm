@@ -1847,7 +1847,10 @@ async fn admit_known(
     sqlx::query(
         "UPDATE agents SET missing_since = now(),
              -- Older workers only run their own, and don't say so.
-             program = CASE WHEN $2 THEN program END
+             program = CASE WHEN $2 THEN program END,
+             wanted_program = CASE WHEN $2 THEN wanted_program END,
+             changing_since = CASE WHEN $2 THEN changing_since END,
+             held_since = NULL
          WHERE host_id = $1",
     )
     .bind(id)

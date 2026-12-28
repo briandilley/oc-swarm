@@ -73,6 +73,7 @@ mod terminals;
 mod token;
 mod totals;
 mod turns;
+mod updates;
 mod usage;
 mod vault;
 mod web;

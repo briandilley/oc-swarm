@@ -31,6 +31,7 @@ use crate::{
     programs::Programs,
     sleep::explain_ended,
     stops::{Because, stop_in_sandboxes, stop_without_access},
+    updates,
 };
 
 /// What personal sandboxes are called.
@@ -1145,16 +1146,8 @@ impl Sandboxes {
                 failed.push(id);
             }
             // Missing while it doesn't run, which changes nothing about what it ran last.
-            if let Some(program) = report.program.as_ref().filter(|one| one.sha256.len() == 32) {
-                sqlx::query(
-                    "UPDATE agents SET program = $3 WHERE id = $1 AND host_id = $2
-                         AND program IS DISTINCT FROM $3",
-                )
-                .bind(id)
-                .bind(host)
-                .bind(&program.sha256)
-                .execute(&mut *change)
-                .await?;
+            if let Some(program) = &report.program {
+                updates::report(&mut change, host, id, program).await?;
             }
             let changed = sqlx::query(
                 "UPDATE agents SET reported = $3, problem = $4 WHERE id = $1 AND host_id = $2

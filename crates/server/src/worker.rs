@@ -268,6 +268,7 @@ async fn serve(
         () = requests => Err(anyhow!("the worker sent something damaged")),
         never = agents.delete_late(id) => match never {},
         never = sessions.let_in_always(id) => match never {},
+        never = sessions.update_always(id) => match never {},
         never = sandboxes.let_sleep_always(id) => match never {},
         never = sessions.end_late_always(id) => match never {},
     };

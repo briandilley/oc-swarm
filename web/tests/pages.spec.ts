@@ -188,11 +188,13 @@ test("Alex sees which OpenCode each host runs", async () => {
   await expect(alex.getByText("This server came without OpenCode")).toBeVisible()
   await expect(alex.getByRole("link", { name: "Home server" })).toBeVisible()
 
-  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", ...more })
+  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", chosen: false, ...more })
   const hosts = [
     host("attic", "current", { openCode: "2.6.7" }),
     host("basement", "fetching", { percent: 40 }),
     host("cellar", "failed", { problem: "answer a prompt" }),
+    host("den", "changing", { openCode: "2.6.7", chosen: true }),
+    host("entrance", "failedForSome", { openCode: "2.6.7", chosen: true, problem: "The check took too long." }),
     host("garage", "waiting", { online: false }),
     host("kitchen", "waiting", { problem: "There is too little space on the disk." }),
     host("office", "ready"),
@@ -200,13 +202,21 @@ test("Alex sees which OpenCode each host runs", async () => {
     host("safe", "refuses", { online: false }),
     host("shed", null),
   ]
-  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", hosts } }))
+  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", mark: "as shown", hosts } }))
+  let problem: string | null = "Something changed in the meantime."
+  const chosen: unknown[] = []
+  await alex.route("**/api/programs/use", (route) => {
+    chosen.push(route.request().postDataJSON())
+    return problem ? route.fulfill({ status: 409, json: { error: problem } }) : route.fulfill({ status: 204 })
+  })
   await alex.reload()
   await expect(alex.getByText("This server came with OpenCode 2.6.7.")).toBeVisible()
   for (const [name, text] of [
     ["attic", "OpenCode 2.6.7 Up to date"],
     ["basement", "OpenCode 2.6.4 Fetching it: 40%"],
-    ["cellar", "agents keep the one that they have. answer a prompt"],
+    ["cellar", "agents keep the one that they have. The check failed at this step: answer a prompt."],
+    ["den", "OpenCode 2.6.7 Some agents are still at work. They change once they are done."],
+    ["entrance", "It didn't work with the files of some agents. They keep the one that they have. The check took too long."],
     ["garage", "Offline. It goes on once the host is back."],
     ["kitchen", "Waits, and tries again by itself. There is too little space on the disk."],
     ["office", "Ready."],
@@ -216,6 +226,20 @@ test("Alex sees which OpenCode each host runs", async () => {
   ] as const)
     await expect(alex.getByRole("row", { name: new RegExp(`^${name} .*${text.replaceAll(".", "\\.")}`) })).toBeVisible()
   await alex.screenshot({ path: "test-results/opencode-on-hosts.png", fullPage: true })
+
+  // For all of them, and only after a question. It sends what the page showed.
+  await press(alex, "Update all hosts")
+  await expect(dialog(alex).getByText("Agents finish what they do first")).toBeVisible()
+  await alex.screenshot({ path: "test-results/update-all-hosts.png", animations: "disabled" })
+  await choose(dialog(alex), "Update all hosts")
+  await expect(alex.getByRole("alert").filter({ hasText: "Something changed in the meantime." }).first()).toBeVisible()
+  problem = null
+  for (const one of hosts) if (one.state !== "refuses") one.chosen = true
+  await press(alex, "Update all hosts")
+  await choose(dialog(alex), "Update all hosts")
+  await expect(alex.getByRole("button", { name: "Update all hosts" })).toHaveCount(0)
+  expect(chosen).toEqual([{ program: "ab12", mark: "as shown" }, { program: "ab12", mark: "as shown" }])
+  await alex.unroute("**/api/programs/use")
   await alex.unroute("**/api/programs")
 })
 

@@ -51,6 +51,7 @@ actions! {
     DirectAllowed "host.direct_allowed" "Let sandboxes run directly on a host"
     DirectStopped "host.direct_stopped" "Turned off sandboxes directly on a host"
     OutageLimitChanged "host.outage_limit_changed" "Changed a host's outage limit"
+    OpenCodeChosen "host.opencode_chosen" "Chose the OpenCode of a host's agents"
     SleepChanged "host.sleep_changed" "Changed when unused sandboxes on a host go to sleep"
     MachineDrained "machine.drained" "Started draining a machine"
     MachineUndrained "machine.undrained" "Stopped draining a machine"

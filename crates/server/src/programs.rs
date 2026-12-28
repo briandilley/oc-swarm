@@ -31,7 +31,13 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{backup::closed_for, hosts::lock_host};
+use crate::{
+    audit::{Action, Entry},
+    backup::closed_for,
+    hosts::lock_host,
+    identity::SignedIn,
+    sandboxes::Denied,
+};
 
 /// The first version of the protocol whose workers can fetch programs.
 pub const PROGRAMS_SINCE: u32 = 44;
@@ -48,6 +54,8 @@ const MOST_FETCHING: usize = 4;
 const PART: usize = 256 * 1024;
 /// How long a host may take to read one part.
 const LONGEST_SILENCE: Duration = Duration::from_secs(60);
+const CHANGED: &str =
+    "Something changed in the meantime. Look at the page again, and then choose again.";
 const NOT_YOURS: &str = "The server doesn't have this program for this host.";
 
 /// What a program says about itself, as far as the server needs it.
@@ -150,7 +158,8 @@ pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<()> 
     }
     sqlx::query(
         "DELETE FROM agent_programs p WHERE NOT own
-             AND NOT EXISTS (SELECT 1 FROM agents WHERE program = p.sha256)
+             AND NOT EXISTS (SELECT 1 FROM agents WHERE p.sha256 IN (program, wanted_program))
+             AND NOT EXISTS (SELECT 1 FROM hosts WHERE wanted_program = p.sha256)
              AND sha256 <> (SELECT sha256 FROM agent_programs WHERE NOT own
                  ORDER BY own_since DESC LIMIT 1)",
     )
@@ -176,7 +185,7 @@ pub async fn daemon_knows(
         .await
 }
 
-/// This server's own program, and what one host needs to know about it.
+/// A program that one host should have, and what it has of it.
 #[derive(sqlx::FromRow)]
 struct Offer {
     sha256: Vec<u8>,
@@ -184,8 +193,6 @@ struct Offer {
     packed_size: i32,
     asked: i64,
     label: Json<Label>,
-    #[sqlx(flatten)]
-    host: Takes,
 }
 
 /// What a host takes.
@@ -235,13 +242,15 @@ impl Programs {
         let mut change = self.pool.begin().await?;
         lock_host(&mut change, host).await?;
         let changed = sqlx::query(
-            "UPDATE hosts SET tells_programs = true, own_program = $2, only_own_program = $3
-             WHERE id = $1 AND (tells_programs, own_program, only_own_program)
-                 IS DISTINCT FROM (true, $2, $3)",
+            "UPDATE hosts SET tells_programs = true, own_program = $2, only_own_program = $3,
+                 own_program_sum = $4
+             WHERE id = $1 AND (tells_programs, own_program, only_own_program, own_program_sum)
+                 IS DISTINCT FROM (true, $2, $3, $4)",
         )
         .bind(host)
         .bind(own)
         .bind(told.only_own)
+        .bind((told.own_sha256.len() == 32).then_some(&told.own_sha256))
         .execute(&mut *change)
         .await?;
         for one in told.states.iter().take(MOST_STATES) {
@@ -282,32 +291,54 @@ impl Programs {
         if closed_for(&self.pool).await?.is_some() {
             return Ok(None);
         }
-        let offer: Option<Offer> = sqlx::query_as(
-            "SELECT p.sha256, size, octet_length(packed) AS packed_size, label,
-                 coalesce(asked, 0) AS asked, protocol, tells_programs, own_program, only_own_program
-             FROM hosts h CROSS JOIN agent_programs p
-                 LEFT JOIN host_programs s ON s.host_id = h.id AND s.sha256 = p.sha256
-             WHERE h.id = $1 AND own",
+        let host_takes: Option<Takes> = sqlx::query_as(
+            "SELECT protocol, tells_programs, own_program, only_own_program FROM hosts
+             WHERE id = $1 AND EXISTS (SELECT 1 FROM agent_programs)",
         )
         .bind(host)
         .fetch_optional(&self.pool)
         .await?;
-        let Some(offer) = offer else { return Ok(None) };
-        let Offer { host, label, .. } = &offer;
         // It says what it has right after it connects, so this doesn't take long.
-        let can_take = host.tells_programs && !host.only_own_program;
-        if !can_take || host.is_too_old(label) != Some(false) {
+        let can_take = |takes: &Takes| {
+            let is_too_old = takes
+                .protocol
+                .is_none_or(|it| it.cast_unsigned() < PROGRAMS_SINCE);
+            takes.tells_programs && !takes.only_own_program && !is_too_old
+        };
+        let Some(takes) = host_takes.filter(can_take) else {
+            return Ok(None);
+        };
+        // This server's own is there early, so that an update of the agents doesn't wait for it.
+        // Those that daemons there run may be needed for another one's first start.
+        let offers: Vec<Offer> = sqlx::query_as(
+            "SELECT p.sha256, size, octet_length(packed) AS packed_size, label,
+                 coalesce(asked, 0) AS asked
+             FROM hosts h CROSS JOIN agent_programs p
+                 LEFT JOIN host_programs s ON s.host_id = h.id AND s.sha256 = p.sha256
+             WHERE h.id = $1 AND (own OR p.sha256 = wanted_program OR EXISTS (
+                 SELECT 1 FROM agents a
+                 WHERE a.host_id = h.id AND p.sha256 IN (a.program, a.wanted_program)))
+             ORDER BY p.sha256 = wanted_program DESC NULLS LAST, own DESC, own_since DESC
+             LIMIT $2",
+        )
+        .bind(host)
+        .bind(i64::try_from(MOST_STATES).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        let can_run = |offer: &Offer| takes.is_too_old(&offer.label) == Some(false);
+        let can_run_all = !offers.is_empty() && offers.iter().all(can_run);
+        let fits = |offer: &Offer| can_run(offer) && !takes.has(&offer.label);
+        let programs = offers.into_iter().filter(fits).map(|offer| AgentProgram {
+            sha256: offer.sha256,
+            size: offer.size.unsigned_abs(),
+            packed_size: offer.packed_size.unsigned_abs().into(),
+            asked: offer.asked,
+        });
+        let programs: Vec<_> = programs.collect();
+        // An empty list has the host delete those that it has, so it's only for one that needs none.
+        if programs.is_empty() && !can_run_all {
             return Ok(None);
         }
-        let programs = match host.has(label) {
-            true => Vec::new(),
-            false => vec![AgentProgram {
-                sha256: offer.sha256,
-                size: offer.size.unsigned_abs(),
-                packed_size: offer.packed_size.unsigned_abs().into(),
-                asked: offer.asked,
-            }],
-        };
         Ok(Some(WantedPrograms { programs }))
     }
 
@@ -379,6 +410,10 @@ async fn refuse(stream: &mut Stream, problem: &str) -> io::Result<()> {
 pub struct Overview {
     /// The version of OpenCode that came with this server. Missing if none did.
     open_code: Option<String>,
+    /// What to call that program when choosing it.
+    program: Option<String>,
+    /// Another one once any host should run another program than it says here.
+    mark: String,
     hosts: Vec<OnHost>,
 }
 
@@ -388,13 +423,14 @@ pub struct OnHost {
     id: Uuid,
     name: String,
     online: bool,
-    /// What came with its worker, and what its agents run until they are updated. Missing if it
-    /// doesn't say.
+    /// What its agents run, or should run in the end. Missing if nobody knows.
     open_code: Option<String>,
     /// Missing if this server has no program, or if the host hasn't said anything yet.
     state: Option<&'static str>,
     percent: i32,
     problem: String,
+    /// Whether an administrator chose this server's program for it.
+    chosen: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -404,6 +440,13 @@ struct OnHostRow {
     state: Option<String>,
     percent: Option<i32>,
     problem: Option<String>,
+    chosen: bool,
+    /// The version that an administrator chose for it.
+    chosen_version: Option<String>,
+    /// Whether some daemons there haven't changed to it yet.
+    pending: bool,
+    /// Why one of them couldn't.
+    agent_problem: Option<String>,
     #[sqlx(flatten)]
     host: Takes,
 }
@@ -415,6 +458,9 @@ impl OnHostRow {
             _ if self.host.is_too_old(own) == Some(true) => Some("tooOld"),
             _ if !self.host.tells_programs => None,
             _ if self.host.has(own) => Some("current"),
+            Some("ready") if self.chosen && self.agent_problem.is_some() => Some("failedForSome"),
+            Some("ready") if self.chosen && self.pending => Some("changing"),
+            Some("ready") if self.chosen => Some("current"),
             Some("fetching") => Some("fetching"),
             Some("checking") => Some("checking"),
             Some("ready") => Some("ready"),
@@ -423,27 +469,46 @@ impl OnHostRow {
         });
         // Those of others are from before something changed.
         let told = matches!(state, Some("waiting" | "fetching" | "checking" | "failed"));
+        let problem = match state {
+            Some("failedForSome") => self.agent_problem,
+            _ => self.problem.filter(|_| told),
+        };
+        let own_version = self.host.own_program.map(|label| label.0.open_code);
+        let version = self.chosen_version.filter(|_| !self.host.only_own_program);
         OnHost {
             id: self.id,
             name: self.name,
             online,
-            open_code: self.host.own_program.map(|label| label.0.open_code),
+            open_code: version.or(own_version),
             state,
             percent: self.percent.filter(|_| told).unwrap_or_default(),
-            problem: self.problem.filter(|_| told).unwrap_or_default(),
+            problem: problem.unwrap_or_default(),
+            chosen: self.chosen,
         }
     }
 }
 
 impl Programs {
     pub async fn overview(&self, is_online: impl Fn(Uuid) -> bool) -> sqlx::Result<Overview> {
-        let own: Option<Json<Label>> =
-            sqlx::query_scalar("SELECT label FROM agent_programs WHERE own")
+        let own: Option<(String, Json<Label>)> =
+            sqlx::query_as("SELECT encode(sha256, 'hex'), label FROM agent_programs WHERE own")
                 .fetch_optional(&self.pool)
                 .await?;
+        let (program, own) = own.unzip();
+        // First, so that a choice in between makes this one old.
+        let mark = mark(&self.pool).await?;
         let rows: Vec<OnHostRow> = sqlx::query_as(
             "SELECT id, name, state, percent, problem, protocol, tells_programs, own_program,
-                 only_own_program
+                 only_own_program, coalesce(wanted_program = (
+                     SELECT sha256 FROM agent_programs WHERE own), false) AS chosen,
+                 (SELECT label->>'openCode' FROM agent_programs p WHERE p.sha256 = wanted_program)
+                     AS chosen_version,
+                 EXISTS (SELECT 1 FROM agents a JOIN host_targets t ON t.id = a.host_id
+                     WHERE t.id = h.id AND (changing_since IS NOT NULL
+                         OR a.wanted_program IS DISTINCT FROM t.program)) AS pending,
+                 (SELECT program_problem FROM agents a JOIN host_targets t ON t.id = a.host_id
+                     WHERE t.id = h.id AND failed_program = runs_then
+                     ORDER BY program_problem LIMIT 1) AS agent_problem
              FROM hosts h LEFT JOIN host_programs s ON s.host_id = h.id
                  AND s.sha256 = (SELECT sha256 FROM agent_programs WHERE own)
              ORDER BY name, id",
@@ -457,8 +522,91 @@ impl Programs {
         Ok(Overview {
             hosts: rows.into_iter().map(describe).collect(),
             open_code: own.as_ref().map(|own| own.open_code.clone()),
+            program,
+            mark,
         })
     }
+
+    /// Has agents on these hosts run a program of this server, or on all that take one. `seen` is
+    /// the mark of what the administrator saw, so that two of them can't undo each other's choice by
+    /// accident. Returns the hosts that changed.
+    pub async fn use_on(
+        &self,
+        by: &SignedIn,
+        program: &str,
+        hosts: Option<&[Uuid]>,
+        seen: &str,
+    ) -> sqlx::Result<Result<Vec<Uuid>, Denied>> {
+        let mut change = self.pool.begin().await?;
+        // Everyone locks hosts in this order.
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM hosts WHERE $1::uuid[] IS NULL OR id = ANY($1) ORDER BY id FOR UPDATE",
+        )
+        .bind(hosts)
+        .fetch_all(&mut *change)
+        .await?;
+        if hosts.is_some_and(|hosts| hosts.iter().any(|host| !ids.contains(host))) {
+            return Ok(Err(Denied::Missing));
+        }
+        if mark(&mut *change).await? != seen {
+            return Ok(Denied::unavailable(CHANGED));
+        }
+        let found: Option<(Vec<u8>, Json<Label>)> = sqlx::query_as(
+            "SELECT sha256, label FROM agent_programs WHERE encode(sha256, 'hex') = $1 FOR SHARE",
+        )
+        .bind(program)
+        .fetch_optional(&mut *change)
+        .await?;
+        let Some((sha256, label)) = found else {
+            return Ok(Denied::unavailable(CHANGED));
+        };
+        let refusing: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM hosts WHERE id = ANY($1) AND only_own_program ORDER BY name",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *change)
+        .await?;
+        if hosts.is_some() && !refusing.is_empty() {
+            return Ok(Err(Denied::Unavailable(format!(
+                "These hosts take no programs from the server: {}.",
+                refusing.join(", ")
+            ))));
+        }
+        let changed: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+            "UPDATE hosts h SET wanted_program = $2
+             FROM hosts before LEFT JOIN agent_programs p ON p.sha256 = before.wanted_program
+             WHERE h.id = ANY($1) AND before.id = h.id AND NOT h.only_own_program
+                 AND h.wanted_program IS DISTINCT FROM $2
+             RETURNING h.id, h.name, coalesce(p.label, h.own_program)->>'openCode'",
+        )
+        .bind(&ids)
+        .bind(sha256)
+        .fetch_all(&mut *change)
+        .await?;
+        for (_, name, before) in &changed {
+            let before = before.as_deref().unwrap_or("an unknown version");
+            Entry::new(Action::OpenCodeChosen)
+                .by(&by.username)
+                .about(name)
+                .detail(&format!("From {before} to {}", label.open_code))
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(Ok(changed.into_iter().map(|(id, ..)| id).collect()))
+    }
+}
+
+/// Stands for what each host should run.
+async fn mark(db: impl PgExecutor<'_>) -> sqlx::Result<String> {
+    sqlx::query_scalar(
+        "SELECT encode(sha256(convert_to(coalesce(string_agg(
+             id || ' ' || coalesce(encode(wanted_program, 'hex'), ''), ',' ORDER BY id), ''),
+             'UTF8')), 'hex')
+         FROM hosts",
+    )
+    .fetch_one(db)
+    .await
 }
 
 #[cfg(test)]

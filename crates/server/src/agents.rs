@@ -1366,6 +1366,12 @@ impl Inner {
                  -- have arrived already keeps the model that it was sent with.
                  AND (sent OR NOT EXISTS (
                      SELECT 1 FROM next_models n WHERE n.session_id = s.id))
+                 -- For another program. What agents write to each other doesn't wait for the others,
+                 -- and neither does what comes while an agent works.
+                 AND NOT EXISTS (SELECT 1 FROM held_agents h WHERE h.id = s.agent_id
+                     AND (changing OR NOT sent AND p.sender IS NULL AND NOT working AND NOT helping
+                         AND NOT EXISTS (SELECT 1 FROM session_prompts o
+                             WHERE o.session_id = s.id AND o.sent)))
              ORDER BY p.created_at, p.id",
         )
         .bind(agent.id)
@@ -1407,7 +1413,13 @@ impl Inner {
             // Its owner may have just taken it back. Or they lost the machine. Without its files,
             // it only finds out whether the sandbox is ready for them.
             let still = sqlx::query(
-                "UPDATE session_prompts SET sent = sent OR NOT $3 WHERE id = $1 AND session_id IN (
+                // Its daemon doesn't change while this is locked. If it just began to, this waits and
+                // then finds nothing.
+                "WITH stays AS (
+                     SELECT 1 FROM agents WHERE id = $5 AND (changing_since IS NULL
+                         OR changing_since < now() - interval '3 minutes') FOR SHARE)
+                 UPDATE session_prompts SET sent = sent OR NOT $3
+                 WHERE id = $1 AND EXISTS (SELECT 1 FROM stays) AND session_id IN (
                      SELECT s.id FROM sessions s JOIN active_sessions a ON a.id = s.id
                      WHERE NOT stopping AND s.ai_connection_id = $2 AND s.model = $4)
                      AND (sent OR NOT EXISTS (SELECT 1 FROM next_models n
@@ -1417,6 +1429,7 @@ impl Inner {
             .bind(prompt.ai_connection_id)
             .bind(prompt.waits_for_files)
             .bind(&prompt.model)
+            .bind(agent.id)
             .execute(&self.pool)
             .await?;
             if still.rows_affected() == 0 {
@@ -1800,11 +1813,14 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         memory_mb: i32,
         active: bool,
         logins_unchecked: bool,
+        wanted_program: Option<Vec<u8>>,
+        program_asked: i64,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, owner_id, backend, cpu_millis, memory_mb, logins_unchecked,
-             id IN (SELECT id FROM active_agents) AS active
-         FROM agents a WHERE host_id = $1",
+        "SELECT a.id, owner_id, backend, a.cpu_millis, a.memory_mb, logins_unchecked,
+             a.id IN (SELECT id FROM active_agents) AS active, program_asked,
+             CASE WHEN NOT only_own_program THEN a.wanted_program END AS wanted_program
+         FROM agents a JOIN hosts h ON h.id = host_id WHERE host_id = $1",
     )
     .bind(host)
     .fetch_all(pool)
@@ -1882,8 +1898,8 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
             destinations: destinations.remove(&row.id).unwrap_or_default(),
             claude: claude(row.id).0,
             claude_asked: claude(row.id).1,
-            program: Vec::new(),
-            program_asked: 0,
+            program: row.wanted_program.unwrap_or_default(),
+            program_asked: row.program_asked,
         }),
         author: None,
         replaces: false,

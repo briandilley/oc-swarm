@@ -11,8 +11,9 @@ use swarm_protocol::{
     streams::{self, End, Opener, Stream, Tunnel},
     v1::{
         FilePart, FromSandbox, Heartbeat, Login, LoginRequest, NetworkKind, ProgramStart, Sandbox,
-        SandboxReport, SandboxReports, ServerMessage, WantedPrograms, WorkerHello, WorkerMessage,
-        rejected::Reason, sandbox::Wanted, sandbox_report::Status, server_message, worker_message,
+        SandboxReport, SandboxReports, Sandboxes, ServerMessage, WantedPrograms, WorkerHello,
+        WorkerMessage, rejected::Reason, sandbox::Wanted, sandbox_report::Status, server_message,
+        worker_message,
     },
 };
 use tempfile::TempDir;
@@ -285,9 +286,14 @@ impl FakeWorker {
 
     /// The programs in the next list from the server, if it says anything about them.
     pub async fn wanted_programs(&mut self) -> Option<WantedPrograms> {
+        self.list().await.programs
+    }
+
+    /// The next list from the server.
+    pub async fn list(&mut self) -> Sandboxes {
         loop {
             if let server_message::Body::Sandboxes(list) = self.next().await.unwrap() {
-                return list.programs;
+                return list;
             }
         }
     }

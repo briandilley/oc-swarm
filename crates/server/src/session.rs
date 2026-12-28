@@ -164,6 +164,8 @@ pub struct Row {
     waits_for: Option<Waits>,
     /// After a restore, nobody knows yet whether the agent has read its prompt.
     unheard: bool,
+    /// Its agent daemon changes to another program, or waits for the person's other agents to do so.
+    updating: bool,
     usable: bool,
     waiting: bool,
     sent: bool,
@@ -193,10 +195,14 @@ const UNHEARD: &str = "The server was restored from a backup, and this machine h
     its agents did since. Your prompt starts by itself after that, unless the agent has read it \
     already. To take it back, stop the session.";
 
+const UPDATING: &str = "OpenCode is being updated on this machine, so your prompt waits. It starts by \
+    itself, in 10 minutes at the latest.";
+
 pub const SESSION: &str = "SELECT s.*, a.host_id,
         EXISTS (SELECT 1 FROM runners r
             WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id) AS usable,
         EXISTS (SELECT 1 FROM unheard_agents h WHERE h.id = s.agent_id) AS unheard,
+        EXISTS (SELECT 1 FROM held_agents h WHERE h.id = s.agent_id) AS updating,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id) AS waiting,
         EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent) AS sent,
         EXISTS (SELECT 1 FROM session_questions q
@@ -595,6 +601,7 @@ impl Row {
                 .into(),
             ),
             _ if failed(&row.sandbox_reported) => row.sandbox_problem,
+            State::Starting if row.updating && !row.sent => Some(UPDATING.into()),
             _ if failed(&row.agent_reported) => row.agent_problem,
             State::Working | State::Asking
                 if row.sandbox_reported.as_deref() == Some("preparing") =>

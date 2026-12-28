@@ -237,13 +237,13 @@ export function Gauge(props: { label: string; used: number; total: number; about
   )
 }
 
-/** Asks before doing something that can't easily be undone. */
-export const confirm = (options: { title: string; text: ReactNode; action: string; run: () => void }) =>
+/** Asks before doing something that can't easily be undone. `harmless` is for what loses nothing. */
+export const confirm = (options: { title: string; text: ReactNode; action: string; run: () => void; harmless?: boolean }) =>
   modals.openConfirmModal({
     title: options.title,
     children: <Text size="sm">{options.text}</Text>,
     labels: { confirm: options.action, cancel: "Cancel" },
-    confirmProps: { color: "red" },
+    confirmProps: options.harmless ? {} : { color: "red" },
     onConfirm: options.run,
   })
 

@@ -12,15 +12,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
     PATIENCE, Server, TestDatabase,
-    browser::{Browser, PASSWORD, done, invite, refused, set_up},
+    browser::{Browser, PASSWORD, add_machine, done, invite, refused, set_access, set_up},
     worker::{FakeWorker, Fetching, add_host, create_code},
 };
 use swarm_protocol::{
     PROTOCOL_VERSION,
     streams::{self, Stream},
     v1::{
-        AgentProgram, HostPrograms, ProgramStart, ProgramState, program_state::State,
-        worker_message::Body,
+        AgentProgram, DaemonProgram, HostPrograms, ProgramStart, ProgramState, SandboxReport,
+        SandboxReports, program_state::State, sandbox_report::Status, worker_message::Body,
     },
 };
 use tempfile::TempDir;
@@ -28,6 +28,7 @@ use tokio::{
     sync::{Notify, mpsc},
     time::{sleep, timeout},
 };
+use uuid::Uuid;
 
 /// The first one whose workers can fetch programs.
 const PROGRAMS_SINCE: u32 = 44;
@@ -112,6 +113,15 @@ impl Place {
 
     async fn overview(&self) -> Value {
         self.alex.json("/programs").await
+    }
+
+    /// Waits until any host is shown like this.
+    async fn shows_any(&self, state: &str) {
+        let is = |all: &Value| {
+            let mut hosts = all["hosts"].as_array().unwrap().iter();
+            hosts.any(|host| host["state"] == state)
+        };
+        self.alex.wait_for("/programs", is).await;
     }
 
     /// Waits until the only host is shown like this.
@@ -419,6 +429,90 @@ async fn nobody_else_sees_programs_and_hosts_cant_make_them_up() {
     place.shows(json!("failed")).await;
 }
 
+#[tokio::test]
+async fn an_administrator_chooses_what_each_host_runs() {
+    let mut place = Place::new().await;
+    let version = |version: &str, source| label(version, source, PROTOCOL_VERSION, 42);
+    let first = place.bring(&version("2.6.7", 'b')).await;
+    let second = add_host(&place.alex, "Attic").await;
+    let mut worker = place.host_with(&version("2.6.4", 'a')).await;
+    wanted(&mut worker, Some(1)).await;
+    let shown = place.overview().await;
+    let choice = json!({ "program": shown["program"], "mark": shown["mark"], "hosts": [second.rsplit("/").next()] });
+    let (_, riley) = invite(&place.server, &place.alex, "riley").await;
+    refused(
+        riley.post("/programs/use", choice.clone()).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+
+    // Only the one that Alex chose. The page that they saw is old after that.
+    done(place.alex.post("/programs/use", choice.clone()).await).await;
+    let chosen = |all: &Value| {
+        let hosts = all["hosts"].as_array().unwrap().iter();
+        let chosen = hosts.filter(|host| host["chosen"] == true);
+        chosen
+            .map(|host| host["name"].to_string())
+            .collect::<Vec<_>>()
+    };
+    let shown = place.overview().await;
+    assert_eq!(chosen(&shown), ["\"Attic\""]);
+    refused(
+        place.alex.post("/programs/use", choice.clone()).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let with = |hosts: Value| json!({ "program": shown["program"], "mark": shown["mark"], "hosts": hosts });
+    let missing = with(json!([Uuid::new_v4()]));
+    refused(
+        place.alex.post("/programs/use", missing).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let mut unknown = with(Value::Null);
+    unknown["program"] = json!("ab".repeat(32));
+    refused(
+        place.alex.post("/programs/use", unknown).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    done(place.alex.post("/programs/use", with(Value::Null)).await).await;
+    assert_eq!(chosen(&place.overview().await).len(), 2);
+    let events = place.alex.json("/audit").await.to_string();
+    assert!(events.contains("From 2.6.4 to 2.6.7"), "{events}");
+
+    // After an update of the server, hosts keep that one until someone chooses again.
+    let newer = place.bring(&version("2.6.8", 'c')).await;
+    place.bring(&version("2.6.9", 'd')).await;
+    let mut worker = place.host_with(&version("2.6.4", 'a')).await;
+    let programs = wanted(&mut worker, Some(2)).await;
+    assert_eq!(programs[0].sha256, first);
+    assert!(programs.iter().all(|one| one.sha256 != newer));
+    assert!(chosen(&place.overview().await).is_empty());
+
+    // One that refuses isn't among all, and can't be chosen.
+    worker
+        .send(Body::Programs(HostPrograms {
+            only_own: true,
+            ..told("", Vec::new())
+        }))
+        .await;
+    place.shows_any("refuses").await;
+    let shown = place.overview().await;
+    let tower = shown["hosts"][1]["id"].clone();
+    let mut choice =
+        json!({ "program": shown["program"], "mark": shown["mark"], "hosts": [tower] });
+    refused(
+        place.alex.post("/programs/use", choice.clone()).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    choice["hosts"] = Value::Null;
+    done(place.alex.post("/programs/use", choice).await).await;
+    assert_eq!(chosen(&place.overview().await), ["\"Attic\""]);
+}
+
 /// A daemon can know more or less than its worker.
 #[tokio::test]
 async fn a_daemon_has_a_protocol_of_its_own() {
@@ -457,4 +551,301 @@ async fn a_daemon_has_a_protocol_of_its_own() {
         }
     };
     timeout(PATIENCE, known).await.unwrap();
+}
+
+/// A machine with one session of Alex, as a real host would leave it, and the server's program ready.
+struct Working {
+    place: Place,
+    worker: FakeWorker,
+    sum: Vec<u8>,
+}
+
+const SESSION: &str = "11111111-1111-4111-8111-111111111111";
+const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+/// What came with the worker, see `told`.
+const OWN: [u8; 32] = [9; 32];
+
+impl Working {
+    async fn new() -> Self {
+        let mut place = Place::new().await;
+        let sum = place
+            .bring(&label("2.6.7", 'b', PROTOCOL_VERSION, 42))
+            .await;
+        let shown = place.overview().await;
+        let host = format!("/hosts/{}", shown["hosts"][0]["id"].as_str().unwrap());
+        let machine = add_machine(&place.alex, &host, "Tests", "linux").await;
+        let alex = place.alex.json("/people").await[0]["id"].clone();
+        let alex = format!("/people/{}", alex.as_str().unwrap());
+        set_access(&place.alex, &machine, &alex, true).await;
+        let sql = format!(
+            "INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb, reported)
+             SELECT h.id, u.id, 'docker', 1000, 1024, 'running' FROM hosts h, users u;
+             INSERT INTO sandboxes (machine_id, owner_id, name, backend, image, cpu_millis, memory_mb,
+                 reported)
+             SELECT m.id, u.id, 'Tests', 'docker', 'alpine', 500, 128, 'running'
+             FROM machines m, users u;
+             INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id, model)
+             SELECT one::uuid, a.owner_id, a.id, machine_id, 'Tests', b.id, 'small'
+             FROM agents a, sandboxes b, unnest(ARRAY['{SESSION}', '{OTHER}']) one"
+        );
+        place.database.run(&sql).await;
+        let worker = place.connect(PROTOCOL_VERSION).await;
+        let mut working = Self { place, worker, sum };
+        working.says(State::Ready).await;
+        working
+    }
+
+    async fn says(&mut self, now: State) {
+        let own = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+        let states = vec![state(&self.sum, now, 0, "")];
+        self.worker.send(Body::Programs(told(&own, states))).await;
+    }
+
+    async fn choose(&self) {
+        let shown = self.place.overview().await;
+        let choice = json!({ "program": shown["program"], "mark": shown["mark"] });
+        done(self.place.alex.post("/programs/use", choice).await).await;
+    }
+
+    /// What the host says about the daemon.
+    async fn runs(&mut self, program: DaemonProgram) {
+        let id = self.place.database.text("SELECT id::text FROM agents");
+        let report = SandboxReport {
+            id: id.await,
+            status: Status::Running.into(),
+            program: Some(program),
+            ..Default::default()
+        };
+        let reports = vec![report];
+        let reports = SandboxReports {
+            reports,
+            ..Default::default()
+        };
+        self.worker.send(Body::SandboxReports(reports)).await;
+    }
+
+    /// Reads lists until the daemon should run this. Empty is for what came with the worker.
+    async fn should_run(&mut self, program: &[u8]) {
+        let told = async {
+            loop {
+                let list = self.worker.list().await;
+                let mut agents = list.sandboxes.into_iter().filter_map(|one| one.agent);
+                if agents.next().unwrap().program == program {
+                    return;
+                }
+            }
+        };
+        timeout(PATIENCE, told).await.unwrap();
+    }
+
+    /// Waits until the database says this about the daemon.
+    async fn is(&self, what: &str) {
+        let query = format!("SELECT ({what})::text FROM agents");
+        let is = async {
+            while self.place.database.text(&query).await != "true" {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let is = timeout(PATIENCE, is).await;
+        assert!(is.is_ok(), "never {what}");
+    }
+
+    /// Until the server has certainly looked again.
+    async fn looks(&self) {
+        sleep(Duration::from_secs(6)).await;
+    }
+}
+
+/// `works` is for what is over soon, and `waits` for what can take a day.
+#[tokio::test]
+async fn a_daemon_only_changes_when_nobodys_work_is_lost() {
+    let working = Working::new().await;
+    let database = &working.place.database;
+    let ties =
+        "SELECT concat_ws(' ', CASE WHEN works THEN 'works' END, CASE WHEN waits THEN 'waits' END)
+         FROM agent_ties";
+    assert_eq!(database.text(ties).await, "");
+    let set = |what: &str| format!("UPDATE sessions SET {what} WHERE id = '{SESSION}'");
+    let prompt = |sent: bool| {
+        format!(
+            "INSERT INTO session_prompts (id, session_id, text, sent)
+             VALUES ('msg_1', '{SESSION}', 'Hello', {sent})"
+        )
+    };
+    let question = |since: &str| {
+        format!(
+            "UPDATE sessions SET working = true WHERE id = '{SESSION}';
+             INSERT INTO session_questions (session_id, id, asked_at)
+             VALUES ('{SESSION}', 'one', now() - interval '{since}')"
+        )
+    };
+    let command = |on_purpose: bool, since: &str| {
+        format!(
+            "INSERT INTO session_commands (session_id, id, command, on_purpose, since)
+             VALUES ('{SESSION}', 'one', 'sleep', {on_purpose}, now() - interval '{since}')"
+        )
+    };
+    let plan = |what: &str| {
+        format!(
+            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
+             SELECT gen_random_uuid(), owner_id, 'Plan', 'claude-plan', id FROM agents;
+             INSERT INTO plans (id) SELECT id FROM ai_connections WHERE provider = 'claude-plan';
+             UPDATE plans SET {what}"
+        )
+    };
+    let unused = "UPDATE sandboxes SET used_at = now() - interval '3 days';
+         UPDATE sessions SET active_at = now() - interval '3 days';";
+    for (sql, expected) in [
+        (set("working = true"), "works"),
+        (set("helping = true"), "works"),
+        (set("behind = true"), "works"),
+        (set("stopping = true"), "works"),
+        // Nothing was heard of it for so long that it counts as done.
+        (
+            set("working = true, active_at = now() - interval '25 hours'"),
+            "",
+        ),
+        (set("working = true, lost = true"), ""),
+        (prompt(true), "works"),
+        // The next daemon can have it.
+        (prompt(false), ""),
+        (question("1 minute"), "waits"),
+        (question("25 hours"), ""),
+        (command(false, "1 minute"), "waits"),
+        (command(true, "1 minute"), "waits"),
+        (format!("{unused} {}", command(true, "3 days")), ""),
+        (
+            plan("signing_in_until = now() + interval '5 minutes'"),
+            "waits",
+        ),
+        (plan("signing_out = true"), "waits"),
+        (plan("signed_in = true"), ""),
+        ("UPDATE agents SET logins_unchecked = true".into(), "works"),
+        (
+            "UPDATE agents SET after_restore = 'history'".into(),
+            "works",
+        ),
+        (
+            "INSERT INTO deleted_sessions (id, agent_id) SELECT gen_random_uuid(), id FROM agents"
+                .into(),
+            "works",
+        ),
+    ] {
+        // In a change that never happens, so that each starts from the same.
+        let mut change = database.hold(&sql).await;
+        let found: String = sqlx::query_scalar(sqlx::AssertSqlSafe(ties))
+            .fetch_one(&mut change)
+            .await
+            .unwrap();
+        assert_eq!(found, expected, "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_changes_once_its_agents_are_done() {
+    let mut working = Working::new().await;
+    working.should_run(&[]).await;
+    let work =
+        |working: bool| format!("UPDATE sessions SET working = {working} WHERE id = '{SESSION}'");
+    working.place.database.run(&work(true)).await;
+    working.choose().await;
+    // Others wait for it for a while.
+    working.is("held_since IS NOT NULL").await;
+    working.is("wanted_program IS NULL").await;
+    working.place.database.run(&work(false)).await;
+    let sum = working.sum.clone();
+    working.should_run(&sum).await;
+    working
+        .is("changing_since IS NOT NULL AND held_since IS NULL")
+        .await;
+
+    // It still says what it runs until it has changed.
+    let runs = |sha256: &[u8]| DaemonProgram {
+        sha256: sha256.into(),
+        ..Default::default()
+    };
+    working.runs(runs(&OWN)).await;
+    working
+        .is("program IS NOT NULL AND changing_since IS NOT NULL")
+        .await;
+    working.runs(runs(&sum)).await;
+    working
+        .is("changing_since IS NULL AND program = wanted_program")
+        .await;
+}
+
+#[tokio::test]
+async fn what_can_take_a_day_holds_up_no_prompts() {
+    let working = Working::new().await;
+    let database = &working.place.database;
+    let sql = format!(
+        "UPDATE sessions SET working = true;
+         INSERT INTO session_questions (session_id, id) VALUES ('{SESSION}', 'one')"
+    );
+    database.run(&sql).await;
+    working.choose().await;
+    working.looks().await;
+    working
+        .is("held_since IS NULL AND wanted_program IS NULL")
+        .await;
+    // Once it is answered, only the other one is still at work.
+    database.run("DELETE FROM session_questions").await;
+    working
+        .is("held_since IS NOT NULL AND wanted_program IS NULL")
+        .await;
+}
+
+#[tokio::test]
+async fn a_daemon_that_cant_change_keeps_what_it_has() {
+    let mut working = Working::new().await;
+    // It isn't ready on the host yet.
+    working.says(State::Checking).await;
+    working.choose().await;
+    working.looks().await;
+    working
+        .is("wanted_program IS NULL AND held_since IS NULL")
+        .await;
+    working.says(State::Ready).await;
+    let sum = working.sum.clone();
+    working.should_run(&sum).await;
+
+    let mut failed = DaemonProgram {
+        sha256: OWN.into(),
+        failed_sha256: sum.clone(),
+        problem: "go on with a session\0".into(),
+        // About something from before.
+        asked: 7,
+    };
+    working.runs(failed.clone()).await;
+    working
+        .is("program IS NOT NULL AND changing_since IS NOT NULL")
+        .await;
+    failed.asked = 0;
+    working.runs(failed).await;
+    working
+        .is("failed_program IS NOT NULL AND changing_since IS NULL")
+        .await;
+    working.is("program_problem = 'go on with a session'").await;
+    working.should_run(&[]).await;
+    // Nobody tries it again by itself.
+    working.looks().await;
+    working
+        .is("wanted_program IS NULL AND held_since IS NULL")
+        .await;
+}
+
+/// Whatever was chosen before.
+#[tokio::test]
+async fn a_host_that_begins_to_refuse_runs_its_own() {
+    let mut working = Working::new().await;
+    working.choose().await;
+    let sum = working.sum.clone();
+    working.should_run(&sum).await;
+    let own = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+    let only_own = HostPrograms {
+        only_own: true,
+        ..told(&own, Vec::new())
+    };
+    working.worker.send(Body::Programs(only_own)).await;
+    working.should_run(&[]).await;
 }
