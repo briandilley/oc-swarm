@@ -549,6 +549,73 @@ it, the machine's page says so, and nobody can start a session there. The
 commands and files of their sessions stay in the virtual machine. When the worker
 restarts, so do its virtual machines. Their files stay.
 
+### Run sandboxes directly on a host
+
+On a Linux host, sandboxes can also run without a container or virtual machine, each in an account of
+its own on that computer. **This keeps the least apart, so only use it for people and projects you
+trust.** It is off until an administrator turns it on for the host:
+
+- All of them share the host's Linux. A mistake in it can let project code out, to other people's
+  sandboxes and everything else on that computer.
+- Every program on that computer can connect to what an agent starts on `localhost`. It can also take
+  the port first, and then answer instead.
+- They always have the [normal network](#choose-how-sandboxes-connect), never the proxy.
+- They have no address for [shared models](#use-shared-models-in-a-sandbox) yet.
+
+Better don't use it on the computer of the swarm's own server. Whoever breaks out there is next to the
+data of everyone. The page asks where the server runs, because the server can't always find that out,
+such as in a virtual machine.
+
+Only root can make accounts, and the worker shouldn't be root for this. So you install a small program
+that does it for the worker, once, by hand. [Its own page](crates/accounts/README.md) says what it can do
+and what it never does. The host needs systemd and the second version of cgroups, as current systems
+have.
+
+1. Run the worker as a user without root's rights. Agents still need Docker, so this user has to be
+   allowed to use it, for example in the group `docker`. Whoever may do that can become root, so
+   nobody else should use this account.
+2. Build the program on the host and install it with its files for systemd:
+
+   ```sh
+   ./crates/accounts/build
+   sudo install -D -m 755 target/sandbox/swarm-accounts-$(uname -m) /usr/local/libexec/swarm-accounts
+   sudo install -m 644 crates/accounts/systemd/* /etc/systemd/system/
+   ```
+
+3. Write `/etc/swarm-accounts.conf` as [described there](crates/accounts/README.md#settings). It has the
+   number of the worker's user, which `id -u` shows, how many sandboxes there can be, and what all of
+   them may use together. At most half of the computer's memory and processors is a careful choice.
+4. Write the same limits into `/etc/systemd/system/swarm-sandboxes.slice`. In `swarm-accounts.socket`, set
+   `SocketUser` to the worker's user, and `MaxConnections` to at least 10 more than `most-accounts`.
+5. If the computer gets its users from a directory service, such as LDAP, make sure that nobody there
+   has a number from 70000 to 99999, also not for containers. The program can't see all of those.
+6. Start it:
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now swarm-accounts.socket
+   ```
+
+The page of the host then has a part "Sandboxes directly on this host". It says what is missing, or lets
+you turn this on after you read what it means. Then choose "Directly on the host" in the settings of a
+machine there. People see that on the page of the machine and in OpenCode.
+
+**To update**, repeat step 2, but keep your own numbers in the files for systemd. If the worker needs
+another version of the program, the page of the host says so. Sandboxes that run go on with the old one
+until they stop. They end when the worker does, so updating the worker ends what runs in them. Their
+files stay.
+
+**To stop this**, press "Turn off" on the page of the host. All of these sandboxes stop, nobody can start
+them, and their files stay until their owners delete them. That also happens by itself if the host joins
+again, if you restore the server from a backup, and if the server finds itself on the same computer
+without anyone having accepted that. On the host itself, this ends everything at once, also without the
+server:
+
+```sh
+sudo systemctl disable --now swarm-accounts.socket
+sudo systemctl stop 'swarm-accounts@*.service'
+```
+
 ## Share models
 
 If you run vLLM, Ollama, llama.cpp or another model server yourself, others in the swarm can use its
@@ -644,6 +711,9 @@ shows them if you ask, and leaves them out of a folder's download unless you inc
 care where you keep such a download.
 
 ### Use shared models in a sandbox
+
+Sandboxes that run [directly on a host](#run-sandboxes-directly-on-a-host) don't have this yet. Agents
+there can use shared models like everywhere else.
 
 Programs in your sandbox can use the shared models that you may use, without a key.
 `SWARM_MODELS_URL` has their address, which only works inside the sandbox:
