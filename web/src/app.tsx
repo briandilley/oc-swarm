@@ -37,6 +37,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 import { PRIVACY } from "../../plugin/src/chatgpt"
 import { client, request, type Status, useApi, useChange } from "./api"
 import { confirm, NotFound, Trouble, When } from "./parts"
+import { useWantedPage } from "./provider"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
 import { ClaudeSignInPage, NewClaudeSignIn } from "./pages/claude"
@@ -49,11 +50,12 @@ import { MachinePage, Machines } from "./pages/machines"
 import { ModelServerPage, ModelServers, SharedModelPage } from "./pages/models"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { AgentPlanPage, AgentPlans } from "./pages/plans"
+import { SignInProviderPage } from "./pages/provider"
 import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
 import { SetUpMachines } from "./pages/setup"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
-import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
+import { AccountForLink, NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
 import { SharedTools } from "./pages/shared"
 import { TerminalsPage } from "./pages/terminals"
 import { Usage, UsageOfEveryone } from "./pages/usage"
@@ -63,7 +65,7 @@ export function App() {
   const status = useApi<Status>("/status", 60)
   const { pathname } = useLocation()
 
-  if (pathname.startsWith("/setup/")) return <SetUp passkeysAt={status.data?.passkeysAt ?? null} />
+  if (pathname.startsWith("/setup/")) return <SetUp status={status.data} />
   if (status.isPending)
     return (
       <Center h="100vh">
@@ -79,9 +81,11 @@ export function App() {
       </Box>
     )
   if (!status.data.setUp) return <NotSetUp />
-  if (!status.data.user) return <SignInPage closed={status.data.closed} passkeysAt={status.data.passkeysAt} />
+  // The way back from the sign-in provider, for whoever left with a sign-in link.
+  if (pathname === "/setup") return <AccountForLink provider={status.data.signInProvider?.name} />
+  if (!status.data.user) return <SignInPage status={status.data} />
 
-  const { user, closed, backupMadeAt, passkeysAt } = status.data
+  const { user, closed, backupMadeAt } = status.data
   return (
     <Shell user={user}>
       {closed && <Closed backupMadeAt={backupMadeAt} />}
@@ -104,7 +108,7 @@ export function App() {
         <Route path="/ai/claude/:id" element={<ClaudeSignInPage />} />
         <Route path="/git" element={<GitConnections />} />
         <Route path="/shared-tools" element={<SharedTools />} />
-        <Route path="/ways-to-sign-in" element={<WaysToSignIn username={user.username} passkeysAt={passkeysAt} />} />
+        <Route path="/ways-to-sign-in" element={<WaysToSignIn username={user.username} status={status.data} />} />
         <Route path="/sign-ins" element={<SignIns />} />
         <Route path="/device" element={<ConnectDevice />} />
         {user.mayAddModels && (
@@ -121,6 +125,7 @@ export function App() {
             <Route path="/hosts/:host/machines/:id" element={<MachineSettingsPage />} />
             <Route path="/people" element={<People />} />
             <Route path="/people/usage" element={<UsageOfEveryone />} />
+            <Route path="/people/sign-in-provider" element={<SignInProviderPage />} />
             <Route path="/people/:id" element={<PersonPage />} />
             <Route path="/groups/:id" element={<GroupPage />} />
             <Route path="/audit" element={<AuditLog />} />
@@ -202,6 +207,7 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
   const [open, menu] = useDisclosure()
   const { pathname } = useLocation()
   const navigate = useNavigate()
+  useWantedPage()
   const signOut = useChange(() => request("POST", "/sign-out"), {
     done: () => {
       client.clear()

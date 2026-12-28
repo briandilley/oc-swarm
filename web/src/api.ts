@@ -23,6 +23,8 @@ export type Status = {
   fingerprint: string | null
   /** The only address where passkeys work, if there is one. */
   passkeysAt: string | null
+  /** Where people can also sign in, and the only address here from where that works. */
+  signInProvider: { name: string; at: string } | null
   /** Only administrators can sign in, because the server was restored from a backup. */
   closed: boolean
   /** Only administrators hear when that backup was made. */
@@ -256,6 +258,37 @@ export type Ways = {
   passkeys: PasskeySummary[]
   /** Whether they can change any of it now, or have to confirm that it's them. */
   confirmed: boolean
+  /** Their account at the sign-in provider. Missing without one. */
+  account: OwnAccount | null
+}
+export type OwnAccount = {
+  /** What the provider is called here. */
+  provider: string
+  /** Not while its client secret is missing. */
+  works: boolean
+  linked: boolean
+  name: string | null
+}
+/** The account that someone came back with from the sign-in provider. */
+export type FoundAccount = { provider: string; name: string | null }
+/** The service where people can sign in too, for administrators. The server never sends its client secret back. */
+export type SignInProvider = {
+  name: string
+  address: string
+  clientId: string
+  /** Missing after the encryption key was replaced. */
+  hasSecret: boolean
+  /** When the first of its own certificates ends, if it has any. */
+  certificateEnds: string | null
+  /** Where it still sends people, if that isn't right any more. */
+  returnedTo: string | null
+  /** Why someone couldn't come through it last. */
+  lastProblem: string | null
+  lastProblemAt: string | null
+  /** Whether it says when it last asked someone who they are. Null until the server knows. */
+  saysWhen: boolean | null
+  /** Who couldn't sign in without it. */
+  onlyWayFor: { id: string; username: string }[]
 }
 export type PasskeySummary = {
   id: string

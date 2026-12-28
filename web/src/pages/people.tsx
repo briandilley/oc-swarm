@@ -1,9 +1,9 @@
-import { Anchor, Badge, Button, Divider, Group, Select, Table } from "@mantine/core"
+import { Anchor, Badge, Button, Divider, Group, Select, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
-import { client, type Group as PeopleGroup, type Person, request, useApi, useChange } from "../api"
+import { client, type Group as PeopleGroup, type Person, request, type SignInProvider, useApi, useChange } from "../api"
 import {
   confirm,
   Empty,
@@ -38,6 +38,7 @@ function PersonStatus({ person }: { person: Person }) {
 export function People() {
   const people = useApi<Person[]>("/people")
   const groups = useApi<PeopleGroup[]>("/groups")
+  const provider = useApi<{ provider: SignInProvider | null }>("/sign-in-provider")
   const navigate = useNavigate()
   const add = (title: string, label: string, button: string, path: string, body: (name: string) => object) =>
     openForm(
@@ -119,6 +120,28 @@ export function People() {
           }
         </Loaded>
       </Section>
+      <Section
+        title="Sign-in provider"
+        about="Let people sign in with accounts that they already have elsewhere, such as at Authentik or Keycloak."
+        action={
+          <Button component={Link} to="/people/sign-in-provider" size="xs" variant="default">
+            {provider.data?.provider ? "Settings" : "Connect one"}
+          </Button>
+        }
+      >
+        <Loaded query={provider}>
+          {({ provider }) =>
+            provider ? (
+              <Text style={{ overflowWrap: "anywhere" }}>
+                {provider.name}
+                {provider.hasSecret ? " is connected." : " needs its client secret again."}
+              </Text>
+            ) : (
+              <Empty>None yet.</Empty>
+            )
+          }
+        </Loaded>
+      </Section>
     </Page>
   )
 }
@@ -154,7 +177,7 @@ function PersonDetails({ person }: { person: Person }) {
       </>
     )
   else if (person.active)
-    aboutLink = "Create one if they forgot their password or lost their passkeys. What they sign in with now works until they use the link, and then ends."
+    aboutLink = "Create one if they forgot their password or lost their other ways to sign in. What they sign in with now works until they use the link, and then ends."
   else aboutLink = "They need a link to choose how they sign in."
 
   return (

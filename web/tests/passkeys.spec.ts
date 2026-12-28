@@ -260,6 +260,8 @@ test("a passkey of an earlier address says so", async () => {
   await expect(alex.getByText("You can't change anything here")).toBeVisible({ timeout: 10_000 })
   await picture(alex, "earlier-address")
   await alex.setViewportSize({ width: 375, height: 700 })
-  expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  // The page takes a moment to follow the new width.
+  const overflow = () => alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  await expect.poll(overflow).toBeLessThanOrEqual(0)
   await picture(alex, "phone")
 })

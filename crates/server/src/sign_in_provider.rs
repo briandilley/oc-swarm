@@ -56,6 +56,8 @@ pub struct Connected {
     last_problem: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     last_problem_at: Option<OffsetDateTime>,
+    /// Whether it says when it last asked someone who they are. Missing until the server knows.
+    says_when: Option<bool>,
     /// Who couldn't sign in without it.
     only_way_for: Vec<Member>,
 }
@@ -90,10 +92,11 @@ struct Row {
     returns_to: String,
     last_problem: Option<String>,
     last_problem_at: Option<OffsetDateTime>,
+    says_when: Option<bool>,
 }
 
 const ROW: &str = "SELECT id, name, issuer, client_id, client_secret IS NOT NULL AS has_secret,
-    certificates, returns_to, last_problem, last_problem_at FROM sign_in_provider";
+    certificates, returns_to, last_problem, last_problem_at, says_when FROM sign_in_provider";
 
 impl SignInProvider {
     pub fn new(pool: PgPool, vault: Arc<Vault>, identity: Identity, server: &Url) -> Self {
@@ -137,6 +140,7 @@ impl SignInProvider {
             returned_to: Some(row.returns_to).filter(|before| *before != self.returns_to),
             last_problem: row.last_problem,
             last_problem_at: row.last_problem_at,
+            says_when: row.says_when,
             only_way_for,
         }))
     }

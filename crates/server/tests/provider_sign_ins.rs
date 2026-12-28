@@ -430,11 +430,18 @@ async fn whoever_has_only_the_provider_can_confirm_there() {
     let Home {
         provider, riley, ..
     } = &home;
+    let says_when =
+        async || home.alex.json("/sign-in-provider").await["provider"]["saysWhen"].clone();
+    assert!(says_when().await.is_null());
     provider.claims(json!({ "auth_time": null }));
+    // Nobody asked it for the time.
+    assert_eq!(home.come(&home.stranger(), "riley-1").await, "/");
+    assert!(says_when().await.is_null());
     let long_ago = "UPDATE sign_ins SET confirmed_at = now() - interval '11 minutes'";
     home.database.run(long_ago).await;
     // They still have a password, which proves more.
     assert_eq!(home.confirm("riley-1").await, NOT_AGAIN);
+    assert_eq!(says_when().await, false);
     let only = "UPDATE users SET password_hash = NULL WHERE username = 'riley'";
     home.database.run(only).await;
     assert_eq!(home.come(riley, "riley-1").await, "/");
@@ -448,6 +455,7 @@ async fn whoever_has_only_the_provider_can_confirm_there() {
         assert!(!is_confirmed(riley).await, "{since}");
     }
 
+    assert_eq!(says_when().await, true);
     provider.claims(json!({ "auth_time": null }));
     assert_eq!(home.confirm("riley-1").await, CONFIRMED);
     assert!(is_confirmed(riley).await);

@@ -604,9 +604,31 @@ impl SignInProvider {
             nonce_hash: &question.nonce_hash,
         };
         match id_token::check(&signed, &keys, &expected) {
-            Ok(account) => Ok(Ok((id, account))),
+            Ok(account) => {
+                self.note_time(asker, id, account.proved).await?;
+                Ok(Ok((id, account)))
+            }
             Err(problem) => self.wrong(id, problem.text(), true, Trouble::Wrong).await,
         }
+    }
+
+    /// Remembers whether the provider says when it asked someone, for administrators. It only has to
+    /// if the server wants to know, which it doesn't from someone who signs in.
+    async fn note_time(&self, asker: Asker, provider: Uuid, proved: Proved) -> sqlx::Result<()> {
+        let says = match proved {
+            Proved::At(_) => true,
+            Proved::Unsaid if asker == Asker::SignedIn => false,
+            Proved::Unsaid | Proved::Wrong => return Ok(()),
+        };
+        sqlx::query(
+            "UPDATE sign_in_provider SET says_when = $2
+             WHERE id = $1 AND says_when IS DISTINCT FROM $2",
+        )
+        .bind(provider)
+        .bind(says)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn wrong<T>(

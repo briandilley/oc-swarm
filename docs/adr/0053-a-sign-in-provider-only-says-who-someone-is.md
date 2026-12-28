@@ -131,7 +131,9 @@ time in the last 10 minutes. An older time means that the provider didn't ask, s
 Some providers never say the time, although they have to. Then only the new sign-in that the server
 asked for (`prompt=login`) is left, and nobody can tell whether the provider obeyed. That's enough for
 people who have no password or passkey, because otherwise they could never change anything without a
-new sign-in link. Everyone else confirms with what they have here.
+new sign-in link. Everyone else confirms with what they have here. The server remembers whether the
+time was missing when it last asked for it, and the provider's page tells administrators what that
+means.
 
 ### With a sign-in link
 
@@ -146,6 +148,21 @@ has the link could take over the account here anyway.
   problem at the provider it still works for a password or passkey.
 - It ends everything from before, like for a password.
 - The last administrator with a password or passkey can't replace it like this.
+
+### What the pages do
+
+The server sends people back to one of three pages, with one word about what happened. The page has its
+own text for each word that it knows, ignores all others, and takes the word out of the address. So
+nobody can write an address that has our page say something, and nobody sends an old problem to others.
+
+- The sign-in page starts at the provider only at the server's own address, because the cookie belongs
+  to that. At any other, it says where to go.
+- Someone who wanted another page than the first one gets there after signing in. The browser's tab
+  remembers it. The server never sends anyone to an address from a request.
+- After a problem with a sign-in link, the page can't know the link any more. It says to open the same
+  one again, which still works.
+- The cookie for the way back can't be `Strict`, because the provider is another site. The tests go
+  there and back with a real browser, with a `Strict` cookie next to it that doesn't arrive.
 
 ### Strangers
 

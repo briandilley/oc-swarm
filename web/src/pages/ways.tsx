@@ -4,28 +4,42 @@ import { modals } from "@mantine/modals"
 import { notifications } from "@mantine/notifications"
 import { useState } from "react"
 
-import { client, type PasskeySummary, request, useApi, useChange, type Ways } from "../api"
+import { client, type FoundAccount, type OwnAccount, type PasskeySummary, request, type Status, useApi, useChange, type Ways } from "../api"
 import { canUsePasskeys, create, prove } from "../passkeys"
 import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, Setting, When } from "../parts"
-import { browser, NewPassword, PASSWORD_RULES } from "./sign-in"
+import { leave, problemText, useReturned } from "../provider"
+import { AccountName, browser, NewPassword, PASSWORD_RULES, WithProvider } from "./sign-in"
 
 /** How someone signs in, which they only change themselves. */
-export function WaysToSignIn({ username, passkeysAt }: { username: string; passkeysAt: string | null }) {
+export function WaysToSignIn({ username, status }: { username: string; status: Status }) {
+  const { passkeysAt, signInProvider } = status
   const ways = useApi<Ways>("/ways-to-sign-in")
   const removePassword = useChange(() => request("DELETE", "/password"))
   const usable = canUsePasskeys(passkeysAt)
+  const returned = useReturned()
   return (
     <Page
       title="How you sign in"
       about="With a passkey, your device, password manager or security key signs you in. There's nothing to remember, and no other site can trick you out of it."
     >
       <Loaded query={ways}>
-        {({ password, passkeys, confirmed }) => {
+        {({ password, passkeys, confirmed, account }) => {
           const working = passkeys.filter(({ works }) => works)
+          const linked = account !== null && account.linked && account.works
           return (
             <>
+              <Returned
+                {...returned}
+                provider={account?.provider ?? "the sign-in provider"}
+                others={password || working.length > 0}
+              />
               {!confirmed && (
-                <Confirm password={password} passkey={usable && working.length > 0} passkeysAt={passkeysAt} />
+                <Confirm
+                  password={password}
+                  passkey={usable && working.length > 0}
+                  provider={linked && signInProvider?.at === location.origin ? account.provider : null}
+                  elsewhere={(working.length > 0 && passkeysAt) || (linked && signInProvider?.at) || null}
+                />
               )}
               <Section
                 title="Passkeys"
@@ -46,14 +60,14 @@ export function WaysToSignIn({ username, passkeysAt }: { username: string; passk
                           key={passkey.id}
                           passkey={passkey}
                           confirmed={confirmed}
-                          needed={!password && working.every(({ id }) => id === passkey.id)}
+                          needed={!password && !linked && working.every(({ id }) => id === passkey.id)}
                         />
                       ))}
                     </List>
                   ) : (
                     usable && <Empty>No passkeys yet.</Empty>
                   )}
-                  {!password && working.length === 1 && (
+                  {!password && !linked && working.length === 1 && (
                     <Text size="sm">Add a passkey on another device or choose a password too, in case you lose the one that works.</Text>
                   )}
                 </Stack>
@@ -66,9 +80,11 @@ export function WaysToSignIn({ username, passkeysAt }: { username: string; passk
                       ? `${
                           working.length > 0
                             ? "You can remove it, because you have a passkey."
-                            : "It's your only way to sign in, so you can't remove it."
+                            : linked
+                              ? `You can remove it, because you have an account at ${account.provider}.`
+                              : "It's your only way to sign in, so you can't remove it."
                         } If you forget it, ask an administrator for a new link.`
-                      : "Nobody can guess or steal one. If you lose your passkeys, ask an administrator for a new link."
+                      : "Nobody can guess or steal one. If you can't sign in any more, ask an administrator for a new link."
                   }
                 >
                   <Group gap="xs">
@@ -82,7 +98,7 @@ export function WaysToSignIn({ username, passkeysAt }: { username: string; passk
                     >
                       {password ? "Change password" : "Choose a password"}
                     </Button>
-                    {password && working.length > 0 && (
+                    {password && (working.length > 0 || linked) && (
                       <Button
                         variant="default"
                         disabled={!confirmed}
@@ -90,7 +106,9 @@ export function WaysToSignIn({ username, passkeysAt }: { username: string; passk
                         onClick={() =>
                           confirm({
                             title: "Remove your password?",
-                            text: "From then on, you only sign in with passkeys. If you lose them all, you need a new link from an administrator.",
+                            text: `From then on, you only sign in with ${[working.length > 0 && "passkeys", linked && `your account at ${account.provider}`]
+                              .filter(Boolean)
+                              .join(" or ")}. If you lose that, you need a new link from an administrator.`,
                             action: "Remove password",
                             run: removePassword.mutate,
                           })
@@ -102,11 +120,144 @@ export function WaysToSignIn({ username, passkeysAt }: { username: string; passk
                   </Group>
                 </Setting>
               </Section>
+              {account && (
+                <Account
+                  account={account}
+                  confirmed={confirmed}
+                  at={signInProvider?.at ?? null}
+                  needed={!password && working.length === 0}
+                />
+              )}
             </>
           )
         }}
       </Loaded>
     </Page>
+  )
+}
+
+/** What came of a visit to the sign-in provider. */
+function Returned({ problem, account, provider, others, forget }: ReturnType<typeof useReturned> & {
+  provider: string
+  /** Whether they have another way to sign in. */
+  others: boolean
+}) {
+  if (account === "found") return <Agree forget={forget} />
+  if (account === "confirmed")
+    return (
+      <Alert color="green" role="status" withCloseButton closeButtonLabel="Close" onClose={forget}>
+        You confirmed that it's you. You can change things here for ten minutes.
+      </Alert>
+    )
+  const notAgain = `${provider} didn't show that you signed in again just now, so this doesn't count. ${
+    others
+      ? "Use your password or a passkey instead."
+      : `Sign out at ${provider} first, and then try again. If that doesn't help, ask an administrator for a new sign-in link.`
+  }`
+  const text = problem === "not-again" ? notAgain : problemText(problem, provider)
+  if (!text) return null
+  return (
+    <Alert color="red" role="alert" withCloseButton closeButtonLabel="Close" onClose={forget}>
+      {text}
+    </Alert>
+  )
+}
+
+/** Asks before linking, because someone else may still have been signed in at the provider. */
+function Agree({ forget }: { forget: () => void }) {
+  const found = useApi<FoundAccount>("/linked-account", 60)
+  const link = useChange(() => request("POST", "/linked-account", null), { quiet: true, done: forget })
+  return (
+    <Section title="Is this your account?">
+      <Loaded query={found}>
+        {({ provider, name }) => (
+          <Stack align="flex-start">
+            {link.error && (
+              <Alert color="red" role="alert">
+                {link.error.message}
+              </Alert>
+            )}
+            <AccountName name={name} />
+            <Text size="sm">
+              Whoever can sign in with it at {provider} can sign in as you here. If it isn't yours, sign out at {provider}{" "}
+              and start again.
+            </Text>
+            <Group gap="xs">
+              <Button loading={link.isPending} onClick={() => link.mutate()}>
+                Link this account
+              </Button>
+              <Button variant="default" onClick={forget}>
+                It isn't mine
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Loaded>
+    </Section>
+  )
+}
+
+/** Their account at the sign-in provider, if the server has one. */
+function Account({ account, confirmed, at, needed }: {
+  account: OwnAccount
+  confirmed: boolean
+  /** The only address here from where people can go there. */
+  at: string | null
+  /** They couldn't sign in here any more without it. */
+  needed: boolean
+}) {
+  const { provider, works, linked, name } = account
+  const link = useChange(() => leave("/linked-account/start"))
+  const unlink = useChange(() => request("DELETE", "/linked-account"))
+  return (
+    <Section title={`Account at ${provider}`}>
+      <Stack>
+        {!works && (
+          <Alert color="yellow">
+            Nobody can sign in with {provider} right now, because the server lost its client secret. An administrator can
+            enter it again under "People".
+          </Alert>
+        )}
+        <Setting
+          title={linked ? (name ?? "You linked an account") : "You haven't linked an account"}
+          about={
+            linked
+              ? `You can sign in here with it. ${provider} only says who you are, and changes nothing else here.${
+                  needed ? " It's your only way to sign in, so you can't unlink it." : ""
+                }`
+              : `Link yours, and you can sign in here with ${provider}.`
+          }
+        >
+          {linked && !needed && (
+            <Button
+              variant="default"
+              disabled={!confirmed}
+              loading={unlink.isPending}
+              onClick={() =>
+                confirm({
+                  title: "Unlink your account?",
+                  text: `You can't sign in with it any more, and your other browsers that came through ${provider} are signed out. Your account there stays.`,
+                  action: "Unlink",
+                  run: unlink.mutate,
+                })
+              }
+            >
+              Unlink account
+            </Button>
+          )}
+          {!linked && at === location.origin && (
+            <Button variant="default" disabled={!confirmed} loading={link.isPending} onClick={() => link.mutate()}>
+              Link account
+            </Button>
+          )}
+        </Setting>
+        {!linked && at && at !== location.origin && (
+          <Text size="sm">
+            To link one, open <Address at={at} />.
+          </Text>
+        )}
+      </Stack>
+    </Section>
   )
 }
 
@@ -152,21 +303,33 @@ function ChoosePassword({ username }: { username: string }) {
 }
 
 /** Keeps whoever finds an open browser from changing anything. */
-function Confirm(props: { password: boolean; passkey: boolean; passkeysAt: string | null }) {
+function Confirm(props: {
+  password: boolean
+  passkey: boolean
+  /** What it's called, if they can confirm there. */
+  provider: string | null
+  /** Another address of the server, where they have a way to confirm. */
+  elsewhere: string | null
+}) {
   const [password, setPassword] = useState("")
   const withPassword = useChange(() => request("POST", "/confirm", { password }), {
     quiet: true,
     done: () => setPassword(""),
   })
   const withPasskey = useChange(() => prove("/confirm/passkey"), { quiet: true })
-  const error = withPassword.error ?? withPasskey.error
-  if (!props.password && !props.passkey)
+  const withProvider = useChange(() => leave("/confirm/provider/start"), { quiet: true })
+  const error = withPassword.error ?? withPasskey.error ?? withProvider.error
+  /** Before another try, so that only its problem shows. */
+  const start = () => {
+    for (const one of [withPassword, withPasskey, withProvider]) one.reset()
+  }
+  if (!props.password && !props.passkey && !props.provider)
     return (
       <Alert color="yellow" title="You can't change anything here">
-        You signed in a while ago, and none of your passkeys work at this address.{" "}
-        {props.passkeysAt && props.passkeysAt !== location.origin ? (
+        You signed in a while ago, and nothing that you sign in with works at this address.{" "}
+        {props.elsewhere && props.elsewhere !== location.origin ? (
           <>
-            Open <Address at={props.passkeysAt} /> instead, or ask
+            Open <Address at={props.elsewhere} /> instead, or ask
           </>
         ) : (
           "Ask"
@@ -187,18 +350,29 @@ function Confirm(props: { password: boolean; passkey: boolean; passkeysAt: strin
             variant={props.password ? "default" : "filled"}
             loading={withPasskey.isPending}
             onClick={() => {
-              withPassword.reset()
+              start()
               withPasskey.mutate()
             }}
           >
             Use a passkey
           </Button>
         )}
+        {props.provider && (
+          <WithProvider
+            verb="Confirm with"
+            name={props.provider}
+            loading={withProvider.isPending}
+            onClick={() => {
+              start()
+              withProvider.mutate()
+            }}
+          />
+        )}
         {props.password && (
           <form
             onSubmit={(event) => {
               event.preventDefault()
-              withPasskey.reset()
+              start()
               withPassword.mutate()
             }}
           >
