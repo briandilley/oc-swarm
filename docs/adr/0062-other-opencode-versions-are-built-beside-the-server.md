@@ -81,6 +81,8 @@ fails refuses it. Administrators can't see who uses a plan, so the page says to 
 - With a limit of 2 GB, 2.6.4 still passed. With 1 GB, the memory runs out during the build. If a part fails for that reason, the
   builder ends without a result, so a good version isn't refused on a small computer. A bad version can pretend that
   its memory ran out, and then it only stays untried.
+- If the server's whole computer runs out of memory meanwhile, Linux ends something in the builder first, and not the server or
+  the database.
 - The builder and the server have to be of the same version. `./deploy/start` and `./deploy/upgrade` build and change both
   together. If the builder doesn't start, everything else works.
 - The check of the proofs uses inner parts of npm. If they change, the image can't be built, so nobody gets a builder that doesn't check.

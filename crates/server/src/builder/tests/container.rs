@@ -243,6 +243,7 @@ fn flags() -> Vec<String> {
             "mem_limit" => "--memory",
             "memswap_limit" => "--memory-swap",
             "pids_limit" => "--pids-limit",
+            "oom_score_adj" => "--oom-score-adj",
             "cpu_shares" => "--cpu-shares",
             "cpu_period" => "--cpu-period",
             "cpu_quota" => "--cpu-quota",

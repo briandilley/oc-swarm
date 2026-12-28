@@ -65,6 +65,8 @@ services:
     mem_limit: ${SWARM_BUILDER_MEMORY:-4g}
     memswap_limit: ${SWARM_BUILDER_MEMORY:-4g}
     pids_limit: 1024
+    # If the whole computer runs out of memory, Linux ends something here before the server or the database.
+    oom_score_adj: 500
     # Up to four processors, also on a computer with fewer, and after everything else here.
     cpu_period: 100000
     cpu_quota: 400000
