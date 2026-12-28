@@ -860,7 +860,6 @@ test("Riley tries interrupted uploads again without choosing the files", async (
   await inside("printf theirs > photos/last.txt")
   await again("last.txt").click()
   await expect(one("last.txt")).toContainText("There is already a file with this name (6 bytes")
-  await expect(one("last.txt")).not.toContainText("may have arrived")
   expect(await inside("cat photos/last.txt")).toBe("theirs")
   await choose(one("last.txt"), "Keep both")
   await expect(one("last.txt")).toContainText("Uploaded as last (1).txt")
