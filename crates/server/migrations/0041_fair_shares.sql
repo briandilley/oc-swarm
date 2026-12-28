@@ -52,7 +52,8 @@ ALTER TABLE sessions
     ADD CHECK ((waits_since IS NULL) = (waits_for IS NULL)),
     DROP CONSTRAINT sessions_stopped_because_check,
     ADD CONSTRAINT sessions_stopped_because_check
-        CHECK (stopped_because IN ('access', 'revoked', 'outage', 'restart', 'restored', 'waited'));
+        CHECK (stopped_because IN
+            ('access', 'revoked', 'outage', 'restart', 'restored', 'waited', 'memory'));
 
 CREATE INDEX sessions_waiting ON sessions (waits_since) WHERE waits_since IS NOT NULL;
 

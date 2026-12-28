@@ -893,6 +893,38 @@ async fn claude_code_ends_with_its_work() {
 }
 
 #[tokio::test]
+async fn claude_code_that_fills_the_memory_ends_alone() {
+    let (place, plan) = Place::signed_in().await;
+    let other = place.start(&plan, "claude: WAIT").await;
+    place
+        .until(&other, |all| of(all, "started").len() == 1)
+        .await;
+    let daemon = place.daemon().await;
+    let started = docker(&["exec", &daemon, "sh", "-c", DAEMON]).await;
+    assert!(!started.is_empty());
+
+    let session = place.start(&plan, "claude: FILL").await;
+    let entries = place
+        .until(&session, |all| of(all, "ended").len() == 1)
+        .await;
+    let problem = of(&entries, "ended")[0]["problem"].as_str().unwrap();
+    assert!(problem.contains("ran out of memory together"), "{problem}");
+    assert!(problem.contains("Send a prompt"), "{problem}");
+
+    // The daemon and the other session go on.
+    assert_eq!(
+        docker(&["exec", &daemon, "sh", "-c", DAEMON]).await,
+        started
+    );
+    assert_eq!(place.home.riley.json(&other).await["state"], "working");
+    place.prompt(&session, "Hello").await;
+    assert_eq!(place.said(&session, 2).await, "Claude opus heard: Hello");
+}
+
+/// Prints the process that is the daemon.
+const DAEMON: &str = "pgrep -f '^node /home/agent/.swarm-daemon.mjs$'";
+
+#[tokio::test]
 async fn a_plan_that_cannot_be_used_says_why() {
     let place = Place::new().await;
     let riley = &place.home.riley;

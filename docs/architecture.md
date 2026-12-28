@@ -80,7 +80,9 @@ sandbox or an agent daemon that can't run yet, it waits. While a host is connect
 looks after each change there, and every ten seconds, whether the next one can go on.
 A prompt also waits while as many agents are at work in its sandbox as the machine allows.
 
-An administrator sets for each host how much CPU and memory every agent daemon there gets.
+An administrator sets for each host how much CPU and memory every agent daemon there gets. If one
+runs out of memory, the worker tells the next daemon, which tells the server, and the sessions
+that lost their work say why.
 See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 
 ## How others reach the server

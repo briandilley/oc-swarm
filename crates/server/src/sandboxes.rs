@@ -150,6 +150,7 @@ impl Row {
             Because::Revoked => "It was stopped because an administrator disconnected its machine.",
             Because::Outage
             | Because::Restart
+            | Because::Memory
             | Because::Owner
             | Because::Sandbox
             | Because::Waited => {

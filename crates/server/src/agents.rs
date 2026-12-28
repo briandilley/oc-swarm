@@ -888,7 +888,8 @@ impl Inner {
             (None, "restarted") => {
                 // It takes new prompts from now on.
                 followed.more.notify_one();
-                stops::stopped_by_restart(&self.pool, session).await?;
+                let memory = entry["outOfMemory"] == true;
+                stops::stopped_by_restart(&self.pool, session, memory).await?;
                 Vec::new()
             }
             (None, "lost") => {

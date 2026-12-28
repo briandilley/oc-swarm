@@ -27,8 +27,10 @@ pub enum Because {
     Revoked,
     /// The host was without the server for too long, or restarted.
     Outage,
-    /// The agent daemon started again. Doesn't happen to sandboxes, like the next two.
+    /// The agent daemon started again. Doesn't happen to sandboxes, like the next three.
     Restart,
+    /// The same, because its memory ran out.
+    Memory,
     /// The owner stopped its sandbox.
     Owner,
     /// Its sandbox crashed and can't start again.
@@ -195,13 +197,22 @@ pub async fn stop_one(change: &mut PgConnection, session: Uuid) -> sqlx::Result<
 
 /// For a session that an agent daemon ended by itself when it started again. So there is
 /// nothing left to stop.
-pub async fn stopped_by_restart(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
+pub async fn stopped_by_restart(
+    pool: &PgPool,
+    session: Uuid,
+    out_of_memory: bool,
+) -> sqlx::Result<()> {
+    let because = if out_of_memory {
+        Because::Memory
+    } else {
+        Because::Restart
+    };
     sqlx::query(
         "UPDATE sessions SET working = false, helping = false, stopped_because = $2
          WHERE id = $1 AND NOT stopping AND stopped_because IS NULL",
     )
     .bind(session)
-    .bind(Because::Restart)
+    .bind(because)
     .execute(pool)
     .await?;
     Ok(())

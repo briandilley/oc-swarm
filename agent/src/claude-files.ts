@@ -7,6 +7,8 @@ import { access, mkdir, readdir, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
+import * as memory from "./memory"
+
 /** The worker puts both here, unchanged and checked. The program comes last. */
 const PROGRAMS = join(homedir(), ".swarm-claude")
 export const PROGRAM = join(PROGRAMS, "claude")
@@ -92,8 +94,11 @@ const written = () => {
 type Start = { command: string; args: string[]; env: Record<string, string | undefined>; signal: AbortSignal }
 
 /** For OpenCode. The project's folder only exists in the sandbox, so this runs elsewhere. */
-export const start = ({ command, args, env, signal }: Start) =>
-  keep(spawn(command, args, { cwd: WORK, env, signal, stdio: ["pipe", "pipe", "ignore"] }))
+export const start = ({ command, args, env, signal }: Start) => {
+  const child = keep(spawn(command, args, { cwd: WORK, env, signal, stdio: ["pipe", "pipe", "ignore"] }))
+  memory.endFirst(child)
+  return child
+}
 
 /**
  * Runs Claude Code itself with this person's login, and returns its exit code. Signing in is

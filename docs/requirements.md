@@ -119,7 +119,7 @@ using OpenCode on personal computers and a shared pool of machines. See the
   never who has the rest. Prompts wait for a running place in their order, for up to a day, and
   say why.
 - Limit how many agents work in one sandbox at once, and how much CPU and memory the agents of
-  each person get on a host.
+  each person get on a host. A session whose agent ran out of memory says so, and what helps.
   See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 - Administrators manage groups and membership, grant or revoke the Runner
   role per machine for users or groups, and drain or take machines offline.

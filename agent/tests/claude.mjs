@@ -250,6 +250,9 @@ async function answer(text) {
     }
     case "WAIT":
       return new Promise((resolve) => (stopWaiting = resolve))
+    case "FILL":
+      // Takes memory until Linux ends this.
+      for (const all = []; ; ) all.push(Buffer.alloc(32 * 1024 * 1024, 1))
     case "LIMIT": {
       if (existsSync(lateTitle)) {
         await exists(`${lateTitle}-begun`)

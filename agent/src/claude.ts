@@ -21,6 +21,7 @@ import { Effect, Option, Schedule, Stream } from "effect"
 
 import { checkConnection } from "./chosen"
 import * as files from "./claude-files"
+import * as memory from "./memory"
 
 export const PROVIDER = ClaudeProvider.ID
 
@@ -60,6 +61,9 @@ const ENDED = "Your Claude login on this machine has ended. Sign in to Claude th
 const PAID =
   "Claude Code on this machine is signed in with an account that pays for each use. Sign out, then sign in with your Claude plan."
 const BROKEN = "Claude Code doesn't start on this machine. It tries again by itself."
+const OUT_OF_MEMORY =
+  "Your agents on this machine ran out of memory together, so this one was ended. Send a prompt to continue, " +
+  "with fewer agents at work at once. An administrator can also give them more memory."
 const NOT_READY = "Claude Code isn't ready on this machine. Try again in a few minutes."
 
 const limitReached = (until: number | null) => {
@@ -75,6 +79,7 @@ const explain = (error: Error) => {
   if (error.message.includes("not logged in")) return new Error(ENDED)
   if (error.message.includes("Install Claude Code") || error.message.includes("SDK isn't installed"))
     return new Error(NOT_READY)
+  if (error.message.includes("SIGKILL") && memory.hasRunOut()) return new Error(OUT_OF_MEMORY)
   return error
 }
 

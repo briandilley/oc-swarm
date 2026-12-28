@@ -74,6 +74,10 @@ for the daemon and 130 MB for each of them.
   memory waits until the daemon has slept, because Linux would end one that already uses more.
 - Node decides when it starts how much it uses for itself, about half of the container. So the
   daemon only makes full use of more memory after it has slept. Claude Code does at once.
+- If the memory runs out, Linux ends a single Claude Code before the daemon, because every
+  session of that person needs the daemon. Its session says what happened and what helps.
+- If the daemon itself ends that way, the worker notices and starts it again. Then all sessions
+  that were at work say so. Nothing goes on by itself, or it would run out of memory again.
 
 ## Consequences
 

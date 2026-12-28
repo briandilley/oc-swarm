@@ -16,6 +16,7 @@ import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
 import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
 import type { Interrupted } from "./interrupted"
+import * as memory from "./memory"
 import { Questions, type Reply, rootOf } from "./questions"
 import { endLeftovers } from "./sandbox"
 import type { Call, Shared } from "./shared"
@@ -78,7 +79,7 @@ export type Line =
   /** Whether subagents work, which they may do longer than the agent itself. */
   | { session: string; type: "helping"; helping: boolean }
   /** This daemon started again while the agent worked, and ended that. */
-  | { session: string; type: "restarted" }
+  | { session: string; type: "restarted"; outOfMemory: boolean }
   /** An agent uses a tool that its owner shares from a device. */
   | ({ session: string } & Call)
   /** All of those that still wait. The server may have lost some, or still work on others. */
@@ -140,7 +141,7 @@ export class Sessions {
       find: this.find,
       end: this.end,
       alone: this.alone,
-      tell: (session) => this.follower?.tell({ session, type: "restarted" }),
+      tell: (session) => this.follower?.tell({ session, type: "restarted", outOfMemory: memory.endedLast }),
       say,
     })
   }
@@ -484,7 +485,7 @@ export class Sessions {
             if (event.type === "log.synced")
               return send({ session: id, type: "synced" }).pipe(
                 // After the prompt that was interrupted, which would say that all is well.
-                Effect.andThen(Effect.suspend(() => (this.interrupted.hasEnded(id) ? send({ session: id, type: "restarted" }) : Effect.void))),
+                Effect.andThen(Effect.suspend(() => (this.interrupted.hasEnded(id) ? send({ session: id, type: "restarted", outOfMemory: memory.endedLast }) : Effect.void))),
               )
             const entry = "durable" in event && toEntry(event, this.redact)
             return entry ? send({ session: id, n: event.durable.seq, ...entry }) : Effect.void

@@ -38,6 +38,12 @@ const GROUP: &str = "daemon";
 /// Where a daemon finds the certificate of what stands in for AI services in tests.
 #[cfg(debug_assertions)]
 const STAND_IN: &str = "/home/agent/.stand-in.pem";
+/// Counts the processes in a container that Linux ended because memory ran out.
+const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
+/// What Node says before it ends because its own part of the memory is full.
+const NODE_IS_FULL: &str = "JavaScript heap out of memory";
+/// How a program ends that Linux killed.
+const KILLED: i32 = 128 + 9;
 const PART: usize = 256 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Includes the time a daemon takes to start.
@@ -62,35 +68,67 @@ impl Program {
 
 /// Keeps a daemon running until dropped.
 pub async fn keep_running(links: Arc<Links>, id: String, program: Program) {
+    let mut out_of_memory = false;
     loop {
-        let ended = run(&links, &id, &program).await;
+        let ended = run(&links, &id, &program, &mut out_of_memory).await;
         let reason = ended.map_or_else(|error| format!("{error:#}"), |code| format!("exit {code}"));
         tracing::warn!(
             agent = id,
             reason,
+            out_of_memory,
             "an agent daemon ended, starting it again"
         );
         sleep(RETRY_AFTER).await;
     }
 }
 
-async fn run(links: &Arc<Links>, id: &str, program: &Program) -> anyhow::Result<i32> {
+/// The next daemon tells whoever lost their work if `out_of_memory` ended the one before it.
+async fn run(
+    links: &Arc<Links>,
+    id: &str,
+    program: &Program,
+    out_of_memory: &mut bool,
+) -> anyhow::Result<i32> {
     // An earlier daemon may have ended without ending what it started.
     end_all(links, id).await?;
     // Every time, because this worker may be newer than what is there.
     let contents = program.read().await?;
     write(links, id, PLACE, contents.as_slice()).await?;
-    let mut daemon = pin!(run_daemon(links, id));
+    let before = killed_for_memory(links, id).await?;
+    let told = *out_of_memory;
+    let mut daemon = pin!(run_daemon(links, id, told));
     // Meanwhile, since only some sessions need it.
     let ended = tokio::select! {
         ended = &mut daemon => ended,
-        () = add_claude(links, id, &program.claude) => daemon.await,
+        () = add_claude(links, id, &program.claude) => daemon.as_mut().await,
+    };
+    *out_of_memory = match ended {
+        Ok((_, true)) => true,
+        Ok((KILLED, _)) => killed_for_memory(links, id).await? > before,
+        _ => false,
     };
     end_all(links, id).await?;
-    ended
+    ended.map(|(code, _)| code)
 }
 
-async fn run_daemon(links: &Arc<Links>, id: &str) -> anyhow::Result<i32> {
+async fn killed_for_memory(links: &Arc<Links>, id: &str) -> anyhow::Result<u64> {
+    let events = run_briefly(links, id, ["cat", MEMORY_EVENTS].map(String::from).into()).await?;
+    let mut counts = events
+        .lines()
+        .filter_map(|line| line.strip_prefix("oom_kill "));
+    Ok(counts
+        .next()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_default())
+}
+
+/// Returns its exit code, and whether Node's own part of the memory was full.
+async fn run_daemon(
+    links: &Arc<Links>,
+    id: &str,
+    out_of_memory: bool,
+) -> anyhow::Result<(i32, bool)> {
+    let mut is_full = false;
     #[cfg_attr(
         not(debug_assertions),
         expect(unused_mut, reason = "only tests add to it")
@@ -99,6 +137,7 @@ async fn run_daemon(links: &Arc<Links>, id: &str) -> anyhow::Result<i32> {
         ("PORT".into(), AGENT_PORT.to_string()),
         // Makes Node use the proxy variables that are already there.
         ("NODE_USE_ENV_PROXY".into(), "1".into()),
+        ("OUT_OF_MEMORY".into(), u8::from(out_of_memory).to_string()),
     ]);
     #[cfg(debug_assertions)]
     if let Ok(certificate) = std::env::var("SWARM_TEST_CERTIFICATE") {
@@ -118,12 +157,13 @@ async fn run_daemon(links: &Arc<Links>, id: &str) -> anyhow::Result<i32> {
         match reply(&mut stream).await? {
             Some(Body::Stdout(text) | Body::Stderr(text)) => {
                 let text = String::from_utf8_lossy(&text);
+                is_full |= text.contains(NODE_IS_FULL);
                 for line in text.lines().filter(|line| !line.is_empty()) {
                     let line: String = line.chars().take(500).collect();
                     tracing::info!(agent = id, line, "from an agent daemon");
                 }
             }
-            Some(Body::Exit(code)) => return Ok(code),
+            Some(Body::Exit(code)) => return Ok((code, is_full)),
             Some(Body::Problem(problem)) => anyhow::bail!(problem),
             _ => anyhow::bail!("unexpected answer from the helper"),
         }

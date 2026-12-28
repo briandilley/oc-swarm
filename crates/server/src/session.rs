@@ -208,6 +208,11 @@ impl Row {
                 "The agent stopped because the server was restored from a backup.",
                 "Send a prompt to continue.",
             ),
+            Because::Memory => (
+                "The agent stopped because your agents on this machine ran out of memory together.",
+                "Send a prompt to continue, with fewer agents at work at once. An administrator \
+                 can also give them more memory.",
+            ),
             Because::Outage => (
                 "The agent stopped because its machine lost contact with the server or restarted.",
                 "Send a prompt to continue.",

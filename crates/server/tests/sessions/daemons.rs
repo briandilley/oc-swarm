@@ -1,6 +1,6 @@
 //! How much agent daemons may use, and what happens if that isn't enough.
 
-use super::*;
+use super::{support::commands::Running, *};
 
 impl Place {
     async fn size(&self, cpu: u32, memory: u32) {
@@ -89,4 +89,77 @@ async fn daemons_get_another_size_without_losing_work() {
         last[3],
         "0.5 CPU, 768 MB memory. Was 1.5 CPU, 1536 MB memory"
     );
+}
+
+#[tokio::test]
+async fn a_daemon_without_memory_says_so_in_its_sessions() {
+    let place = Place::new().await;
+    place.size(1000, 512).await;
+    let quiet = place.start("say: One").await;
+    turn(&place, &quiet, 0).await;
+    place.asked.hold(true);
+    let sessions = [
+        place.start("say: Two|!").await,
+        place.start("say: Two|!").await,
+    ];
+    for session in &sessions {
+        place.wait_for_state(session, "working").await;
+    }
+    // Linux would choose the largest, which this makes sure is the daemon.
+    let fill = "for daemon in $(pgrep -f '^node /home/agent/.swarm-daemon.mjs$'); do
+            echo 1000 > /proc/$daemon/oom_score_adj; done
+        node -e 'for (const all = [];;) {
+            all.push(Buffer.alloc(8 << 20, 1));
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20) }' || true";
+    docker(&["exec", &place.daemon().await, "sh", "-c", fill]).await;
+
+    for session in &sessions {
+        let reason = stopped_because(&place, session).await;
+        assert!(reason.contains("ran out of memory together"), "{reason}");
+        assert!(reason.contains("Send a prompt"), "{reason}");
+    }
+    let shown = place.home.riley.json(&quiet).await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+    place.asked.hold(false);
+    let after = latest(&place, &sessions[0]).await;
+    place.prompt(&sessions[0], "say: Three").await;
+    turn(&place, &sessions[0], after).await;
+    let shown = place.home.riley.json(&sessions[0]).await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+}
+
+async fn latest(place: &Place, session: &str) -> i64 {
+    last_number(&until(place, session, 0, |all| !of(all, "started").is_empty()).await)
+}
+
+#[tokio::test]
+async fn nobody_can_use_up_what_others_need() {
+    let place = Place::new().await;
+    let (alex, home) = (&place.home.alex, &place.home);
+    set_access(alex, &home.settings, &person(alex, "alex").await, true).await;
+    let new = json!({ "name": "Greedy" });
+    let path = format!("{}/sandboxes", home.machine);
+    let greedy = done(alex.post(&path, new).await).await;
+    let greedy = format!("/sandboxes/{}", greedy["id"].as_str().unwrap());
+    alex.wait_for(&greedy, |sandbox| sandbox["state"] == "running")
+        .await;
+    let mut greed = Vec::new();
+    for script in [
+        "for one in 1 2 3 4 5 6 7 8; do while :; do :; done & done; wait",
+        "while :; do tail /dev/zero; done",
+        "for one in $(seq 5000); do sleep 1000 & done; wait",
+    ] {
+        greed.push(Running::start(alex, &greedy, script).await);
+    }
+    sleep(Duration::from_secs(5)).await;
+
+    // Riley has a new session, whose agent uses its sandbox.
+    let session = place.start("say: One").await;
+    timeout(Duration::from_secs(60), turn(&place, &session, 0))
+        .await
+        .unwrap();
+    let sandbox = place.sandbox(&session).await;
+    assert_eq!(home.inside(&sandbox, "echo fine").await, "fine");
+    drop(greed);
+    done(alex.delete(&greedy).await).await;
 }
