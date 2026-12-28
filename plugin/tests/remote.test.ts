@@ -17,6 +17,7 @@ import { progress, questions, start, VERSION } from "../src/server.ts"
 import { Cable } from "./cable.ts"
 import { Elsewhere } from "./elsewhere.ts"
 import { LocalAi } from "./local-ai.ts"
+import { Models } from "./model-server.ts"
 import { Computer } from "./terminal.ts"
 
 const PATIENCE = 60_000
@@ -607,6 +608,44 @@ test("a plan of a local agent starts once Alex has read and approved it in the t
   assert.match(await used(local, "remote_plan_read", { plan: refused }), /The person refused it, so nothing started/)
   assert.equal((await sessions()).length, before + 2)
   await terminal.close()
+})
+
+test("a plan with a shared model names it, and Alex never has to approve an ID", async () => {
+  const models = new Models()
+  swarm.askModel = models.ask
+  const [{ id: person }] = await alex("GET", "/people")
+  const server = { name: "Tower", address: swarm.modelServer, key: "model-secret", mostRequests: 4, hostId: null }
+  const tower = `/model-servers/${(await alex("POST", "/model-servers", server)).id}`
+  const about = { name: "Coder", model: "org/real-coder", protocol: "chat-completions", context: 65536, longestAnswer: 8192 }
+  const { id: model } = await alex("POST", `${tower}/models`, { ...about, mostRequests: null, tools: true, pictures: true, everyone: false })
+  const access = `${tower}/models/${model}/access/person-${person}`
+  await alex("PUT", access)
+
+  const local = await chat()
+  const tasks = [{ machine: MACHINE, connection: "Shared local models", model: "coder", title: "Fix the parser", prompt: "take long" }]
+  const id = idIn((await allowed(local, "remote_plan", { tasks })).returned)
+  assert.equal((await alex("GET", `/delegations/${id}`)).tasks[0].model, model)
+  const terminal = await laptop.opencode("project", "--session", local.id)
+  await terminal.shows("Plan for 1 agent waits for you")
+  await terminal.command("/swarm-plan")
+  await terminal.shows("Model: Coder from “Shared local models”")
+  await terminal.shows("This is the end")
+  assert.ok(!terminal.text().includes(model))
+  await terminal.capture("plan-shared-model")
+  await sleep(600)
+  await terminal.type("a")
+  await terminal.shows(/● Running/)
+  const asked = await until("the model", async () => models.asked.find(({ running }) => running))
+  asked.finish()
+  const read = await used(local, "remote_plan_read", { plan: id, wait: 60 })
+  assert.match(read, /“Fix the parser” on “Linux containers” with “Coder”, session \S+: It is done/)
+  await until("the update", async () => (await local.heard("Fix the parser on Linux containers is done")) === 1)
+  await alex("POST", `/delegations/${id}/end`)
+  await terminal.close()
+
+  // It was the only one, so its connection goes with it.
+  await alex("DELETE", access)
+  assert.match(await used(local, "remote_plan", { tasks }), /Choose the AI connection by its name: “Work”\./)
 })
 
 test("a chat hears once what its plan came to, from two hosts, also after OpenCode started again", async () => {
