@@ -1956,7 +1956,8 @@ impl Place {
             "name": "Alex's", "provider": "compatible", "address": "https://model.test/v1", "key": NEW_KEY
         });
         let added = done(alex.post("/ai-connections", new).await).await;
-        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'";
+        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
+             WHERE address IS NOT NULL";
         self.home.database.run(change).await;
         added["id"].as_str().unwrap().into()
     }
