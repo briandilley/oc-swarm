@@ -27,7 +27,8 @@ export const PROVIDER = ClaudeProvider.ID
 /** Where OpenCode names the session of every request. */
 const SESSION = "x-opencode-session-id"
 
-type Model = { doStream: (options: { headers?: Record<string, string | undefined> }) => Promise<unknown> }
+type Answer = (options: { headers?: Record<string, string | undefined> }) => Promise<unknown>
+type Model = { doStream: Answer; doGenerate: Answer }
 
 /** What the server hears of the plan. Never anything about the login itself. */
 export type Plan = {
@@ -300,10 +301,13 @@ export class Claude {
           if (!sdk) return
           const languageModel = (id: string) => {
             const model = sdk.languageModel(id)
-            const answer = model.doStream.bind(model)
-            model.doStream = async (options) => {
-              await Effect.runPromise(checkConnection(context, options.headers?.[SESSION], PROVIDER))
-              return answer(options)
+            // OpenCode only uses the first, but an update may change that.
+            for (const way of ["doStream", "doGenerate"] as const) {
+              const answer = model[way].bind(model)
+              model[way] = async (options) => {
+                await Effect.runPromise(checkConnection(context, options.headers?.[SESSION], PROVIDER))
+                return answer(options)
+              }
             }
             return model
           }
