@@ -78,6 +78,8 @@ fails refuses it. Administrators can't see who uses a plan, so the page says to 
 - Each installation has one more image, with about 200 MB. While it waits, the container needs about 40 MB of memory.
 - Trying a version downloads its packages, which takes about five minutes in all. OpenCode 2.6.4 needed 2.3 GB of memory
   meanwhile, and the container gets 4 GB at most.
+- With a limit of 2 GB, 2.6.4 still passed. With 1 GB, the build was ended for lack of memory, and the server refused the version as if
+  that was its fault. So a computer with little memory can refuse a version that works.
 - The builder and the server have to be of the same version. `./deploy/start` and `./deploy/upgrade` build and change both
   together. If the builder doesn't start, everything else works.
 - The check of the proofs uses inner parts of npm. If they change, the image can't be built, so nobody gets a builder that doesn't check.
