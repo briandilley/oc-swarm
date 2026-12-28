@@ -69,6 +69,8 @@ this, because the stand-in has no server at Anthropic.
 
 - Start again and press **Cancel** in the middle. *The plan is gone from the list soon.*
 - Paste a wrong code. *You see what Claude Code says about it, and can start again.*
+- When a login has ended, press **Sign in** next to that plan and use the same account again. *It is
+  signed in, and its sessions go on where they were.*
 
 ## If something is different
 

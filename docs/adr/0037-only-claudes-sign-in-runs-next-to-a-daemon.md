@@ -33,5 +33,5 @@ would answer its questions for them, and an update of Claude Code could break th
   and the page says so. Before it opens a link, it shows the whole address, and warns if that isn't
   at Anthropic.
 - A Console account pays for each use, so agents here can't use it. The page says that before
-  someone signs in with one. Claude Code offers this way, and Anthropic's rules for hosting it
-  don't let us take it away.
+  someone signs in with one, and after that. It changes nothing about a login that is there. Claude
+  Code offers this way, and Anthropic's rules for hosting it don't let us take it away.

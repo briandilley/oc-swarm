@@ -111,6 +111,8 @@ const Over = () => (
 )
 
 type Account = "plan" | "sso" | "console"
+/** How the daemon's program ends a sign-in with an account that pays for each use. */
+const PAYS = 64
 
 function SignIn({ plan }: { plan: ClaudePlan }) {
   const path = `/claude-plans/${plan.id}/sign-in`
@@ -181,6 +183,14 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
                 {unusable || <Alert color="yellow">Claude Code has finished, but there is no login that works.</Alert>}
                 {ways}
               </Checking>
+            ) : exit === PAYS ? (
+              <Stack gap="sm">
+                <Alert color="yellow" role="status" title="Agents can't use this account">
+                  You signed in with an Anthropic Console account, which pays for each use. Agents here only use a login that
+                  belongs to a plan, so nothing was changed. Sign in with your plan, or add an AI connection with an API key.
+                </Alert>
+                {ways}
+              </Stack>
             ) : (
               <Stack gap="sm">
                 <Alert color="yellow" role="status" title="You aren't signed in">
@@ -255,7 +265,7 @@ function Ways({ start, starting }: { start: (account: Account) => void; starting
             onClick={() =>
               confirm({
                 title: "Agents can't use a Console account here",
-                text: "An Anthropic Console account pays for each use, and agents here only use a Claude login that belongs to a plan. You can sign in with it, but no agent will use it. To pay for each use, add an AI connection with an API key instead.",
+                text: "An Anthropic Console account pays for each use, and agents here only use a Claude login that belongs to a plan. You can sign in with it, but no agent will use it, and nothing here changes. To pay for each use, add an AI connection with an API key instead.",
                 action: "Sign in anyway",
                 run: () => start("console"),
               })
