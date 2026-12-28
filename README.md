@@ -839,8 +839,11 @@ the same. From then on, OpenCode sends nothing to any other server at that addre
 Then open the page it shows in your browser and type in the code. `/swarm` now lists your machines and your remote
 sessions, first those that need you. Type to search.
 
-Choose a machine to start a session there: an AI connection, a model, and what the agent starts with. Or choose a
-session to go on with it. Either opens as a normal session of OpenCode in a tab of its own, with everything
+Choose a machine to start a session there, then an AI connection and a model. If you have several sandboxes on a machine,
+each has a line of its own. Before anything starts, OpenCode shows which repository and branch the agent begins with, what it
+won't get from your computer, such as changes you haven't pushed, or why it begins with an empty folder. Press Enter to
+start, or choose **Change** for another repository or branch. Nothing about your repository leaves your computer before your
+first prompt. Or choose a session to go on with it. Either opens as a normal session of OpenCode in a tab of its own, with everything
 that happened so far. Type what the agent should do. Its reply and the tools it uses appear as they happen, and
 Esc twice stops it. When it needs your answer, a question shows exactly what it wants to do. Allow it once, for the
 session, or refuse and say why. Your local sessions stay as they are, and `/new` starts another one.
@@ -901,7 +904,7 @@ open then, which is fine: copy its address, which starts with `http://127.0.0.1`
 into OpenCode. You have 15 minutes. Signing this computer out of the swarm doesn't end your login
 to ChatGPT.
 
-If you haven't set up a machine yet, `/swarm-new` says so and opens the web page where you do
+If you haven't set up a machine yet, `/swarm` says so and opens the web page where you do
 that. If a Claude plan needs you to sign in, you see that in the list of AI connections, and
 choosing it opens the right page. OpenCode also tells you once when there is another machine to
 set up. Its sessions always work in your own sandbox on the machine. To start one in a new

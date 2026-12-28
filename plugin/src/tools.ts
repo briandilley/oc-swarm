@@ -150,7 +150,7 @@ export class Tools {
     const lines = [
       "Machines:",
       ...where.map(({ machine }) => `- ${nameOf(machine.name)}, ${machine.system}`),
-      ...(where.length ? [] : ["None can be used now. The person sets one up with /swarm-new or on the swarm's web page."]),
+      ...(where.length ? [] : ["None can be used now. The person sets one up with /swarm or on the swarm's web page."]),
       "AI connections:",
       ...connections.map(({ name }) => `- ${nameOf(name)}`),
       ...(shared.length ? ["Shared tools, as remote_plan takes them:"] : []),

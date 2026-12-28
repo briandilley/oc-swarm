@@ -205,7 +205,7 @@ async function taskOf(
     const machine = named(where, words(one.machine), ({ name }) => name, "machine", true)
     const [personal] = machine.personal
     if (!one.own_sandbox && !personal)
-      throw new Problem(`The person has no sandbox on ${nameOf(machine.name)} yet. Use own_sandbox, or have them set it up with /swarm-new.`)
+      throw new Problem(`The person has no sandbox on ${nameOf(machine.name)} yet. Use own_sandbox, or have them set it up with /swarm.`)
     const usable = connections.filter((connection) => !connection.machines || connection.machines.includes(machine.id))
     const connection = named(usable, words(one.connection), ({ name }) => name, "AI connection", true)
     const model = await modelFor(connection, words(one.model), known)

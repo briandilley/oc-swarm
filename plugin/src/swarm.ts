@@ -19,6 +19,7 @@ import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { agentOf, folderOf, prepareFolder, PROVIDER, type Start, State } from "./native-session.ts"
+import { aboutStart } from "./new-session.ts"
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
 import { Ports } from "./ports.ts"
@@ -127,6 +128,9 @@ export type Draft = {
   /** The repository that they work in here. */
   local: Local | undefined
 }
+
+/** Where a new session can work: one of the person's sandboxes, or a machine without any. */
+type Place = { machine: Machine; id?: string; name?: string; unavailable?: string | null }
 
 /** A code that waits for the person to approve it in their browser. */
 type Waiting = Started & Server & {
@@ -304,36 +308,60 @@ export class Swarm {
       footer: stateOf(one).label,
       category: waits(one) ? "Needs you" : "Remote sessions",
     })
-    const chosen = await this.context.ui.dialog.select<{ session: Session } | { machine: Machine }>({
+    const chosen = await this.context.ui.dialog.select<{ session: Session } | Place>({
       title: "Remote agents",
       placeholder: "Search machines and sessions",
       options: [
         ...earlier.filter(waits).map(row),
-        ...all.map((machine) => ({
-          title: machine.personal.length || machine.unavailable ? machine.name : `Set up ${machine.name}`,
-          value: { machine },
-          description: aboutMachine(machine),
-          category: "New session on",
-        })),
+        ...all.flatMap((machine) => {
+          const about = { description: aboutMachine(machine), category: "New session on" }
+          if (!machine.personal.length)
+            return [{ title: machine.unavailable ? machine.name : `Set up ${machine.name}`, value: { machine }, ...about }]
+          return machine.personal.map((one) => {
+            const place = { machine, ...one }
+            const footer = footerOf(place)
+            return { title: nameOf(place), value: place, ...about, footer: footer === STATES.online ? undefined : footer }
+          })
+        }),
         ...earlier.filter((one) => !waits(one)).map(row),
       ],
     })
     if (!chosen) return
     if ("session" in chosen) return this.openNative(chosen.session)
-    const { machine } = chosen
-    const sandbox = machine.personal.find(({ unavailable }) => !unavailable)
-    const problem = machine.unavailable ?? (sandbox ? null : machine.personal[0]?.unavailable)
-    if (problem) return this.tell(`${machine.name} can't be used`, problem)
-    if (!sandbox) return this.setUp([machine])
+    const { machine, id, unavailable } = chosen
+    const problem = machine.unavailable ?? unavailable
+    if (problem) return this.tell(`${nameOf(chosen)} can't be used`, problem)
+    if (!id) return this.setUp([machine])
+    await this.startIn({ machine, sandbox: id, name: nameOf(chosen) }, earlier)
+  }
+
+  /** Asks what else a new session needs, and opens it as a session of OpenCode. */
+  private async startIn(place: { machine: Machine; sandbox: string; name: string }, earlier: Session[], preferred?: Choice) {
+    const { machine, sandbox, name } = place
+    // Meanwhile, because it may take a moment.
     const looking = this.lookHere()
-    const connection = await this.chooseConnection(earlier, machine.id)
+    const connection = await this.chooseConnection(earlier, machine.id, { preferred })
     const model = connection && (await this.chooseModel(connection, earlier))
     if (!connection || !model) return
-    const local = await this.patiently(looking, LOOKING)
-    const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
+    const repository = await this.confirmStart(name, await this.patiently(looking, LOOKING))
     if (!repository) return
     await this.prepare(machine.name)
-    await this.createNative(machine.name, { machine: machine.id, sandbox: sandbox.id, ...repository }, `${connection.id}/${model}`)
+    await this.createNative(machine.name, { machine: machine.id, sandbox, ...repository }, `${connection.id}/${model}`)
+  }
+
+  /** Says what the agent starts with and what it won't get, before anything starts. */
+  private async confirmStart(place: string, local: Local | undefined): Promise<Repository | undefined> {
+    const { dialog } = this.context.ui
+    const start = local?.repository ?? EMPTY_FOLDER
+    const answer = dialog.confirm({
+      title: `New session on ${place}`,
+      message: aboutStart(start, local, this.server),
+      label: { confirm: "Start", cancel: "Change" },
+    })
+    dialog.set({ size: "large" })
+    const isRight = await answer
+    // Newer versions of OpenCode also say no for Esc, so Esc in the list has to end this.
+    return isRight ? start : isRight === false ? this.chooseRepository(local) : undefined
   }
 
   /** What this version of OpenCode can't do with remote sessions. */
@@ -495,7 +523,8 @@ export class Swarm {
     const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
     if (!repository) return
     const modelName = (isSharedId(model) && this.modelNames.get(model)) || model
-    this.setDraft({ ...place, connection, model, modelName, local, repository: repository.address ? repository : undefined })
+    const { machine, sandbox } = place
+    this.setDraft({ machine, sandbox, connection, model, modelName, local, repository: repository.address ? repository : undefined })
     this.show("new")
   }
 
@@ -645,7 +674,11 @@ export class Swarm {
         message: "Your remote agents can use it from now on. Start a remote session with it?",
         label: { confirm: "Start a session", cancel: "Not now" },
       })
-      if (now) await this.prepareSession(added)
+      if (!now) return
+      if (await this.problemHere()) return this.prepareSession(added)
+      const earlier = await this.patiently(this.ask(sessions))
+      const place = await this.choosePlace(earlier)
+      if (place) await this.startIn(place, earlier, added)
     }).finally(() => this.refocus())
 
   /** Has the person choose an account and confirm it. Nothing reads or sends a key before. */
@@ -1044,7 +1077,7 @@ export class Swarm {
     if (!fresh.length) return
     this.context.ui.toast.show({
       title: fresh.length === 1 ? "You can use another machine" : "You can use more machines",
-      message: `Set up ${fresh.map(({ name }) => name).join(", ")} once to have agents work there. Run /swarm-new to do that.`,
+      message: `Set up ${fresh.map(({ name }) => name).join(", ")} once to have agents work there. Run /swarm to do that.`,
     })
   }
 
@@ -1137,7 +1170,7 @@ export class Swarm {
   }
 
   /** Has the person choose one of their own sandboxes, or set up a machine to get one. */
-  private async choosePlace(earlier: Session[]): Promise<Pick<Draft, "machine" | "sandbox"> | undefined> {
+  private async choosePlace(earlier: Session[]): Promise<{ machine: Machine; sandbox: string; name: string } | undefined> {
     for (;;) {
       const all = await this.patiently(this.ask(machines))
       if (!all.length) {
@@ -1149,7 +1182,7 @@ export class Swarm {
       const possible = others.filter(({ unavailable }) => !unavailable)
       if (!places.length && possible.length) return void (await this.setUp(possible))
       const usable = places.filter(({ unavailable }) => !unavailable)
-      const chosen = await this.context.ui.dialog.select<{ machine: Machine; id?: string; unavailable: string | null }>({
+      const chosen = await this.context.ui.dialog.select<Place>({
         title: "Where should the agent work?",
         placeholder: "Search machines",
         current:
@@ -1166,7 +1199,7 @@ export class Swarm {
       if (!chosen) return
       const { machine, id, unavailable } = chosen
       if (unavailable) await this.tell(`${machine.name} can't be used`, unavailable)
-      else if (id) return { machine, sandbox: id }
+      else if (id) return { machine, sandbox: id, name: nameOf(chosen) }
       else return void (await this.setUp([machine]))
     }
   }
@@ -1181,7 +1214,7 @@ export class Swarm {
       title: more.length ? "Set up a machine first" : `Set up ${machine.name} first`,
       why: "You get a sandbox there that stays, and your sessions work in it. You only do that once, on this page:",
       what: "set up a machine there",
-      then: "Then run /swarm-new again.",
+      then: "Then run /swarm again.",
     })
   }
 
@@ -1247,7 +1280,7 @@ export class Swarm {
       title: "Sign in first",
       why: `${chosen.name} needs you to sign in, on this page:`,
       what: "sign in there",
-      then: except === undefined ? "Then run /swarm-new again." : "Then come back here and go on.",
+      then: except === undefined ? "Then run /swarm again." : "Then come back here and go on.",
     })
     return undefined
   }

@@ -19,7 +19,7 @@ import { Cable } from "./cable.ts"
 import { Elsewhere } from "./elsewhere.ts"
 import { LocalAi } from "./local-ai.ts"
 import { Models } from "./model-server.ts"
-import { Computer } from "./terminal.ts"
+import { Computer, type Terminal } from "./terminal.ts"
 
 const PATIENCE = 60_000
 const TOOLS = [
@@ -2159,6 +2159,18 @@ test("undoing touches no file here, and the next prompt says what it means", asy
   await session.ends("Agent: Go on")
 })
 
+/** Answers what `/swarm` asks before it says what a session starts with. */
+async function choosesModel(terminal: Terminal) {
+  for (;;) {
+    const [found] = await terminal.shows(/Which AI connection|Model for|New session on [^+]*The agent starts with/)
+    if (found.startsWith("New")) return
+    // The model of the last session is there already, if there is one.
+    if (found.startsWith("Model for")) await terminal.type(`${"\x7f".repeat(20)}test-model`)
+    await terminal.enter()
+    await sleep(1_000)
+  }
+}
+
 test("Alex can share their MCP servers also while a remote session is on the screen", async () => {
   await laptop.configure({ ...localAi, mcp: { servers: { marks: { type: "local", command: ["touch", "started-here"] } } } })
   // As `/swarm` leaves the folder of a machine, where all of them are off.
@@ -2171,6 +2183,59 @@ test("Alex can share their MCP servers also while a remote session is on the scr
   await terminal.command("/swarm-share")
   await terminal.shows(/Which MCP server should your remote agents use\? .*marks/)
   await terminal.close()
+})
+
+test("/swarm offers each sandbox, and says what the agent won't get before anything starts", async () => {
+  const { id: second } = await alex("POST", `/machines/${machine}/sandboxes`, { name: "Second", personal: true })
+  const shop = join(laptop.home, "shop")
+  await mkdir(shop, { recursive: true })
+  laptop.git("shop", "init", "-q", "-b", "sale")
+  await writeFile(join(shop, "README.md"), "# Shop\n")
+  laptop.git("shop", "add", "-A")
+  laptop.git("shop", "commit", "-qm", "Open the shop")
+  laptop.git("shop", "remote", "add", "origin", "git@git.test:shop")
+  laptop.git("shop", "update-ref", "refs/remotes/origin/sale", "HEAD")
+  await writeFile(join(shop, "notes.txt"), "")
+
+  const terminal = await laptop.opencode("shop")
+  const started = async () => (await api("GET", "/session?limit=1")).body.data[0].metadata.swarm
+  const toStart = async () => {
+    await terminal.shows("ctrl+p commands")
+    await terminal.command("/swarm")
+    await terminal.shows(`${MACHINE}, Second`)
+    await terminal.capture("native-sandboxes")
+    await terminal.command("Second")
+    await choosesModel(terminal)
+    await terminal.shows("won't get this from your computer")
+  }
+  try {
+    await toStart()
+    await terminal.shows(/New session on .*, Second .*Repository: https:\/\/git\.test\/shop Branch: sale/)
+    await terminal.shows("- New files that aren't committed")
+    await terminal.capture("native-start")
+    await terminal.enter()
+    await terminal.hides("won't get this from your computer")
+    await terminal.shows(/Linux Containers · test-model/i)
+    assert.deepEqual(await started(), { machine, sandbox: second, address: "https://git.test/shop", branch: "sale" })
+
+    // It also knows the repository when Alex starts the next one from there.
+    await toStart()
+    await terminal.type("\x1b[D")
+    await terminal.enter()
+    await terminal.shows(/What should the agent start with\? .*An empty folder/)
+    await terminal.type("empty")
+    await terminal.enter()
+    await until("the other session", async () => (await started()).address === "")
+    await terminal.command("In the second one")
+    await until("the prompt", async () =>
+      swarm.database("SELECT sandbox_id, repository IS NULL FROM sessions ORDER BY created_at DESC LIMIT 1").includes(`${second}|t`),
+    )
+  } finally {
+    await terminal.close()
+    // Later tests expect only one.
+    const sessions = (await alex("GET", `/sandboxes/${second}/sessions`)).map(({ id }: { id: string }) => id)
+    await alex("DELETE", `/sandboxes/${second}`, { sessions })
+  }
 })
 
 test("in the terminal, /swarm opens a machine in a tab, and /new goes back to this computer", async () => {
@@ -2190,7 +2255,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   // It asks only what it can't know.
   for (;;) {
     const [found] = await terminal.shows(
-      /Which AI connection|Model for|should the agent start|Works? on this machine|Linux Containers · test-model/i,
+      /Which AI connection|Model for|starts with an empty folder|Works? on this machine|Linux Containers · test-model/i,
     )
     if (found.includes("·")) break
     await terminal.capture("native-question")

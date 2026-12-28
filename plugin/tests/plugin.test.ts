@@ -896,9 +896,11 @@ test("Alex copies an API key from OpenCode and works with it right away", async 
     await terminal.shows("Model for Copied")
     await terminal.shows("You can still type a model's name.")
     await terminal.command("test-model")
-    await terminal.shows("New remote session")
+    await terminal.shows(/New session on Linux containers .*The agent starts with an empty folder/)
+    await terminal.enter()
+    await terminal.shows(/Linux Containers · test-model \(Copied\)/i)
     await terminal.command("With my own key")
-    await terminal.shows(/● Ready .*With my own key/, 90_000)
+    await terminal.shows(/With my own key .*With my own key/, 90_000)
 
     // After the same command in a session, what Alex types goes to the agent.
     await terminal.control("p")
@@ -909,8 +911,8 @@ test("Alex copies an API key from OpenCode and works with it right away", async 
     await terminal.command("Still here")
     await terminal.shows(/Still here .*Still here/, 60_000)
     // And back in local work, it goes to OpenCode's own prompt.
-    await terminal.escape()
-    await terminal.hides("Ask for something else")
+    await terminal.command("/new")
+    await terminal.shows("Build · Test Nobody")
     await pickKey(terminal, "Work key", "Never")
     await terminal.escape()
     await terminal.hides("Copy this key to the swarm?")

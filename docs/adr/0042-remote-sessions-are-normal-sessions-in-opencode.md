@@ -102,6 +102,10 @@ Above the prompt, only one thing shows at a time. A lost connection to the serve
 certain then. Next comes what Alex has to do before the session can go on, with the command for it on a line of its own.
 If the answer above gave the reason already, the line only says what helps.
 
+Before a new session, one dialog says what its agent starts with, what it won't get from this computer, and that the
+sessions in a sandbox can reach each other's files. It also opens where there is no repository, because Alex can choose
+one there.
+
 A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
 takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
 there is one that it hasn't taken yet, it sends nothing.
