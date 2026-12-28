@@ -76,8 +76,15 @@ pub struct AgentPrograms {
     only_own: bool,
     /// Between two tries, the shortest and the longest.
     pauses: (Duration, Duration),
-    /// What the server wants here, once it has said so.
-    wanted: watch::Sender<Option<Vec<Wanted>>>,
+    wanted: watch::Sender<Wishes>,
+}
+
+/// What the server wants here, as far as it has said so.
+struct Wishes {
+    /// Whether its latest list says anything about programs. If not, nothing is fetched or removed,
+    /// because it may want anything. What is known about them stays for when it does.
+    told: bool,
+    all: Vec<Wanted>,
 }
 
 #[derive(Default)]
@@ -170,14 +177,18 @@ impl AgentPrograms {
         pauses: (Duration, Duration),
     ) -> anyhow::Result<Arc<Self>> {
         let own = agents::find(folders).and_then(|path| Ok(fs::read(path)?));
+        // One that wants nothing has nothing to wait for, and removes what is left.
+        let wishes = Wishes {
+            told: only_own,
+            all: Vec::new(),
+        };
         Ok(Arc::new(Self {
             folder: state.join("agent-programs"),
             own: own.map(|own| Own::new(&own)).unwrap_or_default(),
             record: Record::load(state)?,
             only_own,
             pauses,
-            // One that wants nothing has nothing to wait for, and removes what is left.
-            wanted: watch::Sender::new(only_own.then(Vec::new)),
+            wanted: watch::Sender::new(wishes),
         }))
     }
 
@@ -185,21 +196,21 @@ impl AgentPrograms {
         if self.only_own {
             return;
         }
-        let list = list.programs.as_ref().map(|list| &list.programs);
         self.wanted.send_if_modified(|wanted| {
-            let old = wanted.take();
-            let new = list.map(|list| {
+            let told = list.programs.is_some();
+            let mut changed = wanted.told != told;
+            wanted.told = told;
+            if let Some(list) = &list.programs {
                 let mut new: Vec<Wanted> = Vec::new();
-                for next in list.iter().filter_map(Wanted::new) {
+                for next in list.programs.iter().filter_map(Wanted::new) {
                     if new.len() < MOST && new.iter().all(|one| one.sum != next.sum) {
-                        let known = old.iter().flatten().find(|one| one.sum == next.sum);
+                        let known = wanted.all.iter().find(|one| one.sum == next.sum);
                         new.push(self.merge(known, next));
                     }
                 }
-                new
-            });
-            let changed = old != new;
-            *wanted = new;
+                changed |= wanted.all != new;
+                wanted.all = new;
+            }
             changed
         });
     }
@@ -233,9 +244,12 @@ impl AgentPrograms {
     /// There is a new connection to the server, so what failed because of the old one may work.
     pub fn connected(&self) {
         self.wanted.send_if_modified(|wanted| {
-            let all = wanted.iter_mut().flatten();
             let mut changed = false;
-            for one in all.filter(|one| one.step == Step::Missing) {
+            for one in wanted
+                .all
+                .iter_mut()
+                .filter(|one| one.step == Step::Missing)
+            {
                 let sooner = self.sooner(one.pause);
                 changed |= sooner != one.pause;
                 one.pause = sooner;
@@ -255,13 +269,7 @@ impl AgentPrograms {
             own_label: self.own.label.clone(),
             own_sha256: self.own.sum.map(Vec::from).unwrap_or_default(),
             only_own: self.only_own,
-            states: self
-                .wanted
-                .borrow()
-                .iter()
-                .flatten()
-                .map(Wanted::state)
-                .collect(),
+            states: self.wanted.borrow().all.iter().map(Wanted::state).collect(),
         }
     }
 
@@ -300,8 +308,8 @@ impl AgentPrograms {
             self.clean_up();
             let (next, due) = {
                 let wanted = changes.borrow();
-                let missing = wanted.iter().flatten();
-                let missing = missing.filter(|one| one.step == Step::Missing);
+                let missing = wanted.all.iter();
+                let missing = missing.filter(|one| wanted.told && one.step == Step::Missing);
                 let next = missing.clone().find(|one| one.is_due()).cloned();
                 (next, missing.filter_map(Wanted::due).min())
             };
@@ -320,10 +328,7 @@ impl AgentPrograms {
                 continue;
             };
             let mut others = self.wanted.subscribe();
-            let gone = others.wait_for(|wanted| {
-                let mut wanted = wanted.iter().flatten();
-                wanted.all(|one| one.sum != next.sum)
-            });
+            let gone = others.wait_for(|wanted| wanted.all.iter().all(|one| one.sum != next.sum));
             let got = tokio::select! {
                 got = self.get(&links, &next) => got,
                 _ = gone => continue,
@@ -346,7 +351,7 @@ impl AgentPrograms {
     /// Changes what is known about a program that is still wanted.
     fn set(&self, sum: &Sum, change: impl FnOnce(&mut Wanted)) {
         self.wanted.send_if_modified(|wanted| {
-            let Some(one) = wanted.iter_mut().flatten().find(|one| one.sum == *sum) else {
+            let Some(one) = wanted.all.iter_mut().find(|one| one.sum == *sum) else {
                 return false;
             };
             let before = one.clone();
@@ -374,11 +379,10 @@ impl AgentPrograms {
     fn clean_up(&self) {
         let mut stay: Vec<_> = {
             let wanted = self.wanted.borrow();
-            // Until the server says what it wants, it may be anything.
-            let Some(wanted) = &*wanted else {
+            if !wanted.told {
                 return;
-            };
-            wanted.iter().map(|one| self.path(&one.sum)).collect()
+            }
+            wanted.all.iter().map(|one| self.path(&one.sum)).collect()
         };
         if !self.only_own {
             stay.extend(self.record.in_use().iter().map(|sum| self.path(sum)));
@@ -466,14 +470,14 @@ impl AgentPrograms {
     /// The next one that is here and that nobody has tried yet.
     pub fn to_try(&self) -> Option<Sum> {
         let wanted = self.wanted.borrow();
-        let mut stored = wanted.iter().flatten();
+        let mut stored = wanted.all.iter();
         let next = stored.find(|one| one.step == Step::Stored && one.is_due());
         next.map(|one| one.sum)
     }
 
     pub fn wants(&self, sum: &Sum) -> bool {
         let wanted = self.wanted.borrow();
-        wanted.iter().flatten().any(|one| one.sum == *sum)
+        wanted.all.iter().any(|one| one.sum == *sum)
     }
 
     /// Says why nobody can try it yet.

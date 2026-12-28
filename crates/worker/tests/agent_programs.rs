@@ -621,6 +621,53 @@ async fn a_program_that_fails_its_check_says_where_and_waits_for_someone() {
     host.no_check_is_left().await;
 }
 
+/// Such as the first one after a new connection, or while the server is closed after a restore.
+#[tokio::test]
+async fn a_list_that_says_nothing_about_programs_changes_nothing() {
+    let host = Host::new();
+    let place = host.folder.path().join("agent-programs");
+    fs::create_dir(&place).unwrap();
+    let leave_one = || fs::write(place.join("1.mjs"), "left").unwrap();
+    let left = || host.stored().iter().any(|name| name == "1.mjs");
+    // The worker has just started, so it doesn't know what the server wants.
+    leave_one();
+    host.keeper.want(Sandboxes::default());
+    sleep(Duration::from_secs(1)).await;
+    assert!(left());
+
+    let works = host.server.offer(&program(WORKS));
+    let fails = host.server.offer(&program(FAILS));
+    let waits = host.server.offer(&program(&format!("{WORKS}//")));
+    host.keeper.want(wanted(&[&works, &fails]));
+    host.hears(&works, State::Ready, "").await;
+    host.hears(&fails, State::Failed, "[31manswer a prompt")
+        .await;
+    assert!(!left());
+    host.server.will(&[Fault::Refuses]);
+    let list = wanted(&[&works, &fails, &waits]);
+    host.keeper.want(list.clone());
+    let refused = "The server didn't send it.";
+    host.hears(&waits, State::Fetching, refused).await;
+
+    let states = || host.keeper.programs().report().states;
+    let before = states();
+    leave_one();
+    host.keeper.want(Sandboxes::default());
+    // Longer than the pause before the next try.
+    sleep(2 * PAUSES.0).await;
+    assert_eq!(states(), before);
+    assert_eq!(host.server.asked(), 3);
+    assert!(left());
+
+    host.keeper.want(list);
+    // Nothing else had time to run since then.
+    assert_eq!(states(), before);
+    host.hears(&waits, State::Ready, "").await;
+    assert_eq!(states()[..2], before[..2]);
+    assert_eq!(host.server.asked(), 4);
+    assert!(!left());
+}
+
 #[tokio::test]
 async fn a_check_that_never_ends_is_ended() {
     let folder = tempfile::tempdir().unwrap();
