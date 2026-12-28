@@ -643,7 +643,11 @@ impl Identity {
     }
 }
 
-/// Changes to who is an administrator take turns, so that the last one stays.
+/// Changes to who is an administrator take turns, so that the last one stays. So does whatever
+/// takes away a way to sign in, or a linked account that someone else may count on meanwhile.
+///
+/// This lock comes first. After it come a person's row, the sign-in provider's row, and then
+/// linked accounts and sign-ins. Leave out what a change doesn't need, but keep this order.
 pub async fn lock_administrators(change: &mut sqlx::PgConnection) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(7305)")
         .execute(change)

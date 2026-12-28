@@ -37,5 +37,9 @@ SELECT id FROM users u WHERE password_hash IS NOT NULL OR EXISTS (
     SELECT 1 FROM passkeys p JOIN installation i ON p.server_name = i.passkey_name
     WHERE p.user_id = u.id);
 
+-- Nobody can come through the provider while its client secret is missing.
 CREATE OR REPLACE VIEW able_to_sign_in AS
-SELECT id FROM able_without_provider UNION SELECT user_id FROM linked_accounts;
+SELECT id FROM able_without_provider
+UNION
+SELECT user_id FROM linked_accounts JOIN sign_in_provider p ON p.id = provider_id
+WHERE client_secret IS NOT NULL;

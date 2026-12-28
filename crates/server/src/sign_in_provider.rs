@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     audit::{Action, Entry, listed, sentences},
     hosts::Saved,
-    identity::{Identity, SignedIn},
+    identity::{Identity, SignedIn, lock_administrators},
     name::Name,
     people::Member,
     vault::{Secret, Vault},
@@ -234,6 +234,9 @@ impl SignInProvider {
     /// saw that can't sign in any more afterward.
     pub async fn remove(&self, by: &SignedIn, losing: HashSet<Uuid>) -> sqlx::Result<Removed> {
         let mut change = self.pool.begin().await?;
+        // Otherwise someone could remove their password after we look, because they still have
+        // their linked account, and then lose both.
+        lock_administrators(&mut change).await?;
         let name: Option<String> =
             sqlx::query_scalar("SELECT name FROM sign_in_provider FOR UPDATE")
                 .fetch_optional(&mut *change)
@@ -266,6 +269,8 @@ fn secret_of(provider: Uuid) -> String {
     format!("sign-in provider {provider}")
 }
 
+/// Also those who can't come through it right now, because its client secret is missing. Their
+/// linked account would work again with a new one.
 async fn only_way_for(connection: &mut PgConnection) -> sqlx::Result<Vec<Member>> {
     sqlx::query_as(
         "SELECT id, username FROM users JOIN linked_accounts ON user_id = id

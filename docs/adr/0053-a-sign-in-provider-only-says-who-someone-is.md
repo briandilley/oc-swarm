@@ -76,7 +76,8 @@ If the encryption key is lost, the secret is deleted and the links stay, so Alex
 ## Nobody is locked out
 
 A linked account is a way to sign in like the others. Whoever has one may remove their password and
-passkeys, and nobody can remove their last way.
+passkeys, and nobody can remove their last way. While the client secret is missing, a linked account
+doesn't count, because nobody can use it.
 
 **One administrator always keeps a password or a passkey that works at the server's address.** The
 provider can break, and whoever runs it could sign in as every administrator with a linked account. Then
@@ -88,6 +89,8 @@ log. An administrator who comes through the provider can still manage everyone e
 
 - A server that only has administrators with linked accounts is set up. Nobody gets to do that again.
 - A sign-in link ends everything from before, so also a linked account.
+- Removing the provider and removing a password take turns. So the page can't miss someone who gives up
+  their password at that moment.
 
 ## Consequences
 

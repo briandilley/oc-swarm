@@ -2,15 +2,20 @@
 
 mod support;
 
+use std::{cell::Cell, time::Duration};
+
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
+use sqlx::Connection;
 use support::{
+    PATIENCE, TestDatabase,
     browser::{
         Browser, PASSWORD, add, audit, choice, create_link, done, invite, person, refused, set_up,
     },
     home::id,
     provider::{CLIENT_ID, CLIENT_SECRET, Certificate, Does, Provider},
 };
+use tokio::time::{sleep, timeout};
 
 const PATH: &str = "/sign-in-provider";
 
@@ -261,8 +266,9 @@ async fn a_certificate_of_their_own_counts_for_as_long_as_it_lasts() {
 
 /// Connects a provider where everyone has an account.
 const ALL_LINKED: &str = "
-    INSERT INTO sign_in_provider (id, name, issuer, client_id, certificates, returns_to)
-        VALUES (gen_random_uuid(), 'Authentik', '', '', '{}', '');
+    INSERT INTO sign_in_provider
+            (id, name, issuer, client_id, client_secret, certificates, returns_to)
+        VALUES (gen_random_uuid(), 'Authentik', '', '', '', '{}', '');
     INSERT INTO linked_accounts (provider_id, subject, user_id)
         SELECT p.id, username, u.id FROM users u, sign_in_provider p";
 
@@ -305,6 +311,71 @@ async fn one_administrator_always_has_a_password_or_passkey() {
     let guest = add(&alex, "/people", json!({ "username": "guest" })).await;
     done(alex.patch(&guest, role(true)).await).await;
     done(alex.delete(&sam_path).await).await;
+}
+
+/// Returns once this many changes wait for others, or earlier if it is so.
+async fn until_waiting(database: &TestDatabase, changes: usize, or: impl Fn() -> bool) {
+    let waiting = "SELECT count(*)::text FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let waits = async {
+        while !or() && database.text(waiting).await != changes.to_string() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(PATIENCE, waits).await.unwrap();
+}
+
+#[tokio::test]
+async fn nobody_loses_their_only_way_in_unseen() {
+    let (database, server, alex) = set_up().await;
+    let (riley_path, riley) = invite(&server, &alex, "riley").await;
+    database.run(ALL_LINKED).await;
+    // Stops the removal after it has seen that everyone has another way in.
+    let held = "SELECT 1 FROM linked_accounts FOR UPDATE";
+    let held = database.hold(held).await;
+    let answered = Cell::new(false);
+    let give_up_password = async {
+        until_waiting(&database, 1, || false).await;
+        let answer = riley.delete("/password").await;
+        answered.set(true);
+        answer
+    };
+    let go_on = async {
+        until_waiting(&database, 1, || false).await;
+        until_waiting(&database, 2, || answered.get()).await;
+        held.close().await.unwrap();
+    };
+    let (removed, password, ()) = tokio::join!(remove(&alex, &[]), give_up_password, go_on);
+    done(removed).await;
+    let reason = refused(password, StatusCode::CONFLICT).await;
+    assert!(reason.contains("couldn't sign in here"), "{reason}");
+    assert_eq!(alex.json(&riley_path).await["active"], true);
+}
+
+#[tokio::test]
+async fn a_linked_account_is_no_way_in_without_the_client_secret() {
+    let (database, server, alex) = set_up().await;
+    let (riley_path, riley) = invite(&server, &alex, "riley").await;
+    let (sam_path, sam) = invite(&server, &alex, "sam").await;
+    database.run(ALL_LINKED).await;
+    done(sam.delete("/password").await).await;
+    // As after a new encryption key.
+    let lost = "UPDATE sign_in_provider SET client_secret = NULL";
+    database.run(lost).await;
+    let reason = refused(riley.delete("/password").await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("couldn't sign in here"), "{reason}");
+    assert_eq!(alex.json(&riley_path).await["active"], true);
+    assert_eq!(alex.json(&sam_path).await["active"], false);
+    // Sam's would work again with a new secret, and not after this.
+    let shown = alex.json(PATH).await;
+    assert_eq!(shown["provider"]["onlyWayFor"][0]["username"], "sam");
+    refused(remove(&alex, &[]).await, StatusCode::CONFLICT).await;
+
+    database
+        .run("UPDATE sign_in_provider SET client_secret = ''")
+        .await;
+    assert_eq!(alex.json(&sam_path).await["active"], true);
+    done(riley.delete("/password").await).await;
 }
 
 #[tokio::test]
