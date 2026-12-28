@@ -11,7 +11,7 @@ use swarm_protocol::{
     v1::{AskFolders, Folders, helper_reply::Body, helper_request::Body as Request},
 };
 use swarm_worker::{
-    backend::{Backend, Condition, Failure, Found},
+    backend::{Backend, Condition, Failure, Found, Spec},
     docker::Docker,
     qemu::image,
 };
@@ -382,6 +382,168 @@ async fn a_new_worker_brings_its_helper_to_a_sandbox_that_runs() {
         programs: "/.swarm".into(),
     };
     assert_eq!(answer, Some(Body::Folders(usual)));
+}
+
+/// Its container has the user number that daemons had before.
+async fn older_daemon(test: &TestDocker) -> String {
+    let sandbox = Spec {
+        machine: String::new(),
+        memory_mb: 200,
+        ..spec(IMAGE)
+    };
+    test.backend.create(&sandbox).await.unwrap();
+    let fill = "cd; mkdir -p .swarm-daemon/$(printf 'long%.0s' $(seq 50)); echo sessions > .swarm-daemon/data; \
+        chmod 600 .swarm-daemon/data; head -c 3000000 /dev/urandom > 'a size=1 ü'; ln -s 'a size=1 ü' link; \
+        printf '#!/bin/sh\\necho runs' > program; chmod 750 program; mkfifo pipe; \
+        cat link > $(echo .swarm-daemon/long*)/file";
+    assert_eq!(test.inside(&sandbox.id, fill).await, "");
+    test.backend.stop(&sandbox.id).await.unwrap();
+    sandbox.id
+}
+
+/// Everything in a daemon's home folder, but not whose it is.
+const HOME_OF_DAEMON: &str = "cd; find . | sort; readlink link; ./program; \
+    find . -type f -print0 | sort -z | xargs -0 cat | sha256sum; \
+    find . -type f -print0 | sort -z | xargs -0 stat -c '%n %a %s %Y'";
+const WHOSE: &str = "id -u; whoami; stat -c %u ~; find ~ ! -user $(id -u) | wc -l";
+const OLD: &str = "1000\nagent\n1000\n0";
+const NEW: &str = "61000\nagent\n61000\n0";
+
+/// All containers of a sandbox, by name.
+async fn containers_of(id: &str) -> String {
+    let label = format!("label=swarm.sandbox={id}");
+    let names = docker(&["ps", "-a", "--format", "{{.Names}}", "--filter", &label]).await;
+    names.trim_end().into()
+}
+
+#[tokio::test]
+async fn an_older_daemon_moves_to_the_new_user_when_it_starts() {
+    let test = TestDocker::new();
+    let id = &older_daemon(&test).await;
+    let name = format!("swarm-{id}");
+    docker(&["start", &name]).await;
+    let before = test.inside(id, HOME_OF_DAEMON).await;
+    assert_eq!(test.inside(id, WHOSE).await, OLD);
+    // While it runs, it stays where it is.
+    test.backend.start(id, PROXY).await.unwrap();
+    assert_eq!(test.inside(id, WHOSE).await, OLD);
+    test.backend.stop(id).await.unwrap();
+
+    test.backend.start(id, PROXY).await.unwrap();
+    assert_eq!(test.inside(id, WHOSE).await, NEW);
+    assert_eq!(test.inside(id, HOME_OF_DAEMON).await, before);
+    assert_eq!(containers_of(id).await, name);
+    let found = test.backend.list().await.unwrap();
+    let [found] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!((&*found.owner, &*found.machine), ("riley", ""));
+    let about =
+        "{{.Id}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.NetworkMode}}";
+    let moved = docker(&["inspect", "-f", about, &name]).await;
+    assert!(moved.ends_with(" 209715200 500000000 none\n"), "{moved}");
+    let helper = Helper::connect(&test.backend, id).await;
+    assert_eq!(helper.shell("id -u").await.0, "61000\n");
+
+    // Only once.
+    test.backend.stop(id).await.unwrap();
+    test.backend.start(id, PROXY).await.unwrap();
+    assert_eq!(docker(&["inspect", "-f", about, &name]).await, moved);
+}
+
+/// Another container of the same daemon, which a move left behind. It does nothing.
+async fn left_behind(
+    test: &TestDocker,
+    id: &str,
+    how: &[&str],
+    name: &str,
+    user: &str,
+    image: &str,
+) {
+    let labels = [
+        ("host", &*test.host),
+        ("sandbox", id),
+        ("owner", "riley"),
+        ("machine", ""),
+    ];
+    let labels = labels.map(|(name, value)| format!("--label=swarm.{name}={value}"));
+    let (name, user) = (format!("--name={name}"), format!("--user={user}:{user}"));
+    let mut all = how.to_vec();
+    all.extend(labels.iter().map(String::as_str));
+    all.extend([&*name, &*user, "--network=none", "--entrypoint=sleep"]);
+    all.extend([image, "1000"]);
+    docker(&all).await;
+}
+
+/// The worker or the whole computer can end at any moment, and then the same or another worker
+/// goes on.
+#[tokio::test]
+async fn a_move_that_was_interrupted_loses_nothing() {
+    let test = TestDocker::new();
+    let conditions = async || {
+        let found = test.backend.list().await.unwrap();
+        found.iter().map(|one| one.condition).collect::<Vec<_>>()
+    };
+    let sessions = "cat ~/.swarm-daemon/data";
+
+    // The new container doesn't have everything yet.
+    let id = &older_daemon(&test).await;
+    let (old, new) = (format!("swarm-{id}"), format!("swarm-{id}-new"));
+    left_behind(&test, id, &["create"], &new, "61000", IMAGE).await;
+    assert_eq!(conditions().await, [Condition::Stopped]);
+    test.backend.start(id, PROXY).await.unwrap();
+    assert_eq!(conditions().await, [Condition::Running]);
+    assert_eq!(test.inside(id, WHOSE).await, NEW);
+    assert_eq!(test.inside(id, sessions).await, "sessions");
+    assert_eq!(containers_of(id).await, old);
+
+    // The new one has started, and may have been used since. Only the old one still has to go.
+    let later = "echo later > ~/.swarm-daemon/data";
+    test.inside(id, later).await;
+    let image = format!("swarm-test:{id}");
+    docker(&["commit", &old, &image]).await;
+    docker(&["rm", "-f", &old]).await;
+    left_behind(&test, id, &["run", "-d"], &old, "1000", IMAGE).await;
+    docker(&["stop", "-t", "0", &old]).await;
+    // Docker only lists full seconds.
+    sleep(Duration::from_millis(1100)).await;
+    left_behind(&test, id, &["run", "-d"], &new, "61000", &image).await;
+    assert_eq!(conditions().await, [Condition::Running]);
+    test.backend.stop(id).await.unwrap();
+    assert_eq!(conditions().await, [Condition::Stopped]);
+    test.backend.start(id, PROXY).await.unwrap();
+    assert_eq!(containers_of(id).await, old);
+    assert_eq!(test.inside(id, sessions).await, "later");
+
+    // Deleting it leaves nothing.
+    left_behind(&test, id, &["create"], &new, "61000", IMAGE).await;
+    test.backend.delete(id).await.unwrap();
+    assert_eq!(containers_of(id).await, "");
+    docker(&["rmi", &image]).await;
+}
+
+#[tokio::test]
+async fn a_daemon_that_cant_move_goes_on_where_it_is() {
+    let test = TestDocker::new();
+    let id = &older_daemon(&test).await;
+    // Something else has the name.
+    let new = format!("swarm-{id}-new");
+    docker(&["create", "--name", &new, IMAGE]).await;
+    test.backend.start(id, PROXY).await.unwrap();
+    assert_eq!(test.inside(id, WHOSE).await, OLD);
+    assert_eq!(
+        test.inside(id, "cat ~/.swarm-daemon/data").await,
+        "sessions"
+    );
+    docker(&["rm", &new]).await;
+
+    test.backend.stop(id).await.unwrap();
+    test.backend.start(id, PROXY).await.unwrap();
+    assert_eq!(test.inside(id, WHOSE).await, NEW);
+    assert_eq!(
+        test.inside(id, "cat ~/.swarm-daemon/data").await,
+        "sessions"
+    );
 }
 
 #[tokio::test]

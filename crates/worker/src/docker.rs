@@ -1,12 +1,14 @@
 //! Makes sandboxes with Docker. Each one is a container without any privileges or any of
 //! the host's files. It has no network, unless its machine has the normal one.
 
+mod moves;
 mod network;
 
 pub use network::any_is_dockers;
 
 use std::{
-    collections::HashMap,
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
     io::{self, Read},
     path::PathBuf,
     sync::{self, Arc, MutexGuard, PoisonError},
@@ -27,8 +29,8 @@ use bollard::{
     query_parameters::{
         ContainerArchiveInfoOptions, CreateContainerOptions, CreateImageOptions,
         DownloadFromContainerOptions, InspectContainerOptions, InspectImageOptions,
-        ListContainersOptions, RemoveContainerOptions, StatsOptions, StopContainerOptions,
-        TopOptions, UploadToContainerOptions,
+        ListContainersOptions, RemoveContainerOptions, RenameContainerOptions, StatsOptions,
+        StopContainerOptions, TopOptions, UploadToContainerOptions,
     },
 };
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
@@ -40,8 +42,8 @@ use tokio::{
 use tokio_util::io::StreamReader;
 
 use crate::backend::{
-    About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Programs,
-    Readiness, Spec, proxy_variables,
+    About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Problems,
+    Programs, Readiness, Spec, proxy_variables,
 };
 
 const HOST: &str = "swarm.host";
@@ -53,8 +55,8 @@ const MACHINE: &str = "swarm.machine";
 const USER: u64 = 1000;
 /// Agent daemons hold logins, and the host's own user 1000 could read those of a container with the
 /// same number. People and services don't get this one. Docker with user namespaces only knows
-/// numbers below 65536. Daemons from before keep the other one. The number belongs to the container,
-/// so older and newer workers can run both.
+/// numbers below 65536. The number belongs to the container, so older and newer workers can run both.
+/// Daemons from before move when they start.
 const DAEMON: u64 = 61000;
 /// Node and what OpenCode uses of it expect that a user has a name.
 const DAEMON_USERS: &str =
@@ -87,6 +89,7 @@ pub struct Docker {
     /// The containers that have this worker's helper, by Docker's own ID. Set once it is there.
     filled: sync::Mutex<HashMap<String, Arc<OnceCell<()>>>>,
     network: Arc<network::Network>,
+    moves: Problems,
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
     stop_timeout: Duration,
@@ -103,6 +106,7 @@ impl Docker {
             programs,
             naming: sync::Mutex::default(),
             filled: sync::Mutex::default(),
+            moves: Problems::default(),
             guard: Box::new(|| {}),
             stop_timeout: STOP_TIMEOUT,
         }
@@ -194,10 +198,40 @@ impl Docker {
         }))
     }
 
-    /// Docker's own ID for a sandbox. Never one that something else made.
+    /// The containers of a sandbox, first the one that counts. The others are left from a move that
+    /// was interrupted. Never one that something else made.
+    async fn find_all(&self, id: &str) -> Result<Vec<ContainerSummary>, Failure> {
+        let mut found = self.containers(Some(format!("{SANDBOX}={id}"))).await?;
+        put_first_what_counts(&mut found);
+        Ok(found)
+    }
+
+    /// Docker's own ID for a sandbox.
     async fn find(&self, id: &str) -> Result<Option<String>, Failure> {
-        let found = self.containers(Some(format!("{SANDBOX}={id}"))).await?;
+        let found = self.find_all(id).await?;
         Ok(found.into_iter().next().and_then(|container| container.id))
+    }
+
+    /// Removes what an interrupted move left of a sandbox, and returns the container that counts.
+    async fn only(&self, id: &str) -> Result<String, Failure> {
+        let mut found = self.find_all(id).await?.into_iter();
+        let counts = found.next();
+        let counts = counts.with_context(|| format!("sandbox {id} doesn't exist"))?;
+        for left in found {
+            self.remove(&left.id.unwrap_or_default()).await?;
+        }
+        let container = counts.id.unwrap_or_default();
+        let name = format!("swarm-{id}");
+        let has = |one: &String| one.trim_start_matches('/') == name;
+        if !counts.names.unwrap_or_default().iter().any(has) {
+            // Only for people, because the labels are what counts.
+            let options = RenameContainerOptions { name };
+            let api = self.api().await?;
+            if let Err(error) = api.rename_container(&container, options).await {
+                tracing::warn!(container, %error, "can't rename a container");
+            }
+        }
+        Ok(container)
     }
 
     async fn remove(&self, container: &str) -> Result<(), Failure> {
@@ -233,12 +267,17 @@ impl Docker {
         self.set_network(container, sandbox.network).await
     }
 
-    async fn start_container(&self, container: &str, network: NetworkKind) -> Result<(), Failure> {
+    /// Returns whether it didn't run yet.
+    async fn start_container(
+        &self,
+        container: &str,
+        network: NetworkKind,
+    ) -> Result<bool, Failure> {
         let api = self.api().await?;
         let found = api.inspect_container(container, None::<InspectContainerOptions>);
         let state = found.await.map_err(explain)?.state;
         if state.and_then(|state| state.running) == Some(true) {
-            return Ok(());
+            return Ok(false);
         }
         self.name_user(container, false).await?;
         // Now, because nothing may replace its first program while that starts. Every time, so that
@@ -247,7 +286,7 @@ impl Docker {
         let _ = self.filled(container).set(());
         self.set_network(container, network).await?;
         let started = api.start_container(container, None).await;
-        started.map(drop).map_err(explain)
+        started.map(|_| true).map_err(explain)
     }
 
     async fn stop_container(&self, container: &str) -> Result<(), Failure> {
@@ -480,12 +519,18 @@ impl Backend for Docker {
     }
 
     async fn list(&self) -> Result<Vec<Found>, Failure> {
-        let containers = self.containers(None).await?;
+        let mut containers = self.containers(None).await?;
+        put_first_what_counts(&mut containers);
+        let mut known = HashSet::new();
         let describe = |container: ContainerSummary| {
             let network = network_of(&container);
             let mut labels = container.labels?;
+            let id = labels.remove(SANDBOX)?;
+            if !known.insert(id.clone()) {
+                return None;
+            }
             Some(Found {
-                id: labels.remove(SANDBOX)?,
+                id,
                 owner: labels.remove(OWNER)?,
                 machine: labels.remove(MACHINE)?,
                 condition: match container.state? {
@@ -538,8 +583,18 @@ impl Backend for Docker {
     }
 
     async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure> {
-        let container = self.existing(id).await?;
-        self.start_container(&container, network).await
+        let container = self.only(id).await?;
+        if !self.start_container(&container, network).await? {
+            return Ok(());
+        }
+        let moved = self.move_daemon(id, &container).await;
+        self.moves.note(format!("moving agent daemon {id}"), &moved);
+        if moved.is_err() {
+            // It goes on where it was, and tries again at its next start.
+            let container = self.only(id).await?;
+            self.start_container(&container, network).await?;
+        }
+        Ok(())
     }
 
     async fn resize(&self, id: &str, cpu_millis: u32, memory_mb: u32) -> Result<(), Failure> {
@@ -590,10 +645,14 @@ impl Backend for Docker {
     }
 
     async fn delete(&self, id: &str) -> Result<(), Failure> {
-        let Some(container) = self.find(id).await? else {
+        let found = self.find_all(id).await?;
+        if found.is_empty() {
             return Ok(());
-        };
-        self.remove(&container).await?;
+        }
+        // The one that counts goes last, so that no other one takes its place.
+        for container in found.into_iter().rev() {
+            self.remove(&container.id.unwrap_or_default()).await?;
+        }
         let api = self.api().await?;
         if self.containers(None).await?.iter().all(network::is_check) {
             self.network.remove(api).await;
@@ -602,9 +661,10 @@ impl Backend for Docker {
     }
 
     async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure> {
-        let found = self.containers(Some(format!("{SANDBOX}={id}"))).await?;
-        let normal = found.first().map(network_of) == Some(NetworkKind::Normal);
-        let container = self.existing(id).await?;
+        let found = self.find_all(id).await?.into_iter().next();
+        let found = found.with_context(|| format!("sandbox {id} doesn't exist"))?;
+        let normal = network_of(&found) == NetworkKind::Normal;
+        let container = found.id.unwrap_or_default();
         if normal {
             (self.guard)();
         }
@@ -649,7 +709,8 @@ impl Backend for Docker {
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
-        let containers = self.containers(None).await?;
+        let mut containers = self.containers(None).await?;
+        put_first_what_counts(&mut containers);
         let measure = async |container: ContainerSummary| {
             let (Some(sandbox), Some(id)) = (sandbox_id(&container), &container.id) else {
                 return Ok(None);
@@ -667,7 +728,8 @@ impl Backend for Docker {
             Ok(Some((sandbox, activity)))
         };
         let all: Result<Vec<_>, Failure> = try_join_all(containers.into_iter().map(measure)).await;
-        Ok(all?.into_iter().flatten().collect())
+        // The last one stays.
+        Ok(all?.into_iter().flatten().rev().collect())
     }
 
     async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
@@ -676,7 +738,11 @@ impl Backend for Docker {
             let bytes = container.size_rw.unwrap_or_default();
             Some((sandbox_id(&container)?, bytes.unsigned_abs()))
         };
-        Ok(containers.into_iter().filter_map(size).collect())
+        let mut all = HashMap::new();
+        for (sandbox, bytes) in containers.into_iter().filter_map(size) {
+            *all.entry(sandbox).or_default() += bytes;
+        }
+        Ok(all)
     }
 }
 
@@ -718,6 +784,15 @@ fn body(host: &str, sandbox: &Spec) -> ContainerCreateBody {
         host_config: Some(confined(sandbox.cpu_millis, sandbox.memory_mb)),
         ..Default::default()
     }
+}
+
+/// Usually there is only one container of each sandbox. Only a move makes another, which counts once
+/// it was started, because it has all files by then.
+fn put_first_what_counts(containers: &mut [ContainerSummary]) {
+    containers.sort_by_key(|container| {
+        let never_ran = container.state == Some(State::CREATED);
+        (never_ran, Reverse(container.created))
+    });
 }
 
 /// What a container can use now. Any network but Docker's empty one counts, whoever connected

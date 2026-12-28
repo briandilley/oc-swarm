@@ -22,8 +22,10 @@ use, and it can ask the worker to run commands in sandboxes of the same person.
 - Project code never runs beside the daemon's memory, which holds the keys.
 - A daemon's container has a user number that nobody on the host has, 61000. Sandboxes have 1000,
   which images expect, but so does the first person on many Linux computers. A program of theirs
-  could read a container with that number without root. Daemons from before keep 1000, because
-  Docker can't change it. They need a new container with a copy of their files.
+  could read a container with that number without root. Docker can't change it, so a daemon from
+  before moves when it starts: it gets a new container with a copy of its home folder. The old one
+  only goes once the copy is saved on the disk and the new one has started. Until then the old one
+  counts, also for older workers. If a move fails, the daemon goes on in the old one.
 - Each active person needs memory for a daemon, about 500 MB in a first test. The
   worker stops it when idle and counts it toward the host's limits.
 - The daemon ships as one JavaScript file that the worker copies into a standard Node
