@@ -66,6 +66,9 @@ const OTHER_LIMITS = /per (?:second|minute|hour|day)|please wait|rate[ -]?limit|
 /** When nothing is left that OpenCode could leave out. It has the same type as other failures. */
 const CANT_SHORTEN = "The compaction request cannot be reduced further"
 
+/** OpenCode only names the ID of the plan or connection, which means nothing to people. */
+const GONE = "Model unavailable: "
+
 export type Problem = { type: string; message: string }
 
 /** Whether OpenCode or the service says that the conversation is too long, and nothing else. */
@@ -94,6 +97,11 @@ function inPlainWords(problem: Problem, unsummed: Problem | undefined) {
     return (
       "OpenCode has to sum up this conversation before it can go on with this model, and that failed. " +
       `Send your prompt again, or choose another model. It said: ${message}`
+    )
+  if (message.startsWith(GONE))
+    return (
+      "This model isn't available on this machine. Its plan may be signed out, or its AI connection removed. " +
+      "Sign in again or choose another model, then send your prompt again."
     )
   return message
 }

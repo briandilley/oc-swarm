@@ -21,7 +21,7 @@ import type { Session } from "@opencode/sdk/effect"
 import { Effect, Option, Schedule, Stream } from "effect"
 
 import { checkConnection } from "./chosen"
-import { contextOf, PROVIDER } from "./claude-context"
+import { contextOf, PROVIDER, whileSignedIn } from "./claude-context"
 import { Folder } from "./claude-files"
 import { isInstalled, PROGRAM } from "./claude-programs"
 import { name } from "./connections"
@@ -49,7 +49,7 @@ export type Plan = {
   problem: string | null
 }
 
-type Attached = { sessions: ClaudeSessions.Interface; status: ClaudeStatus.Interface }
+type Attached = { sessions: ClaudeSessions.Interface; status: ClaudeStatus.Interface; reload: () => Promise<void> }
 /** Its types come with Anthropic's package, which isn't here. */
 type Known = { value: string; displayName: string }
 type Message = Parameters<ClaudeSessions.Request["emit"]>[0]
@@ -88,6 +88,9 @@ const explain = (error: Error) => {
   return error
 }
 
+/** Whether a login of a plan is there, and not of an account that pays for each use. */
+const hasPlan = ({ account }: ClaudeProbe.Result) => ClaudeProbe.isLoggedIn(account) && !account.apiKeySource
+
 export class Claude {
   private allowed = false
   private installed = false
@@ -97,6 +100,11 @@ export class Claude {
   private seen: string | undefined
   /** Whether a login was there then. */
   private hasLogin = false
+  /**
+   * Whether OpenCode offers its models. Unlike `isSignedIn`, this stays while Claude Code doesn't
+   * answer or Anthropic refuses the login, so that agents at work hear of that in our words.
+   */
+  private offered = false
   /** What the files looked like when Anthropic refused the login. */
   private refused: string | undefined
   private problem: string | null = null
@@ -159,6 +167,7 @@ export class Claude {
     this.seen = undefined
     this.problem = null
     this.told = ""
+    void this.offer(false)
     this.ending ??= this.endNow().finally(() => (this.ending = undefined))
   }
 
@@ -178,8 +187,14 @@ export class Claude {
 
   private isSignedIn = () => {
     if (!this.probe || this.refused === this.seen) return false
-    const { account } = this.probe
-    return ClaudeProbe.isLoggedIn(account) && !account.apiKeySource
+    return hasPlan(this.probe)
+  }
+
+  private offer = async (offered: boolean) => {
+    if (this.offered === offered) return
+    this.offered = offered
+    const all = [...this.attached].map(({ reload }) => reload())
+    await Promise.all(all).catch((error) => this.say(`OpenCode can't load the models of a Claude plan again: ${error}`))
   }
 
   private plan = (): Plan => {
@@ -243,6 +258,9 @@ export class Claude {
       this.retryAt = Date.now() + RETRY_AFTER
       return
     }
+    // Before any prompt that waits for this plan can start.
+    await this.offer(hasPlan(result.success))
+    if (!this.allowed) return
     this.problem = null
     this.probe = result.success
     this.seen = seen
@@ -274,6 +292,7 @@ export class Claude {
     this.seen = undefined
     this.refused = undefined
     this.limitedUntil = null
+    await this.offer(false)
     await this.ending
     await this.closeSessions()
     if (await isInstalled()) {
@@ -315,7 +334,8 @@ export class Claude {
   /** What OpenCode's parts and this save, only for this plan. */
   private storage = async () => this.own(await this.anyContext).storage
 
-  private own = (context: Context) => (this.id === undefined ? context : contextOf(context, this.id, this.provider))
+  private own = (context: Context) =>
+    whileSignedIn(this.id === undefined ? context : contextOf(context, this.id, this.provider), () => this.offered)
 
   private records = async (storage: Context["storage"]) => {
     const keys: string[] = []
@@ -427,7 +447,9 @@ export class Claude {
       }
       const { directory } = context.location
       const sessions = yield* this.registry.attach({ io, status, storage: context.storage, directory })
-      const attached = { sessions, status }
+      // As OpenCode, so that its news of this go into its own log.
+      const run = Effect.runPromiseWith(yield* Effect.context<never>())
+      const attached = { sessions, status, reload: () => run(context.provider.reload()) }
       yield* Effect.acquireRelease(
         Effect.sync(() => this.attached.add(attached)),
         () => Effect.sync(() => this.attached.delete(attached)),

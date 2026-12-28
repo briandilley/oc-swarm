@@ -17,6 +17,8 @@ import { getPackage } from "./anthropic.mjs"
 
 const HOME_PLAN = "11111111-1111-4111-8111-111111111111"
 const WORK_PLAN = "22222222-2222-4222-8222-222222222222"
+/** Nobody is signed in to these, except in the tests about that. */
+const [THIRD_PLAN, FOURTH_PLAN] = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"]
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 const built = here("../node_modules/.swarm-claude-tests/")
 const home = realpathSync(mkdtempSync(join(tmpdir(), "claude-plans-")))
@@ -32,8 +34,13 @@ let opencode
 /** What the server heard last, by plan. The one without an ID is "first". */
 const plans = new Map()
 const { promise: context, resolve } = Promise.withResolvers()
+/** Those of each sandbox. */
+const contexts = new Map()
 /** Has the context that OpenCode gives to plugins, for a second daemon with the same files. */
-const borrow = { id: "swarm-claude-context", effect: (context) => swarm.Effect.sync(() => resolve(context)) }
+const borrow = {
+  id: "swarm-claude-context",
+  effect: (context) => swarm.Effect.sync(() => (contexts.set(context.location.workspaceID, context), resolve(context))),
+}
 const run = (effect) => swarm.Effect.runPromise(effect)
 
 // OpenCode runs in here, so this ends whatever it sends before anything leaves this computer.
@@ -57,6 +64,7 @@ const ENTRY = `
   export { ClaudePlans } from "./src/claude-plans"
   export { onlyChosen, subagents } from "./src/chosen"
   export { Connections, model } from "./src/connections"
+  export { toEntry } from "./src/entries"
   export { SharedModels } from "./src/shared-models"
   export { Usage } from "./src/usage"`
 
@@ -155,9 +163,9 @@ async function signIn(plan, person) {
 
 const modelOf = (plan, id = "opus") => (plan ? swarm.model(plan, id) : swarm.Model.Ref.make({ providerID: "claude-agent", id }))
 
-async function start(plan, more = {}) {
+async function start(plan, more = {}, sandbox = "wrk_one") {
   const workspaceID = await run(
-    opencode.workspace.attach({ id: swarm.Workspace.ID.make("wrk_one"), provider: "sandbox", binding: {} }),
+    opencode.workspace.attach({ id: swarm.Workspace.ID.make(sandbox), provider: "sandbox", binding: {} }),
   )
   return run(opencode.sessions.create({ location: { directory: project, workspaceID }, model: { ...modelOf(plan), ...more } }))
 }
@@ -178,14 +186,24 @@ async function ask(session, text) {
   const of = (type) => since.filter((event) => event.type === type).map(({ data }) => data)
   return {
     said: of("session.text.ended").map(({ text }) => text).join("\n"),
-    problem: of("session.execution.failed")[0]?.error.message,
+    problem: since.filter(({ type }) => type === "session.execution.failed").map((event) => swarm.toEntry(event, (text) => text).problem)[0],
   }
 }
 
-const copies = (plan) =>
-  readdirSync(join(folderOf(plan), "config"), { recursive: true })
-    .filter((path) => path.endsWith(".jsonl"))
-    .map((path) => readFileSync(join(folderOf(plan), "config", path), "utf8"))
+const UNAVAILABLE = /This model isn't available on this machine\. Its plan may be signed out/
+
+/** The models of a plan that OpenCode offers in the sandbox of a session that had a prompt. */
+async function offered(plan, { location }) {
+  const { data } = await run(contexts.get(location.workspaceID).model.list())
+  return data.filter(({ providerID }) => providerID === modelOf(plan).providerID).map(({ id }) => id).sort()
+}
+
+function copies(plan) {
+  const folder = join(folderOf(plan), "config")
+  if (!existsSync(folder)) return []
+  const files = readdirSync(folder, { recursive: true }).filter((path) => path.endsWith(".jsonl"))
+  return files.map((path) => readFileSync(join(folder, path), "utf8"))
+}
 
 test("each session works with the login of its plan, also at the same time", async () => {
   const people = [[undefined, "alex"], [HOME_PLAN, "home"], [WORK_PLAN, "work"]]
@@ -291,6 +309,64 @@ test("only IDs of plans become folders", () => {
   for (const id of ["", "..", `${HOME_PLAN}/..`, `../${HOME_PLAN}`, "claude"]) assert.throws(() => new swarm.Folder(id), /no ID/)
 })
 
+test("OpenCode offers a plan once someone signs in to it later, in every sandbox", async () => {
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN, THIRD_PLAN])
+  // One sandbox is open already, and one opens before the sign-in.
+  const sessions = [await start(THIRD_PLAN), await start(THIRD_PLAN, {}, "wrk_two")]
+  for (const session of sessions) {
+    assert.match((await ask(session, "Too early")).problem, UNAVAILABLE)
+    assert.deepEqual(await offered(THIRD_PLAN, session), [])
+    assert.deepEqual(await offered(HOME_PLAN, session), ["opus", "sonnet"])
+  }
+  await signIn(THIRD_PLAN, "third")
+  for (const session of [...sessions, await start(THIRD_PLAN, {}, "wrk_three")]) {
+    assert.match((await ask(session, "claude: WHO")).said, /^third heard/)
+    assert.deepEqual(await offered(THIRD_PLAN, session), ["opus", "sonnet"])
+  }
+})
+
+test("OpenCode stops offering a plan when it is signed out, and offers it again after the next login", async () => {
+  const session = await start(THIRD_PLAN)
+  // Someone does it by hand, so the server hasn't said anything.
+  rmSync(join(folderOf(THIRD_PLAN), "config", ".credentials.json"))
+  await until(() => heard(THIRD_PLAN).signedIn === false, "Claude Code to notice")
+  await until(async () => !(await offered(THIRD_PLAN, session)).length, "OpenCode to hear of it")
+  assert.match((await ask(session, "Nobody is here")).problem, UNAVAILABLE)
+  assert.match((await ask(await start(THIRD_PLAN, {}, "wrk_four"), "Nobody is here")).problem, UNAVAILABLE)
+  assert.match((await ask(await start(HOME_PLAN), "claude: WHO")).said, /^home heard/)
+  await signIn(THIRD_PLAN, "someone else")
+  assert.match((await ask(session, "claude: WHO")).said, /^someone else heard/)
+
+  // And as the server does it.
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN])
+  await until(() => claude.signOut(THIRD_PLAN), "the sign-out")
+  assert.deepEqual(await offered(THIRD_PLAN, session), [])
+  assert.match((await ask(session, "Nobody is here")).problem, UNAVAILABLE)
+  assert.ok(!existsSync(folderOf(THIRD_PLAN)))
+})
+
+test("a plan without a login never uses the login of another", async () => {
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN, THIRD_PLAN, FOURTH_PLAN])
+  await signIn(THIRD_PLAN, "third")
+  const [one, two] = [await start(THIRD_PLAN), await start(FOURTH_PLAN)]
+  const secret = "Only for the fourth plan"
+  const [{ said }, { problem }] = await Promise.all([ask(one, "claude: WHO"), ask(two, secret)])
+  assert.match(said, /^third heard/)
+  assert.match(problem, UNAVAILABLE)
+  assert.deepEqual([await offered(THIRD_PLAN, one), await offered(FOURTH_PLAN, one)], [["opus", "sonnet"], []])
+  // The other way round as well.
+  await signIn(FOURTH_PLAN, "fourth")
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN, FOURTH_PLAN])
+  await until(() => claude.signOut(THIRD_PLAN), "the sign-out")
+  assert.match((await ask(two, "claude: WHO")).said, /^fourth heard/)
+  assert.match((await ask(one, "Only for the third plan")).problem, UNAVAILABLE)
+  const everyone = () => [undefined, HOME_PLAN, WORK_PLAN, THIRD_PLAN].flatMap(copies)
+  assert.ok(!everyone().some((copy) => copy.includes(secret)))
+  assert.ok(![...everyone(), ...copies(FOURTH_PLAN)].some((copy) => copy.includes("Only for the third plan")))
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN])
+  await until(() => claude.signOut(FOURTH_PLAN), "the last sign-out")
+})
+
 test("signing out of one plan ends nothing of the others", async () => {
   const [busy, done, idle] = [await start(HOME_PLAN), await start(HOME_PLAN), await start(WORK_PLAN)]
   for (const session of [done, idle]) await ask(session, "Hello")
@@ -302,7 +378,7 @@ test("signing out of one plan ends nothing of the others", async () => {
   await until(() => claude.signOut(WORK_PLAN), "the sign-out")
   assert.ok(!existsSync(folderOf(WORK_PLAN)))
   assert.ok(!claude.has(WORK_PLAN))
-  assert.match((await ask(idle, "More")).problem, /Claude Code isn't ready on this machine/)
+  assert.match((await ask(idle, "More")).problem, UNAVAILABLE)
   writeFileSync(file, "")
   assert.equal((await working).said, "It is there")
   assert.deepEqual(await claude.saved(), { claude: true, claudePlans: [HOME_PLAN] })

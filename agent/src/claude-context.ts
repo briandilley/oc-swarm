@@ -110,3 +110,37 @@ export function contextOf(context: Context, id: string, provider: string): Conte
     },
   }
 }
+
+/** The login of a plan, in the words that OpenCode has for one that it doesn't keep itself. */
+const LOGIN = { type: "env", name: "CLAUDE_CONFIG_DIR" } as const
+
+/**
+ * Has OpenCode offer the models of a plan only while someone is signed in to it. Claude Code keeps the
+ * login, so OpenCode's own list of sign-ins never has it, and later versions look there. After each
+ * change, the provider has to be loaded again.
+ */
+export function whileSignedIn(context: Context, isSignedIn: () => boolean): Context {
+  const { integration, provider } = context
+  const { connection } = integration
+  return {
+    ...context,
+    integration: {
+      ...integration,
+      connection: {
+        ...connection,
+        active: (id) => (id === PROVIDER ? Effect.sync(() => (isSignedIn() ? LOGIN : undefined)) : connection.active(id)),
+      },
+    },
+    provider: {
+      ...provider,
+      transform: (change) =>
+        provider.transform((editor) =>
+          change({
+            ...editor,
+            // OpenCode would look for this sign-in in its own list, and hide the models.
+            add: ({ sourceConnection: _, ...rest }) => editor.add({ ...rest, models: isSignedIn() ? rest.models : [] }),
+          }),
+        ),
+    },
+  }
+}

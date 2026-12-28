@@ -70,6 +70,10 @@ the real OpenCode and Anthropic's real package, and notice each of these:
 - **All hooks have to exist before the first plan.** A plan can arrive while a sandbox is open. If
   its hooks came only then, OpenCode's own would be first, and try to install a package for a
   provider that it doesn't know.
+- **It has to hear whether someone is signed in to a plan,** and again after each change. Versions after
+  2.6.7 only offer the models of a login that they know, and Claude Code keeps ours. So the daemon says
+  it for each plan, and nobody can choose a model of a plan that is signed out. While Claude Code
+  doesn't answer, or Anthropic refuses a login, this stays as it was, so that agents at work hear the reason.
 - **Copies are made in a thread,** because Anthropic's package only finds the folder through
   the environment, which is the same for a whole process.
 
