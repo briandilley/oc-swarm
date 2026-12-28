@@ -107,7 +107,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
                 kind: PROXY.into(),
                 ..Default::default()
             }),
-            limits: None,
+            ..Default::default()
         }],
         ..Default::default()
     });

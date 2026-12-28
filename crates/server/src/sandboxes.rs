@@ -1,7 +1,7 @@
 //! The sandboxes people have on each machine. The database says what should
 //! exist. Each connected worker gets that list, makes it so and reports back.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ use crate::{
         lock_host, lock_host_of_machine,
     },
     identity::SignedIn,
-    limits::{Capacity, Limits},
+    limits::{Capacity, Exceptions, Limits, of_machine},
     name::Name,
     people::lock_owner,
     sessions::AGENT,
@@ -644,6 +644,10 @@ impl Sandboxes {
             .bind(host)
             .fetch_all(&self.pool)
             .await?;
+        let owners: BTreeSet<_> = rows
+            .iter()
+            .map(|row| (row.machine_id, row.owner_id))
+            .collect();
         let mut authors = git::authors_on(&self.pool, host).await?;
         let waiting = waiting_for_update(&self.pool, host).await?;
         let describe = |row: Row| v1::Sandbox {
@@ -674,10 +678,19 @@ impl Sandboxes {
             .bind(host)
             .fetch_optional(&self.pool)
             .await?;
+        let exceptions = Exceptions::on(&self.pool, &[host]).await?;
         let machine = |machine: Machine| v1::Machine {
             id: machine.id.to_string(),
+            limits: Some(of_machine(&machine)),
+            shares: owners
+                .iter()
+                .filter(|(on, _)| *on == machine.id)
+                .map(|(_, owner)| v1::Share {
+                    owner_id: owner.to_string(),
+                    limits: Some(exceptions.share(&machine, *owner).into()),
+                })
+                .collect(),
             network: Some(machine.network.into()),
-            limits: Some(machine.limits.into()),
         };
         let kept: Vec<Uuid> = self.hosts.kept(host).iter().map(|kept| kept.id).collect();
         let removed_ids =

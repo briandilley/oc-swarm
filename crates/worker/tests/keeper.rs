@@ -50,7 +50,7 @@ fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
                 kind: PROXY.into(),
                 ..Default::default()
             }),
-            limits: None,
+            ..Default::default()
         }],
         ..Default::default()
     }

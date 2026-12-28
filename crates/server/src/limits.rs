@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgExecutor};
 use swarm_protocol::{
     capacity::{Need, Taken, Whose},
     v1,
@@ -145,6 +145,42 @@ impl From<Share> for v1::Limits {
     }
 }
 
+/// What all sandboxes on a machine may take together.
+pub fn of_machine(machine: &Machine) -> v1::Limits {
+    v1::Limits {
+        sandboxes: machine.shares.max_sandboxes.map(i32::unsigned_abs),
+        ..machine.limits.into()
+    }
+}
+
+/// People whose share of a machine isn't the usual one. The machine comes first.
+pub struct Exceptions(HashMap<(Uuid, Uuid), Share>);
+
+impl Exceptions {
+    pub async fn on(from: impl PgExecutor<'_>, hosts: &[Uuid]) -> sqlx::Result<Self> {
+        let all: Vec<(Uuid, Uuid, i32, i32)> = sqlx::query_as(
+            "SELECT machine_id, user_id, sandboxes, running
+             FROM machine_exceptions JOIN machines m ON m.id = machine_id
+             WHERE host_id = ANY($1)",
+        )
+        .bind(hosts)
+        .fetch_all(from)
+        .await?;
+        let all = all
+            .into_iter()
+            .map(|(machine, person, sandboxes, running)| {
+                ((machine, person), Share { sandboxes, running })
+            });
+        Ok(Self(all.collect()))
+    }
+
+    /// What a person may have on a machine.
+    pub fn share(&self, machine: &Machine, person: Uuid) -> Share {
+        let own = self.0.get(&(machine.id, person)).copied();
+        own.unwrap_or_else(|| machine.shares.person())
+    }
+}
+
 /// What sandboxes take, for administrators.
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,7 +199,7 @@ pub struct Capacity {
     machines: HashMap<Uuid, Taken>,
     /// What each person has on a machine. The machine comes first.
     people: HashMap<(Uuid, Uuid), Taken>,
-    exceptions: HashMap<(Uuid, Uuid), Share>,
+    exceptions: Exceptions,
 }
 
 #[derive(Default)]
@@ -221,30 +257,14 @@ impl Capacity {
         .bind(hosts)
         .fetch_all(&mut *change)
         .await?;
-        #[derive(sqlx::FromRow)]
-        struct Exception {
-            machine_id: Uuid,
-            user_id: Uuid,
-            #[sqlx(flatten)]
-            share: Share,
-        }
-        let exceptions: Vec<Exception> = sqlx::query_as(
-            "SELECT e.* FROM machine_exceptions e JOIN machines m ON m.id = machine_id
-             WHERE host_id = ANY($1)",
-        )
-        .bind(hosts)
-        .fetch_all(change)
-        .await?;
+        let exceptions = Exceptions::on(change, hosts).await?;
 
         let mut reported = HashMap::new();
         let mut all = Self {
             hosts: HashMap::new(),
             machines: HashMap::new(),
             people: HashMap::new(),
-            exceptions: exceptions
-                .into_iter()
-                .map(|one| ((one.machine_id, one.user_id), one.share))
-                .collect(),
+            exceptions,
         };
         for HostRow { id, limits } in limits {
             let from_host = connected.reported(id);
@@ -334,19 +354,17 @@ impl Capacity {
         machine: &Machine,
         person: Uuid,
     ) -> impl Iterator<Item = (Whose, v1::Limits, Taken)> {
-        let key = (machine.id, person);
-        let share = self.exceptions.get(&key).copied();
-        let share = share.unwrap_or_else(|| machine.shares.person());
-        let theirs = self.people.get(&key).copied().unwrap_or_default();
-        let limits = v1::Limits {
-            sandboxes: machine.shares.max_sandboxes.map(i32::unsigned_abs),
-            ..machine.limits.into()
-        };
+        let share = self.exceptions.share(machine, person);
+        let theirs = self.people.get(&(machine.id, person)).copied();
         let host = self.hosts.get(&machine.host_id);
         let host = host.map(|host| (Whose::Host, host.limits, host.taken));
         [
-            (Whose::Person, share.into(), theirs),
-            (Whose::Machine, limits, self.on_machine(machine.id)),
+            (Whose::Person, share.into(), theirs.unwrap_or_default()),
+            (
+                Whose::Machine,
+                of_machine(machine),
+                self.on_machine(machine.id),
+            ),
         ]
         .into_iter()
         .chain(host)

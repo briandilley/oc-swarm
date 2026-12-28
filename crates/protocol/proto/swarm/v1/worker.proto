@@ -172,6 +172,15 @@ message Machine {
   string id = 1;
   Network network = 2;
   Limits limits = 3;
+  // Of everyone who has a sandbox there.
+  repeated Share shares = 4;
+}
+
+// What one person's sandboxes on a machine may take together. The machine's own limits
+// apply as well.
+message Share {
+  string owner_id = 1;
+  Limits limits = 2;
 }
 
 // What sandboxes may take together. Missing means no limit. Running sandboxes count

@@ -906,6 +906,49 @@ async fn each_person_has_a_share_of_a_machine() {
     );
 }
 
+#[tokio::test]
+async fn the_worker_keeps_everyone_to_their_share() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let me = person(&home.alex, "alex").await;
+    set_access(&home.alex, &home.settings, &me, true).await;
+    let list = format!("{}/sandboxes", home.machine);
+    let first = home.create("First").await;
+    let second = home.create("Second").await;
+    for sandbox in [&first, &second] {
+        home.wait_until(sandbox, "running").await;
+    }
+    done(home.riley.patch(&first, json!({ "running": false })).await).await;
+    home.wait_until(&first, "stopped").await;
+    let start = json!({ "shares": shares(2, 1) });
+    done(home.alex.patch(&home.settings, start).await).await;
+
+    // As if the server had made a mistake.
+    let wrong = "UPDATE sandboxes SET wanted = 'running', reported = NULL;
+         INSERT INTO sandboxes (id, machine_id, owner_id, name, backend, image, cpu_millis, memory_mb)
+         SELECT '00000000-0000-4000-8000-000000000003', machine_id, owner_id, 'Third', backend,
+             image, cpu_millis, memory_mb FROM sandboxes LIMIT 1";
+    home.database.run(wrong).await;
+    let third = "/sandboxes/00000000-0000-4000-8000-000000000003";
+    for (sandbox, limit) in [
+        (first.as_str(), "your running sandbox limit"),
+        (third, "your sandbox limit"),
+    ] {
+        let failed = home.wait_until(sandbox, "failed").await;
+        let problem = failed["problem"].as_str().unwrap();
+        assert!(problem.contains(limit), "{problem}");
+        assert!(!home.is_running(sandbox).await);
+    }
+    assert!(!home.exists(third).await);
+    home.wait_until(&second, "running").await;
+
+    // Alex has a share of their own.
+    let added = done(home.alex.post(&list, json!({ "name": "Tests" })).await).await;
+    let added = format!("/sandboxes/{}", added["id"].as_str().unwrap());
+    let runs = |sandbox: &Value| sandbox["state"] == "running";
+    home.alex.wait_for(&added, runs).await;
+}
+
 /// Undoes the migration that added shares, for a server that wasn't updated yet.
 const BEFORE_SHARES: &str = "
     DROP TABLE machine_exceptions;

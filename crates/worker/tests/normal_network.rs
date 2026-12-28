@@ -342,7 +342,7 @@ fn list(wanted: Wanted, network: NetworkKind, all: &[(&Spec, Option<Agent>)]) ->
                 kind: network.into(),
                 ..Default::default()
             }),
-            limits: None,
+            ..Default::default()
         }],
         ..Default::default()
     }

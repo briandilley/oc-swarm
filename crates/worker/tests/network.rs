@@ -89,7 +89,7 @@ impl Home {
             machines: vec![Machine {
                 id: self.sandbox.machine.clone(),
                 network: Some(policy),
-                limits: None,
+                ..Default::default()
             }],
             ..Default::default()
         });

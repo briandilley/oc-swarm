@@ -32,6 +32,9 @@ are. Reserving them would leave most of a host unused, because people rarely all
 - An exception belongs to a person and a machine, not to how they got access. It stays when
   they lose access or change groups.
 - The server decides while it holds the row of the host in the database, so two requests can't
-  both take the last slot.
+  both take the last slot. It tells the worker everyone's share, and the worker checks again
+  before it makes or starts a sandbox, in case the server is wrong about what is there.
+- The worker counts what is on the host. So a sandbox that never ran can't start after the
+  number of slots went below what its owner has. One that has run always can.
 - An update gives an exception to everyone who has more than one sandbox on a machine, so that
   they can still run all of them.

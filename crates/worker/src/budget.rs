@@ -1,5 +1,5 @@
-//! Keeps sandboxes within the limits of their machine and of this host. The server
-//! checks these too, but it can be wrong about what runs here.
+//! Keeps sandboxes within their owner's share and the limits of their machine and this host.
+//! The server checks these too, but it can be wrong about what runs here.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +13,8 @@ use crate::{backend::Condition, meter::Meter};
 pub struct Budget {
     host: Share,
     machines: HashMap<String, Share>,
+    /// Of each person on a machine, which comes first.
+    people: HashMap<(String, String), Share>,
 }
 
 #[derive(Default)]
@@ -47,8 +49,14 @@ impl Budget {
             ..Default::default()
         };
         let machines = list.machines.iter();
+        let people = machines.clone().flat_map(|machine| {
+            let of = |owner: &str| (machine.id.clone(), owner.to_owned());
+            let shares = machine.shares.iter();
+            shares.map(move |one| (of(&one.owner_id), share(one.limits)))
+        });
         let mut budget = Self {
             host: share(list.limits),
+            people: people.collect(),
             machines: machines
                 .map(|machine| (machine.id.clone(), share(machine.limits)))
                 .collect(),
@@ -60,7 +68,14 @@ impl Budget {
             let runs = runs || is_busy(id);
             let stays = runs && sandbox.wanted() == Wanted::Running;
             let storage = condition.map(|_| meter.disk_bytes(id));
-            for share in budget.shares(&sandbox.machine_id) {
+            // Whoever deletes one can use its slot at once, or one that can't be deleted would
+            // hold up the next. One that was never finished is made again.
+            let exists = is_busy(id) || condition.is_some_and(|one| *one != Condition::Incomplete);
+            let has_slot = exists && sandbox.agent.is_none() && sandbox.wanted() != Wanted::Deleted;
+            for share in budget.shares(sandbox) {
+                for taken in [&mut share.taken, &mut share.staying] {
+                    taken.sandboxes += u64::from(has_slot);
+                }
                 if runs {
                     share.taken.add(&need(sandbox, false));
                 }
@@ -91,20 +106,28 @@ impl Budget {
         budget
     }
 
-    fn shares(&mut self, machine: &str) -> impl Iterator<Item = &mut Share> {
-        self.machines
-            .get_mut(machine)
-            .into_iter()
-            .chain([&mut self.host])
+    /// All that a sandbox has to fit in.
+    fn shares(&mut self, sandbox: &Sandbox) -> impl Iterator<Item = &mut Share> {
+        let person = self.people.get_mut(&owner(sandbox));
+        let machine = self.machines.get_mut(&sandbox.machine_id);
+        person.into_iter().chain(machine).chain([&mut self.host])
     }
 
     /// Takes a place for a sandbox that is about to start.
     pub fn take(&mut self, sandbox: &Sandbox, new: bool) -> Place {
         let need = need(sandbox, new);
+        let person = self.people.get(&owner(sandbox));
         let machine = self.machines.get(&sandbox.machine_id);
-        let shares = machine.map(|share| (share, Whose::Machine)).into_iter();
+        let shares = [
+            (person, Whose::Person),
+            (machine, Whose::Machine),
+            (Some(&self.host), Whose::Host),
+        ];
         let mut wait = false;
-        for (share, whose) in shares.chain([(&self.host, Whose::Host)]) {
+        for (share, whose) in shares {
+            let Some(share) = share else {
+                continue;
+            };
             if let Some(reached) = share.reached(&share.staying, &need) {
                 return Place::Refused(reached.explain(whose));
             }
@@ -114,7 +137,7 @@ impl Budget {
         if wait {
             return Place::Wait;
         }
-        for share in self.shares(&sandbox.machine_id) {
+        for share in self.shares(sandbox) {
             share.taken.add(&need);
             share.staying.add(&need);
         }
@@ -126,6 +149,10 @@ impl Share {
     fn reached(&self, taken: &Taken, need: &Need) -> Option<Reached> {
         self.limits.reached(taken, need)
     }
+}
+
+fn owner(sandbox: &Sandbox) -> (String, String) {
+    (sandbox.machine_id.clone(), sandbox.owner_id.clone())
 }
 
 fn need(sandbox: &Sandbox, new: bool) -> Need {
@@ -160,7 +187,7 @@ mod tests {
         let machines = vec![Machine {
             id: "linux".into(),
             limits,
-            network: None,
+            ..Default::default()
         }];
         let new = sandbox("new", Wanted::Running);
         let place = |other: Option<Wanted>, busy: bool| {
@@ -186,5 +213,78 @@ mod tests {
         // One that the server doesn't know.
         assert!(matches!(place(None, false), Place::Wait));
         assert!(matches!(place(None, true), Place::Taken));
+    }
+
+    #[test]
+    fn keeps_each_person_to_their_share() {
+        let sandbox = |id: &str, owner: &str, wanted: Wanted| Sandbox {
+            id: id.into(),
+            owner_id: owner.into(),
+            machine_id: "linux".into(),
+            wanted: wanted.into(),
+            ..Default::default()
+        };
+        let share = |owner: &str| swarm_protocol::v1::Share {
+            owner_id: owner.into(),
+            limits: Some(Limits {
+                sandboxes: Some(2),
+                running: Some(1),
+                ..Default::default()
+            }),
+        };
+        // What Riley has, and whether a sandbox that is there may start and a new one be made.
+        let place = |has: [(Wanted, Condition); 2], owner: &str, new: bool| {
+            let has: Vec<_> = ["one", "two"].into_iter().zip(has).collect();
+            let next = sandbox("next", owner, Wanted::Running);
+            let known = has.iter();
+            let known = known.map(|(id, (wanted, _))| sandbox(id, "riley", *wanted));
+            let list = Sandboxes {
+                sandboxes: known.chain([next.clone()]).collect(),
+                machines: vec![Machine {
+                    id: "linux".into(),
+                    shares: vec![share("alex"), share("riley")],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let found = has.iter().map(|(id, (_, condition))| (*id, *condition));
+            let found = found.collect();
+            Budget::new(&list, &found, |_| false, &Meter::default()).take(&next, new)
+        };
+        let stopped = (Wanted::Stopped, Condition::Stopped);
+        let running = (Wanted::Running, Condition::Running);
+        let refused = |place: Place, reason: &str| match place {
+            Place::Refused(why) => assert!(why.contains(reason), "{why}"),
+            _ => panic!("it fits"),
+        };
+        refused(
+            place([stopped, stopped], "riley", true),
+            "your sandbox limit",
+        );
+        refused(
+            place([stopped, running], "riley", false),
+            "your running sandbox limit",
+        );
+        let stops = (Wanted::Stopped, Condition::Running);
+        assert!(matches!(
+            place([stopped, stops], "riley", false),
+            Place::Wait
+        ));
+        for free in [
+            place([stopped, stopped], "riley", false),
+            place([running, running], "alex", true),
+            place(
+                [stopped, (Wanted::Deleted, Condition::Stopped)],
+                "riley",
+                true,
+            ),
+            place(
+                [stopped, (Wanted::Running, Condition::Incomplete)],
+                "riley",
+                true,
+            ),
+        ] {
+            assert!(matches!(free, Place::Taken));
+        }
     }
 }
