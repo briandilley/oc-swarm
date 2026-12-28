@@ -21,8 +21,9 @@ npm_login() {
 }
 
 gh_login() {
-  # Ours would answer with the login of the Git connection.
-  PATH=${PATH#/.swarm/bin:}
+  # Ours would answer with the login of the Git connection. The sandbox helper puts it first.
+  ours=$(command -v gh)
+  PATH=${PATH#"${ours%/*}:"}
   command -v gh >/dev/null || say missing
   export XDG_STATE_HOME="$notes" XDG_CACHE_HOME="$notes"
   export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 GH_TELEMETRY=false DO_NOT_TRACK=1
