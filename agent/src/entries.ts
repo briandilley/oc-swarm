@@ -49,16 +49,48 @@ export const textID = (type: "text" | "thinking", data: { assistantMessageID: st
 /** Services may use the same ID again in another reply. */
 export const toolID = (data: { assistantMessageID: string; id: string }) => `${data.assistantMessageID}-${data.id}`
 
-/** How services say that a conversation is too long. Each has words of its own. */
-const TOO_LONG = /context[_ ](?:length|window|limit)|prompt (?:is )?too long|input is too long|too many tokens|token limit/i
+/** How services say that a conversation is too long. Each has words of its own. What this
+ * doesn't know stays as it is, because a wrong reason is worse than one in the service's words. */
+const TOO_LONG = [
+  /context[_ ]length|context[_ ]window|context limit|configured context size/i,
+  /(?:prompt|input) (?:is )?too long|prompt exceeds max length|maximum prompt length/i,
+  /input token count.*exceeds|input length.*exceeds|reduce the length of the messages/i,
+]
+/** These are about how fast an agent asks, or how much it may answer. */
+const OTHER_LIMITS = /per (?:second|minute|hour|day)|please wait|rate[ -]?limit|throttl|max[_ ]tokens must/i
+/** When nothing is left that OpenCode could leave out. It has the same type as other failures. */
+const CANT_SHORTEN = "The compaction request cannot be reduced further"
 
-/** OpenCode shortens a conversation that is too long by itself. This is for when even that fails. */
-function inPlainWords({ type, message }: { type: string; message: string }) {
-  if (type !== "compaction.failed" && !TOO_LONG.test(message)) return message
-  return (
-    "This conversation is too long for this model, and OpenCode couldn't shorten it enough. " +
-    `Choose another model that takes more, or start a new session. It said: ${message}`
-  )
+export type Problem = { type: string; message: string }
+
+/** Whether OpenCode or the service says that the conversation is too long, and nothing else. */
+const isTooLong = ({ type, message }: Problem) =>
+  message.startsWith(CANT_SHORTEN) ||
+  (type === "provider.invalid-request" && TOO_LONG.some((words) => words.test(message)) && !OTHER_LIMITS.test(message))
+
+/**
+ * OpenCode sums up a conversation that is too long by itself. This is for when that fails.
+ * `unsummed` says why, which can be something else, such as a service that is down.
+ */
+function inPlainWords(problem: Problem, unsummed: Problem | undefined) {
+  const { type, message } = problem
+  if (isTooLong(problem)) {
+    if (unsummed && !isTooLong(unsummed))
+      return (
+        "This conversation is too long for this model. OpenCode tried to sum it up, and that failed. " +
+        `Send your prompt again later, or choose another model. The reason was: ${unsummed.message}`
+      )
+    return (
+      "This conversation is too long for this model, and OpenCode couldn't shorten it enough. " +
+      `Choose another model that takes more, or start a new session. It said: ${message}`
+    )
+  }
+  if (type === "compaction.failed")
+    return (
+      "OpenCode has to sum up this conversation before it can go on with this model, and that failed. " +
+      `Send your prompt again, or choose another model. It said: ${message}`
+    )
+  return message
 }
 
 type Contents = readonly ({ type: "text"; text: string } | { type: "file"; name?: string | undefined })[]
@@ -66,8 +98,15 @@ type Contents = readonly ({ type: "text"; text: string } | { type: "file"; name?
 const plain = (contents: Contents = []) =>
   contents.map((part) => (part.type === "text" ? part.text : `[${part.name ?? "file"}]`)).join("\n")
 
-/** `redact` removes keys. That comes before cutting a text, which could leave half of one. */
-export function toEntry(event: ExperimentalSessionLogOutput, redact: (text: string) => string): Entry | undefined {
+/**
+ * `redact` removes keys. That comes before cutting a text, which could leave half of one.
+ * `unsummed` is why OpenCode couldn't sum up the conversation in this turn, if it tried.
+ */
+export function toEntry(
+  event: ExperimentalSessionLogOutput,
+  redact: (text: string) => string,
+  unsummed?: Problem,
+): Entry | undefined {
   const cut = (long: string) => {
     const text = redact(long)
     return text.length > LONGEST_TEXT ? `${text.slice(0, LONGEST_TEXT)}\n[cut]` : text
@@ -88,7 +127,7 @@ export function toEntry(event: ExperimentalSessionLogOutput, redact: (text: stri
     case "session.execution.succeeded":
       return { type: "ended" }
     case "session.execution.failed":
-      return { type: "ended", problem: cut(inPlainWords(event.data.error)) }
+      return { type: "ended", problem: cut(inPlainWords(event.data.error, unsummed)) }
     case "session.execution.interrupted":
       return event.data.reason === "user"
         ? { type: "ended", stopped: true }

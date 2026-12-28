@@ -101,8 +101,16 @@ async fn answer(
         let error = json!({ "error": { "message": "Could not process image" } });
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
-    // No conversation fits into this one, not even its summary.
-    if question["model"] == "tiny-model" {
+    // It takes no conversation, but wouldn't sum one up either, because its key is wrong.
+    let sums_up = question
+        .to_string()
+        .contains("You MUST summarize the conversation");
+    if question["model"] == "refusing-model" && sums_up {
+        let error = json!({ "error": { "message": "Incorrect API key provided." } });
+        return (StatusCode::UNAUTHORIZED, Json(error)).into_response();
+    }
+    // No conversation fits into these, not even a summary.
+    if question["model"] == "tiny-model" || question["model"] == "refusing-model" {
         let error = json!({ "error": {
             "code": "context_length_exceeded",
             "message": "This model's maximum context length is 10 tokens."

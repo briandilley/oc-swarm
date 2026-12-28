@@ -11,7 +11,7 @@ import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
 import { type Claude, PROVIDER as CLAUDE } from "./claude"
 import { model } from "./connections"
-import { type Entry, type Question, type Settled, toEntry } from "./entries"
+import { type Entry, type Question, type Settled, type Problem, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
 import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
@@ -478,19 +478,23 @@ export class Sessions {
       )
 
       const tells = Effect.forever(Effect.flatMap(Queue.take(told), send))
-      const log = (id: string) =>
-        Stream.runForEach(
+      const log = (id: string) => {
+        let unsummed: Problem | undefined
+        return Stream.runForEach(
           experimental.session.log({ sessionID: sessionID(id), after: after[id] as never, follow: true }),
           (event) => {
+            if (event.type === "session.execution.started") unsummed = undefined
+            if (event.type === "session.compaction.failed") unsummed = event.data.error
             if (event.type === "log.synced")
               return send({ session: id, type: "synced" }).pipe(
                 // After the prompt that was interrupted, which would say that all is well.
                 Effect.andThen(Effect.suspend(() => (this.interrupted.hasEnded(id) ? send({ session: id, type: "restarted", outOfMemory: memory.endedLast }) : Effect.void))),
               )
-            const entry = "durable" in event && toEntry(event, this.redact)
+            const entry = "durable" in event && toEntry(event, this.redact, unsummed)
             return entry ? send({ session: id, n: event.durable.seq, ...entry }) : Effect.void
           },
         )
+      }
       for (const id of Object.keys(after)) {
         if (yield* this.find(sessionID(id))) follow(id)
         else tell({ session: id, type: after[id] ? "lost" : "synced" })

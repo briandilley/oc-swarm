@@ -254,3 +254,29 @@ async fn a_prompt_waits_for_the_end_of_a_disconnect() {
     let ((), answer) = tokio::join!(place.home.database.run(&remove), prompt);
     refused(answer, StatusCode::CONFLICT).await;
 }
+
+/// Other limits, and other reasons why OpenCode can't sum up a conversation, need other advice.
+#[tokio::test]
+async fn only_a_conversation_that_is_too_long_is_called_that() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: Hello").await;
+    let mut before = last_number(&turn(&place, &session, 0).await);
+    for reason in [
+        "Too many tokens, please wait before trying again.",
+        "You reached the token limit per minute of this model.",
+    ] {
+        place.prompt(&session, &format!("reject: {reason}")).await;
+        let failed = turn(&place, &session, before).await;
+        let problem = of(&failed, "ended")[0]["problem"].as_str().unwrap();
+        assert!(problem.contains(reason), "{problem}");
+        assert!(!problem.contains("too long"), "{problem}");
+        before = last_number(&failed);
+    }
+    done(choose(&laptop, &session, &place.connection, "refusing-model", 0).await).await;
+    place.prompt(&session, "say: Too much").await;
+    let failed = turn(&place, &session, before).await;
+    let problem = of(&failed, "ended")[0]["problem"].as_str().unwrap();
+    assert!(problem.contains("Incorrect API key"), "{problem}");
+    assert!(!problem.contains("couldn't shorten"), "{problem}");
+}
