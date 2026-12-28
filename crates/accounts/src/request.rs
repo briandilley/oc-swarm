@@ -21,6 +21,7 @@ const LONGEST_UPLOAD: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
+    Check,
     List,
     Make(Id),
     /// The files come after the line, with these lengths.
@@ -56,6 +57,7 @@ impl Request {
             ));
         }
         match request {
+            ["check"] => Ok(Self::Check),
             ["list"] => Ok(Self::List),
             ["make", id] => Ok(Self::Make(Id::parse(id)?)),
             ["start", id, memory, processes, processors, lengths @ ..] => {
@@ -182,6 +184,7 @@ mod tests {
     fn only_knows_these_requests() {
         let id = || Id::parse(ID).unwrap();
         for (line, request) in [
+            ("1 check".into(), Request::Check),
             ("1 list".into(), Request::List),
             (format!("1 make {ID}"), Request::Make(id())),
             (
@@ -209,6 +212,7 @@ mod tests {
             "list",
             "2 list",
             "1 list all",
+            "1 check all",
             "1  list",
             "1 List",
             "1 make",

@@ -11,6 +11,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 
 | Request | What happens |
 | --- | --- |
+| `check` | Says whether `make` and `start` could work now, and what all sandboxes may use together. For that, it runs itself for a moment in a unit with these limits |
 | `list` | Says which sandboxes there are, whether they are complete, and whether somebody's containers may use their number by now |
 | `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
 | `start`, an ID, three limits, and the helper with two more files | Runs the worker's helper in the account. The connection is then the helper's input and output, and when it ends, so does everything in the sandbox |

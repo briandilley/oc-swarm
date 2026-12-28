@@ -17,6 +17,8 @@ pub const CHECK: &str = "limits";
 pub const SLICE: &str = "swarm-sandboxes.slice";
 pub const GROUPS: &str = "/sys/fs/cgroup";
 const MB: u64 = 1 << 20;
+/// Processes that a unit needs to begin.
+const SPACE: u64 = 2;
 
 /// Only makes sense for a program in a unit of the slice.
 pub fn check(expected: &Limits) -> Result<(), String> {
@@ -31,6 +33,20 @@ pub fn check(expected: &Limits) -> Result<(), String> {
     }
     let slice = slice_of(&groups).ok_or_else(|| format!("This doesn't run in {SLICE}."))?;
     compare(&Path::new(GROUPS).join(slice), expected)
+}
+
+/// Whether another unit fits into the slice. If not, systemd fails without saying why.
+pub fn check_space() -> Result<(), String> {
+    let slice = Path::new(GROUPS).join("swarm.slice").join(SLICE);
+    let read = |name| fs::read_to_string(slice.join(name)).ok();
+    let number = |name| read(name)?.trim().parse::<u64>().ok();
+    match (number("pids.current"), number("pids.max")) {
+        (Some(runs), Some(most)) if runs + SPACE > most => Err(format!(
+            "The sandboxes directly on this host use all {most} processes that they may have \
+             together. Stop one, or try again later."
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The old version has a line of its own for each kind of limit, also where both are in use.

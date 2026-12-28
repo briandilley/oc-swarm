@@ -43,6 +43,9 @@ const RECORDS: &str = "/var/lib/swarm-accounts";
 /// good. Whatever it left can be asked for again.
 const LONGEST_REQUEST: u32 = 600;
 
+/// The last line of an answer with several, so that the worker notices if some are missing.
+const END_OF_LIST: &str = "end";
+
 /// What to do about the connection after a request.
 enum Done {
     /// Send this, after the word that says that it worked.
@@ -95,6 +98,14 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
     let request = Request::read(worker)?;
     let records = Records::open(Path::new(RECORDS))?;
     let lines = match request {
+        Request::Check => {
+            accounts::check(&settings)?;
+            let (most, all) = (settings.most_accounts, &settings.all);
+            format!(
+                "most-accounts {most}\nall-memory {}\nall-processes {}\nall-processors {}\n{END_OF_LIST}\n",
+                all.memory, all.processes, all.processors
+            )
+        }
         Request::Start(id, size, lengths) => {
             let group = accounts::start(worker, &settings, &records, &id, &size, lengths)?;
             return Ok(group.map_or(Done::Ended, |group| Done::Runs(id, group)));

@@ -136,6 +136,38 @@ pub fn check_room(most: usize) -> Result<(), String> {
     }
 }
 
+/// Whether the limits for all sandboxes would apply to one that starts now. Only a unit in the slice can
+/// tell, see `limits`, so this runs one that does nothing else.
+pub fn check_limits() -> Result<(), String> {
+    let (own_unit, own_program) = (own_unit()?, own_program()?);
+    limits::check_space()?;
+    let arguments = [
+        "--quiet",
+        "--wait",
+        "--pipe",
+        "--collect",
+        &format!("--slice={}", limits::SLICE),
+        &format!("--property=BindsTo={own_unit}"),
+        &format!("--property=After={own_unit}"),
+        "--property=RuntimeMaxSec=30",
+        // The worker asks again and again, and the logs would fill up with that.
+        "--property=LogLevelMax=notice",
+        "--",
+        &own_program,
+        limits::CHECK,
+    ];
+    let done = output(SYSTEMD_RUN, &arguments)?;
+    let said = String::from_utf8_lossy(&done.stdout);
+    match said.trim_end().split_once(" problem ") {
+        _ if done.status.success() => Ok(()),
+        Some((_, problem)) => Err(problem.into()),
+        None => Err(format!(
+            "systemd can't check the limits for sandboxes: {}",
+            explain(SYSTEMD_RUN, &done)
+        )),
+    }
+}
+
 /// Waits until systemd has forgotten the last time that this sandbox ran.
 pub fn wait_until_gone(number: u32) -> Result<(), String> {
     let late = Instant::now() + LONGEST_END;
@@ -165,6 +197,7 @@ pub fn start(
     size: &Size,
 ) -> Result<Option<File>, String> {
     let own_program = own_program()?;
+    limits::check_space()?;
     let properties = properties(&own_unit()?, &own_program, number, parent, size);
     let mut arguments = vec!["--quiet".into(), "--pipe".into(), "--collect".into()];
     arguments.push(format!("--unit={}", name_of(number)));

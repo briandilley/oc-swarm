@@ -3,8 +3,11 @@
 
 use std::{
     fs::File,
-    os::unix::{ffi::OsStrExt, net::UnixStream},
-    path::Path,
+    os::{
+        fd::OwnedFd,
+        unix::{ffi::OsStrExt, net::UnixStream},
+    },
+    path::{Path, PathBuf},
 };
 
 use nix::errno::Errno;
@@ -45,6 +48,62 @@ fn name_of(number: u32) -> String {
     format!("swarm-{number}")
 }
 
+/// Whether `make` and `start` could work on this computer now. Makes nothing but the folder for all
+/// sandboxes, if that's missing.
+pub fn check(settings: &Settings) -> Result<(), String> {
+    for tool in [
+        GETENT, GROUPADD, GROUPDEL, NOLOGIN, USERADD, USERDEL, USERMOD,
+    ] {
+        if !Path::new(tool).exists() {
+            return Err(format!("This computer has no {tool}. Install it first."));
+        }
+    }
+    let parent = open_folder(settings)?;
+    check_nobody(&parent, &Ranges::read()?)?;
+    unit::check_room(settings.most_accounts)?;
+    unit::check_limits()
+}
+
+/// Opens the folder for all sandboxes, and makes it if it's missing.
+fn open_folder(settings: &Settings) -> Result<OwnedFd, String> {
+    // All numbers have the same length.
+    let length = home_of(settings, 70000).as_os_str().as_bytes().len();
+    if length > LONGEST_HOME {
+        return Err(format!(
+            "The folder {} is too long: a sandbox's home folder there would have {length} bytes, \
+             and only {LONGEST_HOME} work. Choose a shorter one in the settings for accounts.",
+            settings.folder.display()
+        ));
+    }
+    folders::open_parent(&settings.folder, true)
+}
+
+fn home_of(settings: &Settings, number: u32) -> PathBuf {
+    settings.folder.join(number.to_string()).join("home")
+}
+
+/// The signal that ends a sandbox reaches this number too.
+fn check_nobody(parent: &OwnedFd, ranges: &Ranges) -> Result<(), String> {
+    if ranges.cover(NOBODYS_NUMBER) || is_taken(parent, NOBODYS_NUMBER)? {
+        return Err(format!(
+            "Somebody else has the number {NOBODYS_NUMBER}, by the lists of accounts or by \
+             /etc/subuid and /etc/subgid. Nobody may have it, because stopping a sandbox would end \
+             their programs."
+        ));
+    }
+    Ok(())
+}
+
+/// Whether something on this computer has a number or its name already.
+fn is_taken(parent: &OwnedFd, number: u32) -> Result<bool, String> {
+    let (key, name) = (number.to_string(), name_of(number));
+    Ok(folders::exists(parent, &key)?
+        || look_up("passwd", &key)?.is_some()
+        || look_up("passwd", &name)?.is_some()
+        || look_up("group", &key)?.is_some()
+        || look_up("group", &name)?.is_some())
+}
+
 /// Makes a sandbox's account and folders. Nothing runs in it yet.
 pub fn make(settings: &Settings, records: &Records, id: &Id) -> Result<(), String> {
     let _lock = records.lock(id)?;
@@ -55,37 +114,14 @@ pub fn make(settings: &Settings, records: &Records, id: &Id) -> Result<(), Strin
             return Err("This sandbox isn't complete. Delete it first.".into());
         }
     }
-    // All numbers have the same length.
-    let home = |number: u32| settings.folder.join(number.to_string()).join("home");
-    let length = home(70000).as_os_str().as_bytes().len();
-    if length > LONGEST_HOME {
-        return Err(format!(
-            "The folder {} is too long: a sandbox's home folder there would have {length} bytes, \
-             and only {LONGEST_HOME} work. Choose a shorter one in the settings for accounts.",
-            settings.folder.display()
-        ));
-    }
-    let parent = folders::open_parent(&settings.folder, true)?;
+    let parent = open_folder(settings)?;
     let ranges = Ranges::read()?;
-    let is_taken = |number: u32| {
-        let (key, name) = (number.to_string(), name_of(number));
-        Ok(folders::exists(&parent, &key)?
-            || look_up("passwd", &key)?.is_some()
-            || look_up("passwd", &name)?.is_some()
-            || look_up("group", &key)?.is_some()
-            || look_up("group", &name)?.is_some())
-    };
-    if ranges.cover(NOBODYS_NUMBER) || is_taken(NOBODYS_NUMBER)? {
-        return Err(format!(
-            "Somebody else has the number {NOBODYS_NUMBER}, by the lists of accounts or by \
-             /etc/subuid and /etc/subgid. Nobody may have it, because stopping a sandbox would end \
-             their programs."
-        ));
-    }
+    check_nobody(&parent, &ranges)?;
+    let is_taken = |number| is_taken(&parent, number);
     let most = settings.most_accounts;
     let mut record = records.add(id, &settings.folder, most, &ranges, is_taken)?;
     let number = record.number;
-    add_account(number, &home(number))?;
+    add_account(number, &home_of(settings, number))?;
 
     let folders = || {
         // Closed for the account too, until everything is in place.

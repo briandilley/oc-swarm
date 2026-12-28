@@ -174,6 +174,22 @@ fn only_root_changes_the_settings() {
     computer.refuses("1 list", "only root can open");
 }
 
+/// The limits need systemd, see `machine.pl`. Everything else comes before them.
+#[test]
+fn says_early_what_is_wrong_with_a_computer() {
+    let computer = Computer::new(&[]);
+    computer.write("/etc/subuid", "nonsense");
+    computer.refuses("1 check", "Can't understand line 1 of /etc/subuid");
+    computer.write("/etc/subuid", "riley:99999:1");
+    computer.refuses("1 check", "Somebody else has the number 99999");
+    computer.root("rm /etc/subuid; chmod 777 /var/lib/swarm-sandboxes");
+    computer.refuses("1 check", "Somebody else than root can change");
+    computer.root("rmdir /var/lib/swarm-sandboxes; mv /usr/sbin/userdel /away");
+    computer.refuses("1 check", "This computer has no /usr/sbin/userdel");
+    computer.root("mv /away /usr/sbin/userdel");
+    computer.refuses("1 check", "Can't run /usr/bin/systemctl");
+}
+
 #[test]
 fn makes_and_deletes_an_account() {
     let computer = Computer::new(&[]);

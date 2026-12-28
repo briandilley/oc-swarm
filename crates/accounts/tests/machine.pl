@@ -126,6 +126,8 @@ about 'limits of the slice';
 my $touches = "#!/bin/sh\ntouch started\ncat\n";
 sub refused {
   my ($what, $reason) = @_;
+  # This one first, because systemd only applies some changes when a unit starts.
+  is("$what, by check", ask('check'), qr/^1 problem [^\n]*$reason[^\n]*\n$/);
   my ($socket, $said) = start(1, helper => $touches);
   is($what, $said . hear($socket, qr/\0/), qr/^1 problem [^\n]*$reason[^\n]*\n\(closed\)$/);
   ends("$what, nothing runs", 70000);
@@ -156,6 +158,13 @@ root("systemctl unmask swarm-sandboxes.slice; cp /tests/swarm-sandboxes.slice $S
 root("sed -i s/MaxConnections=40/MaxConnections=29/ $SYSTEMD/swarm-accounts.socket; $reload");
 refused('too few connections', 'Write MaxConnections=30 into it');
 root("cp /tests/swarm-accounts.socket $SYSTEMD/; $reload");
+my $fine = "1 ok\nmost-accounts 20\nall-memory 4096\nall-processes 4000\nall-processors 200\nend\n";
+is('check, now that all is right', ask('check'), $fine);
+$began = time;
+is('ten checks', join('', map { ask('check') } 1..10), $fine x 10);
+printf "#   took %d ms each\n", (time - $began) * 100;
+is('they leave nothing', root("systemctl list-units --all --plain --no-legend 'run-*.service'"), '');
+is('nor anything in the logs', root("journalctl --no-pager -u 'run-*' | grep -cE 'Started|Deactivated'"), 0);
 is('the helper never ran', -e "$FOLDER/70000/workspace/started" ? 'it did' : 'no', 'no');
 
 about 'what a sandbox gets';
@@ -287,6 +296,20 @@ is('beyond that, connections just end', hear($idle[-1], qr/\0/, 2), '(closed)');
 is('those that ask nothing end too', hear($idle[0], qr/\0/), qr/took too long/);
 @idle = ();
 is('the others go on', tell_it($one, 'echo 1') . tell_it($three, 'echo 3'), '13');
+
+about 'all processes are used';
+root("sed -i 's/^all-processes = .*/all-processes = 30/' /etc/swarm-accounts.conf; sed -i s/TasksMax=4000/TasksMax=30/ $SYSTEMD/swarm-sandboxes.slice; $reload");
+is('check while there is room', ask('check'), qr/^1 ok\n/);
+tell_it($one, q(setsid perl -e 'while (1) { my $new = fork; if (!defined $new) { select undef, undef, undef, 0.001 } elsif (!$new) { sleep 500; exit } }' > /dev/null 2>&1 & sleep 1));
+printf "#   %s of 30\n", read_file("$GROUP/pids.current") =~ s/\n//r;
+my $full = qr/^1 problem The sandboxes directly on this host use all 30 processes/;
+is('check', ask('check'), $full);
+(undef, $said) = start(2);
+is('start', $said, $full);
+is('stop', ask('stop ' . sandbox(1)), "1 ok\n");
+is('check after that', ask('check'), qr/^1 ok\n/);
+root("sed -i 's/^all-processes = .*/all-processes = 4000/' /etc/swarm-accounts.conf; sed -i s/TasksMax=30/TasksMax=4000/ $SYSTEMD/swarm-sandboxes.slice; $reload");
+($one, $said) = start(1);
 
 about 'an update';
 syswrite($three, "halt\n");
