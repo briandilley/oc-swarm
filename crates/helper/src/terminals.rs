@@ -248,6 +248,7 @@ impl Terminal {
             .arg(SUPERVISE)
             .arg(&shell)
             .current_dir(&folder)
+            .envs(crate::environment())
             .env("SHELL", &shell)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")

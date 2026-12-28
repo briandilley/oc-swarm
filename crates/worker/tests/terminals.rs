@@ -257,13 +257,12 @@ async fn programs_find_a_real_terminal(sandbox: Sandbox) {
     let seen = page.run("tty; stty size; echo $TERM; id -u; pwd").await;
     let expected = "/dev/pts/0\n24 80\nxterm-256color\n1000\n/workspace\n";
     assert!(seen.starts_with(expected), "{seen}");
-    // The same programs as commands and agents find.
-    let (path, ..) = sandbox
-        .helper
-        .shell("echo $PATH; echo $HOME; which git sh")
-        .await;
-    let seen = page.run("echo $PATH; echo $HOME; which git sh").await;
-    assert!(seen.starts_with(&path), "{seen}, not {path}");
+    // The same programs as commands and agents find, and `git` gets the same login.
+    let find = "echo $PATH; echo $HOME; which git sh; env | grep ^GIT_ | sort";
+    let (found, ..) = sandbox.helper.shell(find).await;
+    assert!(found.contains("/.swarm/helper git-login\n"), "{found}");
+    let seen = page.run(find).await;
+    assert!(seen.starts_with(&found), "{seen}, not {found}");
     // Nothing of its supervisor's, such as the socket to the helper.
     // Without a pipe, because the shell would briefly have that open too.
     page.run("ls -l /proc/$$/fd > /tmp/open").await;
