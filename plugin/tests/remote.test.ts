@@ -1098,6 +1098,29 @@ test("a remote agent reads each prompt once, whenever OpenCode restarts", async 
   assert.equal(swarm.database(`SELECT count(*) FROM session_entries WHERE entry::text LIKE '%${RESTARTED}%'`), "0")
 })
 
+test("a prompt that got lost on its way stays unsent when the agent goes on by itself", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  // It leaves, and the connection ends before it gets to the server.
+  const leaves = cable.hold(`POST /api/device/sessions/${remote}/prompts`)
+  await session.send("Two")
+  await leaves
+  await cable.unplug()
+  await cable.plugIn()
+  await session.ends("Problem: The connection was lost before this was sent, so nothing happened. It can be sent again.")
+  assert.deepEqual(readBy(remote), ["One"])
+  adds(remote, [{ type: "started" }, { type: "text", id: "text_by_itself", text: "By itself" }, { type: "ended" }])
+  await session.ends("Agent: By itself")
+  assert.equal(promptsIn(remote), 1)
+  assert.deepEqual(readBy(remote), ["One"])
+  // Only Alex sends it again.
+  await session.send("Two")
+  await session.ends("Agent: Two")
+  assert.deepEqual(readBy(remote), ["One", "Two"])
+})
+
 test("what the plugin keeps of a session goes with it, also if someone deletes it while the plugin is away", async () => {
   const kept = (id: string) => {
     const database = new DatabaseSync(join(laptop.home, ".local/share/opencode/opencode.db"), { readOnly: true })
