@@ -430,7 +430,7 @@ export class Swarm {
         left: this.stopped.signal,
         patiently: (answer, message) => this.patiently(answer, message),
       })
-    })
+    }).finally(() => this.refocus())
 
   /** The sandbox of the remote session that is on the screen, if any. */
   private async sandboxHere() {
@@ -1210,6 +1210,7 @@ export class Swarm {
   /** Someone else may sign in next. */
   private forgetAll() {
     this.ports.closeAll()
+    void this.sharing?.signIns.endOthers().catch(() => {})
     this.known = []
     this.latest = ""
     this.setDraft(undefined)

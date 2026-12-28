@@ -17,6 +17,7 @@ import { machines, parseAddress, VERSION } from "../src/server.ts"
 import { inLine, plain, safe } from "../src/text.ts"
 import { Cable } from "./cable.ts"
 import { Elsewhere } from "./elsewhere.ts"
+import { Login } from "./login.ts"
 import { Computer, freePort, type Terminal } from "./terminal.ts"
 
 let swarm: Swarm
@@ -2848,7 +2849,7 @@ test("an agent uses an MCP server at a web address, and Alex sees which one befo
     await signIn(terminal)
     await terminal.escape()
     // OpenCode's own client gets along with both, so they are like real ones.
-    for (; !there.asked("tools/list").length || !old.asked("tools/list").length; ) await sleep(100)
+    await terminal.shows("2 MCP /mcps")
     await chooseToShare(terminal, "tracker")
     await terminal.shows("Is this the “tracker” that you mean?")
     for (const part of ["From: ~/.config/opencode/opencode.json", "Headers: X-Key", "“in-the-a…” in it looks like a key"]) await terminal.shows(part)
@@ -2899,6 +2900,13 @@ test("an agent uses an MCP server at a web address, and Alex sees which one befo
     assert.match((await entriesOf(session)).filter(({ type }) => type === "result").at(-1)!.text, /Nobody knows whether this happened/)
     assert.equal(there.asked("tools/call").length, calls + 1)
 
+    // Agents never see what looks like a key in the address. If it is an ID that a tool wants, Alex can write it.
+    const told = await startSession(connection, 'shared_tracker_echo: {"text":"in-the-address"}', "Done.")
+    await allow(told)
+    await until(told, ({ state }) => state === "idle")
+    assert.deepEqual(there.asked("tools/call").at(-1)!.body.params!.arguments, { text: "in-the-address" })
+    assert.match((await entriesOf(told)).filter(({ type }) => type === "result").at(-1)!.text, /You said \[secret\]/)
+
     // One that speaks as before works too, until Alex stops sharing it.
     await terminal.escape()
     await share("old")
@@ -2920,6 +2928,124 @@ test("an agent uses an MCP server at a web address, and Alex sees which one befo
     await laptop.serves({})
     there.stop()
     old.stop()
+  }
+})
+
+test("Alex signs in to an MCP server to share it, in a browser or by pasting an address", async () => {
+  const connection = await work()
+  const [there, login] = [await Elsewhere.start(), await Login.start()]
+  there.login = login
+  const tracker = { type: "remote", url: there.url }
+  await laptop.serves({ tracker })
+  const folder = join(laptop.account, "..")
+  const kept = async () => (await readdir(folder)).filter((name) => name.startsWith("mcp-"))
+  const noBrowser = join(laptop.home, "no-browser")
+  try {
+    const terminal = await laptop.opencode()
+    await signIn(terminal)
+    await terminal.escape()
+    await laptop.opened()
+    const choose = async () => {
+      await chooseToShare(terminal, "tracker")
+      await terminal.shows("Is this the “tracker” that you mean?")
+      await terminal.enter()
+      await terminal.shows("Agents get what you can do there")
+      await terminal.enter()
+      await terminal.shows("Don't share")
+      await terminal.type("\x1b[B")
+      await terminal.enter()
+      await terminal.shows("“tracker” wants you to sign in")
+    }
+    await choose()
+    await terminal.shows(`The page is at ${login.url}`)
+    await terminal.capture("share-sign-in")
+    // Alex doesn't know that address.
+    await terminal.escape()
+    await terminal.hides("wants you to sign in")
+    assert.deepEqual([await laptop.opened(), await sharedNow(), await kept()], [[], [], []])
+
+    await choose()
+    await terminal.enter()
+    const [link] = await laptop.opens()
+    await terminal.shows("Sign in on the page that opened in your browser")
+    await terminal.capture("share-sign-in-waiting")
+    // Closing that shares nothing either.
+    await terminal.escape()
+    await terminal.hides("Sign in on the page that opened")
+    assert.equal(login.asked("/token").length, 0)
+    assert.ok(new URL(link!).searchParams.get("redirect_uri")!.startsWith("http://127.0.0.1:"))
+
+    await choose()
+    await terminal.enter()
+    const [again] = await laptop.opens()
+    const back = await fetch(again!)
+    assert.equal(back.status, 200)
+    assert.match(await back.text(), /Go back to OpenCode/)
+    await terminal.shows("Your remote agents can use “tracker”")
+    await untilShared("tracker")
+    const [file] = await kept()
+    assert.equal((await stat(join(folder, file!))).mode & 0o777, 0o600)
+
+    const session = await startSession(connection, 'shared_tracker_echo: {"text":"hello"}', "shared_tracker_tell: {}", "Done.")
+    await terminal.shows("A remote agent needs your answer", 90_000)
+    await terminal.control("y")
+    await decide(terminal, "s")
+    await until(session, ({ state }) => state === "idle")
+    const results = async () => (await entriesOf(session)).filter(({ type }) => type === "result").map(({ text }) => text)
+    const [echo, tell] = await results()
+    assert.ok(echo!.includes("You said hello") && tell!.includes("Bearer [secret]"), tell)
+
+    // The service ended it. Agents and Alex hear that, and Alex signs in again over SSH.
+    for (const one of login.signIns) one.isOver = true
+    await alex("POST", `/sessions/${session}/prompts`, { id: randomUUID(), text: "shared_tracker_echo: {}\nThen not." })
+    await terminal.shows("Sign in to “tracker” again")
+    await until(session, ({ state }) => state === "idle")
+    assert.match((await results()).at(-1)!, /has to sign in to this MCP server again on the device\. Nothing happened/)
+    await writeFile(noBrowser, "")
+    await chooseToShare(terminal, "tracker")
+    await terminal.shows(/You share “tracker”.*Sign in again.*Your sign-in there has ended/)
+    await terminal.capture("share-sign-in-again")
+    await terminal.enter()
+    await terminal.shows("“tracker” wants you to sign in")
+    await terminal.enter()
+    const [, shown] = await terminal.shows(/on any device, and sign in there(?:\. It is in your clipboard too)?: (http:.*) If your browser says/, 60_000)
+    await terminal.capture("share-sign-in-link")
+    await terminal.command("http://127.0.0.1:1234/callback?code=1&state=other")
+    await terminal.shows("That isn't the address of the page that opened")
+    const { headers } = await fetch(shown!.replaceAll(" ", ""), { redirect: "manual" })
+    await terminal.command(headers.get("location")!)
+    await terminal.shows("You are signed in there again.")
+    await alex("POST", `/sessions/${session}/prompts`, { id: randomUUID(), text: 'shared_tracker_echo: {"text":"again"}\nDone.' })
+    await until(session, ({ state }) => state === "idle")
+    assert.match((await results()).at(-1)!, /You said again/)
+
+    // Stopping it ends the sign-in here and there.
+    await chooseToShare(terminal, "tracker")
+    await terminal.shows("You share “tracker”")
+    await terminal.capture("share-stop-or-sign-in")
+    await terminal.command("Stop sharing")
+    await terminal.shows("Stop sharing “tracker”?")
+    await terminal.enter()
+    await untilShared()
+    assert.deepEqual(await kept(), [])
+    await eventually("the sign-in ended there", async () => login.signIns.every(({ isOver }) => isOver))
+
+    // Nothing of it is anywhere else: not on the server, and in no file or log of OpenCode.
+    const entries = `${JSON.stringify(await entriesOf(session))}${JSON.stringify(await alex("GET", "/shared-tools"))}`
+    const files = (await readdir(laptop.home, { recursive: true, withFileTypes: true })).filter((one) => one.isFile())
+    const all = await Promise.all(files.map(({ parentPath, name }) => readFile(join(parentPath, name)).catch(() => Buffer.alloc(0))))
+    assert.ok(login.secrets.length >= 6)
+    for (const secret of login.secrets) {
+      assert.ok(!entries.includes(secret), secret)
+      const found = files.filter((_, at) => all[at]!.includes(secret))
+      assert.deepEqual(found.map(({ name }) => name), [], secret)
+    }
+    assert.deepEqual(login.mistakes, [])
+  } finally {
+    await rm(noBrowser, { force: true })
+    await laptop.serves({})
+    there.stop()
+    login.stop()
   }
 })
 

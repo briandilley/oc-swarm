@@ -5,11 +5,26 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { randomUUID } from "node:crypto"
 
 import type { Account } from "./account.ts"
-import { type Configured, folderOf, isWeb, keysIn, type Local, markOf, playwright, problemWith, secretsOf, type Web, without } from "./configured.ts"
+import {
+  type Configured,
+  folderOf,
+  isWeb,
+  keysIn,
+  type Local,
+  markOf,
+  playwright,
+  problemWith,
+  secretsOf,
+  signsInItself,
+  type Web,
+  without,
+} from "./configured.ts"
 import { Failure } from "./mcp.ts"
-import { HAS_ADDRESSES, versionAt } from "./server.ts"
+import { HAS_ADDRESSES, Problem, versionAt } from "./server.ts"
 import { accountOf, type Choice, connect, NO_ADDRESSES, type Sharing } from "./sharing.ts"
+import { signInTo } from "./signin.ts"
 import { inLine, visible } from "./text.ts"
+import { type Credentials, NeedsSignIn, type Wants } from "./web.ts"
 
 /** More doesn't fit in a small terminal, and nobody can agree to what they can't see. */
 const LONGEST_COMMAND = 400
@@ -42,6 +57,9 @@ export async function chooseShared(from: {
     const message = "OpenCode has no MCP servers here. Add one to its settings, then run /swarm-share again."
     return dialog.alert({ title: "Nothing to share", message })
   }
+  const over = new Set<string>()
+  for (const { id, signsIn } of shared) if (signsIn && (await sharing.signIns.isOver(id))) over.add(id)
+  const stateOf = ({ id }: Choice) => (over.has(id) ? "Sign in again" : sharing.isShared(id) ? "Shared" : "Not shared here")
   const name = await dialog.select({
     title: "Which MCP server should your remote agents use?",
     placeholder: "Search MCP servers",
@@ -49,7 +67,7 @@ export async function chooseShared(from: {
       const before = shared.find((one) => one.name === name)
       const { is } = configured.find((one) => one.name === name) ?? {}
       const cant = is && isWeb(is) && problemWith(is)
-      const state = before ? (sharing.isShared(before.id) ? "Shared" : "Not shared here") : cant ? "Can't be shared yet" : ""
+      const state = before ? stateOf(before) : cant ? "Can't be shared yet" : ""
       return { title: inLine(name), value: name, description: is && whereIs(is), footer: state }
     }),
   })
@@ -68,6 +86,36 @@ export async function chooseShared(from: {
     })
     if (!what) return
     again = what === "look"
+  }
+  const signIn = async (id: string, web: Web, wants: Wants) => {
+    const about = { name: inLine(name), file: inLine(format.path(file)), is: web, wants, account: accountOf(account) }
+    try {
+      const signedIn = await signInTo({ ...about, context, left: from.left, patiently: from.patiently })
+      if (signedIn) await sharing.signedIn(id, signedIn)
+      return Boolean(signedIn)
+    } catch (error) {
+      if (!(error instanceof Failure || error instanceof Problem)) throw error
+      await dialog.alert({ title: `You aren't signed in to “${inLine(name)}”`, message: visible(error.message) })
+      return false
+    }
+  }
+  if (before?.signsIn && !again && is && isWeb(is)) {
+    const ended = over.has(before.id)
+    const what = await dialog.select({
+      title: `You share “${inLine(name)}”`,
+      options: [
+        { title: "Sign in again", value: "again", description: ended ? "Your sign-in there has ended" : "Such as with another account" },
+        { title: "Stop sharing", value: "stop" },
+      ],
+      current: ended ? "again" : "stop",
+    })
+    if (!what) return
+    if (what === "again") {
+      const wants = await from.patiently(wantsOf(is, from.left), `Asking “${inLine(name)}” where to sign in…`)
+      if (await signIn(before.id, is, wants))
+        toast.show({ title: `Your remote agents can use “${inLine(name)}”`, message: "You are signed in there again.", variant: "success" })
+      return
+    }
   }
   if (before && !again) {
     const stop = await dialog.confirm({
@@ -99,30 +147,52 @@ export async function chooseShared(from: {
     account: accountOf(account),
   }
   const mark = markOf(is, choice.salt)
-  let tools: Choice["tools"]
+  let isShared = false
   try {
-    const message = isWeb(is) ? `Asking “${inLine(name)}” for its tools…` : `Starting “${inLine(name)}” to see its tools…`
-    tools = await from.patiently(toolsOf(choice, is, from.left), message)
-  } catch (error) {
-    const { message, cause } = error as Failure
-    // Only shown here, because it may have secrets.
-    const why = typeof cause === "string" ? cause.trim().slice(-LONGEST_COMPLAINT) : cause instanceof Error ? cause.message : message
-    const [title, shown] = [isWeb(is) ? "can't be used" : "didn't start", visible(why)]
-    const fits = shown.length > LONGEST_COMPLAINT ? `${shown.slice(0, LONGEST_COMPLAINT)}…` : shown
-    return dialog.alert({ title: `“${inLine(name)}” ${title}`, message: fits })
+    const tools = await usableTools()
+    if (!tools) return
+    await sharing.add({ ...choice, mark, tools })
+    isShared = true
+    toast.show({
+      title: `Your remote agents can use “${inLine(name)}”`,
+      message: `It has ${tools.length} ${tools.length === 1 ? "tool" : "tools"}. Run /swarm-share again to stop sharing it.`,
+      variant: "success",
+    })
+  } finally {
+    if (choice.signsIn && !isShared) await sharing.signIns.end(choice.id)
   }
-  if (!tools.length || tools.length > MOST_TOOLS) {
+
+  /** Has the person sign in first if it wants that. Returns nothing if they heard why there are none. */
+  async function usableTools() {
+    const look = (credentials?: Credentials) => {
+      const message = isWeb(is!) ? `Asking “${inLine(name!)}” for its tools…` : `Starting “${inLine(name!)}” to see its tools…`
+      return from.patiently(toolsOf(choice, is!, from.left, credentials), message)
+    }
+    let tools: Choice["tools"]
+    try {
+      try {
+        tools = await look()
+      } catch (error) {
+        if (!(error instanceof NeedsSignIn) || !isWeb(is!)) throw error
+        if (signsInItself(is)) throw new Failure("It didn't accept the sign-in from OpenCode's settings.")
+        choice.signsIn = true
+        if (!(await signIn(choice.id, is, error.wants))) return
+        tools = without(sharing.signIns.secretsOf(choice.id), await look(sharing.signIns.credentials(choice.id, is.url)))
+      }
+    } catch (error) {
+      const { message, cause } = error as Failure
+      // Only shown here, because it may have secrets.
+      const why = typeof cause === "string" ? cause.trim().slice(-LONGEST_COMPLAINT) : cause instanceof Error ? cause.message : message
+      const [title, shown] = [isWeb(is!) ? "can't be used" : "didn't start", visible(why)]
+      const fits = shown.length > LONGEST_COMPLAINT ? `${shown.slice(0, LONGEST_COMPLAINT)}…` : shown
+      return void (await dialog.alert({ title: `“${inLine(name!)}” ${title}`, message: fits }))
+    }
+    if (tools.length && tools.length <= MOST_TOOLS) return tools
     const message = tools.length
       ? `It has ${tools.length} tools, and ${MOST_TOOLS} is the most that agents can get from one MCP server.`
       : "It has no tools."
-    return dialog.alert({ title: `“${inLine(name)}” can't be shared`, message })
+    return void (await dialog.alert({ title: `“${inLine(name!)}” can't be shared`, message }))
   }
-  await sharing.add({ ...choice, mark, tools })
-  toast.show({
-    title: `Your remote agents can use “${inLine(name)}”`,
-    message: `It has ${tools.length} ${tools.length === 1 ? "tool" : "tools"}. Run /swarm-share again to stop sharing it.`,
-    variant: "success",
-  })
 }
 
 type About = { context: Context; name: string; file: string; directory: string }
@@ -239,14 +309,21 @@ async function sure(dialog: Context["ui"]["dialog"], title: string, share: strin
   return answer === true
 }
 
-async function toolsOf(choice: Pick<Choice, "directory" | "emptyProfile">, is: Local | Web, left: AbortSignal) {
-  const copy = await connect(choice, is, left)
+async function toolsOf(choice: Pick<Choice, "directory" | "emptyProfile">, is: Local | Web, left: AbortSignal, credentials?: Credentials) {
+  const copy = await connect(choice, is, left, credentials)
   try {
     return without(secretsOf(is), await copy.tools(left))
   } finally {
     copy.end()
   }
 }
+
+/** What it says about signing in, which it only does without one. */
+const wantsOf = (is: Web, left: AbortSignal) =>
+  toolsOf({ directory: "", emptyProfile: false }, is, left).then(
+    (): Wants => ({}),
+    (error): Wants => (error instanceof NeedsSignIn ? error.wants : {}),
+  )
 
 /** The command so that people see where each part ends, and all that is in it. */
 const commandOf = (command: string[]) =>

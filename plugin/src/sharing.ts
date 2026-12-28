@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Account } from "./account.ts"
-import { type Configured, folderOf, isWeb, type Local, markOf, playwright, secretsOf, type Web, without } from "./configured.ts"
+import { type Configured, folderOf, isWeb, type Local, longEnough, markOf, playwright, secretsOf, type Web, without } from "./configured.ts"
 import { Pace, type Link } from "./link.ts"
 import { Copy, Failure, type Result, type Tool } from "./mcp.ts"
 import {
@@ -26,7 +26,9 @@ import {
   stopSharing,
   versionAt,
 } from "./server.ts"
-import { WebCopy } from "./web.ts"
+import { type SignIn, SignIns } from "./signins.ts"
+import { inLine } from "./text.ts"
+import { type Credentials, WebCopy } from "./web.ts"
 
 /** An MCP server that the person shares from this computer. Has nothing of its settings. */
 export type Choice = {
@@ -41,6 +43,8 @@ export type Choice = {
   salt: string
   /** Playwright gets an empty profile for each session, unless they chose their own. */
   emptyProfile: boolean
+  /** Whether the person signed in there. That is in a file of its own. */
+  signsIn?: boolean
   tools: Tool[]
   /** Belongs to this sign-in. After another one, nothing is shared until they choose again. */
   account: string
@@ -98,6 +102,8 @@ type Outside = {
   request: <T>(account: Account, ask: (access: Access) => Promise<T>) => Promise<T>
   /** Tells the person why something isn't shared. */
   tell: (name: string, why: string) => void
+  /** Where sign-ins are, if not in the usual folder. */
+  folder?: string
 }
 
 export const accountOf = ({ token }: Account) => createHash("sha256").update(`shares ${token}`).digest("hex")
@@ -115,12 +121,19 @@ export class Sharing {
   private readonly copies = new Map<string, Used>()
   private readonly calls = new Map<string, { key: string; stop: AbortController }>()
   private readonly told = new Set<string>()
+  /** The person's sign-ins to what they share. */
+  readonly signIns: SignIns
+  private hasLooked = false
   private heardAt = 0
   private settings: { at: number; choices: string; found: Choice[] } = { at: 0, choices: "", found: [] }
 
   constructor(outside: Outside, limits: Partial<typeof LIMITS> = {}) {
     this.outside = outside
     this.limits = { ...LIMITS, ...limits }
+    this.signIns = new SignIns((id) => {
+      const { name } = outside.keep[0].choices.find((one) => one.id === id) ?? {}
+      if (name) this.tellOnce(`sign in ${id}`, `Sign in to “${inLine(name)}” again`, "Your remote agents can't use it until then.")
+    }, outside.folder)
   }
 
   /** Whether this OpenCode shares it right now. */
@@ -134,9 +147,11 @@ export class Sharing {
   }
 
   /** Forgets those from earlier sign-ins. */
-  add(choice: Choice) {
+  async add(choice: Choice) {
     const stays = (one: Choice) => one.account === choice.account && one.name !== choice.name
-    return this.change((kept) => void (kept.choices = [...kept.choices.filter(stays), choice]))
+    const gone = this.outside.keep[0].choices.filter((one) => !stays(one)).map(({ id }) => id)
+    await this.change((kept) => void (kept.choices = [...kept.choices.filter(stays), choice]))
+    for (const id of gone) await this.signIns.end(id)
   }
 
   /** Ends what runs here at once. Another OpenCode notices within about a second. */
@@ -144,6 +159,13 @@ export class Sharing {
     this.now = this.now.filter((one) => one.id !== id)
     this.endCopies((one) => one.choice.id === id)
     await this.change((kept) => void (kept.choices = kept.choices.filter((one) => one.id !== id)))
+    await this.signIns.end(id)
+  }
+
+  /** The person signed in again to one that they share. */
+  async signedIn(id: string, signIn: SignIn) {
+    await this.signIns.save(id, signIn)
+    this.told.delete(`sign in ${id}`)
   }
 
   /** Remembers that the person allowed something here, before the server hears it. */
@@ -179,6 +201,12 @@ export class Sharing {
       const other = account?.token !== this.account?.token
       this.endCopies((one) => other || !choices.some(({ id }) => id === one.choice.id))
       if (other) this.now = []
+      if (other || !this.hasLooked) {
+        // Also what stayed when OpenCode closed too early, or was closed while the device was signed out.
+        this.hasLooked = true
+        const shared = this.outside.keep[0].choices.map(({ id }) => id)
+        await this.signIns.endOthers(account && accountOf(account), shared).catch(() => {})
+      }
       this.account = account
       // Most people share nothing, and the server doesn't have to hear that.
       if (!account || (!choices.length && !tried)) continue
@@ -323,19 +351,22 @@ export class Sharing {
     if (stop.aborted) return problem(NOT_SHARED)
     const used = this.copyFor(key, choice, is)
     used.calls += 1
-    const secrets = secretsOf(is)
+    // Looked up afterwards, because a sign-in may have been renewed meanwhile.
+    const clean = <T>(value: T) => without(this.secretsOf(choice, is), value)
     try {
       const copy = await used.copy
-      return returnedBy(without(secrets, await copy.use(order.tool, order.input, stop)))
+      return returnedBy(clean(await copy.use(order.tool, order.input, stop)))
     } catch (error) {
       // Shortened last, so that no half of a secret stays.
-      if (error instanceof Failure) throw new Failure(without(secrets, error.message).slice(0, LONGEST_REASON).toWellFormed())
+      if (error instanceof Failure) throw new Failure(clean(error.message).slice(0, LONGEST_REASON).toWellFormed())
       throw error
     } finally {
       used.calls -= 1
       used.since = Date.now()
     }
   }
+
+  private secretsOf = ({ id }: Choice, is: Local | Web) => longEnough([...secretsOf(is), ...this.signIns.secretsOf(id)])
 
   /** Right before it starts, because the settings may have changed a moment ago. */
   private async settingsOf(choice: Choice) {
@@ -356,12 +387,14 @@ export class Sharing {
     }
     const stop = new AbortController()
     const start = async () => {
-      const copy = await connect(choice, is, stop.signal)
+      const credentials = choice.signsIn && isWeb(is) ? this.signIns.credentials(choice.id, is.url) : undefined
+      const copy = await connect(choice, is, stop.signal, credentials)
       const over = () => copy.end()
       stop.signal.addEventListener("abort", over)
       try {
         // What the person allowed was for the tools that they know.
-        const tools = without(secretsOf(is), await copy.tools(stop.signal))
+        const listed = await copy.tools(stop.signal)
+        const tools = without(this.secretsOf(choice, is), listed)
         if (JSON.stringify(tools) !== JSON.stringify(choice.tools)) {
           await this.change((kept) => {
             const known = kept.choices.find(({ id }) => id === choice.id)
@@ -402,8 +435,8 @@ export const NO_ADDRESSES = "The swarm's server is too old for MCP servers at a 
 type How = Pick<Choice, "directory" | "emptyProfile">
 
 /** Gets one ready as the person chose it. */
-export const connect = (how: How, is: Local | Web, left: AbortSignal): Promise<Connection> =>
-  isWeb(is) ? WebCopy.start(is, left) : startCopy(how, is, left)
+export const connect = (how: How, is: Local | Web, left: AbortSignal, credentials?: Credentials): Promise<Connection> =>
+  isWeb(is) ? WebCopy.start(is, left, credentials) : startCopy(how, is, left)
 
 async function startCopy({ directory, emptyProfile }: How, local: Local, left: AbortSignal) {
   const { command, environment } = local

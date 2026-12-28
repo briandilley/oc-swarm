@@ -17,7 +17,10 @@ import type { Order, Returned, SharedServer } from "../src/server.ts"
 import { chatgptPlans, VERSION } from "../src/server.ts"
 import { chooseShared } from "../src/share.ts"
 import { accountOf, type Choice, type Kept, returnedBy, Sharing } from "../src/sharing.ts"
+import { backTo, begin, clientFor, findSignIn, finish, linkTo } from "../src/oauth.ts"
+import { timed } from "../src/signins.ts"
 import { Elsewhere, json } from "./elsewhere.ts"
+import { Login } from "./login.ts"
 
 const PROGRAM = new URL("mcp.mjs", import.meta.url).pathname
 const SECRET = "sk-very-secret"
@@ -42,7 +45,7 @@ const isRunning = (pid: number) => {
 }
 
 /** A computer that shares, and the swarm's server as far as that needs it. */
-async function place(context: TestContext, limits = {}, web?: Web, version = VERSION) {
+async function place(context: TestContext, limits = {}, web?: Web, version = VERSION, signsIn = false) {
   const folder = await realpath(await mkdtemp(join(tmpdir(), "swarm-share-")))
   const log = join(folder, "log")
   await writeFile(log, "")
@@ -50,6 +53,7 @@ async function place(context: TestContext, limits = {}, web?: Web, version = VER
   const local = { command: [process.execPath, PROGRAM, "--chatty"], environment: { LOG: log, API_KEY: SECRET }, cwd: undefined }
   const configured: Configured[] = [{ name: "tools", file: "opencode.json", is: web ?? local }]
   const told: string[] = []
+  const signIns = join(folder, "sign-ins")
 
   const shared: SharedServer[][] = []
   const waiting: { calls: Order[]; cancel: string[] } = { calls: [], cancel: [] }
@@ -84,10 +88,12 @@ async function place(context: TestContext, limits = {}, web?: Web, version = VER
   const sharing = new Sharing({
     keep: [kept, change],
     link,
-    load: async () => account,
+    // Read from a file each time.
+    load: async () => ({ ...account }),
     configured: async () => configured,
     request: (account, ask) => ask(account),
     tell: (title) => void told.push(title),
+    folder: signIns,
   }, limits)
   void sharing.run(left.signal)
 
@@ -111,6 +117,19 @@ async function place(context: TestContext, limits = {}, web?: Web, version = VER
     choice.address = new URL(web.url).origin
     choice.tools = TOOLS_ELSEWHERE
   }
+  const signIn = async () => {
+    const back = backTo({}, 50123)
+    const server = await findSignIn(web!, {})
+    const client = await clientFor(server, {}, back, { name: "tools", file: "" })
+    const going = begin(back)
+    const { headers } = await fetch(linkTo(server, client, going), { redirect: "manual" })
+    const tokens = timed(await finish(server, client, going, headers.get("location")!))
+    await sharing.signedIn(id, { account: accountOf(account), address: web!.url, server, client, tokens })
+  }
+  if (signsIn) {
+    choice.signsIn = true
+    await signIn()
+  }
   await sharing.add(choice)
   await until(() => shared.at(-1)?.length || told.length)
   const call = (tool: string, input = {}, more: Partial<Order> = {}) => {
@@ -121,7 +140,7 @@ async function place(context: TestContext, limits = {}, web?: Web, version = VER
   const result = (call: string) => until(() => returned.get(call))
   const use = (...of: Parameters<typeof call>) => result(call(...of)).then((one) => ({ ...one, text: JSON.stringify(one.content) }))
   return {
-    folder, log, account, local, configured, told, shared, waiting, returned, kept, sharing, left, lines, started, call, result, use, id,
+    signIn, signIns: () => readdir(signIns), folder, log, account, local, configured, told, shared, waiting, returned, kept, sharing, left, lines, started, call, result, use, id,
     heard: () => heard, running: () => running, goesAway: (now: boolean) => void (away = now),
     isAt: (now: number) => void (version = now),
   }
@@ -291,7 +310,9 @@ test("one at a web address gets its headers, each session has a connection of it
   }
   await until(() => here.shared.at(-1)!.length === 0)
   await until(() => there.sessions.size === 0)
-  assert.ok(there.requests.slice(before).every(({ method }) => method === "DELETE"))
+  // The answer to what the last call asked meanwhile may still arrive.
+  const rest = there.requests.slice(before).filter(({ body }) => body.id !== "q")
+  assert.ok(rest.every(({ method }) => method === "DELETE"))
   assert.deepEqual(here.told, ["“tools” isn't shared here"])
   for (const secret of ["very-secret", "key-in-address", "/mcp"]) assert.ok(!here.heard().includes(secret), secret)
 })
@@ -309,6 +330,59 @@ test("a server that wouldn't name an address never hears of one", async (context
   await chatgptPlans(here.account)
   await until(() => here.sharing.isShared(here.id))
   assert.equal((await here.use("echo")).failed, false)
+})
+
+test("agents use what Alex signed in to, hear when that ends, and never see it", async (context) => {
+  const [there, login] = [await Elsewhere.start(), await Login.start()]
+  context.after(() => (there.stop(), login.stop()))
+  there.login = login
+  there.isNew = false
+  const here = await place(context, {}, { url: there.url, headers: {} }, VERSION, true)
+  await until(() => here.sharing.isShared(here.id))
+  const told = await here.use("tell")
+  assert.ok(!told.failed && told.text.includes("Bearer [secret]"), told.text)
+
+  // It was renewed while this ran, and the old and the new one are both secret.
+  login.expire()
+  assert.match((await here.use("echo", {}, { session: "one" })).text, /device renewed it\. Nothing happened\. Try again/)
+  assert.match((await here.use("echo", { text: login.secrets.join() })).text, /You said code-/)
+  assert.match((await here.use("tell")).text, /Bearer \[secret\]/)
+
+  // Someone ended it there. Alex hears that once, and agents each time.
+  login.signIns[0]!.isOver = true
+  for (const session of ["one", "two", "three"]) {
+    const refused = await here.use("echo", {}, { session })
+    assert.ok(refused.failed && refused.text.includes("has to sign in to this MCP server again on the device. Nothing happened."), refused.text)
+  }
+  assert.deepEqual(here.told, ["Sign in to “tools” again"])
+  await here.signIn()
+  assert.equal((await here.use("echo")).failed, false)
+  const tokens = login.secrets.filter((one) => !one.startsWith("code-"))
+  assert.ok(tokens.length > 4 && tokens.every((one) => !here.heard().includes(one)))
+  assert.ok(!here.heard().includes(login.url) && !JSON.stringify(here.kept).includes(login.url))
+
+  // Alex signs this device out of the swarm, maybe on the web page.
+  assert.equal((await here.signIns()).length, 1)
+  here.account.token = "another"
+  await until(async () => (await here.signIns()).length === 0)
+  await until(() => login.signIns.at(-1)!.isOver)
+  await until(() => there.sessions.size === 0)
+  assert.deepEqual(login.mistakes, [])
+})
+
+test("a sign-in ends when Alex stops sharing, also with a call that runs", async (context) => {
+  const [there, login] = [await Elsewhere.start(), await Login.start()]
+  context.after(() => (there.stop(), login.stop()))
+  there.login = login
+  const here = await place(context, {}, { url: there.url, headers: {} }, VERSION, true)
+  await until(() => here.sharing.isShared(here.id))
+  here.call("slow")
+  await until(() => there.asked("tools/call").length === 1)
+  await here.sharing.remove(here.id)
+  await until(() => there.uses.includes("stopped"), 2_000)
+  assert.deepEqual(await here.signIns(), [])
+  await until(() => login.signIns[0]!.isOver)
+  assert.deepEqual(login.mistakes, [])
 })
 
 test("only addresses that nobody else can listen to are shared", () => {
