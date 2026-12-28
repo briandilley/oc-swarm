@@ -30,6 +30,8 @@ pub struct AiConnection {
     #[sqlx(try_from = "String")]
     provider: Provider,
     address: Option<String>,
+    /// Only compatible services may need none.
+    has_key: bool,
     /// What the device called itself that added it, or nothing for a browser.
     device: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
@@ -37,6 +39,17 @@ pub struct AiConnection {
     /// What that device chose, to recognize it by. Everything else goes by `id`.
     #[serde(skip)]
     pub chosen_id: Option<Uuid>,
+}
+
+/// A connection of someone with what it is for. Without a key if the service needs none.
+pub type Released = (Uuid, Service, Option<Secret>);
+
+/// What became of a key that isn't needed.
+pub enum Dropped {
+    Done,
+    Missing,
+    /// This service always needs one.
+    Needed,
 }
 
 /// What became of a connection that a device wants to add.
@@ -57,12 +70,15 @@ impl AiConnections {
         })
     }
 
-    /// Those with a key. Plans are in [`crate::plans`], and shared models in
+    /// Those that the person entered. Plans are in [`crate::plans`], and shared models in
     /// [`crate::agent_models`].
     pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<AiConnection>> {
         sqlx::query_as(
-            "SELECT id, name, provider, address, device, created_at, chosen_id FROM ai_connections
-             WHERE owner_id = $1 AND api_key IS NOT NULL ORDER BY lower(name)",
+            "SELECT id, name, provider, address, api_key IS NOT NULL AS has_key, device, created_at,
+                 chosen_id
+             FROM ai_connections
+             WHERE owner_id = $1 AND agent_id IS NULL AND provider <> 'shared'
+             ORDER BY lower(name)",
         )
         .bind(of.user_id)
         .fetch_all(&self.pool)
@@ -75,7 +91,7 @@ impl AiConnections {
         by: &SignedIn,
         name: &Name,
         service: &Service,
-        key: &Secret,
+        key: Option<&Secret>,
     ) -> anyhow::Result<Option<Uuid>> {
         let mut connection = self.pool.acquire().await?;
         self.insert(&mut connection, by, None, name, service, key)
@@ -118,7 +134,7 @@ impl AiConnections {
             }
         }
         let added = self
-            .insert(&mut change, by, Some(chosen), name, service, key)
+            .insert(&mut change, by, Some(chosen), name, service, Some(key))
             .await?;
         let Some(id) = added else {
             return Ok(Added::NameTaken);
@@ -135,9 +151,11 @@ impl AiConnections {
         chosen: Option<Uuid>,
         name: &Name,
         service: &Service,
-        key: &Secret,
+        key: Option<&Secret>,
     ) -> anyhow::Result<Option<Uuid>> {
         let id = Uuid::new_v4();
+        let encrypt = |key: &Secret| self.vault.encrypt(key, &belongs_to(id, by.user_id));
+        let key = key.map(encrypt).transpose()?;
         let added = sqlx::query(
             "INSERT INTO ai_connections
                  (id, owner_id, name, provider, address, api_key, device, chosen_id)
@@ -148,7 +166,7 @@ impl AiConnections {
         .bind(name.as_str())
         .bind(service.provider.key())
         .bind(service.address.as_ref().map(|address| address.as_str()))
-        .bind(self.vault.encrypt(key, &belongs_to(id, by.user_id))?)
+        .bind(key)
         .bind(by.id)
         .bind(chosen)
         .execute(change)
@@ -177,13 +195,32 @@ impl AiConnections {
         })
     }
 
+    /// Forgets the key of a service that needs none. Its agents go on without it.
+    pub async fn drop_key(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Dropped> {
+        let found: Option<bool> = sqlx::query_scalar(
+            "UPDATE ai_connections SET api_key = CASE provider WHEN 'compatible' THEN NULL
+                 ELSE api_key END
+             WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL AND provider <> 'shared'
+             RETURNING api_key IS NULL",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match found {
+            Some(true) => Dropped::Done,
+            Some(false) => Dropped::Needed,
+            None => Dropped::Missing,
+        })
+    }
+
     /// Asks the service whether it accepts the key, without using any paid model.
     pub async fn check(&self, by: &SignedIn, id: Uuid) -> anyhow::Result<Option<Checked>> {
         let released = self.release(by.user_id, &[id]).await?;
         let Some((_, service, key)) = released.first() else {
             return Ok(None);
         };
-        Ok(Some(self.checker.check(service, key).await?))
+        Ok(Some(self.checker.check(service, key.as_ref()).await?))
     }
 
     /// Asks the service which models the key can use. Otherwise says why it can't.
@@ -196,29 +233,36 @@ impl AiConnections {
         let Some((_, service, key)) = released.first() else {
             return Ok(None);
         };
-        Ok(Some(self.checker.models(service, key).await?))
+        Ok(Some(self.checker.models(service, key.as_ref()).await?))
     }
 
     /// The keys of some of a person's connections, without those that can't be read. Only for that
     /// person's own agents, or for the service itself.
-    pub async fn release(
-        &self,
-        owner: Uuid,
-        ids: &[Uuid],
-    ) -> anyhow::Result<Vec<(Uuid, Service, Secret)>> {
-        let found: Vec<(Uuid, String, Option<String>, Vec<u8>)> = sqlx::query_as(
+    pub async fn release(&self, owner: Uuid, ids: &[Uuid]) -> anyhow::Result<Vec<Released>> {
+        #[derive(sqlx::FromRow)]
+        struct Found {
+            id: Uuid,
+            provider: String,
+            address: Option<String>,
+            api_key: Option<Vec<u8>>,
+        }
+        let found: Vec<Found> = sqlx::query_as(
             "SELECT id, provider, address, api_key FROM ai_connections
-             WHERE id = ANY($1) AND owner_id = $2 AND api_key IS NOT NULL",
+             WHERE id = ANY($1) AND owner_id = $2 AND agent_id IS NULL AND provider <> 'shared'",
         )
         .bind(ids)
         .bind(owner)
         .fetch_all(&self.pool)
         .await?;
         let mut released = Vec::new();
-        for (id, provider, address, key) in found {
-            let service = Service::saved(provider, address)?;
+        for one in found {
+            let (id, service) = (one.id, Service::saved(one.provider, one.address)?);
+            let Some(key) = one.api_key else {
+                released.push((id, service, None));
+                continue;
+            };
             match self.open(id, owner, &key) {
-                Some(key) => released.push((id, service, key)),
+                Some(key) => released.push((id, service, Some(key))),
                 None => tracing::error!(connection = %id, "can't read the key of an AI connection"),
             }
         }
@@ -238,10 +282,10 @@ impl AiConnections {
         Ok(key.is_some_and(|key| self.open(id, owner, &key).is_none()))
     }
 
-    /// The keys of all of a person's connections, to keep them out of their sessions. Also
-    /// those that ended, while an agent may still repeat them. Nobody gets one that can't be read,
-    /// and it must not hold up everything else that its owner does.
-    pub async fn keys(&self, owner: Uuid) -> anyhow::Result<Vec<Secret>> {
+    /// The keys of all of a person's connections, to keep them out of their sessions, each with its
+    /// connection. Also those that ended, while an agent may still repeat them. Nobody gets one that
+    /// can't be read, and it must not hold up everything else that its owner does.
+    pub async fn keys(&self, owner: Uuid) -> anyhow::Result<Vec<(Uuid, Secret)>> {
         let found: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
             "SELECT id, api_key FROM ai_connections WHERE owner_id = $1 AND api_key IS NOT NULL
              UNION SELECT id, api_key FROM ended_ai_keys WHERE owner_id = $1",
@@ -249,8 +293,19 @@ impl AiConnections {
         .bind(owner)
         .fetch_all(&self.pool)
         .await?;
-        let open = |(id, key): (Uuid, Vec<u8>)| self.open(id, owner, &key);
+        let open = |(id, key): (Uuid, Vec<u8>)| Some((id, self.open(id, owner, &key)?));
         Ok(found.into_iter().filter_map(open).collect())
+    }
+
+    /// Those of a person's connections whose services need no key.
+    pub async fn without_key(&self, owner: Uuid) -> sqlx::Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT id FROM ai_connections
+             WHERE owner_id = $1 AND provider = 'compatible' AND api_key IS NULL",
+        )
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Nothing if the saved key is damaged. The server doesn't start with another encryption key.

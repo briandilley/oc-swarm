@@ -97,6 +97,83 @@ async fn an_ordinary_word_as_key_only_disappears_from_free_text() {
 }
 
 #[tokio::test]
+async fn agents_go_on_without_a_key_that_nobody_needs() {
+    let mut place = Place::new().await;
+    place.use_key("password").await;
+    let last_key = |place: &Place| place.asked.all().last().unwrap().0.clone();
+    let session = place.start("say: Your password").await;
+    let first = turn(&place, &session, 0).await;
+    assert_eq!(texts(&first), ["Your [key removed]"]);
+    assert_eq!(last_key(&place), "Bearer password");
+
+    // Riley says so while the agent daemon has the key.
+    let riley = &place.home.riley;
+    let key = format!("/ai-connections/{}/key", place.connection);
+    done(riley.delete(&key).await).await;
+    place.prompt(&session, "say: My password").await;
+    let second = turn(&place, &session, last_number(&first)).await;
+    assert_eq!(texts(&second), ["My password"]);
+    assert_eq!(last_key(&place), "");
+    // The other key of Riley's still disappears.
+    place.prompt(&session, "say: Not <key> though").await;
+    let third = turn(&place, &session, last_number(&second)).await;
+    assert_eq!(texts(&third), ["Not [key removed] though"]);
+
+    // The same for one that never had a key.
+    let new = json!({
+        "name": "Own", "provider": "compatible", "address": "https://model.test/v1", "key": "",
+        "needsNoKey": true
+    });
+    let added = done(riley.post("/ai-connections", new).await).await;
+    let change = "UPDATE ai_connections SET address = 'http://model.test/v1'
+         WHERE address IS NOT NULL";
+    place.home.database.run(change).await;
+    place.connection = added["id"].as_str().unwrap().into();
+    let session = place.start("say: Hello").await;
+    assert_eq!(texts(&turn(&place, &session, 0).await), ["Hello"]);
+    assert_eq!(last_key(&place), "");
+}
+
+#[tokio::test]
+async fn a_key_that_nobody_needs_is_gone_even_if_the_host_never_comes_back() {
+    let mut place = Place::new().await;
+    place.use_key("completed").await;
+    let ended = place.connection.clone();
+    let other = turn(&place, &place.start("say: Hello").await, 0).await;
+    assert_eq!(texts(&other), ["Hello"]);
+    place.use_key("password").await;
+    let kept = place.connection.clone();
+    let session = place.start("say: Your password").await;
+    let first = turn(&place, &session, 0).await;
+    assert_eq!(texts(&first), ["Your [key removed]"]);
+
+    place.home.kill_worker().await;
+    let riley = &place.home.riley;
+    for connection in [&ended, &kept] {
+        done(
+            riley
+                .delete(&format!("/ai-connections/{connection}/key"))
+                .await,
+        )
+        .await;
+    }
+    // Nor does the server keep it for what the agent may still say, as it does with a key that
+    // someone disconnects.
+    done(riley.delete(&format!("/ai-connections/{ended}")).await).await;
+    let database = &place.home.database;
+    let left = "ai_connections WHERE api_key IS NOT NULL AND name <> 'Work'";
+    assert_eq!(database.count(left).await, "0");
+    assert_eq!(database.count("ended_ai_keys").await, "0");
+
+    // If it does come back, the agent daemon forgets the key before anything else.
+    place.home.start_worker_again().await;
+    place.prompt(&session, "say: My password").await;
+    let second = turn(&place, &session, last_number(&first)).await;
+    assert_eq!(texts(&second), ["My password"]);
+    assert_eq!(place.asked.all().last().unwrap().0, "");
+}
+
+#[tokio::test]
 async fn a_shared_tool_never_gets_an_input_that_was_changed() {
     let mut place = Place::new().await;
     // The agent daemon only knows the second one, so the server has to find the first.

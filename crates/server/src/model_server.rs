@@ -291,7 +291,8 @@ impl At {
         }
         let host = host.trim_matches(['[', ']']);
         let mut keys = Keys::default();
-        keys.add(self.key.iter().map(|key| Secret::new(key.reveal())));
+        let key = self.key.iter();
+        keys.add(key.map(|key| (Uuid::nil(), Secret::new(key.reveal()))));
         keys.remove(&replace_name(&text, host, HIDDEN))
     }
 }

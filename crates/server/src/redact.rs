@@ -6,6 +6,7 @@
 //! free text. The names of our own fields, types and IDs stay as they are.
 
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::vault::Secret;
 
@@ -106,7 +107,13 @@ const STARTS_OF_IDS: [&str; 2] = ["text-", "thinking-"];
 
 /// Everything that must not appear in one person's sessions.
 #[derive(Default)]
-pub struct Keys(Vec<Secret>);
+pub struct Keys(Vec<Known>);
+
+struct Known {
+    /// The connection that has it. Several can have the same key.
+    of: Uuid,
+    key: Secret,
+}
 
 /// A key as it is in a text that is JSON itself, if that is different.
 fn in_json(key: &Secret) -> Option<Secret> {
@@ -116,16 +123,25 @@ fn in_json(key: &Secret) -> Option<Secret> {
 }
 
 impl Keys {
-    pub fn add(&mut self, more: impl IntoIterator<Item = Secret>) {
-        for key in more {
-            let known = self.0.iter().any(|one| one.reveal() == key.reveal());
-            if key.reveal().len() >= SHORTEST && !known {
-                self.0.extend(in_json(&key));
-                self.0.push(key);
+    pub fn add(&mut self, more: impl IntoIterator<Item = (Uuid, Secret)>) {
+        for (of, key) in more {
+            let mut known = self.0.iter();
+            let is_known = known.any(|one| one.of == of && one.key.reveal() == key.reveal());
+            if key.reveal().len() >= SHORTEST && !is_known {
+                let inside = in_json(&key);
+                self.0.extend(inside.map(|key| Known { of, key }));
+                self.0.push(Known { of, key });
             }
         }
         // The longest first, in case it starts with another one.
-        self.0.sort_by_key(|key| usize::MAX - key.reveal().len());
+        self.0
+            .sort_by_key(|one| usize::MAX - one.key.reveal().len());
+    }
+
+    /// For connections that have no key any more, because their services need none. Then it was an
+    /// ordinary word, or its owner doesn't mind.
+    pub fn forget(&mut self, connections: &[Uuid]) {
+        self.0.retain(|one| !connections.contains(&one.of));
     }
 
     pub fn remove(&self, text: &str) -> String {
@@ -139,7 +155,7 @@ impl Keys {
     }
 
     fn scan<'a>(&self, text: &'a str, goes_on: bool) -> (String, &'a str) {
-        let keys = || self.0.iter().map(Secret::reveal);
+        let keys = || self.0.iter().map(|one| one.key.reveal());
         let mut clean = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(next) = rest.chars().next() {
@@ -275,7 +291,7 @@ mod tests {
 
     fn keys(all: &[&str]) -> Keys {
         let mut keys = Keys::default();
-        keys.add(all.iter().map(|key| Secret::new(key)));
+        keys.add(all.iter().map(|key| (Uuid::nil(), Secret::new(key))));
         keys
     }
 
@@ -367,6 +383,18 @@ mod tests {
             let (more, _) = keys.remove_so_far(&format!("{held}{second}"));
             assert_eq!(shown + &more, r#"{"key":"[key removed]"}"#);
         }
+    }
+
+    #[test]
+    fn a_key_that_nobody_needs_can_stay() {
+        let mut keys = Keys::default();
+        let [one, other] = [1, 2].map(Uuid::from_u128);
+        keys.add([one, other].map(|of| (of, Secret::new("password"))));
+        // Another connection still has the same one.
+        keys.forget(&[one]);
+        assert_eq!(keys.remove("My password"), "My [key removed]");
+        keys.forget(&[other]);
+        assert_eq!(keys.remove("My password"), "My password");
     }
 
     #[test]

@@ -11,6 +11,7 @@ export type Connection = {
   provider: "anthropic" | "openai" | "openrouter" | "compatible"
   /** Only for compatible services. */
   address: string | null
+  /** Empty if the service needs none. */
   key: string
   /** The models that sessions use, in case OpenCode doesn't know them. */
   models: string[]
@@ -114,6 +115,8 @@ export class Connections {
             const { headers } = event.request
             headers.delete("authorization")
             headers.delete("x-api-key")
+            // Some refuse one that is empty.
+            if (!connection.key) return
             if (connection.provider === "anthropic") headers.set("x-api-key", connection.key)
             else headers.set("authorization", `Bearer ${connection.key}`)
           }),

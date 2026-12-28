@@ -252,7 +252,8 @@ impl Checker {
         })
     }
 
-    pub async fn check(&self, service: &Service, key: &Secret) -> anyhow::Result<Checked> {
+    /// Without a key if the service needs none.
+    pub async fn check(&self, service: &Service, key: Option<&Secret>) -> anyhow::Result<Checked> {
         let url = service.question()?;
         let Ok(_place) = self.places.try_acquire() else {
             return Ok(Checked::bad(BUSY));
@@ -266,15 +267,19 @@ impl Checker {
             let answer = ask(&client, &url, service.provider, key).await;
             answer.map(|answer| answer.status())
         };
-        let Ok(status) = ask(Some(key)).await else {
+        let Ok(status) = ask(key).await else {
             return Ok(Checked::bad(unreachable(host)));
         };
+        if key.is_none() {
+            return Ok(explain_without_key(status, host));
+        }
         if service.provider == Provider::Compatible
             && status.is_success()
             && ask(None).await.is_ok_and(|status| status.is_success())
         {
             return Ok(Checked::good(
-                "The service answers, but it does so without a key too. The key may still be wrong.",
+                "The service answers, but it does so without a key too. The key may still be wrong. \
+                 If the service needs none, choose \"It needs no key\" in this connection's menu.",
             ));
         }
         Ok(explain(status, host))
@@ -284,7 +289,7 @@ impl Checker {
     pub async fn models(
         &self,
         service: &Service,
-        key: &Secret,
+        key: Option<&Secret>,
     ) -> anyhow::Result<Result<Vec<Model>, String>> {
         let url = service.list_of_models()?;
         let Ok(_place) = self.places.try_acquire() else {
@@ -295,11 +300,15 @@ impl Checker {
             Err(problem) => return Ok(Err(problem)),
         };
         let host = url.host_str().unwrap_or_default();
-        let Ok(mut answer) = ask(&client, &url, service.provider, Some(key)).await else {
+        let Ok(mut answer) = ask(&client, &url, service.provider, key).await else {
             return Ok(Err(unreachable(host)));
         };
         if !answer.status().is_success() {
-            return Ok(Err(explain(answer.status(), host).message));
+            let explained = match key {
+                Some(_) => explain(answer.status(), host),
+                None => explain_without_key(answer.status(), host),
+            };
+            return Ok(Err(explained.message));
         }
         let mut list = Vec::new();
         while let Ok(Some(part)) = answer.chunk().await {
@@ -377,6 +386,23 @@ async fn ask(
         (None, _) => request,
     };
     request.send().await
+}
+
+/// The same for a service that should need none. The rest has nothing to do with keys.
+fn explain_without_key(status: StatusCode, host: &str) -> Checked {
+    match status {
+        status if status.is_success() => Checked::good("The service answers without a key."),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Checked::bad(format!(
+            "{host} doesn't answer without a key. Add a new connection with one, and disconnect this one."
+        )),
+        StatusCode::PAYMENT_REQUIRED => Checked::bad(format!(
+            "{host} wants to be paid first. See what it says there."
+        )),
+        StatusCode::TOO_MANY_REQUESTS => {
+            Checked::bad(format!("{host} has reached a limit. Try again later."))
+        }
+        status => explain(status, host),
+    }
 }
 
 fn explain(status: StatusCode, host: &str) -> Checked {
@@ -491,14 +517,18 @@ mod tests {
         let check = async |checker: &Checker, path: &str, key: &str| {
             let address = format!("https://localhost:{port}/{path}");
             let service = Service::parse(Provider::Compatible, &address).unwrap();
-            checker.check(&service, &Secret::new(key)).await.unwrap()
+            let key = (!key.is_empty()).then(|| Secret::new(key));
+            checker.check(&service, key.as_ref()).await.unwrap()
         };
         for (path, key, works, message) in [
             ("v1", "good", true, "The key works"),
             ("v1/", "good", true, "The key works"),
             ("v1", "bad", false, "doesn't accept"),
             ("v1", "poor", false, "no credit"),
-            ("open", "bad", true, "without a key"),
+            ("open", "bad", true, "choose \"It needs no key\""),
+            ("open", "", true, "answers without a key"),
+            ("v1", "", false, "Add a new connection with one"),
+            ("moved", "", false, "another address"),
             ("moved", "good", false, "another address"),
             ("wrong", "good", false, "/v1"),
         ] {
@@ -527,7 +557,10 @@ mod tests {
         for literal in ["127.0.0.1", "[::1]", "169.254.169.254", "2130706433"] {
             let service =
                 Service::parse(Provider::Compatible, &format!("https://{literal}")).unwrap();
-            let checked = real.check(&service, &Secret::new("good")).await.unwrap();
+            let checked = real
+                .check(&service, Some(&Secret::new("good")))
+                .await
+                .unwrap();
             assert!(
                 checked.message.contains("private network"),
                 "{literal}: {checked:?}"

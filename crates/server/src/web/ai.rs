@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::State,
     http::StatusCode,
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     agent_models::Offered,
-    ai::{AiConnection, AiConnections},
+    ai::{AiConnection, AiConnections, Dropped},
     identity::SignedIn,
     models::Models,
     name::Name,
@@ -25,10 +25,13 @@ use crate::{
     vault::Secret,
 };
 
+const ALWAYS_NEEDS_ONE: &str = "This service always needs a key.";
+
 pub fn router() -> Router<App> {
     Router::new()
         .route("/ai-connections", get(list).post(add))
         .route("/ai-connections/{id}", patch(rename).delete(disconnect))
+        .route("/ai-connections/{id}/key", delete(drop_key))
         .route("/ai-connections/{id}/check", post(check))
         .route("/ai-connections/{id}/models", get(models))
         .route("/agent-models", get(shared))
@@ -42,6 +45,7 @@ async fn list(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct NewConnection {
     name: String,
     provider: Provider,
@@ -49,6 +53,9 @@ struct NewConnection {
     #[serde(default)]
     address: String,
     key: Secret,
+    /// Only for compatible services. An empty key alone may be a mistake.
+    #[serde(default)]
+    needs_no_key: bool,
 }
 
 #[derive(Serialize)]
@@ -72,10 +79,31 @@ async fn add(
     Body(new): Body<NewConnection>,
 ) -> Result<Json<Added>, Problem> {
     let service = Service::parse(new.provider, &new.address).map_err(Problem::mistake)?;
-    let (name, key) = check_new(&new.name, &new.key)?;
-    match connections.add(&by, &name, &service, &key).await? {
+    let (name, key) = if new.needs_no_key {
+        if new.provider != Provider::Compatible {
+            return Err(Problem::mistake(ALWAYS_NEEDS_ONE));
+        }
+        (Name::parse(&new.name).map_err(Problem::mistake)?, None)
+    } else {
+        let (name, key) = check_new(&new.name, &new.key)?;
+        (name, Some(key))
+    };
+    match connections.add(&by, &name, &service, key.as_ref()).await? {
         Some(id) => Ok(Json(Added { id })),
         None => Err(Problem::name_taken("connection", name.as_str())),
+    }
+}
+
+/// For a service that needs no key. Its agents go on without the one it had.
+async fn drop_key(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    match sessions.agents.drop_key(&by, id).await? {
+        Dropped::Done => Ok(StatusCode::NO_CONTENT),
+        Dropped::Needed => Err(Problem::mistake(ALWAYS_NEEDS_ONE)),
+        Dropped::Missing => Err(Problem::NOT_FOUND),
     }
 }
 

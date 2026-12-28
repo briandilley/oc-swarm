@@ -26,13 +26,14 @@ use uuid::Uuid;
 
 use crate::{
     agent_models,
-    ai::AiConnections,
+    ai::{AiConnections, Dropped},
     background, chatgpt, claude,
     claude_sign_in::{Daemon, which},
     comeback,
     folders::Folders,
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
+    identity::SignedIn,
     live::Live,
     next_model,
     plans::{self, Login},
@@ -46,6 +47,7 @@ use crate::{
     stops,
     team::{self, Place},
     usage,
+    vault::Secret,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -263,6 +265,8 @@ type Needed = Vec<(Uuid, Vec<String>)>;
 #[derive(PartialEq)]
 struct Given {
     needed: Needed,
+    /// Those of them that have a key. The others lost it, or never had one.
+    with_key: Vec<Uuid>,
     /// The plans of its owner that it may use.
     plans: Vec<Login>,
     shared: Option<agent_models::Given>,
@@ -320,6 +324,22 @@ impl Agents {
         let mut keys = Keys::default();
         keys.add(self.0.ai.keys(owner).await?);
         Ok(keys)
+    }
+
+    /// Forgets the key of an AI connection whose service needs none. The person's agents go on
+    /// without it, and their daemons hear that at once.
+    pub async fn drop_key(&self, by: &SignedIn, connection: Uuid) -> sqlx::Result<Dropped> {
+        let dropped = self.0.ai.drop_key(by, connection).await?;
+        let hosts: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT host_id FROM agents WHERE owner_id = $1 AND reported = 'running'",
+        )
+        .bind(by.user_id)
+        .fetch_all(&self.0.pool)
+        .await?;
+        for host in hosts {
+            self.look(host).await?;
+        }
+        Ok(dropped)
     }
 
     /// Whether the database has everything that an agent did in a session. Only certain
@@ -1303,8 +1323,11 @@ impl Inner {
             waits_for_files: bool,
         }
         keys.add(self.ai.keys(agent.owner_id).await?);
+        let without_key = self.ai.without_key(agent.owner_id).await?;
         // First, so that an agent can't use the key of a connection that ended.
         self.send_connections(agent, followed, sent).await?;
+        // The daemon has none for these any more either. If it was an ordinary word, it can stay now.
+        keys.forget(&without_key);
         let stopped_any = self.deliver_stops(agent, followed, keys).await?;
         // One that just stopped can go on with another model at once.
         let is_quiet = |session| followed.is_quiet(session);
@@ -1615,8 +1638,15 @@ impl Inner {
         let ids: Vec<Uuid> = needed.iter().map(|(id, _)| *id).collect();
         let held = Some(ids.iter().copied().collect());
         let shared = agent_models::given(&self.pool, agent.owner_id, &needed).await?;
+        let with_key: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM ai_connections WHERE id = ANY($1) AND api_key IS NOT NULL ORDER BY id",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await?;
         let given = Given {
             needed,
+            with_key,
             plans,
             shared,
         };
@@ -1633,7 +1663,8 @@ impl Inner {
                     "id": id,
                     "provider": service.provider,
                     "address": service.address.as_ref().map(|address| address.as_str()),
-                    "key": key.reveal(),
+                    // Not `null`, because daemons before protocol 43 always read a text.
+                    "key": key.as_ref().map_or("", Secret::reveal),
                     "models": models.get(id),
                 })
             })
@@ -1784,7 +1815,7 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
              LEFT JOIN next_models n ON n.session_id = s.id
              -- Also what comes next, so that the host knows it before the agent needs it.
              JOIN ai_connections c ON c.id IN (s.ai_connection_id, n.ai_connection_id)
-         WHERE host_id = $1 AND c.api_key IS NOT NULL",
+         WHERE host_id = $1 AND c.agent_id IS NULL AND provider <> 'shared'",
     )
     .bind(host)
     .fetch_all(pool)

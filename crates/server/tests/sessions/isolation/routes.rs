@@ -197,6 +197,7 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("POST /api/device/delegations", PLAN_SHARED),
     ("PATCH /api/ai-connections/{ai}", TITLE),
     ("DELETE /api/ai-connections/{ai}", ""),
+    ("DELETE /api/ai-connections/{ai}/key", ""),
     ("POST /api/ai-connections/{ai}/check", ""),
     ("GET /api/ai-connections/{ai}/models", ""),
     ("GET /api/ai-connections/{agents}/models", ""),

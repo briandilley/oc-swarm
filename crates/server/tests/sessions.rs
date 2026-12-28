@@ -107,7 +107,9 @@ async fn answer(
     headers: HeaderMap,
     Json(question): Json<Value>,
 ) -> axum::response::Response {
-    let key = headers["authorization"].to_str().unwrap().to_owned();
+    // Nothing if the service needs no key.
+    let key = headers.get("authorization");
+    let key = key.map_or("", |key| key.to_str().unwrap()).to_owned();
     let (count, repeats) = {
         let mut all = asked.0.lock().unwrap();
         let same = all.iter().filter(|(_, one)| *one == question).count();

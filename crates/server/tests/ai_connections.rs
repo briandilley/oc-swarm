@@ -105,6 +105,50 @@ async fn riley_manages_private_connections() {
 }
 
 #[tokio::test]
+async fn a_service_can_need_no_key() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let address = "https://127.0.0.1/v1";
+    let own = json!({
+        "name": "Own", "provider": "compatible", "address": address, "key": "", "needsNoKey": true
+    });
+    let own = add(&riley, LIST, own).await;
+    let has_key = async |name: &str| {
+        let list = riley.json(LIST).await;
+        let mut list = list.as_array().unwrap().iter();
+        list.find(|one| one["name"] == name).unwrap()["hasKey"].clone()
+    };
+    assert_eq!(has_key("Own").await, false);
+    done(riley.patch(&own, json!({ "name": "Ollama" })).await).await;
+    done(riley.post(&format!("{own}/check"), Value::Null).await).await;
+    done(riley.delete(&own).await).await;
+
+    let mistake = StatusCode::UNPROCESSABLE_ENTITY;
+    let always = "This service always needs a key.";
+    let new = json!({ "name": "GPT", "provider": "openai", "key": "", "needsNoKey": true });
+    assert_eq!(refused(riley.post(LIST, new).await, mistake).await, always);
+    // Nobody forgets it by accident.
+    let new = json!({ "name": "Own", "provider": "compatible", "address": address, "key": "" });
+    refused(riley.post(LIST, new).await, mistake).await;
+
+    // Riley can also find that out later.
+    let later = connect(&riley, "Later", "compatible", address).await;
+    let work = connect(&riley, "Work", "anthropic", "").await;
+    assert_eq!(has_key("Later").await, true);
+    let missing = StatusCode::NOT_FOUND;
+    refused(alex.delete(&format!("{later}/key")).await, missing).await;
+    let kept = riley.delete(&format!("{work}/key")).await;
+    assert_eq!(refused(kept, mistake).await, always);
+    for _ in 0..2 {
+        done(riley.delete(&format!("{later}/key")).await).await;
+        assert_eq!(has_key("Later").await, false);
+    }
+    assert_eq!(has_key("Work").await, true);
+    let with_key = "ai_connections WHERE api_key IS NOT NULL";
+    assert_eq!(database.count(with_key).await, "1");
+}
+
+#[tokio::test]
 async fn the_server_needs_its_own_encryption_key() {
     let database = TestDatabase::new().await;
     let file = tempfile::NamedTempFile::new().unwrap();

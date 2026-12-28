@@ -722,8 +722,8 @@ impl Sessions {
         .await?;
         // Before the sessions, so that none starts with it in the meantime.
         let found = sqlx::query(
-            "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND api_key IS NOT NULL
-                 FOR UPDATE",
+            "SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL
+                 AND provider <> 'shared' FOR UPDATE",
         )
         .bind(connection)
         .bind(by.user_id)
@@ -750,7 +750,7 @@ impl Sessions {
             "INSERT INTO ended_ai_keys (id, agent_id, owner_id, api_key)
              SELECT DISTINCT c.id, s.agent_id, c.owner_id, api_key
              FROM ai_connections c JOIN sessions s ON s.ai_connection_id = c.id
-             WHERE c.id = $1 AND stopping AND s.agent_id IS NOT NULL",
+             WHERE c.id = $1 AND stopping AND s.agent_id IS NOT NULL AND api_key IS NOT NULL",
         )
         .bind(connection)
         .execute(&mut *change)
