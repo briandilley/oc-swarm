@@ -18,6 +18,9 @@ export const TOO_MANY = `A prompt can have up to ${MOST} files.`
 const LONGEST = 20_000
 const SLOWEST = 5_000
 
+/** What stands for a file in a prompt. */
+export const LABELS = /\[File \d+: [^\]\n]+\]/g
+
 /** An ordinary file. */
 export type Found = {
   path: string

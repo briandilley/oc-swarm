@@ -39,6 +39,9 @@ const ALIKE = ["dev.one", "dev-one"]
 const folder = (name = MACHINE) => join(dirname(laptop.account), "sessions", agentOf(name))
 const inFolder = (name = MACHINE) => `?location[directory]=${encodeURIComponent(folder(name))}`
 const START = { machine: MACHINE, model: "test-model" }
+/** A PNG of 3 by 2 pixels. */
+const PICTURE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGNQaDgAQQxwFgBO1AhBM32XQgAAAABJRU5ErkJggg=="
 
 let swarm: Swarm
 let laptop: Computer
@@ -992,6 +995,123 @@ test("an Enter for one question of a remote agent never answers the next one", a
   await terminal.answer("\r")
   await session.ends(/first\n\] .*second\n\] .*third\n\] \| Nothing left$/s)
   await terminal.close()
+})
+
+test("a half-written prompt stays in its session, with a remote one as between two local ones", async () => {
+  const project = { location: { directory: join(laptop.home, "project") } }
+  // OpenCode also writes the name of a picture into the prompt, and the command mustn't read that.
+  const command = "$ od -An -tx1 -N24 .swarm-files/*/* # "
+  const [picture, other] = ["three by two.png", "other.png"].map((name) => join(laptop.home, "project", name))
+  await mkdir(join(laptop.home, "project"), { recursive: true })
+  await writeFile(picture!, Buffer.from(PICTURE, "base64"))
+  await writeFile(other!, Buffer.concat([Buffer.from(PICTURE, "base64"), Buffer.from("x")]))
+
+  // How OpenCode names it, and how our plugin does in a session on a machine.
+  const NAMES = /\[Image \d+\]|\[File \d+: [a-z ]+\.png\]/g
+
+  /** What Alex sees of both prompts, step by step, while the agent of the other session asks something. */
+  async function steps(session: { id: string; ask: (again: boolean) => unknown }, answerIt: (terminal: Terminal) => Promise<unknown>) {
+    const mine = await chat((await api("POST", "/session", project)).body.data.id)
+    await mine.use("nothing", {})
+    await mine.done()
+    const terminal = await laptop.opencode("project", "--session", mine.id)
+    const seen: string[] = []
+    const look = async (step: string) => {
+      await sleep(700)
+      const line = terminal.line().replace(NAMES, "[a picture]")
+      const prompts = line.match(/Mine[XYZ]*|\$ od \S+ \S+ \S+ \S+ #.*\](?: ?-)?/g) ?? []
+      seen.push([step, ...prompts, ...(terminal.line().includes("Allow once") ? ["a question"] : [])].join(": "))
+    }
+    const pictures = (count: number) =>
+      until(`${count} pictures`, async () => terminal.line().match(NAMES)?.length === count)
+    // Their tabs are next to each other. More of them may be open before that.
+    const toMine = () => terminal.type("\x1b[1;3A")
+    const toOther = () => terminal.type("\x1b[1;3B")
+
+    await terminal.type("Mine")
+    // OpenCode's list of sessions also finds an ID.
+    await terminal.type("\x18")
+    await terminal.type("l")
+    await sleep(1_000)
+    await terminal.type(session.id)
+    await sleep(2_000)
+    await terminal.enter()
+    await sleep(2_000)
+    await look("the other one opens")
+    await terminal.type(command)
+    await terminal.paste(picture!)
+    await pictures(1)
+    await look("a picture")
+    // Before the picture, which counts as one letter.
+    for (let i = 0; i < 2; i++) await terminal.type("\x1b[D")
+    await toMine()
+    await look("back")
+    await terminal.type("X")
+    await session.ask(false)
+    await sleep(3_000)
+    await terminal.type("Y")
+    await look("a question in the other one")
+    await answerIt(terminal)
+    await terminal.shows("Allow once")
+    await look("there")
+    await toMine()
+    await look("away from it")
+    await terminal.type("Z")
+    await toOther()
+    await terminal.shows("Allow once")
+    await look("there again")
+    await terminal.answer("\r")
+    await terminal.hides("Allow once")
+    await pictures(1)
+    // The cursor is where it was.
+    await terminal.type("+")
+    await look("answered")
+    // A picture still counts as one letter after all of this, and one Backspace takes it out, after one for the space.
+    for (let i = 0; i < 2; i++) await terminal.type("\x1b[C")
+    await terminal.type("-")
+    await look("after the picture")
+    await terminal.paste(other!)
+    await pictures(2)
+    for (let i = 0; i < 2; i++) await terminal.type("\x7f")
+    await look("only one again")
+
+    await session.ask(true)
+    await terminal.shows("Allow once")
+    await look("a question over the prompt")
+    await terminal.answer("\r")
+    await terminal.hides("Allow once")
+    await pictures(1)
+    await look("answered too")
+    await terminal.enter()
+    await toMine()
+    await look("the end")
+    await terminal.close()
+    return seen
+  }
+
+  const local = await chat((await api("POST", "/session", project)).body.data.id)
+  await local.use("nothing", {})
+  await local.done()
+  // A chat asks once for each of these.
+  const ask = (again: boolean) =>
+    again ? local.use("remote_start", { ...START, prompt: "Hello" }) : local.use("remote_list", {})
+  const between = await steps({ id: local.id, ask }, (terminal) => terminal.type("\x1b[1;3B"))
+  assert.equal(between.length, 13)
+
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const withRemote = await steps({ id: session.id, ask: () => session.send("$ echo asked") }, async (terminal) => {
+    await terminal.shows("ctrl+y to see it")
+    await terminal.control("y")
+  })
+  assert.deepEqual(withRemote, between)
+  assert.equal(between.filter((step) => step.endsWith("a question")).length, 3, between.join("\n"))
+  assert.equal(between.at(-1), "the end: MineXYZ")
+
+  // The picture got there too: a PNG, three pixels wide and two high.
+  await allow(session)
+  await session.ends(/89 50 4e 47 0d 0a 1a 0a 00 00 00 0d 49 48 44 52\s+00 00 00 03 00 00 00 02\s/)
 })
 
 test("remote agents still answer after OpenCode loaded its plugins again, and an open question comes back", async () => {

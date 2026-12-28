@@ -153,7 +153,7 @@ It sends them to the server first, and then the prompt that names them, as in [A
   all of them go when their session is deleted.
 - **Dropped files.** OpenCode's terminal attaches only pictures and PDFs, and keeps a copy of a PDF in its history. So our
   part of the terminal takes everything that is dropped, and puts a label into the prompt. The label decides: without it, the
-  file doesn't go.
+  file doesn't go. It counts as one letter, as OpenCode does it for pictures, so nobody deletes only a part of it.
 - **Secrets.** The question is a form in the session, so it also appears on other devices. The first choice sends nothing.
 - **What we can't prevent.** The terminal keeps a picture from the clipboard while its history has that prompt.
 

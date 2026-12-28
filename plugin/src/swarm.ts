@@ -14,7 +14,7 @@ import { PRIVACY } from "./chatgpt.ts"
 import { configured } from "./configured.ts"
 import type { Answer, Question } from "./conversation.ts"
 import { detailsOf } from "./details.ts"
-import { type Dropped, onDrop } from "./drop.ts"
+import { type Dropped, keepWhole, onDrop } from "./drop.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
@@ -238,12 +238,16 @@ export class Swarm {
     // Before all others, because OpenCode keeps the keys to itself that do something there, such as Enter.
     renderer.keyInput.prependListener("keypress", types)
     renderer.keyInput.prependListener("paste", types)
-    const paste = onDrop(this.context, () => this.native()?.local, this.drop)
+    const session = () => this.native()?.local
+    const whole = keepWhole(this.context, session)
+    renderer.keyInput.prependListener("keypress", whole)
+    const paste = onDrop(this.context, session, this.drop)
     renderer.keyInput.on("paste", paste)
     renderer.on("focus", hurry)
     this.stopped.signal.addEventListener("abort", () => {
       renderer.keyInput.off("keypress", hurry)
       renderer.keyInput.off("keypress", types)
+      renderer.keyInput.off("keypress", whole)
       renderer.keyInput.off("paste", types)
       renderer.keyInput.off("paste", paste)
       renderer.off("focus", hurry)

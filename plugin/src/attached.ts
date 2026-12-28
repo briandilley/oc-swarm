@@ -10,6 +10,7 @@ import {
   contentsOf,
   find,
   type Found,
+  LABELS,
   LARGEST,
   looksSecret,
   MOST,
@@ -37,7 +38,6 @@ export type OpenCodeFile = {
   mention?: { start: number; end: number; text: string }
 }
 
-const LABELS = /\[File \d+: [^\]\n]+\]/g
 const ENDINGS: Record<string, string> = {
   "application/pdf": ".pdf",
   "image/gif": ".gif",

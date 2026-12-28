@@ -2,14 +2,38 @@
 // attach pictures and PDFs, keep a copy of some in its history, and leave anything else as text.
 
 import type { Context } from "@opencode/plugin/tui/context"
-import type { PasteEvent } from "@opentui/core"
+import type { PasteEvent, TextareaRenderable } from "@opentui/core"
 
-import { pathsIn } from "./paths.ts"
+import { LABELS, pathsIn } from "./paths.ts"
 
 export type Dropped = { labels?: string; paths?: string[]; problem?: string }
 
 /** How many files the message names. The others are only in the prompt. */
 const NAMED = 3
+
+/** What our marks in a prompt are called. */
+const KIND = "swarm-file"
+
+/** Returns what to do before each key. What stands for a file then counts as one letter, as OpenCode does it for
+ * pictures. Otherwise someone could delete a part of it, and the file would stay here without a word. OpenCode only
+ * keeps its own marks when it shows another session meanwhile, so this looks each time. */
+export const keepWhole =
+  ({ renderer }: Context, session: () => string | undefined) =>
+  () => {
+    const editor = renderer.currentFocusedEditor
+    if (!editor || !("extmarks" in editor) || !session()) return
+    const { editBuffer, extmarks, plainText, syntaxStyle } = editor as TextareaRenderable
+    const labels = [...plainText.matchAll(LABELS)]
+    if (!labels.length) return
+    const typeId = extmarks.getTypeId(KIND) ?? extmarks.registerType(KIND)
+    const marked = new Set(extmarks.getAllForTypeId(typeId).map(({ start }) => start))
+    for (const { 0: label, index } of labels) {
+      const start = editBuffer.stringIndexToCellOffset(index)
+      const end = editBuffer.stringIndexToCellOffset(index + label.length)
+      const styleId = syntaxStyle?.getStyleId("extmark.paste") ?? undefined
+      if (!marked.has(start)) extmarks.create({ start, end, virtual: true, typeId, styleId })
+    }
+  }
 
 /** Returns what to do when something is pasted. `drop` reads the files if the text is nothing but their paths. */
 export function onDrop(
