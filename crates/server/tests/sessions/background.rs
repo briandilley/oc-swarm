@@ -196,6 +196,8 @@ async fn a_sandbox_stays_awake_for_a_command_that_its_agent_waits_for() {
     let after = last_number(&until(&place, &session, 0, |all| of(all, "ended").len() == 2).await);
     let left = "Still runs in the background: sleep 4246";
     place.shows_commands(&session, "idle", left).await;
+    // The administrator's time begins now, and not an hour ago.
+    assert_eq!(place.uses(&sandbox).await, (false, true));
     let asked = place.asked.all().len();
     place.falls_asleep(&sandbox).await;
     place.wait_for_commands(0).await;
