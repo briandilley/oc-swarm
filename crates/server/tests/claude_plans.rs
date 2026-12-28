@@ -914,7 +914,9 @@ async fn a_plan_that_cannot_be_used_says_why() {
     assert!(refusal.contains("pays for each use"), "{refusal}");
     place.sign_in("login").await;
 
-    // At its limit, nothing else is used instead.
+    // At its limit, nothing else is used instead. A title that was asked for before is no sign
+    // that the limit is over.
+    place.in_daemon(&format!("touch {CONFIG}/late-title")).await;
     let session = place.start(&plan, "claude: LIMIT 3600").await;
     let entries = place
         .until(&session, |all| of(all, "ended").len() == 1)
@@ -926,6 +928,9 @@ async fn a_plan_that_cannot_be_used_says_why() {
     let shown = riley.json(&session).await;
     assert_eq!(shown["needsConnection"], true);
     assert_eq!(shown["aiConnectionId"], plan.as_str());
+    let titled = |shown: &Value| shown["title"] == "Work with a plan";
+    riley.wait_within(PATIENCE, &session, titled).await;
+    assert_eq!(riley.json(&session).await["needsConnection"], true);
     assert!(place.plan(|_| true).await["limitedUntil"].is_string());
     // Anthropic decides when it is over.
     place.prompt(&session, "Hello").await;

@@ -27,6 +27,8 @@ const credentials = join(config, ".credentials.json")
 const slow = join(config, "slow")
 /** Makes it end at once. */
 const broken = join(config, "broken")
+/** Has a title begin before the limit is reached, and arrive after that. */
+const lateTitle = join(config, "late-title")
 /** Makes Anthropic refuse every conversation that has a picture in it. */
 const blind = join(config, "blind")
 
@@ -94,6 +96,10 @@ function textOf(content) {
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const tell = (message) => send({ ...message, session_id: session, uuid: message.uuid ?? randomUUID() })
+
+const exists = async (path) => {
+  while (!existsSync(path)) await new Promise((resolve) => setTimeout(resolve, 20))
+}
 
 const waiting = new Map()
 const ask = (request) =>
@@ -223,7 +229,13 @@ async function answer(text) {
     end({ result: text })
   }
   // OpenCode asks for a title in between, which quotes the prompt.
-  if (!keeps) return say("Work with a plan")
+  if (!keeps) {
+    if (existsSync(lateTitle) && text.includes("claude: LIMIT")) {
+      writeFileSync(`${lateTitle}-begun`, "")
+      await exists(`${lateTitle}-due`)
+    }
+    return say("Work with a plan")
+  }
   if (!login()) return fail("authentication_failed", "Not logged in · Please run /login", 401)
   if (existsSync(blind) && heard.some((one) => one.includes(" [image/")))
     return fail("invalid_request", "API Error: 400 Could not process image", 400)
@@ -239,6 +251,11 @@ async function answer(text) {
     case "WAIT":
       return new Promise((resolve) => (stopWaiting = resolve))
     case "LIMIT": {
+      if (existsSync(lateTitle)) {
+        await exists(`${lateTitle}-begun`)
+        // Its words have to arrive first, and they come from another program.
+        setTimeout(() => writeFileSync(`${lateTitle}-due`, ""), 500)
+      }
       const resetsAt = Math.floor(Date.now() / 1000) + Number(rest)
       tell({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt, rateLimitType: "five_hour" } })
       return fail("rate_limit", "You've hit your limit", 429)

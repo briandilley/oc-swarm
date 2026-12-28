@@ -28,6 +28,8 @@ type State = {
   models: ChatGPTPlan["models"]
   problem: string | null
   limited: boolean
+  /** How often it reached one. */
+  limits: number
   /** What the server heard last. */
   told: string
   /** When to ask for the models again. */
@@ -66,7 +68,7 @@ export class ChatGPT {
     }
     for (const id of ids) {
       if (this.wanted.has(id)) continue
-      this.wanted.set(id, { models: [], problem: null, limited: false, told: "", next: undefined })
+      this.wanted.set(id, { models: [], problem: null, limited: false, limits: 0, told: "", next: undefined })
       void this.look(id)
     }
   }
@@ -178,11 +180,15 @@ export class ChatGPT {
 
   /** Answers a request of an agent, whatever happens. */
   private answer = async (id: string, request: Request, signal: AbortSignal): Promise<Response> => {
+    const limitsBefore = this.wanted.get(id)?.limits
     const tell = (outcome: Outcome) => {
       const state = this.wanted.get(id)
       if (!state) return
-      if (!outcome) state.limited = false
-      else if (outcome === "limit" || outcome === "workspace") state.limited = true
+      if (outcome === "limit" || outcome === "workspace") {
+        state.limited = true
+        state.limits += 1
+        // An answer begun before the limit, such as a title, doesn't say that it is over.
+      } else if (!outcome && state.limits === limitsBefore) state.limited = false
       void this.changed(id)
     }
     const { headers, body } = await rewrite(request)

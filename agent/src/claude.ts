@@ -91,6 +91,8 @@ export class Claude {
   private refused: string | undefined
   private problem: string | null = null
   private limitedUntil: number | null = null
+  /** How often it reached a limit. */
+  private limits = 0
   private looking: Promise<void> | undefined
   private signingOut: Promise<true> | undefined
   private retryAt = 0
@@ -325,6 +327,7 @@ export class Claude {
 
   /** Puts what goes wrong into words that help, and remembers what the server has to know. */
   private watch = (request: ClaudeSessions.Request): ClaudeSessions.Request => {
+    const limitsBefore = this.limits
     let until: number | null = null
     let rejected = false
     let reason: string | undefined
@@ -342,13 +345,15 @@ export class Claude {
       const failed = message.subtype !== "success" || message.is_error || status >= 400
       let text: string | undefined
       if (failed && (reason === "rate_limit" || (rejected && status === 429))) {
+        this.limits += 1
         this.limitedUntil = until
         text = limitReached(until)
       } else if (failed && reason === "authentication_failed") {
         this.refused = this.seen
         text = ENDED
       } else if (!failed) {
-        this.limitedUntil = null
+        // An answer begun before the limit, such as a title, doesn't say that it is over.
+        if (this.limits === limitsBefore) this.limitedUntil = null
       } else if (request.sessionID && (reason === "invalid_request" || status === 400 || status === 413)) {
         // OpenCode only passes on the words.
         this.refusedRequest(request.sessionID as Session.ID)

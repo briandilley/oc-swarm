@@ -274,6 +274,24 @@ test("a limit ends the work without another try, and only for its account", asyn
   await until(() => !plans.get(HOME_PLAN).limited)
 })
 
+test("an answer that began before a limit doesn't say that it is over", async () => {
+  const [one, two] = [await start(HOME_PLAN), await start(HOME_PLAN)]
+  for (const session of [one, two]) await ask(session, "Hello")
+  await until(() => asked().length >= 4)
+  const early = ask(one, "wait")
+  await until(() => openai.waiting.has(RILEY.sub))
+  openai.limits.set(RILEY.sub, "now")
+  assert.match((await ask(two, "More")).problem, LIMIT)
+  await until(() => plans.get(HOME_PLAN).limited)
+  openai.limits.clear()
+  openai.waiting.get(RILEY.sub)()
+  openai.waiting.delete(RILEY.sub)
+  assert.match((await early).said, /^riley-at-home heard: wait/)
+  assert.equal(plans.get(HOME_PLAN).limited, true)
+  assert.match((await ask(two, "Again")).said, /^riley-at-home heard: Again/)
+  await until(() => !plans.get(HOME_PLAN).limited)
+})
+
 test("agents see pictures, and a limit never counts as a refused one", async () => {
   const session = await start(HOME_PLAN)
   await ask(session, "Hello")
