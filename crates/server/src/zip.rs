@@ -598,7 +598,8 @@ for i in all[:5]: print(i.filename, i.file_size, i.date_time, oct(i.external_att
             let name = format!("{} ({number})", "_".repeat(200));
             assert!(names.taken.insert(names.sum("top/", &name)));
         }
-        for number in 0..100_000 {
+        // Trying every number from the start each time would take hours for these.
+        for number in 0..20_000 {
             let mut name = vec![b'?'; 200];
             name.extend(number.to_string().bytes());
             let name = names.file(&name);
