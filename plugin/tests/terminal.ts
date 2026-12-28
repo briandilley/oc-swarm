@@ -163,7 +163,15 @@ export class Computer {
     }))
     this.open.push(terminal)
     // The model appears once OpenCode is ready to work.
-    await terminal.shows(/Build · Test Nobody|Linux Containers · /i).catch(async (error: Error) => {
+    const ready = async () => {
+      const [found] = await terminal.shows(/What's new in|Build · Test Nobody|Linux Containers · /i)
+      if (!found.startsWith("What's")) return
+      // OpenCode shows that once, over its first screen.
+      await terminal.enter()
+      await terminal.hides("What's new in")
+      await terminal.shows(/Build · Test Nobody|Linux Containers · /i)
+    }
+    await ready().catch(async (error: Error) => {
       throw new Error(`${error.message}\n${await this.whyNot().catch(String)}`)
     })
     return terminal
