@@ -26,6 +26,19 @@ could do more than use the model, and refuses those. It doesn't change what is l
 model's name if people know it by another one. [What a request may
 contain](../research/shared-models.md#what-a-request-may-contain) has the list, and why.
 
+Only fields that are known to be harmless pass, in their exact spelling. A list of forbidden ones
+would miss what the next version of a model server adds. The price is that a program can use a new
+field only after we add it. The refusal names the field.
+
+## Taking turns
+
+Each model server has one line, in memory, because requests end with the server anyway. The next
+place goes to whoever had their last turn the longest ago, so many requests don't help anyone. Someone
+who waits hears their place in line, and a new session's title costs no turn of its own.
+[Taking turns](../research/shared-models.md#taking-turns) has the rules.
+
+Someone who loses access, signs out or leaves also loses their place, in the middle of an answer too.
+
 ## Who can add a model server
 
 Administrators, and people whom an administrator allows to. This is a real power: whoever has it

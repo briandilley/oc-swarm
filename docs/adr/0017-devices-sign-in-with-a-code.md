@@ -49,8 +49,8 @@ session. The answer is for one exact command, and OpenCode shows all of it first
   It can't rename or disconnect an AI connection that uses a key either.
 - The approval page says what a device can do. When a later version adds something, that
   text changes too, and devices approved before must be approved again.
-  A migration ends them, as it did when sessions, approvals and the four things above were
-  added. A new version number alone doesn't, so each of the four has its own. Cloning a
+  A migration ends them, as it did when sessions, approvals, the four things above and shared
+  models were added. A new version number alone doesn't, so each of the four has its own. Cloning a
   session's repository again didn't need that, because it only repeats what Alex asked for.
   Neither did asking whether one of Alex's prompts arrived.
 - Devices and the server update at different times, so both say which version they speak and

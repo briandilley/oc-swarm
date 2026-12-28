@@ -55,7 +55,7 @@ pub fn router() -> Router<App> {
         )
 }
 
-async fn usable(
+pub async fn usable(
     State(models): State<Models>,
     by: SignedIn,
 ) -> Result<Json<Vec<UsableModel>>, Problem> {

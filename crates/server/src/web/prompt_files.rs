@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use axum::{
     Router,
+    body::BodyDataStream,
     extract::{Query, Request, State},
     http::StatusCode,
     routing::put,
@@ -62,9 +63,13 @@ pub async fn receive(
             .map_err(Problem::from)
     };
     if received.is_err() {
-        // Many browsers only look at an answer once they have sent everything.
-        let rest = async { while let Some(Ok(_)) = parts.next().await {} };
-        let _ = timeout(LET_FINISH, rest).await;
+        let_finish(&mut parts).await;
     }
     received.map(|()| StatusCode::NO_CONTENT)
+}
+
+/// Before a refusal. Many browsers only look at an answer once they have sent everything.
+pub async fn let_finish(parts: &mut BodyDataStream) {
+    let rest = async { while let Some(Ok(_)) = parts.next().await {} };
+    let _ = timeout(LET_FINISH, rest).await;
 }

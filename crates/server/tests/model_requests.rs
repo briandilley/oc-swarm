@@ -1,0 +1,438 @@
+//! Using shared models from a device: what passes, whose turn it is, and when it ends.
+
+mod support;
+
+use std::time::Duration;
+
+use reqwest::{Client, Response, StatusCode};
+use serde_json::{Value, json};
+use support::{
+    Server, TestDatabase,
+    browser::{Browser, add, done, invite, refused, set_up_with, sign_in_device},
+    models::{KEY, Kind, ModelServer, SETTING},
+};
+use tokio::time::{Instant, sleep, timeout};
+
+/// Quicker than any check that only happens now and then.
+const AT_ONCE: Duration = Duration::from_secs(2);
+const NOT_THERE: &str = "This shared model doesn't exist, or you can't use it.";
+
+/// Alex's server with one model, "Coder", that Riley may use, and Riley's OpenCode.
+struct Shared {
+    _database: TestDatabase,
+    server: Server,
+    alex: Browser,
+    riley: Browser,
+    /// Riley as someone who can have access.
+    person: String,
+    models: ModelServer,
+    /// Paths in the API.
+    tower: String,
+    coder: String,
+    laptop: Device,
+}
+
+struct Device {
+    client: Client,
+    url: String,
+    token: String,
+}
+
+/// What arrived of an answer.
+struct Answer {
+    response: Response,
+    rest: Vec<u8>,
+}
+
+impl Shared {
+    async fn new(at_once: u32) -> Self {
+        let models = ModelServer::start(Kind::Vllm, true).await;
+        let (database, server, alex) = set_up_with(&[(SETTING, &models.at)]).await;
+        let (person, riley) = invite(&server, &alex, "riley").await;
+        let person = person.replace("/people/", "person-");
+        let new = json!({
+            "name": "Tower", "address": models.url(), "key": KEY, "mostRequests": at_once,
+        });
+        let tower = add(&alex, "/model-servers", new).await;
+        let new = json!({
+            "model": "org/real-coder", "name": "Coder", "protocol": "chat-completions",
+            "context": 65536, "longestAnswer": 8192, "tools": true, "pictures": true,
+            "mostRequests": null, "everyone": false,
+        });
+        let coder = add(&alex, &format!("{tower}/models"), new).await;
+        done(alex.put(&format!("{coder}/access/{person}")).await).await;
+        let laptop = Device::new(&riley, "laptop").await;
+        Self {
+            _database: database,
+            server,
+            alex,
+            riley,
+            person,
+            models,
+            tower,
+            coder,
+            laptop,
+        }
+    }
+
+    /// Waits until this many requests are at the model server.
+    async fn running(&self, count: usize) {
+        let wait = async {
+            while self.models.running() != count {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let waited = timeout(AT_ONCE, wait).await;
+        assert!(waited.is_ok(), "{} are running", self.models.running());
+    }
+}
+
+impl Device {
+    async fn new(of: &Browser, name: &str) -> Self {
+        Self {
+            client: Client::new(),
+            url: format!("{}/api/device/shared-models", of.url),
+            token: sign_in_device(of, name).await,
+        }
+    }
+
+    async fn send(&self, path: &str, body: String) -> Response {
+        let request = self.client.post(format!("{}{path}", self.url)).body(body);
+        request.bearer_auth(&self.token).send().await.unwrap()
+    }
+
+    async fn ask_with(&self, body: String) -> Answer {
+        let response = self.send("/v1/chat/completions", body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        Answer {
+            response,
+            rest: Vec::new(),
+        }
+    }
+
+    async fn ask(&self, text: &str) -> Answer {
+        self.ask_with(request("Coder", text).to_string()).await
+    }
+}
+
+impl Answer {
+    /// The next line, while someone waits.
+    async fn line(&mut self) -> Value {
+        let line = async {
+            loop {
+                if let Some(end) = self.rest.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<_> = self.rest.drain(..=end).collect();
+                    return serde_json::from_slice(&line).unwrap();
+                }
+                let more = self.response.chunk().await.unwrap();
+                self.rest.extend(more.expect("it ended"));
+            }
+        };
+        timeout(Duration::from_secs(20), line).await.unwrap()
+    }
+
+    /// The status and type, however long that takes.
+    async fn start(&mut self) -> (u64, String) {
+        loop {
+            let line = self.line().await;
+            if let Some(status) = line["status"].as_u64() {
+                return (status, line["type"].as_str().unwrap().to_owned());
+            }
+        }
+    }
+
+    /// All of the rest, and whether it broke off.
+    async fn rest(mut self) -> (String, bool) {
+        let broken = loop {
+            match self.response.chunk().await {
+                Ok(Some(more)) => self.rest.extend(more),
+                Ok(None) => break false,
+                Err(_) => break true,
+            }
+        };
+        (String::from_utf8(self.rest).unwrap(), broken)
+    }
+
+    async fn problem(mut self, status: u64) -> String {
+        let (told, kind) = self.start().await;
+        let (text, broken) = self.rest().await;
+        assert_eq!(
+            (told, &*kind, broken),
+            (status, "application/json", false),
+            "{text}"
+        );
+        let body: Value = serde_json::from_str(&text).unwrap();
+        body["error"]["message"].as_str().unwrap().to_owned()
+    }
+}
+
+fn request(model: &str, text: &str) -> Value {
+    json!({
+        "messages": [{ "role": "user", "content": text }], "model": model, "stream": true,
+    })
+}
+
+#[tokio::test]
+async fn riley_uses_a_model_without_learning_where_it_is() {
+    let shared = Shared::new(2).await;
+    let list = shared.laptop.client.get(&shared.laptop.url);
+    let list = list.bearer_auth(&shared.laptop.token).send().await;
+    let list = done(list.unwrap()).await;
+    assert_eq!(list, shared.riley.json("/shared-models").await);
+    let id = list[0]["id"].as_str().unwrap();
+
+    // In its own spacing and order, which stay.
+    let text = r#"{ "stream" : true, "messages":[{"content":"answer","role":"user"}],
+        "model": "Coder", "tools": [] }"#;
+    for text in [text.to_owned(), text.replace("Coder", id)] {
+        let mut answer = shared.laptop.ask_with(text.clone()).await;
+        assert_eq!(answer.start().await, (200, "text/event-stream".into()));
+        assert_eq!(answer.rest().await, (support::models::ANSWER.into(), false));
+        let sent = shared.models.sent().pop().unwrap();
+        let expected = text.replace("Coder", "org/real-coder");
+        assert_eq!(sent, expected.replace(id, "org/real-coder"));
+    }
+    assert_eq!(shared.models.asked(), ["POST /v1/chat/completions"; 2]);
+
+    // Nothing else of the model server can be reached.
+    for path in [
+        "/v1/models",
+        "/v1/completions",
+        "/v1/../sleep",
+        "/api/tags",
+        "/found",
+    ] {
+        let body = request("Coder", "answer").to_string();
+        let answer = shared.laptop.send(path, body).await;
+        refused(answer, StatusCode::NOT_FOUND).await;
+    }
+    // Only a device's own token counts, and not a browser's cookie.
+    let path = "/device/shared-models/v1/chat/completions";
+    let answer = shared.riley.post(path, request("Coder", "answer")).await;
+    refused(answer, StatusCode::UNAUTHORIZED).await;
+    assert!(shared.models.asked().is_empty());
+}
+
+#[tokio::test]
+async fn requests_only_reach_what_was_shared() {
+    let shared = Shared::new(2).await;
+    let alex = Device::new(&shared.alex, "tower").await;
+    let models = format!("{}/models", shared.tower);
+    let hidden = json!({
+        "model": "org/private", "name": "Private", "protocol": "chat-completions",
+        "context": 65536, "longestAnswer": 8192, "tools": true, "pictures": false,
+        "mostRequests": null, "everyone": false,
+    });
+    let hidden = add(&shared.alex, &models, hidden).await;
+    let hidden = hidden.rsplit('/').next().unwrap();
+    // The same for all that Riley can't use, and by its real name.
+    for model in [
+        "Private",
+        hidden,
+        "Nothing",
+        "org/real-coder",
+        "org/private",
+    ] {
+        let body = request(model, "answer").to_string();
+        let problem = shared.laptop.ask_with(body).await.problem(404).await;
+        assert!(problem.starts_with(NOT_THERE), "{model}: {problem}");
+    }
+    let mut own = alex
+        .ask_with(request("Private", "answer").to_string())
+        .await;
+    assert_eq!(own.start().await.0, 200);
+    drop(own);
+    shared.models.asked();
+
+    let ordinary = request("Coder", "answer").to_string();
+    let twice = ordinary.replace("}]", r#"}],"Model":"org/private""#);
+    let problem = shared.laptop.ask_with(twice).await.problem(400).await;
+    assert!(problem.contains("doesn't pass on Model"), "{problem}");
+    let picture = json!([{ "type": "image_url", "image_url": { "url": shared.models.url() } }]);
+    let mut fetches = request("Coder", "");
+    fetches["messages"][0]["content"] = picture;
+    let answer = shared.laptop.ask_with(fetches.to_string()).await;
+    let problem = answer.problem(400).await;
+    assert!(
+        problem.contains("messages[0].content[0].image_url"),
+        "{problem}"
+    );
+    let large = " ".repeat(33 * 1024 * 1024);
+    let answer = shared.laptop.send("/v1/chat/completions", large).await;
+    refused(answer, StatusCode::PAYLOAD_TOO_LARGE).await;
+    // Another protocol than the one that was chosen.
+    let change = json!({
+        "name": "Coder", "protocol": "messages", "context": 65536, "longestAnswer": 8192,
+        "tools": true, "pictures": true, "mostRequests": null,
+    });
+    done(shared.alex.patch(&shared.coder, change).await).await;
+    let problem = shared.laptop.ask("answer").await.problem(400).await;
+    assert!(problem.contains("/v1/messages"), "{problem}");
+    assert!(shared.models.asked().is_empty(), "it heard something");
+}
+
+#[tokio::test]
+async fn problems_never_say_where_the_model_server_is() {
+    let shared = Shared::new(2).await;
+    let elsewhere = ModelServer::start(Kind::Other, false).await;
+    let laptop = &shared.laptop;
+    // OpenCode shortens a conversation when it reads this.
+    let long = laptop.ask("too long").await.problem(400).await;
+    assert!(
+        long.contains("maximum context length is 8192 tokens"),
+        "{long}"
+    );
+    let mut said = vec![long];
+    for (text, reason) in [
+        ("wrong key", "(error 401)"),
+        ("a page", "(error 502)"),
+        (&*format!("go to {}", elsewhere.url()), "(error 307)"),
+    ] {
+        let problem = laptop.ask(text).await.problem(503).await;
+        assert!(problem.contains(reason), "{text}: {problem}");
+        said.push(problem);
+    }
+    assert!(elsewhere.asked().is_empty());
+
+    let mut cut = laptop.ask("stop in the middle").await;
+    assert_eq!(cut.start().await.0, 200);
+    let (text, _) = cut.rest().await;
+    let last = text.trim().rsplit("data: ").next().unwrap();
+    let last: Value = serde_json::from_str(last).unwrap();
+    let problem = last["error"]["message"].as_str().unwrap();
+    assert!(problem.contains("stopped in the middle"), "{text}");
+    said.push(text);
+    // Without events, there is no way to say it. So it breaks off.
+    let mut whole = request("Coder", "stop in the middle");
+    whole["stream"] = false.into();
+    let mut cut = laptop.ask_with(whole.to_string()).await;
+    assert_eq!(cut.start().await, (200, "application/json".into()));
+    assert!(cut.rest().await.1);
+
+    // The key and address, which its own errors have in them.
+    for text in &said {
+        for secret in [KEY, &shared.models.at, "127.0.0.1"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+    shared.models.stop().await;
+    let problem = shared.laptop.ask("answer").await.problem(503).await;
+    assert!(problem.contains("doesn't answer"), "{problem}");
+    let log = shared.server.output();
+    for secret in [KEY, &shared.models.at, "stop in the middle", "real-coder"] {
+        assert!(!log.contains(secret), "{log}");
+    }
+}
+
+#[tokio::test]
+async fn people_take_turns_at_the_model_server() {
+    let shared = Shared::new(1).await;
+    let alex = Device::new(&shared.alex, "tower").await;
+    let mut first = shared.laptop.ask("go on").await;
+    assert_eq!(first.start().await.0, 200);
+    let mut second = shared.laptop.ask("go on").await;
+    assert_eq!(second.line().await, json!({ "waiting": 1 }));
+    // Alex comes before Riley's second one.
+    let mut third = alex.ask("go on").await;
+    assert_eq!(third.line().await, json!({ "waiting": 1 }));
+    assert_eq!(second.line().await, json!({ "waiting": 2 }));
+    shared.running(1).await;
+    let since = Instant::now();
+    drop(first);
+    assert_eq!(third.start().await.0, 200);
+    assert!(since.elapsed() < AT_ONCE);
+    assert_eq!(second.line().await, json!({ "waiting": 1 }));
+    shared.running(1).await;
+
+    // More room counts for those who wait already.
+    let more = json!({ "name": "Tower", "address": shared.models.url(), "mostRequests": 2 });
+    done(shared.alex.patch(&shared.tower, more).await).await;
+    assert_eq!(second.start().await.0, 200);
+    shared.running(2).await;
+    // Someone who leaves the line doesn't get a turn.
+    let mut fourth = shared.laptop.ask("answer").await;
+    fourth.line().await;
+    shared.models.asked();
+    drop(fourth);
+    drop((second, third));
+    shared.running(0).await;
+    assert!(shared.models.asked().is_empty());
+}
+
+/// One that would never end by itself, on a device of its own.
+async fn goes_on(shared: &Shared) -> (Device, Answer) {
+    let device = Device::new(&shared.riley, "another").await;
+    let mut answer = device.ask("go on").await;
+    assert_eq!(answer.start().await.0, 200);
+    shared.running(1).await;
+    (device, answer)
+}
+
+async fn ends(shared: &Shared, answer: Answer, reason: &str) {
+    let rest = timeout(AT_ONCE, answer.rest()).await;
+    let (text, _) = rest.unwrap_or_else(|_| panic!("it goes on, without: {reason}"));
+    assert!(text.contains(reason), "{text}");
+    shared.running(0).await;
+}
+
+#[tokio::test]
+async fn an_answer_ends_when_its_person_loses_the_model() {
+    const LOST: &str = "You can't use this shared model any more.";
+    let shared = Shared::new(9).await;
+    let Shared { alex, riley, .. } = &shared;
+    let access = format!("{}/access/{}", shared.coder, shared.person);
+    let (device, answer) = goes_on(&shared).await;
+    done(alex.delete(&access).await).await;
+    ends(&shared, answer, LOST).await;
+    let problem = device.ask("answer").await.problem(404).await;
+    assert!(problem.starts_with(NOT_THERE), "{problem}");
+
+    let family = add(alex, "/groups", json!({ "name": "Family" })).await;
+    let member = format!("{family}/members/{}", &shared.person["person-".len()..]);
+    let group = family.replace("/groups/", "group-");
+    done(alex.put(&member).await).await;
+    done(alex.put(&format!("{}/access/{group}", shared.coder)).await).await;
+    let (_, answer) = goes_on(&shared).await;
+    done(alex.delete(&member).await).await;
+    ends(&shared, answer, LOST).await;
+    done(alex.put(&member).await).await;
+
+    let (_, answer) = goes_on(&shared).await;
+    let published = format!("{}/published", shared.coder);
+    done(alex.delete(&published).await).await;
+    ends(&shared, answer, LOST).await;
+    done(alex.put(&published).await).await;
+
+    let before = riley.json("/sign-ins").await;
+    let (_, answer) = goes_on(&shared).await;
+    let now = riley.json("/sign-ins").await;
+    let mut now = now.as_array().unwrap().iter();
+    let is_new = |one: &&Value| {
+        !before
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|old| old["id"] == one["id"])
+    };
+    let device = now.find(is_new).unwrap()["id"].as_str().unwrap();
+    done(riley.delete(&format!("/sign-ins/{device}")).await).await;
+    ends(&shared, answer, "You are signed out of the swarm.").await;
+
+    let (_, answer) = goes_on(&shared).await;
+    done(alex.delete(&shared.tower).await).await;
+    ends(&shared, answer, LOST).await;
+}
+
+#[tokio::test]
+async fn an_answer_ends_when_its_person_is_removed() {
+    let shared = Shared::new(1).await;
+    let mut running = shared.laptop.ask("go on").await;
+    assert_eq!(running.start().await.0, 200);
+    let mut waiting = shared.laptop.ask("go on").await;
+    waiting.line().await;
+    let path = shared.person.replace("person-", "/people/");
+    done(shared.alex.delete(&path).await).await;
+    let ends = async { (running.rest().await, waiting.rest().await) };
+    timeout(AT_ONCE, ends).await.expect("they go on");
+    shared.running(0).await;
+}

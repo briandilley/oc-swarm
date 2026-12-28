@@ -160,6 +160,7 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
               Sign in to your own AI plans on a machine's host, and sign out of them. They stay when you sign the
               device out
             </List.Item>
+            <List.Item>Use the self-hosted models that others share with you, which can make them wait</List.Item>
           </List>
         </div>
         <div>

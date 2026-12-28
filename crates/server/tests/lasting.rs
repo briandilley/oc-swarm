@@ -8,7 +8,9 @@ use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
     TestDatabase,
-    browser::{Browser, PASSWORD, choice, create_link, done, person, set_access, set_up_on},
+    browser::{
+        Browser, PASSWORD, choice, create_link, done, person, set_access, set_up_on, sign_in_device,
+    },
     home::{Home, id},
     link::Link,
 };
@@ -189,15 +191,7 @@ async fn sessions_close_when_someone_is_signed_out() {
     // A device, which its owner signs out in the browser.
     let client = Client::new();
     let url = format!("{}/api/device", home.server.url);
-    let start = client.post(format!("{url}/start"));
-    let start = start.json(&json!({ "name": "OpenCode" })).send().await;
-    let start = done(start.unwrap()).await;
-    let approve = json!({ "code": start["code"], "approve": true });
-    done(riley.post("/device-requests/answer", approve).await).await;
-    let token = client.post(format!("{url}/token"));
-    let token = token.json(&json!({ "secret": start["secret"] })).send();
-    let token = done(token.await.unwrap()).await;
-    let token = token["token"].as_str().unwrap();
+    let token = sign_in_device(riley, "OpenCode").await;
     let answer = client.get(format!("{url}{entries}")).bearer_auth(token);
     let mut answer = answer.send().await.unwrap();
     assert_eq!(answer.status(), StatusCode::OK);

@@ -10,19 +10,25 @@ use uuid::Uuid;
 use crate::{
     access::Holder,
     audit::{Action, Entry, listed},
-    hosts::Saved,
+    hosts::{Hosts, Saved},
     identity::SignedIn,
-    model_server::{Listing, ModelServers, Protocol},
+    model_server::{At, Listing, ModelServers, Protocol},
+    model_use::Room,
     name::{Name, name_taken},
     people::lock_owner,
+    turns::Turns,
     vault::{Secret, Vault},
 };
 
 #[derive(Clone)]
 pub struct Models {
-    pool: PgPool,
+    pub pool: PgPool,
     vault: Arc<Vault>,
-    servers: Arc<ModelServers>,
+    /// Hears of changes, for answers that have to end then.
+    pub hosts: Hosts,
+    pub servers: Arc<ModelServers>,
+    pub turns: Turns,
+    pub room: Room,
 }
 
 /// As whoever manages it sees it.
@@ -157,11 +163,14 @@ const KEY_AGAIN: &str = "Enter the key again, or say that it needs none, because
 const MANAGES: &str = "($1 OR s.owner_id = $2)";
 
 impl Models {
-    pub fn new(pool: PgPool, vault: Arc<Vault>) -> anyhow::Result<Self> {
+    pub fn new(pool: PgPool, vault: Arc<Vault>, hosts: Hosts) -> anyhow::Result<Self> {
         Ok(Self {
             servers: Arc::new(ModelServers::new(pool.clone())?),
             pool,
             vault,
+            hosts,
+            turns: Turns::default(),
+            room: Room::default(),
         })
     }
 
@@ -294,6 +303,7 @@ impl Models {
                 .await?;
         }
         change.commit().await?;
+        self.hosts.say_changed();
         Ok(Saved::Done)
     }
 
@@ -320,6 +330,7 @@ impl Models {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.hosts.say_changed();
         Ok(Saved::Done)
     }
 
@@ -340,11 +351,18 @@ impl Models {
         let Some((address, key)) = server else {
             return Ok(None);
         };
-        let address = Url::parse(&address)?;
-        let key = key
-            .map(|key| self.vault.decrypt(&key, &belongs_to(id, &address)))
-            .transpose()?;
-        Ok(Some(self.servers.list(&address, key.as_ref()).await?))
+        let at = self.open(id, &address, key)?;
+        Ok(Some(self.servers.list(&at).await?))
+    }
+
+    /// From what is saved.
+    pub fn open(&self, id: Uuid, address: &str, key: Option<Vec<u8>>) -> anyhow::Result<At> {
+        let address = Url::parse(address)?;
+        let key = key.map(|key| self.vault.decrypt(&key, &belongs_to(id, &address)));
+        Ok(At {
+            key: key.transpose()?,
+            address,
+        })
     }
 
     /// Publishes a model of a server, for everyone or only for whoever does this.
@@ -446,6 +464,7 @@ impl Models {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.hosts.say_changed();
         Ok(Saved::Done)
     }
 
@@ -481,6 +500,7 @@ impl Models {
                 .await?;
         }
         change.commit().await?;
+        self.hosts.say_changed();
         Ok(Saved::Done)
     }
 
@@ -499,6 +519,7 @@ impl Models {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.hosts.say_changed();
         Ok(Saved::Done)
     }
 
@@ -560,6 +581,7 @@ impl Models {
                 .await?;
         }
         change.commit().await?;
+        self.hosts.say_changed();
         Ok(Saved::Done)
     }
 

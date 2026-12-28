@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{
     App, Problem, ai, chatgpt, forwards,
     machines::{self, MachineView},
-    prompt_files,
+    model_requests, prompt_files,
     request::{Body, FromDevice},
     sessions, sharing,
 };
@@ -119,6 +119,7 @@ pub fn device_router() -> Router<App> {
         .merge(prompt_files::router())
         .merge(sharing::device_router())
         .merge(forwards::device_router())
+        .merge(model_requests::device_router())
         .layer(middleware::from_fn(check_version))
         // Everyone can leave, however old their device is.
         .route("/sign-out", post(sign_out))

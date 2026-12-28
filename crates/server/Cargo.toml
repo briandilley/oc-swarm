@@ -32,7 +32,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] 
 rust-embed = { version = "8.14.0", features = ["mime-guess", "interpolate-folder-path"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 sha2 = "0.11.3"
 socket2 = "0.6.7"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "migrate", "macros", "json", "time", "uuid"] }

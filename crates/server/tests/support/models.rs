@@ -1,19 +1,27 @@
 //! Stand-ins for self-hosted model servers. Each says what the real one says, as far as we read
 //! it, and writes down who asked for what.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    io,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::State,
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 
 pub const KEY: &str = "model-SECRET-0123456789";
+/// What it answers when asked to "answer", in the parts in which vLLM sends it.
+pub const ANSWER: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n\
+    data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -30,7 +38,9 @@ pub struct ModelServer {
     /// With its port. The swarm's server only connects here if [`SETTING`] has it.
     pub at: String,
     asked: Arc<Mutex<Vec<String>>>,
-    _service: JoinSet<()>,
+    sent: Arc<Mutex<Vec<String>>>,
+    running: Arc<()>,
+    service: Mutex<JoinSet<()>>,
 }
 
 pub const SETTING: &str = "SWARM_TEST_MODEL_SERVERS";
@@ -39,18 +49,25 @@ pub const SETTING: &str = "SWARM_TEST_MODEL_SERVERS";
 struct Shared {
     kind: Kind,
     needs_key: bool,
+    at: String,
     asked: Arc<Mutex<Vec<String>>>,
+    sent: Arc<Mutex<Vec<String>>>,
+    /// Each request to a model holds it.
+    running: Weak<()>,
 }
 
 impl ModelServer {
     pub async fn start(kind: Kind, needs_key: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
-        let asked = Arc::default();
+        let (asked, sent, running) = (Arc::default(), Arc::default(), Arc::new(()));
         let shared = Shared {
             kind,
             needs_key,
+            at: at.clone(),
             asked: Arc::clone(&asked),
+            sent: Arc::clone(&sent),
+            running: Arc::downgrade(&running),
         };
         let app = Router::new().fallback(answer).with_state(shared);
         let mut service = JoinSet::new();
@@ -58,8 +75,26 @@ impl ModelServer {
         Self {
             at,
             asked,
-            _service: service,
+            sent,
+            running,
+            service: Mutex::new(service),
         }
+    }
+
+    /// Nothing answers at this address any more.
+    pub async fn stop(&self) {
+        let mut service = std::mem::take(&mut *self.service.lock().unwrap());
+        service.shutdown().await;
+    }
+
+    /// The requests to its models since the last time, as they arrived.
+    pub fn sent(&self) -> Vec<String> {
+        std::mem::take(&mut self.sent.lock().unwrap())
+    }
+
+    /// How many requests its models work on right now.
+    pub fn running(&self) -> usize {
+        Arc::strong_count(&self.running) - 1
     }
 
     pub fn url(&self) -> String {
@@ -88,6 +123,7 @@ async fn answer(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let answer = match (shared.kind, &*asked) {
+        (Kind::Vllm, "POST /v1/chat/completions") => return chat(&shared, &body),
         (Kind::Vllm, "GET /v1/models") => json!({ "object": "list", "data": [
             { "id": "small", "object": "model", "owned_by": "vllm", "max_model_len": 8192 },
         ]}),
@@ -124,4 +160,64 @@ async fn answer(
     };
     let json = [(header::CONTENT_TYPE, "application/json")];
     (json, answer.to_string()).into_response()
+}
+
+/// Does what the last message says.
+fn chat(shared: &Shared, body: &[u8]) -> Response {
+    let text = str::from_utf8(body).unwrap().to_owned();
+    let request: Value = serde_json::from_str(&text).unwrap();
+    shared.sent.lock().unwrap().push(text);
+    let messages = request["messages"].as_array().unwrap();
+    let wish = messages.last().unwrap()["content"].as_str().unwrap();
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    let events = [(header::CONTENT_TYPE, "text/event-stream")];
+    let hold = shared.running.upgrade();
+    let word = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"word \"}}]}\n\n";
+    match wish {
+        "answer" => (events, ANSWER).into_response(),
+        "go on" => {
+            let words = stream::unfold((hold, word), async |(hold, word)| {
+                sleep(Duration::from_millis(50)).await;
+                Some((Ok::<_, io::Error>(word), (hold, word)))
+            });
+            (events, Body::from_stream(words)).into_response()
+        }
+        "stop in the middle" => {
+            let end = async {
+                // Otherwise not even the first part arrives.
+                sleep(Duration::from_millis(100)).await;
+                Err(io::Error::other("stopped"))
+            };
+            let start = stream::iter([Ok(word)]);
+            let parts = Body::from_stream(start.chain(stream::once(end)));
+            if request["stream"] == true {
+                (events, parts).into_response()
+            } else {
+                (json, parts).into_response()
+            }
+        }
+        "too long" => {
+            let text = format!(
+                "This model's maximum context length is 8192 tokens. Asked http://{} with {KEY}.",
+                shared.at
+            );
+            let error = json!({ "error": { "message": text, "code": 400 } });
+            (StatusCode::BAD_REQUEST, json, error.to_string()).into_response()
+        }
+        "wrong key" => (
+            StatusCode::UNAUTHORIZED,
+            json,
+            format!("{{\"error\":\"{KEY}\"}}"),
+        )
+            .into_response(),
+        "a page" => (
+            StatusCode::BAD_GATEWAY,
+            format!("<html>{}</html>", shared.at),
+        )
+            .into_response(),
+        elsewhere => {
+            let to = elsewhere.strip_prefix("go to ").unwrap();
+            (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response()
+        }
+    }
 }

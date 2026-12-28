@@ -829,6 +829,7 @@ test("Alex shares models of their own server", async () => {
   await alex.screenshot({ path: "test-results/model-publish.png" })
   await choose(form, "Publish")
   await expect(models.getByRole("row", { name: /Coder 65,536 tokens alex Published/ })).toBeVisible()
+  await expect(form).toBeHidden()
   await alex.screenshot({ path: "test-results/model-server.png", fullPage: true })
 
   await alex.getByRole("link", { name: "Coder" }).click()

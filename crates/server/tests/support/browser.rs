@@ -299,3 +299,17 @@ pub fn cookie(response: &Response) -> String {
     let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
     cookie.to_owned()
 }
+
+/// Signs in a device with that name for someone, and returns its token.
+pub async fn sign_in_device(owner: &Browser, name: &str) -> String {
+    let client = Client::new();
+    let ask = async |path: &str, body: Value| {
+        let request = client.post(format!("{}/api/device{path}", owner.url));
+        done(request.json(&body).send().await.unwrap()).await
+    };
+    let start = ask("/start", json!({ "name": name })).await;
+    let approve = json!({ "code": start["code"], "approve": true });
+    done(owner.post("/device-requests/answer", approve).await).await;
+    let told = ask("/token", json!({ "secret": start["secret"] })).await;
+    told["token"].as_str().unwrap().to_owned()
+}

@@ -12,6 +12,7 @@ mod forwards;
 mod git;
 mod hosts;
 mod machines;
+mod model_requests;
 mod models;
 mod passkeys;
 mod people;
@@ -183,7 +184,7 @@ pub fn router(
         agents,
         access,
         ai,
-        models: Models::new(database.pool.clone(), vault)?,
+        models: Models::new(database.pool.clone(), vault, hosts.clone())?,
         devices: Devices::new(database.pool.clone()),
         people: People::new(database.pool.clone(), hosts.clone(), identity.clone()),
         cookies: Cookies {
@@ -460,6 +461,11 @@ mod tests {
             (Method::POST, "/device/sharing/results/1", false),
             // Reaches others outside.
             (Method::POST, "/device/ai-connections", false),
+            (
+                Method::POST,
+                "/device/shared-models/v1/chat/completions",
+                false,
+            ),
             (Method::POST, "/git-connections", false),
             (Method::GET, "/git-connections/1/repositories", false),
             (Method::GET, "/sandboxes/1/ports", false),

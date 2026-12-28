@@ -1,0 +1,511 @@
+//! Who may use a model server next. Everyone waits in one line for each of them, and takes turns
+//! however many requests they have there. The line isn't in the database, because requests end with
+//! the server anyway.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, sleep_until},
+};
+use uuid::Uuid;
+
+/// For each person and model server.
+const MOST_WAITING: usize = 32;
+/// OpenCode asks for a title at the same moment as for the first answer. This is how long a title
+/// waits for that request to come first.
+const TITLE_WAITS_FOR: Duration = Duration::from_secs(2);
+/// How long a title may keep others waiting, if it didn't cost a turn.
+const LONGEST_TITLE: Duration = Duration::from_secs(30);
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Default)]
+pub struct Turns(Arc<Mutex<Lines>>);
+
+#[derive(Default)]
+struct Lines {
+    /// For the next request, so that older ones have lower numbers.
+    next: u64,
+    lines: HashMap<Uuid, Line>,
+}
+
+/// Goes away when nobody uses the model server any more.
+#[derive(Default)]
+struct Line {
+    most: usize,
+    /// For the models that have a lower number of their own.
+    most_of: HashMap<Uuid, usize>,
+    waiting: Vec<Waiting>,
+    running: Vec<Running>,
+    /// Higher for a later turn.
+    last_turns: HashMap<Uuid, u64>,
+}
+
+/// Who asks for what.
+#[derive(Clone)]
+pub struct Asker {
+    pub person: Uuid,
+    pub model: Uuid,
+    /// In OpenCode. Programs in a sandbox have none.
+    pub session: Option<String>,
+    /// Whether it's only about a title for that session.
+    pub title: bool,
+}
+
+impl Asker {
+    /// Whether this is about the title of the session that the other one works for.
+    fn is_title_of(&self, other: &Self) -> bool {
+        self.title
+            && !other.title
+            && self.session.is_some()
+            && (self.person, &self.session) == (other.person, &other.session)
+    }
+}
+
+/// How many requests may run at once.
+#[derive(Clone, Copy)]
+pub struct Most {
+    pub server: usize,
+    pub model: Option<usize>,
+}
+
+struct Waiting {
+    id: u64,
+    asker: Asker,
+    since: Instant,
+    /// It is a title, and the turn of its session's prompt counts for it too.
+    free: bool,
+    says: watch::Sender<Spot>,
+}
+
+struct Running {
+    id: u64,
+    asker: Asker,
+    /// Whether a title already went along with it.
+    had_title: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    /// 1 comes next.
+    Waiting(usize),
+    Turn,
+    /// It was a title, and its session's prompt left.
+    Gone,
+}
+
+/// Somebody's request in the line or at the model server. Dropping it makes room for others.
+pub struct Place {
+    turns: Turns,
+    server: Uuid,
+    id: u64,
+    title: bool,
+    spot: watch::Receiver<Spot>,
+}
+
+impl Turns {
+    /// Returns nothing if the person has too many requests waiting.
+    pub fn join(&self, server: Uuid, asker: Asker, most: Most) -> Option<Place> {
+        let mut all = self.lock();
+        all.next += 1;
+        let id = all.next;
+        let line = all.lines.entry(server).or_default();
+        let theirs = line.waiting.iter();
+        if theirs
+            .filter(|one| one.asker.person == asker.person)
+            .count()
+            >= MOST_WAITING
+        {
+            return None;
+        }
+        let (says, spot) = watch::channel(Spot::Waiting(line.waiting.len() + 1));
+        let title = asker.title;
+        line.set_most(asker.model, most);
+        line.waiting.push(Waiting {
+            id,
+            asker,
+            since: Instant::now(),
+            free: false,
+            says,
+        });
+        line.settle();
+        drop(all);
+        Some(Place {
+            turns: self.clone(),
+            server,
+            id,
+            title,
+            spot,
+        })
+    }
+
+    /// Someone may have chosen other numbers in the meantime.
+    pub fn set_most(&self, server: Uuid, model: Uuid, most: Most) {
+        self.change(server, |line| line.set_most(model, most));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Lines> {
+        self.0.lock().expect("nothing panics with this lock")
+    }
+
+    fn change<T>(&self, server: Uuid, change: impl FnOnce(&mut Line) -> T) -> Option<T> {
+        let mut all = self.lock();
+        let line = all.lines.get_mut(&server)?;
+        let done = change(line);
+        line.settle();
+        if line.waiting.is_empty() && line.running.is_empty() {
+            all.lines.remove(&server);
+        }
+        Some(done)
+    }
+}
+
+impl Place {
+    pub fn spot(&self) -> Spot {
+        *self.spot.borrow()
+    }
+
+    /// Returns when the spot is another one than at the last time.
+    pub async fn changed(&mut self) {
+        loop {
+            tokio::select! {
+                changed = self.spot.changed() => {
+                    // Nobody says anything any more once it is gone.
+                    if changed.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                    return;
+                }
+                // Nothing else says when a title has waited long enough for its prompt.
+                () = sleep(LOOK_AGAIN), if self.title && self.spot() != Spot::Turn => {
+                    self.turns.change(self.server, |_| ());
+                }
+            }
+        }
+    }
+
+    /// Returns when a title has had its time, and others wait. Nobody should gain by calling
+    /// everything a title.
+    pub async fn overdue(&self) {
+        if !self.title {
+            std::future::pending::<()>().await;
+        }
+        sleep_until(Instant::now() + LONGEST_TITLE).await;
+        while self
+            .turns
+            .change(self.server, |line| line.waiting.is_empty())
+            != Some(false)
+        {
+            sleep(LOOK_AGAIN).await;
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.turns.change(self.server, |line| line.leave(self.id));
+    }
+}
+
+impl Line {
+    fn set_most(&mut self, model: Uuid, most: Most) {
+        self.most = most.server;
+        match most.model {
+            Some(most) => self.most_of.insert(model, most),
+            None => self.most_of.remove(&model),
+        };
+    }
+
+    fn leave(&mut self, id: u64) {
+        if let Some(index) = self.waiting.iter().position(|one| one.id == id) {
+            let left = self.waiting.remove(index).asker;
+            // OpenCode doesn't end the request for the title by itself.
+            for title in self
+                .waiting
+                .extract_if(.., |one| one.asker.is_title_of(&left))
+            {
+                title.says.send_replace(Spot::Gone);
+            }
+        } else if let Some(index) = self.running.iter().position(|one| one.id == id) {
+            let left = self.running.remove(index);
+            let mut waiting = self.waiting.iter_mut();
+            if !left.had_title
+                && let Some(title) = waiting.find(|one| one.asker.is_title_of(&left.asker))
+            {
+                title.free = true;
+            }
+        }
+    }
+
+    /// Fills the free places, and tells everyone else where they are now.
+    fn settle(&mut self) {
+        while self.running.len() < self.most
+            && let Some(index) = self.next()
+        {
+            let next = self.waiting.remove(index);
+            let mut running = self.running.iter_mut();
+            let prompt = running.find(|one| !one.had_title && next.asker.is_title_of(&one.asker));
+            if let Some(prompt) = prompt {
+                prompt.had_title = true;
+            } else if !next.free {
+                let last = self.last_turns.values().max().copied().unwrap_or(0);
+                self.last_turns.insert(next.asker.person, last + 1);
+            }
+            self.running.push(Running {
+                id: next.id,
+                asker: next.asker,
+                had_title: false,
+            });
+            next.says.send_replace(Spot::Turn);
+        }
+        for (place, index) in self.order().into_iter().enumerate() {
+            let spot = Spot::Waiting(place + 1);
+            self.waiting[index].says.send_if_modified(|old| {
+                let changed = *old != spot;
+                *old = spot;
+                changed
+            });
+        }
+    }
+
+    fn next(&self) -> Option<usize> {
+        let may_run = |one: &&(usize, &Waiting)| {
+            let model = one.1.asker.model;
+            let running = self.running.iter().filter(|one| one.asker.model == model);
+            let has_room = self
+                .most_of
+                .get(&model)
+                .is_none_or(|most| running.count() < *most);
+            has_room && !self.waits_for_prompt(one.1)
+        };
+        let waiting: Vec<_> = self.waiting.iter().enumerate().collect();
+        let next = waiting.iter().filter(may_run);
+        let next = next.min_by_key(|(_, one)| self.rank(one, &self.last_turns));
+        next.map(|(index, _)| *index)
+    }
+
+    /// The lowest comes next: titles that cost no turn, then whoever had none yet or whose last one
+    /// is the longest ago, and their oldest request.
+    fn rank(&self, one: &Waiting, last_turns: &HashMap<Uuid, u64>) -> (bool, u64, u64) {
+        let last = last_turns.get(&one.asker.person).copied().unwrap_or(0);
+        (!self.is_free(one), last, one.id)
+    }
+
+    fn is_free(&self, one: &Waiting) -> bool {
+        let goes_along = |other: &Running| !other.had_title && one.asker.is_title_of(&other.asker);
+        one.free || self.running.iter().any(goes_along)
+    }
+
+    fn waits_for_prompt(&self, one: &Waiting) -> bool {
+        let mut others = self.waiting.iter();
+        one.asker.title
+            && !self.is_free(one)
+            && (others.any(|other| one.asker.is_title_of(&other.asker))
+                || (one.asker.session.is_some() && one.since.elapsed() < TITLE_WAITS_FOR))
+    }
+
+    /// Who comes after whom, if one place after the other gets free and nobody else comes.
+    fn order(&self) -> Vec<usize> {
+        let mut last_turns = self.last_turns.clone();
+        let mut last = last_turns.values().max().copied().unwrap_or(0);
+        let mut left: Vec<_> = (0..self.waiting.len()).collect();
+        let mut order = Vec::with_capacity(left.len());
+        while let Some((at, _)) = left
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, index)| self.rank(&self.waiting[**index], &last_turns))
+        {
+            let index = left.swap_remove(at);
+            last += 1;
+            last_turns.insert(self.waiting[index].asker.person, last);
+            order.push(index);
+        }
+        order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVER: Uuid = Uuid::from_u128(1);
+    const MODEL: Uuid = Uuid::from_u128(2);
+    const ALEX: Uuid = Uuid::from_u128(3);
+    const RILEY: Uuid = Uuid::from_u128(4);
+
+    struct Test {
+        turns: Turns,
+        most: Most,
+    }
+
+    impl Test {
+        fn new(server: usize) -> Self {
+            let most = Most {
+                server,
+                model: None,
+            };
+            let turns = Turns::default();
+            Self { turns, most }
+        }
+
+        fn ask(&self, person: Uuid) -> Place {
+            self.ask_for(person, "", false)
+        }
+
+        fn ask_for(&self, person: Uuid, session: &str, title: bool) -> Place {
+            let asker = Asker {
+                person,
+                model: MODEL,
+                session: (!session.is_empty()).then(|| session.into()),
+                title,
+            };
+            self.turns.join(SERVER, asker, self.most).unwrap()
+        }
+    }
+
+    fn spots<const N: usize>(places: [&Place; N]) -> [Spot; N] {
+        places.map(Place::spot)
+    }
+
+    use Spot::{Gone, Turn, Waiting as In};
+
+    #[tokio::test(start_paused = true)]
+    async fn people_take_turns_however_much_they_ask() {
+        let test = Test::new(1);
+        let running = test.ask(ALEX);
+        let alex = [test.ask(ALEX), test.ask(ALEX), test.ask(ALEX)];
+        let [a, b, c] = alex;
+        assert_eq!(spots([&running, &a, &b, &c]), [Turn, In(1), In(2), In(3)]);
+        // Someone new comes next, and then they take turns.
+        let (d, e) = (test.ask(RILEY), test.ask(RILEY));
+        assert_eq!(
+            spots([&d, &a, &e, &b, &c]),
+            [In(1), In(2), In(3), In(4), In(5)]
+        );
+        drop(running);
+        assert_eq!(
+            spots([&d, &a, &e, &b, &c]),
+            [Turn, In(1), In(2), In(3), In(4)]
+        );
+        drop(d);
+        assert_eq!(spots([&a, &e, &b, &c]), [Turn, In(1), In(2), In(3)]);
+        // Leaving the line costs nobody else their turn.
+        drop(e);
+        assert_eq!(spots([&a, &b, &c]), [Turn, In(1), In(2)]);
+        drop((a, b, c));
+        assert!(test.turns.lock().lines.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_person_may_use_every_place_while_nobody_else_waits() {
+        let test = Test::new(3);
+        let places = [
+            test.ask(ALEX),
+            test.ask(ALEX),
+            test.ask(ALEX),
+            test.ask(ALEX),
+        ];
+        let [a, b, c, d] = &places;
+        assert_eq!(spots([a, b, c, d]), [Turn, Turn, Turn, In(1)]);
+        // Running ones finish when there is less room.
+        let most = Most {
+            server: 1,
+            model: None,
+        };
+        test.turns.set_most(SERVER, MODEL, most);
+        let [a, b, c, d] = places;
+        drop((a, b));
+        assert_eq!(spots([&c, &d]), [Turn, In(1)]);
+        let most = Most {
+            server: 5,
+            model: Some(1),
+        };
+        test.turns.set_most(SERVER, MODEL, most);
+        assert_eq!(d.spot(), In(1));
+        // Another model of the same server isn't held up by that.
+        let other = Asker {
+            person: ALEX,
+            model: Uuid::from_u128(9),
+            session: None,
+            title: false,
+        };
+        let other = test.turns.join(
+            SERVER,
+            other,
+            Most {
+                model: None,
+                ..most
+            },
+        );
+        assert_eq!(other.unwrap().spot(), Turn);
+        drop(c);
+        assert_eq!(d.spot(), Turn);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_title_costs_its_owner_no_turn() {
+        let test = Test::new(1);
+        // OpenCode often asks for the title first.
+        let title = test.ask_for(ALEX, "one", true);
+        assert_eq!(title.spot(), In(1));
+        let prompt = test.ask_for(ALEX, "one", false);
+        assert_eq!(prompt.spot(), Turn);
+        let riley = test.ask(RILEY);
+        assert_eq!(spots([&title, &riley]), [In(1), In(2)]);
+        // The next step comes before Riley's second one, as if there was no title.
+        drop(prompt);
+        let step = test.ask_for(ALEX, "one", false);
+        let more = test.ask(RILEY);
+        assert_eq!(
+            spots([&title, &riley, &step, &more]),
+            [Turn, In(1), In(2), In(3)]
+        );
+        // The turn was only good for one.
+        let another = test.ask_for(ALEX, "one", true);
+        drop(title);
+        assert_eq!(spots([&riley, &step]), [Turn, In(1)]);
+        // Without its prompt, it goes too.
+        drop(step);
+        assert_eq!(another.spot(), Gone);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_title_without_a_prompt_waits_like_everything_else() {
+        let test = Test::new(1);
+        let mut title = test.ask_for(ALEX, "one", true);
+        // Not someone else's prompt.
+        let other = test.ask_for(RILEY, "one", false);
+        assert_eq!(spots([&title, &other]), [In(1), Turn]);
+        drop(other);
+        assert_eq!(title.spot(), In(1));
+        let start = Instant::now();
+        title.changed().await;
+        assert_eq!(title.spot(), Turn);
+        assert_eq!(start.elapsed(), TITLE_WAITS_FOR);
+        // It may go on for as long as nobody else waits.
+        let early = tokio::time::timeout(LONGEST_TITLE * 2, title.overdue()).await;
+        assert!(early.is_err());
+        let _riley = test.ask(RILEY);
+        let start = Instant::now();
+        title.overdue().await;
+        assert_eq!(start.elapsed(), LONGEST_TITLE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_fills_the_line() {
+        let test = Test::new(1);
+        let _all: Vec<_> = (0..=MOST_WAITING).map(|_| test.ask(ALEX)).collect();
+        let asker = Asker {
+            person: ALEX,
+            model: MODEL,
+            session: None,
+            title: false,
+        };
+        assert!(test.turns.join(SERVER, asker, test.most).is_none());
+        assert_eq!(test.ask(RILEY).spot(), In(1));
+    }
+}

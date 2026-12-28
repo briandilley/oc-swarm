@@ -1,0 +1,473 @@
+//! Passes someone's request on to a shared model, and the answer back. The person never learns
+//! where the model server is, or its key.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+
+use axum::body::Bytes;
+use reqwest::{Response, StatusCode, header};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    task::spawn_blocking,
+    time::{Instant, sleep, timeout},
+};
+use uuid::Uuid;
+
+use crate::{
+    identity::{Identity, SignedIn},
+    lasting::lost,
+    model_request::{self, Refusal},
+    model_server::{At, Protocol},
+    models::Models,
+    turns::{Asker, Most, Place, Spot},
+};
+
+/// How often someone who waits hears that. Proxies end connections that stay quiet.
+const STILL_WAITING: Duration = Duration::from_secs(15);
+/// Someone who takes nothing of an answer for this long loses their place.
+const TAKES_NOTHING: Duration = Duration::from_secs(60);
+/// A model server that says nothing for this long has a problem. Loading a large model, or reading
+/// a long conversation without a graphics card, takes minutes.
+const SAYS_NOTHING: Duration = Duration::from_secs(15 * 60);
+/// The largest request, with a long conversation and its pictures.
+pub const LARGEST: usize = 32 * 1024 * 1024;
+const MOST_OF_ONE: usize = 3 * LARGEST;
+const MOST_OF_ALL: usize = 8 * LARGEST;
+const LONGEST_PROBLEM: usize = 64 * 1024;
+const TOO_MANY: &str = "Too many of your requests are waiting for this model already. Wait until \
+    some are done.";
+
+/// What someone asks a model.
+pub struct Request {
+    pub protocol: Protocol,
+    pub body: Text,
+    /// In OpenCode, with whether it's only about its title.
+    pub session: Option<String>,
+    pub title: bool,
+}
+
+/// The text of a request, along with the room that it takes.
+pub struct Text {
+    pub text: String,
+    pub room: Vec<OwnedSemaphorePermit>,
+}
+
+impl AsRef<[u8]> for Text {
+    fn as_ref(&self) -> &[u8] {
+        self.text.as_bytes()
+    }
+}
+
+/// How much of all requests may be here at once, in bytes, until model servers have them.
+#[derive(Clone)]
+pub struct Room {
+    all: Arc<Semaphore>,
+    /// Only for those who have something here.
+    people: Arc<Mutex<HashMap<Uuid, Weak<Semaphore>>>>,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MOST_OF_ALL)),
+            people: Arc::default(),
+        }
+    }
+}
+
+impl Room {
+    /// Nothing if there isn't enough right now. Nobody can take all of it.
+    pub fn take(&self, person: Uuid, bytes: usize) -> Option<Vec<OwnedSemaphorePermit>> {
+        let theirs = {
+            let mut people = self.people.lock().expect("nothing panics with this lock");
+            people.retain(|_, one| one.strong_count() > 0);
+            people
+                .get(&person)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let theirs = Arc::new(Semaphore::new(MOST_OF_ONE));
+                    people.insert(person, Arc::downgrade(&theirs));
+                    theirs
+                })
+        };
+        let bytes = u32::try_from(bytes).ok()?;
+        let take = |from: Arc<Semaphore>| from.try_acquire_many_owned(bytes).ok();
+        Some(vec![take(theirs)?, take(self.all.clone())?])
+    }
+}
+
+/// An answer, one part after the other.
+pub enum Part {
+    /// How many turns it still takes, or none while the model server works.
+    Waiting(usize),
+    /// Comes once, before the first part of the answer itself.
+    Start {
+        status: u16,
+        kind: String,
+    },
+    Text(Bytes),
+    /// It ends here in the middle, and nobody should take it for a whole one.
+    Broken,
+}
+
+/// Where the parts of an answer go.
+struct Answer {
+    to: mpsc::Sender<Part>,
+    protocol: Protocol,
+    /// Whether it began, and then whether it comes as a stream of events.
+    began: Option<bool>,
+}
+
+/// Nobody takes the answer any more.
+struct Left;
+
+impl Answer {
+    async fn send(&self, part: Part) -> Result<(), Left> {
+        let sent = timeout(TAKES_NOTHING, self.to.send(part)).await;
+        sent.map_err(|_| Left)?.map_err(|_| Left)
+    }
+
+    async fn start(&mut self, status: u16, kind: &str) -> Result<(), Left> {
+        self.began = Some(kind.starts_with("text/event-stream"));
+        let kind = kind.to_owned();
+        self.send(Part::Start { status, kind }).await
+    }
+
+    /// Says why there is no answer, or no more of it.
+    async fn refuse(&mut self, why: &Refusal) -> Result<(), Left> {
+        let body = why.body(self.protocol);
+        match self.began {
+            None => {
+                self.start(why.status, "application/json").await?;
+                self.send(Part::Text(body.to_string().into())).await
+            }
+            // Model servers say it like this too when something happens in the middle.
+            Some(true) => {
+                let event = match self.protocol {
+                    Protocol::Messages => format!("\n\nevent: error\ndata: {body}\n\n"),
+                    _ => format!("\n\ndata: {body}\n\n"),
+                };
+                self.send(Part::Text(event.into())).await
+            }
+            Some(false) => self.send(Part::Broken).await,
+        }
+    }
+}
+
+enum End {
+    Left,
+    Why(Refusal),
+}
+
+impl From<Left> for End {
+    fn from(_: Left) -> Self {
+        Self::Left
+    }
+}
+
+impl From<Refusal> for End {
+    fn from(why: Refusal) -> Self {
+        Self::Why(why)
+    }
+}
+
+/// What went wrong is in the log, and not for the person.
+fn failed(error: impl Into<anyhow::Error>) -> End {
+    let error = format!("{:#}", error.into());
+    tracing::error!(error, "a request to a shared model failed");
+    unknown().into()
+}
+
+fn unknown() -> Refusal {
+    Refusal::new(
+        503,
+        "The server can't do that right now. Try again shortly.",
+    )
+}
+
+fn no_answer() -> Refusal {
+    Refusal::new(
+        503,
+        "The server of this model doesn't answer. Try again, or choose another model.",
+    )
+}
+
+/// A model that this person may use right now.
+#[derive(sqlx::FromRow)]
+struct Chosen {
+    id: Uuid,
+    server_id: Uuid,
+    model: String,
+    #[sqlx(try_from = "String")]
+    protocol: Protocol,
+    of_server: i32,
+    of_model: Option<i32>,
+}
+
+impl Chosen {
+    fn most(&self) -> Most {
+        let count = |number: i32| usize::try_from(number).unwrap_or(1);
+        Most {
+            server: count(self.of_server),
+            model: self.of_model.map(count),
+        }
+    }
+}
+
+const CHOSEN: &str = "SELECT m.id, server_id, model, protocol, s.most_requests AS of_server,
+         m.most_requests AS of_model
+     FROM shared_models m JOIN model_users u ON u.model_id = m.id
+         JOIN model_servers s ON s.id = server_id
+     WHERE u.user_id = $1";
+
+impl Models {
+    /// Asks a model for someone. The answer ends when nobody takes it any more, or when they may
+    /// not use the model any more.
+    pub fn ask(&self, identity: Identity, by: SignedIn, request: Request) -> mpsc::Receiver<Part> {
+        let (to, from) = mpsc::channel(1);
+        let models = self.clone();
+        tokio::spawn(async move {
+            let left = to.clone();
+            let mut answer = Answer {
+                to,
+                protocol: request.protocol,
+                began: None,
+            };
+            let work = async {
+                let done = models.pass(&identity, &by, request, &mut answer).await;
+                if let Err(End::Why(why)) = done {
+                    let _ = answer.refuse(&why).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = left.closed() => {}
+                () = work => {}
+            }
+        });
+        from
+    }
+
+    async fn pass(
+        &self,
+        identity: &Identity,
+        by: &SignedIn,
+        request: Request,
+        answer: &mut Answer,
+    ) -> Result<(), End> {
+        let Request {
+            protocol,
+            body,
+            session,
+            title,
+        } = request;
+        // A large one takes a moment, in which nobody else should wait.
+        let checked = spawn_blocking(move || (model_request::check(protocol, &body.text), body));
+        let (checked, body) = checked.await.map_err(failed)?;
+        let checked = checked?;
+        let model = self.chosen(by, &checked.model).await.map_err(failed)?;
+        let model = model.ok_or_else(Refusal::unknown_model)?;
+        if model.protocol != protocol {
+            let text = format!("This model needs requests to {}.", model.protocol.path());
+            return Err(Refusal::new(400, text).into());
+        }
+        let body = Text {
+            text: checked.with_model(&body.text, &model.model),
+            room: body.room,
+        };
+        let asker = Asker {
+            person: by.user_id,
+            model: model.id,
+            session,
+            title,
+        };
+        let place = self.turns.join(model.server_id, asker, model.most());
+        let place = place.ok_or_else(|| Refusal::new(429, TOO_MANY))?;
+        let why = tokio::select! {
+            biased;
+            () = identity.ended(by.id) => Refusal::new(403, "You are signed out of the swarm."),
+            why = self.lost(by, model.id) => why,
+            done = self.answer(&model, body, place, answer) => return done,
+        };
+        Err(why.into())
+    }
+
+    /// People choose a model by its name, and OpenCode by its ID, which stays the same.
+    async fn chosen(&self, by: &SignedIn, model: &str) -> sqlx::Result<Option<Chosen>> {
+        let query = format!(
+            "{CHOSEN} AND (m.id = $2 OR m.name = $3) ORDER BY m.id = $2 DESC NULLS LAST LIMIT 1"
+        );
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(by.user_id)
+            .bind(Uuid::parse_str(model).ok())
+            .bind(model)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Returns once the person may not use a model any more, however that happens. Until then, the
+    /// line keeps up with how many requests may run at once.
+    async fn lost(&self, by: &SignedIn, model: Uuid) -> Refusal {
+        let query = format!("{CHOSEN} AND m.id = $2");
+        let lost = lost(self.hosts.changes(), || async {
+            let found: Option<Chosen> = sqlx::query_as(sqlx::AssertSqlSafe(&*query))
+                .bind(by.user_id)
+                .bind(model)
+                .fetch_optional(&self.pool)
+                .await?;
+            let Some(found) = found else {
+                return Ok(Some(()));
+            };
+            self.turns.set_most(found.server_id, model, found.most());
+            Ok(None)
+        });
+        match lost.await {
+            Some(()) => Refusal::new(
+                403,
+                "You can't use this shared model any more. Choose another model.",
+            ),
+            None => unknown(),
+        }
+    }
+
+    async fn answer(
+        &self,
+        model: &Chosen,
+        body: Text,
+        mut place: Place,
+        answer: &mut Answer,
+    ) -> Result<(), End> {
+        loop {
+            match place.spot() {
+                Spot::Turn => break,
+                Spot::Gone => return Err(End::Left),
+                Spot::Waiting(turns) => answer.send(Part::Waiting(turns)).await?,
+            }
+            let _ = timeout(STILL_WAITING, place.changed()).await;
+        }
+        tokio::select! {
+            () = place.overdue() => {
+                Err(Refusal::new(503, "Others are waiting, and this title took too long.").into())
+            }
+            done = self.answer_now(model, body, answer) => done,
+        }
+    }
+
+    async fn answer_now(&self, model: &Chosen, body: Text, answer: &mut Answer) -> Result<(), End> {
+        // It may have moved while this request was waiting.
+        let place = self.place_of(model.server_id).await.map_err(failed)?;
+        let place = place.ok_or_else(Refusal::unknown_model)?;
+        let body = Bytes::from_owner(body);
+        let sent = self.servers.pass(&place, model.protocol, body);
+        tokio::pin!(sent);
+        let since = Instant::now();
+        let mut given = loop {
+            tokio::select! {
+                given = &mut sent => {
+                    break given.map_err(failed)?.ok_or_else(no_answer)?;
+                }
+                () = sleep(STILL_WAITING) => {
+                    if since.elapsed() > SAYS_NOTHING {
+                        return Err(no_answer().into());
+                    }
+                    answer.send(Part::Waiting(0)).await?;
+                }
+            }
+        };
+        let status = given.status();
+        let kind = given.headers().get(header::CONTENT_TYPE);
+        let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+        let kind = kind.to_owned();
+        if !status.is_success() {
+            return self.pass_problem(&place, given, &kind, answer).await;
+        }
+        answer.start(status.as_u16(), &kind).await?;
+        loop {
+            match timeout(SAYS_NOTHING, given.chunk()).await {
+                Ok(Ok(Some(part))) => answer.send(Part::Text(part)).await?,
+                Ok(Ok(None)) => return Ok(()),
+                Ok(Err(_)) | Err(_) => {
+                    let text = "The server of this model stopped in the middle of its answer. \
+                        Try again.";
+                    return Err(Refusal::new(503, text).into());
+                }
+            }
+        }
+    }
+
+    /// Some problems are the person's, such as a prompt that is too long. The others are for
+    /// whoever added the model server, who sees them on its page.
+    async fn pass_problem(
+        &self,
+        place: &At,
+        given: Response,
+        kind: &str,
+        answer: &mut Answer,
+    ) -> Result<(), End> {
+        let status = given.status();
+        let theirs = match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => false,
+            status => status.is_client_error() || status.is_server_error(),
+        };
+        if !theirs || !kind.starts_with("application/json") {
+            let text = format!(
+                "The server of this model can't answer right now (error {}). Tell whoever shares \
+                 it, or choose another model.",
+                status.as_u16()
+            );
+            return Err(Refusal::new(503, text).into());
+        }
+        let text = timeout(TAKES_NOTHING, read_start(given)).await;
+        let text = text.map_err(|_| no_answer())?;
+        answer.start(status.as_u16(), kind).await?;
+        answer.send(Part::Text(place.hide(&text).into())).await?;
+        Ok(())
+    }
+
+    async fn place_of(&self, server: Uuid) -> anyhow::Result<Option<At>> {
+        let row: Option<(String, Option<Vec<u8>>)> =
+            sqlx::query_as("SELECT address, api_key FROM model_servers WHERE id = $1")
+                .bind(server)
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(|(address, key)| self.open(server, &address, key))
+            .transpose()
+    }
+}
+
+/// As far as anyone should read it.
+async fn read_start(mut given: Response) -> String {
+    let mut text = Vec::new();
+    while let Ok(Some(part)) = given.chunk().await {
+        text.extend(part);
+        if text.len() > LONGEST_PROBLEM {
+            text.truncate(LONGEST_PROBLEM);
+            break;
+        }
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_takes_all_of_the_room() {
+        let room = Room::default();
+        let person = Uuid::from_u128;
+        let first: Vec<_> = (0..3).map(|_| room.take(person(1), LARGEST)).collect();
+        assert!(first.iter().all(Option::is_some));
+        assert!(room.take(person(1), 1).is_none());
+        let second: Vec<_> = (0..3).map(|_| room.take(person(2), LARGEST)).collect();
+        let third: Vec<_> = (0..3).map(|_| room.take(person(3), LARGEST)).collect();
+        assert_eq!(third.iter().flatten().count(), 2);
+        drop(first);
+        assert!(room.take(person(1), LARGEST).is_some());
+        drop((second, third));
+        assert_eq!(room.all.available_permits(), MOST_OF_ALL);
+    }
+}

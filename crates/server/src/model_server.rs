@@ -6,8 +6,9 @@ use std::{
     time::Duration,
 };
 
+use axum::body::Bytes;
 use futures_util::{StreamExt, stream};
-use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, header::CONTENT_TYPE, redirect};
 use rustls::ClientConfig;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -16,7 +17,7 @@ use swarm_protocol::address::{is_public, may_have_model_server};
 use tokio::{net::lookup_host, sync::Semaphore, time::timeout};
 use url::Url;
 
-use crate::{providers::public_tls, vault::Secret};
+use crate::{providers::public_tls, redact::Keys, vault::Secret};
 
 /// Every request to a model server has this. The swarm's own server refuses it, whichever name
 /// or proxy it came through, so nobody can send it to itself.
@@ -47,6 +48,16 @@ impl Protocol {
             Self::Messages => "messages",
             Self::Responses => "responses",
             Self::Ollama => "ollama",
+        }
+    }
+
+    /// Where requests to a model go.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "/v1/chat/completions",
+            Self::Messages => "/v1/messages",
+            Self::Responses => "/v1/responses",
+            Self::Ollama => "/api/chat",
         }
     }
 }
@@ -128,6 +139,31 @@ pub struct ModelServers {
 
 type Told<T> = Result<T, String>;
 
+/// Where a model server is, and what it wants to hear.
+pub struct At {
+    pub address: Url,
+    pub key: Option<Secret>,
+}
+
+impl At {
+    fn path(&self, path: &str) -> String {
+        format!("{}{path}", self.address.as_str().trim_end_matches('/'))
+    }
+
+    /// Takes both out of a text of the model server, for people who only use its models.
+    pub fn hide(&self, text: &str) -> String {
+        const HIDDEN: &str = "[address removed]";
+        let host = self.address.host_str().unwrap_or_default();
+        let mut text = text.replace(self.address.as_str().trim_end_matches('/'), HIDDEN);
+        if let Some(port) = self.address.port() {
+            text = text.replace(&format!("{host}:{port}"), HIDDEN);
+        }
+        let mut keys = Keys::default();
+        keys.add(self.key.iter().map(|key| Secret::new(key.reveal())));
+        keys.remove(&text.replace(host, HIDDEN))
+    }
+}
+
 impl ModelServers {
     pub fn new(pool: PgPool) -> anyhow::Result<Self> {
         Ok(Self {
@@ -138,20 +174,31 @@ impl ModelServers {
     }
 
     /// The models that a server has. Otherwise says why there is no list, to whoever manages it.
-    pub async fn list(&self, address: &Url, key: Option<&Secret>) -> anyhow::Result<Told<Listing>> {
+    pub async fn list(&self, at: &At) -> anyhow::Result<Told<Listing>> {
         let Ok(_place) = self.places.try_acquire() else {
             return Ok(Err("The server is busy. Try again shortly.".into()));
         };
-        let client = match self.connect(address).await? {
+        let client = match self.connect(&at.address).await? {
             Ok(client) => client,
             Err(problem) => return Ok(Err(problem)),
         };
-        let asked = Asked {
-            client,
-            address,
-            key,
+        Ok(Asked { client, at }.list().await)
+    }
+
+    /// Sends a request that was checked before to a model. Returns nothing if the server can't be
+    /// reached. Whoever manages it sees why on its page.
+    pub async fn pass(
+        &self,
+        at: &At,
+        protocol: Protocol,
+        body: Bytes,
+    ) -> anyhow::Result<Option<Response>> {
+        let Ok(client) = self.connect(&at.address).await? else {
+            return Ok(None);
         };
-        Ok(asked.list().await)
+        let request = client.post(at.path(protocol.path()));
+        let request = request.header(CONTENT_TYPE, "application/json").body(body);
+        Ok(marked(request, at).send().await.ok())
     }
 
     /// Prepares requests to a model server, unless it is somewhere they must not go.
@@ -244,10 +291,18 @@ fn unreachable(address: &Url) -> String {
     format!("The swarm server can't reach {host}. Check that it runs, and its port.{certificate}")
 }
 
+/// With what every request to a model server has.
+fn marked(request: RequestBuilder, at: &At) -> RequestBuilder {
+    let request = request.header(MARK, "1");
+    match &at.key {
+        Some(key) => request.bearer_auth(key.reveal()),
+        None => request,
+    }
+}
+
 struct Asked<'a> {
     client: Client,
-    address: &'a Url,
-    key: Option<&'a Secret>,
+    at: &'a At,
 }
 
 impl Asked<'_> {
@@ -258,11 +313,11 @@ impl Asked<'_> {
             _version: String,
         }
         // Others copied more of Ollama's own API, but not this.
-        let version = self.send(self.get("api/version")).await?;
+        let version = self.send(self.get("/api/version")).await?;
         if version.status().is_success() && read::<Version>(version).await.is_some() {
             return self.list_ollama().await;
         }
-        let answer = self.send(self.get("v1/models")).await?;
+        let answer = self.send(self.get("/v1/models")).await?;
         let answer = self.accepted(answer)?;
         let listed: Models = read(answer).await.ok_or(NO_LIST)?;
         Ok(Listing {
@@ -272,7 +327,7 @@ impl Asked<'_> {
     }
 
     async fn list_ollama(&self) -> Told<Listing> {
-        let answer = self.send(self.get("api/tags")).await?;
+        let answer = self.send(self.get("/api/tags")).await?;
         let answer = self.accepted(answer)?;
         let tags: Tags = read(answer).await.ok_or(NO_LIST)?;
         let found = tags.models.into_iter().map(|tag| Found {
@@ -291,10 +346,8 @@ impl Asked<'_> {
     /// Only the list matters. What Ollama doesn't say here, people enter themselves.
     async fn ask_about(&self, model: Found) -> Found {
         let body = json!({ "model": model.model }).to_string();
-        let request = self.client.post(self.at("api/show"));
-        let request = request
-            .header("content-type", "application/json")
-            .body(body);
+        let request = self.client.post(self.at.path("/api/show"));
+        let request = request.header(CONTENT_TYPE, "application/json").body(body);
         let Ok(answer) = self.send(request).await else {
             return model;
         };
@@ -302,29 +355,20 @@ impl Asked<'_> {
         about.unwrap_or_default().add_to(model)
     }
 
-    fn at(&self, path: &str) -> String {
-        format!("{}/{path}", self.address.as_str().trim_end_matches('/'))
-    }
-
     fn get(&self, path: &str) -> RequestBuilder {
-        self.client.get(self.at(path))
+        self.client.get(self.at.path(path))
     }
 
     async fn send(&self, request: RequestBuilder) -> Told<Response> {
-        let request = request.header(MARK, "1").timeout(TIMEOUT);
-        let request = match self.key {
-            Some(key) => request.bearer_auth(key.reveal()),
-            None => request,
-        };
-        let sent = request.send().await;
-        sent.map_err(|_| unreachable(self.address))
+        let sent = marked(request, self.at).timeout(TIMEOUT).send().await;
+        sent.map_err(|_| unreachable(&self.at.address))
     }
 
     fn accepted(&self, answer: Response) -> Told<Response> {
-        let host = self.address.host_str().unwrap_or_default();
+        let host = self.at.address.host_str().unwrap_or_default();
         match answer.status() {
             status if status.is_success() => Ok(answer),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if self.key.is_some() => {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if self.at.key.is_some() => {
                 Err(format!("{host} doesn't accept this key."))
             }
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(format!("{host} needs a key.")),

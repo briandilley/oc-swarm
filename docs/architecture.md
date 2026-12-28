@@ -447,8 +447,13 @@ flowchart LR
 
 An administrator, or someone they allow to, adds a self-hosted model server under "Shared models" and
 publishes some of its models for everyone, people or groups. The server keeps its address and key,
-and checks each address before it connects. So far it lists models and knows who may use them. Using
-them from OpenCode, agents and sandboxes comes next.
+and checks each address before it connects.
+
+A signed-in device can use those models with Chat Completions. `model_request.rs` reads each request
+and refuses what could do more than use the model, `turns.rs` decides who comes next, and
+`model_use.rs` passes the request and the answer on. The answer begins at once, with a line of JSON
+whenever the place in line changes. It ends as soon as the person loses access. OpenCode, agents and
+sandboxes don't use this yet.
 
 [ADR 0039](adr/0039-model-requests-go-through-the-server.md) says why requests go through the server,
 and [the research](research/shared-models.md) has the design.
