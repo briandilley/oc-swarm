@@ -77,7 +77,8 @@ export function checkLink(
   const found = new Map(all)
   if (found.size !== all.length) return refused("a part that is there twice"), undefined
   for (const [name, value] of all) {
-    const fits = PARTS[name] ?? MORE[name]
+    // Every object also has names of its own, such as "constructor", and those are no parts.
+    const fits = [PARTS, MORE].find((all) => Object.hasOwn(all, name))?.[name]
     if (!fits?.(value)) return refused(fits ? name : "a part that doesn't belong there"), undefined
   }
   for (const name of Object.keys(PARTS)) if (!found.has(name)) return refused(name), undefined

@@ -80,6 +80,14 @@ test("a refused link says which part is wrong, and nothing that is in it", () =>
   checkLink(link(), NEW, (part) => assert.fail(part))
 })
 
+test("a part with a name that every object in JavaScript has is refused like any other", () => {
+  for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+    const parts: string[] = []
+    assert.equal(checkLink(`${link()}&${name}=x`, NEW, (part) => parts.push(part)), undefined, name)
+    assert.deepEqual(parts, ["a part that doesn't belong there"], name)
+  }
+})
+
 test("people who sign in again have a client of their own", () => {
   const again = link({ client_id: "oaiapp_123", agent_name_hint: undefined, prompt: "consent" })
   assert.equal(checkLink(again, { isNew: false })?.address, again)
