@@ -1535,7 +1535,8 @@ test("Riley's agent uses a tool of their laptop", async () => {
   const { token } = (await device("/token", { secret: started.secret })).answer
   const opened = randomUUID()
   const tool = (name: string) => ({ name, description: "Does it", input: { type: "object", properties: {} } })
-  const servers = [{ id: randomUUID(), name: "playwright", tools: [tool("open"), tool("close")] }]
+  const address = "https://mcp.example.com"
+  const servers = [{ id: randomUUID(), name: "playwright", address, tools: [tool("open"), tool("close")] }]
   expect((await device("/sharing", { window: opened, servers }, token)).status).toBe(204)
 
   await go(riley, "Sessions")
@@ -1549,7 +1550,8 @@ test("Riley's agent uses a tool of their laptop", async () => {
   const talk = riley.getByRole("log", { name: "Conversation" })
   const asked = talk.getByRole("region", { name: "The agent asks" })
   await expect(asked).toContainText("The agent wants to use “open” on “Riley's laptop”", { timeout: 60_000 })
-  await expect(asked).toContainText("It works outside the sandbox. The input is shortened here.")
+  await expect(asked).toContainText("MCP server “playwright” at https://mcp.example.com, which you share from there.")
+  await expect(asked).toContainText("can do what you can do at that address. The input is shortened here.")
   await expect(asked).toContainText("https://example.com")
   await expect(asked).toContainText("also allows every tool of “playwright” on “Riley's laptop”, with any input")
   await riley.waitForTimeout(300)

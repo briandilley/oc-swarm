@@ -17,6 +17,7 @@ use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch},
     time::{Instant, sleep, timeout, timeout_at},
 };
+use url::{Host, Url};
 use uuid::Uuid;
 
 /// How long a device waits for something to do before it asks again.
@@ -37,6 +38,8 @@ const MOST_OF_A_PERSON: usize = 100;
 /// In bytes, for everything that one device says about its tools.
 const LARGEST_TOOLS: usize = 256 * 1024;
 const LONGEST_NAME: usize = 100;
+/// A name has 253 characters at most.
+const LONGEST_ADDRESS: usize = 300;
 const MOST_CALLS: usize = 8;
 /// AI services take 64 characters, and Claude Code adds some of its own.
 const LONGEST_TOOL_NAME: usize = 48;
@@ -60,6 +63,9 @@ pub struct SharedServer {
     pub id: Uuid,
     /// What its owner calls it.
     pub name: String,
+    /// Where it is, if it doesn't run on the device. Only has the scheme, host and port,
+    /// because the rest may contain keys.
+    pub address: Option<String>,
     pub tools: Vec<SharedTool>,
 }
 
@@ -90,6 +96,7 @@ pub struct Target {
     pub device_name: String,
     pub server: Uuid,
     pub server_name: String,
+    pub address: Option<String>,
     pub tool: String,
     /// A hash of all tools of this server.
     pub tools: Vec<u8>,
@@ -628,13 +635,24 @@ impl Sharing {
                 for tool in &server.is.tools {
                     let name = free_name(&server.slug, &tool.name, &names);
                     names.insert(name.clone());
+                    let place = match &server.is.address {
+                        None => format!(
+                            "Runs on the device \"{}\" of the person you work for, not in your \
+                             sandbox. Files that it names are there too, so you can't read them.",
+                            one.name
+                        ),
+                        Some(address) => format!(
+                            "Belongs to a service at {address}, and does there what the person \
+                             you work for can do. It goes through their device \"{}\", not \
+                             through your sandbox.",
+                            one.name
+                        ),
+                    };
                     offers.push(Offer {
                         name,
                         description: format!(
-                            "[Runs on the device \"{}\" of the person you work for, not in \
-                             your sandbox. Files that it names are there too, so you can't \
-                             read them. The person may have to allow it first.] {}",
-                            one.name, tool.description
+                            "[{place} The person may have to allow it first.] {}",
+                            tool.description
                         ),
                         input: tool.input.clone(),
                         device: *device,
@@ -671,6 +689,7 @@ impl Sharing {
             device_name: one.name.clone(),
             server,
             server_name: known.is.name.clone(),
+            address: known.is.address.clone(),
             tool: tool.into(),
             tools: known.hash.clone(),
         })
@@ -778,6 +797,9 @@ fn check(servers: &[SharedServer]) -> Result<(), &'static str> {
         }
         let names: HashSet<&str> = server.tools.iter().map(|tool| &*tool.name).collect();
         let named = is_name(&server.name) && names.iter().all(|name| is_name(name));
+        if !server.address.as_deref().is_none_or(is_address) {
+            return Err("The swarm can't share an MCP server at this address.");
+        }
         let takes_object = |tool: &SharedTool| tool.input["type"] == "object";
         if !named || names.len() < server.tools.len() || !server.tools.iter().all(takes_object) {
             return Err("The swarm can't use the tools of this MCP server.");
@@ -796,12 +818,33 @@ fn check(servers: &[SharedServer]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Whether this is only a scheme, host and port that the plugin would connect to. People decide
+/// by it, so it has to be written in the one usual way.
+fn is_address(address: &str) -> bool {
+    let Ok(url) = Url::parse(address) else {
+        return false;
+    };
+    let is_safe = match (url.scheme(), url.host()) {
+        ("https", Some(_)) => true,
+        ("http", Some(Host::Domain(name))) => name == "localhost",
+        ("http", Some(Host::Ipv4(ip))) => ip.is_loopback(),
+        ("http", Some(Host::Ipv6(ip))) => ip.is_loopback(),
+        _ => false,
+    };
+    is_safe && address.len() <= LONGEST_ADDRESS && url.origin().ascii_serialization() == address
+}
+
 /// Different whenever anything is that an agent or a person sees of these tools.
 fn hash(server: &SharedServer) -> Vec<u8> {
     let mut tools: Vec<&SharedTool> = server.tools.iter().collect();
     tools.sort_by(|a, b| a.name.cmp(&b.name));
-    let all = serde_json::to_vec(&(&server.name, tools)).expect("this is always JSON");
-    Sha256::digest(all).to_vec()
+    // Without an address it stays what it was before there were any, and so does what people
+    // allowed for a session.
+    let all = match &server.address {
+        None => serde_json::to_vec(&(&server.name, tools)),
+        Some(address) => serde_json::to_vec(&(&server.name, tools, address)),
+    };
+    Sha256::digest(all.expect("this is always JSON")).to_vec()
 }
 
 /// What AI services accept in the name of a tool.
@@ -868,6 +911,7 @@ mod tests {
         SharedServer {
             id,
             name: name.into(),
+            address: None,
             tools: tools.iter().map(tool).collect(),
         }
     }
@@ -1103,6 +1147,57 @@ mod tests {
         let mut odd = server(BROWSER, "Browser", &["open"]);
         odd.tools[0].input = json!("anything");
         assert!(refused(vec![odd]));
+    }
+
+    #[test]
+    fn an_address_is_a_plain_one_and_part_of_what_people_allow() {
+        let at = |address: &str| SharedServer {
+            address: Some(address.into()),
+            ..server(BROWSER, "Browser", &["open"])
+        };
+        for address in [
+            "https://mcp.example.com",
+            "https://mcp.example.com:8443",
+            "https://192.168.1.5",
+            "https://xn--mnchen-3ya.example",
+            "http://localhost:3000",
+            "http://127.0.0.2:3000",
+            "http://[::1]:3000",
+        ] {
+            assert_eq!(check(&[at(address)]), Ok(()), "{address}");
+        }
+        let long = format!("https://{}.example", "x".repeat(LONGEST_ADDRESS));
+        for address in [
+            "",
+            "mcp.example.com",
+            "https://mcp.example.com/",
+            "https://mcp.example.com/key",
+            "https://mcp.example.com?key",
+            "https://alex:key@mcp.example.com",
+            "https://mcp.example.com:443",
+            "https://MCP.example.com",
+            "https://m\u{fc}nchen.example",
+            "https://mcp.example.com\n",
+            "http://mcp.example.com",
+            "http://192.168.1.5",
+            "http://localhost.example",
+            "ftp://localhost",
+            "file:///etc/passwd",
+            &long,
+        ] {
+            assert!(check(&[at(address)]).is_err(), "{address}");
+        }
+
+        let (none, one, other) = (
+            hash(&server(BROWSER, "Browser", &["open"])),
+            hash(&at("https://a.example")),
+            hash(&at("https://b.example")),
+        );
+        assert!(none != one && one != other);
+        // What people allowed before there were addresses still counts after an update.
+        let before =
+            r#"["Browser",[{"name":"open","description":"Does it","input":{"type":"object"}}]]"#;
+        assert_eq!(none, Sha256::digest(before).to_vec());
     }
 
     #[test]

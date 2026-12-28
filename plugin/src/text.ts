@@ -22,7 +22,7 @@ export const plain = (text: string) => text.replace(/\r\n?/g, "\n").replace(COMM
 /** What an agent does or wants to do, and which files it changed. */
 const EXACT = new Set(["input", "similar", "path", "patch"])
 /** The tool that it asks to use, and where that is. */
-const ASKED = new Set(["name", "device", "server", "does"])
+const ASKED = new Set(["name", "device", "server", "address", "does"])
 
 /**
  * Makes everything in an answer safe to show, so that nothing later has to remember it.

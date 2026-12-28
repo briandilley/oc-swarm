@@ -14,7 +14,7 @@ import type { SessionUsed } from "./used.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 7
+export const VERSION = 8
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
@@ -26,6 +26,8 @@ const TAKES_FILES = 5
 const HAS_CHATGPT = 6
 /** The same for ports of sandboxes. */
 export const HAS_PORTS = 7
+/** The first one that names the address of a shared MCP server when it asks. */
+export const HAS_ADDRESSES = 8
 /** Since then, a server only knows devices that were approved for what they can do now. */
 const APPROVED_SINCE = 7
 export const VERSION_HEADER = "swarm-device-version"
@@ -306,7 +308,13 @@ export const changes = (access: Access, id: string) =>
   ask<Changes>(access, "POST", `${at(id)}/changes`, { patience: PATIENCE_FOR_CHANGES })
 
 /** An MCP server of this device, as agents and the server see it. Has nothing of its settings. */
-export type SharedServer = { id: string; name: string; tools: Tool[] }
+export type SharedServer = {
+  id: string
+  name: string
+  /** Where it is, if not on this device. Only with a server that has `HAS_ADDRESSES`. */
+  address?: string
+  tools: Tool[]
+}
 /** Something that an agent wants to do with one. */
 export type Order = {
   id: string

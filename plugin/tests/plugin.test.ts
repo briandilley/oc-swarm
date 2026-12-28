@@ -2984,6 +2984,11 @@ test("after an update that lets devices do more, OpenCode says why Alex has to a
   const now = JSON.parse(await readFile(laptop.account, "utf8"))
   assert.equal(now.version, VERSION)
   await (await says({ ...now, token: "forgotten" }, "This device was signed out")).close()
+  // Sharing web addresses came with 8, but people allowed all sharing with 7. So nobody has to
+  // approve a device again for it.
+  assert.ok(VERSION > 7)
+  await (await says({ ...now, version: 7 }, "Remote sessions")).close()
+  await (await says({ ...now, version: 7, token: "forgotten" }, "This device was signed out")).close()
 })
 
 /** Has a program in Alex's sandbox repeat what arrives at a port. */

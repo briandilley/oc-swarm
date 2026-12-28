@@ -50,7 +50,8 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// sandboxes. A device that doesn't name one still gets a new sandbox for each session. 4 lets
 /// devices add AI connections. 5 added files of prompts, which a device doesn't send to an
 /// older server. 6 lets devices sign in to ChatGPT accounts. 7 lets them open ports of sandboxes.
-const VERSION: u16 = 7;
+/// 8 added addresses of shared MCP servers. An older server would ask people without naming it.
+const VERSION: u16 = 8;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;

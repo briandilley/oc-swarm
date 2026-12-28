@@ -277,6 +277,52 @@ async fn agents_use_tools_that_their_person_shares() {
     assert_eq!(alex.json("/shared-tools").await[0]["name"], "Alex's laptop");
 }
 
+#[tokio::test]
+async fn a_question_names_the_address_of_an_mcp_server_elsewhere() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let at = |address: &str| {
+        let mut servers = laptop.servers("Does it");
+        servers[0]["address"] = address.into();
+        servers
+    };
+    // Whatever may have a key in it stays on the laptop.
+    let wrong = laptop.announce(at("https://mcp.example.com/key")).await;
+    refused(wrong, StatusCode::UNPROCESSABLE_ENTITY).await;
+
+    // What Riley allows is for one address.
+    done(laptop.announce(at("https://mcp.example.com")).await).await;
+    let session = place.start("shared_browser_open: {}\nsay: One").await;
+    let question = asks(&place, &session, 0).await;
+    assert_eq!(question["address"], "https://mcp.example.com", "{question}");
+    assert!(
+        place
+            .last_question()
+            .contains("Belongs to a service at https://mcp.example.com")
+    );
+    done(laptop.answer(&session, &question, "session").await).await;
+    done(laptop.give(&laptop.call().await, text("Opened")).await).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    done(laptop.announce(at("https://other.example.com")).await).await;
+    place
+        .prompt(&session, "shared_browser_open: {}\nsay: Two")
+        .await;
+    let question = asks(&place, &session, after).await;
+    assert_eq!(question["address"], "https://other.example.com");
+    done(laptop.answer(&session, &question, "refuse").await).await;
+    let after = last_number(&turn(&place, &session, after).await);
+
+    // One that runs on the laptop has none.
+    laptop.share().await;
+    place
+        .prompt(&session, "shared_browser_open: {}\nsay: Three")
+        .await;
+    let question = asks(&place, &session, after).await;
+    assert_eq!(question["address"], Value::Null);
+    done(laptop.answer(&session, &question, "refuse").await).await;
+    turn(&place, &session, after).await;
+}
+
 fn picture(png: &[u8]) -> Value {
     json!([{ "type": "image", "mime": "image/png", "data": BASE64_STANDARD.encode(png) }])
 }

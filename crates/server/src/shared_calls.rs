@@ -360,6 +360,9 @@ impl SharedCalls {
             "input": input, "shortened": shortened, "similar": [], "subagent": wanted.subagent,
             "device": target.device_name, "server": target.server_name, "does": target.tool,
         });
+        if let Some(address) = &target.address {
+            entry["address"] = address.as_str().into();
+        }
         keys.clean(&mut entry);
         let mut change = self.pool.begin().await?;
         if !lock_session(&mut change, session).await? {

@@ -71,6 +71,8 @@ type Shared = {
   device: string
   /** The MCP server there, and what that calls the tool. */
   server: string
+  /** Where that is, if it isn't on the device itself. */
+  address?: string
   does: string
   /** Long parts of the input are only shown as far as they fit. */
   shortened: boolean
@@ -132,10 +134,12 @@ export function wanted({ name, input, similar, subagent, unknown, shared }: Ques
   if (unknown) return { title: `${who} asks something`, command: undefined, inputs: inputs(input) }
   if (shared) {
     const [device, server, does] = [shared.device, shared.server, shared.does].map(inLine)
+    const at = shared.address && ` at ${inLine(shared.address)}`
     return {
       title: `${who} wants to use “${does}” on “${device}”`,
       about:
-        `This is a tool of the MCP server “${server}”, which you share from there. It works outside the sandbox.` +
+        `This is a tool of the MCP server “${server}”${at ?? ""}, which you share from there. It works outside the sandbox` +
+        (at ? ", and can do what you can do at that address." : ".") +
         (shared.shortened ? " The input is shortened here. The tool gets all of it." : ""),
       command: undefined,
       inputs: inputs(input),
@@ -398,12 +402,12 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       }
       case "asks": {
-        const { type: _, kind, device, server, does, shortened, ...question } = entry
+        const { type: _, kind, device, server, address, does, shortened, ...question } = entry
         const { input, similar } = question
         const complete = isRecord(input) && Array.isArray(similar) && similar.every(isText)
         const shared =
-          kind === "shared" && isText(device) && isText(server) && isText(does)
-            ? { shared: { device, server, does, shortened: shortened !== false } }
+          kind === "shared" && isText(device) && isText(server) && isText(does) && (address === undefined || isText(address))
+            ? { shared: { device, server, ...(address === undefined ? {} : { address }), does, shortened: shortened !== false } }
             : undefined
         const known = complete && (kind === undefined || shared)
         items.push(

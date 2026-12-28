@@ -6,7 +6,7 @@ import { setImmediate as soon } from "node:timers/promises"
 
 import { type Conversation, EMPTY, follow, wanted } from "../src/conversation.ts"
 import { Link, Pace } from "../src/link.ts"
-import { sessions } from "../src/server.ts"
+import { needsApproval, sessions } from "../src/server.ts"
 import { Swarm } from "../src/swarm.ts"
 
 let shown: boolean[]
@@ -159,6 +159,15 @@ test("someone who waits for an answer gets it, also when it has to be asked for 
   swarm.link.reached()
   assert.deepEqual(await answer, [])
   assert.equal(asked, 2)
+})
+
+test("a device that was approved for ports isn't approved again for shared addresses", async ({ mock }) => {
+  for (const [version, before, needs] of [[8, undefined, true], [8, 6, true], [8, 7, false], [8, 8, false], [7, 7, false]] as const) {
+    const server = "https://updated.example"
+    mock.method(globalThis, "fetch", async () => Response.json([], { headers: { "swarm-device-version": String(version) } }))
+    await sessions({ server, token: "t" })
+    assert.equal(needsApproval(server, before), needs, `${version} ${before}`)
+  }
 })
 
 test("files that had to be sent again don't take their prompt along much later", async (context) => {
@@ -335,6 +344,8 @@ test("what a newer server sends is left out, and nobody can allow what they can'
       { ...asks, number: 10, id: "shared", kind: "shared", similar: [], ...where },
       { ...asks, number: 11, id: "shared from somewhere", kind: "shared", ...where, device: null },
       { type: "settled", number: 12, id: "known", answer: "later" },
+      { ...asks, number: 13, id: "shared from the web", kind: "shared", ...where, address: "https://mcp.exa\u202emple.com" },
+      { ...asks, number: 14, id: "strange address", kind: "shared", ...where, address: ["https://mcp.example.com"] },
     ],
   ])
   const questions = all.items.flatMap((item) => (item.kind === "question" ? [[item.id, item.unknown, item.similar]] : []))
@@ -346,11 +357,20 @@ test("what a newer server sends is left out, and nobody can allow what they can'
     ["strange pattern", true, []],
     ["shared", undefined, []],
     ["shared from somewhere", true, []],
+    ["shared from the web", undefined, ["ls *"]],
+    ["strange address", true, []],
   ])
-  assert.equal(all.items.length, 7)
-  const shared = all.items.find((item) => item.kind === "question" && item.id === "shared")
-  assert.ok(shared?.kind === "question")
-  const { title, about } = wanted(shared)
+  assert.equal(all.items.length, 9)
+  const about = (id: string) => {
+    const shared = all.items.find((item) => item.kind === "question" && item.id === id)
+    assert.ok(shared?.kind === "question")
+    return wanted(shared)
+  }
+  const { title } = about("shared")
   assert.equal(title, "The agent wants to use “open” on “Lap⟨U+000A⟩top”")
-  assert.match(about!, /MCP server “Browser”.* outside the sandbox\. The input is shortened here/)
+  assert.match(about("shared").about!, /MCP server “Browser”, .* outside the sandbox\. The input is shortened here/)
+  assert.match(
+    about("shared from the web").about!,
+    /MCP server “Browser” at https:\/\/mcp\.exa⟨U\+202E⟩mple\.com, .* can do what you can do at that address\. The input is shortened/,
+  )
 })
