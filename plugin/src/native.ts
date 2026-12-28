@@ -1475,12 +1475,20 @@ class Native {
     // This is no answer of the agent.
     const wait = (why: string) => say(out, why, "waits")
     void this.notice(bound.remote, AbortSignal.any([over.signal, signal]), end, wait).catch(() => {})
+    // Only for this answer. What arrives for another one says nothing about a request that fails here.
+    const link = new Link(() => {})
+    const clock = new AbortController()
+    // After the computer slept, this shouldn't wait until its old connection counts as dead.
+    link.watchClock(clock.signal)
     await follow(
       async (after, stopped) => each(await entries(account, bound.remote, after, stopped)),
-      new Link(() => {}),
+      link,
       AbortSignal.any([over.signal, signal]),
       () => {},
-    ).finally(() => line.over())
+    ).finally(() => {
+      clock.abort()
+      line.over()
+    })
     if ((signal.aborted || problem) && part) await save().catch(() => {})
     signal.throwIfAborted()
     if (problem) throw problem

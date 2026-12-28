@@ -2120,6 +2120,71 @@ test("a session shows what its agent asks, also after a strange answer of the se
   await session.ends(/^Agent: \[shell/)
 })
 
+test("a laptop that was closed shows what happened as soon as it opens", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await session.send("Before ... it closed")
+  const finish = await half()
+  await until("the first half", async () => (await session.story()).at(-1) === "Agent: Before")
+  const remote = await session.remote()
+  terminal.sleeps()
+  const wakes = await laptop.sleeps()
+  try {
+    // Nobody tells the old connections that they are gone, and nothing arrives on them.
+    cable.change()
+    finish()
+    await becomes(remote, "idle")
+    await alex("POST", `/sessions/${remote}/prompts`, { text: "$ echo asleep\nDone" })
+    await becomes(remote, "asking")
+    await sleep(15_000)
+  } finally {
+    wakes()
+    terminal.wakes()
+  }
+  // Silence alone would only count as a lost connection after 40 seconds.
+  await terminal.neverShows("The connection to the server was lost", terminal.shows(/Before it closed/, 12_000))
+  await terminal.shows(/echo asleep .*Allow once/)
+  await terminal.capture("native-awake")
+  await allow(session)
+  const lines = await session.ends(/Done$/)
+  assert.equal(lines.join("\n").split("it closed").length, 3, lines.join("\n"))
+  await terminal.close()
+})
+
+test("news of one session doesn't have another one ask again and again", async () => {
+  const [fails, works] = [await onMachine(), await onMachine()]
+  for (const [session, word] of [[fails, "fails"], [works, "works"]] as const) {
+    await session.send(`$ echo ${word}`)
+    await session.form()
+  }
+  const [failing, working] = [await fails.remote(), await works.remote()]
+  const asked = new Map([[failing, 0], [working, 0]])
+  const remove = await between((request, response) => {
+    const [, id = ""] = request.url!.match(/^\/api\/device\/sessions\/([\w-]+)\/entries/) ?? []
+    if (asked.has(id)) asked.set(id, asked.get(id)! + 1)
+    if (id === failing) response.writeHead(500).end("{}")
+    if (id === working) {
+      // Once everything from before is there.
+      const news = setInterval(() => response.headersSent && Date.now() - began > 1_000 && response.write('{"type":"news"}\n'), 50)
+      const began = Date.now()
+      response.on("close", () => clearInterval(news))
+    }
+    return id === failing
+  })
+  try {
+    await until("both", async () => [...asked.values()].every((times) => times > 0))
+    await sleep(10_000)
+    assert.ok(asked.get(failing)! >= 3 && asked.get(failing)! <= 8, `${asked.get(failing)} times for the one that fails`)
+    assert.ok(asked.get(working)! <= 2, `${asked.get(working)} times for the one that works`)
+  } finally {
+    remove()
+  }
+  for (const session of [fails, works]) {
+    await allow(session)
+    await session.ends(/^Agent: \[shell/)
+  }
+})
+
 test("another model goes on with a session, from here and from another device", async () => {
   const session = await onMachine()
   await session.send("One")
