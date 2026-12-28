@@ -33,6 +33,11 @@ WHERE wanted <> 'deleted'
 GROUP BY m.id, owner_id
 HAVING count(*) > least(person_sandboxes, person_running);
 
+-- What the agent daemon of each person may use. `agents` has what each of them has by now.
+ALTER TABLE hosts
+    ADD COLUMN agent_cpu_millis integer NOT NULL DEFAULT 1000 CHECK (agent_cpu_millis > 0),
+    ADD COLUMN agent_memory_mb integer NOT NULL DEFAULT 1024 CHECK (agent_memory_mb > 0);
+
 -- A person may have more than one long-lived sandbox on a machine, as long as they can tell them
 -- apart.
 DROP INDEX sandboxes_personal;

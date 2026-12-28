@@ -23,7 +23,7 @@ use crate::{
     audit::{Action, Entry, listed, sentences},
     backup,
     identity::SignedIn,
-    limits::{Limits, Share, Shares},
+    limits::{AgentSize, Limits, Share, Shares},
     name::{Name, name_taken},
     stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
@@ -66,6 +66,9 @@ pub struct Host {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub limits: Limits,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    agents: AgentSize,
     #[sqlx(json)]
     pub backends: Vec<Backend>,
     #[sqlx(skip)]
@@ -559,8 +562,8 @@ pub enum Admission {
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
     last_seen_at, may_work_until, needs_update, tells_networks, draining, revoked,
-    outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb, max_storage_mb
-    FROM hosts";
+    outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb, max_storage_mb,
+    agent_cpu_millis, agent_memory_mb FROM hosts";
 
 impl Hosts {
     pub fn new(pool: PgPool) -> Self {
@@ -1065,6 +1068,48 @@ impl Hosts {
             .by(&by.username)
             .about(&name)
             .detail(&format!("{}. Was {}", limits.describe(), old.describe()))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.sync(id);
+        Ok(())
+    }
+
+    /// Daemons that run get more at once, and nothing in them ends. Less memory only counts from
+    /// their next start, because one that already uses more would end.
+    pub async fn set_agent_size(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        size: AgentSize,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, id).await? else {
+            return Ok(());
+        };
+        let old = AgentSize::on(&mut *change, id).await?;
+        if old == size {
+            return Ok(());
+        }
+        sqlx::query("UPDATE hosts SET agent_cpu_millis = $2, agent_memory_mb = $3 WHERE id = $1")
+            .bind(id)
+            .bind(size.agent_cpu_millis)
+            .bind(size.agent_memory_mb)
+            .execute(&mut *change)
+            .await?;
+        sqlx::query(
+            "UPDATE agents SET cpu_millis = $2, memory_mb = greatest(memory_mb, $3)
+             WHERE host_id = $1",
+        )
+        .bind(id)
+        .bind(size.agent_cpu_millis)
+        .bind(size.agent_memory_mb)
+        .execute(&mut *change)
+        .await?;
+        Entry::new(Action::AgentSizeChanged)
+            .by(&by.username)
+            .about(&name)
+            .detail(&format!("{}. Was {}", size.describe(), old.describe()))
             .record(&mut *change)
             .await?;
         change.commit().await?;

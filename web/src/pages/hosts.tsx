@@ -54,7 +54,7 @@ import {
   Setting,
   When,
 } from "../parts"
-import { Capacity, People } from "./limits"
+import { AgentDaemons, Capacity, People } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
   if (!host.online && host.revoked)
@@ -357,6 +357,8 @@ function HostDetails({ host }: { host: HostWithDetails }) {
         path={path}
         about="How much all machines here may take together. The rest stays free for this computer's other work."
       />
+
+      <AgentDaemons size={host} path={path} />
 
       <Section
         title="Machines"

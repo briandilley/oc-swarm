@@ -21,8 +21,8 @@ use bollard::{
     errors::Error,
     exec::{CreateExecOptions, StartExecResults},
     models::{
-        ContainerCreateBody, ContainerSummary, ContainerSummaryStateEnum as State, HostConfig,
-        HostConfigLogConfig,
+        ContainerCreateBody, ContainerSummary, ContainerSummaryStateEnum as State,
+        ContainerUpdateBody, HostConfig, HostConfigLogConfig,
     },
     query_parameters::{
         ContainerArchiveInfoOptions, CreateContainerOptions, CreateImageOptions,
@@ -462,6 +462,35 @@ impl Backend for Docker {
         started.map(drop).map_err(explain)
     }
 
+    async fn resize(&self, id: &str, cpu_millis: u32, memory_mb: u32) -> Result<(), Failure> {
+        let container = self.existing(id).await?;
+        let api = self.api().await?;
+        let found = api
+            .inspect_container(&container, None::<InspectContainerOptions>)
+            .await;
+        let found = found.map_err(explain)?;
+        let runs = found.state.and_then(|state| state.running) == Some(true);
+        let limits = found.host_config.unwrap_or_default();
+        let has = limits.memory.unwrap_or_default();
+        let mut memory = memory_bytes(memory_mb);
+        if runs {
+            memory = memory.max(has);
+        }
+        let processors = nano_cpus(cpu_millis);
+        if memory == has && limits.nano_cpus == Some(processors) {
+            return Ok(());
+        }
+        let change = ContainerUpdateBody {
+            nano_cpus: Some(processors),
+            memory: Some(memory),
+            // As in `create`.
+            memory_swap: Some(memory),
+            ..Default::default()
+        };
+        let changed = api.update_container(&container, change).await;
+        changed.map_err(explain)
+    }
+
     async fn stop(&self, id: &str) -> Result<(), Failure> {
         let container = self.existing(id).await?;
         let options = StopContainerOptions {
@@ -617,12 +646,12 @@ fn network_of(container: &ContainerSummary) -> NetworkKind {
 
 /// No rights that others on the host or on its networks could notice, not even for root.
 fn confined(cpu_millis: u32, memory_mb: u32) -> HostConfig {
-    let memory = i64::from(memory_mb) * 1024 * 1024;
+    let memory = memory_bytes(memory_mb);
     HostConfig {
         network_mode: Some(network::EMPTY.into()),
         cap_drop: Some(vec!["ALL".into()]),
         security_opt: Some(vec!["no-new-privileges".into()]),
-        nano_cpus: Some(i64::from(cpu_millis) * 1_000_000),
+        nano_cpus: Some(nano_cpus(cpu_millis)),
         memory: Some(memory),
         // The same as memory means no swap.
         memory_swap: Some(memory),
@@ -786,6 +815,14 @@ fn with_tag(image: &str) -> String {
     } else {
         format!("{image}:latest")
     }
+}
+
+fn memory_bytes(megabytes: u32) -> i64 {
+    i64::from(megabytes) * 1024 * 1024
+}
+
+fn nano_cpus(millis: u32) -> i64 {
+    i64::from(millis) * 1_000_000
 }
 
 fn explain(error: Error) -> Failure {

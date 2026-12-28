@@ -17,10 +17,10 @@ use uuid::Uuid;
 
 use crate::{
     hosts::{Hosts, MACHINE, Machine, lock_host},
-    limits::{Capacity, OwnShare},
+    limits::{AgentSize, Capacity, OwnShare},
     people::lock_owner,
     sandboxes::{need, want},
-    sessions::{AGENT, Sessions, take_back},
+    sessions::{Sessions, needs_agent, take_back},
     stops::Because,
 };
 
@@ -177,6 +177,7 @@ impl Line {
         .bind(host)
         .fetch_all(&mut *change)
         .await?;
+        let daemon = AgentSize::on(&mut *change, host).await?.need();
         let mut line = Self {
             capacity: Capacity::measure(change, hosts, &[host]).await?,
             daemons: HashSet::new(),
@@ -195,7 +196,7 @@ impl Line {
             let start = Start {
                 owner: row.owner_id,
                 sandbox: (!runs).then(|| need(row.cpu_millis, row.memory_mb)),
-                agent: (!row.has_agent).then_some(AGENT),
+                agent: (!row.has_agent).then_some(daemon),
                 works_in: Some(row.sandbox_id),
             };
             let waits = if machine.takes_new_work() {
@@ -361,6 +362,8 @@ impl Sessions {
         if !waiting.any(|one| one.session == next.session && one.waits.is_none()) {
             return Ok(false);
         }
+        // Before it counts as one that runs.
+        needs_agent(&mut change, host, next.owner).await?;
         let wanted: Option<String> =
             sqlx::query_scalar("SELECT wanted FROM sandboxes WHERE id = $1 FOR UPDATE")
                 .bind(next.sandbox)

@@ -995,6 +995,7 @@ async fn the_worker_keeps_everyone_to_their_share() {
 
 /// Undoes the migration that added shares, for a server that wasn't updated yet.
 const BEFORE_SHARES: &str = "
+    ALTER TABLE hosts DROP COLUMN agent_cpu_millis, DROP COLUMN agent_memory_mb;
     DROP INDEX sandboxes_personal;
     CREATE UNIQUE INDEX sandboxes_personal ON sandboxes (machine_id, owner_id)
         WHERE personal AND wanted <> 'deleted';

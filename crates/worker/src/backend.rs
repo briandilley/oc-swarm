@@ -35,6 +35,13 @@ pub trait Backend: Send + Sync {
     /// whatever it had before. Does nothing if it is already running.
     async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure>;
 
+    /// Gives a sandbox another size, if it has one of these. While it runs, it never gets less
+    /// memory, because that could end what uses it. Only agent daemons change, which always run
+    /// where container images do.
+    async fn resize(&self, _id: &str, _cpu_millis: u32, _memory_mb: u32) -> Result<(), Failure> {
+        Ok(())
+    }
+
     /// Ends everything running in a sandbox and keeps its files. Closes its network first.
     /// Does nothing if it is already stopped. Can take minutes if there is much left to save.
     async fn stop(&self, id: &str) -> Result<(), Failure>;

@@ -39,6 +39,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// Longer than any backend's own limit, which can say more about what is wrong.
 const LIST_TIMEOUT: Duration = Duration::from_secs(25);
+/// Docker may never answer about one container.
+const LONGEST_RESIZE: Duration = Duration::from_secs(20);
 /// Most sandboxes have saved their files long before this.
 const USUAL_STOP: Duration = Duration::from_secs(3);
 const STILL_SAVING: &str =
@@ -170,6 +172,9 @@ struct Work {
     daemon: Program,
     /// Each keeps one agent daemon running.
     daemons: HashMap<String, JoinSet<()>>,
+    /// The CPU and memory that each agent daemon should have, and what gives it that. People can
+    /// change it while the daemon runs.
+    sizes: HashMap<String, ((u32, u32), JoinSet<()>)>,
     jobs: JoinSet<Finished>,
     /// The job that is changing each sandbox right now.
     busy: HashMap<String, Job>,
@@ -246,6 +251,7 @@ impl Work {
             connecting: JoinSet::new(),
             daemon,
             daemons: HashMap::new(),
+            sizes: HashMap::new(),
             jobs: JoinSet::new(),
             busy: HashMap::new(),
             next_job: 0,
@@ -318,6 +324,7 @@ impl Work {
     /// Drops everything it was doing, such as downloading an image.
     async fn interrupt(&mut self) {
         self.daemons.clear();
+        self.sizes.clear();
         self.links.keep_only(&HashSet::new());
         self.connecting.shutdown().await;
         self.jobs.shutdown().await;
@@ -481,6 +488,7 @@ impl Work {
         let known = wanted.sandboxes.iter();
         let known: HashSet<_> = known.map(|sandbox| sandbox.id.as_str()).collect();
         self.states.retain(|id, _| known.contains(id.as_str()));
+        self.sizes.retain(|id, _| known.contains(id.as_str()));
         self.cancel_unwanted(wanted);
     }
 
@@ -551,6 +559,7 @@ impl Work {
                 step = Step::Stop;
             }
             if let Step::Running(owner) = &step {
+                self.resize(&sandbox, &backend);
                 let found = Running {
                     owner: owner.clone(),
                     backend: backend.clone(),
@@ -629,6 +638,32 @@ impl Work {
         }
     }
 
+    /// Gives an agent daemon that runs its new size, in the background. Until that works, it goes
+    /// on with the old one.
+    fn resize(&mut self, daemon: &Sandbox, backend: &Arc<dyn Backend>) {
+        let size = (daemon.cpu_millis, daemon.memory_mb);
+        let has = self.sizes.get(&daemon.id).map(|(size, _)| *size);
+        if daemon.agent.is_none() || has == Some(size) {
+            return;
+        }
+        let (backend, id) = (backend.clone(), daemon.id.clone());
+        let mut work = JoinSet::new();
+        work.spawn(async move {
+            let problems = Problems::default();
+            loop {
+                let resized = timeout(LONGEST_RESIZE, backend.resize(&id, size.0, size.1)).await;
+                let resized = resized.unwrap_or_else(|late| Err(late.into()));
+                problems.note(format!("resizing agent daemon {id}"), &resized);
+                if resized.is_ok() {
+                    return;
+                }
+                sleep(RETRY_AFTER).await;
+            }
+        });
+        // Ends what still tries the size before.
+        self.sizes.insert(daemon.id.clone(), (size, work));
+    }
+
     /// Agent daemons come as a container image. So on a machine whose own backend can't
     /// use one, they run through another backend of this host.
     fn backend_for(&self, sandbox: &Sandbox) -> Option<&'static str> {
@@ -677,6 +712,7 @@ impl Work {
                 }
             }
         }
+        self.sizes.remove(&id);
         self.set(&id, Status::Preparing, "");
         let still_saves = found.is_some_and(|found| found.condition == Condition::Stopping);
         let kind = match step {
@@ -705,7 +741,13 @@ impl Work {
                     };
                     backend.create(&spec).await
                 }
-                Step::Start => backend.start(&id, network).await,
+                Step::Start => {
+                    if sandbox.agent.is_some() {
+                        let (cpu, memory) = (sandbox.cpu_millis, sandbox.memory_mb);
+                        backend.resize(&id, cpu, memory).await?;
+                    }
+                    backend.start(&id, network).await
+                }
                 Step::Stop => backend.stop(&id).await,
                 Step::Delete => backend.delete(&id).await,
                 Step::None(_) | Step::Running(_) | Step::Fail(_) => Ok(()),

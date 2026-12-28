@@ -27,7 +27,6 @@ use crate::{
     line::{Full, Line, Start, Waits},
     name::Name,
     people::lock_owner,
-    sessions::AGENT,
     stops::{Because, stop_in_sandboxes, stop_without_access},
 };
 
@@ -791,8 +790,10 @@ impl Sandboxes {
                 sqlx::query(
                     "INSERT INTO agents (id, host_id, owner_id, backend, cpu_millis, memory_mb,
                          outlived_restore, logins_unchecked)
-                     SELECT $1, $2, id, $4, $5, $6, true, true FROM users
-                     WHERE id = $3 AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)
+                     SELECT $1, h.id, u.id, $4, agent_cpu_millis, agent_memory_mb, true, true
+                     FROM hosts h, users u
+                     WHERE h.id = $2 AND u.id = $3
+                         AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)
                      -- They may have a newer one here, and can only use one.
                      ON CONFLICT DO NOTHING",
                 )
@@ -800,8 +801,6 @@ impl Sandboxes {
                 .bind(host)
                 .bind(owner)
                 .bind(kept.backend)
-                .bind(AGENT.cpu_millis.cast_signed())
-                .bind(AGENT.memory_mb.cast_signed())
                 .execute(&mut *change)
                 .await?;
                 change.commit().await?;

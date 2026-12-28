@@ -1,6 +1,8 @@
 //! Sessions with agents: the real server, worker, agent daemon and Docker. Only the AI
 //! service is ours, and does what the prompt says.
 
+#[path = "sessions/daemons.rs"]
+mod daemons;
 #[path = "sessions/files.rs"]
 mod files;
 #[path = "sessions/oldest.rs"]

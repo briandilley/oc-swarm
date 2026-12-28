@@ -18,6 +18,7 @@ use crate::{
     history::{drop_prompts, lock_session},
     hosts::lock_host_of_machine,
     identity::SignedIn,
+    limits::AgentSize,
     live::Update,
     name::Name,
     own_usage::{self, SessionUsage},
@@ -31,14 +32,6 @@ use crate::{
     shared_calls,
     stops::stop_one,
     usage,
-};
-
-/// What an agent daemon may use.
-pub const AGENT: Need = Need {
-    cpu_millis: 1000,
-    memory_mb: 1024,
-    new: false,
-    agent: true,
 };
 
 const MOST_LISTED: i64 = 200;
@@ -304,22 +297,20 @@ impl Sessions {
         sqlx::query(
             "WITH agent AS (
                  INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb)
-                 VALUES ($1, $2, $3, $4, $5)
+                 SELECT id, $2, $3, agent_cpu_millis, agent_memory_mb FROM hosts WHERE id = $1
                  ON CONFLICT (host_id, owner_id) DO UPDATE SET backend = agents.backend
                  RETURNING id)
              INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id,
                  folder, ai_connection_id, model, repository, branch, clone, waits_for,
                  waits_since)
-             SELECT $13, $2, id, $6, $7, $8, $14, $9, $10, $11, $12,
-                 CASE WHEN $11 IS NOT NULL THEN 'waiting' END, $15,
-                 CASE WHEN $15 IS NOT NULL THEN now() END
+             SELECT $11, $2, id, $4, $5, $6, $12, $7, $8, $9, $10,
+                 CASE WHEN $9 IS NOT NULL THEN 'waiting' END, $13,
+                 CASE WHEN $13 IS NOT NULL THEN now() END
              FROM agent",
         )
         .bind(host)
         .bind(by.user_id)
         .bind(&machine.sandboxes.backend)
-        .bind(AGENT.cpu_millis.cast_signed())
-        .bind(AGENT.memory_mb.cast_signed())
         .bind(machine.id)
         .bind(&machine.name)
         .bind(sandbox)
@@ -852,7 +843,8 @@ impl Sessions {
     }
 }
 
-/// What the person's agent daemon takes on this host, unless it runs already.
+/// What the person's agent daemon takes on this host, unless it runs already. One that starts
+/// again gets the size that its host has by now.
 pub async fn needs_agent(
     change: &mut sqlx::PgConnection,
     host: Uuid,
@@ -864,9 +856,23 @@ pub async fn needs_agent(
     )
     .bind(host)
     .bind(owner)
-    .fetch_optional(change)
+    .fetch_optional(&mut *change)
     .await?;
-    Ok(runs.is_none().then_some(AGENT))
+    if runs.is_some() {
+        return Ok(None);
+    }
+    let size = AgentSize::on(&mut *change, host).await?;
+    sqlx::query(
+        "UPDATE agents SET cpu_millis = $3, memory_mb = $4
+         WHERE host_id = $1 AND owner_id = $2 AND (cpu_millis, memory_mb) <> ($3, $4)",
+    )
+    .bind(host)
+    .bind(owner)
+    .bind(size.agent_cpu_millis)
+    .bind(size.agent_memory_mb)
+    .execute(change)
+    .await?;
+    Ok(Some(size.need()))
 }
 
 /// Ends all work that uses an AI connection, which has to be locked. `not_cloned` is as in

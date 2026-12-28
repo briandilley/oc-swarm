@@ -3,7 +3,7 @@ import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link } from "react-router"
 
-import { type Limits, type MachineShares, type OwnShare, type PersonOn, request, type Share, type Taken, useApi, useChange } from "../api"
+import { type AgentSize, type Limits, type MachineShares, type OwnShare, type PersonOn, request, type Share, type Taken, useApi, useChange } from "../api"
 import { bytes, Empty, Gauge, List, Loaded, openForm, Section } from "../parts"
 
 const MB = 1024 ** 2
@@ -49,6 +49,79 @@ export function Capacity(props: { limits: Limits; shares?: MachineShares; taken:
         )}
       </Stack>
     </Section>
+  )
+}
+
+/** Measured with short conversations, and rounded up: the daemon itself, and each Claude Code at work. */
+const DAEMON_MB = 200
+const CLAUDE_MB = 130
+const LEAST_MB = 512
+const claudes = (memory: number) => Math.max(1, Math.floor((memory - DAEMON_MB) / CLAUDE_MB))
+const room = (memory: number) => {
+  const count = claudes(memory)
+  return `As a rough guide, that is enough for ${count} ${count === 1 ? "session" : "sessions"} at work at once with a Claude plan, or many more with an API key. Long conversations need more memory, so it may be fewer.`
+}
+
+/** How much the agents of each person may use on a host. */
+export function AgentDaemons({ size, path }: { size: AgentSize; path: string }) {
+  return (
+    <Section
+      title="Agents"
+      about="Each person's agents run together in one container, outside of sandboxes. It counts toward the limits above while it runs."
+      action={
+        <Button size="xs" variant="default" onClick={() => openForm("Agents of each person", <SizeForm size={size} path={path} />)}>
+          Change size
+        </Button>
+      }
+    >
+      <Stack>
+        <Amount label="CPU for each person" about={cpu(size.agentCpuMillis)} />
+        <Amount label="Memory for each person" about={bytes(size.agentMemoryMb * MB)} />
+        <Text size="sm" c="dimmed">
+          {room(size.agentMemoryMb)}
+        </Text>
+      </Stack>
+    </Section>
+  )
+}
+
+function SizeForm({ size, path }: { size: AgentSize; path: string }) {
+  const [processors, setProcessors] = useState<string | number>(size.agentCpuMillis / 1000)
+  const [memory, setMemory] = useState<string | number>(size.agentMemoryMb / 1024)
+  const megabytes = Math.round(Number(memory) * 1024)
+  const save = useChange(
+    () =>
+      request("PATCH", path, {
+        agents: { agentCpuMillis: Math.round(Number(processors) * 1000), agentMemoryMb: megabytes } satisfies AgentSize,
+      }),
+    { quiet: true, done: () => modals.closeAll() },
+  )
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        save.mutate()
+      }}
+    >
+      <Stack>
+        {save.error && (
+          <Alert color="red" role="alert">
+            {save.error.message}
+          </Alert>
+        )}
+        <Group grow align="start">
+          <NumberInput label="CPU" min={0.1} step={0.5} value={processors} onChange={setProcessors} required />
+          <NumberInput label="Memory" suffix=" GB" min={LEAST_MB / 1024} step={0.5} value={memory} onChange={setMemory} required />
+        </Group>
+        {megabytes >= LEAST_MB && <Text size="sm">{room(megabytes)}</Text>}
+        <Text size="sm" c="dimmed">
+          Nobody's work ends because of this. Less memory only counts once someone's agents had nothing to do for a while.
+        </Text>
+        <Button type="submit" loading={save.isPending}>
+          Save
+        </Button>
+      </Stack>
+    </form>
   )
 }
 

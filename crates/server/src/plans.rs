@@ -21,7 +21,7 @@ use crate::{
     providers::Model,
     repositories::{Clones, SIGNED_OUT as SIGNED_OUT_FIRST},
     sandboxes::{Denied, GIVEN_BACK},
-    sessions::{AGENT, needs_agent, stop_using},
+    sessions::{needs_agent, stop_using},
 };
 
 /// How long the agent daemon runs for someone who signs in.
@@ -201,14 +201,12 @@ impl Plans {
         }
         let agent = sqlx::query_scalar(
             "INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb)
-             VALUES ($1, $2, $3, $4, $5)
+             SELECT id, $2, $3, agent_cpu_millis, agent_memory_mb FROM hosts WHERE id = $1
              ON CONFLICT (host_id, owner_id) DO UPDATE SET backend = agents.backend RETURNING id",
         )
         .bind(host)
         .bind(by.user_id)
         .bind(&machine.sandboxes.backend)
-        .bind(AGENT.cpu_millis.cast_signed())
-        .bind(AGENT.memory_mb.cast_signed())
         .fetch_one(change)
         .await?;
         Ok(Ok((host, agent)))

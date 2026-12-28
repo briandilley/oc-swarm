@@ -46,6 +46,35 @@ would have to try again and again, and whoever tries most often would win.
 - The server works out who is next each time, from what runs and who waits. It keeps no list
   that could be wrong after a restart.
 
+## Only some agents work in a sandbox at once
+
+All sessions in a personal sandbox share its CPU and memory. So a machine also limits how many of
+them may have an agent at work in one sandbox. Further prompts wait until one is done. A subagent
+belongs to the agent that started it and doesn't count. Neither does an agent that waits for its
+owner's answer, because it could wait for days. After the answer it goes on at once, so for a
+while there may be more agents at work than the limit says. New machines start with four. Those
+from before this limit have none, so that an update doesn't slow anyone down.
+
+## Agent daemons have a size of their own
+
+A person's agent daemon has one CPU and 1 GB of memory, and an administrator can change that for
+each host. We measured how much it needs, with short conversations:
+
+| What runs in the container | Memory |
+| --- | --- |
+| The daemon, with nothing to do | 190 MB |
+| 16 sessions at work with an API key | 300 MB |
+| Each Claude Code at work with a plan | 105 MB more |
+
+Longer conversations need more, and we haven't measured how much. So the page only gives a rough
+guide to how many sessions with a Claude plan fit, and says that it may be fewer. It counts 200 MB
+for the daemon and 130 MB for each of them.
+
+- A new size never ends anyone's work. More memory and any change of the CPU count at once. Less
+  memory waits until the daemon has slept, because Linux would end one that already uses more.
+- Node decides when it starts how much it uses for itself, about half of the container. So the
+  daemon only makes full use of more memory after it has slept. Claude Code does at once.
+
 ## Consequences
 
 - With one running place, a person has to stop their personal sandbox before the separate one

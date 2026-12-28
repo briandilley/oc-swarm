@@ -78,6 +78,9 @@ into the host's, and the lowest wins. The server decides that in one place, whil
 host's row in the database, so two requests can't both take the last slot. If a prompt needs a
 sandbox or an agent daemon that can't run yet, it waits. While a host is connected, the server
 looks after each change there, and every ten seconds, whether the next one can go on.
+A prompt also waits while as many agents are at work in its sandbox as the machine allows.
+
+An administrator sets for each host how much CPU and memory every agent daemon there gets.
 See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 
 ## How others reach the server

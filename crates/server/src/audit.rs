@@ -51,6 +51,7 @@ actions! {
     MachineDrained "machine.drained" "Started draining a machine"
     MachineUndrained "machine.undrained" "Stopped draining a machine"
     HostLimitsChanged "host.limits_changed" "Changed how much of a host sandboxes may take"
+    AgentSizeChanged "host.agent_size_changed" "Changed how much agent daemons on a host may use"
     MachineLimitsChanged "machine.limits_changed" "Changed how much sandboxes on a machine may take"
     MachineSharesChanged "machine.shares_changed" "Changed how much of a machine each person gets"
     ExceptionChanged "machine.exception_changed" "Changed how much of a machine someone gets"

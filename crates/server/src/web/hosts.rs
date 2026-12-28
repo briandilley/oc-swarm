@@ -18,7 +18,7 @@ use super::{
 use crate::{
     access::{Access, Grant, Holder, PersonOn},
     hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
-    limits::{Limits, NEGATIVE, OwnShare, Share, Shares, TakenView},
+    limits::{AgentSize, Limits, NEGATIVE, OwnShare, Share, Shares, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
 };
@@ -166,6 +166,7 @@ struct HostChange {
     draining: Option<bool>,
     outage_limit_seconds: Option<i32>,
     limits: Option<Limits>,
+    agents: Option<AgentSize>,
 }
 
 async fn change(
@@ -183,6 +184,9 @@ async fn change(
     if change.limits.is_some_and(|limits| !limits.is_valid()) {
         return Err(Problem::mistake(NEGATIVE));
     }
+    if let Some(problem) = change.agents.as_ref().and_then(AgentSize::problem) {
+        return Err(Problem::mistake(problem));
+    }
     if let Some(text) = change.name {
         let name = name(&text)?;
         let saved = hosts.rename(&by, id, &name).await?;
@@ -196,6 +200,9 @@ async fn change(
     }
     if let Some(limits) = change.limits {
         hosts.set_host_limits(&by, id, limits).await?;
+    }
+    if let Some(size) = change.agents {
+        hosts.set_agent_size(&by, id, size).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

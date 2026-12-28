@@ -83,6 +83,8 @@ export type Limits = {
   maxMemoryMb: number | null
   maxStorageMb: number | null
 }
+/** What the agent daemon of each person on a host may use. */
+export type AgentSize = { agentCpuMillis: number; agentMemoryMb: number }
 /** How a machine is shared. */
 export type MachineShares = {
   /** Nothing means no limit. */
@@ -167,7 +169,8 @@ export type Host = {
   backends: Backend[]
   online: boolean
   usage: Usage | null
-} & Limits
+} & Limits &
+  AgentSize
 export type Usage = {
   processors: number
   cpuPercent: number

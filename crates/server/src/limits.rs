@@ -65,6 +65,54 @@ impl From<Limits> for v1::Limits {
     }
 }
 
+/// What the agent daemon of each person on a host may use.
+#[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentSize {
+    pub agent_cpu_millis: i32,
+    pub agent_memory_mb: i32,
+}
+
+/// With less, it ends before the first agent has done anything.
+const LEAST_AGENT_MEMORY_MB: i32 = 512;
+
+impl AgentSize {
+    pub async fn on(from: impl PgExecutor<'_>, host: Uuid) -> sqlx::Result<Self> {
+        sqlx::query_as("SELECT agent_cpu_millis, agent_memory_mb FROM hosts WHERE id = $1")
+            .bind(host)
+            .fetch_one(from)
+            .await
+    }
+
+    /// Says what is wrong with it, if anything.
+    pub fn problem(&self) -> Option<String> {
+        if self.agent_memory_mb < LEAST_AGENT_MEMORY_MB {
+            let least = LEAST_AGENT_MEMORY_MB;
+            Some(format!(
+                "An agent daemon needs at least {least} MB of memory."
+            ))
+        } else if self.agent_cpu_millis < 100 {
+            Some("An agent daemon needs at least 0.1 CPU.".into())
+        } else {
+            None
+        }
+    }
+
+    pub fn need(&self) -> Need {
+        Need {
+            cpu_millis: self.agent_cpu_millis.unsigned_abs(),
+            memory_mb: self.agent_memory_mb.unsigned_abs(),
+            new: false,
+            agent: true,
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        let cpu = f64::from(self.agent_cpu_millis) / 1000.0;
+        format!("{cpu} CPU, {} MB memory", self.agent_memory_mb)
+    }
+}
+
 /// How many sandboxes may exist on a machine, and how it is shared.
 #[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
