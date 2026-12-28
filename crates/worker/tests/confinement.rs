@@ -19,6 +19,7 @@ use std::{
     },
     path::Path,
     process::{Command, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use rustix::{
@@ -33,6 +34,10 @@ use tempfile::TempDir;
 const WORKER: &str = env!("CARGO_BIN_EXE_swarm-worker");
 const DOCKER: &str = "/var/run/docker.sock";
 
+/// Linux starts no program that is still open for writing. While one test writes its own, another
+/// one that starts a process would keep it open there for a moment.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// Things on this computer that the worker's user can reach.
 struct Host {
     folder: TempDir,
@@ -40,10 +45,13 @@ struct Host {
     tcp: TcpListener,
     udp: UdpSocket,
     process: std::process::Child,
+    _alone: MutexGuard<'static, ()>,
 }
 
 impl Host {
     fn new() -> Self {
+        let alone = ONE_AT_A_TIME.lock();
+        let alone = alone.unwrap_or_else(PoisonError::into_inner);
         let folder = tempfile::tempdir().unwrap();
         // The worker's own folder is private, but here only the confinement should count.
         fs::set_permissions(folder.path(), Permissions::from_mode(0o755)).unwrap();
@@ -71,6 +79,7 @@ impl Host {
             udp: UdpSocket::bind("127.0.0.1:0").unwrap(),
             process: Command::new("sleep").arg("1000").spawn().unwrap(),
             folder,
+            _alone: alone,
         }
     }
 
