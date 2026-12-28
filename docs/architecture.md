@@ -533,6 +533,25 @@ flowchart LR
 Why it is safe, and what isn't, is in
 [ADR 0038](adr/0038-previews-have-an-address-of-their-own.md).
 
+## How a forwarded port travels
+
+```mermaid
+flowchart LR
+  client["Database client<br/>127.0.0.1:5432"] <--> plugin["OpenCode on<br/>Riley's computer"]
+  plugin <-->|"one connection for each,<br/>raw bytes"| server["Server"]
+  server <-->|"through the worker,<br/>one stream for each"| helper["Sandbox helper"]
+  helper <--> program["Database<br/>localhost:5432"]
+```
+
+1. Riley picks a port of their sandbox in OpenCode, which then listens at `127.0.0.1`.
+2. For each connection, OpenCode checks the server's certificate, sends its token and asks for the
+   port. After that, both sides only pass on bytes.
+3. The server ends a connection in which a browser sends its sign-in to the swarm.
+4. OpenCode always has one request open that ends when the port does, so it hears why at once.
+
+Why it is safe, and what isn't, is in
+[ADR 0046](adr/0046-devices-forward-ports-as-raw-bytes.md).
+
 ## How OpenCode connects
 
 The plugin runs in OpenCode's terminal interface, next to the user's local work. It
@@ -572,10 +591,11 @@ the key and the server. It sends the key once, only for services that the server
 if it looks like an API key of that service. See
 [ADR 0034](adr/0034-devices-can-add-ai-keys.md).
 
-While the user signs in to a ChatGPT account, the plugin does open a port, only on `127.0.0.1`. It
-takes one answer with the right secret, and closes after that, when the user gives up, or after
-15 minutes. It opens a link from the server only if that leads to OpenAI's own page and asks for
-exactly what agents need.
+The plugin opens a port only in two cases, and only on `127.0.0.1`. One is a port that the user
+[forwards from a sandbox](#how-a-forwarded-port-travels). The other is for the time while they sign in
+to a ChatGPT account. That one takes one answer with the right secret, and closes after that, when the
+user gives up, or after 15 minutes. It opens a link from the server only if that leads to OpenAI's
+own page and asks for exactly what agents need.
 
 The plugin only shows what it receives. It takes control sequences out of every answer, and
 never runs or opens anything because of one, except that link to OpenAI after its check. Commands and changed files stay exact, with hidden
@@ -662,6 +682,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
 - [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
 - [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
+- [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [ChatGPT plans on a host are each person's own decision](adr/0033-chatgpt-plans-are-each-persons-own-decision.md)
