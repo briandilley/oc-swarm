@@ -378,8 +378,9 @@ close the browser while it works.
 **Set up your machines** on the first page lists every machine that you may use. Choose one or more
 and start them together. If one is offline or fails, the others go on, and you can try it again
 later. You get a sandbox on each that stays, and only do that once. The page then shows what is
-done and what is left on each machine, such as signing in to your Claude plan. You can leave it
-and come back, also on your phone.
+done and what is left on each machine, such as signing in to your Claude plan. Your ChatGPT
+accounts are there too, but you sign in to those from OpenCode. You can leave the page and come
+back, also on your phone.
 
 It also shows whether your npm and `gh` logins in the sandbox still work, and lets you sign in there.
 If it can't tell, it says so, and the login may still work. For any other tool, open a terminal.

@@ -1,10 +1,10 @@
-import { Alert, Button, Checkbox, Group, Loader, Stack, Text } from "@mantine/core"
+import { Alert, Button, Checkbox, Code, Group, Loader, Stack, Text } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
-import { type ClaudePlan, client, type GitConnection, type Machine, request, type Sandbox, useApi } from "../api"
+import { type ChatgptPlan, type ClaudePlan, client, type GitConnection, type Machine, request, type Sandbox, useApi } from "../api"
 import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
-import { PlanState } from "./ai"
+import { AccountState, PlanState } from "./ai"
 import { GitSwitch, settingUp } from "./git"
 import { OtherSignIns } from "./logins"
 import { GoesAway, RunButton, SandboxState } from "./sandboxes"
@@ -15,6 +15,7 @@ export function SetUpMachines() {
   const machines = useApi<Machine[]>("/machines", 2)
   const sandboxes = useApi<Sandbox[]>("/sandboxes", 2)
   const plans = useApi<ClaudePlan[]>("/claude-plans", 2)
+  const accounts = useApi<ChatgptPlan[]>("/chatgpt-plans", 2)
   const git = useApi<GitConnection[]>("/git-connections")
   useEffect(settingUp.end, [])
   return (
@@ -39,6 +40,7 @@ export function SetUpMachines() {
                           machines={machines}
                           sandbox={sandboxes.find((one) => one.id === id)}
                           plans={plans}
+                          accounts={accounts.data}
                           git={git.data}
                         />
                       )),
@@ -132,11 +134,12 @@ type CardProps = {
   machines: Machine[]
   sandbox: Sandbox | undefined
   plans: ClaudePlan[]
+  accounts: ChatgptPlan[] | undefined
   git: GitConnection[] | undefined
 }
 
 /** What is done and what is left on one machine. */
-function Card({ machine, machines, sandbox, plans, git }: CardProps) {
+function Card({ machine, machines, sandbox, plans, accounts, git }: CardProps) {
   const here = plans.filter((plan) => worksOn(plan, machine))
   // A login that nothing else here needs would stay on that computer without being noticed.
   const others = machines.filter((one) => one.id !== machine.id && isSetUp(one))
@@ -196,9 +199,37 @@ function Card({ machine, machines, sandbox, plans, git }: CardProps) {
           </Claude>
         ))
       )}
+      {accounts && <Chatgpt accounts={accounts.filter((plan) => worksOn(plan, machine))} machine={machine} />}
       {sandbox && <OtherSignIns sandbox={sandbox} machine={machine} git={git} />}
     </Section>
   )
+}
+
+/** People can have several. They sign in from OpenCode, which first checks the link that comes
+ * through the server. See ADR 0033. */
+function Chatgpt({ accounts, machine }: { accounts: ChatgptPlan[]; machine: Machine }) {
+  if (accounts.length === 0 && machine.noAgents) return null
+  if (accounts.length === 0)
+    return (
+      <Setting
+        title="ChatGPT plan"
+        about={
+          <>
+            Your own plan, such as Plus or Pro. To sign in, run <Code>/swarm-chatgpt</Code> in OpenCode and choose {machine.name}. You
+            do that once for each computer, for all your machines there. You can skip this and do it later.
+          </>
+        }
+      >
+        <Text size="sm">Not signed in</Text>
+      </Setting>
+    )
+  return accounts.map((plan) => (
+    <Setting key={plan.id} title={`ChatGPT plan: ${plan.name}`} about={onceFor(plan, machine)}>
+      <div style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
+        <AccountState plan={plan} />
+      </div>
+    </Setting>
+  ))
 }
 
 /** One connection serves all machines, and each sandbox may use it or not. */
@@ -240,9 +271,10 @@ function GitHub({ git, sandbox, machine }: { git: GitConnection[]; sandbox: Sand
   })
 }
 
-const worksOn = (plan: ClaudePlan, machine: Machine) => plan.machines.some(({ id }) => id === machine.id)
+type Plan = ClaudePlan | ChatgptPlan
+const worksOn = (plan: Plan, machine: Machine) => plan.machines.some(({ id }) => id === machine.id)
 
-function onceFor(plan: ClaudePlan, machine: Machine) {
+function onceFor(plan: Plan, machine: Machine) {
   const others = plan.machines.filter(({ id }) => id !== machine.id).map(({ name }) => name)
   return `Once for this computer.${others.length ? ` Also counts for: ${others.join(", ")}.` : ""} The login stays with your agents there, and not in your sandbox.`
 }

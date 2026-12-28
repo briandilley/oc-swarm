@@ -155,10 +155,8 @@ function Unconfirmed({ one }: { one: UnconfirmedSignOut }) {
   )
 }
 
-function Account({ plan }: { plan: ChatgptPlan }) {
-  const { name } = plan
-  const where = plan.machines.map(({ name }) => name).join(", ")
-  const signOut = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}`))
+/** Whether a ChatGPT account can be used, and why not. */
+export function AccountState({ plan }: { plan: ChatgptPlan }) {
   const [label, color] = plan.signingOut
     ? ["Signing out", "gray"]
     : !plan.signedIn
@@ -169,30 +167,41 @@ function Account({ plan }: { plan: ChatgptPlan }) {
           ? ["Limit reached", "yellow"]
           : ["Signed in", "green"]
   return (
+    <>
+      <Badge variant="light" color={color}>
+        {label}
+      </Badge>
+      <Text size="sm" mt={4}>
+        {plan.signingOut ? (
+          `Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that. If you can't wait: ${DISCONNECT}`
+        ) : !plan.signedIn ? (
+          `${plan.problem ? `${plan.problem} ` : ""}To sign in, run /swarm-chatgpt in OpenCode and choose it there.`
+        ) : plan.problem ? (
+          plan.problem
+        ) : plan.limited ? (
+          <>
+            OpenAI doesn't say until when, but you can look at{" "}
+            <Anchor href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" inherit>
+              your usage in ChatGPT
+            </Anchor>
+            . You can still send prompts. Once an agent answers one, the limit is over.
+          </>
+        ) : null}
+      </Text>
+    </>
+  )
+}
+
+function Account({ plan }: { plan: ChatgptPlan }) {
+  const { name } = plan
+  const where = plan.machines.map(({ name }) => name).join(", ")
+  const signOut = useChange(() => request("DELETE", `/chatgpt-plans/${plan.id}`))
+  return (
     <Table.Tr>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{where || "None that you can use"}</Table.Td>
       <Table.Td maw={320}>
-        <Badge variant="light" color={color}>
-          {label}
-        </Badge>
-        <Text size="sm" mt={4}>
-          {plan.signingOut ? (
-            `Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that. If you can't wait: ${DISCONNECT}`
-          ) : !plan.signedIn ? (
-            `${plan.problem ? `${plan.problem} ` : ""}To sign in, run /swarm-chatgpt in OpenCode and choose it there.`
-          ) : plan.problem ? (
-            plan.problem
-          ) : plan.limited ? (
-            <>
-              OpenAI doesn't say until when, but you can look at{" "}
-              <Anchor href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" inherit>
-                your usage in ChatGPT
-              </Anchor>
-              . You can still send prompts. Once an agent answers one, the limit is over.
-            </>
-          ) : null}
-        </Text>
+        <AccountState plan={plan} />
       </Table.Td>
       <Table.Td>
         <Group gap="xs" justify="flex-end" wrap="nowrap">

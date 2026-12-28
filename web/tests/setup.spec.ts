@@ -148,6 +148,21 @@ test("Riley sets up several machines, leaves, comes back and removes them", asyn
     await expect(containers.getByText("Signed in", { exact: true })).toBeVisible()
     await picture("set-up-done")
 
+    // OpenCode signs in to ChatGPT, and this shows it for each account.
+    for (const one of [containers, buildBox]) await expect(one).toContainText(/ChatGPT plan.*run \/swarm-chatgpt in OpenCode/)
+    const { id: work } = await send("POST", "/chatgpt-plans", { machineId: box, name: "Work" })
+    await expect(containers).toContainText(/ChatGPT plan: Work.*Also counts for: Build box\..*Not signed in/)
+    const ready = async () => (await send("GET", "/chatgpt-plans"))[0].canSignIn
+    await expect.poll(ready, { timeout: 60_000 }).toBe(true)
+    const { address } = await send("POST", `/chatgpt-plans/${work}/link`, {})
+    const sent = await swarm.atOpenAi("sign-in", { address, account: { sub: "riley", email: "riley@example.com" } })
+    await send("POST", `/chatgpt-plans/${work}/finish`, { address: sent.address })
+    await expect(containers.getByText("Signed in", { exact: true })).toHaveCount(2)
+    await expect(buildBox.getByText("Signed in", { exact: true })).toHaveCount(2)
+    await picture("set-up-chatgpt")
+    await send("DELETE", `/chatgpt-plans/${work}`)
+    await expect(containers).not.toContainText("ChatGPT plan: Work", { timeout: 60_000 })
+
     // GitHub is connected once, and then each machine can have it or not.
     await buildBox.getByRole("link", { name: "Connect GitHub for Build box" }).click()
     await riley.getByRole("button", { name: "Connect GitHub", exact: true }).click()
