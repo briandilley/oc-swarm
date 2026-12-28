@@ -42,7 +42,7 @@ ten seconds, but at most once a second. If someone's rows are locked for more th
 on with the plans of others and tries again later. A task and its session are saved in one change, so a crash in between starts nothing twice.
 
 If a host is offline or a machine is full, the task waits, and the plan says why. If the machine, AI
-connection or sandbox is gone, the task fails for good. It doesn't start if Alex gets access back
+connection, shared model or sandbox is gone, the task fails for good. It doesn't start if Alex gets access back
 later, since nobody would expect that any more.
 
 ## Sleeping

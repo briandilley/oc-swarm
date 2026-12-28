@@ -755,7 +755,7 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
         .run(
             "DELETE FROM ai_connections WHERE provider = 'shared';
              DROP FUNCTION connect_shared_models, know_model, know_model_of_session,
-                 know_next_model, rename_known_model, shown_model CASCADE;
+                 know_next_model, know_model_of_task, rename_known_model, shown_model CASCADE;
              DROP TABLE known_models;
              DROP VIEW agent_models;
              DROP INDEX ai_connections_shared;

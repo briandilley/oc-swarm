@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     access::usable_machine,
+    agent_models,
     history::lock_session,
     identity::SignedIn,
     people::lock_owner,
@@ -56,6 +57,7 @@ const CHANGED: &str = "This plan was changed in the meantime. Read it again, the
 const NOT_WAITING: &str = "This plan doesn't wait for your approval any more.";
 const NO_MACHINE: &str = "You can't use this machine any more.";
 const NO_CONNECTION: &str = "This AI connection was disconnected.";
+const NO_MODEL: &str = "You can't use this shared model any more.";
 const NO_SANDBOX: &str = "Your sandbox on this machine was reset or deleted.";
 const OFFLINE: &str = "This machine is offline. The task starts by itself once it is back.";
 
@@ -155,6 +157,8 @@ enum State {
 enum Lost {
     Machine,
     Connection,
+    /// Only a shared one.
+    Model,
     Sandbox,
 }
 
@@ -163,6 +167,7 @@ impl Lost {
         match self {
             Self::Machine => NO_MACHINE,
             Self::Connection => NO_CONNECTION,
+            Self::Model => NO_MODEL,
             Self::Sandbox => NO_SANDBOX,
         }
     }
@@ -182,13 +187,15 @@ pub struct Task {
     git: bool,
     connection_name: String,
     model: String,
+    /// What to call it, which is only something else for shared ones.
+    model_name: String,
     repository: Option<String>,
     branch: Option<String>,
     #[sqlx(json)]
     tools: Vec<Tool>,
     state: State,
     problem: String,
-    /// What its owner chose instead after the AI connection was gone.
+    /// What its owner chose instead after the AI connection or the shared model was gone.
     replaced_by: Option<String>,
     replaced_model: Option<String>,
     /// Missing until it started, and after its owner deleted that.
@@ -225,19 +232,25 @@ const TASK: &str = "SELECT t.*,
         (SELECT coalesce(json_agg(json_build_object('device', device_name, 'name', name)
              ORDER BY device_name, name), '[]')
          FROM delegation_tools WHERE task_id = t.id) AS tools,
-        c.name AS replaced_by, CASE WHEN c.id IS NOT NULL THEN coalesce(n.model, s.model) END
+        shown_model($1, t.model) AS model_name, c.name AS replaced_by,
+        CASE WHEN c.id IS NOT NULL THEN shown_model($1, coalesce(n.model, s.model)) END
             AS replaced_model,
         CASE WHEN NOT EXISTS (SELECT 1 FROM runners r
                  WHERE r.machine_id = t.machine_id AND r.user_id = $1) THEN 'machine'
              WHEN t.ai_connection_id IS NULL OR EXISTS (SELECT 1 FROM plans p
                  WHERE p.id = t.ai_connection_id AND signing_out) THEN 'connection'
+             WHEN EXISTS (SELECT 1 FROM ai_connections o
+                 WHERE o.id = t.ai_connection_id AND provider = 'shared')
+                 AND NOT EXISTS (SELECT 1 FROM agent_models g
+                     WHERE g.user_id = $1 AND g.model = t.model) THEN 'model'
              WHEN sandbox_name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sandboxes b
                  WHERE b.id = t.sandbox_id AND wanted <> 'deleted') THEN 'sandbox'
         END AS lost
     FROM delegation_tasks t LEFT JOIN sessions s ON s.id = t.session_id
         LEFT JOIN next_models n ON n.session_id = s.id
         LEFT JOIN ai_connections c ON c.id = coalesce(n.ai_connection_id, s.ai_connection_id)
-            AND c.id IS DISTINCT FROM t.ai_connection_id";
+            AND (c.id IS DISTINCT FROM t.ai_connection_id
+                OR c.provider = 'shared' AND coalesce(n.model, s.model) <> t.model)";
 
 #[derive(Clone)]
 pub struct Delegations {
@@ -433,6 +446,11 @@ impl Delegations {
         let Some(connection) = connection else {
             return Ok(missing("You have no such AI connection."));
         };
+        if let Some(why) =
+            agent_models::why_not(change, task.ai_connection, &task.model, machine.id).await?
+        {
+            return Ok(missing(&why));
+        }
         let sandbox: Option<String> = sqlx::query_scalar(
             "SELECT name FROM sandboxes WHERE id = $1 AND owner_id = $2 AND machine_id = $3
                  AND personal AND wanted <> 'deleted'",

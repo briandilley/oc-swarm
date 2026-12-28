@@ -511,6 +511,109 @@ async fn the_models_of_a_plan_only_change_if_a_connection_is_gone() {
 }
 
 #[tokio::test]
+async fn a_plan_has_shared_models_only_while_its_owner_may_use_them() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", false).await;
+    let writer = place.publish(&tower, "Writer", true).await;
+    let secret = place.publish(&tower, "Secret", false).await;
+    place.let_riley_use(&coder, true).await;
+    let shared = place.shared().await;
+    let uses = |title: &str, brief: &str, model: &str| {
+        let part = json!({ "aiConnectionId": shared, "model": model });
+        with(place.task(title, brief), part)
+    };
+
+    // Someone else's model is like one that doesn't exist.
+    let mut reasons = Vec::new();
+    for model in [secret.id(), &Uuid::new_v4().to_string()] {
+        let tasks = json!([uses("Look", "say: Never", model)]);
+        let new = json!({ "id": Uuid::new_v4(), "tasks": tasks });
+        let answer = laptop.post("/delegations", new).await;
+        reasons.push(refused(answer, StatusCode::CONFLICT).await);
+    }
+    assert!(
+        reasons[0].contains("can't use this shared model"),
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[0], reasons[1]);
+    let hosts = |may: bool| format!("UPDATE hosts SET agents_use_models = {may}");
+    place.home.database.run(&hosts(false)).await;
+    let new = json!({ "id": Uuid::new_v4(), "tasks": [uses("Look", "say: Never", coder.id())] });
+    let reason = refused(laptop.post("/delegations", new).await, StatusCode::CONFLICT).await;
+    assert!(
+        reason.contains("An administrator has to update its host"),
+        "{reason}"
+    );
+    place.home.database.run(&hosts(true)).await;
+
+    let plan = place
+        .propose(
+            &laptop,
+            json!([uses("Code", "say: Half |an answer", coder.id())]),
+        )
+        .await;
+    let task = async || riley.json(&plan).await["tasks"][0].clone();
+    assert_eq!(task().await["modelName"], "Coder");
+    // It can't be approved without its model.
+    place.let_riley_use(&coder, false).await;
+    let problem = "You can't use this shared model any more.";
+    assert_eq!(task().await["problem"], problem);
+    let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+    let answer = riley.post(&format!("{plan}/approve"), approval).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains(problem), "{reason}");
+    place.let_riley_use(&coder, true).await;
+    place.asked.hold(true);
+    place.approve(&plan).await;
+    let session = place.started(&plan, 1).await.remove(0);
+    being_written(&place, &session, "Half ").await;
+    let answer = choose(&laptop, &session, &shared, writer.id(), 0).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains("End the plan first"), "{reason}");
+
+    // Once the model is gone, its owner can choose another one while the plan goes on.
+    place.let_riley_use(&coder, false).await;
+    let entries = turn(&place, &session, 0).await;
+    place.asked.hold(false);
+    done(choose(&laptop, &session, &shared, writer.id(), 0).await).await;
+    let shown = task().await;
+    let now = ["modelName", "replacedBy", "replacedModel"].map(|part| &shown[part]);
+    assert_eq!(now, ["Coder", "Shared local models", "Writer"]);
+    place.prompt(&session, "say: On with it").await;
+    let next = turn(&place, &session, last_number(&entries)).await;
+    assert_eq!(texts(&next), ["On with it"]);
+}
+
+/// Its plan may run for hours, and by then its owner may have forgotten about it.
+#[tokio::test]
+async fn a_task_whose_shared_model_is_gone_never_starts() {
+    let mut place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", false).await;
+    place.let_riley_use(&coder, true).await;
+    let part = json!({ "aiConnectionId": place.shared().await, "model": coder.id() });
+    let tasks = json!([with(place.task("Code", "say: Never"), part)]);
+    let plan = place.propose(&laptop, tasks).await;
+    place.home.kill_worker().await;
+    place.approve(&plan).await;
+    let has = |state: &'static str| move |plan: &Value| plan["tasks"][0]["state"] == state;
+    place.let_riley_use(&coder, false).await;
+    let shown = place.home.riley.wait_for(&plan, has("failed")).await;
+    let problem = "You can't use this shared model any more.";
+    assert_eq!(shown["tasks"][0]["problem"], problem);
+    place.let_riley_use(&coder, true).await;
+    place.home.start_worker_again().await;
+    sleep(LOOKS_AGAIN).await;
+    let shown = place.home.riley.json(&plan).await;
+    assert!(has("failed")(&shown), "{shown}");
+    assert_eq!(place.home.database.count("sessions").await, "0");
+}
+
+#[tokio::test]
 async fn plans_from_a_backup_have_ended() {
     let mut place = Place::new().await;
     let mut second = Second::new(&place).await;

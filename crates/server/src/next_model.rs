@@ -109,6 +109,7 @@ pub async fn choose(
         }
         // Unless it can't go on at all.
         _ if session.delegation_runs
+            && !session.model_gone
             && latest.is_some_and(|one| session.signed_out_plan() != Some(one.connection)) =>
         {
             return Ok(Denied::unavailable(IN_PLAN));

@@ -470,6 +470,7 @@ export type PlanTask = {
   git: boolean
   connectionName: string
   model: string
+  modelName: string
   repository: string | null
   branch: string | null
   /** MCP servers on the person's devices. */
@@ -477,7 +478,7 @@ export type PlanTask = {
   state: "waiting" | "started" | "failed"
   /** Why it waits, failed or can't be approved. */
   problem: string
-  /** What the person chose after its AI connection was gone. */
+  /** What the person chose after its AI connection or its shared model was gone. */
   replacedBy: string | null
   replacedModel: string | null
   session: Session | null

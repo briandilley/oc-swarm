@@ -58,6 +58,14 @@ BEGIN
 END $$;
 CREATE TRIGGER know_model AFTER INSERT OR UPDATE OF model ON next_models
     FOR EACH ROW EXECUTE FUNCTION know_next_model();
+CREATE FUNCTION know_model_of_task() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM know_model(owner_id, NEW.model)
+    FROM delegation_versions v JOIN delegations d ON d.id = delegation_id WHERE v.id = NEW.version_id;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER know_model AFTER INSERT ON delegation_tasks
+    FOR EACH ROW EXECUTE FUNCTION know_model_of_task();
 CREATE FUNCTION rename_known_model() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     UPDATE known_models k SET name = NEW.name WHERE model_id = NEW.id

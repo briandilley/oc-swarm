@@ -145,13 +145,15 @@ function Task({ plan, task, machine }: { plan: AgentPlan; task: PlanTask; machin
   const { session } = task
   // A session that waits for a place says so itself.
   const problem = task.problem || (session && !session.offline && !session.endedBecause && session.problem)
+  // Another shared model has the same connection.
+  const gone = task.replacedBy === task.connectionName ? task.modelName : task.connectionName
   const model = task.replacedBy ? (
     <>
-      {inLine(task.replacedModel ?? "")} from “{inLine(task.replacedBy)}”. You chose this after “{inLine(task.connectionName)}”
+      {inLine(task.replacedModel ?? "")} from “{inLine(task.replacedBy)}”. You chose this after “{inLine(gone)}”
       was gone.
     </>
   ) : (
-    `${inLine(task.model)} from “${inLine(task.connectionName)}”`
+    `${inLine(task.modelName)} from “${inLine(task.connectionName)}”`
   )
   const sandbox = task.sandboxName
     ? `“${inLine(task.sandboxName)}”, with the files, tools and sign-ins of your other sessions there`
