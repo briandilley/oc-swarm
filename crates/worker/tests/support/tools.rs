@@ -51,12 +51,15 @@ impl Services {
                 sleep(Duration::from_millis(100)).await;
             }
         }
-        // A new database can take seconds for its first connection, wherever that comes from.
-        let (address, port) = (address.to_string(), DATABASE.to_string());
-        let ask = [
-            "psql", "-h", &address, "-p", &port, "-U", "postgres", "-c", "select 1",
-        ];
-        docker(&[&["exec", &services.0], &ask[..]].concat());
+        // A new database can take seconds for its first connection, wherever that comes from. It
+        // already listens a little before that, and then says that it is still starting.
+        let ask = format!(
+            "for _ in $(seq 100); do
+                 psql -h {address} -p {DATABASE} -U postgres -c 'select 1' && exit
+                 sleep 0.2
+             done; exit 1"
+        );
+        docker(&["exec", &services.0, "sh", "-c", &ask]);
         services
     }
 }
