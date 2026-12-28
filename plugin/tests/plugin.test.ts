@@ -44,8 +44,15 @@ function browser() {
 const alex = browser()
 const riley = browser()
 
+/** Waits until something is so. A test that waited forever would hold up all others. */
+async function eventually(what: string, isSo: () => Promise<boolean> | boolean) {
+  for (const deadline = Date.now() + 90_000; !(await isSo()); await sleep(100))
+    if (Date.now() > deadline) throw new Error(`this never happened: ${what}`)
+}
+
 /** Waits until the agent asks something, and allows it. */
 async function allow(session: string) {
+  const deadline = Date.now() + 90_000
   const { body } = await alex.send("GET", `/sessions/${session}/entries?after=0`)
   const open = new Set<string>()
   let text = ""
@@ -60,6 +67,8 @@ async function allow(session: string) {
       ready ||= type === "ready"
     }
     const [question] = open
+    // The server says something every few seconds, also if nothing happens.
+    if (Date.now() > deadline) break
     if (!ready || !question) continue
     return alex("POST", `/sessions/${session}/questions/${encodeURIComponent(question)}`, { answer: "once" })
   }
@@ -138,7 +147,7 @@ before(async () => {
       if (name !== "Not for Alex") await alex("PUT", `/hosts/${on}/machines/${id}/access/person-${person}`)
   }
   await swarm.joinHost(host, (await alex("POST", `/hosts/${host}/code`)).code)
-  while (!(await alex("GET", `/hosts/${host}`)).online) await new Promise((wake) => setTimeout(wake, 100))
+  await eventually("the host is online", async () => (await alex("GET", `/hosts/${host}`)).online)
   const { machines } = await alex("GET", `/hosts/${host}`)
   machine = machines.find(({ name }: { name: string }) => name === "Linux containers").id
   const sandboxes = await swarm.sandboxes("alpine:3.20")
@@ -339,7 +348,7 @@ test("a server that is offline or never answers doesn't get in the way", async (
     assert.equal(connections.length, 0, "OpenCode waited for the server")
     await worksLocally(terminal)
     // It asks whether an agent waits, and nobody hears that it can't.
-    while (!connections.length) await sleep(100)
+    await eventually("it asks the server", () => connections.length > 0)
     await sleep(2_000)
     assert.equal(connections.length, 1)
     assert.doesNotMatch(terminal.text(), /swarm|reach/i)
@@ -1006,7 +1015,7 @@ test("Alex uses their own Claude plan", async () => {
   const person = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "alex")
   await alex("POST", "/claude-plans", { machineId: machine })
   await swarm.claude(person.id, "login")
-  while (!(await alex("GET", "/claude-plans"))[0].signedIn) await sleep(200)
+  await eventually("Alex is signed in to Claude", async () => (await alex("GET", "/claude-plans"))[0].signedIn)
 
   const terminal = await laptop.opencode()
   await signIn(terminal)
@@ -1061,7 +1070,7 @@ test("Riley has only a Claude plan, and goes on with a key from OpenCode when th
   await riley("POST", `/machines/${machine}/set-up`)
   await riley("POST", "/claude-plans", { machineId: machine })
   await swarm.claude(person.id, "login")
-  while (!(await riley("GET", "/claude-plans"))[0].signedIn) await sleep(200)
+  await eventually("Riley is signed in to Claude", async () => (await riley("GET", "/claude-plans"))[0].signedIn)
   // Before it is saved, so that the made-up key never goes to the real service.
   swarm.database(`CREATE FUNCTION to_stand_in() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
     NEW.provider := 'compatible'; NEW.address := 'http://model.test/v1'; RETURN NEW; END $$`)
@@ -1158,7 +1167,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await laptop.opens()
   await terminal.shows("Sign in on the page that opened")
   await terminal.escape()
-  while ((await accounts()).length > 1) await sleep(100)
+  await eventually("the other account is gone", async () => (await accounts()).length <= 1)
 
   // Without a browser here, such as over SSH, they use another device and copy the address.
   const noBrowser = join(laptop.home, "no-browser")
@@ -1182,7 +1191,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   }
 
   // Alex chooses which account a session uses.
-  while (!(await accounts()).every(({ signedIn }) => signedIn)) await sleep(100)
+  await eventually("all accounts are signed in", async () => (await accounts()).every(({ signedIn }) => signedIn))
   await terminal.command("/swarm-new")
   await terminal.shows(/Linux containers Linux, Through the proxy Online/)
   await terminal.enter()
@@ -1206,7 +1215,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   await terminal.shows("alex-work heard: Hello whales", 60_000)
   await terminal.close()
   for (const { id } of await accounts()) await alex("DELETE", `/chatgpt-plans/${id}`)
-  while ((await accounts()).length) await sleep(200)
+  await eventually("all accounts are gone", async () => !(await accounts()).length)
 })
 
 test("a server can't send people to another page than OpenAI's", async () => {
@@ -2015,7 +2024,7 @@ test("a prompt that waits for a place says why, and can be taken back", async ()
     await terminal.shows(`You see your sandboxes at http://127.0.0.1:${port}/machines/m`)
     await terminal.capture("waits-for-a-place")
     await terminal.control("s")
-    while (!stopped.length) await sleep(50)
+    await eventually("the stop arrives", () => stopped.length > 0)
     assert.deepEqual(stopped, ["/sessions/s/stop"])
     await terminal.close()
   } finally {
@@ -2531,7 +2540,7 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     await terminal.enter()
     await terminal.shows("The agent starts with an empty folder")
     await terminal.enter()
-    while (sent().length < 2) await sleep(50)
+    await eventually("the second request arrives", () => sent().length >= 2)
     assert.deepEqual(sent()[1], asked)
     assert.ok(!terminal.raw.includes("ghp_secret"))
     await terminal.close()

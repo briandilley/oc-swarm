@@ -75,7 +75,13 @@ export class Swarm {
       SWARM_CERTIFICATE_KEY_FILE: certificateKey,
     }
     swarm.server = { child: swarm.run("swarm-server", [], env), env }
-    swarm.setupLink = await printed(swarm.server.child, /http\S+\/setup\/\S+/)
+    try {
+      swarm.setupLink = await printed(swarm.server.child, /http\S+\/setup\/\S+/)
+    } catch (error) {
+      // Nobody else knows of it yet, and the tests can't end while it runs.
+      await swarm.stop()
+      throw new Error("the server gave no setup link. It only does with an empty database, so each run needs its own", { cause: error })
+    }
     return swarm
   }
 
@@ -487,11 +493,17 @@ function freePort() {
 function printed(child: ChildProcess, pattern: RegExp) {
   return new Promise<string>((found, failed) => {
     let output = ""
+    const tooLong = setTimeout(() => failed(new Error(`didn't print ${pattern} in a minute, only:\n${output}`)), 60_000)
     child.stdout?.on("data", (data) => {
       output += data
       const match = pattern.exec(output)
-      if (match) found(match[0])
+      if (!match) return
+      clearTimeout(tooLong)
+      found(match[0])
     })
-    child.on("exit", () => failed(new Error(`stopped after printing:\n${output}`)))
+    child.on("exit", () => {
+      clearTimeout(tooLong)
+      failed(new Error(`stopped after printing:\n${output}`))
+    })
   })
 }
