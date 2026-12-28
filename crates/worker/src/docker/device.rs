@@ -47,12 +47,16 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// After the helper that held the device has ended.
 const REPLACE_AFTER: Duration = Duration::from_secs(1);
+/// What Linux says if the file for it is there, but nothing behind it.
+const NO_SUCH_DEVICE: &str = "(os error 19)";
 /// For what the helper says before programs can connect.
 const LONGEST_LINE: usize = 400;
 
-const NO_TUN: &str = "This host has no /dev/net/tun, so programs in its sandboxes only have the \
-     proxy. Those that don't know it, such as Git over SSH, can't connect to anything. Run this on \
-     the host: modprobe tun. The worker tries again every minute.";
+const NO_TUN: &str = "This host's Linux hasn't loaded what makes network devices (/dev/net/tun). So \
+     programs in its sandboxes only have the proxy. Those that don't know it, such as Git over SSH, \
+     can't connect to anything. Run this as root on the host itself, not in a container: modprobe \
+     tun. On a Synology NAS, run: insmod /lib/modules/tun.ko. If it's gone after a restart, have \
+     the host do that whenever it starts. The worker tries again every minute.";
 const FAILED: &str = "Programs in some sandboxes on this host only have the proxy. Those that \
      don't know it, such as Git over SSH, can't connect to anything. The worker's log says why. It \
      tries again every minute.";
@@ -157,7 +161,7 @@ impl Devices {
             Failure::Explained(problem) => problem.clone(),
             Failure::Caused(_, error) | Failure::Unexpected(error) => format!("{error:#}"),
         };
-        let problem = if error.contains(&self.tun) {
+        let problem = if error.contains(&self.tun) || error.contains(NO_SUCH_DEVICE) {
             NO_TUN
         } else {
             FAILED
@@ -315,5 +319,27 @@ async fn expect(helper: &mut Box<dyn Io>, what: &str) -> Result<(), Failure> {
         Ok(())
     } else {
         Err(anyhow!("{line}").into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_what_helps_if_linux_lacks_the_device() {
+        let told = |error: &str| {
+            let devices = Devices::new("test", Programs(Vec::new()));
+            devices.note("one", Some(&anyhow!("{error}").into()));
+            devices.problem().unwrap()
+        };
+        // From Docker if there is no such file, and from our helper if nothing is behind it.
+        for error in [
+            "error gathering device information while adding custom device \"/dev/net/tun\"",
+            "No such device (os error 19)",
+        ] {
+            assert!(told(error).contains("modprobe tun"), "{error}");
+        }
+        assert!(told("no device came").contains("log says why"));
     }
 }

@@ -466,7 +466,11 @@ Some things to know about the proxy:
 - `ping` and everything that uses UDP don't work. Addresses in numbers only work if they are on the
   list themselves, or with the public internet.
 - If programs can only connect with the proxy's settings, the page for the machine's sandboxes says
-  why. On a Linux host, `modprobe tun` usually helps.
+  why. Usually the host's Linux hasn't loaded its part for network devices yet. Run `modprobe tun` as
+  root on the host itself, also if the worker runs in a container. On a Synology NAS, it is
+  `insmod /lib/modules/tun.ko`. To load it after every restart, write `tun` into
+  `/etc/modules-load.d/tun.conf`, or on the NAS, add a task that runs at boot. If Docker itself runs in
+  a container, such as with LXC, that one has to be given `/dev/net/tun`.
 - Containers share the host's Linux, and virtual machines have their own. Those protect the host
   better from project code.
 

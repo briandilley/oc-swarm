@@ -46,7 +46,9 @@ sandbox away from it, and root in there too, because that has no rights either. 
 | Give the helper a device of one's own | It only takes one from root outside of the container |
 | Take the place first, so that nobody gets a device | Works, and only harms that sandbox. It goes on with the proxy |
 
-All of this passed as the sandbox's user and as root. It also works in a Docker with user namespaces.
+All of this passed as the sandbox's user and as root. Devices also work in a Docker with user
+namespaces, and in Docker Desktop on a Mac with an Intel processor. We haven't tried Docker Desktop on
+Apple silicon, Docker without root, SELinux, or hosts with an ARM processor.
 
 **What gets weaker:** what programs send now passes through the network code of the host's Linux, and
 the helper can put packets of any kind into it. A mistake there would be easier to reach from a container
