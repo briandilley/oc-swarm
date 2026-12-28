@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { beforeEach, type TestContext, test } from "node:test"
 import { setImmediate as soon } from "node:timers/promises"
 
-import { type Conversation, EMPTY, follow, wanted } from "../src/conversation.ts"
+import { add, type Conversation, EMPTY, follow, wanted } from "../src/conversation.ts"
 import { Link, Pace } from "../src/link.ts"
 import { needsApproval, sessions } from "../src/server.ts"
 import { Swarm } from "../src/swarm.ts"
@@ -283,6 +283,19 @@ test("a session continues after the last entry, and nothing in it is there twice
   assert.deepEqual(asked, [0, 2, 3, 4, 5])
   assert.deepEqual(all.items.map(({ id }) => id), ["p", "b", "q"])
   assert.equal(all.working, false)
+})
+
+test("what only a newer server says changes nothing", async () => {
+  const known = [
+    { type: "prompt", number: 1, id: "p", text: "Go" },
+    { type: "writing", texts: [{ id: "a", text: "Half of" }] },
+    { type: "tool", number: 2, id: "t", name: "shell" },
+  ]
+  const newer = { type: "from a newer server", place: 2 }
+  const { all } = await followed([known.flatMap((one) => [newer, one, newer])])
+  assert.deepEqual(all, (await followed([known])).all)
+  // OpenCode's own sessions take each entry as it comes.
+  assert.deepEqual(add(all, [newer as never]), all)
 })
 
 test("pictures that the AI service refused aren't called shown, unless it wasn't about them", async () => {

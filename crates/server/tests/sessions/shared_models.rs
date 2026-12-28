@@ -110,11 +110,17 @@ impl Place {
 
     /// What the agent daemon hears if it sends this to a shared model.
     async fn asks_from_daemon(&self, session: &str, path: &str, body: &Value) -> String {
-        let session = id(session);
+        let headers = json!({
+            "swarm-session": format!("ses_{}", id(session)), "swarm-session-is-root": "true",
+        });
+        self.asks_with(&headers, path, body).await
+    }
+
+    async fn asks_with(&self, headers: &Value, path: &str, body: &Value) -> String {
         let script = format!(
             "const request = require('node:http').request(
                  {{ host: 'models.swarm', path: '{path}', method: 'POST',
-                    headers: {{ 'swarm-session': 'ses_{session}' }} }},
+                    headers: {headers} }},
                  (answer) => answer.setEncoding('utf8').on('data', (text) => console.log(text)))
              request.on('error', (error) => console.log(error.message)).end(`{body}`)"
         );
@@ -356,7 +362,14 @@ async fn daemons_only_ask_what_their_sessions_use() {
     assert!(said.contains("{\"status\":200,"), "{said}");
     assert!(said.contains("Yes"), "{said}");
 
-    // Subagents can't choose another one either.
+    // Subagents use it too, but can't choose another one either.
+    let before = personal::latest_in(&place, &session).await;
+    let asked = place.asked.by_agents().len();
+    place
+        .prompt(&session, "subagent: say: Helped\nsay: Done")
+        .await;
+    turn(&place, &session, before).await;
+    assert_eq!(place.asked.by_agents().len(), asked + 3);
     let before = personal::latest_in(&place, &session).await;
     let other = format!("ai-{}/{}", place.shared().await, writer.id());
     let steps = format!("delegate: {other} say: Helped\nsay: Done");
@@ -395,6 +408,34 @@ async fn daemons_only_ask_what_their_sessions_use() {
         assert!(said.starts_with("HTTP/1.0 403 "), "{said}");
     }
     assert_eq!(place.asked.all().len(), asked);
+}
+
+#[tokio::test]
+async fn older_daemons_ask_without_naming_the_session() {
+    let place = Place::new().await;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", true).await;
+    let writer = place.publish(&tower, "Writer", true).await;
+    let session = place.start_on(&coder, "say: Hello").await;
+    turn(&place, &session, 0).await;
+
+    // They only know the ID of a subagent, or none.
+    let chat = "/v1/chat/completions";
+    for headers in [
+        json!({ "swarm-session": "ses_0a1b2c3d4e5fSubagent" }),
+        json!({}),
+    ] {
+        let hello = question(coder.id(), "say: Yes");
+        let said = place.asks_with(&headers, chat, &hello).await;
+        assert!(said.contains("{\"status\":200,"), "{said}");
+        assert!(said.contains("Yes"), "{said}");
+        // Riley may use this one too, but no session here has it.
+        let other = question(writer.id(), "say: No");
+        let said = place.asks_with(&headers, chat, &other).await;
+        assert!(said.contains("No session here uses this"), "{said}");
+    }
+    let mut models = place.asked.by_agents().into_iter();
+    assert!(models.all(|(_, model)| model == "real-coder"));
 }
 
 #[tokio::test]

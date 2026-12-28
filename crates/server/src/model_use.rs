@@ -54,8 +54,13 @@ pub enum Through {
     Device(Identity, Uuid),
     /// The person's own.
     Sandbox { id: Uuid, host: Uuid },
-    /// The person's agent daemon there, for a session that has this model.
-    Agent { id: Uuid, host: Uuid, session: Uuid },
+    /// The person's agent daemon there, for a session that has this model. Older ones don't say
+    /// for which.
+    Agent {
+        id: Uuid,
+        host: Uuid,
+        session: Option<Uuid>,
+    },
 }
 
 /// What someone asks a model.
@@ -309,7 +314,7 @@ impl Models {
         };
         // Its title says nothing about how far the agent is.
         let shown = match by.through {
-            Through::Agent { session, .. } if !title => Some(self.live.request(session)),
+            Through::Agent { session, .. } if !title => session.map(|id| self.live.request(id)),
             _ => None,
         };
         let asker = Asker {

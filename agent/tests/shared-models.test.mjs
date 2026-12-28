@@ -178,6 +178,7 @@ for (const model of ALL)
       assert.equal(host, "models.swarm")
       assert.equal(JSON.parse(body).model, model.id)
       assert.equal(headers["swarm-session"], session.id)
+      assert.equal(headers["swarm-session-is-root"], "true")
       assert.equal(headers.authorization ?? headers["x-api-key"], undefined)
     }
   })

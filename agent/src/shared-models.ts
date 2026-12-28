@@ -101,11 +101,13 @@ export class SharedModels {
   }
 }
 
+/** For a session that its owner started, not for a subagent's own. */
 async function answerTo(session: string | undefined, kind: string, request: Request, left: AbortSignal) {
   const { pathname: path } = new URL(request.url)
   try {
     const body = Buffer.from(await request.arrayBuffer())
-    const headers = { ...(session && { "swarm-session": session }), ...(kind === "title" && { "swarm-title": "true" }) }
+    const from = session && { "swarm-session": session, "swarm-session-is-root": "true" }
+    const headers = { ...from, ...(kind === "title" && { "swarm-title": "true" }) }
     return await answerOf({
       ask: () => ask(path, body, headers, left),
       passes: (error) => !(error instanceof Refused),

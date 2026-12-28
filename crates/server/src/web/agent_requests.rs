@@ -21,6 +21,9 @@ use crate::{
     models::Models,
 };
 
+/// There if a daemon names the session that its owner started, also for subagents. Older ones name
+/// the subagent's own, which nobody here knows.
+const IS_ROOT: &str = "swarm-session-is-root";
 const NOT_HERE: &str = "This agent can't use shared models right now.";
 
 #[derive(Clone)]
@@ -55,15 +58,20 @@ impl From {
         let person = owner
             .map_err(|error| told(&error.into()))?
             .ok_or_else(|| Refusal::new(403, NOT_HERE))?;
+        let is_root = request.headers().contains_key(IS_ROOT);
         let request = from_opencode(protocol, &self.models, person, request).await;
         let request = request.map_err(|problem| told(&problem))?;
-        // Also for its subagents, whose own IDs nobody here knows.
-        let session = request.session.as_deref();
-        let session = session.and_then(|id| Uuid::parse_str(id.strip_prefix("ses_")?).ok());
+        let session = if is_root {
+            let session = request.session.as_deref();
+            let session = session.and_then(|id| Uuid::parse_str(id.strip_prefix("ses_")?).ok());
+            Some(session.ok_or_else(|| Refusal::new(403, NOT_CHOSEN))?)
+        } else {
+            None
+        };
         let through = Through::Agent {
             id: self.agent,
             host: self.host,
-            session: session.ok_or_else(|| Refusal::new(403, NOT_CHOSEN))?,
+            session,
         };
         let by = By { person, through };
         Ok(framed(self.models.ask(by, request)))
