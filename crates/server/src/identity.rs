@@ -75,6 +75,8 @@ pub struct SignInSummary {
     pub phone: bool,
     /// Whether it gets notifications.
     pub notified: bool,
+    /// Whether that phone connects without encryption.
+    pub unencrypted: bool,
     pub user_agent: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -98,7 +100,7 @@ pub enum Client<'a> {
     /// With its name.
     Device(&'a str),
     /// OpenCode Mobile, with a name for the phone.
-    Phone(&'a str),
+    Phone { name: &'a str, unencrypted: bool },
 }
 
 /// What a token was given to. None of them can use what is for the others.
@@ -107,6 +109,8 @@ pub enum Kind {
     Browser,
     Device,
     Phone,
+    /// Others may have read this one on its way.
+    UnencryptedPhone,
 }
 
 impl Kind {
@@ -115,6 +119,7 @@ impl Kind {
             Self::Browser => "browser",
             Self::Device => "device",
             Self::Phone => "phone",
+            Self::UnencryptedPhone => "unencrypted phone",
         }
     }
 }
@@ -655,7 +660,8 @@ impl Identity {
                  (u.administrator OR u.may_add_models) AND device IS NULL AS may_add_models
              FROM current_sign_ins s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1
-                 AND $2 = CASE WHEN phone THEN 'phone' WHEN device IS NULL THEN 'browser' ELSE 'device' END
+                 AND $2 = CASE WHEN unencrypted THEN 'unencrypted phone' WHEN phone THEN 'phone'
+                     WHEN device IS NULL THEN 'browser' ELSE 'device' END
                  AND (u.administrator AND device IS NULL
                      OR (SELECT closed_for_backup IS NULL FROM installation))",
         )
@@ -733,7 +739,7 @@ impl Identity {
     /// Where the person is signed in, most recently used first.
     pub async fn sign_ins(&self, of: &SignedIn) -> sqlx::Result<Vec<SignInSummary>> {
         sqlx::query_as(
-            "SELECT id, device, phone, user_agent, created_at, last_used_at,
+            "SELECT id, device, phone, unencrypted, user_agent, created_at, last_used_at,
                  EXISTS (SELECT 1 FROM phone_notifications WHERE sign_in_id = id) AS notified
              FROM current_sign_ins WHERE user_id = $1
              ORDER BY last_used_at DESC, created_at DESC",
@@ -843,9 +849,16 @@ pub async fn start_sign_in(
             (Action::SignedIn, user_agent, None)
         }
         Client::Device(name) => (Action::DeviceSignedIn, "", Some(name)),
-        Client::Phone(name) => (Action::PhoneAdded, "", Some(name)),
+        Client::Phone { name, .. } => (Action::PhoneAdded, "", Some(name)),
     };
-    let phone = matches!(client, Client::Phone(_));
+    let phone = matches!(client, Client::Phone { .. });
+    let unencrypted = matches!(
+        client,
+        Client::Phone {
+            unencrypted: true,
+            ..
+        }
+    );
     let token = if phone {
         Token::for_phone()
     } else {
@@ -863,12 +876,13 @@ pub async fn start_sign_in(
             let proved_at = proved_at.unwrap_or(long_ago);
             (Some(provider), Some(proved_at), format!("Through {name}"))
         }
+        _ if unencrypted => (None, None, "Without encryption".to_owned()),
         _ => (None, None, String::new()),
     };
     sqlx::query(
         "INSERT INTO sign_ins
-             (token_hash, user_id, user_agent, device, provider_id, confirmed_at, phone)
-         VALUES ($1, $2, $3, $4, $5, least($6, now()), $7)",
+             (token_hash, user_id, user_agent, device, provider_id, confirmed_at, phone, unencrypted)
+         VALUES ($1, $2, $3, $4, $5, least($6, now()), $7, $8)",
     )
     .bind(token.hash())
     .bind(user_id)
@@ -877,6 +891,7 @@ pub async fn start_sign_in(
     .bind(provider)
     .bind(confirmed_at)
     .bind(phone)
+    .bind(unencrypted)
     .execute(&mut *change)
     .await?;
     Entry::new(action)

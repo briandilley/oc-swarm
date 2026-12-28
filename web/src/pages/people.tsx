@@ -19,6 +19,7 @@ import {
   When,
 } from "../parts"
 import { SharesOf } from "./limits"
+import { AllowUnencrypted } from "./unencrypted-phones"
 import { UsageOfPerson } from "./usage"
 
 function PersonStatus({ person }: { person: Person }) {
@@ -142,25 +143,22 @@ export function People({ status }: { status: Status }) {
           }
         </Loaded>
       </Section>
-      {status.phones && <PhoneNotifications />}
+      {status.phones && <Phones />}
     </Page>
   )
 }
 
-function PhoneNotifications() {
+function Phones() {
   const path = "/phones/notifications"
   const shown = useApi<{ on: boolean }>(path)
   const turn = useChange((on: boolean) => request("PATCH", path, { on }))
   return (
-    <Section
-      title="Notifications on phones"
-      about="OpenCode Mobile can tell people when an agent asks something or is done, also while the app is closed."
-    >
+    <Section title="Phones" about="For everyone who uses the swarm from OpenCode Mobile.">
       <Loaded query={shown}>
         {({ on }) => (
           <Setting
             title="Send notifications"
-            about="They go through a service of the app's maker, because only that reaches a closed app. It can't read them. It sees which phone gets one, when, and this server's internet address. Even if this is off, a phone that allows notifications tells that service that it exists, but not where the swarm is. The app then offers to install a plugin, which people can ignore."
+            about="Phones then tell people when an agent asks something or is done, also while the app is closed. They go through a service of the app's maker, because only that reaches a closed app. It can't read them. It sees which phone gets one, when, and this server's internet address. Even if this is off, a phone that allows notifications tells that service that it exists, but not where the swarm is. The app then offers to install a plugin, which people can ignore."
           >
             <Switch
               aria-label="Send notifications"
@@ -171,6 +169,7 @@ function PhoneNotifications() {
           </Setting>
         )}
       </Loaded>
+      <AllowUnencrypted />
     </Section>
   )
 }

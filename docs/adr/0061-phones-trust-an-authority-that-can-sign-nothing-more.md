@@ -71,6 +71,27 @@ such as when they change networks. So the server remembers which addresses ever 
 shows the hint if a phone from another address broke off while the code waits. It says "probably". Behind Docker, all
 phones can seem to have the same address. Then the hint is missing once one phone got through.
 
+## Phones without encryption
+
+Installing a certificate is too much for some people, and at home they may not care who reads along. So an administrator
+can allow phones without encryption. It is off by default, and the page says what others in the network can then do.
+
+- **Only the routes for phones**, on the same port. They are the only thing besides the page with the certificate that
+  answers there without encryption.
+- **A sign-in works in one way only.** The database marks those that were given without encryption. HTTPS refuses them, and
+  without encryption all others are refused. So nobody can use what they read on the way anywhere else, and a phone
+  with the certificate loses nothing if others go without.
+- **The two kinds of addresses are never in one code**, because the app tries all addresses with the same token. A code that
+  arrives in the wrong way is used up.
+- **Only private networks.** Both the phone's address and the one that it asks for have to be private. In a container the
+  server doesn't see at which of its addresses a request arrived, so it believes the phone about that. With Docker Desktop
+  it may not see the phone's address either.
+- **No notifications.** The key for them would cross the network in the open.
+- **Turning it off signs out all of these phones** in the same step, and ends what they have open. So does a domain.
+
+We can't prevent that a phone in another network sends its token to whatever has the server's address there. The app
+does that by itself. This is why the certificate stays the default.
+
 ## Consequences
 
 - `deploy/start` opens one more port, and stops before anything changes if another program has it.

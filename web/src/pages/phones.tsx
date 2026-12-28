@@ -9,24 +9,27 @@ import { NotTrusted, TrustCertificate } from "./phone-certificate"
 import { PhoneWaits } from "./phone-waits"
 import { QrCode } from "./qr-code"
 import { Card } from "./sign-in"
+import { AddUnencrypted } from "./unencrypted-phones"
+
+type Wanted = { onThisPhone: boolean; unencrypted: boolean }
 
 /** Where someone adds a phone with OpenCode Mobile. Only there if the server has what that needs. */
 export function AddPhone({ status }: { status: Status }) {
-  const [code, setCode] = useState<PhoneCode & { onThisPhone: boolean }>()
+  const [code, setCode] = useState<PhoneCode & Wanted>()
   const touch = useMediaQuery("(pointer: coarse)")
   const phones = useApi<PhonesState>("/phones", 10)
   const certificate = phones.data?.certificate
   const make = useChange(
-    async (onThisPhone: boolean) => ({ ...(await request<PhoneCode>("POST", "/phones/code", { onThisPhone })), onThisPhone }),
+    async (wanted: Wanted) => ({ ...(await request<PhoneCode>("POST", "/phones/code", wanted)), ...wanted }),
     { quiet: true, done: setCode },
   )
   if (!status.phones) return <NotFound />
   const makeOne = (onThisPhone: boolean) => (
     <Button
       variant={onThisPhone === !!touch ? "filled" : "default"}
-      loading={make.isPending && make.variables === onThisPhone}
+      loading={make.isPending && !make.variables.unencrypted && make.variables.onThisPhone === onThisPhone}
       disabled={make.isPending}
-      onClick={() => make.mutate(onThisPhone)}
+      onClick={() => make.mutate({ onThisPhone, unencrypted: false })}
     >
       {onThisPhone ? "Add this phone" : "Show a QR code"}
     </Button>
@@ -78,6 +81,13 @@ export function AddPhone({ status }: { status: Status }) {
           </Stack>
         </Section>
       )}
+      {!code && phones.data?.unencrypted && (
+        <AddUnencrypted
+          touch={!!touch}
+          disabled={make.isPending}
+          make={(onThisPhone) => make.mutate({ onThisPhone, unencrypted: true })}
+        />
+      )}
     </Page>
   )
 }
@@ -92,7 +102,7 @@ export const PhoneLink = () => (
 
 /** One code, until a phone got in with it or nobody can any more. */
 function Added({ code, username, certificate, again }: {
-  code: PhoneCode & { onThisPhone: boolean }
+  code: PhoneCode & Wanted
   username: string
   certificate: PhoneCertificate | null | undefined
   again: () => void
@@ -112,7 +122,18 @@ function Added({ code, username, certificate, again }: {
   // The code is used up as soon as the answer arrives, which can show here before the answer's own.
   const known = answer.isPending ? "asking" : loaded
   if (said ?? (known === "used" && code.onThisPhone))
-    return <Ended color="green" title="Your phone is added" text="Go back to OpenCode Mobile. It continues by itself. To hear when an agent asks something or is done, tap the gear there, then Notifications, and turn on Allow Notifications." again={again} />
+    return (
+      <Ended
+        color="green"
+        title="Your phone is added"
+        text={`Go back to OpenCode Mobile. It continues by itself.${
+          code.unencrypted
+            ? ""
+            : " To hear when an agent asks something or is done, tap the gear there, then Notifications, and turn on Allow Notifications."
+        }`}
+        again={again}
+      />
+    )
   if (said === false)
     return <Ended color="gray" title="Refused" text="That phone can't get in with this code any more." again={again} />
   if (known === "used" || known === "expired")

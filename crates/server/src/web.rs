@@ -86,7 +86,6 @@ use crate::{
     vault::Vault,
     worker,
 };
-pub use phones::own_port::plain as plain_for_phones;
 use problem::Problem;
 use request::Cookies;
 
@@ -153,6 +152,8 @@ pub struct Apps {
     pub phones: Option<BoxFuture<'static, ()>>,
     /// What phones get at a port of their own.
     pub phones_port: Router,
+    /// The same without encryption, if they have one.
+    pub phones_plain: Option<Router>,
 }
 
 pub fn router(
@@ -265,6 +266,8 @@ pub fn router(
             .boxed()
     });
     let phones_port = phones::own_port::for_phones(app.clone());
+    let phones_plain = app.address.phones_port.clone();
+    let phones_plain = phones_plain.map(|port| phones::own_port::plain(app.clone(), port));
     let phones_api = open_codes.as_ref().map(|_| phones::router());
     let api = Router::new()
         .merge(phones_api.unwrap_or_default())
@@ -322,6 +325,7 @@ pub fn router(
             previews: Vec::new(),
             phones: open_codes,
             phones_port,
+            phones_plain,
         });
     }
     let places = 0..previews.addresses.ports.len();
@@ -334,6 +338,7 @@ pub fn router(
             .collect(),
         phones: open_codes,
         phones_port,
+        phones_plain,
     };
     #[cfg(debug_assertions)]
     apps.tell_routes()?;

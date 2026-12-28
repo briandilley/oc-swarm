@@ -17,7 +17,7 @@ use std::{
 };
 
 use anyhow::{Context, anyhow};
-use axum::Router;
+use axum::{Extension, Router};
 use axum_server::accept::Accept;
 use p256::pkcs8::EncodePrivateKey;
 use rcgen::{
@@ -211,6 +211,18 @@ impl OwnPort {
         Some(names.map(|name| format!("https://{name}:{port}")).collect())
     }
 
+    /// The same for phones without encryption. Only addresses of private networks, and no names, because
+    /// those can lead anywhere.
+    pub fn unencrypted_urls(&self) -> Vec<String> {
+        let names = self.0.names.iter();
+        let private =
+            names.filter(|name| name.parse().is_ok_and(|one| is_private(IpAddr::V4(one))));
+        let port = self.0.port;
+        private
+            .map(|name| format!("http://{name}:{port}"))
+            .collect()
+    }
+
     /// Where a phone gets the certificate. Without encryption, because it doesn't trust any yet.
     pub fn page(&self) -> String {
         format!("http://{}:{}/", self.0.names[0], self.0.port)
@@ -258,6 +270,22 @@ impl OwnPort {
         })
     }
 }
+
+/// Whether an address is only one in someone's own network or VPN. `is_private` in `deploy/start` has the
+/// same.
+pub fn is_private(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(one) => {
+            let [first, second, ..] = one.octets();
+            one.is_private() || one.is_loopback() || (first == 100 && second & 0xc0 == 64)
+        }
+        IpAddr::V6(one) => one.is_loopback() || one.is_unique_local(),
+    }
+}
+
+/// On each request that came without encryption, with the address that it came from.
+#[derive(Clone, Copy)]
+pub struct Unencrypted(pub IpAddr);
 
 /// The names that a phone can use, the usual one first. Not `localhost` and not names without a dot,
 /// which mean something else on a phone.
@@ -453,7 +481,8 @@ impl Accept<TcpStream, Router> for Listener {
             let mut first = [0];
             timeout(PATIENCE, stream.peek(&mut first)).await??;
             if first[0] != HANDSHAKE {
-                return Ok((Either::Right(stream), this.plain));
+                let plain = this.plain.layer(Extension(Unencrypted(from)));
+                return Ok((Either::Right(stream), plain));
             }
             let accepted = timeout(PATIENCE, this.tls.accept(stream)).await?;
             if this.port.0.made.get().is_some() {
@@ -487,6 +516,30 @@ mod tests {
         assert_eq!(port(&all).0.names, ["127.0.0.1", "home-server.local"]);
         let url = Url::parse("https://192.168.1.20").unwrap();
         assert!(OwnPort::new(1, &["localhost".into()], &url).is_err());
+    }
+
+    #[test]
+    fn only_private_networks_go_without_encryption() {
+        for private in [
+            "10.0.0.1",
+            "172.31.255.1",
+            "192.168.1.2",
+            "100.64.0.1",
+            "fd00::1",
+        ] {
+            assert!(is_private(private.parse().unwrap()), "{private}");
+        }
+        for public in [
+            "203.0.113.7",
+            "172.32.0.1",
+            "100.128.0.1",
+            "2001:db8::1",
+            "0.0.0.0",
+        ] {
+            assert!(!is_private(public.parse().unwrap()), "{public}");
+        }
+        let all = ["192.168.1.20", "203.0.113.7", "home-server.local"];
+        assert_eq!(port(&all).unencrypted_urls(), ["http://192.168.1.20:28088"]);
     }
 
     #[test]

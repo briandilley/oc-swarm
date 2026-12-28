@@ -58,12 +58,17 @@ pub fn for_phones(app: App) -> Router {
         .layer(middleware::from_fn_with_state(app, split))
 }
 
-/// Without encryption.
-pub fn plain(port: OwnPort) -> Router {
+/// Without encryption. Phones only get in here if an administrator allows that.
+pub fn plain(app: App, port: OwnPort) -> Router {
     Router::new()
         .route("/", get(page))
         .route(FILE, get(file))
-        .fallback(async || (StatusCode::NOT_FOUND, "Phones need HTTPS here.\n"))
+        .fallback(async || {
+            (
+                StatusCode::NOT_FOUND,
+                "Only OpenCode Mobile can use this.\n",
+            )
+        })
         .layer(middleware::map_response(async |mut response: Response| {
             for (name, value) in [
                 (
@@ -80,6 +85,7 @@ pub fn plain(port: OwnPort) -> Router {
             response
         }))
         .with_state(port)
+        .layer(middleware::from_fn_with_state(app, split))
 }
 
 const STARTING: (StatusCode, &str) = (

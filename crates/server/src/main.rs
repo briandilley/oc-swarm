@@ -297,8 +297,8 @@ async fn main() -> anyhow::Result<()> {
             None => serve(listener, NoDelayAcceptor, app, stop.clone()).boxed(),
         });
     }
-    if let Some((listener, own)) = own_port {
-        let tls = own.listener(web::plain_for_phones(own.clone()))?;
+    if let (Some((listener, own)), Some(plain)) = (own_port, app.phones_plain) {
+        let tls = own.listener(plain)?;
         serving.push(serve(listener, tls, app.phones_port, stop.clone()).boxed());
     }
     let serve = try_join_all(serving);

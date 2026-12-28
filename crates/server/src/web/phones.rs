@@ -24,11 +24,11 @@ use http_body_util::{BodyExt, Limited};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::timeout;
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use super::{
-    App, Problem,
+    App, Problem, host,
     request::{Administrator, Body},
     to_this_computer,
 };
@@ -41,6 +41,7 @@ use crate::{
         CODE_WORKS_FOR, Phones, Said, Shown, folder_of,
         keeper::NotOpened,
         notifications::Pairs,
+        own_port::{Unencrypted, is_private},
         rules::{self, Answer, Refused, Wish},
     },
     token::Token,
@@ -73,6 +74,10 @@ pub fn router() -> Router<App> {
             "/phones/notifications",
             get(shown_notifications).patch(turn_notifications),
         )
+        .route(
+            "/phones/unencrypted",
+            get(shown_unencrypted).patch(turn_unencrypted),
+        )
 }
 
 /// The certificate for phones comes a moment after the database.
@@ -91,6 +96,8 @@ struct PhonesState {
     waits: Option<NotOpened>,
     /// What they have to install first, if the swarm has no domain.
     certificate: Option<Certificate>,
+    /// Whether they can also add phones without encryption.
+    unencrypted: bool,
 }
 
 async fn state(State(app): State<App>, by: SignedIn) -> Result<Json<PhonesState>, Problem> {
@@ -107,12 +114,15 @@ async fn state(State(app): State<App>, by: SignedIn) -> Result<Json<PhonesState>
     Ok(Json(PhonesState {
         waits: phones.waits(by.user_id),
         certificate,
+        unencrypted: phones.unencrypted().await?.is_some_and(|(on, _)| on),
     }))
 }
 
-/// Where the app finds the server. Nothing while the certificate for phones isn't there yet.
-fn urls(app: &App) -> Option<Vec<String>> {
+/// Where the app finds the server. Nothing while the certificate for phones isn't there yet. The two kinds
+/// of addresses are never together, because the app would try all of them with the same token.
+fn urls(app: &App, unencrypted: bool) -> Option<Vec<String>> {
     match app.phones.as_ref()?.own_port.as_ref() {
+        Some(port) if unencrypted => Some(port.unencrypted_urls()),
         Some(port) => port.urls(),
         None => Some(vec![origin(&app.address.url)]),
     }
@@ -123,6 +133,8 @@ fn urls(app: &App) -> Option<Vec<String>> {
 struct Wanted {
     /// The page is open on the phone itself, and leads straight to the app.
     on_this_phone: bool,
+    #[serde(default)]
+    unencrypted: bool,
 }
 
 #[derive(Serialize)]
@@ -147,8 +159,14 @@ async fn offer(
     Body(wanted): Body<Wanted>,
 ) -> Result<Json<Offered>, Problem> {
     let phones = phones(&app)?;
-    let urls = urls(&app).ok_or(STARTING)?;
-    let (id, code) = phones.offer(&by, !wanted.on_this_phone);
+    let unencrypted = wanted.unencrypted;
+    if unencrypted && !phones.unencrypted().await?.is_some_and(|(on, _)| on) {
+        return Err(Problem::conflict(
+            "Phones without encryption aren't allowed here. An administrator can change that.",
+        ));
+    }
+    let urls = urls(&app, unencrypted).ok_or(STARTING)?;
+    let (id, code) = phones.offer(&by, !wanted.on_this_phone, unencrypted);
     Ok(Json(Offered {
         id,
         code: code.reveal().to_owned(),
@@ -179,6 +197,42 @@ async fn turn_notifications(
 ) -> Result<StatusCode, Problem> {
     phones(&app)?;
     app.notifications.turn(wanted.on, &by).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Phones without encryption, for administrators.
+#[derive(Serialize)]
+struct UnencryptedPhones {
+    on: bool,
+    /// How many there are, which are signed out if this is turned off.
+    phones: i64,
+}
+
+/// Nothing if the swarm has a domain.
+async fn shown_unencrypted(
+    State(app): State<App>,
+    Administrator(_): Administrator,
+) -> Result<Json<Option<UnencryptedPhones>>, Problem> {
+    let found = phones(&app)?.unencrypted().await?;
+    Ok(Json(
+        found.map(|(on, phones)| UnencryptedPhones { on, phones }),
+    ))
+}
+
+async fn turn_unencrypted(
+    State(app): State<App>,
+    Administrator(by): Administrator,
+    Body(wanted): Body<Switch>,
+) -> Result<StatusCode, Problem> {
+    let phones = phones(&app)?;
+    let port = phones.own_port.as_ref().ok_or(Problem::NOT_FOUND)?;
+    if wanted.on && port.unencrypted_urls().is_empty() {
+        return Err(Problem::conflict(
+            "This server has no address in a private network, so phones need encryption.",
+        ));
+    }
+    let done = phones.turn_unencrypted(wanted.on, Some(&by), &app.identity);
+    done.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -335,6 +389,11 @@ impl Refusal {
         "InvalidRequestError",
         "Without HTTPS, the swarm only works on the computer it runs on.",
     );
+    const NOT_PRIVATE: Self = Self::new(
+        StatusCode::MISDIRECTED_REQUEST,
+        "InvalidRequestError",
+        "Without encryption, phones can only use the swarm in a private network.",
+    );
 }
 
 impl IntoResponse for Refusal {
@@ -368,6 +427,13 @@ async fn serve(app: &App, request: Request, given: Option<Token>) -> Result<Resp
     if !app.cookies.secure && !to_this_computer(&request) {
         return Err(Refusal::NEEDS_HTTPS);
     }
+    let unencrypted = request.extensions().get::<Unencrypted>().copied();
+    if let Some(Unencrypted(from)) = unencrypted
+        && !(is_private(from) && to_private_address(&request))
+    {
+        return Err(Refusal::NOT_PRIVATE);
+    }
+    let unencrypted = unencrypted.is_some();
     if backup::closed_for(&app.database.pool).await?.is_some() {
         return Err(Refusal::CLOSED);
     }
@@ -376,12 +442,18 @@ async fn serve(app: &App, request: Request, given: Option<Token>) -> Result<Resp
             return Err(Refusal::NOT_HERE);
         }
         let name = DeviceName::parse(kind_of_phone(request.headers()));
-        let token = phones.pair(&Token::received(code), name).await?;
+        let code = Token::received(code);
+        let token = phones.pair(&code, name, unencrypted).await?;
         let token = token.ok_or(Refusal::CODE)?;
         return Ok(Json(json!({ "token": token.reveal() })).into_response());
     }
+    let kind = if unencrypted {
+        Kind::UnencryptedPhone
+    } else {
+        Kind::Phone
+    };
     let by = match given {
-        Some(token) => app.identity.signed_in(&token, Kind::Phone).await?,
+        Some(token) => app.identity.signed_in(&token, kind).await?,
         None => None,
     };
     let by = by.ok_or(Refusal::SIGNED_OUT)?;
@@ -395,6 +467,17 @@ async fn serve(app: &App, request: Request, given: Option<Token>) -> Result<Resp
         response = pass_on(app, phones, &by, request) => response?,
     };
     Ok(response.map(|body| until(ended, body)))
+}
+
+/// Whether the phone names an address of a private network. In a container, the server doesn't see at which of
+/// its addresses a request arrived.
+fn to_private_address(request: &Request) -> bool {
+    let host = host(request.headers(), request.uri());
+    let url = host.and_then(|host| Url::parse(&format!("http://{host}")).ok());
+    match url.as_ref().and_then(Url::host) {
+        Some(Host::Ipv4(one)) => is_private(one.into()),
+        _ => false,
+    }
 }
 
 /// The app sends no name for the phone. This only tells which app it is.
@@ -418,6 +501,7 @@ async fn pass_on(
     by: &SignedIn,
     request: Request,
 ) -> Result<Response, Refusal> {
+    let unencrypted = request.extensions().get::<Unencrypted>().is_some();
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
     // Before reading anything of it.
@@ -443,7 +527,7 @@ async fn pass_on(
             // Nobody's process. The app only shows it.
             "pid": 1,
             "hostname": name_for(by),
-            "urls": urls(app),
+            "urls": urls(app, unencrypted),
             "paths": { "tmp": "/tmp" },
             "capabilities": { "persistentPty": false },
         }))
@@ -508,7 +592,8 @@ async fn pass_on(
         Answer::Plugins => {
             let all = body.get_mut("data").and_then(Value::as_array_mut);
             let all = all.ok_or_else(|| anyhow::anyhow!("plugins aren't a list"))?;
-            if app.notifications.are_on().await? {
+            // The key for them would cross the network in the open.
+            if !unencrypted && app.notifications.are_on().await? {
                 all.push(json!({
                     "id": NOTIFIES, "source": { "type": "builtin" }, "features": { "rpc": true },
                     "state": { "status": "active" },

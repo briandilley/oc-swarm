@@ -39,6 +39,8 @@ actions! {
     PhoneAdded "phone.added" "Added a phone"
     PhoneNotificationsOn "phone.notifications_on" "Turned on notifications on phones"
     PhoneNotificationsOff "phone.notifications_off" "Turned off notifications on phones"
+    UnencryptedPhonesOn "phone.unencrypted_on" "Allowed phones without encryption"
+    UnencryptedPhonesOff "phone.unencrypted_off" "Stopped phones without encryption"
     SharingStarted "device.sharing_started" "Started sharing tools of a device"
     SharingStopped "device.sharing_stopped" "Stopped sharing tools of a device"
     HostAdded "host.added" "Added a host"

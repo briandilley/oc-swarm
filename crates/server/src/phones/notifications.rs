@@ -163,7 +163,7 @@ struct Target {
 pub enum Pairs {
     /// The public key that the phone needs.
     Yes(String),
-    /// An administrator turned notifications off.
+    /// An administrator turned notifications off, or this phone connects without encryption.
     Off,
     /// What it sent isn't right.
     No,
@@ -248,8 +248,11 @@ impl Notifications {
         if !on {
             return Ok(Pairs::Off);
         }
-        sqlx::query(
-            "INSERT INTO phone_notifications (sign_in_id, secret, app) VALUES ($1, $2, $3)
+        // Never without encryption, because someone in the network could then put their key in the
+        // place of ours.
+        let saved = sqlx::query(
+            "INSERT INTO phone_notifications (sign_in_id, secret, app)
+             SELECT id, $2, $3 FROM sign_ins WHERE id = $1 AND NOT unencrypted
              ON CONFLICT (sign_in_id) DO UPDATE SET secret = excluded.secret, app = excluded.app",
         )
         .bind(phone)
@@ -257,6 +260,9 @@ impl Notifications {
         .bind(&app)
         .execute(&mut *change)
         .await?;
+        if saved.rows_affected() == 0 {
+            return Ok(Pairs::Off);
+        }
         let before: Vec<Uuid> = sqlx::query_scalar(
             "DELETE FROM phone_notifications WHERE app = $1 AND sign_in_id <> $2
              RETURNING sign_in_id",

@@ -270,6 +270,17 @@ If something else has it, put another in `deploy/.env`, such as `SWARM_PHONES_PO
 
 We tried these steps on one iPhone. We haven't tried them on Android yet, where they should work too.
 
+**Phones can also connect without any encryption**, if an administrator turns on "Allow phones without encryption" under
+"People". Nobody installs a certificate then, but anyone in the same network can read everything that these phones send
+and get, and use the swarm as their owners. In another network, such a phone may even send its sign-in to a stranger's
+device that has the same address there. Only do this in a network where you trust everyone, and use the certificate for
+phones that leave the house.
+
+- It only works at addresses of private networks, including VPNs such as Tailscale. With Docker Desktop, the server may
+  not see where a phone really is, so there it only checks its own address.
+- These phones get no notifications.
+- Turning it off signs all of them out at once. Phones with the certificate stay signed in.
+
 **With a domain** and a certificate that phones trust by themselves, such as from Let's Encrypt, nobody installs
 anything. Set it up as in [Settings](#settings), with certificate files or a proxy. Phones have to reach that address,
 over your network, a VPN or the internet.

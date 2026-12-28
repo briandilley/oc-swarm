@@ -142,7 +142,8 @@ to an address of a container. Hosts open no ports.
 starts on a computer with a public address. Eight more ports only show [previews](#how-a-preview-travels).
 With `SWARM_PHONES`, one more port is only for phones. It has a certificate of its own, from an authority that people
 install and whose key the server deleted. See
-[ADR 0061](adr/0061-phones-trust-an-authority-that-can-sign-nothing-more.md).
+[ADR 0061](adr/0061-phones-trust-an-authority-that-can-sign-nothing-more.md). An administrator can also allow phones
+without encryption there. Their sign-ins work nowhere else.
 With `SWARM_URL`, a proxy or your own certificate
 takes the place of ours, and nobody needs a fingerprint. Previews then need
 [a second domain](adr/0047-previews-with-a-domain-need-a-second-one.md).

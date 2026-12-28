@@ -441,7 +441,9 @@ export function SignIns({ status }: { status: Status }) {
                         {one.device}
                       </Text>
                       <Text size="sm" c="dimmed">
-                        {one.phone ? `OpenCode Mobile${one.notified ? ", gets notifications" : ""}` : "OpenCode"}
+                        {one.phone ? "OpenCode Mobile" : "OpenCode"}
+                        {one.notified && ", gets notifications"}
+                        {one.unencrypted && ", without encryption"}
                       </Text>
                     </>
                   )}

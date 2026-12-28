@@ -1,18 +1,25 @@
 //! Phones of a swarm without a domain, which have to trust a certificate that the server made.
 
-use std::process::Stdio;
+use std::{process::Stdio, time::Duration};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use reqwest::{Certificate, Client, StatusCode, redirect::Policy, tls::TlsInfo};
+use reqwest::{Certificate, Client, Method, StatusCode, redirect::Policy, tls::TlsInfo};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::process::Command;
+use tokio::{
+    process::Command,
+    time::{sleep, timeout},
+};
 
 use crate::support::{
     Server, TestDatabase,
-    browser::{Browser, PASSWORD, choice, done, setup_path, sign_in_device},
+    browser::{
+        Browser, PASSWORD, add, audit, choice, create_link, done, refused, setup_path,
+        sign_in_device,
+    },
     command,
     keeper::Keeper,
+    notify::Pair,
     phone::{Phone, code},
 };
 
@@ -203,7 +210,8 @@ async fn a_phone_that_trusts_our_certificate_gets_in_and_others_dont() {
             assert!(!answer.text().await.unwrap().contains("<html"), "{path}");
         }
     }
-    // Without encryption, there is only the certificate, also for a phone that is signed in.
+    // Without encryption, there is only the certificate, also for a phone that is signed in. A code that
+    // comes like that is used up.
     let page = page.trim_end_matches('/');
     for path in [
         "/api/info",
@@ -214,10 +222,239 @@ async fn a_phone_that_trusts_our_certificate_gets_in_and_others_dont() {
     ] {
         let asks = Client::new().get(format!("{page}{path}"));
         let asks = asks.header("accept", "application/json");
-        let asks = asks.basic_auth("opencode", Some(&trusts.token));
-        let answer = asks.send().await.unwrap();
-        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+        let known = asks.try_clone().unwrap();
+        let known = known.basic_auth("opencode", Some(&trusts.token));
+        let answer = known.send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED, "{path}");
+        let expected = if path == link {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(asks.send().await.unwrap().status(), expected, "{path}");
     }
+}
+
+const UNENCRYPTED: &str = "/phones/unencrypted";
+
+async fn turn(by: &Browser, on: bool) -> StatusCode {
+    by.patch(UNENCRYPTED, json!({ "on": on })).await.status()
+}
+
+/// Adds a phone the way that a page on the phone itself does.
+async fn add_unencrypted(by: &Browser) -> Phone {
+    let made = done(by.post("/phones/code", wanted()).await).await;
+    let urls = made["urls"].as_array().unwrap();
+    assert_eq!(urls.len(), 1, "names can lead anywhere: {urls:?}");
+    let url = urls[0].as_str().unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let mut phone = Phone {
+        client: Client::new(),
+        url: url.to_owned(),
+        token: String::new(),
+    };
+    let given = done(phone.connect(&made).await).await;
+    phone.token = given["token"].as_str().unwrap().to_owned();
+    phone
+}
+
+fn wanted() -> Value {
+    json!({ "onThisPhone": true, "unencrypted": true })
+}
+
+/// One that trusts the certificate.
+async fn add_encrypted(by: &Browser) -> Phone {
+    let shown = certificate(by).await;
+    let made = code(by, true).await;
+    let url = made["urls"][0].as_str().unwrap();
+    let mut phone = phone(url, &authority(&shown).await);
+    let given = done(phone.connect(&made).await).await;
+    phone.token = given["token"].as_str().unwrap().to_owned();
+    phone
+}
+
+#[tokio::test]
+async fn phones_without_encryption_only_get_in_if_an_administrator_allows_them() {
+    let home = Home::new().await;
+    let server = home.start(NAMES).await;
+    let alex = browser(&server);
+    let path = setup_path(&server).await;
+    done(alex.post(&path, choice("alex", PASSWORD)).await).await;
+    let riley_path = add(&alex, "/people", json!({ "username": "riley" })).await;
+    let riley = browser(&server);
+    let link = create_link(&alex, &riley_path).await;
+    done(riley.post(&link, choice("", PASSWORD)).await).await;
+
+    // It is off until an administrator wants it.
+    let shown = json!({ "on": false, "phones": 0 });
+    assert_eq!(alex.json(UNENCRYPTED).await, shown);
+    assert_eq!(riley.json("/phones").await["unencrypted"], false);
+    let refused = riley.post("/phones/code", wanted()).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(turn(&riley, true).await, StatusCode::FORBIDDEN);
+    assert_eq!(riley.get(UNENCRYPTED).await.status(), StatusCode::FORBIDDEN);
+
+    assert_eq!(turn(&alex, true).await, StatusCode::NO_CONTENT);
+    assert_eq!(riley.json("/phones").await["unencrypted"], true);
+    let open = add_unencrypted(&riley).await;
+    let safe = add_encrypted(&riley).await;
+    for phone in [&open, &safe] {
+        assert_eq!(phone.status().await, StatusCode::OK);
+        // The app tries all addresses with the same token, so these are of one kind.
+        let info = phone.json("/api/info").await;
+        let urls = info["urls"].as_array().unwrap().iter();
+        let scheme = phone.url.split("//").next().unwrap();
+        for url in urls {
+            assert!(url.as_str().unwrap().starts_with(scheme), "{info}");
+        }
+    }
+    let list = riley.json("/sign-ins").await;
+    let open_ones = list.as_array().unwrap().iter();
+    assert_eq!(
+        open_ones.filter(|one| one["unencrypted"] == true).count(),
+        1
+    );
+    assert_eq!(alex.json(UNENCRYPTED).await["phones"], 1);
+
+    // Not even if it asks, because the key for notifications would cross the network in the open.
+    let pair = Pair::new();
+    let notifies = async |phone: &Phone| {
+        let all = phone.json("/api/plugin").await["data"].to_string();
+        all.contains("opencode-notify-callback")
+    };
+    assert!(notifies(&safe).await && !notifies(&open).await);
+    let kept = Pair::with(&safe).await;
+    for wanted in [pair.wanted(), kept.wanted()] {
+        let answer = pair.ask(&open, &wanted).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+        assert!(!answer.text().await.unwrap().contains("publicKey"));
+    }
+    // What the phone with encryption has stays.
+    let saved = "SELECT string_agg((NOT unencrypted)::text, ',') FROM phone_notifications
+                 JOIN sign_ins ON id = sign_in_id";
+    assert_eq!(home.database.text(saved).await, "true");
+
+    // Neither kind of token works in the other way, and a code from there is used up.
+    let swapped = |of: &Phone, at: &Phone| Phone {
+        token: of.token.clone(),
+        ..at.clone()
+    };
+    for (of, at) in [(&open, &safe), (&safe, &open)] {
+        let status = swapped(of, at).status().await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    for (body, right, wrong) in [
+        (wanted(), &open, &safe),
+        (json!({ "onThisPhone": true }), &safe, &open),
+    ] {
+        let made = done(riley.post("/phones/code", body).await).await;
+        for phone in [wrong, right] {
+            assert_eq!(
+                phone.connect(&made).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+
+    // Nothing else of the server is here, for nobody.
+    let device = sign_in_device(&alex, "Laptop").await;
+    for path in ["/api/status", "/api/sign-ins", "/api/device/me", "/sign-in"] {
+        let asks = Client::new().get(format!("{}{path}", open.url));
+        let answers = [
+            asks.try_clone().unwrap(),
+            asks.try_clone().unwrap().bearer_auth(&device),
+            asks.header("cookie", "__Host-sign-in=x"),
+        ];
+        for asks in answers {
+            let answer = asks.send().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+            assert!(!answer.headers().contains_key("set-cookie"));
+        }
+    }
+    // Only an address of a private network will do.
+    for host in ["203.0.113.7:28088", "home-server.local:28088", "localhost"] {
+        let asks = open.request(Method::GET, "/api/session");
+        let answer = asks.header("host", host).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::MISDIRECTED_REQUEST, "{host}");
+    }
+    server.stop().await;
+
+    // A restart changes nothing about it.
+    let server = home.start(NAMES).await;
+    let alex = sign_in(&server).await;
+    let riley = browser(&server);
+    done(riley.sign_in("riley", PASSWORD).await).await;
+    let again = add_unencrypted(&riley).await;
+    let open = Phone {
+        url: again.url.clone(),
+        ..open
+    };
+    assert_eq!(open.status().await, StatusCode::OK);
+    let safe = Phone {
+        url: again.url.replace("http:", "https:"),
+        ..safe
+    };
+    let mut events = open.get("/api/event").await;
+    let mut others = safe.get("/api/event").await;
+    for events in [&mut events, &mut others] {
+        assert_eq!(events.chunk().await.unwrap().unwrap(), "data: {}\n\n");
+    }
+    let late = done(riley.post("/phones/code", wanted()).await).await;
+
+    // Turned off, all of them end at once, and nobody else does.
+    assert_eq!(turn(&alex, false).await, StatusCode::NO_CONTENT);
+    let ended = timeout(Duration::from_secs(2), events.chunk()).await;
+    assert!(ended.unwrap().is_err(), "it has to break off");
+    for phone in [&open, &again] {
+        assert_eq!(phone.status().await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(open.connect(&late).await.status(), StatusCode::UNAUTHORIZED);
+    let more = timeout(Duration::from_secs(1), others.chunk()).await;
+    assert!(more.is_err(), "this one goes on");
+    assert_eq!(safe.status().await, StatusCode::OK);
+    assert_eq!(alex.json(UNENCRYPTED).await, shown);
+
+    // Twice is the same as once.
+    assert_eq!(turn(&alex, false).await, StatusCode::NO_CONTENT);
+    let noted = audit(&alex).await;
+    let noted = |label: &str| noted.iter().filter(|one| one[1] == label).count();
+    assert_eq!(noted("Allowed phones without encryption"), 1);
+    assert_eq!(noted("Stopped phones without encryption"), 1);
+}
+
+#[tokio::test]
+async fn a_public_address_or_a_domain_needs_encryption() {
+    let home = Home::new().await;
+    let server = home.start("203.0.113.7").await;
+    let alex = browser(&server);
+    let path = setup_path(&server).await;
+    done(alex.post(&path, choice("alex", PASSWORD)).await).await;
+    let answer = alex.patch(UNENCRYPTED, json!({ "on": true })).await;
+    let why = refused(answer, StatusCode::CONFLICT).await;
+    assert!(why.contains("private network"), "{why}");
+    server.stop().await;
+
+    let server = home.start(NAMES).await;
+    let alex = sign_in(&server).await;
+    assert_eq!(turn(&alex, true).await, StatusCode::NO_CONTENT);
+    add_unencrypted(&alex).await;
+    server.stop().await;
+
+    // Behind a proxy, which has the certificate.
+    let mut command = command(&home.database.url());
+    command
+        .env("SWARM_PHONES", home.keeper.socket())
+        .env("SWARM_URL", "https://swarm.example");
+    let server = Server::run(command).await;
+    server.wait_for_ready(200).await;
+    let left = "SELECT (SELECT count(*) FROM sign_ins WHERE unencrypted)::text
+                || allows_unencrypted_phones FROM installation";
+    let ended = async {
+        while home.database.text(left).await != "0false" {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), ended).await.unwrap();
 }
 
 #[tokio::test]

@@ -292,12 +292,16 @@ export type SignIn = {
   phone: boolean
   /** Whether that phone gets notifications. */
   notified: boolean
+  /** Whether that phone connects without encryption. */
+  unencrypted: boolean
   userAgent: string
   createdAt: string
   lastUsedAt: string
 }
 /** Why the person's own phones can't get in right now, if so. */
-export type PhonesState = { waits: "full" | "away" | null; certificate: PhoneCertificate | null }
+export type PhonesState = { waits: "full" | "away" | null; certificate: PhoneCertificate | null; unencrypted: boolean }
+/** For administrators. Missing if the swarm has a domain. */
+export type UnencryptedPhones = { on: boolean; phones: number }
 /** What phones have to trust first. Missing if they trust the server's certificate anyway. */
 export type PhoneCertificate = {
   /** Where the phone gets it. */

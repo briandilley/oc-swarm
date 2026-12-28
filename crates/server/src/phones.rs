@@ -75,6 +75,8 @@ struct Code {
     /// Whether the person is asked before a phone gets in. That isn't needed for a code that never
     /// leaves the phone, and there nobody would see the question.
     asks: bool,
+    /// Whether it is for a phone without encryption. It works for no other.
+    unencrypted: bool,
     state: State,
 }
 
@@ -161,6 +163,14 @@ impl Phones {
     /// their last one is signed out or they are removed, and of everyone else after a start or if that
     /// didn't work.
     pub async fn look_after(self, identity: Identity) -> Infallible {
+        // With a domain, no phone needs to go without encryption any more. Their tokens don't work there
+        // anyway.
+        while self.own_port.is_none()
+            && let Err(error) = self.turn_unencrypted(false, None, &identity).await
+        {
+            tracing::debug!(%error, "can't end phones without encryption yet");
+            sleep(CLEAR_AGAIN_AFTER).await;
+        }
         let mut changes = identity.sign_in_changes();
         let mut is_told = false;
         loop {
@@ -219,13 +229,14 @@ impl Phones {
 
     /// Makes a code that lets one phone in as this person. Their last one ends, also if a phone
     /// waits with it.
-    pub fn offer(&self, by: &SignedIn, asks: bool) -> (Uuid, Token) {
+    pub fn offer(&self, by: &SignedIn, asks: bool, unencrypted: bool) -> (Uuid, Token) {
         let (id, token) = (Uuid::new_v4(), Token::new());
         let code = Code {
             id,
             by: by.clone(),
             until: Instant::now() + CODE_WORKS_FOR,
             asks,
+            unencrypted,
             state: State::Unused {
                 hash: token.digest(),
             },
@@ -246,7 +257,8 @@ impl Phones {
             State::Used => "used",
         };
         let own_port = self.own_port.as_ref();
-        let own_port = own_port.filter(|_| matches!(code.state, State::Unused { .. }));
+        let own_port =
+            own_port.filter(|_| !code.unencrypted && matches!(code.state, State::Unused { .. }));
         Some(Shown {
             id: code.id,
             state,
@@ -260,7 +272,7 @@ impl Phones {
     pub async fn used_none_since(&self, person: Uuid, at: OffsetDateTime) -> sqlx::Result<bool> {
         sqlx::query_scalar(
             "SELECT coalesce(max(last_used_at) < $2, false) FROM current_sign_ins
-             WHERE user_id = $1 AND phone",
+             WHERE user_id = $1 AND phone AND NOT unencrypted",
         )
         .bind(person)
         .bind(at)
@@ -286,8 +298,13 @@ impl Phones {
 
     /// Gives a phone its own token for a code. The code is used up before anything else happens, so
     /// that two phones never both get in with it.
-    pub async fn pair(&self, given: &Token, name: DeviceName) -> anyhow::Result<Option<Token>> {
-        let Some((by, waits)) = self.use_up(given.digest()) else {
+    pub async fn pair(
+        &self,
+        given: &Token,
+        name: DeviceName,
+        unencrypted: bool,
+    ) -> anyhow::Result<Option<Token>> {
+        let Some((by, waits)) = self.use_up(given.digest(), unencrypted) else {
             return Ok(None);
         };
         let name = match waits {
@@ -302,10 +319,10 @@ impl Phones {
                 Ok(Err(_)) | Err(_) => return Ok(None),
             },
         };
-        self.let_in(&by, &name).await
+        self.let_in(&by, &name, unencrypted).await
     }
 
-    fn use_up(&self, given: [u8; 32]) -> Option<(SignedIn, Option<Waits>)> {
+    fn use_up(&self, given: [u8; 32], unencrypted: bool) -> Option<(SignedIn, Option<Waits>)> {
         let mut codes = self.codes();
         let now = Instant::now();
         let code = codes.values_mut().find(|code| {
@@ -313,6 +330,10 @@ impl Phones {
             matches!(code.state, State::Unused { hash } if hash == given) && code.until > now
         })?;
         code.state = State::Used;
+        // Others may have read it on its way, so it's also of no use for the right one any more.
+        if code.unencrypted != unencrypted {
+            return None;
+        }
         let waits = code.asks.then(|| {
             let (sender, answer) = oneshot::channel();
             code.state = State::Asking { answer: sender };
@@ -328,28 +349,90 @@ impl Phones {
 
     /// Only if the browser that showed the code is still signed in. A new password, a removed person
     /// or a restored backup may have ended that meanwhile.
-    async fn let_in(&self, by: &SignedIn, name: &DeviceName) -> anyhow::Result<Option<Token>> {
+    async fn let_in(
+        &self,
+        by: &SignedIn,
+        name: &DeviceName,
+        unencrypted: bool,
+    ) -> anyhow::Result<Option<Token>> {
         let mut change = self.pool.begin().await?;
         let username: Option<String> =
             sqlx::query_scalar("SELECT username FROM users WHERE id = $1 FOR SHARE")
                 .bind(by.user_id)
                 .fetch_optional(&mut *change)
                 .await?;
+        // An administrator who doesn't want such phones any more waits for this, and then ends it.
         let is_there: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM current_sign_ins WHERE id = $1 AND user_id = $2)
-                 AND closed_for_backup IS NULL FROM installation",
+                 AND closed_for_backup IS NULL AND (allows_unencrypted_phones OR NOT $3)
+             FROM installation FOR SHARE",
         )
         .bind(by.id)
         .bind(by.user_id)
+        .bind(unencrypted)
         .fetch_one(&mut *change)
         .await?;
         let Some(username) = username.filter(|_| is_there) else {
             return Ok(None);
         };
-        let client = Client::Phone(name.as_str());
+        let client = Client::Phone {
+            name: name.as_str(),
+            unencrypted,
+        };
         let token = start_sign_in(&mut change, by.user_id, &username, client).await?;
         change.commit().await?;
         Ok(Some(token))
+    }
+
+    /// Whether people can add phones without encryption, and how many there are. Nothing if that can't be,
+    /// because the swarm has a domain.
+    pub async fn unencrypted(&self) -> sqlx::Result<Option<(bool, i64)>> {
+        if self.own_port.is_none() {
+            return Ok(None);
+        }
+        let found = sqlx::query_as(
+            "SELECT allows_unencrypted_phones,
+                 (SELECT count(*) FROM current_sign_ins WHERE unencrypted) FROM installation",
+        );
+        found.fetch_one(&self.pool).await.map(Some)
+    }
+
+    /// Turning them off also signs out all of them, and ends what they have open. `by` is nobody if the
+    /// swarm got a domain.
+    pub async fn turn_unencrypted(
+        &self,
+        on: bool,
+        by: Option<&SignedIn>,
+        identity: &Identity,
+    ) -> sqlx::Result<()> {
+        let mut change = self.pool.begin().await?;
+        let changed = sqlx::query(
+            "UPDATE installation SET allows_unencrypted_phones = $1
+             WHERE allows_unencrypted_phones <> $1",
+        );
+        let changed = changed.bind(on).execute(&mut *change).await?;
+        if changed.rows_affected() == 0 {
+            return Ok(());
+        }
+        let action = if on {
+            Action::UnencryptedPhonesOn
+        } else {
+            sqlx::query("DELETE FROM sign_ins WHERE unencrypted")
+                .execute(&mut *change)
+                .await?;
+            Action::UnencryptedPhonesOff
+        };
+        let mut entry = Entry::new(action);
+        if let Some(by) = by {
+            entry = entry.by(&by.username);
+        }
+        entry.record(&mut *change).await?;
+        change.commit().await?;
+        if !on {
+            self.codes().retain(|_, code| !code.unencrypted);
+            identity.check_sign_ins();
+        }
+        Ok(())
     }
 
     /// When the person's sessions were last used, in milliseconds. That OpenCode only knows when it
@@ -444,29 +527,42 @@ mod tests {
     async fn a_code_works_once_and_for_five_minutes() {
         let (phones, by) = phones();
         let state = || phones.shown(&by).map(|shown| shown.state);
-        let (_, late) = phones.offer(&by, false);
+        let (_, late) = phones.offer(&by, false, false);
         tokio::time::advance(CODE_WORKS_FOR).await;
-        assert!(phones.use_up(late.digest()).is_none());
+        assert!(phones.use_up(late.digest(), false).is_none());
         assert_eq!(state(), Some("expired"));
 
-        let (_, first) = phones.offer(&by, false);
-        let (_, second) = phones.offer(&by, false);
-        assert!(phones.use_up(first.digest()).is_none());
+        let (_, first) = phones.offer(&by, false, false);
+        let (_, second) = phones.offer(&by, false, false);
+        assert!(phones.use_up(first.digest(), false).is_none());
         assert_eq!(state(), Some("unused"));
-        assert!(phones.use_up(second.digest()).is_some());
+        assert!(phones.use_up(second.digest(), false).is_some());
         assert_eq!(state(), Some("used"));
-        assert!(phones.use_up(second.digest()).is_none());
+        assert!(phones.use_up(second.digest(), false).is_none());
 
         tokio::time::advance(CODE_WORKS_FOR + REMEMBERED_FOR).await;
         assert_eq!(state(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_code_that_came_in_another_way_is_used_up() {
+        let (phones, by) = phones();
+        for unencrypted in [false, true] {
+            let (_, code) = phones.offer(&by, false, unencrypted);
+            assert!(phones.use_up(code.digest(), !unencrypted).is_none());
+            assert_eq!(phones.shown(&by).unwrap().state, "used");
+            assert!(phones.use_up(code.digest(), unencrypted).is_none());
+            let (_, code) = phones.offer(&by, false, unencrypted);
+            assert!(phones.use_up(code.digest(), unencrypted).is_some());
+        }
     }
 
     /// The phone may give up before its person answers, and then nobody gets in later.
     #[tokio::test(start_paused = true)]
     async fn nobody_is_asked_about_a_phone_that_is_gone() {
         let (phones, by) = phones();
-        let (id, code) = phones.offer(&by, true);
-        let (_, waits) = phones.use_up(code.digest()).unwrap();
+        let (id, code) = phones.offer(&by, true, false);
+        let (_, waits) = phones.use_up(code.digest(), false).unwrap();
         assert_eq!(phones.shown(&by).unwrap().state, "asking");
         drop(waits);
         assert_eq!(phones.shown(&by).unwrap().state, "used");
