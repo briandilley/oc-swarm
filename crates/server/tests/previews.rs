@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use reqwest::{Client, Response, StatusCode, redirect::Policy};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use support::{
     browser::{Browser, PASSWORD, done, person, refused, set_access},
     home::Home,
@@ -48,6 +49,12 @@ case $all in
   "GET /away "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000/next?a=b" "Content-Length: 0" "" ;;
   "GET /trick "*) say "HTTP/1.1 302 Found" "Location: http://localhost:3000//evil.test/" "Content-Length: 0" "" ;;
   "GET /nonsense "*) echo nonsense ;;
+  "GET /large "*)
+    say "HTTP/1.1 200 OK" "Connection: close" ""
+    seq 5000000 ;;
+  "POST /large "*)
+    say "HTTP/1.1 200 OK" "Connection: close" ""
+    head -c 38888896 | sha256sum ;;
   *) say "HTTP/1.1 200 OK" "Content-Type: text/plain" "Content-Length: ${#all}" ""; printf %s "$all" ;;
 esac
 "#;
@@ -287,6 +294,28 @@ async fn riley_opens_a_preview_and_the_program_sees_a_local_browser() {
     assert!(!audit.contains("review"), "{audit}");
     let log = home.server.log();
     assert!(!log.contains("a%20b") && !log.contains(&second), "{log}");
+}
+
+#[tokio::test]
+async fn large_files_arrive_complete_in_both_directions() {
+    let (home, sandbox) = place().await;
+    let preview = Preview::open(&home.riley, &sandbox, 3000).await;
+    let large: String = (1..=5_000_000).map(|line| format!("{line}\n")).collect();
+    assert_eq!(large.len(), 38_888_896);
+
+    let answer = preview.get("/large", &[]).await.bytes().await.unwrap();
+    // Without showing both if they differ.
+    assert!(answer == large.as_bytes(), "{} bytes", answer.len());
+
+    let sum = Sha256::digest(&large);
+    let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    let request = preview.client.post(format!("{}/large", preview.origin));
+    let request = request
+        .header("cookie", &preview.cookie)
+        .header("origin", &preview.origin);
+    let answer = request.body(large).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.text().await.unwrap(), format!("{sum}  -\n"));
 }
 
 #[tokio::test]

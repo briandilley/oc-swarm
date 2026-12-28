@@ -106,6 +106,7 @@ test("Riley opens and closes a preview on the sandbox's page", async () => {
   const dialog = page.getByRole("dialog")
   await ports.getByRole("button", { name: "Open port 3000" }).click()
   await expect(dialog.getByText("A preview can reach devices in your home network more easily than a website can.")).toBeVisible()
+  await expect(dialog.getByText("whoever runs it could read along")).toBeVisible()
   await page.waitForTimeout(400) // The dialog fades in, and finds out about WebSockets.
   await expect(dialog.getByText("Pages may not update")).toHaveCount(0)
   await page.screenshot({ path: "test-results/preview-warning.png" })

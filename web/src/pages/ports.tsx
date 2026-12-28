@@ -172,6 +172,7 @@ function Warning(props: { others: string | undefined; busy: boolean; open: () =>
       <Points size="sm" spacing="xs">
         <Points.Item>Only open it if you trust the code in this sandbox that far.</Points.Item>
         <Points.Item>It shows whatever answers on this port, now or later.</Points.Item>
+        <Points.Item>The server passes it on, so whoever runs it could read along. Nothing is recorded.</Points.Item>
         <Points.Item>Don't enter a password there that you use anywhere else, also not the one for this server.</Points.Item>
         {location.protocol === "https:" && (
           <Points.Item>Your browser may warn you about its certificate once more, because it has an address of its own.</Points.Item>
