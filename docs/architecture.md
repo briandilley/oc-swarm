@@ -546,6 +546,8 @@ sequenceDiagram
 - The tools, inputs and results are only in the server's memory while they are on their way.
 - The plugin runs the calls with its own copy of the MCP server for each session. Only Alex's
   computer knows the command and its settings.
+- For an MCP server at a web address, the plugin has its own connection and its own sign-in there. The server only knows
+  the scheme, host and port, so that its question can name them.
 - After a lost connection, each side says which calls it knows. A call that one of them doesn't
   know has failed, and is never sent again.
 - An agent that has to stop hears nothing of its calls before the stop. An answer looks like any
@@ -734,6 +736,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
 - [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)
+- [Shared MCP servers at a web address have their own sign-in](adr/0048-shared-mcp-servers-at-a-web-address-have-their-own-sign-in.md)
 - [Passkeys belong to the server's one address](adr/0040-passkeys-belong-to-one-address.md)
 - [A new model waits on the server for the next prompt](adr/0041-a-new-model-waits-for-the-next-prompt.md)
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)

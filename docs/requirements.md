@@ -489,6 +489,9 @@ for tested behavior, remaining risks and proposed validation steps.
   approves its first use in each session. They can stop sharing at any time.
 - Only the user's own agents can use or see these tools. When the device is
   offline, they show as unavailable and the agent can continue without them.
+- MCP servers at a web address can be shared too, with a sign-in that is only for
+  that and stays on the device. The question names the address. Tokens never reach the
+  swarm's server, agents, or logs.
 - Shared tools can reach outside the sandbox, so say so before sharing. Start
   shared browsers with an empty profile unless the user chooses their own.
 - Treat what these tools return as untrusted.

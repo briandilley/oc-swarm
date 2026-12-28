@@ -774,8 +774,20 @@ before you agree. The tools work outside the sandbox, so each session asks befor
 server for the first time. Playwright gets an empty profile for each session, unless you choose
 your own. This only works while OpenCode is open on the laptop. Run `/swarm-share` again to stop,
 which also ends what agents do with it right now. In the web interface, "Tools you share" in the
-menu of your account shows what your agents did. MCP servers at a web address can't be shared yet,
-and sharing doesn't work on Windows yet.
+menu of your account shows what your agents did. Sharing doesn't work on Windows yet.
+
+MCP servers at a web address work too, such as an issue tracker. Agents can then do what you can do there, and that
+service can't tell them from you. OpenCode shows the whole address first, and each session's question names its host. If the
+service wants you to sign in, its page opens in your browser. Only go on if you know its address. Over SSH, open the link on any
+device, then copy the address of the last page and paste it into OpenCode. This sign-in is apart from the one in OpenCode. It
+stays on the laptop, and ends when you stop sharing or sign out of the swarm. If it ends earlier, OpenCode says so, and
+`/swarm-share` offers to sign in again.
+
+- **The address has to start with `https://`**, unless the MCP server runs on the same computer.
+- **Some services don't let programs register themselves.** OpenCode then says what to register there, and what to add
+  under `oauth` in its settings.
+- **Agents see `[secret]` instead of anything that looks like a key in the address.** That can also be an ID, such as a project's.
+  If a tool wants that ID as an input, write it in your prompt.
 
 To use a development server or a database of your sandbox on your own computer, run `/swarm-ports`. In
 a remote session it shows that sandbox's ports, and otherwise it asks for the machine first. Choose a
@@ -823,7 +835,7 @@ OpenCode says which one to update.
 
 You can also end it in the server's web pages, under **Where you're signed in**. The
 plugin keeps its token in `~/.local/share/oc-swarm`, or in `oc-swarm` under `XDG_DATA_HOME`
-if you set that. Only your account on the computer can read it.
+if you set that. Sign-ins to MCP servers that you share are there too. Only your account on the computer can read them.
 
 ### Remove the plugin
 
