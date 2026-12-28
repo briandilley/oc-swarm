@@ -16,6 +16,20 @@ A subagent that ends has the agent start again, to read its result. The daemon s
 subagent is done a moment before that. So the server waits half a second then, and after a prompt
 arrived, before it changes a model. The turn that starts still belongs to the model from before.
 
+A prompt can wait for two things: a place, as in
+[ADR 0036](0036-give-each-person-a-share-of-a-machine.md), and the new model.
+
+- **The place comes first.** Until there is one, the session keeps its model, so Alex can still
+  choose again. Once the sandbox runs, the model changes, and then the agent gets the prompt.
+- **The session names the place as the reason,** because Alex can do something about that. What
+  the next prompt uses shows beside it, as always.
+- **An agent keeps its place while its model changes.** Its next prompt waits already, so it
+  counts as one that is at work, and nobody else goes in between two of its turns.
+- **A sandbox that is gone doesn't end a turn.** The agent asks for nothing until it is back, and
+  then finishes with its model. If someone stops the sandbox, the next prompt and the new model
+  both wait until it runs again.
+- **A prompt that waited a day is taken back, but the choice stays** for the next one.
+
 We could have sent the choice to the daemon and let that wait. Then the daemon would need two
 connections for a session, older daemons would need an update, and a choice made while the host
 is away would have nowhere to go. Now a host only sees a prompt with another model, which every
@@ -49,7 +63,8 @@ has to do this:
    the agent uses now. `next` is what the next prompt gets, with the connection's name, or `null`.
    `choices` is how often someone chose. A server without `choices` can't do this, so offer nothing.
 2. **Offer** the person's connections from `GET /api/device/ai-connections`, which has their usable
-   plans too. Leave out those whose `machines` don't include the session's. The models of each are at
+   plans too. Leave out those whose `machines` don't include the session's, and those with a
+   `signInAt`, which a client only gets if it asks for them. The models of each are at
    `/ai-connections/{id}/models`. Offer nothing while the session's ChatGPT plan is `limited` in
    `/chatgpt-plans`, and never suggest a change because of a limit.
 3. **Say what gets lost, before the change.** From any other service to a Claude plan: the agent
@@ -77,8 +92,8 @@ it was.
   model and a disconnect could wait for each other.
 - If Alex disconnects a connection that they chose but didn't use yet, the choice goes with it. The
   same goes for a plan that ends because Alex lost access to its host, and for a lost encryption key.
-  Prompts that waited for it are taken back with the reason. They never go to the connection from
-  before, because they were meant for another service.
+  Prompts that waited for it are taken back with the reason, and with their place in the line. They
+  never go to the connection from before, because they were meant for another service.
 - The daemon forgets the key of the earlier connection with the change, unless another session
   there still needs it.
 - At a limit of a ChatGPT plan, the server refuses a change, as
