@@ -486,6 +486,53 @@ async fn a_prompt_that_waited_at_the_backup_doesnt_run_again() {
     assert_eq!(texts(&next, "text"), ["On with it"]);
 }
 
+/// The backup has a choice that the agent's next prompt has used since.
+#[tokio::test]
+async fn a_model_chosen_before_the_backup_is_for_the_next_prompt() {
+    let mut place = Place::new().await;
+    let second = place.connect("Second").await;
+    let laptop = shared::Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: Before").await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    done(models::choose(&laptop, &session, &second, "other-model", 0).await).await;
+    let backup = place.back_up().await;
+    place.home.start_server_again().await;
+    let Home { alex, host, .. } = &place.home;
+    alex.wait_until_online(host, true).await;
+    place.prompt(&session, "say: Since the backup").await;
+    turn(&place, &session, after).await;
+
+    place.restore(backup).await;
+    let database = &place.home.database;
+    // Most backups are older than a few seconds.
+    let long_ago = "UPDATE sessions SET active_at = now() - interval '1 day'";
+    database.run(long_ago).await;
+    let asked = place.asked.all().len();
+    place.home.open().await;
+    place.all_is_back().await;
+    let riley = &place.home.riley;
+    let caught_up = |session: &Value| session["behind"] == false;
+    let shown = riley.wait_for(&session, caught_up).await;
+    let history = place.history(&session).await;
+    assert_eq!(texts(&history, "text"), ["Before", "Since the backup"]);
+    assert_eq!(shown["state"], "idle", "{shown}");
+    assert_eq!(shown["next"]["model"], "other-model", "{shown}");
+    // Its daemon gets no key only because of what happened back then.
+    assert_eq!(place.home.database.count("active_sessions").await, "0");
+    assert_eq!(place.asked.all().len(), asked);
+
+    let after = last_number(&so_far(&place, &session).await);
+    place.prompt(&session, "say: Goes on").await;
+    let next = turn(&place, &session, after).await;
+    assert_eq!(texts(&next, "text"), ["Goes on"]);
+    assert_eq!(of(&next, "model").len(), 1, "{next:?}");
+    let last = place.asked.by_agents().pop().unwrap();
+    assert_eq!(last, (NEW_KEY.into(), "other-model".into()));
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["model"], "other-model");
+    assert!(shown["next"].is_null(), "{shown}");
+}
+
 /// Nobody knows then whether it has read a prompt that waited at the time of the backup.
 #[tokio::test]
 async fn a_waiting_prompt_stays_until_its_daemon_can_answer() {

@@ -22,7 +22,7 @@ pub async fn choose(
 
 impl Asked {
     /// The key and the model of every question from an agent, but not the ones for titles.
-    fn by_agents(&self) -> Vec<(String, String)> {
+    pub fn by_agents(&self) -> Vec<(String, String)> {
         let all = self.all().into_iter();
         let all = all.filter(|(_, question)| question["tools"].is_array());
         all.map(|(key, question)| {

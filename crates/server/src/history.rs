@@ -95,7 +95,7 @@ pub async fn store(
     };
     // What an agent did before a restore doesn't make it active now, or it would get its key without
     // its owner. That ends once they go on.
-    let exists = sqlx::query(
+    let past: Option<bool> = sqlx::query_scalar(
         "UPDATE sessions s SET active_at = CASE WHEN past THEN active_at ELSE now() END,
              working = CASE WHEN past AND $2 THEN working ELSE coalesce($2, working) END,
              title = coalesce($3, title)
@@ -104,29 +104,30 @@ pub async fn store(
                  AND active_at < now() - interval '15 minutes' AS past
              FROM sessions o LEFT JOIN agents a ON a.id = agent_id WHERE o.id = $1
          ) found
-         WHERE s.id = found.id",
+         WHERE s.id = found.id RETURNING past",
     )
     .bind(session)
     .bind(working)
     .bind(title.map(String::from_iter))
-    .execute(&mut *change)
+    .fetch_optional(&mut *change)
     .await?;
-    if exists.rows_affected() == 0 {
+    let Some(past) = past else {
         return Ok(Vec::new());
-    }
+    };
     if kind == "prompt" {
         sqlx::query("DELETE FROM session_prompts WHERE id = $1 AND session_id = $2")
             .bind(text("id"))
             .bind(session)
             .execute(&mut *change)
             .await?;
-        // The agent has something new to do, unless this is from before it had to stop. That it
-        // starts comes as an entry of its own, and until then it isn't idle either. After a
-        // restore, this also says that nothing waits for a place or its repository any more.
+        // The agent has something new to do, unless this is from before it had to stop, or from
+        // before a restore. That it starts comes as an entry of its own, and until then it isn't
+        // idle either. After a restore, this also says that nothing waits for a place or its
+        // repository any more.
         sqlx::query(
             "UPDATE sessions SET clone = CASE WHEN clone IS NOT NULL THEN 'done' END,
                  stopped_because = CASE WHEN stopping THEN stopped_because END,
-                 working = working OR NOT stopping,
+                 working = working OR NOT stopping AND NOT $2,
                  waits_since = CASE WHEN waits THEN waits_since END,
                  waits_for = CASE WHEN waits THEN waits_for END
              FROM (SELECT EXISTS (
@@ -134,6 +135,7 @@ pub async fn store(
              WHERE id = $1",
         )
         .bind(session)
+        .bind(past)
         .execute(&mut *change)
         .await?;
     }
