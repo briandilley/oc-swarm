@@ -3,13 +3,14 @@
 //! server could send anything, so none of them ever runs outside of a container, not even to ask
 //! what it is. A host can refuse them all, see ADR 0055.
 
+mod record;
+
 use std::{
-    collections::HashMap,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::Arc,
     time::Duration,
 };
 
@@ -34,6 +35,7 @@ use crate::{
     backend::{Backend, Tried, clean},
     links::Links,
 };
+use record::Record;
 
 /// Ours is about 15 MB.
 const LARGEST: u64 = 64 << 20;
@@ -68,14 +70,14 @@ pub struct AgentPrograms {
     folder: PathBuf,
     /// The one that came with the worker.
     own: Own,
+    /// What each daemon runs.
+    record: Record,
     /// This host only wants that one.
     only_own: bool,
     /// Between two tries, the shortest and the longest.
     pauses: (Duration, Duration),
     /// What the server wants here, once it has said so.
     wanted: watch::Sender<Option<Vec<Wanted>>>,
-    /// What each daemon runs, or ran last.
-    runs: Mutex<HashMap<String, Sum>>,
 }
 
 #[derive(Default)]
@@ -154,28 +156,29 @@ impl Wanted {
 }
 
 impl AgentPrograms {
-    /// `folders` are where the worker's own program can be.
-    pub fn new(folder: PathBuf, folders: &[PathBuf], only_own: bool) -> Arc<Self> {
-        Self::with_pauses(folder, folders, only_own, (SHORTEST_PAUSE, LONGEST_PAUSE))
+    /// `state` is the worker's folder, and `folders` are where its own program can be. Fails if it
+    /// can't tell what the daemons here run.
+    pub fn new(state: &Path, folders: &[PathBuf], only_own: bool) -> anyhow::Result<Arc<Self>> {
+        Self::with_pauses(state, folders, only_own, (SHORTEST_PAUSE, LONGEST_PAUSE))
     }
 
     /// For tests, which can't wait that long.
     pub fn with_pauses(
-        folder: PathBuf,
+        state: &Path,
         folders: &[PathBuf],
         only_own: bool,
         pauses: (Duration, Duration),
-    ) -> Arc<Self> {
+    ) -> anyhow::Result<Arc<Self>> {
         let own = agents::find(folders).and_then(|path| Ok(fs::read(path)?));
-        Arc::new(Self {
-            folder,
+        Ok(Arc::new(Self {
+            folder: state.join("agent-programs"),
             own: own.map(|own| Own::new(&own)).unwrap_or_default(),
+            record: Record::load(state)?,
             only_own,
             pauses,
             // One that wants nothing has nothing to wait for, and removes what is left.
             wanted: watch::Sender::new(only_own.then(Vec::new)),
-            runs: Mutex::default(),
-        })
+        }))
     }
 
     pub fn want(&self, list: &Sandboxes) {
@@ -262,22 +265,31 @@ impl AgentPrograms {
         }
     }
 
-    fn runs(&self) -> MutexGuard<'_, HashMap<String, Sum>> {
-        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Says what a daemon runs from now on.
-    pub fn starts(&self, daemon: &str, program: Sum) {
-        self.runs().insert(daemon.into(), program);
-    }
-
+    /// What a daemon runs, or ran last. Missing if nobody can read the worker's own program.
     pub fn run_by(&self, daemon: &str) -> Option<Sum> {
-        self.runs().get(daemon).copied()
+        self.record.of(daemon).runs.or(self.own.sum)
     }
 
-    /// Forgets all other daemons.
-    pub fn keep_only(&self, is_known: impl Fn(&str) -> bool) {
-        self.runs().retain(|daemon, _| is_known(daemon));
+    /// Forgets all other daemons. Only call this if the others are really gone, and not only
+    /// because the server doesn't know them, which can change.
+    pub fn keep_only(self: &Arc<Self>, exists: impl Fn(&str) -> bool) {
+        let mut gone = self.record.ids();
+        gone.retain(|daemon| !exists(daemon));
+        if gone.is_empty() {
+            return;
+        }
+        let programs = self.clone();
+        spawn_blocking(move || {
+            match programs.record.forget(&gone) {
+                // Has its program removed, if no other one runs that.
+                Ok(()) => programs.wanted.send_modify(|_| {}),
+                // Tried again at the next look.
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(error, "can't forget agent daemons that are gone");
+                }
+            }
+        });
     }
 
     /// Fetches what is missing, one after the other. Has to run in the background.
@@ -368,7 +380,9 @@ impl AgentPrograms {
             };
             wanted.iter().map(|one| self.path(&one.sum)).collect()
         };
-        stay.extend(self.runs().values().map(|sum| self.path(sum)));
+        if !self.only_own {
+            stay.extend(self.record.in_use().iter().map(|sum| self.path(sum)));
+        }
         for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let path = entry.path();
             if stay.contains(&path) {

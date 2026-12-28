@@ -127,9 +127,8 @@ async fn run(
     // An earlier daemon may have ended without ending what it started.
     end_all(links, id).await?;
     // Every time, because this worker may be newer than what is there.
-    let (contents, sum) = programs::read(find(&program.folders)?).await?;
+    let (contents, _) = programs::read(find(&program.folders)?).await?;
     write(links, id, PLACE, contents.as_slice()).await?;
-    program.sent.starts(id, sum);
     let before = killed_for_memory(links, id).await?;
     let told = *out_of_memory;
     let mut daemon = pin!(run_daemon(links, id, told));

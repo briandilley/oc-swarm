@@ -24,8 +24,9 @@ use swarm_protocol::{
     streams::{self, End, Stream, Tunnel},
     v1::{
         Agent, AgentProgram, Authorized, Challenge, FilePart, FromSandbox, HostPrograms, Limits,
-        ProgramStart, ProgramState, Sandbox, Sandboxes, ServerMessage, WantedPrograms, Welcome,
-        WorkerMessage, program_state::State, sandbox::Wanted, server_message, worker_message,
+        ProgramStart, ProgramState, Sandbox, SandboxReports, Sandboxes, ServerMessage,
+        WantedPrograms, Welcome, WorkerMessage, program_state::State, sandbox::Wanted,
+        server_message, worker_message,
     },
 };
 use swarm_worker::{
@@ -240,9 +241,9 @@ impl Host {
         let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
         let (lock, unlocked) = watch::channel(false);
         let folders = vec![folder.path().to_owned()];
-        let place = folder.path().join("agent-programs");
+        let sent = AgentPrograms::with_pauses(folder.path(), &folders, only_own, PAUSES);
         let program = Program {
-            sent: AgentPrograms::with_pauses(place, &folders, only_own, PAUSES),
+            sent: sent.unwrap(),
             folders,
             claude: no_claude(),
         };
@@ -428,7 +429,7 @@ async fn a_program_arrives_and_works_while_daemons_keep_their_own() {
     };
     let answer = timeout(PATIENCE, ask).await.unwrap();
     assert!(answer.ends_with("the worker's own"), "{answer}");
-    let runs_own = |reports: &swarm_protocol::v1::SandboxReports| {
+    let runs_own = |reports: &SandboxReports| {
         let program = reports.reports.first().and_then(|one| one.program.clone());
         program.is_some_and(|program| program.sha256 == told.own_sha256)
     };
@@ -457,6 +458,51 @@ async fn a_program_arrives_and_works_while_daemons_keep_their_own() {
     // It was still there, so nobody sent it again.
     host.hears(&second, State::Ready, "").await;
     assert_eq!(host.server.asked(), 2);
+}
+
+/// Nobody can start it again without its program.
+#[tokio::test]
+async fn what_a_daemon_runs_stays_until_that_is_gone() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("agent-daemon.mjs"), OWN).unwrap();
+    let (id, runs) = (spec("").id, sum(b"runs"));
+    let record = serde_json::json!({ &id: { "runs": hex(&runs) } });
+    let place = folder.path().join("agent-daemons.json");
+    fs::write(&place, record.to_string()).unwrap();
+    let name = format!("{}.mjs", hex(&runs));
+    fs::create_dir(folder.path().join("agent-programs")).unwrap();
+    fs::write(folder.path().join("agent-programs").join(&name), "runs").unwrap();
+
+    let host = Host::with(TestDocker::new(), folder, false, |docker| docker);
+    let agent = Sandbox {
+        id: id.clone(),
+        owner_id: "riley".into(),
+        wanted: Wanted::Stopped.into(),
+        backend: "docker".into(),
+        agent: Some(Agent::default()),
+        ..Default::default()
+    };
+    host.keeper.want(Sandboxes {
+        sandboxes: vec![agent],
+        ..wanted(&[])
+    });
+    let tells = |reports: &SandboxReports| {
+        let program = reports.reports.first().and_then(|one| one.program.as_ref());
+        program.is_some_and(|program| program.sha256 == runs)
+    };
+    let mut reports = host.keeper.reports();
+    let told = timeout(PATIENCE, reports.wait_for(tells)).await;
+    told.unwrap().unwrap();
+    assert_eq!(host.stored(), [name]);
+
+    host.keeper.want(wanted(&[]));
+    let gone = async {
+        while !host.stored().is_empty() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, gone).await.unwrap();
+    assert_eq!(fs::read_to_string(place).unwrap(), "{}");
 }
 
 #[tokio::test]

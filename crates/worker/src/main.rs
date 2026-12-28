@@ -303,7 +303,7 @@ async fn run(
     if only_own_agent {
         tracing::info!("this host takes no programs for agents from the server");
     }
-    let sent = AgentPrograms::new(folder.join("agent-programs"), &folders(), only_own_agent);
+    let sent = AgentPrograms::new(folder, &folders(), only_own_agent)?;
     let outside = Arc::new(Outside::new(most_connections));
     let backends_of = |host: &str| backends(host, folder, &outside);
     let backends = backends_of(host)?;

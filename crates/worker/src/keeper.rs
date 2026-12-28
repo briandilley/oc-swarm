@@ -586,7 +586,6 @@ impl Work {
         let known: HashSet<_> = known.map(|sandbox| sandbox.id.as_str()).collect();
         self.states.retain(|id, _| known.contains(id.as_str()));
         self.sizes.retain(|id, _| known.contains(id.as_str()));
-        self.daemon.sent.keep_only(|id| known.contains(id));
         self.cancel_unwanted(wanted);
     }
 
@@ -605,6 +604,11 @@ impl Work {
             .flatten()
             .map(|found| (found.id.as_str(), found.condition))
             .collect();
+        // After a restore, the server may not know some that are still here.
+        if lists.values().all(|(list, _)| list.is_ok()) {
+            let exists = |id: &str| known.contains(id) || found.contains_key(id);
+            self.daemon.sent.keep_only(exists);
+        }
         let is_busy = |id: &str| self.busy.contains_key(id);
         let mut budget = Budget::new(&wanted, &found, is_busy, &self.meter);
         self.check.take_if(|(program, work)| {

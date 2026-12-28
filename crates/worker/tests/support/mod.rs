@@ -83,7 +83,7 @@ pub fn no_agents() -> Program {
 
 /// For tests of daemons with the worker's own program.
 pub fn no_programs() -> Arc<AgentPrograms> {
-    AgentPrograms::new(PathBuf::from("/nowhere"), &[], true)
+    AgentPrograms::new(Path::new("/nowhere"), &[], true).unwrap()
 }
 
 pub fn no_claude() -> Arc<Claude> {
