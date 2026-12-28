@@ -134,6 +134,8 @@ struct Place {
     link: Option<(Vec<u8>, Instant)>,
     /// Whether the browser forgot what an earlier sandbox had there.
     clean: bool,
+    /// Whether the browser came here with the last link.
+    arrived: bool,
 }
 
 /// What a page needs to know about previews.
@@ -141,7 +143,16 @@ struct Place {
 pub struct Now {
     /// Whether this server can show any.
     available: bool,
+    /// If previews have a name of their own. Whether it leads here is up to people then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    named: Option<Named>,
     open: Vec<Open>,
+}
+
+#[derive(serde::Serialize)]
+struct Named {
+    name: String,
+    ports: Vec<u16>,
 }
 
 #[derive(serde::Serialize)]
@@ -150,6 +161,7 @@ struct Open {
     id: Uuid,
     sandbox_id: Uuid,
     port: u16,
+    arrived: bool,
 }
 
 /// A new preview.
@@ -188,6 +200,7 @@ impl Previews {
                 id: place.opened,
                 sandbox_id: shown.sandbox,
                 port: place.port,
+                arrived: place.arrived,
             };
             let places = shown.places.iter().flatten();
             places
@@ -196,6 +209,10 @@ impl Previews {
         });
         Now {
             available: !self.addresses.ports.is_empty(),
+            named: self.addresses.second.as_ref().map(|second| Named {
+                name: second.name.clone(),
+                ports: self.addresses.ports.clone(),
+            }),
             open: open.collect(),
         }
     }
@@ -227,6 +244,7 @@ impl Previews {
             port,
             link: Some((link.hash(), Instant::now() + LINK_LASTS)),
             clean: false,
+            arrived: false,
         };
         let Some((id, n)) = self.place(by.id, sandbox, place) else {
             self.opened.close(opened);
@@ -274,6 +292,7 @@ impl Previews {
         if let Some((n, place)) = same {
             self.opened.close(new.opened);
             place.link = new.link;
+            place.arrived = false;
             return Some((place.opened, n));
         }
         let n = (0..most)
@@ -308,6 +327,15 @@ impl Previews {
             cookies: cookie.is_none_or(|cookie| !fits(shown, cookie)),
             data: !place.clean,
         })
+    }
+
+    /// Notes that a browser came here with a link, whatever happens to it after that.
+    pub fn arrived(&self, n: usize, link: &str) {
+        let mut all = self.all();
+        if let Some(place) = with_link(&mut all, n, link).and_then(|shown| shown.places[n].as_mut())
+        {
+            place.arrived = true;
+        }
     }
 
     /// Uses up a link. Returns what the browser has to keep.

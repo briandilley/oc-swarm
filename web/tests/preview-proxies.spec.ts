@@ -2,50 +2,40 @@ import { request } from "node:https"
 
 import { type Browser, chromium, expect, test } from "@playwright/test"
 
-import { Proxy, PORTS } from "./proxy"
+import { fromReadme, Proxy, PORTS, replace } from "./proxy"
 import { address, ask, Riley } from "./riley"
 import { Swarm } from "./swarm"
 
-const names = { swarm: "alex-swarm.duckdns.org", previews: "alex-previews.duckdns.org", proxied: PORTS.join() }
+/** As in the README. */
+const names = { swarm: "swarm.example", previews: "swarm-previews.example", proxied: PORTS.join() }
 
-/** The second block is only for the worker, which doesn't know the names. */
+/** It makes certificates itself, but can't get real ones. The last block is only for the worker, which
+ * doesn't know the names. */
 const CADDY = `{
   local_certs
   skip_install_trust
   admin off
   default_sni 127.0.0.1
 }
-${names.swarm}, ${PORTS.map((port) => `${names.previews}:${port}`).join(", ")} {
-  tls /certificate.pem /key.pem
-  reverse_proxy SERVER
-}
+${fromReadme("caddyfile")}
 127.0.0.1 {
   tls /certificate.pem /key.pem
   reverse_proxy SERVER
 }`
 
-const UPGRADE = "proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;"
-const nginx = (host: string, upgrade = UPGRADE) => `
-map $http_upgrade $connection_upgrade { default upgrade; '' close; }
-server {
-  listen 443 ssl;
-  listen 28080-28087 ssl;
-  server_name ${names.swarm} ${names.previews};
-  ssl_certificate /certificate.pem;
-  ssl_certificate_key /key.pem;
-  client_max_body_size 0;
-  proxy_http_version 1.1;
-  proxy_buffering off;
-  proxy_read_timeout 1h;
-  ${host}
-  location / { ${upgrade} ${upgrade && host} proxy_pass http://SERVER; }
-  location = /worker { ${UPGRADE} proxy_pass http://SERVER; }
-}`
+const NGINX = replace(fromReadme("nginx"), { "/path/to/cert.pem": "/certificate.pem", "/path/to/key.pem": "/key.pem" })
 const HOST = "proxy_set_header Host $http_host;"
+const UPGRADE = ["proxy_set_header Upgrade $http_upgrade;", "proxy_set_header Connection $connection_upgrade;"]
+/** Hosts can still connect, or there would be nothing to show. */
+const WITHOUT_WEB_SOCKETS = replace(NGINX, {
+  [UPGRADE[0]!]: "",
+  [UPGRADE[1]!]: "",
+  "location / {": `location = /worker { ${UPGRADE.join(" ")} ${HOST} proxy_pass http://SERVER; }\n  location / {`,
+})
 
 const kinds = [
   { kind: "Caddy", image: "caddy:2-alpine", file: "/etc/caddy/Caddyfile", settings: CADDY },
-  { kind: "nginx", image: "nginx:alpine", file: "/etc/nginx/conf.d/default.conf", settings: nginx(HOST) },
+  { kind: "nginx", image: "nginx:alpine", file: "/etc/nginx/conf.d/default.conf", settings: NGINX },
 ]
 
 for (const { kind, image, file, settings } of kinds) {
@@ -92,7 +82,7 @@ for (const { kind, image, file, settings } of kinds) {
       await dialog.getByRole("button", { name: "Open preview" }).click()
       const tab = await opened
       await expect(tab.getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
-      expect(tab.url()).toMatch(/^https:\/\/alex-previews\.duckdns\.org:2808[0-7]\/$/)
+      expect(tab.url()).toMatch(/^https:\/\/swarm-previews\.example:2808[0-7]\/$/)
       const seen = await tab.evaluate(async () => {
         const socket = new WebSocket(`wss://${location.host}/live`)
         const live = await new Promise((done) => {
@@ -134,7 +124,7 @@ for (const { kind, image, file, settings } of kinds) {
     })
 
     test("a hostile preview can't use the swarm or see the next sandbox", async () => {
-      await riley.meetsAHostilePreview(/^https:\/\/alex-previews\.duckdns\.org:2808[0-7]\/$/)
+      await riley.meetsAHostilePreview(/^https:\/\/swarm-previews\.example:2808[0-7]\/$/)
     })
 
     test("asking the server past the proxy gets nobody further", async () => {
@@ -174,7 +164,7 @@ for (const { kind, image, file, settings } of kinds) {
 
     test("a proxy that hides the host or the port says so", async () => {
       for (const host of ["", "proxy_set_header Host $host;", `proxy_set_header Host ${names.swarm};`]) {
-        await proxy.run(swarm, image, file, nginx(host))
+        await proxy.run(swarm, image, file, replace(NGINX, { [HOST]: host }))
         await riley.isOnline()
         const page = await riley.context.newPage()
         await page.goto(`${swarm.url}${sandbox}`)
@@ -202,10 +192,14 @@ for (const { kind, image, file, settings } of kinds) {
     })
 
     test("a proxy without WebSockets says so before a preview opens", async () => {
-      await proxy.run(swarm, image, file, nginx(HOST, ""))
+      await proxy.run(swarm, image, file, WITHOUT_WEB_SOCKETS)
       await riley.isOnline()
       const page = await choosePort(8000)
-      await expect(page.getByRole("dialog").getByText("Pages may not update by themselves")).toBeVisible()
+      const dialog = page.getByRole("dialog")
+      await expect(dialog.getByText("Pages may not update by themselves")).toBeVisible()
+      await expect(dialog.getByText("or a proxy on the way does")).toBeVisible()
+      await page.waitForTimeout(400) // It fades in.
+      await page.screenshot({ path: "test-results/preview-no-web-sockets.png" })
       await page.close()
     })
   })

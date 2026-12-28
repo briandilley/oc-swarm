@@ -194,6 +194,7 @@ async fn prepare(
     if place.origin(&request).is_none() {
         return elsewhere();
     }
+    place.previews.arrived(place.n, &link);
     if let Some(second) = &place.previews.addresses.second
         && let Err(why) = is_kept_apart(request.headers(), second)
     {

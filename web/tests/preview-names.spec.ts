@@ -69,3 +69,37 @@ test("the swarm answers nobody at the previews' name, but at its other addresses
   expect(new URL(page.url()).origin).toBe(swarm.url)
   await page.close()
 })
+
+test("the sandbox's page says so if the browser doesn't get to the preview", async () => {
+  const sandbox = await riley.sandbox("Lost")
+  const page = await riley.context.newPage()
+  await page.goto(`${swarm.url}${sandbox}`)
+  const ports = page.getByRole("region", { name: "Ports" })
+  const lost = ports.getByText("Your browser didn't get to the preview")
+  const dialog = page.getByRole("dialog")
+  await ports.getByRole("button", { name: "Open port 3000" }).click()
+  await expect(dialog.getByText("whoever runs it could read along")).toBeVisible()
+  // Both have certificates that browsers know.
+  await expect(dialog.getByText("may warn you about its certificate")).toHaveCount(0)
+  // As if a firewall kept these ports closed.
+  const previews = `https://${names.previews}:*/**`
+  await riley.context.route(previews, (route) => route.abort("connectionrefused"))
+  const opened = riley.context.waitForEvent("page")
+  await dialog.getByRole("button", { name: "Open preview" }).click()
+  const broken = await opened
+  await expect(lost).toBeVisible({ timeout: 20_000 })
+  await expect(ports.getByText(/Nothing arrived at https:\/\/alex-previews\.duckdns\.org:\d+\. .* let the ports \d+ to \d+ through\./)).toBeVisible()
+  await page.screenshot({ path: "test-results/preview-unreachable.png", fullPage: true })
+  await broken.close()
+
+  await riley.context.unroute(previews)
+  const again = riley.context.waitForEvent("page")
+  await ports.getByRole("button", { name: "Show port 3000" }).click()
+  await expect((await again).getByRole("heading", { name: "It works" })).toBeVisible({ timeout: 15_000 })
+  await expect(lost).toHaveCount(0)
+  // Also after the time in which it could have said so.
+  await page.waitForTimeout(11_000)
+  await expect(lost).toHaveCount(0)
+  await (await again).close()
+  await page.close()
+})

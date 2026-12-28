@@ -111,7 +111,8 @@ to an address of a container. Hosts open no ports.
 `SWARM_OPEN_TO=computer` limits all this to the server's own computer, which is also how it
 starts on a computer with a public address. Eight more ports only show [previews](#how-a-preview-travels).
 With `SWARM_URL`, a proxy or your own certificate
-takes the place of ours, and nobody needs a fingerprint.
+takes the place of ours, and nobody needs a fingerprint. Previews then need
+[a second domain](adr/0047-previews-with-a-domain-need-a-second-one.md).
 
 ## Where sessions work
 
@@ -566,6 +567,11 @@ flowchart LR
    what each side says about its address, and keeps its own cookie to itself.
 4. As soon as Riley closes it, signs out or loses the sandbox, every connection breaks.
 
+If the swarm has a domain, previews are at a name under another one, `SWARM_PREVIEW_NAME`. The server refuses names
+that browsers count as the same site, and each browser confirms that before a preview opens. Behind a proxy, all
+previews arrive at the server's one port, and it finds the right one by the name and port in the `Host` header. See
+[ADR 0047](adr/0047-previews-with-a-domain-need-a-second-one.md).
+
 Why it is safe, and what isn't, is in
 [ADR 0038](adr/0038-previews-have-an-address-of-their-own.md).
 
@@ -718,6 +724,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Claude plans stay in the agent daemon](adr/0023-claude-plans-stay-in-the-agent-daemon.md)
 - [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
 - [Previews have an address of their own](adr/0038-previews-have-an-address-of-their-own.md)
+- [Previews with a domain need a second one](adr/0047-previews-with-a-domain-need-a-second-one.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)

@@ -69,7 +69,8 @@ among 16 open ports, and OpenCode hasn't asked about them for a minute.
 - Development servers with HTTPS of their own can't be opened in a browser this way.
 - Whatever a program sends on a line that starts with `Cookie: sign-in=` ends its connection.
 - A reverse proxy in front of the server has to pass on connections that change their protocol
-  (`Upgrade`), as for the worker. We haven't tried one.
+  (`Upgrade`), as for the worker. Tests do that with Caddy and nginx, see
+  [ADR 0047](0047-previews-with-a-domain-need-a-second-one.md).
 - When a program on the computer has sent everything, the program in the sandbox hears that and can
   still answer. The worker gives up if it then says nothing for 30 seconds. All other requests to a
   sandbox end at once when the server leaves.
