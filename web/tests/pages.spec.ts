@@ -363,6 +363,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   const next = dialog(alex).getByRole("button", { name: /^(Turn on|Continue)$/ })
   await expect(next).toBeDisabled()
   await expect(dialog(alex).getByText("Every program on this computer can connect to what an agent starts on localhost.")).toBeVisible()
+  await expect(dialog(alex).getByText("every container here that has a network, also ports that it doesn't publish.")).toBeVisible()
   await picture("first-question")
   await dialog(alex).getByRole("radio", { name: "No, on another computer" }).check()
   await next.click()
@@ -629,7 +630,7 @@ test("Alex opens a machine's network and closes it again", async () => {
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/network-normal.png" })
   await dialog(alex).getByRole("button", { name: "Save" }).click()
-  await expect(about(/^Normal network\./)).toBeVisible()
+  await expect(about(/^Normal network\. .* containers and virtual machines are kept apart from each other\.$/)).toBeVisible()
 
   await expect(riley.getByText("Still through the proxy. Stop and start it to use the normal network.")).toBeVisible({ timeout: 10_000 })
   await riley.screenshot({ path: "test-results/network-waits.png" })
@@ -690,6 +691,11 @@ test("Alex opens a machine's network and closes it again", async () => {
   networks = { network: "normal", unknownNetworks: 1 }
   await alex.reload()
   await expect(about(/^Nothing runs here, because the worker on this host is too old/)).toBeVisible()
+  // Containers aren't kept apart from sandboxes directly on their host.
+  networks = { network: "normal" }
+  change = { direct: true }
+  await alex.reload()
+  await expect(about(/are kept apart from each other\. Sandboxes directly on this host can connect to containers\.$/)).toBeVisible()
   await alex.unroute(isMachine)
   await alex.reload()
 

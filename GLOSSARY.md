@@ -114,7 +114,7 @@ _Avoid_: Session, console
 **Preview**: A program in a **User**'s own **Sandbox**, such as a development server, that they see in their browser at an address apart from the swarm's. Opening it covers whatever listens on that port.
 _Avoid_: Tunnel, share
 
-**Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. They are still kept apart from each other, unless they run **Directly on the host**.
+**Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. Containers and virtual machines are still kept apart from each other. **Sandboxes** that run **Directly on the host** can connect to containers there.
 _Avoid_: Open network, bridge
 
 **Proxy**: What an **Administrator** can choose instead of the **Normal network**. **Sandboxes** then only reach approved sites or the public internet, never the **Host** or private networks. Programs don't have to know about it.

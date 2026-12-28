@@ -542,8 +542,11 @@ Nothing can run on a new machine until you choose this on its settings page:
   network or the host. The list starts with common Git hosts and package registries. Most
   tools connect without extra settings.
 
-Sandboxes are kept apart from each other either way, and so are the containers that hold
-people's logins. You can switch at any time, and files stay. Switching to the proxy restarts
+Containers and virtual machines are kept apart from each other either way, and so are the containers
+that hold people's logins. Sandboxes [directly on the host](#run-sandboxes-directly-on-a-host) aren't:
+they can connect to every container there that has a network, also to ports that it doesn't publish.
+
+You can switch at any time, and files stay. Switching to the proxy restarts
 running sandboxes at once. Switching to the normal network waits until each is stopped and
 started.
 
@@ -567,9 +570,10 @@ Some things to know about the proxy:
 Some things to know about the normal network:
 
 - It only has IPv4. In virtual machines, `ping` doesn't work.
-- Other containers on the host are only within reach through the ports they publish.
-- Services that listen only on the host's `127.0.0.1` stay out of reach. With Docker Desktop
-  they don't, and the page then says so.
+- For containers and virtual machines: other containers on the host are only within reach through the
+  ports they publish.
+- For containers and virtual machines: services that listen only on the host's `127.0.0.1` stay out of
+  reach. With Docker Desktop they don't, and the page then says so.
 - On a rented server, containers could get the server's own credentials from
   `169.254.169.254`. The page warns if something answers there. Use virtual machines or the
   proxy on such a host.
@@ -649,7 +653,9 @@ trust.** It is off until an administrator turns it on for the host:
   sandboxes and everything else on that computer.
 - Every program on that computer can connect to what an agent starts on `localhost`. It can also take
   the port first, and then answer instead.
-- They always have the [normal network](#choose-how-sandboxes-connect), never the proxy.
+- They always have the [normal network](#choose-how-sandboxes-connect), never the proxy. They also reach
+  services that only listen on that computer's `127.0.0.1`, and every container there that has a network,
+  also ports that it doesn't publish.
 - They have no address for [shared models](#use-shared-models-in-a-sandbox) yet.
 
 Better don't use it on the computer of the swarm's own server. Whoever breaks out there is next to the

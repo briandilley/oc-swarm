@@ -18,6 +18,9 @@ proxy. This changes ADR 0014, which knew only the proxy, and
 ## What stays closed with a normal network
 
 - **Other sandboxes and agent daemons.** Each sandbox is kept apart from all others.
+  Sandboxes directly on the host aren't, see
+  [ADR 0054](0054-sandboxes-directly-on-a-host-have-an-account-each.md): they can connect to every
+  container that has a network, also to ports that it doesn't publish.
 - **Services that only the host itself should reach**, because they listen on `127.0.0.1`.
   Docker decides this by itself, and Docker Desktop lets sandboxes reach them. The page
   says so where it's the case.

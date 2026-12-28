@@ -981,11 +981,17 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
   )
 }
 
-function aboutNetwork({ backend, network, publicInternet, destinations, stillNormal, unknownNetworks }: MachineSettings) {
+function aboutNetwork({ host, backend, network, publicInternet, destinations, stillNormal, unknownNetworks }: MachineSettings) {
   if (!network) return "Nothing can run here until you choose how sandboxes connect."
   if (network === "normal" && backend === DIRECT)
     return `${NETWORKS.normal}. Sandboxes connect like any program on the host. Those programs can also connect to what sandboxes start on localhost.`
-  if (network === "normal") return `${NETWORKS.normal}. Sandboxes connect like any program on the host, but are kept apart from each other.`
+  if (network === "normal")
+    return [
+      `${NETWORKS.normal}. Sandboxes connect like any program on the host, but containers and virtual machines are kept apart from each other.`,
+      host.direct && "Sandboxes directly on this host can connect to containers.",
+    ]
+      .filter(Boolean)
+      .join(" ")
   const count = destinations.length
   const start = stillNormal
     ? "Still changing to the proxy. After that, sandboxes"

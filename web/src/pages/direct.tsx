@@ -139,7 +139,9 @@ function TurnOn({ path, host, warning }: { path: string; host: Host; warning: st
             first, and then answer instead.
           </Points.Item>
           <Points.Item>
-            They always have the normal network, so they reach other devices at home and services on this computer.
+            They always have the normal network, so they reach other devices at home and services on this computer. They
+            also reach services that only listen on this computer's <b>127.0.0.1</b>, and every container here that has a
+            network, also ports that it doesn't publish.
           </Points.Item>
           <Points.Item>
             Does this computer get its users from a directory service, such as LDAP? The swarm can't see all of those user

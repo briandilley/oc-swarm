@@ -50,7 +50,9 @@ agents run. The page says so and asks for a confirmation.
   hold an account to the proxy of [ADR 0014](0014-sandboxes-have-no-network.md). So agents reach the home
   network and all services on the computer, also those that listen on `127.0.0.1`. Of the containers'
   rules in [ADR 0026](0026-machines-can-have-a-normal-network.md), only one holds: the address where rented
-  servers get their credentials is closed.
+  servers get their credentials is closed. They also reach every container that has a network by its
+  address, on ports that it doesn't publish too, and so sandboxes in containers with the normal network.
+  Those with the proxy, agent daemons and virtual machines have no address there.
 - **Every program on the computer can reach what an agent opens on `localhost`,** such as a development
   server, in other sandboxes too. **It can also take that port first** and answer in its place.
   Previews and forwarded ports are safe from that, because the helper asks Linux whose program it is.
