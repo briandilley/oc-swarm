@@ -2725,20 +2725,16 @@ async fn containers_and_virtual_machines_share_a_hosts_limits() {
     assert_eq!(place.home.virtual_machines(&first_sandbox).len(), 1);
     assert!(!place.home.container(&second_sandbox).await.is_empty());
 
-    // Neither kind has room left, until one of them ends.
-    let more = place.new_session("say: Hello");
-    let reason = refused(riley.post("/sessions", more).await, StatusCode::CONFLICT).await;
-    assert!(reason.contains("memory limit"), "{reason}");
-    refused(on_containers("say: Hello").await, StatusCode::CONFLICT).await;
+    // Neither kind has room left, so new prompts wait until one of them ends.
+    let third = done(on_containers("say: Hello").await).await;
+    let third = format!("/sessions/{}", third["id"].as_str().unwrap());
+    riley.wait_for(&third, waits).await;
+    let fourth = place.start("say: Hello").await;
+    riley.wait_for(&fourth, waits).await;
     done(riley.delete(&first_sandbox).await).await;
     place.home.wait_until_gone(&first_sandbox).await;
-    let third = done(on_containers("say: Hello").await).await;
-    turn(
-        &place,
-        &format!("/sessions/{}", third["id"].as_str().unwrap()),
-        0,
-    )
-    .await;
+    turn(&place, &third, 0).await;
+    assert!(waits(&riley.json(&fourth).await));
 }
 
 #[tokio::test]
