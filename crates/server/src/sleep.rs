@@ -166,7 +166,7 @@ impl Sandboxes {
         hours: i32,
     ) -> sqlx::Result<Result<(), Denied>> {
         let mut change = self.pool.begin().await?;
-        lock_host_of(&mut change, id).await?;
+        lock_host_of(&mut change, by, id).await?;
         let found: Option<(bool, bool, i32)> = sqlx::query_as(
             "SELECT personal, wanted = 'running', most_awake_hours
              FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id

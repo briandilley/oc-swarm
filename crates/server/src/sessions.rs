@@ -174,11 +174,13 @@ impl Sessions {
     pub async fn get(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Shown>> {
         // First, so that a prompt which arrives in between isn't missing from both.
         let query = format!(
-            "SELECT id, text, sender, {LISTED} FROM session_prompts WHERE session_id = $1
+            "SELECT id, text, sender, {LISTED} FROM session_prompts WHERE session_id =
+                 (SELECT id FROM sessions WHERE id = $1 AND owner_id = $2)
              ORDER BY created_at, id"
         );
         let waiting: Vec<Unread> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(id)
+            .bind(of.user_id)
             .fetch_all(&self.pool)
             .await?;
         let waiting = waiting.into_iter().map(|one| {
@@ -191,9 +193,11 @@ impl Sessions {
             }
         });
         let answered = sqlx::query_as(
-            "SELECT id, answer FROM session_questions WHERE session_id = $1 AND answer IS NOT NULL",
+            "SELECT id, answer FROM session_questions WHERE answer IS NOT NULL AND session_id =
+                 (SELECT id FROM sessions WHERE id = $1 AND owner_id = $2)",
         )
         .bind(id)
+        .bind(of.user_id)
         .fetch_all(&self.pool)
         .await?;
         let Some(row) = self.find(of, id).await? else {
@@ -783,10 +787,12 @@ impl Sessions {
         .await?;
         // Before the session, like everywhere else.
         sqlx::query(
-            "SELECT 1 FROM sandboxes WHERE id = (SELECT sandbox_id FROM sessions WHERE id = $1)
-             FOR UPDATE",
+            "SELECT 1 FROM sandboxes WHERE id = (
+                 SELECT sandbox_id FROM sessions WHERE id = $1 AND owner_id = $2
+             ) FOR UPDATE",
         )
         .bind(id)
+        .bind(by.user_id)
         .execute(&mut *change)
         .await?;
         let own = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND owner_id = $2 FOR UPDATE")

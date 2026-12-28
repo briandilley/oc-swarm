@@ -722,7 +722,7 @@ impl Sandboxes {
         running: bool,
     ) -> sqlx::Result<Result<(), Denied>> {
         let mut change = self.pool.begin().await?;
-        lock_host_of(&mut change, id).await?;
+        lock_host_of(&mut change, by, id).await?;
         let changed = self
             .set_running_in(&mut change, by, id, running, None, Work::Nothing)
             .await?;
@@ -1218,13 +1218,20 @@ async fn waiting_for_update(from: impl PgExecutor<'_>, host: Uuid) -> sqlx::Resu
     Ok(waiting.into_iter().collect())
 }
 
-pub(crate) async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<()> {
+/// Only for one of the person's own sandboxes, so that nobody waits because of another.
+pub(crate) async fn lock_host_of(
+    change: &mut PgConnection,
+    by: &SignedIn,
+    sandbox: Uuid,
+) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT 1 FROM hosts WHERE id = (
-             SELECT host_id FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE s.id = $1
+             SELECT host_id FROM sandboxes s JOIN machines m ON m.id = machine_id
+             WHERE s.id = $1 AND owner_id = $2
          ) FOR UPDATE",
     )
     .bind(sandbox)
+    .bind(by.user_id)
     .execute(change)
     .await?;
     Ok(())
