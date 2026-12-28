@@ -1506,7 +1506,7 @@ async fn sandboxes_stop_when_their_host_is_cut_off() {
     home.use_image(IMAGE).await;
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
-    home.inside(&sandbox, "echo kept > file; sync").await;
+    home.inside(&sandbox, "echo kept > file; sync file").await;
     let start = json!({ "running": true });
 
     // A new worker takes over what still runs, and starts virtual machines again.
@@ -1604,7 +1604,7 @@ async fn sandboxes_match_the_list_after_interruptions() {
     let deleted = home.create("Deleted").await;
     home.wait_until(&kept, "running").await;
     home.wait_until(&deleted, "running").await;
-    home.inside(&kept, "echo kept > file; sync").await;
+    home.inside(&kept, "echo kept > file; sync file").await;
 
     home.worker.kill().await.unwrap();
     home.alex.wait_until_online(&home.host, false).await;
@@ -1975,7 +1975,7 @@ async fn riley_gets_back_what_is_newer_than_a_restored_backup() {
     let made = done(home.riley.post(&path, Value::Null).await).await;
     let old = format!("/sandboxes/{}", made["id"].as_str().unwrap());
     home.wait_until(&old, "running").await;
-    home.inside(&old, "echo kept > file; sync").await;
+    home.inside(&old, "echo kept > file; sync file").await;
 
     home.forget("sandboxes", "true").await;
     // Until then, the server doesn't know it at all.
