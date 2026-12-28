@@ -70,7 +70,7 @@ use crate::{
     models::Models,
     opened::OpenedPorts,
     people::People,
-    phones::{Phones, keeper::Keeper},
+    phones::{Phones, keeper::Keeper, notifications::Notifications},
     plans::Plans,
     ports::Ports,
     previews::{Addresses, Previews},
@@ -123,6 +123,7 @@ struct App {
     identity: Identity,
     lasting: Lasting,
     models: Models,
+    notifications: Notifications,
     people: People,
     /// Nothing without a container for them. People then see nothing about phones either.
     phones: Option<Phones>,
@@ -196,6 +197,7 @@ pub fn router(
     );
     let delegations = Delegations::new(database.pool.clone(), sessions.clone());
     let app = App {
+        notifications: Notifications::new(database.pool.clone(), vault.clone())?,
         previews: previews.clone(),
         forwards,
         sessions,
@@ -250,7 +252,12 @@ pub fn router(
     let open_codes = keeper.map(|(keeper, phones)| {
         let answers = phones::answer_open_codes(app.clone(), keeper);
         let looks_after = phones.look_after(app.identity.clone());
-        future::join(answers, looks_after).map(drop).boxed()
+        let live = app.agents.live().clone();
+        let notifies = app.notifications.clone();
+        let notifies = notifies.look_after(live, app.identity.clone());
+        future::join3(answers, looks_after, notifies)
+            .map(drop)
+            .boxed()
     });
     let phones_api = open_codes.as_ref().map(|_| phones::router());
     let api = Router::new()

@@ -290,6 +290,8 @@ export type SignIn = {
   device: string | null
   /** Whether that is OpenCode Mobile. */
   phone: boolean
+  /** Whether that phone gets notifications. */
+  notified: boolean
   userAgent: string
   createdAt: string
   lastUsedAt: string

@@ -25,6 +25,7 @@ pub const LET_THROUGH: &[&str] = &[
     "DELETE /api/session/{}/form/{}",
     "POST /api/session/{}/form/{}/reply",
     "POST /api/session/{}/view",
+    "POST /api/experimental/session/{}/wait",
     "GET /api/session/{}/message",
     "GET /api/model",
     "GET /api/model/default",
@@ -82,7 +83,6 @@ pub const REFUSED: &[(&str, &[&str])] = &[
         &[
             "GET /api/agent/{}",
             "DELETE /api/session/{}",
-            "POST /api/experimental/session/{}/wait",
             "PATCH /api/session/{}/inbox/{}",
             "POST /api/session/{}/form",
             "GET /api/provider/{}",

@@ -267,6 +267,16 @@ out the second name and its ports. With others, make sure that the proxy
 - passes on the `Authorization` header, and doesn't ask people to sign in to the proxy itself, because the app can't,
 - passes on answers as they arrive, without collecting them first. In nginx, that is `proxy_buffering off`.
 
+**Notifications** say on a phone when an agent asks something or is done, also while the app is closed. Everyone
+turns them on for their own phone, in the app under the gear, **Notifications**, **Allow Notifications**. An iPhone then hears
+of prompts that were sent from it, and of sessions with **Always Notify**. They don't come on Android yet.
+
+They go through a service of the app's maker, because only that reaches a closed app. The server has to reach
+`opencode-notify-relay.anomalyco.workers.dev` for that. The service can't read them, but it sees which phone gets one,
+when, and your server's internet address. If you don't want that, an administrator turns them off for everyone under
+**People**. The app then says that a plugin isn't installed, and offers to install it. Ignore that, because it would only
+start an agent that can't help.
+
 If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
 Give it more memory with `SWARM_PHONES_MEMORY`.
 

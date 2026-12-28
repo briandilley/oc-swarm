@@ -22,6 +22,20 @@ pub enum Answer {
     Projects,
     Sessions,
     Session,
+    Plugins,
+    /// The server does all of it itself.
+    Nothing,
+}
+
+/// What a request says about notifications. Only the server acts on that, so none of it goes on.
+#[derive(Debug, PartialEq)]
+pub enum Wish {
+    /// With what the phone sent, which nobody has looked at yet.
+    Pair(Value),
+    /// To hear how this prompt goes on, in the session with this ID in the app.
+    Prompt(String),
+    /// To hear of everything in the session from now on, or not any more.
+    Always(String, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +50,7 @@ enum Takes {
     View,
     FormReply,
     PermissionReply,
+    Pairing,
 }
 
 struct Route {
@@ -78,7 +93,7 @@ const ROUTES: &[Route] = &[
     get_as("/api/info", &[], Answer::Info),
     get("/api/location", &[FOLDER]),
     get("/api/agent", &[FOLDER]),
-    get("/api/plugin", &[FOLDER]),
+    get_as("/api/plugin", &[FOLDER], Answer::Plugins),
     get("/api/model", &[FOLDER, "types"]),
     get("/api/model/default", &[FOLDER]),
     get("/api/provider", &[FOLDER]),
@@ -114,6 +129,8 @@ const ROUTES: &[Route] = &[
         query: &["resume"],
         ..change("POST", "/api/session/{}/interrupt", Takes::Nothing)
     },
+    // Returns once the agent is done, in case the event about that got lost.
+    change("POST", "/api/experimental/session/{}/wait", Takes::Nothing),
     change("POST", "/api/session/{}/view", Takes::View),
     get(
         "/api/session/{}/message",
@@ -138,6 +155,11 @@ const ROUTES: &[Route] = &[
     ),
     // Pictures that are in a session.
     get("/api/experimental/media/{}", &[]),
+    // What a plugin of the app's maker offers in other OpenCodes.
+    Route {
+        answer: Answer::Nothing,
+        ..change("POST", "/api/rpc/mobile-notifications/pair", Takes::Pairing)
+    },
 ];
 
 /// A request that may go on, once each of its folders is one of the person's machines.
@@ -148,6 +170,7 @@ pub struct Allowed {
     pub body: Option<String>,
     pub folders: Vec<String>,
     pub answer: Answer,
+    pub wish: Option<Wish>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -181,11 +204,17 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
     if !asks.is_empty() {
         path_and_query = format!("{path_and_query}?{asks}");
     }
+    let mut wish = None;
+    let mut answer = route.answer;
     let body = match route.takes {
         Takes::Nothing => None,
         takes => {
-            let body = serde_json::from_slice(body).map_err(|_| Refused::Part("body"))?;
+            let mut body = serde_json::from_slice(body).map_err(|_| Refused::Part("body"))?;
+            wish = takes.wish(path, &mut body);
             let body = takes.check(body, &mut folders).map_err(Refused::Part)?;
+            if body.is_empty() && matches!(wish, Some(Wish::Always(..))) {
+                answer = Answer::Nothing;
+            }
             Some(Value::Object(body).to_string())
         }
     };
@@ -194,7 +223,8 @@ pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Al
         path_and_query,
         body,
         folders,
-        answer: route.answer,
+        answer,
+        wish,
     })
 }
 
@@ -244,10 +274,30 @@ fn is_model(value: &Value) -> bool {
 }
 
 impl Takes {
+    /// Takes out what is about notifications. The app has that in its notes for itself.
+    fn wish(self, path: &str, body: &mut Fields) -> Option<Wish> {
+        let session = || path.split('/').nth(3).unwrap_or_default().to_owned();
+        match self {
+            Self::Prompt => {
+                let notes = body.remove("metadata")?;
+                let address = &notes["notification"]["callbackURL"];
+                address.is_string().then(|| Wish::Prompt(session()))
+            }
+            // It always sends all of its notes, so none about this means that it doesn't want any.
+            Self::SessionChange => {
+                let notes = body.remove("metadata").filter(Value::is_object)?;
+                let always = notes["notification"]["always"] == true;
+                Some(Wish::Always(session(), always))
+            }
+            Self::Pairing => body.remove("input").map(Wish::Pair),
+            _ => None,
+        }
+    }
+
     /// Returns what goes on, or the name of the part that may not.
     fn check(self, mut body: Fields, folders: &mut Vec<String>) -> Result<Fields, &'static str> {
         let known: &[(&str, Fits)] = match self {
-            Self::Nothing => &[],
+            Self::Nothing | Self::Pairing => &[],
             Self::NewSession => &[
                 ("id", ID),
                 ("title", TEXT),
@@ -280,7 +330,6 @@ impl Takes {
                 folders.push(folder);
             }
             Self::Prompt => {
-                body.remove("metadata");
                 // These are only names of what OpenCode would run or read by itself.
                 for name in ["agents", "skills"] {
                     if body
@@ -484,11 +533,58 @@ mod tests {
         assert_eq!(body_of(Method::PATCH, SESSION, &named), Some(named));
         for body in [
             json!({ "permissions": [] }),
-            json!({ "metadata": {} }),
+            json!({ "metadata": {}, "permissions": [] }),
             json!({ "title": ["Fish"] }),
             json!([]),
         ] {
             assert!(sent(Method::PATCH, SESSION, &body).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn what_is_about_notifications_stays_here() {
+        let address = "https://relay.example/v2/notify/x";
+        let ask = |method: Method, path: &str, body: Value| {
+            let allowed = sent(method, path, &body).unwrap();
+            (allowed.wish, allowed.answer, allowed.body.unwrap())
+        };
+        let session = || "ses_1".to_owned();
+        let prompt = "/api/session/ses_1/prompt";
+        let notes = json!({ "notification": { "callbackURL": address }, "displayText": "Hi" });
+        let asked = ask(
+            Method::POST,
+            prompt,
+            json!({ "text": "Hi", "metadata": notes }),
+        );
+        let left = r#"{"text":"Hi"}"#.to_owned();
+        assert_eq!(asked, (Some(Wish::Prompt(session())), Answer::AsItIs, left));
+
+        // Together with something else, that goes on.
+        let always = json!({ "notification": { "always": true, "callbackURL": address } });
+        for (body, on, answer, left) in [
+            (json!({ "metadata": always }), true, Answer::Nothing, "{}"),
+            (json!({ "metadata": {} }), false, Answer::Nothing, "{}"),
+            (
+                json!({ "metadata": always, "title": "Fish" }),
+                true,
+                Answer::AsItIs,
+                r#"{"title":"Fish"}"#,
+            ),
+        ] {
+            let asked = ask(Method::PATCH, SESSION, body);
+            let wish = Some(Wish::Always(session(), on));
+            assert_eq!(asked, (wish, answer, left.to_owned()));
+        }
+
+        let pair = "/api/rpc/mobile-notifications/pair";
+        let (wish, answer, _) = ask(Method::POST, pair, json!({ "input": { "ref": "x" } }));
+        assert_eq!(wish, Some(Wish::Pair(json!({ "ref": "x" }))));
+        assert_eq!(answer, Answer::Nothing);
+        for path in [
+            "/api/rpc/mobile-notifications/test",
+            "/api/rpc/swarm-phones/fill",
+        ] {
+            assert!(!is_known(&Method::POST, path), "{path}");
         }
     }
 

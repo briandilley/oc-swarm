@@ -150,6 +150,8 @@ impl Vault {
             "UPDATE model_servers SET api_key = NULL",
             "UPDATE sign_in_provider SET client_secret = NULL",
             "DELETE FROM provider_questions",
+            // Phones bring new ones by themselves.
+            "DELETE FROM phone_notifications",
             // Otherwise someone could still give up their password for one that lets nobody in now.
             "DELETE FROM found_accounts",
         ] {

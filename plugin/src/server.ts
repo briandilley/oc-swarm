@@ -265,6 +265,8 @@ export type NewSession = {
   files?: string[]
   repository?: string
   branch?: string
+  /** The session's ID here, if this OpenCode serves a phone. */
+  appSession?: string
 }
 /** An AI key that the person copies from OpenCode. */
 export type NewConnection = {

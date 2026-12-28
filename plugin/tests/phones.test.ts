@@ -216,6 +216,8 @@ test("a new session in the folder of a machine starts there, and is there once",
   assert.equal(started.body.machineId, "m-1")
   assert.equal(started.body.sandboxId, "s-1")
   assert.equal(started.body.model, "small")
+  // Notifications have to open this one.
+  assert.equal(started.body.appSession, id)
   const remote = server.sessions[0]!.id
   await eventually("it belongs to it", async () => (await phones.local(remote))?.id === id)
   // Long enough for the list to be looked at again.

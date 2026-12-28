@@ -49,6 +49,9 @@ struct Inner {
     heard: Vec<(Uuid, String)>,
     /// What the ones that only write down answer, by path.
     answers: HashMap<String, Value>,
+    /// They never answer this path, and how many wait for that.
+    holds: Option<String>,
+    held: usize,
 }
 
 impl Keeper {
@@ -146,11 +149,17 @@ impl Keeper {
             return;
         };
         let path = request.split([' ', '?']).nth(1).unwrap().to_owned();
-        let said = {
+        let (said, holds) = {
             let mut inner = self.inner.lock().unwrap();
             inner.heard.push((person, request));
-            inner.answers.get(&path).cloned()
+            let holds = inner.holds.as_ref() == Some(&path);
+            inner.held += usize::from(holds);
+            (inner.answers.get(&path).cloned(), holds)
         };
+        if holds {
+            let _ = stream.read(&mut [0]).await;
+            return;
+        }
         if path == "/api/event" {
             let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {}\n\n";
             stream.write_all(head.as_bytes()).await.unwrap();
@@ -209,6 +218,19 @@ impl Keeper {
             .unwrap()
             .answers
             .insert(path.into(), answer);
+    }
+
+    pub fn hold(&self, path: &str) {
+        self.inner.lock().unwrap().holds = Some(path.into());
+    }
+
+    pub async fn wait_until_held(&self) {
+        let held = async {
+            while self.inner.lock().unwrap().held == 0 {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(PATIENCE, held).await.expect("nobody asked for it");
     }
 
     /// What has reached an OpenCode since this was asked last.

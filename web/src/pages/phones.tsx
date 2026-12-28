@@ -101,7 +101,7 @@ function Added(props: { code: PhoneCode & { onThisPhone: boolean }; username: st
   // The code is used up as soon as the answer arrives, which can show here before the answer's own.
   const known = answer.isPending ? "asking" : loaded
   if (said ?? (known === "used" && code.onThisPhone))
-    return <Ended color="green" title="Your phone is added" text="Go back to OpenCode Mobile. It continues by itself." again={again} />
+    return <Ended color="green" title="Your phone is added" text="Go back to OpenCode Mobile. It continues by itself. To hear when an agent asks something or is done, tap the gear there, then Notifications, and turn on Allow Notifications." again={again} />
   if (said === false)
     return <Ended color="gray" title="Refused" text="That phone can't get in with this code any more." again={again} />
   if (known === "used" || known === "expired")

@@ -3,6 +3,8 @@
 
 mod support;
 
+#[path = "phones/notifications.rs"]
+mod notifications;
 #[path = "phones/routes.rs"]
 mod routes;
 
@@ -573,6 +575,11 @@ async fn signing_out_a_phone_ends_all_of_it_at_once() {
     assert_eq!(one.chunk().await.unwrap().unwrap(), "data: {}\n\n");
     assert_eq!(two.chunk().await.unwrap().unwrap(), "data: {}\n\n");
     let mut plugin = swarm.keeper.plugin(id).await;
+    // This one waits until an agent is done, which never happens here.
+    let waits = "/api/experimental/session/ses_1/wait";
+    swarm.keeper.hold(waits);
+    let waiting = tokio::spawn(first.request(Method::POST, waits).send());
+    swarm.keeper.wait_until_held().await;
 
     // The list has the last one first.
     let phones = async || {
@@ -595,6 +602,9 @@ async fn signing_out_a_phone_ends_all_of_it_at_once() {
         ended.is_err(),
         "it looks as if there was nothing more to say"
     );
+    let waited = timeout(PATIENCE, waiting).await.unwrap().unwrap();
+    // Nothing of its answer was there yet, so it can still say why.
+    assert_eq!(waited.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert!(start.elapsed() < Duration::from_secs(2));
     assert_eq!(first.status().await, StatusCode::UNAUTHORIZED);
 

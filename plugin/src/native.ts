@@ -10,7 +10,7 @@ import type { Plugin } from "@opencode/plugin"
 import { createHash, randomUUID } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
-import { load } from "./account.ts"
+import { forPhones, load } from "./account.ts"
 import { allow, takeBack } from "./allowed.ts"
 import { type Attached, AttachedFiles } from "./attached.ts"
 import { careful } from "./careful.ts"
@@ -1196,6 +1196,8 @@ class Native {
         model: rest.join("/"),
         text: last.text,
         ...(begins.address && { repository: begins.address, branch: begins.branch }),
+        // For notifications, which have to open this one.
+        ...(forPhones && { appSession: local }),
       }
       // What this asked until here goes on after the computer slept, but the prompt doesn't.
       refuseLate(began)

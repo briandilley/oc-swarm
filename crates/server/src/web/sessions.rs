@@ -108,7 +108,12 @@ pub struct New {
     repository: String,
     #[serde(default)]
     branch: String,
+    /// Its ID in OpenCode Mobile, for one that begins on a phone.
+    app_session: Option<String>,
 }
+
+/// In the app, IDs of sessions are never longer.
+const LONGEST_APP_SESSION: usize = 200;
 
 #[derive(Serialize)]
 pub struct Added {
@@ -138,6 +143,9 @@ pub async fn create(
         },
         repository: Repository::parse(&new.repository, &new.branch).map_err(Problem::mistake)?,
         task: None,
+        app_session: new
+            .app_session
+            .filter(|id| id.starts_with("ses_") && id.len() <= LONGEST_APP_SESSION),
     };
     let id = sessions.create(&by, &new).await??;
     Ok(Json(Added { id }))

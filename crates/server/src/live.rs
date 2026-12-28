@@ -26,9 +26,51 @@ pub struct Update {
     pub entry: Value,
 }
 
-/// Sessions that a page shows or an agent writes in right now.
-#[derive(Default)]
-pub struct Live(Mutex<HashMap<Uuid, Session>>);
+/// What phones may want to hear of, in any session.
+#[derive(Clone)]
+pub enum Happened {
+    /// With the ID of the question.
+    Asks(String),
+    /// Someone answered it, or it is of no use any more.
+    Settled(String),
+    Ended {
+        failed: bool,
+    },
+    /// By its owner, who knows it.
+    Stopped,
+    /// The session is gone.
+    Deleted,
+}
+
+impl Happened {
+    fn of(entry: &Value) -> Option<Self> {
+        let id = || entry["id"].as_str().unwrap_or_default().to_owned();
+        match entry["type"].as_str()? {
+            "asks" => Some(Self::Asks(id())),
+            "settled" => Some(Self::Settled(id())),
+            "ended" if entry["stopped"] == true => Some(Self::Stopped),
+            "ended" => Some(Self::Ended {
+                failed: entry["problem"].is_string(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+pub struct Live {
+    /// Sessions that a page shows or an agent writes in right now.
+    sessions: Mutex<HashMap<Uuid, Session>>,
+    everything: broadcast::Sender<(Uuid, Happened)>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            sessions: Mutex::default(),
+            everything: broadcast::channel(MOST_WAITING).0,
+        }
+    }
+}
 
 struct Session {
     pages: broadcast::Sender<Update>,
@@ -110,14 +152,24 @@ impl Live {
         (live.writing(), live.pages.subscribe())
     }
 
+    /// What happens in all sessions from now on.
+    pub fn everything(&self) -> broadcast::Receiver<(Uuid, Happened)> {
+        self.everything.subscribe()
+    }
+
     /// Leaves everyone who follows a session. Delete it first.
     pub fn forget(&self, session: Uuid) {
         self.lock().remove(&session);
+        _ = self.everything.send((session, Happened::Deleted));
     }
 
     /// Shows new entries on open pages. Save them first.
     pub fn tell(&self, session: Uuid, added: impl IntoIterator<Item = Update>) {
         for update in added {
+            if let Some(happened) = Happened::of(&update.entry) {
+                // Nobody listens without phones.
+                _ = self.everything.send((session, happened));
+            }
             self.tell_one(session, update);
         }
     }
@@ -214,7 +266,7 @@ impl Live {
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, Session>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

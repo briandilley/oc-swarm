@@ -717,6 +717,9 @@ computer with OpenCode. The server passes a list of its requests on to an OpenCo
 person in a container, and refuses all others. `crates/server/src/phones/rules.rs` has the list. See
 [ADR 0056](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md).
 
+The server also sends notifications to those phones, through a service of the app's maker that can't read them. See
+[ADR 0060](adr/0060-phones-get-notifications-that-only-they-can-read.md).
+
 Remote sessions have pages of their own in OpenCode, because its native sessions belong to
 the local server. The list of them also opens as a panel next to a local session. While a
 page or the panel is open, the plugin asks the server for what is new. Closing it ends that,
@@ -849,6 +852,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Each Claude plan has a folder of its own](adr/0049-each-claude-plan-has-a-folder-of-its-own.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [Phones only reach a list of an OpenCode's routes](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md)
+- [Phones get notifications that only they can read](adr/0060-phones-get-notifications-that-only-they-can-read.md)
 - [A sign-in provider only says who someone is](adr/0053-a-sign-in-provider-only-says-who-someone-is.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)

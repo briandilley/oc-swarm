@@ -5,6 +5,7 @@
 //! unless the installation has the container for that.
 
 pub mod keeper;
+pub mod notifications;
 pub mod rules;
 
 use std::{

@@ -1,0 +1,301 @@
+//! Notifications on phones, from real agents to a stand-in for the service that passes them on.
+
+use sha2::{Digest, Sha256};
+
+use super::{
+    support::{
+        keeper::Keeper,
+        notify::{self, Pair, Says, Service},
+    },
+    *,
+};
+
+const ASKS: &str = "The agent has a question";
+const DONE: &str = "The agent is done";
+const FAILED: &str = "The agent stopped with an error";
+
+struct Notified {
+    place: Place,
+    keeper: Keeper,
+    service: Service,
+}
+
+impl Notified {
+    async fn new() -> Self {
+        let (keeper, service) = (Keeper::start(), Service::start().await);
+        let (socket, address) = (keeper.socket(), service.address.clone());
+        let server = [("SWARM_PHONES", &*socket), (notify::SETTING, &*address)];
+        Self {
+            place: Place::with_both("", &[], &server).await,
+            keeper,
+            service,
+        }
+    }
+
+    async fn phone(&self, by: &Browser) -> (Phone, Pair) {
+        let phone = Phone::added(&self.place.home.server, by).await;
+        let pair = Pair::with(&phone).await;
+        (phone, pair)
+    }
+
+    /// As the plugin does it for a prompt that begins a session on Riley's phone.
+    async fn begin(&self, app_session: &str, prompt: &str) -> String {
+        let mut new = self.place.new_session(prompt);
+        new["appSession"] = app_session.into();
+        let riley = person(&self.place.home.alex, "riley").await;
+        let riley = id(&riley).parse().unwrap();
+        let (status, answer) = self
+            .keeper
+            .send_server(riley, "POST", "/sessions", &new)
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let (_, made) = answer.split_once("\r\n\r\n").unwrap();
+        let made: Value = serde_json::from_str(made).unwrap();
+        format!("/sessions/{}", made["id"].as_str().unwrap())
+    }
+
+    async fn answer(&self, session: &str, question: &Value) {
+        let path = path(session, question);
+        let once = json!({ "answer": "once" });
+        done(self.place.home.riley.post(&path, once).await).await;
+    }
+
+    /// Sends one from the web page, and waits until the agent is done with it.
+    async fn work(&self, session: &str, prompt: &str) {
+        let last = format!(
+            "SELECT coalesce(max(number), 0)::text FROM session_entries WHERE session_id = '{}'",
+            id(session)
+        );
+        let last = self.place.home.database.text(&last).await.parse().unwrap();
+        self.place.prompt(session, prompt).await;
+        turn(&self.place, session, last).await;
+    }
+}
+
+/// What the app calls a session that the plugin copied, as `plugin/src/phones.ts` has it.
+fn copied(session: &str) -> String {
+    let hash = Sha256::digest(id(session));
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("ses_{}", &hash[..26])
+}
+
+#[tokio::test]
+async fn a_phone_hears_of_its_own_prompts_and_of_sessions_it_follows() {
+    let all = Notified::new().await;
+    let (place, service) = (&all.place, &all.service);
+    let riley = &place.home.riley;
+    let (first, one) = all.phone(riley).await;
+    let (second, two) = all.phone(riley).await;
+    let (alexs, other) = all.phone(&place.home.alex).await;
+
+    // Alex knows the ID, and wants to hear of it too.
+    other.always(&alexs, "ses_first", true).await;
+    one.prompt(&first, "ses_first").await;
+    let prompt = "shell: echo secret-words\nsay: Done";
+    let session = all.begin("ses_first", prompt).await;
+    let question = asks(place, &session, 0).await;
+    let asked = service.wait_for(1).await.remove(0);
+    assert!(one.is_for(&asked), "{asked}");
+    let (head, _) = asked.split_once("\r\n\r\n").unwrap();
+    let mut head: Vec<_> = head.lines().skip(1).collect();
+    head.retain(|line| !line.starts_with("content-length: "));
+    head.sort_unstable();
+    let host = format!("host: {}", service.address.replace("http://", ""));
+    let expected = ["accept: */*", "content-type: application/json", &host];
+    assert_eq!(head, expected);
+    let title = riley.json(&session).await["title"].clone();
+    let shown = |body: &str, title: &Value, session: &str, status: &str| json!({ "title": title, "body": body, "sessionID": session, "status": status });
+    assert_eq!(
+        one.open(&asked).unwrap(),
+        shown(ASKS, &title, "ses_first", "succeeded")
+    );
+    for pair in [&two, &other] {
+        assert_eq!(pair.open(&asked), None, "another phone can read it");
+    }
+
+    all.answer(&session, &question).await;
+    let ended = service.wait_for(1).await.remove(0);
+    assert_eq!(one.open(&ended).unwrap()["body"], DONE);
+    assert_eq!(asked.len(), ended.len(), "the size tells what it is about");
+    for secret in [title.as_str().unwrap(), "ses_first", id(&session), "riley"] {
+        assert!(!format!("{asked}{ended}").contains(secret), "{secret}");
+    }
+
+    // The next prompt isn't from that phone, so only the one that follows the session hears of it. The
+    // answers of the service lead nowhere.
+    let web = place.start("say: Hello").await;
+    turn(place, &web, 0).await;
+    two.always(&second, &copied(&web), true).await;
+    two.always(&second, "ses_first", true).await;
+    service.say(Says::Elsewhere);
+    all.work(&session, "reject: No").await;
+    let failed = service.wait_for(1).await.remove(0);
+    let title = riley.json(&session).await["title"].clone();
+    assert_eq!(
+        two.open(&failed).unwrap(),
+        shown(FAILED, &title, "ses_first", "failed")
+    );
+    assert_eq!(failed.len(), ended.len());
+    service.say(Says::NoEnd);
+    all.work(&web, "say: Again").await;
+    let ended = service.wait_for(1).await.remove(0);
+    let title = riley.json(&web).await["title"].clone();
+    assert_eq!(
+        two.open(&ended).unwrap(),
+        shown(DONE, &title, &copied(&web), "succeeded")
+    );
+    service.say(Says::Status(202));
+
+    // Someone who stops the agent, or answers at once, is there already.
+    place.asked.hold(true);
+    one.prompt(&first, &copied(&web)).await;
+    place.prompt(&web, "say: Half|way").await;
+    place.wait_for_state(&web, "working").await;
+    done(riley.post(&format!("{web}/stop"), json!({})).await).await;
+    place.wait_for_state(&web, "idle").await;
+    place.asked.hold(false);
+    two.always(&second, "ses_first", false).await;
+    let quick = all.begin("ses_quick", prompt).await;
+    two.always(&second, "ses_quick", true).await;
+    let question = asks(place, &quick, 0).await;
+    all.answer(&quick, &question).await;
+    turn(place, &quick, 0).await;
+    let ended = service.wait_for(1).await.remove(0);
+    assert_eq!(two.open(&ended).unwrap()["body"], DONE);
+    all.work(&session, "say: Unheard").await;
+    service.stays_quiet(7).await;
+
+    // What was for a stopped prompt isn't left for the next one. Its address is over by then.
+    service.say(Says::Status(410));
+    all.work(&web, "say: Last").await;
+    let gone = service.wait_for(1).await.remove(0);
+    assert!(two.is_for(&gone));
+    let left = || place.home.database.count("phone_notifications");
+    let deleted = async {
+        while left().await != "2" {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), deleted).await.unwrap();
+    service.say(Says::Status(202));
+    all.work(&web, "say: Nobody hears").await;
+    service.stays_quiet(3).await;
+    // Until the app brings a new one.
+    let two = Pair::with(&second).await;
+    all.work(&web, "say: Heard").await;
+    assert!(two.is_for(&service.wait_for(1).await[0]));
+    let log = place.home.server.log();
+    for pair in [&one, &two, &other] {
+        assert!(!log.contains(&pair.sealed) && !log.contains(&pair.id));
+    }
+}
+
+/// The service is away, so each of these is being tried again when it becomes of no use.
+#[tokio::test]
+async fn nothing_is_tried_again_once_it_is_of_no_use() {
+    let all = Notified::new().await;
+    let (place, service) = (&all.place, &all.service);
+    let riley = &place.home.riley;
+    let mut phones = Vec::new();
+    for n in 0..4 {
+        let (phone, pair) = all.phone(riley).await;
+        pair.always(&phone, &format!("ses_{n}"), true).await;
+        phones.push((phone, pair));
+    }
+    service.say(Says::Status(503));
+    let answered = all.begin("ses_0", "shell: true\nsay: Done").await;
+    let question = asks(place, &answered, 0).await;
+    let mut sessions = Vec::new();
+    for n in 1..4 {
+        let session = all.begin(&format!("ses_{n}"), "say: Done").await;
+        turn(place, &session, 0).await;
+        sessions.push(session);
+    }
+    // All of them came once.
+    let late = Instant::now() + Duration::from_secs(20);
+    let mut heard = Vec::new();
+    while !phones
+        .iter()
+        .all(|(_, pair)| heard.iter().any(|one: &String| pair.is_for(one)))
+    {
+        assert!(Instant::now() < late, "{heard:?}");
+        sleep(Duration::from_millis(50)).await;
+        heard.extend(service.heard());
+    }
+
+    // The phone of the question doesn't want to hear of anything else.
+    phones[0].1.always(&phones[0].0, "ses_0", false).await;
+    all.answer(&answered, &question).await;
+    done(riley.delete(&sessions[0]).await).await;
+    let sign_ins = riley.json("/sign-ins").await;
+    let mut of_phones: Vec<_> = sign_ins.as_array().unwrap().iter().collect();
+    of_phones.retain(|one| one["phone"] == true);
+    of_phones.sort_by_key(|one| one["createdAt"].as_str().unwrap());
+    let third = format!("/sign-ins/{}", of_phones[2]["id"].as_str().unwrap());
+    done(riley.delete(&third).await).await;
+    service.heard();
+    // Longer than between any two of these tries.
+    sleep(Duration::from_secs(25)).await;
+    let heard = service.heard();
+    assert!(!heard.is_empty(), "the last one isn't tried again");
+    assert!(heard.iter().all(|one| phones[3].1.is_for(one)), "{heard:?}");
+
+    // Then it arrives, once.
+    service.say(Says::Status(202));
+    let arrived = async {
+        while service.heard().is_empty() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(65), arrived).await.unwrap();
+    service.say(Says::Status(503));
+    all.work(&sessions[2], "say: More").await;
+    service.wait_for(1).await;
+    let off = json!({ "on": false });
+    done(place.home.alex.patch("/phones/notifications", off).await).await;
+    service.say(Says::Status(202));
+    service.stays_quiet(12).await;
+}
+
+/// Alex's could only be opened with the key that the app had before.
+#[tokio::test]
+async fn someone_who_used_a_phone_before_is_not_heard_there() {
+    let all = Notified::new().await;
+    let (place, service) = (&all.place, &all.service);
+    let riley = &place.home.riley;
+    // Here, Riley is the one from before.
+    let (before, old) = all.phone(riley).await;
+    old.always(&before, "ses_1", true).await;
+    service.say(Says::Status(503));
+    let session = all.begin("ses_1", "say: Done").await;
+    turn(place, &session, 0).await;
+    assert!(old.open(&service.wait_for(1).await[0]).is_some());
+
+    // This one is still being tried when Alex takes the phone.
+    let phone = Phone::added(&place.home.server, &place.home.alex).await;
+    old.taken_over(&phone).await;
+    service.heard();
+    service.say(Says::Status(202));
+    service.stays_quiet(12).await;
+    all.work(&session, "say: Again").await;
+    service.stays_quiet(3).await;
+    assert_eq!(before.status().await, StatusCode::OK);
+}
+
+/// Otherwise a test that forgets the stand-in could reach the real service.
+#[tokio::test]
+async fn a_build_for_tests_ends_before_it_sends_anything_real() {
+    let keeper = Keeper::start();
+    let socket = keeper.socket();
+    let mut place = Place::with_both("", &[], &[("SWARM_PHONES", &socket)]).await;
+    let session = place.start("say: Hello").await;
+    turn(&place, &session, 0).await;
+    let phone = Phone::added(&place.home.server, &place.home.riley).await;
+    let pair = Pair::with(&phone).await;
+    pair.always(&phone, &copied(&session), true).await;
+    place.prompt(&session, "say: Again").await;
+    let ended = timeout(Duration::from_secs(60), place.home.server.process.wait());
+    assert_eq!(ended.await.unwrap().unwrap().code(), Some(101));
+    let line = "about to send a real notification";
+    place.home.server.wait_for_line(line).await;
+}

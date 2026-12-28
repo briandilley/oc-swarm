@@ -26,7 +26,11 @@ use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
 
-use super::{App, Problem, request::Body, to_this_computer};
+use super::{
+    App, Problem,
+    request::{Administrator, Body},
+    to_this_computer,
+};
 use crate::{
     backup,
     devices::DeviceName,
@@ -35,7 +39,8 @@ use crate::{
     phones::{
         CODE_WORKS_FOR, Phones, Said, Shown, folder_of,
         keeper::NotOpened,
-        rules::{self, Answer, Refused},
+        notifications::Pairs,
+        rules::{self, Answer, Refused, Wish},
     },
     token::Token,
 };
@@ -48,6 +53,8 @@ const NAME: &str = "opencode:";
 /// Pictures in a prompt, which are a third longer in there. OpenCode itself takes no more either.
 const LONGEST_BODY: usize = 32 << 20;
 const LONGEST_LIST: usize = 32 << 20;
+/// By this, the app knows whether a computer has notifications. Our server has them itself.
+const NOTIFIES: &str = "opencode-notify-callback";
 const ARRIVES_IN: Duration = Duration::from_secs(60);
 /// How long that OpenCode may take to begin an answer, and for a list also to finish it.
 const ANSWERS_IN: Duration = Duration::from_secs(60);
@@ -60,6 +67,10 @@ pub fn router() -> Router<App> {
         .route("/phones", get(state))
         .route("/phones/code", get(shown).post(offer))
         .route("/phones/code/answer", post(answer))
+        .route(
+            "/phones/notifications",
+            get(shown_notifications).patch(turn_notifications),
+        )
 }
 
 fn phones(app: &App) -> Result<&Phones, Problem> {
@@ -113,6 +124,30 @@ async fn offer(
         name: name_at(&app.address.url),
         expires_in_seconds: CODE_WORKS_FOR.as_secs(),
     }))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Switch {
+    on: bool,
+}
+
+async fn shown_notifications(
+    State(app): State<App>,
+    Administrator(_): Administrator,
+) -> Result<Json<Switch>, Problem> {
+    phones(&app)?;
+    let on = app.notifications.are_on().await?;
+    Ok(Json(Switch { on }))
+}
+
+async fn turn_notifications(
+    State(app): State<App>,
+    Administrator(by): Administrator,
+    Body(wanted): Body<Switch>,
+) -> Result<StatusCode, Problem> {
+    phones(&app)?;
+    app.notifications.turn(wanted.on, &by).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn origin(url: &Url) -> String {
@@ -362,7 +397,7 @@ async fn pass_on(
     let body = body.ok().and_then(Result::ok).ok_or(Refusal::TOO_LARGE)?;
     let query = parts.uri.query().unwrap_or_default();
     let allowed = rules::check(&parts.method, path, query, &body.to_bytes());
-    let allowed = allowed.map_err(|refused| match refused {
+    let mut allowed = allowed.map_err(|refused| match refused {
         Refused::Route => Refusal::NOT_HERE,
         Refused::Part(part) => {
             tracing::debug!(method = %parts.method, path, part, "refused to a phone");
@@ -382,6 +417,10 @@ async fn pass_on(
         }))
         .into_response());
     }
+    if allowed.answer == Answer::Nothing {
+        let wish = allowed.wish.ok_or(Refusal::NOT_ALLOWED)?;
+        return fulfill(app, by, wish).await;
+    }
     let opened = phones.open(by.user_id).await;
     let opened = opened.map_err(|why| match why {
         NotOpened::Away => Refusal::AWAY,
@@ -395,6 +434,10 @@ async fn pass_on(
     if !allowed.folders.iter().all(|one| machines.contains(one)) {
         tracing::debug!(path, "refused a folder to a phone");
         return Err(Refusal::NOT_ALLOWED);
+    }
+    // Before the agent can be done with it.
+    if let Some(wish) = allowed.wish.take() {
+        fulfill(app, by, wish).await?;
     }
     let what = allowed.answer;
     let answer = open_code::send(opened, allowed, &parts.headers);
@@ -423,20 +466,53 @@ async fn pass_on(
         Answer::Sessions => {
             let all = body.get_mut("data").and_then(Value::as_array_mut);
             let all = all.ok_or_else(|| anyhow::anyhow!("sessions aren't a list"))?;
-            correct_times(phones, by, all.iter_mut().collect()).await?;
+            correct(app, phones, by, all.iter_mut().collect()).await?;
         }
         Answer::Session => {
             let one = body.get_mut("data");
             let one = one.ok_or_else(|| anyhow::anyhow!("a session isn't one"))?;
-            correct_times(phones, by, vec![one]).await?;
+            correct(app, phones, by, vec![one]).await?;
         }
-        Answer::AsItIs | Answer::Info => {}
+        Answer::Plugins => {
+            let all = body.get_mut("data").and_then(Value::as_array_mut);
+            let all = all.ok_or_else(|| anyhow::anyhow!("plugins aren't a list"))?;
+            if app.notifications.are_on().await? {
+                all.push(json!({
+                    "id": NOTIFIES, "source": { "type": "builtin" }, "features": { "rpc": true },
+                    "state": { "status": "active" },
+                }));
+            }
+        }
+        Answer::AsItIs | Answer::Info | Answer::Nothing => {}
     }
     Ok((status, Json(body)).into_response())
 }
 
-/// That OpenCode copied these sessions at some time, and would say that all of them are from then.
-async fn correct_times(
+/// Does what a phone wants about notifications.
+async fn fulfill(app: &App, by: &SignedIn, wish: Wish) -> Result<Response, Refusal> {
+    let all = &app.notifications;
+    match wish {
+        Wish::Pair(sent) => {
+            let wanted = serde_json::from_value(sent).map_err(|_| Refusal::NOT_ALLOWED)?;
+            match all.pair(by.id, &wanted).await? {
+                Pairs::Yes(key) => {
+                    return Ok(Json(json!({ "output": { "publicKey": key } })).into_response());
+                }
+                Pairs::Off => return Err(Refusal::NOT_HERE),
+                Pairs::No => return Err(Refusal::NOT_ALLOWED),
+            }
+        }
+        Wish::Prompt(session) => all.follow(by.id, &session, false).await?,
+        Wish::Always(session, true) => all.follow(by.id, &session, true).await?,
+        Wish::Always(session, false) => all.leave(by.id, &session).await?,
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// That OpenCode copied these sessions at some time, and would say that all of them are from then. It
+/// also doesn't know of which ones the phone always wants to hear.
+async fn correct(
+    app: &App,
     phones: &Phones,
     by: &SignedIn,
     mut sessions: Vec<&mut Value>,
@@ -445,10 +521,20 @@ async fn correct_times(
         |one: &Value| -> Option<Uuid> { one["metadata"]["swarm"]["remote"].as_str()?.parse().ok() };
     let ids: Vec<Uuid> = sessions.iter().filter_map(|one| remote(one)).collect();
     let used = phones.last_used(by.user_id, &ids).await?;
+    let followed = app.notifications.followed(by.id).await?;
     for session in &mut sessions {
         let at = remote(session).and_then(|id| used.get(&id));
         if let (Some(at), Some(updated)) = (at, session.pointer_mut("/time/updated")) {
             *updated = json!(at);
+        }
+        let id = session["id"].as_str().unwrap_or_default();
+        if followed.contains(id)
+            && let Some(session) = session.as_object_mut()
+        {
+            let notes = session.entry("metadata").or_insert_with(|| json!({}));
+            if let Some(notes) = notes.as_object_mut() {
+                notes.insert("notification".into(), json!({ "always": true }));
+            }
         }
     }
     Ok(())

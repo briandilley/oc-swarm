@@ -17,6 +17,8 @@ mod files;
 mod isolation;
 #[path = "sessions/models.rs"]
 mod models;
+#[path = "sessions/notifications.rs"]
+mod notifications;
 #[path = "sessions/oldest.rs"]
 mod oldest;
 #[path = "sessions/personal.rs"]

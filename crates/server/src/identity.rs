@@ -73,6 +73,8 @@ pub struct SignInSummary {
     pub device: Option<String>,
     /// Whether that is a phone with OpenCode Mobile.
     pub phone: bool,
+    /// Whether it gets notifications.
+    pub notified: bool,
     pub user_agent: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -731,8 +733,9 @@ impl Identity {
     /// Where the person is signed in, most recently used first.
     pub async fn sign_ins(&self, of: &SignedIn) -> sqlx::Result<Vec<SignInSummary>> {
         sqlx::query_as(
-            "SELECT id, device, phone, user_agent, created_at, last_used_at FROM current_sign_ins
-             WHERE user_id = $1
+            "SELECT id, device, phone, user_agent, created_at, last_used_at,
+                 EXISTS (SELECT 1 FROM phone_notifications WHERE sign_in_id = id) AS notified
+             FROM current_sign_ins WHERE user_id = $1
              ORDER BY last_used_at DESC, created_at DESC",
         )
         .bind(of.user_id)

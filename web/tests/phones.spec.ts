@@ -40,6 +40,9 @@ test("Alex adds a phone, and refuses one that isn't theirs", async ({ browser })
     await expect(page.getByRole("link", { name: "Add a phone" })).toHaveCount(0)
     await page.goto("/phones/add")
     await expect(button("Show a QR code")).toHaveCount(0)
+    await page.goto("/people")
+    await expect(page.getByRole("heading", { name: "Sign-in provider" })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Notifications on phones" })).toHaveCount(0)
 
     await swarm.restart({ SWARM_PHONES: "/nowhere/keeper.sock" })
     await page.goto("/sign-ins")
@@ -68,6 +71,7 @@ test("Alex adds a phone, and refuses one that isn't theirs", async ({ browser })
     await page.screenshot({ path: "test-results/phone-asks.png", fullPage: true })
     await button("Yes, it's mine").click()
     await expect(page.getByRole("status")).toContainText("Your phone is added")
+    await expect(page.getByRole("status")).toContainText("turn on Allow Notifications")
     expect(await phone).toMatchObject({ status: 200, token: expect.stringMatching(/^9999999999\./) })
 
     // The container isn't there, and the page says so once the phone needs it.
@@ -108,6 +112,16 @@ test("Alex adds a phone, and refuses one that isn't theirs", async ({ browser })
     await page.screenshot({ path: "test-results/phone-listed.png", fullPage: true })
     await button("Sign out Alex's phone").click()
     await expect(row).toHaveCount(0)
+
+    // Notifications are for everyone, or for nobody.
+    await page.goto("/people")
+    const notifications = page.getByRole("switch", { name: "Send notifications" })
+    await expect(notifications).toBeChecked()
+    await page.getByRole("region", { name: "Notifications on phones" }).screenshot({ path: "test-results/phone-notifications.png" })
+    await notifications.click({ force: true })
+    await expect(notifications).not.toBeChecked()
+    await page.reload()
+    await expect(notifications).not.toBeChecked()
 
     // On the phone itself, a button leads to the app, and there is nobody else to ask.
     const own = await browser.newContext({ ...devices["iPhone 15"], baseURL: swarm.url, storageState: await context.storageState() })

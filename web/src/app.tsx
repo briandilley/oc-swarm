@@ -128,7 +128,7 @@ export function App() {
             <Route path="/hosts/opencode" element={<Programs />} />
             <Route path="/hosts/:id" element={<HostPage />} />
             <Route path="/hosts/:host/machines/:id" element={<MachineSettingsPage />} />
-            <Route path="/people" element={<People />} />
+            <Route path="/people" element={<People status={status.data} />} />
             <Route path="/people/usage" element={<UsageOfEveryone />} />
             <Route path="/people/sign-in-provider" element={<SignInProviderPage />} />
             <Route path="/people/:id" element={<PersonPage />} />

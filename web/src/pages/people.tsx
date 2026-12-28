@@ -1,9 +1,9 @@
-import { Anchor, Badge, Button, Divider, Group, Select, Table, Text } from "@mantine/core"
+import { Anchor, Badge, Button, Divider, Group, Select, Switch, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
-import { client, type Group as PeopleGroup, type Person, request, type SignInProvider, useApi, useChange } from "../api"
+import { client, type Group as PeopleGroup, type Person, request, type SignInProvider, type Status, useApi, useChange } from "../api"
 import {
   confirm,
   Empty,
@@ -35,7 +35,7 @@ function PersonStatus({ person }: { person: Person }) {
   )
 }
 
-export function People() {
+export function People({ status }: { status: Status }) {
   const people = useApi<Person[]>("/people")
   const groups = useApi<PeopleGroup[]>("/groups")
   const provider = useApi<{ provider: SignInProvider | null }>("/sign-in-provider")
@@ -142,7 +142,36 @@ export function People() {
           }
         </Loaded>
       </Section>
+      {status.phones && <PhoneNotifications />}
     </Page>
+  )
+}
+
+function PhoneNotifications() {
+  const path = "/phones/notifications"
+  const shown = useApi<{ on: boolean }>(path)
+  const turn = useChange((on: boolean) => request("PATCH", path, { on }))
+  return (
+    <Section
+      title="Notifications on phones"
+      about="OpenCode Mobile can tell people when an agent asks something or is done, also while the app is closed."
+    >
+      <Loaded query={shown}>
+        {({ on }) => (
+          <Setting
+            title="Send notifications"
+            about="They go through a service of the app's maker, because only that reaches a closed app. It can't read them. It sees which phone gets one, when, and this server's internet address. Even if this is off, a phone that allows notifications tells that service that it exists, but not where the swarm is. The app then offers to install a plugin, which people can ignore."
+          >
+            <Switch
+              aria-label="Send notifications"
+              checked={on}
+              disabled={turn.isPending}
+              onChange={(event) => turn.mutate(event.currentTarget.checked)}
+            />
+          </Setting>
+        )}
+      </Loaded>
+    </Section>
   )
 }
 

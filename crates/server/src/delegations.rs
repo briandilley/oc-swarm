@@ -918,6 +918,7 @@ impl Delegations {
                 branch: task.branch,
             }),
             task: Some(id),
+            app_session: None,
         };
         match self.sessions.create(owner, &new).await? {
             // Something is gone since we looked, or the plan ended. The next look finds out.

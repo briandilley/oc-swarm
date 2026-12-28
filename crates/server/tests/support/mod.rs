@@ -13,6 +13,7 @@ pub mod keeper;
 pub mod left;
 pub mod link;
 pub mod models;
+pub mod notify;
 pub mod passkey;
 pub mod phone;
 pub mod programs;

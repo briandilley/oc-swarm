@@ -37,6 +37,8 @@ actions! {
     DeviceRefused "device.refused" "Refused a device"
     DeviceSignedOut "device.signed_out" "Signed out a device"
     PhoneAdded "phone.added" "Added a phone"
+    PhoneNotificationsOn "phone.notifications_on" "Turned on notifications on phones"
+    PhoneNotificationsOff "phone.notifications_off" "Turned off notifications on phones"
     SharingStarted "device.sharing_started" "Started sharing tools of a device"
     SharingStopped "device.sharing_stopped" "Stopped sharing tools of a device"
     HostAdded "host.added" "Added a host"
