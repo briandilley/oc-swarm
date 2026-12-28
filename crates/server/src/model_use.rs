@@ -117,7 +117,7 @@ pub enum Part {
 struct Answer {
     to: mpsc::Sender<Part>,
     protocol: Protocol,
-    /// Whether it began, and then whether it comes as a stream of events.
+    /// Whether it began, and then whether it comes as a stream.
     began: Option<bool>,
 }
 
@@ -131,26 +131,24 @@ impl Answer {
     }
 
     async fn start(&mut self, status: u16, kind: &str) -> Result<(), Left> {
-        self.began = Some(kind.starts_with("text/event-stream"));
+        let streams = ["text/event-stream", "application/x-ndjson"];
+        self.began = Some(streams.iter().any(|stream| kind.starts_with(stream)));
         let kind = kind.to_owned();
         self.send(Part::Start { status, kind }).await
     }
 
     /// Says why there is no answer, or no more of it.
     async fn refuse(&mut self, why: &Refusal) -> Result<(), Left> {
-        let body = why.body(self.protocol);
         match self.began {
             None => {
+                let body = why.body(self.protocol);
                 self.start(why.status, "application/json").await?;
                 self.send(Part::Text(body.to_string().into())).await
             }
             // Model servers say it like this too when something happens in the middle.
             Some(true) => {
-                let event = match self.protocol {
-                    Protocol::Messages => format!("\n\nevent: error\ndata: {body}\n\n"),
-                    _ => format!("\n\ndata: {body}\n\n"),
-                };
-                self.send(Part::Text(event.into())).await
+                let text = why.in_the_middle(self.protocol);
+                self.send(Part::Text(text.into())).await
             }
             Some(false) => self.send(Part::Broken).await,
         }
@@ -203,6 +201,7 @@ struct Chosen {
     model: String,
     #[sqlx(try_from = "String")]
     protocol: Protocol,
+    context: i32,
     of_server: i32,
     of_model: Option<i32>,
 }
@@ -217,7 +216,8 @@ impl Chosen {
     }
 }
 
-const CHOSEN: &str = "SELECT m.id, server_id, model, protocol, s.most_requests AS of_server,
+const CHOSEN: &str =
+    "SELECT m.id, server_id, model, protocol, context, s.most_requests AS of_server,
          m.most_requests AS of_model
      FROM shared_models m JOIN model_users u ON u.model_id = m.id
          JOIN model_servers s ON s.id = server_id
@@ -274,6 +274,7 @@ impl Models {
             let text = format!("This model needs requests to {}.", model.protocol.path());
             return Err(Refusal::new(400, text).into());
         }
+        checked.fits(protocol, model.context.unsigned_abs().into())?;
         let body = Text {
             text: checked.with_model(&body.text, &model.model),
             room: body.room,

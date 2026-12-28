@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
     browser::{Browser, add, done, invite, refused, set_up_with, sign_in_device},
-    models::{KEY, Kind, ModelServer, SETTING},
+    models::{KEY, Kind, MESSAGES_ANSWER, ModelServer, OLLAMA_ANSWER, RESPONSES_ANSWER, SETTING},
 };
 use tokio::time::{Instant, sleep, timeout};
 
@@ -46,7 +46,11 @@ struct Answer {
 
 impl Shared {
     async fn new(at_once: u32) -> Self {
-        let models = ModelServer::start(Kind::Vllm, true).await;
+        Self::of(Kind::Vllm, "org/real-coder", "chat-completions", at_once).await
+    }
+
+    async fn of(kind: Kind, model: &str, protocol: &str, at_once: u32) -> Self {
+        let models = ModelServer::start(kind, true).await;
         let (database, server, alex) = set_up_with(&[(SETTING, &models.at)]).await;
         let (person, riley) = invite(&server, &alex, "riley").await;
         let person = person.replace("/people/", "person-");
@@ -55,7 +59,7 @@ impl Shared {
         });
         let tower = add(&alex, "/model-servers", new).await;
         let new = json!({
-            "model": "org/real-coder", "name": "Coder", "protocol": "chat-completions",
+            "model": model, "name": "Coder", "protocol": protocol,
             "context": 65536, "longestAnswer": 8192, "tools": true, "pictures": true,
             "mostRequests": null, "everyone": false,
         });
@@ -162,7 +166,9 @@ impl Answer {
             "{text}"
         );
         let body: Value = serde_json::from_str(&text).unwrap();
-        body["error"]["message"].as_str().unwrap().to_owned()
+        // Ollama only has the text.
+        let text = body["error"]["message"].as_str();
+        text.or(body["error"].as_str()).unwrap().to_owned()
     }
 }
 
@@ -269,6 +275,89 @@ async fn requests_only_reach_what_was_shared() {
     let problem = shared.laptop.ask("answer").await.problem(400).await;
     assert!(problem.contains("/v1/messages"), "{problem}");
     assert!(shared.models.asked().is_empty(), "it heard something");
+}
+
+/// Whatever a program speaks passes unchanged, and problems come in the same form.
+#[tokio::test]
+async fn every_protocol_has_its_own_requests_and_errors() {
+    let shared = Shared::new(2).await;
+    let laptop = &shared.laptop;
+    let ask = async |path: &str, body: &Value| {
+        let response = laptop.send(path, body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rest = Vec::new();
+        Answer { response, rest }
+    };
+    for (protocol, path, list, whole) in [
+        ("messages", "/v1/messages", "messages", MESSAGES_ANSWER),
+        ("responses", "/v1/responses", "input", RESPONSES_ANSWER),
+    ] {
+        let change = json!({
+            "name": "Coder", "protocol": protocol, "context": 65536, "longestAnswer": 8192,
+            "tools": true, "pictures": true, "mostRequests": null,
+        });
+        done(shared.alex.patch(&shared.coder, change).await).await;
+        let request = |text: &str| {
+            let mut request = json!({ "model": "Coder", "stream": true });
+            request[list] = json!([{ "role": "user", "content": text }]);
+            request
+        };
+        let mut answer = ask(path, &request("answer")).await;
+        assert_eq!(answer.start().await, (200, "text/event-stream".into()));
+        assert_eq!(answer.rest().await, (whole.into(), false));
+        let mut expected = request("answer");
+        expected["model"] = "org/real-coder".into();
+        assert_eq!(shared.models.sent(), [expected.to_string()]);
+        assert_eq!(shared.models.asked(), [format!("POST {path}")]);
+
+        let mut wrong = request("answer");
+        wrong["mcp_servers"] = json!([]);
+        let problem = ask(path, &wrong).await.problem(400).await;
+        assert!(problem.contains("doesn't pass on mcp_servers"), "{problem}");
+        let mut cut = ask(path, &request("stop in the middle")).await;
+        assert_eq!(cut.start().await.0, 200);
+        let (text, _) = cut.rest().await;
+        let last = text.rsplit("event: error\ndata: ").next().unwrap();
+        let last: Value = serde_json::from_str(last).unwrap();
+        assert_eq!(last["type"], "error", "{text}");
+        let problem = last["message"].as_str();
+        let problem = problem.or(last["error"]["message"].as_str()).unwrap();
+        assert!(problem.contains("stopped in the middle"), "{text}");
+        shared.models.asked();
+        shared.models.sent();
+    }
+}
+
+#[tokio::test]
+async fn ollamas_own_requests_keep_the_context_that_was_published() {
+    let shared = Shared::of(Kind::Ollama, "qwen3:1.7b", "ollama", 2).await;
+    let request = |text: &str, context: u32| {
+        let mut request = request("Coder", text);
+        request["truncate"] = false.into();
+        request["options"] = json!({ "num_ctx": context });
+        request.to_string()
+    };
+    let ask = async |body: String| {
+        let response = shared.laptop.send("/api/chat", body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rest = Vec::new();
+        Answer { response, rest }
+    };
+    let problem = ask(request("answer", 4096)).await.problem(400).await;
+    assert!(problem.contains("need options.num_ctx 65536"), "{problem}");
+    assert!(shared.models.asked().is_empty(), "it would load again");
+
+    let mut answer = ask(request("answer", 65536)).await;
+    assert_eq!(answer.start().await, (200, "application/x-ndjson".into()));
+    assert_eq!(answer.rest().await, (OLLAMA_ANSWER.into(), false));
+    let expected = request("answer", 65536).replace("Coder", "qwen3:1.7b");
+    assert_eq!(shared.models.sent(), [expected]);
+    let mut cut = ask(request("stop in the middle", 65536)).await;
+    assert_eq!(cut.start().await.0, 200);
+    let (text, _) = cut.rest().await;
+    let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let problem = last["error"].as_str().unwrap();
+    assert!(problem.contains("stopped in the middle"), "{text}");
 }
 
 #[tokio::test]

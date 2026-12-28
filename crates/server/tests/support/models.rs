@@ -22,6 +22,15 @@ pub const KEY: &str = "model-SECRET-0123456789";
 /// What it answers when asked to "answer", in the parts in which vLLM sends it.
 pub const ANSWER: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n\
     data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+/// The same in the other protocols, as far as it matters here.
+pub const MESSAGES_ANSWER: &str = "event: content_block_delta\n\
+    data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n\
+    event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+pub const RESPONSES_ANSWER: &str = "event: response.output_text.delta\n\
+    data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n\
+    event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n";
+pub const OLLAMA_ANSWER: &str = "{\"message\":{\"content\":\"Hi\"},\"done\":false}\n\
+    {\"done\":true,\"done_reason\":\"stop\"}\n";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -123,7 +132,13 @@ async fn answer(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let answer = match (shared.kind, &*asked) {
-        (Kind::Vllm, "POST /v1/chat/completions") => return chat(&shared, &body),
+        (Kind::Vllm, "POST /v1/chat/completions") => return chat(&shared, ANSWER, &body),
+        (Kind::Vllm, "POST /v1/messages") => {
+            assert_eq!(headers["anthropic-version"], "2023-06-01");
+            return chat(&shared, MESSAGES_ANSWER, &body);
+        }
+        (Kind::Vllm, "POST /v1/responses") => return chat(&shared, RESPONSES_ANSWER, &body),
+        (Kind::Ollama, "POST /api/chat") => return chat(&shared, OLLAMA_ANSWER, &body),
         (Kind::Vllm, "GET /v1/models") => json!({ "object": "list", "data": [
             { "id": "small", "object": "model", "owned_by": "vllm", "max_model_len": 8192 },
         ]}),
@@ -162,19 +177,24 @@ async fn answer(
     (json, answer.to_string()).into_response()
 }
 
-/// Does what the last message says.
-fn chat(shared: &Shared, body: &[u8]) -> Response {
+/// Does what the last message says. Gives `whole` if that is to answer.
+fn chat(shared: &Shared, whole: &'static str, body: &[u8]) -> Response {
     let text = str::from_utf8(body).unwrap().to_owned();
     let request: Value = serde_json::from_str(&text).unwrap();
     shared.sent.lock().unwrap().push(text);
-    let messages = request["messages"].as_array().unwrap();
+    let messages = request.get("messages").or(request.get("input"));
+    let messages = messages.unwrap().as_array().unwrap();
     let wish = messages.last().unwrap()["content"].as_str().unwrap();
     let json = [(header::CONTENT_TYPE, "application/json")];
-    let events = [(header::CONTENT_TYPE, "text/event-stream")];
+    let stream = match shared.kind {
+        Kind::Ollama => "application/x-ndjson",
+        _ => "text/event-stream",
+    };
+    let events = [(header::CONTENT_TYPE, stream)];
     let hold = shared.running.upgrade();
     let word = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"word \"}}]}\n\n";
     match wish {
-        "answer" => (events, ANSWER).into_response(),
+        "answer" => (events, whole).into_response(),
         "go on" => {
             let words = stream::unfold((hold, word), async |(hold, word)| {
                 sleep(Duration::from_millis(50)).await;

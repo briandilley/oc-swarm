@@ -4,6 +4,10 @@
 //! because some model servers ignore case. Nothing here changes a request, except for the name of
 //! its model.
 
+mod messages;
+mod ollama;
+mod responses;
+
 use std::{borrow::Cow, fmt, ops::Range};
 
 use serde::{
@@ -50,14 +54,19 @@ impl Refusal {
         Self::new(400, "This request isn't in the form that this model needs.")
     }
 
-    /// As programs expect it that speak this protocol.
-    pub fn body(&self, protocol: Protocol) -> Value {
-        let kind = match self.status {
+    fn kind(&self, protocol: Protocol) -> &'static str {
+        match self.status {
             404 => "not_found_error",
             429 => "rate_limit_error",
             400..500 => "invalid_request_error",
+            _ if protocol == Protocol::Messages => "api_error",
             _ => "server_error",
-        };
+        }
+    }
+
+    /// As programs expect it that speak this protocol.
+    pub fn body(&self, protocol: Protocol) -> Value {
+        let kind = self.kind(protocol);
         match protocol {
             Protocol::ChatCompletions | Protocol::Responses => json!({ "error": {
                 "message": self.text, "type": kind, "param": self.part, "code": null,
@@ -66,6 +75,23 @@ impl Refusal {
                 "type": "error", "error": { "type": kind, "message": self.text },
             }),
             Protocol::Ollama => json!({ "error": self.text }),
+        }
+    }
+
+    /// The same in the middle of an answer that comes in parts. Begins with the end of a part,
+    /// because the last one may be incomplete.
+    pub fn in_the_middle(&self, protocol: Protocol) -> String {
+        let body = self.body(protocol);
+        match protocol {
+            Protocol::ChatCompletions => format!("\n\ndata: {body}\n\n"),
+            Protocol::Messages => format!("\n\nevent: error\ndata: {body}\n\n"),
+            Protocol::Responses => {
+                let body = json!({
+                    "type": "error", "code": self.kind(protocol), "message": self.text, "param": null,
+                });
+                format!("\n\nevent: error\ndata: {body}\n\n")
+            }
+            Protocol::Ollama => format!("\n{body}\n"),
         }
     }
 }
@@ -77,9 +103,40 @@ pub struct Checked {
     pub model: String,
     /// Where that is in the text.
     at: Range<usize>,
+    /// How many tokens of context it asks for. Only Ollama's own API can say that.
+    context: Option<u64>,
 }
 
 impl Checked {
+    /// `text` is the whole request that has these fields.
+    fn new(text: &str, request: &Fields) -> Result<Self, Refusal> {
+        let model = request.get("model").ok_or_else(Refusal::unreadable)?;
+        let name = string(model, "model")?;
+        // Both are in the same text.
+        let start = model.get().as_ptr() as usize - text.as_ptr() as usize;
+        Ok(Self {
+            model: name.into_owned(),
+            at: start..start + model.get().len(),
+            context: None,
+        })
+    }
+
+    /// Ollama loads a model again for another context, which everyone would wait for. Without one,
+    /// it takes its own.
+    pub fn fits(&self, protocol: Protocol, context: u64) -> Result<(), Refusal> {
+        if protocol != Protocol::Ollama || self.context == Some(context) {
+            return Ok(());
+        }
+        let text = format!(
+            "Requests to this model need {CONTEXT} {context}. With another number, the model would \
+             load again for everyone."
+        );
+        Err(Refusal {
+            part: Some(CONTEXT.into()),
+            ..Refusal::new(400, text)
+        })
+    }
+
     /// The same request for what the model server calls this model.
     pub fn with_model(&self, text: &str, model: &str) -> String {
         let model = Value::from(model).to_string();
@@ -91,8 +148,11 @@ impl Checked {
     }
 }
 
+const CONTEXT: &str = "options.num_ctx";
 const FETCHES: &str = "the model server would fetch it from its own network. Send the picture \
     itself as a data: address.";
+const NOT_INSIDE: &str = "the model server would get it from somewhere else. Send the file itself \
+    as base64.";
 const UNKNOWN: &str = "it isn't known to be harmless on every model server. Leave it out.";
 const TWICE: &str = "it is there more than once.";
 const FORM: &str = "it isn't in the form that this model needs.";
@@ -102,8 +162,9 @@ const TOOLS: &str = "only tools that your own program runs can be used.";
 pub fn check(protocol: Protocol, text: &str) -> Result<Checked, Refusal> {
     match protocol {
         Protocol::ChatCompletions => chat_completions(text),
-        // Nothing takes requests in these yet.
-        Protocol::Messages | Protocol::Responses | Protocol::Ollama => Err(Refusal::unreadable()),
+        Protocol::Messages => messages::check(text),
+        Protocol::Responses => responses::check(text),
+        Protocol::Ollama => ollama::check(text),
     }
 }
 
@@ -137,9 +198,13 @@ fn chat_completions(text: &str) -> Result<Checked, Refusal> {
         "reasoning_effort",
         "chat_template_kwargs",
         "prompt_cache_key",
+        "prompt_cache_options",
+        "prompt_cache_retention",
         "metadata",
+        "safety_identifier",
         "service_tier",
         "store",
+        "tool_stream",
         "user",
         "verbosity",
     ];
@@ -152,10 +217,12 @@ fn chat_completions(text: &str) -> Result<Checked, Refusal> {
         "thinking",
         "thinking_budget",
     ];
-    let request: &RawValue = serde_json::from_str(text).map_err(|_| Refusal::unreadable())?;
-    let request = fields(request, "", REQUEST)?;
-    let model = request.get("model").ok_or_else(Refusal::unreadable)?;
-    let name = string(model, "model")?;
+    // Whoever sent the request runs both kinds.
+    const TOOL: &Kinds = &[
+        ("function", &["type", "function", "cache_control"]),
+        ("custom", &["type", "custom", "cache_control"]),
+    ];
+    let request = request(text, REQUEST)?;
     if let Some(count) = request.get("n")
         && count.get() != "1"
     {
@@ -166,21 +233,12 @@ fn chat_completions(text: &str) -> Result<Checked, Refusal> {
     }
     if let Some(tools) = request.get("tools") {
         each(tools, "tools", |tool, at| {
-            let tool = fields(tool, at, &["type", "function", "cache_control"])?;
-            match tool.get("type").map(|kind| string(kind, at)).transpose()? {
-                Some(kind) if kind == "function" => Ok(()),
-                _ => Err(Refusal::part(at.into(), TOOLS)),
-            }
+            one_of(tool, at, TOOL, TOOLS).map(|_| ())
         })?;
     }
     let messages = request.get("messages").ok_or_else(Refusal::unreadable)?;
     each(messages, "messages", chat_message)?;
-    // Both are in the same text.
-    let start = model.get().as_ptr() as usize - text.as_ptr() as usize;
-    Ok(Checked {
-        model: name.into_owned(),
-        at: start..start + model.get().len(),
-    })
+    Checked::new(text, &request)
 }
 
 fn chat_message(message: &RawValue, at: &str) -> Result<(), Refusal> {
@@ -195,82 +253,73 @@ fn chat_message(message: &RawValue, at: &str) -> Result<(), Refusal> {
         "reasoning_content",
         "reasoning_text",
         "reasoning_details",
+        "reasoning_opaque",
     ];
     let message = fields(message, at, MESSAGE)?;
     let Some(content) = message.get("content") else {
         return Ok(());
     };
-    let at = format!("{at}.content");
-    if content.get().starts_with('"') {
-        return Ok(());
-    }
-    each(content, &at, chat_part)
+    text_or_each(content, &format!("{at}.content"), chat_part)
 }
 
-/// Model servers go by the names of the fields when `type` is missing or wrong, so both count.
 fn chat_part(part: &RawValue, at: &str) -> Result<(), Refusal> {
-    const PART: &[&str] = &[
-        "type",
-        "text",
-        "refusal",
-        "image_url",
-        "input_audio",
-        "cache_control",
+    const PART: &Kinds = &[
+        ("text", &["type", "text", "cache_control"]),
+        ("refusal", &["type", "refusal", "cache_control"]),
+        ("image_url", &["type", "image_url", "cache_control"]),
+        ("video_url", &["type", "video_url", "cache_control"]),
+        ("input_audio", &["type", "input_audio", "cache_control"]),
+        ("file", &["type", "file", "cache_control"]),
     ];
-    let part = fields(part, at, PART)?;
-    let kind = part.get("type").map(|kind| string(kind, at)).transpose()?;
-    let kind = kind.unwrap_or_default();
-    let only = |name: &str| {
-        let fits = |one: &str| ["type", "cache_control", name].contains(&one);
-        kind == name && part.0.iter().all(|(one, _)| fits(one))
+    let (kind, part) = one_of(part, at, PART, UNKNOWN)?;
+    let at = format!("{at}.{kind}");
+    let inner = |known: &'static [&'static str]| {
+        let inner = part.get(kind);
+        let inner = inner.ok_or_else(|| Refusal::part(at.clone(), FORM))?;
+        fields(inner, &at, known)
     };
-    if only("text") || only("refusal") {
-        return Ok(());
+    match kind {
+        "image_url" => embedded(inner(&["url", "detail"])?.get("url"), &at, "image/"),
+        "video_url" => embedded(inner(&["url"])?.get("url"), &at, "video/"),
+        "file" => {
+            let file = inner(&["filename", "file_data"])?;
+            embedded(file.get("file_data"), &at, "")
+        }
+        "input_audio" => base64(inner(&["data", "format"])?.get("data"), &at),
+        _ => Ok(()),
     }
-    if only("image_url") {
-        let at = format!("{at}.image_url");
-        let picture = part.get("image_url");
-        let picture = picture.ok_or_else(|| Refusal::part(at.clone(), FORM))?;
-        let picture = fields(picture, &at, &["url", "detail"])?;
-        let url = picture.get("url").map(|url| string(url, &at)).transpose()?;
-        return match url {
-            Some(url) if is_picture(&url) => Ok(()),
-            _ => Err(Refusal::part(at, FETCHES)),
-        };
-    }
-    if only("input_audio") {
-        let at = format!("{at}.input_audio");
-        let audio = part.get("input_audio");
-        let audio = audio.ok_or_else(|| Refusal::part(at.clone(), FORM))?;
-        let audio = fields(audio, &at, &["data", "format"])?;
-        let data = audio
-            .get("data")
-            .map(|data| string(data, &at))
-            .transpose()?;
-        return match data {
-            Some(data) if is_base64(&data) => Ok(()),
-            _ => Err(Refusal::part(at, FORM)),
-        };
-    }
-    Err(Refusal::part(at.into(), FORM))
 }
 
-/// Whether this address has the picture itself in it.
-fn is_picture(url: &str) -> bool {
-    let kind = url.strip_prefix("data:image/");
-    let parts = kind.and_then(|rest| rest.split_once(";base64,"));
-    parts.is_some_and(|(kind, data)| {
-        let is_plain = |one: u8| one.is_ascii_alphanumeric() || b"+-.".contains(&one);
-        kind.len() < 50 && kind.bytes().all(is_plain) && is_base64(data)
-    })
+/// An address that has to have the file itself in it, of a type that begins like this.
+fn embedded(address: Option<&RawValue>, at: &str, kind: &str) -> Result<(), Refusal> {
+    let address = address.map(|address| string(address, at)).transpose()?;
+    let parts = address.as_ref().and_then(|address| {
+        let rest = address.strip_prefix("data:")?;
+        rest.split_once(";base64,")
+    });
+    match parts {
+        Some((found, data)) if is_media_type(found, kind) && is_base64(data) => Ok(()),
+        _ => Err(Refusal::part(at.into(), FETCHES)),
+    }
 }
 
-/// Can't be an address or a path, because those have other characters or are far shorter than any
-/// file.
+/// A file without its type. Model servers only decode it, so it can't be an address or a path.
+fn base64(data: Option<&RawValue>, at: &str) -> Result<(), Refusal> {
+    let data = data.map(|data| string(data, at)).transpose()?;
+    match data {
+        Some(data) if is_base64(&data) => Ok(()),
+        _ => Err(Refusal::part(at.into(), FORM)),
+    }
+}
+
+fn is_media_type(text: &str, start: &str) -> bool {
+    let is_plain = |one: u8| one.is_ascii_alphanumeric() || b"+-./".contains(&one);
+    text.len() < 100 && text.starts_with(start) && text.bytes().all(is_plain)
+}
+
 fn is_base64(data: &str) -> bool {
-    let data = data.trim_end_matches('=');
     let is_part = |one: u8| one.is_ascii_alphanumeric() || b"+/\r\n".contains(&one);
-    !data.starts_with('/') && data.bytes().all(is_part)
+    data.trim_end_matches('=').bytes().all(is_part)
 }
 
 /// Decoded, but only copied if that changes it.
@@ -291,6 +340,35 @@ impl<'a> Fields<'a> {
         let found = self.0.iter().find(|(one, _)| *one == name)?.1;
         (found.get() != "null").then_some(found)
     }
+}
+
+/// The fields of a whole request.
+fn request<'a>(text: &'a str, known: &'static [&'static str]) -> Result<Fields<'a>, Refusal> {
+    let request: &RawValue = serde_json::from_str(text).map_err(|_| Refusal::unreadable())?;
+    fields(request, "", known)
+}
+
+/// What an object may have, for each `type`. It's empty for those without one.
+type Kinds = [(&'static str, &'static [&'static str])];
+
+/// Reads an object whose `type` says what it may have. Model servers that don't look at the type
+/// go by the names of the fields, so both have to fit.
+fn one_of<'a>(
+    object: &'a RawValue,
+    at: &str,
+    kinds: &Kinds,
+    otherwise: &str,
+) -> Result<(&'static str, Fields<'a>), Refusal> {
+    #[derive(Deserialize)]
+    struct Kind {
+        r#type: Option<String>,
+    }
+    let kind: Result<Kind, _> = serde_json::from_str(object.get());
+    let kind = kind.map_err(|_| Refusal::part(at.into(), FORM))?;
+    let kind = kind.r#type.unwrap_or_default();
+    let found = kinds.iter().find(|(one, _)| *one == kind);
+    let (kind, known) = found.ok_or_else(|| Refusal::part(at.into(), otherwise))?;
+    Ok((kind, fields(object, at, known)?))
 }
 
 /// Reads an object without decoding what is in it. So a large request never takes much more
@@ -363,6 +441,18 @@ impl<'de> Visitor<'de> for Known {
     }
 }
 
+/// The same for something that can also be a text, which is always harmless.
+fn text_or_each(
+    value: &RawValue,
+    at: &str,
+    check: impl Fn(&RawValue, &str) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    if value.get().starts_with('"') {
+        return Ok(());
+    }
+    each(value, at, check)
+}
+
 /// Checks the items of a list one after the other, up to the first that is refused.
 fn each(
     list: &RawValue,
@@ -432,7 +522,12 @@ mod tests {
         // As OpenCode sends them.
         let text = r#"{ "messages":[{"role":"system","content":"Be \u0062rief."},
             {"role":"user","content":[{"type":"text","text":"What is this?"},
-                {"type":"image_url","image_url":{"url":"data:image\/png;base64,iVBORw0KGgo="}}]},
+                {"type":"image_url","image_url":{"url":"data:image\/png;base64,iVBORw0KGgo="}},
+                {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/4AAQSkZJRg=="}},
+                {"type":"video_url","video_url":{"url":"data:video/mp4;base64,AAAAIGZ0eXA="}},
+                {"type":"input_audio","input_audio":{"data":"//uQxAAA","format":"mp3"}},
+                {"type":"file","file":{"filename":"a.pdf",
+                    "file_data":"data:application/pdf;base64,JVBERi0xLjQK"}}]},
             {"role":"assistant","content":null,"reasoning_content":"Hm","tool_calls":[
                 {"id":"1","type":"function","function":{"name":"shell","arguments":"{\"model\":1}"}}]},
             {"role":"tool","tool_call_id":"1","content":"http://192.168.1.1/"}],
@@ -465,7 +560,7 @@ mod tests {
             (r#""tools":[{"function":{}}]"#, "tools[0]"),
             (
                 r#""tools":[{"type":"mcp","server_url":"http://10.0.0.1"}]"#,
-                "tools[0].server_url",
+                "tools[0]",
             ),
             (r#""web_search_options":{}"#, "web_search_options"),
             (r#""mcp_servers":[]"#, "mcp_servers"),
@@ -519,7 +614,7 @@ mod tests {
             (r#"{"image_url":{"url":"http://a"}}"#, ""),
             (
                 r#"{"type":"text","text":"a","image_url":{"url":"http://a"}}"#,
-                "",
+                ".image_url",
             ),
             (
                 r#"{"type":"video_url","video_url":{"url":"http://a"}}"#,
@@ -529,13 +624,13 @@ mod tests {
                 r#"{"type":"text","audio_url":{"url":"http://a"}}"#,
                 ".audio_url",
             ),
-            (r#"{"type":"file","file":{"file_id":"1"}}"#, ".file"),
+            (r#"{"type":"file","file":{"file_id":"1"}}"#, ".file.file_id"),
             (
-                r#"{"type":"input_audio","input_audio":{"data":"http://a","format":"wav"}}"#,
-                ".input_audio",
+                r#"{"type":"file","file":{"file_data":"https://a"}}"#,
+                ".file",
             ),
             (
-                r#"{"type":"input_audio","input_audio":{"data":"/etc/passwd","format":"wav"}}"#,
+                r#"{"type":"input_audio","input_audio":{"data":"http://a","format":"wav"}}"#,
                 ".input_audio",
             ),
             (r#""http://a""#, ""),

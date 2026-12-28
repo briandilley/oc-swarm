@@ -8,7 +8,7 @@ use axum::{
     extract::{Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use futures_util::{StreamExt, stream};
 use hyper::body::Body as _;
@@ -33,14 +33,27 @@ const ARRIVES_IN: Duration = Duration::from_secs(5 * 60);
 const NOTHING_CAME: Duration = Duration::from_secs(30);
 
 pub fn device_router() -> Router<App> {
-    Router::new()
-        .route("/shared-models", get(models::usable))
-        .route("/shared-models/v1/chat/completions", post(chat_completions))
+    let router = Router::new().route("/shared-models", get(models::usable));
+    Protocol::ALL.into_iter().fold(router, |router, protocol| {
+        router.route(
+            &format!("/shared-models{}", protocol.path()),
+            asks(protocol),
+        )
+    })
 }
 
-async fn chat_completions(
-    State(models): State<Models>,
-    State(identity): State<Identity>,
+fn asks(protocol: Protocol) -> MethodRouter<App> {
+    post(
+        move |State(models), State(identity), by, headers, request| async move {
+            ask(protocol, models, identity, by, headers, request).await
+        },
+    )
+}
+
+async fn ask(
+    protocol: Protocol,
+    models: Models,
+    identity: Identity,
     by: SignedIn,
     headers: HeaderMap,
     request: Request,
@@ -48,7 +61,7 @@ async fn chat_completions(
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     let session = text(SESSION).filter(|session| session.len() <= LONGEST_SESSION);
     let request = model_use::Request {
-        protocol: Protocol::ChatCompletions,
+        protocol,
         session: session.map(Into::into),
         title: text(TITLE).is_some(),
         body: receive(&models, &by, request).await?,

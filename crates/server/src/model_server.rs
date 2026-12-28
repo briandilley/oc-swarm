@@ -42,6 +42,13 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    pub const ALL: [Self; 4] = [
+        Self::ChatCompletions,
+        Self::Messages,
+        Self::Responses,
+        Self::Ollama,
+    ];
+
     pub fn key(self) -> &'static str {
         match self {
             Self::ChatCompletions => "chat-completions",
@@ -72,13 +79,7 @@ impl TryFrom<String> for Protocol {
     type Error = String;
 
     fn try_from(key: String) -> Result<Self, String> {
-        let all = [
-            Self::ChatCompletions,
-            Self::Messages,
-            Self::Responses,
-            Self::Ollama,
-        ];
-        let found = all.into_iter().find(|protocol| protocol.key() == key);
+        let found = Self::ALL.into_iter().find(|protocol| protocol.key() == key);
         found.ok_or_else(|| format!("unknown protocol {key}"))
     }
 }
@@ -197,7 +198,11 @@ impl ModelServers {
             return Ok(None);
         };
         let request = client.post(at.path(protocol.path()));
-        let request = request.header(CONTENT_TYPE, "application/json").body(body);
+        let mut request = request.header(CONTENT_TYPE, "application/json").body(body);
+        if protocol == Protocol::Messages {
+            // Some gateways insist on it, and no newer one exists.
+            request = request.header("anthropic-version", "2023-06-01");
+        }
         Ok(marked(request, at).send().await.ok())
     }
 

@@ -170,6 +170,26 @@ round, each thing once: Ollama's archive (1.76 GB), `qwen3:1.7b` (1.36 GB), `Qwe
 - **`keep_alive`, and any `num_ctx` other than the published context.** The first could keep the graphics
   memory full, the second makes the model load again for everyone.
 
+### What OpenCode and Claude Code really send
+
+Both ran in a container without network, against a stand-in that asked for tools, a picture and a
+PDF, went on with the same session and shortened it. All 36 of their ordinary requests pass our
+checks: OpenCode 2.6.7 with all three protocols, and Claude Code 2.1.301 with Messages.
+
+- **Claude Code's web search is refused.** It asks the model server to run `web_search_20250305`, in a
+  request of its own. The rest of the session goes on.
+- Claude Code sends `context_management`, `output_config`, `thinking` and `metadata`, and has
+  messages with the role `system` in the middle. Whether a model server takes those depends on it. We
+  haven't tried that with vLLM or Ollama.
+- Claude Code didn't use `/v1/messages/count_tokens`, so there is no such path.
+- OpenCode sends pictures and PDFs inside the request in all three protocols, also in the results of
+  tools.
+- Pictures in JPEG begin with `/9j/` in base64, and some sound begins with `//`. So a slash at the
+  beginning doesn't mean a path.
+
+For Ollama's own API, a request needs `num_ctx` with the published context. Without it, Ollama would use
+its own default, and load the model again for that too.
+
 Only these paths are needed, each with `POST`: `/v1/chat/completions`, `/v1/messages`,
 `/v1/responses` and `/api/chat`. The lists use `GET /v1/models`, `GET /api/tags`, `POST /api/show`
 and `GET /props`, and only the server itself asks for them. Ollama and vLLM have paths on the same port that delete

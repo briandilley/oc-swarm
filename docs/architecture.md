@@ -449,9 +449,9 @@ An administrator, or someone they allow to, adds a self-hosted model server unde
 publishes some of its models for everyone, people or groups. The server keeps its address and key,
 and checks each address before it connects.
 
-A signed-in device can use those models with Chat Completions. `model_request.rs` reads each request
-and refuses what could do more than use the model, `turns.rs` decides who comes next, and
-`model_use.rs` passes the request and the answer on. The answer begins at once, with a line of JSON
+A signed-in device can use those models with the protocol that each one has: Chat Completions,
+Anthropic Messages, OpenAI Responses or Ollama's own. `model_request.rs` reads each request and
+refuses what could do more than use the model, `turns.rs` decides who comes next, and `model_use.rs` passes the request and the answer on. The answer begins at once, with a line of JSON
 whenever the place in line changes. It ends as soon as the person loses access. OpenCode, agents and
 sandboxes don't use this yet.
 
