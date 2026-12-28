@@ -7,6 +7,8 @@ mod accounts;
 mod inside;
 #[path = "isolation/leaks.rs"]
 mod leaks;
+#[path = "isolation/lies.rs"]
+mod lies;
 #[path = "isolation/plans.rs"]
 mod plans;
 #[path = "isolation/routes.rs"]
@@ -24,6 +26,7 @@ use uuid::Uuid;
 use super::{
     shared::Laptop,
     support::{
+        TestDatabase,
         browser::{add, invite, set_up_with, sign_in_device},
         commands::Running,
         github::{self as git_hub, GitHub},
@@ -526,15 +529,19 @@ async fn asks_by(place: &Place, by: &Browser, session: &str) -> Value {
 async fn told(answer: Response) -> (StatusCode, HeaderMap, String) {
     let (status, mut headers) = (answer.status(), answer.headers().clone());
     headers.remove("date");
-    let body = answer.text().await.unwrap();
-    let mut masked = body.clone();
-    for start in 0..body.len() {
-        let id = body.get(start..start + 36);
+    (status, headers, masked(&answer.text().await.unwrap()))
+}
+
+/// This text without IDs.
+fn masked(text: &str) -> String {
+    let mut masked = text.to_owned();
+    for start in 0..text.len() {
+        let id = text.get(start..start + 36);
         if let Some(id) = id.filter(|id| Uuid::parse_str(id).is_ok()) {
             masked = masked.replace(id, "<id>");
         }
     }
-    (status, headers, masked)
+    masked
 }
 
 /// The same for a request. One answers only once there is something new, and saying nothing for
@@ -668,23 +675,31 @@ async fn try_a_call(place: &Place, by: &Work, other: &mut Work) -> Vec<String> {
 
 /// Everything that the database keeps of someone, without what changes by itself.
 async fn kept(place: &Place, of: &Work) -> Vec<String> {
+    let ids = of.ids.values().chain([&of.owner]).map(String::as_str);
+    rows_with(&place.home.database, &ids.collect::<Vec<_>>()).await
+}
+
+/// The rows of all tables with any of these in them, without what changes by itself.
+async fn rows_with(database: &TestDatabase, ids: &[&str]) -> Vec<String> {
     let tables = "SELECT string_agg(tablename, ' ') FROM pg_tables WHERE schemaname = 'public'";
-    let database = &place.home.database;
-    let mut ids: Vec<_> = of.ids.values().map(|id| format!("'%{id}%'")).collect();
-    ids.push(format!("'%{}%'", of.owner));
-    let ids = ids.join(", ");
-    let mut all = Vec::new();
-    for table in database.text(tables).await.split(' ') {
-        let rows = format!(
-            "SELECT coalesce(string_agg(line, E'\\n' ORDER BY line), '') FROM (
-                 SELECT (to_jsonb(t) - ARRAY['last_used_at', 'last_seen_at'])::text AS line
-                 FROM \"{table}\" t) all_of_them
-             WHERE line LIKE ANY (ARRAY[{ids}])"
-        );
-        let rows = database.text(&rows).await;
-        all.extend(rows.lines().map(|row| format!("{table}: {row}")));
-    }
-    all
+    let tables = database.text(tables).await;
+    let rows: Vec<_> = (tables.split(' '))
+        .map(|table| {
+            format!(
+                "SELECT '{table}: ' || (to_jsonb(t) - ARRAY['last_used_at', 'last_seen_at'])::text
+                     AS line FROM \"{table}\" t"
+            )
+        })
+        .collect();
+    let ids: Vec<_> = ids.iter().map(|id| format!("'%{id}%'")).collect();
+    let rows = format!(
+        "SELECT coalesce(string_agg(line, E'\\n' ORDER BY line), '') FROM ({}) all_of_them
+         WHERE line LIKE ANY (ARRAY[{}])",
+        rows.join(" UNION ALL "),
+        ids.join(", ")
+    );
+    let rows = database.text(&rows).await;
+    rows.lines().map(str::to_owned).collect()
 }
 
 /// Uses everything of someone's that only the memory of the server and the sandbox have.
