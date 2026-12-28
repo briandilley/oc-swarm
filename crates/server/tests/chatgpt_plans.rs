@@ -945,11 +945,11 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
     let shown = riley
         .wait_within(PATIENCE, "/chatgpt-sign-outs", both)
         .await;
-    let shown = [0, 1].map(|one| [&shown[one]["id"], &shown[one]["name"]]);
-    assert_eq!(
-        shown,
-        [[&*told, "Told"], [&*lost, "From before the restore"]]
-    );
+    assert_eq!([&shown[0]["id"], &shown[0]["name"]], [&*told, "Told"]);
+    assert_eq!(shown[1]["id"], *lost);
+    // Both ended at the same time, so either can be the one with a number.
+    let name = shown[1]["name"].as_str().unwrap();
+    assert!(name.starts_with("From before the restore"), "{name}");
     place.names(riley, &["Kept", "Left"]).await;
     // Riley can still work with the daemon, which also keeps it running here.
     place.prompt(riley, &session, "wait, after all that").await;
