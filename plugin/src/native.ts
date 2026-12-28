@@ -11,7 +11,7 @@ import { createHash } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { load } from "./account.ts"
-import { allow } from "./allowed.ts"
+import { allow, takeBack } from "./allowed.ts"
 import { type Attached, AttachedFiles } from "./attached.ts"
 import { careful } from "./careful.ts"
 import { change, isAtLimit, isSameService, nameIn, partsOf, questionFor } from "./change-model.ts"
@@ -45,7 +45,7 @@ import {
 } from "./native-session.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
-import { answer, arrived, entries, entryOf, modelOf, models, Problem, type Session, session as sessionOf, stop } from "./server.ts"
+import { answer, arrived, entries, entryOf, modelOf, models, Problem, questions, type Session, session as sessionOf, stop } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
 
@@ -78,6 +78,8 @@ const LONGEST_STOP = 30_000
 const A_WHILE = 20_000
 /** How long the server may take to say why a turn was stopped, in milliseconds. */
 const A_MOMENT = 6_000
+/** Above a question that comes back. */
+const LOST_ANSWER = "Your answer didn't arrive, so the agent still waits."
 /** How often to look whether there are other models to choose from. */
 const SOMETIMES = 5 * 60_000
 /** How long to wait at most before asking a server again that didn't answer. */
@@ -1601,9 +1603,11 @@ async function answerIn(context: Context, local: string, remote: string, questio
   ]
   const read = { value: "read", label: "Read all of it", description: "You can allow it after that" }
   // Everything has to be on the screen before anyone can allow it, and OpenCode's terminal doesn't scroll here.
-  const whole = [all, ...question.similar].join("\n")
-  const isLong = !question.unknown && beginningOf(whole) !== whole
-  const fields = (isLong: boolean) => [
+  const tooLong = (all: string) => {
+    const whole = [all, ...question.similar].join("\n")
+    return !question.unknown && beginningOf(whole) !== whole
+  }
+  const fields = (all: string, isLong: boolean) => [
     {
       key: "answer",
       type: "string",
@@ -1620,14 +1624,16 @@ async function answerIn(context: Context, local: string, remote: string, questio
       when: [{ key: "answer", op: "eq", value: "refuse" }],
     },
   ]
+  let isLost = false
   try {
     for (;;) {
       const title = "The remote agent asks"
-      let given = await filledIn(context, local, title, fields(isLong), over)
+      const text = isLost ? `${LOST_ANSWER}\n\n${all}` : all
+      let given = await filledIn(context, local, title, fields(text, tooLong(text)), over)
       if (given?.answer === "read") {
         const about = { whole: { question: question.id, remote } }
         given = await whileRead(question.id, over, (over) =>
-          filledIn(context, local, title, fields(false), over, about),
+          filledIn(context, local, title, fields(text, false), over, about),
         )
         // They went back without an answer.
         if (!given && !over.aborted) continue
@@ -1636,10 +1642,38 @@ async function answerIn(context: Context, local: string, remote: string, questio
       const { answer: chosen = "refuse", reason = "" } = given as { answer?: Answer; reason?: string }
       // First, because the call may arrive before this hears that the answer did.
       if (question.shared && chosen !== "refuse") await allow(question.id)
-      return await ask((access) => answer(access, remote, question.id, chosen, reason))
+      if (await answered(remote, question.id, chosen, reason, over)) return
+      if (question.shared && chosen !== "refuse") await takeBack(question.id)
+      isLost = true
+      await sleep(BETWEEN)
     }
   } catch (error) {
     if (!over.aborted) console.error("swarm: question", error)
+  }
+}
+
+/**
+ * Sends an answer once, and returns whether it arrived. If the connection breaks, this finds that out, however long it
+ * takes. It never sends the answer again by itself, because the person may have changed their mind by then.
+ */
+async function answered(remote: string, question: string, chosen: Answer, reason: string, over: AbortSignal) {
+  try {
+    await ask((access) => answer(access, remote, question, chosen, reason))
+    return true
+  } catch (error) {
+    if (!(error instanceof Problem) || !error.passes) throw error
+  }
+  const pace = new Pace(new Link(() => {}), 0, LONGEST_REST)
+  for (;;) {
+    await pace.rest(false, over)
+    over.throwIfAborted()
+    try {
+      const waiting = await ask((access) => questions(access, over))
+      // The server doesn't list all of them if there are very many. If it arrived, the session itself ends this.
+      if (waiting.some(({ id, sessionId }) => sessionId === remote && id === question)) return false
+    } catch (error) {
+      if (!(error instanceof Problem) || !error.passes) throw error
+    }
   }
 }
 

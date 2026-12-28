@@ -2389,6 +2389,61 @@ test("OpenCode's list of models has a new one as soon as Alex opens it", async (
   }
 })
 
+test("an answer that got lost on its way is asked for again, and one that arrived counts once", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await session.send("$ echo first\n$ echo second\nAll of it")
+  const { id } = await session.form()
+  const remote = await session.remote()
+  const answers = async () =>
+    swarm.database(
+      `SELECT count(*) FROM session_entries WHERE session_id = '${remote}' AND entry->>'type' = 'settled' AND entry->>'answer' = 'once'`,
+    )
+
+  // It arrives, and only the server's reply is lost.
+  cable.loseAnswers()
+  await api("POST", `${session.at}/form/${id}/reply`, { answer: { answer: "once" } })
+  await until("the first answer", async () => (await answers()) === "1")
+  cable.change()
+
+  // The old connection only counts as dead after a while.
+  await until("the second question", async () =>
+    (await api("GET", `${session.at}/form`)).body.data[0]?.fields[0].description.includes("echo second"),
+  )
+
+  // It never arrives. Nothing answers later without Alex, who has to see that the agent still waits.
+  await terminal.shows(/echo second .*Allow once/)
+  // A key doesn't count before anyone can have read the question.
+  await sleep(1_500)
+  cable.silence()
+  await terminal.enter()
+  await terminal.hides("Allow once")
+  await sleep(2_000)
+  cable.change()
+  // An Enter for something else doesn't answer it, also if it comes back just then.
+  const typing = async () => {
+    await terminal.type(".")
+    await sleep(200)
+    assert.doesNotMatch(terminal.text(), /Allow once/)
+  }
+  const back = await until("the question again", async () => {
+    await typing()
+    return (await api("GET", `${session.at}/form`)).body.data[0]
+  })
+  assert.match(back.fields[0].description, /^Your answer didn't arrive, so the agent still waits\.\n\nThe agent wants .*echo second$/s)
+  for (let i = 0; i < 10; i++) await typing()
+  assert.equal(await answers(), "1")
+  assert.equal(await state(remote), "asking")
+  await terminal.shows(/Your answer didn't arrive, so the agent still waits\. .*echo second .*Allow once/)
+  await terminal.capture("native-lost-answer")
+  await sleep(1_500)
+  await terminal.enter()
+  // The old connection may still be silent, and then this comes as another answer.
+  await session.ends(/\[shell second\n\] \| All of it$/)
+  assert.equal(await answers(), "2")
+  await terminal.close()
+})
+
 test("the terminal says above the prompt what keeps a session from going on, and what helps", async () => {
   const session = await onMachine()
   await session.send("One")

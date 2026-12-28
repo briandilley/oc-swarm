@@ -27,17 +27,24 @@ async function lines(folder: string) {
   }
 }
 
-export const isAllowed = async (question: string, folder = usual) => (await lines(folder)).includes(question)
+/** What was said last counts. */
+export const isAllowed = async (question: string, folder = usual) =>
+  (await lines(folder)).findLast((line) => line === question || line === `!${question}`) === question
 
 /** Remembers it before the server hears of it. */
-export async function allow(question: string, folder = usual) {
+export const allow = (question: string, folder = usual) => note(question, "", folder)
+
+/** The yes never arrived, so the person is asked again. Until then, nobody else may use it. */
+export const takeBack = (question: string, folder = usual) => note(question, "!", folder)
+
+async function note(question: string, sign: "" | "!", folder: string) {
   if (!/^[\w-]{1,100}$/.test(question)) throw new Error("the server asked something without a proper ID")
   await prepare(folder)
   // Two programs can add something at once this way.
   const opened = await open(fileIn(folder), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
   let size: number
   try {
-    await opened.write(`${question}\n`)
+    await opened.write(`${sign}${question}\n`)
     size = (await opened.stat()).size
   } finally {
     await opened.close()

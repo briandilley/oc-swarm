@@ -10,7 +10,7 @@ import { test, type TestContext } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Account } from "../src/account.ts"
-import { allow, isAllowed } from "../src/allowed.ts"
+import { allow, isAllowed, takeBack } from "../src/allowed.ts"
 import { type Configured, keysIn, markOf, playwright, problemWith, secretsOf, type Web, without } from "../src/configured.ts"
 import { Link } from "../src/link.ts"
 import type { Tool } from "../src/mcp.ts"
@@ -552,7 +552,13 @@ test("what Alex allowed here is remembered for a while, and only Alex can change
   await Promise.all(all.map((one) => allow(one, folder)))
   for (const one of all) assert.equal(await isAllowed(one, folder), true)
   assert.equal(await isAllowed(all[0]!.slice(1), folder), false)
+  // The yes never arrived, so Alex is asked again.
+  await takeBack(all[2]!, folder)
+  assert.deepEqual([await isAllowed(all[2]!, folder), await isAllowed(all[3]!, folder)], [false, true])
+  await allow(all[2]!, folder)
+  assert.equal(await isAllowed(all[2]!, folder), true)
   await assert.rejects(allow("one\ntwo", folder))
+  await assert.rejects(takeBack("one\ntwo", folder))
   assert.equal((await stat(join(folder, "allowed"))).mode & 0o777, 0o600)
   await writeFile(join(folder, "allowed"), Array.from({ length: 5_000 }, (_, at) => `${at}-${all[0]}\n`).join(""))
   await allow(all[1]!, folder)
