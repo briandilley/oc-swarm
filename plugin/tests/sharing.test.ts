@@ -344,9 +344,17 @@ test("agents use what Alex signed in to, hear when that ends, and never see it",
   const told = await here.use("tell")
   assert.ok(!told.failed && told.text.includes("Bearer [secret]"), told.text)
 
+  // The device also answers what this one asked during the call. If that came after the end of the sign-in, it
+  // would renew it, and the next call would just work.
+  await until(() => there.requests.some(({ body }) => body.id === "q"))
+  const calls = there.asked("tools/call").length
+
   // It was renewed while this ran, and the old and the new one are both secret.
   login.expire()
   assert.match((await here.use("echo", {}, { session: "one" })).text, /device renewed it\. Nothing happened\. Try again/)
+  // The call that was refused is never sent again.
+  assert.equal(there.asked("tools/call").length, calls + 1)
+  assert.deepEqual(there.uses, ["tell"])
   assert.match((await here.use("echo", { text: login.secrets.join() })).text, /You said code-/)
   assert.match((await here.use("tell")).text, /Bearer \[secret\]/)
 
