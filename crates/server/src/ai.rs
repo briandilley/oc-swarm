@@ -109,8 +109,8 @@ impl AiConnections {
             return Ok(Added::Done);
         }
         for (known, name, saved) in theirs {
-            let saved = self.vault.decrypt(&saved, &belongs_to(known, by.user_id))?;
-            if saved.reveal() == key.reveal() {
+            let saved = self.open(known, by.user_id, &saved);
+            if saved.is_some_and(|saved| saved.reveal() == key.reveal()) {
                 return Ok(Added::Known(name));
             }
         }
@@ -190,8 +190,8 @@ impl AiConnections {
         Ok(Some(self.checker.models(service, key).await?))
     }
 
-    /// The keys of some of a person's connections. Only for that person's own agents, or
-    /// for the service itself.
+    /// The keys of some of a person's connections, without those that can't be read. Only for that
+    /// person's own agents, or for the service itself.
     pub async fn release(
         &self,
         owner: Uuid,
@@ -205,16 +205,33 @@ impl AiConnections {
         .bind(owner)
         .fetch_all(&self.pool)
         .await?;
-        let open = |(id, provider, address, key): (Uuid, String, Option<String>, Vec<u8>)| {
+        let mut released = Vec::new();
+        for (id, provider, address, key) in found {
             let service = Service::saved(provider, address)?;
-            let key = self.vault.decrypt(&key, &belongs_to(id, owner))?;
-            Ok((id, service, key))
-        };
-        found.into_iter().map(open).collect()
+            match self.open(id, owner, &key) {
+                Some(key) => released.push((id, service, key)),
+                None => tracing::error!(connection = %id, "can't read the key of an AI connection"),
+            }
+        }
+        Ok(released)
+    }
+
+    /// Whether the key of a connection is there, but damaged.
+    pub async fn is_unreadable(&self, owner: Uuid, id: Uuid) -> sqlx::Result<bool> {
+        let key: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT api_key FROM ai_connections
+             WHERE id = $1 AND owner_id = $2 AND api_key IS NOT NULL",
+        )
+        .bind(id)
+        .bind(owner)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(key.is_some_and(|key| self.open(id, owner, &key).is_none()))
     }
 
     /// The keys of all of a person's connections, to keep them out of their sessions. Also
-    /// those that ended, while an agent may still repeat them.
+    /// those that ended, while an agent may still repeat them. Nobody gets one that can't be read,
+    /// and it must not hold up everything else that its owner does.
     pub async fn keys(&self, owner: Uuid) -> anyhow::Result<Vec<Secret>> {
         let found: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
             "SELECT id, api_key FROM ai_connections WHERE owner_id = $1 AND api_key IS NOT NULL
@@ -223,8 +240,13 @@ impl AiConnections {
         .bind(owner)
         .fetch_all(&self.pool)
         .await?;
-        let open = |(id, key): (Uuid, Vec<u8>)| self.vault.decrypt(&key, &belongs_to(id, owner));
-        found.into_iter().map(open).collect()
+        let open = |(id, key): (Uuid, Vec<u8>)| self.open(id, owner, &key);
+        Ok(found.into_iter().filter_map(open).collect())
+    }
+
+    /// Nothing if the saved key is damaged. The server doesn't start with another encryption key.
+    fn open(&self, id: Uuid, owner: Uuid, key: &[u8]) -> Option<Secret> {
+        self.vault.decrypt(key, &belongs_to(id, owner)).ok()
     }
 }
 

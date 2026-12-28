@@ -53,6 +53,9 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(90);
 /// Why a prompt with files didn't start.
 const NO_FILES_YET: &str = "The host of this machine can't give files to agents yet. Ask its \
     administrator to update the worker there, or send your prompt without files.";
+const UNREADABLE_KEY: &str = "The server can't read the key of this AI connection any more, so the \
+    agent never read this. Disconnect it and add it again. Then choose it in this session, and send \
+    your prompt again.";
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// Comparing a large workspace takes time, and so does starting a daemon for it.
 const CHANGES_TIMEOUT: Duration = Duration::from_secs(90);
@@ -1112,6 +1115,12 @@ impl Inner {
                 |given: &Given| given.has(prompt.ai_connection_id, &prompt.model, prompt.uses_plan);
             if !sent.as_ref().is_some_and(has) {
                 later.insert(prompt.session_id);
+                continue;
+            }
+            let connection = prompt.ai_connection_id;
+            if self.ai.is_unreadable(agent.owner_id, connection).await? {
+                self.drop_prompt(&prompt.id, prompt.session_id, UNREADABLE_KEY, keys)
+                    .await?;
                 continue;
             }
             if let Some(problem) = self.files.problem(&prompt.id) {

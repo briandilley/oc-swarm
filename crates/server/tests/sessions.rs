@@ -2145,6 +2145,42 @@ async fn subagents_go_on_with_the_new_ai_connection() {
     assert_eq!(place.keys_since(asked), [format!("Bearer {NEW_KEY}")]);
 }
 
+#[tokio::test]
+async fn a_session_says_that_the_key_of_its_ai_connection_cant_be_read() {
+    let place = Place::new().await;
+    let session = place.start("say: One").await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    let second = place.connect("Second").await;
+    let damage = format!(
+        "UPDATE ai_connections SET api_key = '\\x00' WHERE id = '{}'",
+        place.connection
+    );
+    place.home.database.run(&damage).await;
+
+    place.prompt(&session, "say: Two").await;
+    let entries = until(&place, &session, after, |all| {
+        !of(all, "dropped").is_empty()
+    });
+    let entries = entries.await;
+    let problem = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(problem.contains("can't read the key"), "{problem}");
+    let after = last_number(&entries);
+
+    // It holds up nothing else, and its owner can do what the session says.
+    let mut other = place.new_session("say: Three");
+    other["aiConnectionId"] = second.clone().into();
+    let other = done(place.home.riley.post("/sessions", other).await).await;
+    let other = format!("/sessions/{}", other["id"].as_str().unwrap());
+    turn(&place, &other, 0).await;
+    place.disconnect(&place.connection).await;
+    let chosen = json!({ "aiConnectionId": second, "model": "test-model" });
+    let path = format!("{session}/ai-connection");
+    done(place.home.riley.post(&path, chosen).await).await;
+    place.prompt(&session, "say: Four").await;
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Four", "{entries:?}");
+}
+
 /// The daemon loses the connection of a session that does nothing for a while.
 #[tokio::test]
 async fn a_prompt_waits_until_its_agent_has_the_ai_connection_again() {
