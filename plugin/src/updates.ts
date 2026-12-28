@@ -8,7 +8,7 @@ import { load } from "./account.ts"
 import type { Conversation } from "./conversation.ts"
 import { Link, Pace } from "./link.ts"
 import { nameOf as nameOfPlan, waits } from "./planned.ts"
-import { cut, lastWords, marked, nameOf, reach, read, stateOf } from "./remote.ts"
+import { cut, lastWords, marked, nameOf, reach, read, stateOf, STOPPED } from "./remote.ts"
 import { type Plan, plan as planWith, type PlanTask, Problem, type Session } from "./server.ts"
 import { inLine, visible } from "./text.ts"
 
@@ -158,7 +158,8 @@ export class Updates {
     if (plan.endedAt) return this.finish(id, one, plan)
     const all = await Promise.all(plan.tasks.map((task) => this.stateOf(task)))
     const news = all.flatMap((now, position) => (this.isNew(id, one, position, now) ? [{ now, position }] : []))
-    // Whatever waits for the person says so where they are. The local agent couldn't do anything about it.
+    // Whatever waits for the person says so where they are, and the local agent couldn't do anything about it.
+    // Nobody has to hear what came of an agent that they just stopped themselves.
     const wakes = all.every(({ over }) => over) && news.some(({ now }) => now.over && !now.key.startsWith("stopped"))
     for (const [at, { now, position }] of news.entries()) {
       const isLast = at === news.length - 1
@@ -167,13 +168,16 @@ export class Updates {
     await this.forgetPassed(id, one, all)
   }
 
-  /** What the chat hears once a plan is over: what it hasn't heard yet of what was done, and why it ended. */
+  /** What the chat hears once a plan is over: what it hasn't heard yet of what was done or is missing, and why it ended. */
   private async finish(id: string, one: Followed, plan: Plan) {
     // They stop first.
     if (plan.tasks.some(({ session }) => session?.stopping && !session.offline)) return
     const all = plan.approvedAt ? await Promise.all(plan.tasks.map((task) => this.stateOf(task))) : []
+    // Whoever ended it knows that its agents stopped.
+    const byHand = plan.endedBecause === "owner" || plan.endedBecause === "agent"
+    const counts = ({ key }: Now) => key.startsWith("done") || (!byHand && key.startsWith("failed"))
     for (const [position, now] of all.entries())
-      if (now.key.startsWith("done") && one.told[position] !== now.key)
+      if (counts(now) && one.told[position] !== now.key)
         await this.tell(id, one, `${position}`, now.key, this.about(plan, position, now, false), false)
     const why = plan.endedBecause && ENDED[plan.endedBecause]
     // The local agent ended it itself otherwise.
@@ -274,7 +278,8 @@ async function whereSignedIn() {
 
 const intro = (plan: string) => `An update from the swarm on the plan ${plan}. The person didn't write this.`
 const ALL_DONE =
-  "No agent of this plan is at work any more. Tell the person in a few words what came of it. remote_read has more. " +
+  "No agent of this plan is at work any more. Tell the person in a few words what came of it, and what is " +
+  "missing if one of them couldn't finish. remote_read has more. " +
   "If nothing is left to do, end the plan with remote_plan_end."
 
 /** Why a plan ended, for the local agent and for the person. */
@@ -304,25 +309,45 @@ export function stateNow({ session, state, problem }: PlanTask, conversation?: C
   if (session.problem) return { key: "problem", over: false, passes: true, short: "can't work right now", text }
   if (session.state === "asking") return { key: "asks", over: false, passes: true, short: "needs your answer", text }
   if (session.state === "notCloned") return { key: "notCloned", over: true, short: "couldn't clone its repository", text }
+  if (session.state !== "idle" || !conversation) return AT_WORK
+  const { items, working } = conversation
+  const { stoppedBecause, stoppedNote } = session
+  const last = items.findLast(({ kind }) => kind !== "model" && kind !== "question")
+  // The server also gives a reason to stop when nothing was stopped, such as a limit that the last reply
+  // reached. That comes and goes, so only the conversation says whether the agent finished.
+  const isDone = !working && (last?.kind === "text" || last?.kind === "thinking" || last?.kind === "tool")
+  const isUnread = last?.kind === "prompt" && last.dropped === undefined
   // It may have gone on since the server said so.
-  if (session.state !== "idle" || !conversation || conversation.working) return AT_WORK
-  const prompt = conversation.items.findLast(({ kind }) => kind === "prompt")?.id ?? ""
-  const isStopped = Boolean(session.stoppedBecause || session.stoppedNote)
+  if (!isDone && (working || isUnread) && !stoppedBecause && !stoppedNote) return AT_WORK
+  const prompt = items.findLast(({ kind }) => kind === "prompt")?.id ?? ""
   const words = lastWords(conversation).trim()
   const more = personWrote(conversation)
     ? `\n${PERSON_WROTE}`
     : words && `\nIt wrote last:\n${cut(words, MOST_WORDS)}`
+  if (isDone) {
+    const doneText = stoppedBecause ? `It is done. ${visible(stoppedBecause)}` : text
+    return { key: `done:${prompt}`, over: true, short: "is done", text: `${doneText}${more}` }
+  }
+  const trouble = last?.kind === "ended" ? last.problem : undefined
+  // Someone stopped it, and knows that. Older servers don't say who.
+  if (stoppedNote || (!stoppedBecause && !trouble))
+    return { key: `stopped:${prompt}`, over: true, short: "stopped", text: `${STOPPED}${more}` }
   return {
-    key: `${isStopped ? "stopped" : "done"}:${prompt}`,
+    key: `failed:${prompt}`,
     over: true,
-    short: isStopped ? "stopped" : "is done",
-    text: `${text}${more}`,
+    // It may still say more, or go on.
+    ...(working && { passes: true }),
+    short: "couldn't finish",
+    text: `${stoppedBecause ? text : `It couldn't go on. ${visible(trouble ?? "")}`}${more}`,
   }
 }
 
 const PERSON_WROTE = "The person wrote to this agent themselves, so what it says isn't here. If you need it, remote_read asks them."
 
-/** Whether the person wrote to an agent of a plan. What they talk about there is theirs. */
+/**
+ * Whether the person wrote to an agent of a plan. What they talk about there is theirs. This needs the
+ * whole conversation. With only the end of it, as from `newest`, it would let some of that through.
+ */
 export const personWrote = ({ items }: Conversation) =>
   items
     .filter((item) => item.kind === "prompt" && item.from === undefined)

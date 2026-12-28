@@ -292,7 +292,27 @@ test("a chat hears what lasts, and nothing of what Alex talks about with an agen
   assert.ok(result.text.length < 1_200)
   // It went on since the server was asked.
   assert.equal(now(idle, says(brief, done, { type: "started" })).key, "")
-  assert.equal(now({ session: session({ state: "idle", stoppedNote: "You stopped this agent." }) }, says(brief)).key, "stopped:p1")
+
+  const limit = { session: session({ state: "idle", stoppedBecause: "Your plan has reached its limit." }) }
+  const noted = { session: session({ state: "idle", stoppedNote: "You stopped this agent." }) }
+  const cut: Entry = { type: "ended", number: 9, stopped: true }
+  const broke: Entry = { type: "ended", number: 9, problem: "The service is down." }
+  for (const [one, conversation, key, text] of [
+    // The limit came with its last reply. That goes again, and the agent is still done.
+    [limit, says(brief, done), "done:p1", /^It is done\. Your plan has reached its limit\./],
+    [limit, says(brief, { type: "started" }, done, cut), "failed:p1", /^It stopped\. Your plan has reached its limit\./],
+    [limit, says(brief, { type: "dropped", id: "p1", problem: "Too old" }), "failed:p1", /^It stopped\./],
+    [idle, says(brief, broke), "failed:p1", /^It couldn't go on\. The service is down\.$/],
+    [noted, says(brief, cut), "stopped:p1", /^It was stopped/],
+    // From before servers said who stopped it.
+    [idle, says(brief, cut), "stopped:p1", /^It was stopped/],
+    // It hasn't started on this yet.
+    [idle, says(brief), "", /^$/],
+  ] as [Partial<PlanTask>, Conversation, string, RegExp][]) {
+    const found = now(one, conversation)
+    assert.equal(found.key, key)
+    assert.match(found.text, text)
+  }
 
   const later = (text: string, message?: Message): Entry => ({ type: "prompt", id: "p2", text, ...(message && { message }) })
   for (const [entry, isPrivate] of [
@@ -304,6 +324,51 @@ test("a chat hears what lasts, and nothing of what Alex talks about with an agen
     assert.equal(key, "done:p2")
     assert.equal(text.includes("The person wrote to this agent themselves"), isPrivate)
     assert.equal(text.includes("It wrote last"), !isPrivate)
+  }
+})
+
+test("the local agent sums up once all are done, also if one couldn't finish, but not if Alex stopped it", async () => {
+  const { Updates } = await import("../src/updates.ts")
+  const { id: spare } = await alex("POST", "/ai-connections", {
+    name: "Spare",
+    provider: "compatible",
+    address: "https://model.test/v1",
+    key: "sk-spare",
+  })
+  swarm.database("UPDATE ai_connections SET address = 'http://model.test/v1' WHERE address IS NOT NULL")
+  const until = async (what: string, look: () => Promise<boolean>) => {
+    for (const end = Date.now() + 60_000; !(await look()); await sleep(200)) if (Date.now() > end) throw new Error(`never: ${what}`)
+  }
+  for (const [ends, wakes] of [
+    [(session: string) => alex("POST", `/sessions/${session}/stop`), false],
+    [() => alex("DELETE", `/ai-connections/${spare}`), true],
+  ] as [(session: string) => Promise<unknown>, boolean][]) {
+    const told: { text: string; description: string; resume: boolean }[] = []
+    // As much of OpenCode as this needs.
+    const context = {
+      location: { directory: home },
+      storage: { set: async () => {}, remove: async () => {} },
+      session: { get: async () => ({ location: { directory: home } }), synthetic: async (one: never) => void told.push(one) },
+    }
+    const updates = new Updates(context as never, new AbortController().signal, () => {})
+    const tasks = [task("Fix it", { connection: "Work" }), task("Test it", { connection: "Spare", prompt: "Half ... rest" })]
+    const { plan } = await use("remote_plan", { tasks })
+    await updates.follow(plan, "ses_alex")
+    await alex("POST", `/delegations/${plan}/approve`, { version: 1, hours: 1, messages: 5 })
+    const heard = (amount: number) => async () => (await updates.look(plan), told.length >= amount)
+    await until("the first one", heard(1))
+    assert.deepEqual(told.map(({ description, resume }) => [description, resume]), [["Fix it on Linux containers is done", false]])
+
+    const session = async () => ((await alex("GET", `/delegations/${plan}`)) as Plan).tasks[1]!.session!
+    await until("half a reply", async () => (await session()).state === "working")
+    await ends((await session()).id)
+    await until("the second one", heard(2))
+    await updates.look(plan)
+    assert.equal(told.length, 2)
+    const { text, description, resume } = told[1]!
+    assert.deepEqual([description, resume], [`Test it on Linux containers ${wakes ? "couldn't finish" : "stopped"}`, wakes])
+    assert.equal(/what is missing if one of them couldn't finish/.test(text), wakes, text)
+    await use("remote_plan_end", { plan })
   }
 })
 

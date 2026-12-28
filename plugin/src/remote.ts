@@ -198,7 +198,7 @@ export async function read(id: string, left: AbortSignal): Promise<Conversation>
   return conversation
 }
 
-const STOPPED =
+export const STOPPED =
   "It was stopped, and waits for a prompt. If the person stopped it, only they can continue it, by writing to it in its session."
 
 /** What a session does right now, in words for a local agent. */
