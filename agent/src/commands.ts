@@ -1,6 +1,7 @@
 // Commands that agents left in the background. OpenCode wakes an agent once one ends, but only if
 // this daemon and the sandbox still run then. So the server hears about all of them.
 
+import type { Plugin } from "@opencode/plugin/effect/plugin"
 import type { OpenCode, Session } from "@opencode/sdk/effect"
 import { DateTime, Effect, Exit, Stream } from "effect"
 import { randomUUID } from "node:crypto"
@@ -147,12 +148,11 @@ export class Background {
 
   /** Something that OpenCode said about a command, but that its agent hasn't read yet. */
   keep = (sessionID: Session.ID, id: string, notice: Notice) => {
-    const { state, exit, signal } = notice.metadata ?? {}
-    // OpenCode also says so if the sandbox went away under a command, before anyone heard of the stop.
-    if (state === "completed" && exit === undefined && signal === undefined)
-      return this.keepEnded(sessionID, id, notice.description ?? "", "cancelled")
     const kept = this.untold.get(sessionID) ?? new Map<string, Notice>()
-    this.untold.set(sessionID, kept.set(id, { ...notice, metadata: { ...notice.metadata, ...QUIET } }))
+    const { text, metadata } = isLost(notice.metadata)
+      ? { text: asCancelled(notice.text), metadata: { ...notice.metadata, state: "cancelled" } }
+      : notice
+    this.untold.set(sessionID, kept.set(id, { ...notice, text, metadata: { ...metadata, ...QUIET } }))
   }
 
   /**
@@ -227,6 +227,43 @@ export class Background {
       for (const id of told) believed.delete(String(id))
       return { believed, told }
     })
+}
+
+/**
+ * Whether OpenCode lost a command, such as one whose sandbox went away before anyone heard of the stop.
+ * It calls that completed as well, but without an exit code. The command doesn't go on: the helper ends
+ * each one whose connection closes.
+ */
+const isLost = ({ source, state, exit, signal }: Readonly<Record<string, unknown>> = {}) =>
+  source === "shell" && state === "completed" && exit === undefined && signal === undefined
+
+/** Keeps what the command printed until then. */
+const asCancelled = (text: string) =>
+  text
+    .replace(/^(<background-result kind="shell" id="[^"]*" state=)"completed"/, '$1"cancelled"')
+    .replace(/(\n\nCommand was killed[^\n]*)?\n<\/background-result>$/, `\n\n${WORDS.cancelled}\n</background-result>`)
+
+/** Corrects what already woke an agent, each time before a model reads it. */
+export const lostCommands: Plugin = {
+  id: "swarm-lost-commands",
+  effect: (context) =>
+    Effect.gen(function* () {
+      for (const kind of ["context", "compaction"] as const)
+        yield* context.session.hook(kind, (event) =>
+          Effect.sync(() => {
+            event.messages = event.messages.map((message) =>
+              message.role === "user" && isLost(message.metadata)
+                ? {
+                    ...message,
+                    content: message.content.map((part) =>
+                      part.type === "text" ? { ...part, text: asCancelled(part.text) } : part,
+                    ),
+                  }
+                : message,
+            )
+          }),
+        )
+    }),
 }
 
 /**

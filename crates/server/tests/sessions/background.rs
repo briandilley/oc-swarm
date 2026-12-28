@@ -248,6 +248,13 @@ async fn a_command_that_ends_with_its_sandbox_isnt_use() {
         .filter(|(_, one)| one["tools"].is_array())
         .collect();
     assert!(more.is_empty(), "{more:?}");
+
+    // The turn that this woke has OpenCode's notice already, which took the command for completed.
+    let after = latest_entry(&place).await;
+    let (count, _) = place.read(&session, after, CANCELLED).await;
+    let question = place.last_question();
+    assert_eq!(count, 1, "{question}");
+    assert!(!question.contains("state=\\\"completed"), "{question}");
 }
 
 #[tokio::test]

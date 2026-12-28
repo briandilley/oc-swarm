@@ -24,7 +24,7 @@ async function load(): Promise<typeof import("../src/commands")> {
   return import(outfile)
 }
 
-const { atMost, Background, stillRunning } = await load()
+const { atMost, Background, lostCommands, stillRunning } = await load()
 
 const wait = (milliseconds: number) => new Promise((done) => setTimeout(done, milliseconds))
 
@@ -77,6 +77,18 @@ test("a prompt that is interrupted meanwhile doesn't go on", async () => {
   assert.equal(wentOn, false)
 })
 
+/** What OpenCode says of a command that ended, where `state` is what it knows of the end. */
+const notice = (command: string, printed: string, state: object) => ({
+  text: `<background-result kind="shell" id="sh_1" state="completed" command="${command}">\n${printed}\n</background-result>`,
+  description: command,
+  metadata: { source: "shell", state: "completed", ...state },
+})
+const lost = notice("sleep 1", "Begun\n\nCommand was killed", { killed: true })
+const CORRECTED =
+  '<background-result kind="shell" id="sh_1" state="cancelled" command="sleep 1">\nBegun\n\nCommand cancelled\n</background-result>'
+// Prints the same by itself.
+const real = notice("cat log", "Begun\n\nCommand was killed", { exit: 0 })
+
 test("a command whose sandbox went away never counts as completed", async () => {
   const said: { text: string; metadata?: Record<string, unknown> }[] = []
   // Only what this asks of OpenCode. The conversation is empty.
@@ -88,19 +100,30 @@ test("a command whose sandbox went away never counts as completed", async () => 
     },
   }
   const background = new Background(opencode as never, (text) => text, () => {}, assert.fail)
-  const notice = (command: string, state: object) => ({
-    text: `<background-result state="completed" command="${command}">\nundefined\n</background-result>`,
-    description: command,
-    metadata: { source: "shell", state: "completed", ...state },
-  })
   const session = "ses_1" as never
-  background.keep(session, "sh_1", notice("sleep 1", {}))
-  background.keep(session, "sh_2", notice("exit 3", { exit: 3 }))
+  background.keep(session, "sh_1", lost)
+  background.keep(session, "sh_2", real)
   await Effect.runPromise(background.sayEnded(session))
-  const [gone, done] = said
-  assert.equal(said.length, 2)
-  assert.match(gone!.text, /state="cancelled" command="sleep 1">\nCommand cancelled\n/)
-  assert.equal(done!.text, notice("exit 3", {}).text)
+  assert.deepEqual(said.map(({ text }) => text), [CORRECTED, real.text])
+  assert.deepEqual(said.map(({ metadata }) => metadata?.state), ["cancelled", "completed"])
   // Neither wakes the agent.
   for (const { metadata } of said) assert.equal(metadata?.waits, true)
+})
+
+test("neither does one that woke the agent already", async () => {
+  type Event = { messages: { role: string; content: { type: string; text: string }[]; metadata?: object }[] }
+  const hooks = new Map<string, (event: Event) => Effect.Effect<void>>()
+  const hook = (kind: string, change: (event: Event) => Effect.Effect<void>) =>
+    Effect.sync(() => void hooks.set(kind, change))
+  await Effect.runPromise(lostCommands.effect({ session: { hook } } as never) as Effect.Effect<void>)
+  for (const kind of ["context", "compaction"]) {
+    const messages = [lost, real].map(({ text, metadata }) => ({
+      role: "user",
+      content: [{ type: "text", text }],
+      metadata,
+    }))
+    const event: Event = { messages }
+    await Effect.runPromise(hooks.get(kind)!(event))
+    assert.deepEqual(event.messages.map(({ content }) => content[0]?.text), [CORRECTED, real.text], kind)
+  }
 })

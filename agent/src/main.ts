@@ -14,6 +14,7 @@ import { onlyChosen, subagents } from "./chosen"
 import { addThread, deleteUnfinished, Folder } from "./claude-files"
 import { ClaudePlans } from "./claude-plans"
 import { Cleaning, type Said } from "./cleaning"
+import { lostCommands } from "./commands"
 import { type Connection, Connections } from "./connections"
 import { endBySignal } from "./ending"
 import { addResizer, Files } from "./files"
@@ -77,6 +78,7 @@ const opencode = OpenCode.create(
       claude.plugin,
       guidances.plugin,
       interrupted.plugin,
+      lostCommands,
       present,
       usage.plugin,
       refusals.plugin,
