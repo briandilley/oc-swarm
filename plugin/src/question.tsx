@@ -2,7 +2,7 @@ import { useKeyboard } from "@opentui/solid"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 
-import { type Answer, type Question, wanted } from "./conversation.ts"
+import { type Answer, type Question, REFUSING, wanted } from "./conversation.ts"
 import { Answered } from "./items.tsx"
 import { Composer, Keys, Readable, reasonOf, useClick, useTone } from "./parts.tsx"
 import type { OpenSession } from "./server.ts"
@@ -79,7 +79,7 @@ export function QuestionView(props: {
     }
   }
   const allow = (answer: "once" | "session") => {
-    if (answer === "session" && !props.question.similar.length) return
+    if (answer === "session" && !about().session) return
     if (!open() || sending()) return
     if (read()) return void send(answer, "")
     setProblem("Read it to the end first, then you can allow it.")
@@ -138,6 +138,11 @@ export function QuestionView(props: {
         <b>{about().title}</b>
       </text>
       <Readable seen={seen}>
+        <Show when={about().about}>
+          <text fg={context.theme.text.base} flexShrink={0} marginBottom={1}>
+            {about().about}
+          </text>
+        </Show>
         <box
           border={["left"]}
           borderColor={tone("warning")}
@@ -162,9 +167,9 @@ export function QuestionView(props: {
             )}
           </For>
         </box>
-        <Show when={props.question.similar.length}>
+        <Show when={about().session}>
           <box flexDirection="column" flexShrink={0} marginTop={1}>
-            <text fg={context.theme.text.muted}>For this session also allows anything like</text>
+            <text fg={context.theme.text.muted}>{about().session}</text>
             <For each={props.question.similar}>
               {(pattern) => (
                 <text fg={context.theme.text.base} paddingLeft={2} wrapMode="char">
@@ -201,7 +206,7 @@ export function QuestionView(props: {
         <Match when={refusing()}>
           <box flexDirection="column" flexShrink={0}>
             <text fg={context.theme.text.base}>Reason</text>
-            <text fg={context.theme.text.muted}>The agent reads it and tries something else. Without one, it stops.</text>
+            <text fg={context.theme.text.muted}>{REFUSING[props.question.shared ? "shared" : "own"]}</text>
             <Composer
               placeholder="Why not?"
               sending="Sending your answer…"
@@ -217,7 +222,7 @@ export function QuestionView(props: {
             <Choice bind="a" run={() => allow("once")}>
               Allow once
             </Choice>
-            <Show when={props.question.similar.length}>
+            <Show when={about().session}>
               <Choice bind="s" run={() => allow("session")}>
                 Allow for this session
               </Choice>

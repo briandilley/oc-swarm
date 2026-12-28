@@ -160,7 +160,8 @@ export class Swarm {
   }
 
   /** An AI service that does what the prompt says. Each line is a command, something for
-   * another agent to do, or a reply. Commands have ⏎ where they go on in another line. */
+   * another agent to do, a shared tool with its input, or a reply. Commands have ⏎ where they
+   * go on in another line. */
   private async startService() {
     this.service = createWebServer(async (request, response) => {
       if (request.url === "/claude") {
@@ -190,11 +191,14 @@ export class Swarm {
         response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }], usage })}\n\n`)
       }
       response.writeHead(200, { "content-type": "text/event-stream" })
-      if (tools && /^[$@] /.test(line)) {
+      const shared = /^(shared_\w+): (.*)$/.exec(line)
+      if (tools && (shared || /^[$@] /.test(line))) {
         const rest = line.slice(2)
-        const [name, input] = line.startsWith("$")
-          ? ["shell", { command: rest.replaceAll("⏎", "\n") }]
-          : ["subagent", { agent: "general", description: "Helps", prompt: rest }]
+        const [name, input] = shared
+          ? [shared[1], JSON.parse(shared[2]!)]
+          : line.startsWith("$")
+            ? ["shell", { command: rest.replaceAll("⏎", "\n") }]
+            : ["subagent", { agent: "general", description: "Helps", prompt: rest }]
         const call = { name, arguments: JSON.stringify(input) }
         send({ tool_calls: [{ index: 0, id: `call-${done}`, type: "function", function: call }] })
         send({}, "tool_calls")

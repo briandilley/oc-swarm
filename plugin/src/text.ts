@@ -21,6 +21,8 @@ export const plain = (text: string) => text.replace(/\r\n?/g, "\n").replace(COMM
 
 /** What an agent does or wants to do, and which files it changed. */
 const EXACT = new Set(["input", "similar", "path", "patch"])
+/** The tool that it asks to use, and where that is. */
+const ASKED = new Set(["name", "device", "server", "does"])
 
 /**
  * Makes everything in an answer safe to show, so that nothing later has to remember it.
@@ -31,14 +33,13 @@ export function safe(value: unknown, exact = false): unknown {
   if (typeof value === "string") return exact ? visible(value) : plain(value)
   if (Array.isArray(value)) return value.map((one) => safe(one, exact))
   if (value === null || typeof value !== "object") return value
-  // The tool that it asks to use.
   const asks = "type" in value && value.type === "asks"
   const parts = new Map<string, unknown>()
   for (const [name, part] of Object.entries(value)) {
     let shown = visible(name)
     // Two names can look the same now, and neither may hide the other.
     while (parts.has(shown)) shown += " (another)"
-    parts.set(shown, safe(part, exact || EXACT.has(name) || (asks && name === "name")))
+    parts.set(shown, safe(part, exact || EXACT.has(name) || (asks && ASKED.has(name))))
   }
   return Object.fromEntries(parts)
 }

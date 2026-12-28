@@ -277,6 +277,22 @@ export type OpenSession = Session & {
   waiting: { id: string; text: string; files: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
 }
+/** What a device shares with the agents of its person. */
+export type Shares = { id: string; name: string; away: boolean; servers: { name: string; tools: string[] }[] }
+/** What an agent did with a shared tool. */
+export type SharedCall = {
+  id: string
+  at: string
+  device: string
+  server: string
+  tool: string
+  /** Missing if nobody answered. */
+  answer: Answer | "before" | null
+  outcome: "asking" | "running" | "done" | "failed" | "refused" | "stopped" | "unknown"
+  sessionId: string | null
+  title: string | null
+}
+
 export type AuditEvent = {
   id: number
   at: string

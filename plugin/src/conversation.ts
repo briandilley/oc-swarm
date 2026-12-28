@@ -2,6 +2,7 @@
 // use this file too, so it only needs what every browser has.
 
 import { type Link, Pace } from "./link.ts"
+import { inLine } from "./text.ts"
 
 /** What the person decided about something the agent asked. */
 export type Answer = "once" | "session" | "refuse"
@@ -20,8 +21,8 @@ export type Entry = { number?: number } & (
   | { type: "result"; id: string; failed: boolean; text: string }
   /** The agent never read this prompt. Without a problem, because it stopped before. */
   | { type: "dropped"; id: string; problem?: string }
-  /** One of another kind than now needs more than allowing or refusing what it shows. */
-  | ({ type: "asks"; tool: string; kind?: string } & Asked)
+  /** One of a kind that isn't known here needs more than allowing or refusing what it shows. */
+  | ({ type: "asks"; tool: string; kind?: string } & Asked & Partial<Record<keyof Shared, unknown>>)
   /** Answered, or the agent doesn't wait for it any more. */
   | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
   /** All texts that are still being written, as far as they are. */
@@ -63,8 +64,18 @@ type Asked = {
   similar: string[]
   subagent: boolean
 }
+/** A tool that the person shares from a device of their own. */
+type Shared = {
+  device: string
+  /** The MCP server there, and what that calls the tool. */
+  server: string
+  does: string
+  /** Long parts of the input are only shown as far as they fit. */
+  shortened: boolean
+}
 export type Question = Asked & {
   kind: "question"
+  shared?: Shared
   /** The tool that waits, if it isn't a subagent's. */
   tool: string
   /** This version doesn't know what it means, so nobody can allow it here. */
@@ -83,6 +94,12 @@ export const ANSWERS: Record<Settled["answer"], string> = {
 
 /** What to say about an answer, also if a newer version gave it. */
 export const answerOf = ({ answer }: Settled) => (Object.hasOwn(ANSWERS, answer) ? ANSWERS[answer] : "This was answered")
+
+/** What a reason does. The agent goes on without a shared tool either way. */
+export const REFUSING = {
+  own: "The agent reads it and tries something else. Without one, it stops.",
+  shared: "The agent reads it, and goes on without this. You can leave it empty.",
+}
 
 /** Says when there may be more than the page shows, as in a session that the server sent. */
 export function missed(session: { offline: boolean; behind: boolean; endedBecause: string | null }) {
@@ -105,16 +122,29 @@ export const inputs = (input: Record<string, unknown>) =>
     typeof value === "string" ? value : JSON.stringify(value, null, 2),
   ])
 
-/** What an agent wants to do. The command and the inputs together are all of it. */
-export function wanted({ name, input, subagent, unknown }: Question) {
+/** What an agent wants to do. The command, the inputs and what it says about them are all of it. */
+export function wanted({ name, input, similar, subagent, unknown, shared }: Question) {
   const { command, ...rest } = input
   const runs = name === "shell" && typeof command === "string"
   const who = subagent ? "A subagent" : "The agent"
   if (unknown) return { title: `${who} asks something`, command: undefined, inputs: inputs(input) }
+  if (shared) {
+    const [device, server, does] = [shared.device, shared.server, shared.does].map(inLine)
+    return {
+      title: `${who} wants to use “${does}” on “${device}”`,
+      about:
+        `This is a tool of the MCP server “${server}”, which you share from there. It works outside the sandbox.` +
+        (shared.shortened ? " The input is shortened here. The tool gets all of it." : ""),
+      command: undefined,
+      inputs: inputs(input),
+      session: `For this session also allows every tool of “${server}” on “${device}”, with any input.`,
+    }
+  }
   return {
     title: `${who} wants to ${runs ? "run this" : `use “${name}”`}`,
     command: runs ? command : undefined,
     inputs: inputs(runs ? rest : input),
+    session: similar.length ? "For this session also allows anything like" : undefined,
   }
 }
 
@@ -177,7 +207,7 @@ const NEEDS: Record<Entry["type"], string[]> = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
-const isText = (value: unknown) => typeof value === "string"
+const isText = (value: unknown): value is string => typeof value === "string"
 
 function isEntry(line: unknown): line is Entry {
   if (!isRecord(line) || typeof line.type !== "string" || !Object.hasOwn(NEEDS, line.type)) return false
@@ -357,12 +387,17 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       }
       case "asks": {
-        const { type: _, kind, ...question } = entry
+        const { type: _, kind, device, server, does, shortened, ...question } = entry
         const { input, similar } = question
-        const known = kind === undefined && isRecord(input) && Array.isArray(similar) && similar.every(isText)
+        const complete = isRecord(input) && Array.isArray(similar) && similar.every(isText)
+        const shared =
+          kind === "shared" && isText(device) && isText(server) && isText(does)
+            ? { shared: { device, server, does, shortened: shortened !== false } }
+            : undefined
+        const known = complete && (kind === undefined || shared)
         items.push(
           known
-            ? { ...question, kind: "question" }
+            ? { ...question, ...shared, kind: "question" }
             : { ...question, input: isRecord(input) ? input : {}, similar: [], kind: "question", unknown: true },
         )
         changeTool(entry.tool, { asked: "waiting" })

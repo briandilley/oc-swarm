@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { beforeEach, type TestContext, test } from "node:test"
 import { setImmediate as soon } from "node:timers/promises"
 
-import { type Conversation, EMPTY, follow } from "../src/conversation.ts"
+import { type Conversation, EMPTY, follow, wanted } from "../src/conversation.ts"
 import { Link, Pace } from "../src/link.ts"
 import { sessions } from "../src/server.ts"
 import { Swarm } from "../src/swarm.ts"
@@ -233,6 +233,7 @@ test("pictures that the AI service refused aren't called shown, unless it wasn't
 
 test("what a newer server sends is left out, and nobody can allow what they can't see", async () => {
   const asks = { type: "asks", tool: "t", name: "shell", input: { command: "ls" }, similar: ["ls *"], subagent: false }
+  const where = { device: "Lap\ntop", server: "Browser", does: "open", shortened: true }
   const { all } = await followed([
     [
       null,
@@ -248,7 +249,9 @@ test("what a newer server sends is left out, and nobody can allow what they can'
       { ...asks, number: 6, id: "no input", input: null },
       { ...asks, number: 7, id: "strange input", input: "ls" },
       { ...asks, number: 8, id: "strange pattern", similar: [{ any: true }] },
-      { type: "settled", number: 9, id: "known", answer: "later" },
+      { ...asks, number: 10, id: "shared", kind: "shared", similar: [], ...where },
+      { ...asks, number: 11, id: "shared from somewhere", kind: "shared", ...where, device: null },
+      { type: "settled", number: 12, id: "known", answer: "later" },
     ],
   ])
   const questions = all.items.flatMap((item) => (item.kind === "question" ? [[item.id, item.unknown, item.similar]] : []))
@@ -258,6 +261,13 @@ test("what a newer server sends is left out, and nobody can allow what they can'
     ["no input", true, []],
     ["strange input", true, []],
     ["strange pattern", true, []],
+    ["shared", undefined, []],
+    ["shared from somewhere", true, []],
   ])
-  assert.equal(all.items.length, 5)
+  assert.equal(all.items.length, 7)
+  const shared = all.items.find((item) => item.kind === "question" && item.id === "shared")
+  assert.ok(shared?.kind === "question")
+  const { title, about } = wanted(shared)
+  assert.equal(title, "The agent wants to use “open” on “Lap⟨U+000A⟩top”")
+  assert.match(about!, /MCP server “Browser”.* outside the sandbox\. The input is shortened here/)
 })

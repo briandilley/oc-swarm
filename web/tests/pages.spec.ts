@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test"
@@ -930,6 +931,82 @@ test("Riley starts from a Git repository", async () => {
   await riley.setViewportSize({ width: 1280, height: 720 })
 })
 
+/** What OpenCode with our plugin sends. */
+async function device(path: string, body?: object, token = "") {
+  const response = await fetch(`${swarm.url}/api/device${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  const text = await response.text()
+  return { status: response.status, answer: text ? JSON.parse(text) : undefined }
+}
+
+test("Riley's agent uses a tool of their laptop", async () => {
+  const { answer: started } = await device("/start", { name: "Riley's laptop" })
+  const allowed = await riley.evaluate(async (code) => {
+    const headers = { "content-type": "application/json" }
+    const body = JSON.stringify({ code, approve: true })
+    return (await fetch("/api/device-requests/answer", { method: "POST", headers, body })).ok
+  }, started.code)
+  expect(allowed).toBe(true)
+  const { token } = (await device("/token", { secret: started.secret })).answer
+  const opened = randomUUID()
+  const tool = (name: string) => ({ name, description: "Does it", input: { type: "object", properties: {} } })
+  const servers = [{ id: randomUUID(), name: "playwright", tools: [tool("open"), tool("close")] }]
+  expect((await device("/sharing", { window: opened, servers }, token)).status).toBe(204)
+
+  await go(riley, "Sessions")
+  await riley.getByRole("link", { name: "Start session" }).click()
+  await riley.getByRole("textbox", { name: "Git repository" }).fill("")
+  const input = JSON.stringify({ url: "https://example.com", note: "x".repeat(2_500) })
+  await riley.getByRole("textbox", { name: "Prompt" }).fill(`shared_playwright_open: ${input}\nIt opened.`)
+  await press(riley, "Start")
+
+  // It says where that happens, and what else an answer allows.
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  const asked = talk.getByRole("region", { name: "The agent asks" })
+  await expect(asked).toContainText("The agent wants to use “open” on “Riley's laptop”", { timeout: 60_000 })
+  await expect(asked).toContainText("It works outside the sandbox. The input is shortened here.")
+  await expect(asked).toContainText("https://example.com")
+  await expect(asked).toContainText("also allows every tool of “playwright” on “Riley's laptop”, with any input")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/shared-question.png" })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/shared-question-phone.png", fullPage: true })
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await choose(asked, "Allow for this session")
+  let calls: { id: string }[] = []
+  while (!calls.length) calls = (await device("/sharing/next", { window: opened, running: [] }, token)).answer.calls
+  const result = { content: [{ type: "text", text: "Example Domain" }] }
+  expect((await device(`/sharing/results/${calls[0]!.id}`, result, token)).status).toBe(204)
+  await expect(talk.getByRole("article", { name: "Reply" })).toHaveText("It opened.", { timeout: 60_000 })
+  const { pathname } = new URL(riley.url())
+
+  // Riley can look it up. Alex can't, although they administrate the server.
+  await press(riley, "Account: riley")
+  await riley.getByRole("menuitem", { name: "Tools you share" }).click()
+  await heading(riley, "Tools you share")
+  await expect(riley.getByRole("region", { name: "Shared now" })).toContainText("playwright open, close")
+  await expect(riley.getByRole("row", { name: /open playwright on Riley's laptop .*For the session Done/ })).toBeVisible()
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/shared-tools.png", fullPage: true })
+  const before = alex.url()
+  await alex.goto("/shared-tools")
+  await expect(alex.getByText("None of your devices shares anything.")).toBeVisible()
+  await expect(alex.getByText("Your agents haven't used any of these tools.")).toBeVisible()
+  await alex.goto(before)
+
+  expect((await device("/sign-out", {}, token)).status).toBe(204)
+  await expect(riley.getByText("None of your devices shares anything.")).toBeVisible({ timeout: 10_000 })
+  await riley.goto(pathname)
+  await press(riley, "Delete")
+  await dialog(riley).getByRole("button", { name: "Delete" }).click()
+  await heading(riley, "Sessions")
+})
+
 test("Riley sets up a machine, works there and resets it", async () => {
   await go(riley, "Machines")
   await riley.getByRole("link", { name: "Linux containers" }).click()
@@ -1451,17 +1528,6 @@ test("Riley uses their own Claude plan", async () => {
   await alex.getByRole("link", { name: "Linux containers" }).click()
   await heading(alex, "Linux containers")
 })
-
-/** What OpenCode with our plugin sends. */
-async function device(path: string, body?: object, token = "") {
-  const response = await fetch(`${swarm.url}/api/device${path}`, {
-    method: body ? "POST" : "GET",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  })
-  const text = await response.text()
-  return { status: response.status, answer: text && JSON.parse(text) }
-}
 
 test("Riley connects a device", async () => {
   await press(riley, "Account: riley")

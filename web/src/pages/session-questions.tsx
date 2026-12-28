@@ -1,7 +1,7 @@
 import { Badge, Box, Button, Code, Group, Loader, Paper, Stack, Text, Textarea, Title } from "@mantine/core"
 import { useState } from "react"
 
-import { wanted } from "../../../plugin/src/conversation"
+import { REFUSING, wanted } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
 import { type Answer, request, type Session, useChange } from "../api"
 import type { Question } from "../conversation"
@@ -19,7 +19,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
       request("POST", `/sessions/${session.id}/questions/${encodeURIComponent(question.id)}`, answer),
     { quiet: true },
   )
-  const { title, command, inputs } = wanted(question)
+  const { title, about, command, inputs, session: everything } = wanted(question)
   return (
     <Paper
       withBorder
@@ -38,6 +38,11 @@ export function QuestionCard(props: { question: Question; session: Session; answ
             </Badge>
           )}
         </Group>
+        {about && (
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+            {about}
+          </Text>
+        )}
         <Box bg="var(--mantine-color-default-hover)" style={{ borderRadius: "var(--mantine-radius-default)" }}>
           {command !== undefined && <Output>{command}</Output>}
           <Inputs all={inputs} />
@@ -62,7 +67,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
           >
             <Textarea
               label="Reason"
-              description="The agent reads it and tries something else. Without one, it stops."
+              description={REFUSING[question.shared ? "shared" : "own"]}
               value={reason}
               onChange={(event) => setReason(event.currentTarget.value)}
               maxLength={LONGEST_REASON}
@@ -86,7 +91,7 @@ export function QuestionCard(props: { question: Question; session: Session; answ
               <Button size="xs" loading={answer.isPending} onClick={() => answer.mutate({ answer: "once" })}>
                 Allow once
               </Button>
-              {question.similar.length > 0 && (
+              {everything && (
                 <Button
                   size="xs"
                   variant="light"
@@ -106,9 +111,9 @@ export function QuestionCard(props: { question: Question; session: Session; answ
                 Refuse
               </Button>
             </Group>
-            {question.similar.length > 0 && (
+            {everything && (
               <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
-                For this session also allows anything like{" "}
+                {everything}{" "}
                 {question.similar.map((pattern) => (
                   <Code key={pattern} mr={4}>
                     {inLine(pattern)}

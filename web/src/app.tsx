@@ -9,6 +9,7 @@ import {
   IconKey,
   IconLogout,
   IconMessages,
+  IconPlugConnected,
   IconServer,
   IconStack2,
   IconUsers,
@@ -29,6 +30,7 @@ import { GroupPage, People, PersonPage } from "./pages/people"
 import { SandboxPage } from "./pages/sandbox"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
+import { SharedTools } from "./pages/shared"
 import { TerminalsPage } from "./pages/terminals"
 import { Usage, UsageOfEveryone } from "./pages/usage"
 
@@ -62,6 +64,7 @@ export function App() {
         <Route path="/usage" element={<Usage />} />
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/git" element={<GitConnections />} />
+        <Route path="/shared-tools" element={<SharedTools />} />
         <Route path="/sign-ins" element={<SignIns />} />
         <Route path="/device" element={<ConnectDevice />} />
         {user.administrator && (
@@ -136,6 +139,9 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
               </Menu.Item>
               <Menu.Item component={Link} to="/git" leftSection={<IconGitBranch size={16} />}>
                 Git connections
+              </Menu.Item>
+              <Menu.Item component={Link} to="/shared-tools" leftSection={<IconPlugConnected size={16} />}>
+                Tools you share
               </Menu.Item>
               <Menu.Item component={Link} to="/sign-ins" leftSection={<IconDevices size={16} />}>
                 Where you're signed in
