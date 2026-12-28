@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     io::{self, Read},
     path::PathBuf,
-    sync::{self, Arc, PoisonError},
+    sync::{self, Arc, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -28,7 +28,7 @@ use bollard::{
         ContainerArchiveInfoOptions, CreateContainerOptions, CreateImageOptions,
         DownloadFromContainerOptions, InspectContainerOptions, InspectImageOptions,
         ListContainersOptions, RemoveContainerOptions, StatsOptions, StopContainerOptions,
-        UploadToContainerOptions,
+        TopOptions, UploadToContainerOptions,
     },
 };
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
@@ -84,6 +84,8 @@ pub struct Docker {
     /// only in memory. If the worker itself ends in the middle of a save, only Docker finishing it
     /// before the next start keeps it from replacing a later change.
     naming: sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The containers that have this worker's helper, by Docker's own ID. Set once it is there.
+    filled: sync::Mutex<HashMap<String, Arc<OnceCell<()>>>>,
     network: Arc<network::Network>,
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
@@ -100,6 +102,7 @@ impl Docker {
             network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
             programs,
             naming: sync::Mutex::default(),
+            filled: sync::Mutex::default(),
             guard: Box::new(|| {}),
             stop_timeout: STOP_TIMEOUT,
         }
@@ -255,7 +258,53 @@ impl Docker {
         )))
     }
 
-    /// Puts the helper in a container, and in a new one also the folders of its user.
+    /// Puts the helper in a container that runs, unless this worker already did. That container may
+    /// be older than this worker, and its helper with it.
+    async fn fill_running(&self, container: &str) -> Result<(), Failure> {
+        let filled = self.filled(container);
+        let fill = async || {
+            self.wait_for_first_program(container).await?;
+            self.fill(container, None).await
+        };
+        filled.get_or_try_init(fill).await.copied()
+    }
+
+    /// Docker says that a container runs shortly before its first program does. That one is the
+    /// helper, so the container would end if its file went away just then.
+    async fn wait_for_first_program(&self, container: &str) -> Result<(), Failure> {
+        let api = self.api().await?;
+        let give_up = Instant::now() + LEFTOVER_TIMEOUT;
+        while Instant::now() < give_up {
+            let options = TopOptions {
+                ps_args: "-eo pid,args".into(),
+            };
+            let list = api.top_processes(container, Some(options));
+            // Docker asks the host's own `ps`, which may be missing.
+            let Ok(Ok(listed)) = timeout(ANSWER_TIMEOUT, list).await else {
+                break;
+            };
+            let mut words = listed.processes.iter().flatten().flatten();
+            if words.any(|word| word.contains(HELPER)) {
+                break;
+            }
+            sleep(LEFTOVER_PAUSE).await;
+        }
+        Ok(())
+    }
+
+    fn filled(&self, container: &str) -> Arc<OnceCell<()>> {
+        self.all_filled()
+            .entry(container.into())
+            .or_default()
+            .clone()
+    }
+
+    fn all_filled(&self) -> MutexGuard<'_, HashMap<String, Arc<OnceCell<()>>>> {
+        self.filled.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Puts the helper in a container that doesn't run, and in a new one also the folders of its
+    /// user.
     async fn fill(&self, container: &str, new_for: Option<u64>) -> Result<(), Failure> {
         let processor = processor(self.api().await?).await?;
         let [helper, search] = self.programs.read(processor)?;
@@ -450,6 +499,7 @@ impl Backend for Docker {
             }
         };
         self.fill(&created.id, Some(user)).await?;
+        let _ = self.filled(&created.id).set(());
         // Certainly new, because it was made just now and only starts after this.
         self.name_user(&created.id, true).await?;
         self.set_network(&created.id, sandbox.network).await?;
@@ -468,6 +518,10 @@ impl Backend for Docker {
             return Ok(());
         }
         self.name_user(&container, false).await?;
+        // Now, because nothing may replace its first program while that starts. Every time, so that
+        // a broken file, such as after a power cut, doesn't stay.
+        self.fill(&container, None).await?;
+        let _ = self.filled(&container).set(());
         self.set_network(&container, network).await?;
         let started = self.api().await?.start_container(&container, None).await;
         started.map(drop).map_err(explain)
@@ -536,6 +590,7 @@ impl Backend for Docker {
             ..Default::default()
         };
         let api = self.api().await?;
+        self.all_filled().remove(&container);
         let give_up = Instant::now() + LEFTOVER_TIMEOUT;
         loop {
             let removed = api.remove_container(&container, Some(options.clone()));
@@ -564,8 +619,7 @@ impl Backend for Docker {
         if normal {
             (self.guard)();
         }
-        // The sandbox may be older than this worker, and its helper with it.
-        self.fill(&container, None).await?;
+        self.fill_running(&container).await?;
         let variables = proxy_variables().into_iter().map(|(name, value)| {
             if normal {
                 // Without a value, Docker takes it away. Sandboxes made for the proxy have these.

@@ -296,6 +296,72 @@ async fn docker_keeps_the_names_of_an_image() {
     assert_eq!(test.inside(&sandbox.id, "whoami").await, "node");
 }
 
+/// Docker says that a container runs shortly before its first program does. That one is the helper,
+/// and nothing may take its file away just then. `connect_to` gets the worker that started it.
+async fn starts_survive_connections(
+    connect_to: impl AsyncFn(&TestDocker, &str) -> Option<Failure>,
+) {
+    let test = TestDocker::new();
+    let one = async || {
+        let sandbox = spec(IMAGE);
+        test.backend.create(&sandbox).await.unwrap();
+        for round in 0..15 {
+            let problem = connect_to(&test, &sandbox.id).await;
+            let name = format!("swarm-{}", sandbox.id);
+            let state = docker(&["inspect", "-f", "{{json .State}}", &name]).await;
+            assert!(
+                problem.is_none() && state.contains("\"Running\":true"),
+                "in round {round}: {problem:?} {state}"
+            );
+            test.backend.stop(&sandbox.id).await.unwrap();
+            test.backend.start(&sandbox.id, PROXY).await.unwrap();
+        }
+    };
+    tokio::join!(one(), one(), one(), one(), one(), one());
+}
+
+#[tokio::test]
+async fn docker_connects_right_after_a_start() {
+    starts_survive_connections(async |test, id| test.backend.connect(id).await.err()).await;
+}
+
+#[tokio::test]
+async fn a_new_worker_connects_right_after_the_last_one_started_a_sandbox() {
+    starts_survive_connections(async |test, id| {
+        let new = Docker::new(&test.host, helpers());
+        new.connect(id).await.err()
+    })
+    .await;
+}
+
+/// It is several megabytes, and nothing in a sandbox can change it.
+#[tokio::test]
+async fn docker_puts_the_helper_in_once_for_each_worker_and_start() {
+    let test = TestDocker::new();
+    let sandbox = spec(IMAGE);
+    test.backend.create(&sandbox).await.unwrap();
+    // Any of its files tells.
+    let is_old = async || {
+        let first = "head -c 3 /.swarm/rg";
+        test.inside(&sandbox.id, first).await == "old"
+    };
+    let make_old = || test.put(&sandbox.id, &[file(".swarm/rg", 0o755, "old")]);
+    make_old();
+    drop(test.backend.connect(&sandbox.id).await.unwrap());
+    assert!(is_old().await);
+
+    let new = Docker::new(&test.host, helpers());
+    drop(new.connect(&sandbox.id).await.unwrap());
+    assert!(!is_old().await);
+    make_old();
+    drop(new.connect(&sandbox.id).await.unwrap());
+    assert!(is_old().await);
+
+    new.stop(&sandbox.id).await.unwrap();
+    new.start(&sandbox.id, PROXY).await.unwrap();
+    assert!(!is_old().await);
+}
+
 #[tokio::test]
 async fn docker_names_the_user_in_older_sandboxes() {
     let test = TestDocker::new();

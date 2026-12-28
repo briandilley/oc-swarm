@@ -9,5 +9,8 @@ The worker checks who owns the sandbox and then only passes bytes along. Helpers
 next to untrusted code, so each has its own connection. A broken or hostile one can
 only harm requests to its own sandbox.
 
-The worker puts its own version of the helper in a sandbox when it connects, so
-sandboxes keep working after the worker is updated.
+The worker puts its own version of the helper in a sandbox before that starts, and once
+when it connects to one that a worker before it started. So sandboxes keep working after
+the worker is updated. The helper is also the first program in a container, and Docker says
+that a container runs shortly before that program does. If its file went away just then, the
+container would end, so the worker first waits until the program is there.
