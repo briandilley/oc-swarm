@@ -429,7 +429,9 @@ impl Check<'_> {
         // Docker says when it changes its settings, and nothing any more once it ends.
         let (mut watching, (started, mut seen)) = (JoinSet::new(), watch::channel(false));
         watching.spawn(watch(self.api.clone(), started));
-        let (first, second) = tokio::try_join!(self.start(), self.start())?;
+        // Both to the end, or one could still appear after the other failed.
+        let (first, second) = tokio::join!(self.start(), self.start());
+        let (first, second) = (first?, second?);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let gateway = first.gateway.clone();
