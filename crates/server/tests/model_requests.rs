@@ -8,9 +8,13 @@ use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
-    browser::{Browser, add, done, invite, refused, set_up_with, sign_in_device},
-    models::{KEY, Kind, MESSAGES_ANSWER, ModelServer, OLLAMA_ANSWER, RESPONSES_ANSWER, SETTING},
+    browser::{Browser, add, audit, done, invite, refused, set_up_with, sign_in_device},
+    models::{
+        ANSWER, KEY, Kind, MESSAGES_ANSWER, ModelServer, OLLAMA_ANSWER, RESPONSES_ANSWER, SETTING,
+    },
+    worker::{TestHost, running_host},
 };
+use tokio::process::Child;
 use tokio::time::{Instant, sleep, timeout};
 
 /// Quicker than any check that only happens now and then.
@@ -30,6 +34,15 @@ struct Shared {
     tower: String,
     coder: String,
     laptop: Device,
+    /// Missing if the server reaches the model server itself.
+    host: Option<Host>,
+}
+
+/// A real one, which is the only way to the model server.
+struct Host {
+    path: String,
+    files: TestHost,
+    worker: Child,
 }
 
 struct Device {
@@ -51,11 +64,37 @@ impl Shared {
 
     async fn of(kind: Kind, model: &str, protocol: &str, at_once: u32) -> Self {
         let models = ModelServer::start(kind, true).await;
-        let (database, server, alex) = set_up_with(&[(SETTING, &models.at)]).await;
+        let set_up = set_up_with(&[(SETTING, &models.at)]).await;
+        Self::on(set_up, models, None, (model, protocol, at_once)).await
+    }
+
+    async fn through_host(at_once: u32) -> Self {
+        let models = ModelServer::start(Kind::Vllm, true).await;
+        // The server itself may not connect there.
+        let set_up = set_up_with(&[]).await;
+        let (path, files, worker) = running_host(&set_up.1, &set_up.2, "Tower", &[]).await;
+        let address = json!({ "address": models.at });
+        done(set_up.2.post(&addresses(&path), address).await).await;
+        let host = Host {
+            path,
+            files,
+            worker,
+        };
+        let model = ("org/real-coder", "chat-completions", at_once);
+        Self::on(set_up, models, Some(host), model).await
+    }
+
+    async fn on(
+        (database, server, alex): (TestDatabase, Server, Browser),
+        models: ModelServer,
+        host: Option<Host>,
+        (model, protocol, at_once): (&str, &str, u32),
+    ) -> Self {
         let (person, riley) = invite(&server, &alex, "riley").await;
         let person = person.replace("/people/", "person-");
         let new = json!({
             "name": "Tower", "address": models.url(), "key": KEY, "mostRequests": at_once,
+            "hostId": host.as_ref().map(|host| host.path.replace("/hosts/", "")),
         });
         let tower = add(&alex, "/model-servers", new).await;
         let new = json!({
@@ -76,6 +115,7 @@ impl Shared {
             tower,
             coder,
             laptop,
+            host,
         }
     }
 
@@ -89,6 +129,10 @@ impl Shared {
         let waited = timeout(AT_ONCE, wait).await;
         assert!(waited.is_ok(), "{} are running", self.models.running());
     }
+}
+
+fn addresses(host: &str) -> String {
+    format!("{host}/model-addresses")
 }
 
 impl Device {
@@ -193,7 +237,7 @@ async fn riley_uses_a_model_without_learning_where_it_is() {
     for text in [text.to_owned(), text.replace("Coder", id)] {
         let mut answer = shared.laptop.ask_with(text.clone()).await;
         assert_eq!(answer.start().await, (200, "text/event-stream".into()));
-        assert_eq!(answer.rest().await, (support::models::ANSWER.into(), false));
+        assert_eq!(answer.rest().await, (ANSWER.into(), false));
         let sent = shared.models.sent().pop().unwrap();
         let expected = text.replace("Coder", "org/real-coder");
         assert_eq!(sent, expected.replace(id, "org/real-coder"));
@@ -362,7 +406,15 @@ async fn ollamas_own_requests_keep_the_context_that_was_published() {
 
 #[tokio::test]
 async fn problems_never_say_where_the_model_server_is() {
-    let shared = Shared::new(2).await;
+    problems_say_little(Shared::new(2).await).await;
+}
+
+#[tokio::test]
+async fn problems_never_say_what_a_host_reaches() {
+    problems_say_little(Shared::through_host(2).await).await;
+}
+
+async fn problems_say_little(shared: Shared) {
     let elsewhere = ModelServer::start(Kind::Other, false).await;
     let laptop = &shared.laptop;
     // OpenCode shortens a conversation when it reads this.
@@ -524,4 +576,63 @@ async fn an_answer_ends_when_its_person_is_removed() {
     let ends = async { (running.rest().await, waiting.rest().await) };
     timeout(AT_ONCE, ends).await.expect("they go on");
     shared.running(0).await;
+}
+
+#[tokio::test]
+async fn a_host_reaches_what_its_list_has() {
+    let mut shared = Shared::through_host(9).await;
+    let mut host = shared.host.take().unwrap();
+    let Shared { alex, riley, .. } = &shared;
+    let mut answer = shared.laptop.ask("answer").await;
+    assert_eq!(answer.start().await, (200, "text/event-stream".into()));
+    assert_eq!(answer.rest().await, (ANSWER.into(), false));
+    let found = format!("{}/found", shared.tower);
+    let list = alex.json(&found).await;
+    assert_eq!(list["models"][0]["model"], "small");
+    let list = addresses(&host.path);
+    let saved = alex.json(&list).await;
+    assert_eq!(saved[0]["models"], json!(["Coder"]));
+    let one = format!("{list}/{}", saved[0]["id"].as_str().unwrap());
+    let again = json!({ "address": shared.models.url() });
+    let twice = alex.post(&list, again.clone()).await;
+    let twice = refused(twice, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(twice.contains("already"), "{twice}");
+
+    // Being on the list counts at once, for answers that are running too.
+    let (device, answer) = goes_on(&shared).await;
+    done(alex.delete(&one).await).await;
+    ends(&shared, answer, "You can't use this shared model any more.").await;
+    let problem = device.ask("answer").await.problem(404).await;
+    assert!(problem.starts_with(NOT_THERE), "{problem}");
+    assert_eq!(riley.json("/shared-models").await, json!([]));
+    let problem = refused(alex.get(&found).await, StatusCode::CONFLICT).await;
+    assert!(
+        problem.contains("took this address off the list"),
+        "{problem}"
+    );
+    done(alex.post(&list, again).await).await;
+    let audit = audit(alex).await;
+    let changes: Vec<_> = audit.iter().filter(|one| one[2] == "Tower").collect();
+    let added = changes.iter().filter(|one| one[3] == shared.models.url());
+    assert_eq!(added.count(), 2, "{changes:?}");
+    let removed = format!("{}. Models: Coder", shared.models.url());
+    assert!(changes.iter().any(|one| one[3] == removed), "{changes:?}");
+
+    // Losing the host ends the answer, and nobody waits for one that is away.
+    let (device, answer) = goes_on(&shared).await;
+    host.worker.kill().await.unwrap();
+    ends(&shared, answer, "stopped in the middle").await;
+    alex.wait_until_online(&host.path, false).await;
+    let problem = device.ask("answer").await.problem(503).await;
+    assert!(problem.contains("doesn't answer"), "{problem}");
+    let problem = refused(alex.get(&found).await, StatusCode::CONFLICT).await;
+    assert!(problem.contains("Tower is offline"), "{problem}");
+    (host.worker, host.files.log) = host.files.run_logged();
+    alex.wait_until_online(&host.path, true).await;
+    let mut answer = device.ask("answer").await;
+    assert_eq!(answer.start().await.0, 200);
+
+    // Its model servers go along with it.
+    done(alex.delete(&host.path).await).await;
+    assert_eq!(alex.json("/model-servers").await, json!([]));
 }

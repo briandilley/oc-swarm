@@ -483,16 +483,6 @@ impl Models {
         answer.send(Part::Text(place.hide(&text).into())).await?;
         Ok(())
     }
-
-    async fn place_of(&self, server: Uuid) -> anyhow::Result<Option<At>> {
-        let row: Option<(String, Option<Vec<u8>>)> =
-            sqlx::query_as("SELECT address, api_key FROM model_servers WHERE id = $1")
-                .bind(server)
-                .fetch_optional(&self.pool)
-                .await?;
-        row.map(|(address, key)| self.open(server, &address, key))
-            .transpose()
-    }
 }
 
 /// As far as anyone should read it.

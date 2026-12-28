@@ -159,7 +159,9 @@ first.
    people removed. Look through "People"
    first, and remove whoever shouldn't be there or be an administrator any more. Then look under
    "Hosts" how the sandboxes of each machine connect, because one may have the
-   [normal network](#choose-how-sandboxes-connect) again although you took it away.
+   [normal network](#choose-how-sandboxes-connect) again although you took it away. Each host's page
+   also shows which [model servers it reaches](#share-models-that-run-on-a-host), and an address that
+   you removed is back too.
 5. Press "Open the server".
 
 Passkeys only work if the server still has the same name. Otherwise, people sign in with their
@@ -324,6 +326,20 @@ Everything in a sandbox runs as the user with the number 1000. If the image has 
 is called `agent`. Otherwise its name stays, but its home folder becomes `/home/agent`, which is
 also what `HOME` says. Programs that ask for the user's home, such as `ssh`, then no longer find
 what the image keeps in the old one, such as `.ssh`. Put that in `/home/agent` in your image.
+
+### Share models that run on a host
+
+Ollama and others often only listen on their own computer. If that is one of your hosts, you don't have
+to open a port. On the host's page, under "Model servers that this host reaches", add its address,
+such as `127.0.0.1:11434`. Then add the model server under "Shared models", and choose the host under
+"Reached from".
+
+Everyone who may add model servers can use the addresses in this list, but only to ask models and
+list them. Adding or removing one shows in the audit log. If you remove an address, nobody can use
+the models there any more.
+
+If a model server listens in your network, choose the swarm server there instead. That also works
+while your hosts are offline.
 
 ### Use virtual machines
 

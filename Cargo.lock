@@ -4183,6 +4183,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "httparse",
+ "hyper",
+ "hyper-util",
  "landlock",
  "libc",
  "nix",

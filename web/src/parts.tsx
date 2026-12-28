@@ -282,12 +282,17 @@ export const reveal = (options: { title: string; about: ReactNode; items: { labe
     ),
   })
 
+/** Without the slash at the end, which nobody types. */
+export const withoutSlash = (address: string) => address.replace(/\/$/, "")
+
 /** A small form with one text field, which shows the server's objection. */
 export function NameForm(props: {
   label: string
   button: string
   initial?: string
   description?: string
+  placeholder?: string
+  maxLength?: number
   save: (name: string) => Promise<unknown>
   children?: ReactNode
 }) {
@@ -311,6 +316,7 @@ export function NameForm(props: {
         <TextInput
           label={props.label}
           description={props.description}
+          placeholder={props.placeholder}
           value={name}
           error={error}
           onChange={(event) => {
@@ -318,7 +324,7 @@ export function NameForm(props: {
             setError(undefined)
           }}
           required
-          maxLength={60}
+          maxLength={props.maxLength ?? 60}
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}

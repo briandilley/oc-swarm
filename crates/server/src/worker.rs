@@ -107,7 +107,10 @@ async fn serve(
     } = tunnel;
     let (opener, requests) = streams::connect(
         io,
-        End::Near(HOST_REQUESTS, HOST_QUESTIONS + HOST_MODEL_REQUESTS),
+        End::Near(
+            HOST_REQUESTS + HOST_MODEL_REQUESTS,
+            HOST_QUESTIONS + HOST_MODEL_REQUESTS,
+        ),
         move |stream| answer(id, stream, git.clone(), models.clone()),
     );
     let (presence, mut changed) = hosts.connect(id, hello.protocol_version, opener);

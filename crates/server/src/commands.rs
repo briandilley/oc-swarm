@@ -5,8 +5,8 @@ use std::{collections::HashMap, io, time::Duration};
 use swarm_protocol::{
     streams::{self, CantOpen, Stream},
     v1::{
-        ClaudeSignIn, HelperReply, HelperRequest, OpenSandbox, Opened, Run, helper_reply,
-        helper_request,
+        ClaudeSignIn, HelperReply, HelperRequest, OpenModelServer, OpenSandbox, Opened, Run,
+        helper_reply, helper_request,
     },
 };
 use tokio::time::timeout;
@@ -164,12 +164,33 @@ impl Hosts {
             owner_id: owner.to_string(),
             agent: true,
             claude_sign_in: Some(asked),
-            port: false,
+            ..Default::default()
         };
         self.open_stream(host, open).await
     }
 
+    /// Opens a stream for one request to a model server that the host reaches. Otherwise says why
+    /// not, to whoever manages that.
+    pub async fn open_model_server(&self, host: Uuid, address: &str) -> Result<Stream, String> {
+        let busy = "Too many requests go through this host at once. Try again shortly.";
+        let open = OpenSandbox {
+            model_server: Some(OpenModelServer {
+                address: address.into(),
+            }),
+            ..Default::default()
+        };
+        let places = self.model_places(host).ok_or("This host is offline.")?;
+        let place = places.try_acquire_owned().map_err(|_| busy)?;
+        let mut stream = self.open_stream(host, open).await?;
+        stream.hold(place);
+        Ok(stream)
+    }
+
     async fn open_stream(&self, host: Uuid, open: OpenSandbox) -> Result<Stream, String> {
+        let silent = match open.model_server {
+            Some(_) => "The host isn't answering.",
+            None => SILENT,
+        };
         let opener = self.opener(host).ok_or("This machine is offline.")?;
         let mut stream = opener.open().await.map_err(|problem| match problem {
             CantOpen::Busy => "This machine is doing too much. Try again.",
@@ -184,7 +205,7 @@ impl Hosts {
             Ok(Ok(problem)) if problem.is_empty() => Ok(stream),
             Ok(Ok(problem)) => Err(problem),
             Ok(Err(_)) => Err(LOST_HOST.into()),
-            Err(_) => Err(SILENT.into()),
+            Err(_) => Err(silent.into()),
         }
     }
 

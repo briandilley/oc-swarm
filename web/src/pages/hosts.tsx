@@ -22,6 +22,7 @@ import {
   client,
   type Group as PeopleGroup,
   type Host,
+  type HostAddress,
   type HostDetails as HostWithDetails,
   type HostWithMachines,
   type Status,
@@ -53,6 +54,7 @@ import {
   Section,
   Setting,
   When,
+  withoutSlash,
 } from "../parts"
 import { WhoCanUse } from "./access"
 import { AgentDaemons, Capacity, People } from "./limits"
@@ -301,9 +303,84 @@ function Unowned({ host }: { host: HostWithDetails }) {
   )
 }
 
+/** Whatever only listens on this computer stays closed until an administrator adds it here. */
+function ModelAddresses({ host, all }: { host: Host; all: HostAddress[] }) {
+  const path = `/hosts/${host.id}/model-addresses`
+  const remove = useChange((id: string) => request("DELETE", `${path}/${id}`))
+  return (
+    <Section
+      title="Model servers that this host reaches"
+      about="Only these addresses can be used from this host. Everyone who may add model servers can share models from them."
+      action={
+        <Button
+          size="xs"
+          variant="default"
+          onClick={() =>
+            openForm(
+              "Add an address",
+              <NameForm
+                label="Address"
+                description="With its port, as this host reaches it. It can be on the host itself, also if it only listens there, or in the host's network."
+                placeholder="127.0.0.1:11434"
+                maxLength={300}
+                button="Add address"
+                save={(address) => saveDialog(request("POST", path, { address }))}
+              >
+                <Text size="sm">
+                  Everyone who may add model servers can then use what answers there, but only to ask models and list them.
+                </Text>
+              </NameForm>,
+            )
+          }
+        >
+          Add address
+        </Button>
+      }
+    >
+      {host.reachesModels === false && (
+        <Alert color="yellow" mb="sm">
+          This host needs an update first. Its worker is too old for model servers.
+        </Alert>
+      )}
+      {all.length === 0 ? (
+        <Empty>None. The host sends no requests to models.</Empty>
+      ) : (
+        <List head={["Address", "Published models", ""]}>
+          {all.map(({ id, address, models }) => (
+            <Table.Tr key={id}>
+              <Table.Td style={{ overflowWrap: "anywhere" }}>{withoutSlash(address)}</Table.Td>
+              <Table.Td style={{ overflowWrap: "anywhere" }}>{models.join(", ") || "None"}</Table.Td>
+              <Table.Td ta="right">
+                <Button
+                  size="xs"
+                  variant="default"
+                  aria-label={`Remove ${withoutSlash(address)}`}
+                  onClick={() =>
+                    confirm({
+                      title: `Remove ${withoutSlash(address)}?`,
+                      text: models.length
+                        ? `Nobody can use ${models.join(", ")} any more, and answers from there stop now. The settings stay, so it all works again if you add the address again.`
+                        : "No published model uses it.",
+                      action: "Remove",
+                      run: () => remove.mutate(id),
+                    })
+                  }
+                >
+                  Remove
+                </Button>
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </List>
+      )}
+    </Section>
+  )
+}
+
 function HostDetails({ host }: { host: HostWithDetails }) {
   const path = `/hosts/${host.id}`
   const navigate = useNavigate()
+  const reached = useApi<HostAddress[]>(`${path}/model-addresses`)
   const change = useChange((body: { draining: boolean }) => request("PATCH", path, body))
   const revoke = useChange(() => request("POST", `${path}/revoke`))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate("/hosts") })
@@ -399,6 +476,8 @@ function HostDetails({ host }: { host: HostWithDetails }) {
         )}
       </Section>
 
+      <Loaded query={reached}>{(all) => <ModelAddresses host={host} all={all} />}</Loaded>
+
       {host.unowned.count > 0 && <Unowned host={host} />}
 
       <Section title="Settings">
@@ -483,9 +562,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
             onClick={() =>
               confirm({
                 title: `Remove ${host.name}?`,
-                text: host.machines.length
-                  ? `This also removes ${host.machines.map((machine) => machine.name).join(", ")} and all sandboxes there.`
-                  : "You can add it again later with a new code.",
+                text: aboutRemoving(host, reached.data ?? []),
                 action: "Remove",
                 run: remove.mutate,
               })
@@ -497,6 +574,16 @@ function HostDetails({ host }: { host: HostWithDetails }) {
       </Section>
     </Page>
   )
+}
+
+function aboutRemoving({ machines }: HostWithDetails, reached: HostAddress[]) {
+  const names = machines.map(({ name }) => name).join(", ")
+  const models = reached.flatMap(({ models }) => models).join(", ")
+  const parts = [
+    names && `This also removes ${names} and all sandboxes there.`,
+    reached.length > 0 && `Model servers that were added through this host go too${models && `, and nobody can use ${models} any more`}.`,
+  ].filter(Boolean)
+  return parts.join(" ") || "You can add it again later with a new code."
 }
 
 function DrainSetting(props: { draining: boolean; about: string; change: (draining: boolean) => void }) {

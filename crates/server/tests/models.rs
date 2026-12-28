@@ -2,12 +2,15 @@
 
 mod support;
 
+use ed25519_dalek::SigningKey;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     browser::{Browser, add, audit, done, invite, person, refused, set_up, set_up_with},
     models::{KEY, Kind, ModelServer, SETTING},
+    worker::{FakeWorker, add_host, create_code},
 };
+use swarm_protocol::OLDEST_WORKER;
 
 const LIST: &str = "/model-servers";
 
@@ -398,4 +401,78 @@ async fn riley_adds_model_servers_once_alex_allows_it() {
     assert_eq!(has("Stopped someone from adding model servers", ""), 1);
     let stays = "Model servers, which stay: Tower";
     assert_eq!(has("Removed a person", stays), 1);
+}
+
+#[tokio::test]
+async fn only_administrators_choose_what_a_host_reaches() {
+    let (_database, swarm, alex) = set_up().await;
+    let (path, riley) = invite(&swarm, &alex, "riley").await;
+    let host = add_host(&alex, "Attic").await;
+    let list = format!("{host}/model-addresses");
+    let from = |address: &str| {
+        let mut new = server("Tower", address);
+        new["hostId"] = host.replace("/hosts/", "").into();
+        new
+    };
+    let refuses = async |by: &Browser, new: Value, reason: &str| {
+        let answer = by.post(LIST, new).await;
+        let text = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(text.contains(reason), "{text}");
+    };
+    assert_eq!(alex.json(&list).await, json!([]));
+    refuses(&alex, from("127.0.0.1:8000"), "Choose one of the addresses").await;
+    for wrong in ["127.0.0.1", "192.168.1.0/24", "169.254.169.254:80"] {
+        let answer = alex.post(&list, json!({ "address": wrong })).await;
+        assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY, "{wrong}");
+    }
+    let address = json!({ "address": "127.0.0.1:8000" });
+    done(alex.post(&list, address.clone()).await).await;
+
+    // Without the right, people don't even learn that there are any.
+    assert_eq!(
+        riley.get("/model-hosts").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    done(alex.patch(&path, json!({ "mayAddModels": true })).await).await;
+    let hosts = riley.json("/model-hosts").await;
+    let known = json!([{
+        "id": host.replace("/hosts/", ""), "name": "Attic", "addresses": ["http://127.0.0.1:8000/"],
+    }]);
+    assert_eq!(hosts, known);
+    assert_eq!(riley.get(&list).await.status(), StatusCode::FORBIDDEN);
+    let answer = riley.post(&list, address).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    refuses(
+        &riley,
+        from("127.0.0.1:8001"),
+        "Choose one of the addresses",
+    )
+    .await;
+    let tower = add(&riley, LIST, from("127.0.0.1:8000")).await;
+
+    // A saved key never goes to the same address from elsewhere.
+    let mut new = from("127.0.0.1:8000");
+    new["key"] = KEY.into();
+    done(riley.patch(&tower, new).await).await;
+    let mut moved = server("Tower", "http://127.0.0.1:8000");
+    moved.as_object_mut().unwrap().remove("key");
+    let text = refused(
+        riley.patch(&tower, moved).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(text.contains("Enter the key again"), "{text}");
+
+    // Its worker can't do that.
+    let code = create_code(&alex, &host).await;
+    let mut worker = FakeWorker::connect(&swarm).await;
+    let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    hello.protocol_version = OLDEST_WORKER;
+    assert_eq!(worker.introduce(hello).await, Ok(()));
+    let mut new = from("127.0.0.1:8000");
+    new["name"] = "Another".into();
+    refuses(&riley, new, "needs an update first").await;
+    let found = riley.get(&format!("{tower}/found")).await;
+    let text = refused(found, StatusCode::CONFLICT).await;
+    assert!(text.contains("needs an update first"), "{text}");
 }

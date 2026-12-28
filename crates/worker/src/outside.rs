@@ -270,7 +270,7 @@ fn may_reach(address: Ipv4Addr) -> bool {
 /// Whether an address belongs to a container on this computer, whoever runs it. Docker keeps
 /// its networks apart from each other, but not from the host. That is where this connects from,
 /// and it would also reach ports that nobody published.
-async fn is_a_container(address: IpAddr) -> bool {
+pub async fn is_a_container(address: IpAddr) -> bool {
     let Ok(networks) = Networks::new_with_refreshed_list() else {
         // Can't tell, so assume the worst.
         return true;

@@ -449,6 +449,11 @@ An administrator, or someone they allow to, adds a self-hosted model server unde
 publishes some of its models for everyone, people or groups. The server keeps its address and key,
 and checks each address before it connects.
 
+If only a host reaches the model server, an administrator adds its address on the host's page. The
+server then opens a stream to the worker, as for a sandbox, with `OpenModelServer` in its first message, and
+speaks HTTP over it. `models.rs` in the worker checks the address and the request again, and only
+lets requests to models through.
+
 A signed-in device can use those models with the protocol that each one has: Chat Completions,
 Anthropic Messages, OpenAI Responses or Ollama's own. `model_request.rs` reads each request and
 refuses what could do more than use the model, `turns.rs` decides who comes next, and `model_use.rs` passes the request and the answer on. The answer begins at once, with a line of JSON

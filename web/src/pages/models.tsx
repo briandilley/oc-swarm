@@ -19,8 +19,8 @@ import { modals } from "@mantine/modals"
 import { type ReactNode, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
-import { type FoundModels, type ModelServer, type Protocol, request, type SharedModel, useApi, useChange } from "../api"
-import { confirm, Empty, Facts, List, Loaded, openForm, Page, Section, Setting, When } from "../parts"
+import { type FoundModels, type ModelHost, type ModelServer, type Protocol, request, type SharedModel, useApi, useChange } from "../api"
+import { confirm, Empty, Facts, List, Loaded, openForm, Page, Section, Setting, When, withoutSlash } from "../parts"
 import { type Grant, WhoCanUse } from "./access"
 
 const PROTOCOLS: { value: Protocol; label: string }[] = [
@@ -33,6 +33,7 @@ const protocolLabel = (protocol: Protocol) => PROTOCOLS.find(({ value }) => valu
 /** Agents read a lot of code. */
 const ENOUGH_FOR_CODING = 64_000
 const tokens = (count: number) => `${count.toLocaleString()} tokens`
+const SWARM_SERVER = "server"
 const EVERYONE: Grant = { holder: "everyone", name: "Everyone" }
 
 const Published = ({ model }: { model: SharedModel }) =>
@@ -99,7 +100,14 @@ export function ModelServers({ administrator }: { administrator: boolean }) {
                       {server.name}
                     </Anchor>
                   </Table.Td>
-                  <Table.Td style={{ overflowWrap: "anywhere" }}>{server.address}</Table.Td>
+                  <Table.Td style={{ overflowWrap: "anywhere" }}>
+                    {withoutSlash(server.address)}
+                    {server.hostName && (
+                      <Text size="sm" c="dimmed">
+                        From {server.hostName}
+                      </Text>
+                    )}
+                  </Table.Td>
                   <Table.Td>{server.owner ?? "Someone who was removed"}</Table.Td>
                   <Table.Td>
                     {server.models
@@ -119,7 +127,18 @@ export function ModelServers({ administrator }: { administrator: boolean }) {
 
 function ServerForm({ server, added }: { server?: ModelServer; added?: (id: string) => void }) {
   const [name, setName] = useState(server?.name ?? "")
-  const [address, setAddress] = useState(server?.address ?? "")
+  const [address, setAddress] = useState(server?.hostId ? "" : (server?.address ?? ""))
+  const [from, setFrom] = useState(server?.hostId ?? SWARM_SERVER)
+  const [listed, setListed] = useState<string | null>(server?.hostId ? server.address : null)
+  const hosts = useApi<ModelHost[]>("/model-hosts")
+  // The saved one stays, even if the host doesn't reach it any more.
+  const saved = server?.hostId ? [{ id: server.hostId, name: server.hostName ?? "", addresses: [server.address] }] : []
+  const offered = [...(hosts.data ?? []), ...saved.filter(({ id }) => !hosts.data?.some((one) => one.id === id))]
+  const host = offered.find(({ id }) => id === from)
+  const addresses = [...new Set([...saved, ...offered].filter(({ id }) => id === from).flatMap(({ addresses }) => addresses))]
+  const listedThere = listed && addresses.includes(listed) ? listed : null
+  const chosen = host ? (listedThere ?? "") : address.trim()
+  const staysThere = host && /^http:\/\/(localhost|127\.|\[::1\])/.test(chosen)
   const [key, setKey] = useState("")
   const [noKey, setNoKey] = useState(false)
   const [mostRequests, setMostRequests] = useState<number | string>(server?.mostRequests ?? 1)
@@ -128,7 +147,7 @@ function ServerForm({ server, added }: { server?: ModelServer; added?: (id: stri
     <Form
       button={server ? "Save" : "Add model server"}
       save={async () => {
-        const entered = { name, address, mostRequests: Number(mostRequests), ...(keeps ? {} : { key: noKey ? "" : key }) }
+        const entered = { name, address: chosen, hostId: host?.id ?? null, mostRequests: Number(mostRequests), ...(keeps ? {} : { key: noKey ? "" : key }) }
         if (server) return request("PATCH", `/model-servers/${server.id}`, entered)
         added?.((await request<{ id: string }>("POST", "/model-servers", entered)).id)
       }}
@@ -143,22 +162,53 @@ function ServerForm({ server, added }: { server?: ModelServer; added?: (id: stri
         autoComplete="off"
         data-autofocus
       />
-      <TextInput
-        label="Address"
-        description="As the swarm server reaches it, with its port. A model server that only listens on its own computer doesn't work yet."
-        placeholder="http://192.168.1.20:11434"
-        value={address}
-        onChange={(event) => setAddress(event.currentTarget.value)}
-        required
-        inputMode="url"
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-      />
-      {address.trim().startsWith("http://") && (
+      {offered.length > 0 && (
+        <Radio.Group
+          label="Reached from"
+          description="For an address in your network, choose the swarm server. That also works while your hosts are offline. Choose a host if only it reaches the model server, such as one that only listens on that computer. That's also right if the swarm server runs on the same computer."
+          value={from}
+          onChange={setFrom}
+        >
+          <Stack gap="xs" mt="xs">
+            <Radio value={SWARM_SERVER} label="The swarm server" />
+            {offered.map(({ id, name }) => (
+              <Radio key={id} value={id} label={name} />
+            ))}
+          </Stack>
+        </Radio.Group>
+      )}
+      {host ? (
+        <Select
+          label="Address"
+          description={`What ${host.name} reaches. An administrator can add others on its page.`}
+          data={addresses.map((one) => ({ value: one, label: withoutSlash(one) }))}
+          value={listedThere}
+          onChange={setListed}
+          allowDeselect={false}
+          required
+        />
+      ) : (
+        <TextInput
+          label="Address"
+          description={`As the swarm server reaches it, with its port.${
+            offered.length === 0
+              ? " If it only listens on one of your hosts, an administrator has to add its address on that host's page first."
+              : ""
+          }`}
+          placeholder="http://192.168.1.20:11434"
+          value={address}
+          onChange={(event) => setAddress(event.currentTarget.value)}
+          required
+          inputMode="url"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+        />
+      )}
+      {chosen.startsWith("http://") && !staysThere && (
         <Text size="sm">Without https, everyone's prompts and the key travel unencrypted through your network.</Text>
       )}
-      {address.trim().startsWith("https://") && (
+      {chosen.startsWith("https://") && (
         <Text size="sm">This is for model servers of your own. Don't share your personal key of an AI service with others here.</Text>
       )}
       <PasswordInput
@@ -215,7 +265,8 @@ function ModelServerDetails({ server }: { server: ModelServer }) {
     <Page title={server.name} up={[{ to: "/shared-models", label: "Shared models" }]}>
       <Facts
         facts={[
-          ["Address", server.address],
+          ["Address", withoutSlash(server.address)],
+          ["Reached from", server.hostName ?? "The swarm server"],
           ["Key", server.hasKey ? "Saved" : "None"],
           ["Requests at once", server.mostRequests],
           ["Added", <><When at={server.createdAt} /> by {server.owner ?? "someone who was removed"}</>],

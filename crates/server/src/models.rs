@@ -9,10 +9,10 @@ use uuid::Uuid;
 
 use crate::{
     access::Holder,
-    audit::{Action, Entry, listed},
-    hosts::{Hosts, Saved},
+    audit::{Action, Entry, listed, sentences},
+    hosts::{Hosts, Saved, lock_host},
     identity::SignedIn,
-    model_server::{At, Listing, ModelServers, Protocol},
+    model_server::{At, Listing, ModelServers, OLD_WORKER, OnHost, Protocol},
     model_use::Room,
     name::{Name, name_taken},
     people::lock_owner,
@@ -38,6 +38,9 @@ pub struct ModelServer {
     pub id: Uuid,
     name: String,
     address: String,
+    /// Which one reaches it. Otherwise the swarm's server does.
+    host_id: Option<Uuid>,
+    host_name: Option<String>,
     has_key: bool,
     /// Nobody if they were removed. Administrators manage it either way.
     owner: Option<String>,
@@ -125,6 +128,7 @@ pub struct UsableModel {
 pub struct ServerSettings {
     pub name: Name,
     pub address: Url,
+    pub host: Option<Uuid>,
     pub key: NewKey,
     pub most_requests: i32,
 }
@@ -148,6 +152,29 @@ pub struct ModelSettings {
     pub most_requests: Option<i32>,
 }
 
+pub enum AddedServer {
+    Done(Uuid),
+    NameTaken,
+    Refused(&'static str),
+}
+
+/// Where an administrator lets a host send requests to models.
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct HostAddress {
+    id: Uuid,
+    address: String,
+    /// The published ones that need it.
+    models: Vec<String>,
+}
+
+/// One that reaches model servers, for people who may add those.
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct ModelHost {
+    id: Uuid,
+    name: String,
+    addresses: Vec<String>,
+}
+
 pub enum AddedModel {
     Done(Uuid),
     /// Somebody else removed the server.
@@ -157,6 +184,9 @@ pub enum AddedModel {
     Known,
 }
 
+const MOST_ADDRESSES: i64 = 50;
+const NOT_LISTED: &str = "Choose one of the addresses that this host reaches. An administrator can \
+    add others on the host's page.";
 const KEY_AGAIN: &str = "Enter the key again, or say that it needs none, because the address is \
     another one now.";
 /// Administrators manage all, and others what they added. `$1` and `$2` say who asks.
@@ -165,7 +195,7 @@ const MANAGES: &str = "($1 OR s.owner_id = $2)";
 impl Models {
     pub fn new(pool: PgPool, vault: Arc<Vault>, hosts: Hosts) -> anyhow::Result<Self> {
         Ok(Self {
-            servers: Arc::new(ModelServers::new(pool.clone())?),
+            servers: Arc::new(ModelServers::new(pool.clone(), hosts.clone())?),
             pool,
             vault,
             hosts,
@@ -182,6 +212,7 @@ impl Models {
     ) -> sqlx::Result<Vec<ModelServer>> {
         let query = format!(
             "SELECT s.id, s.name, address, api_key IS NOT NULL AS has_key, u.username AS owner,
+                 host_id, h.name AS host_name,
                  s.most_requests, s.created_at,
                  coalesce((SELECT json_agg(json_build_object(
                      'id', m.id, 'model', model, 'name', m.name, 'protocol', protocol,
@@ -199,6 +230,7 @@ impl Models {
                          WHERE g.model_id = m.id), '[]')) ORDER BY lower(m.name))
                      FROM shared_models m WHERE m.server_id = s.id), '[]') AS models
              FROM model_servers s LEFT JOIN users u ON u.id = s.owner_id
+                 LEFT JOIN hosts h ON h.id = host_id
              WHERE {MANAGES} AND ($3 IS NULL OR s.id = $3) ORDER BY lower(s.name), s.created_at"
         );
         sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -209,21 +241,25 @@ impl Models {
             .await
     }
 
-    /// Returns its ID, or nothing if the person already uses that name.
     pub async fn add_server(
         &self,
         by: &SignedIn,
         new: &ServerSettings,
-    ) -> anyhow::Result<Option<Uuid>> {
+    ) -> anyhow::Result<AddedServer> {
         let id = Uuid::new_v4();
+        let place = belongs_to(id, &new.address, new.host);
         let key = match &new.key {
-            NewKey::Set(key) => Some(self.vault.encrypt(key, &belongs_to(id, &new.address))?),
+            NewKey::Set(key) => Some(self.vault.encrypt(key, &place)?),
             NewKey::Keep | NewKey::None => None,
         };
         let mut change = self.pool.begin().await?;
+        if let Some(problem) = why_not_from(&mut change, new).await? {
+            return Ok(AddedServer::Refused(problem));
+        }
         let added = sqlx::query(
-            "INSERT INTO model_servers (id, owner_id, name, address, api_key, most_requests)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO model_servers (id, owner_id, name, address, api_key, most_requests,
+                 host_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(id)
         .bind(by.user_id)
@@ -231,10 +267,11 @@ impl Models {
         .bind(new.address.as_str())
         .bind(key)
         .bind(new.most_requests)
+        .bind(new.host)
         .execute(&mut *change)
         .await;
         if name_taken(added)? {
-            return Ok(None);
+            return Ok(AddedServer::NameTaken);
         }
         Entry::new(Action::ModelServerAdded)
             .by(&by.username)
@@ -242,7 +279,7 @@ impl Models {
             .record(&mut *change)
             .await?;
         change.commit().await?;
-        Ok(Some(id))
+        Ok(AddedServer::Done(id))
     }
 
     pub async fn change_server(
@@ -252,12 +289,18 @@ impl Models {
         new: &ServerSettings,
     ) -> anyhow::Result<Saved> {
         let mut change = self.pool.begin().await?;
+        // Hosts come before what depends on them, as when they are removed.
+        let problem = why_not_from(&mut change, new).await?;
         let Some(old) = lock_server(&mut change, by, id).await? else {
             return Ok(Saved::Missing);
         };
-        let moved = old.address != new.address.as_str();
+        let moved = old.address != new.address.as_str() || old.host_id != new.host;
+        if let Some(problem) = problem.filter(|_| moved) {
+            return Ok(Saved::Refused(problem.into()));
+        }
+        let place = belongs_to(id, &new.address, new.host);
         let key = match &new.key {
-            NewKey::Set(key) => Some(self.vault.encrypt(key, &belongs_to(id, &new.address))?),
+            NewKey::Set(key) => Some(self.vault.encrypt(key, &place)?),
             NewKey::None => None,
             // Otherwise anyone who manages it could have the key sent to themselves.
             NewKey::Keep if moved && old.api_key.is_some() => {
@@ -266,7 +309,8 @@ impl Models {
             NewKey::Keep => old.api_key,
         };
         let changed = sqlx::query(
-            "UPDATE model_servers SET name = $2, address = $3, api_key = $4, most_requests = $5
+            "UPDATE model_servers SET name = $2, address = $3, api_key = $4, most_requests = $5,
+                 host_id = $6
              WHERE id = $1",
         )
         .bind(id)
@@ -274,6 +318,7 @@ impl Models {
         .bind(new.address.as_str())
         .bind(key)
         .bind(new.most_requests)
+        .bind(new.host)
         .execute(&mut *change)
         .await;
         if name_taken(changed)? {
@@ -340,29 +385,154 @@ impl Models {
         by: &SignedIn,
         id: Uuid,
     ) -> anyhow::Result<Option<Result<Listing, String>>> {
-        let query =
-            format!("SELECT address, api_key FROM model_servers s WHERE {MANAGES} AND id = $3");
-        let server: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        let query = format!("SELECT 1 FROM model_servers s WHERE {MANAGES} AND id = $3");
+        let manages: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
             .bind(by.administrator)
             .bind(by.user_id)
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
-        let Some((address, key)) = server else {
-            return Ok(None);
+        let at = match manages {
+            Some(_) => self.place_of(id).await?,
+            None => None,
         };
-        let at = self.open(id, &address, key)?;
+        let Some(at) = at else { return Ok(None) };
         Ok(Some(self.servers.list(&at).await?))
     }
 
-    /// From what is saved.
-    pub fn open(&self, id: Uuid, address: &str, key: Option<Vec<u8>>) -> anyhow::Result<At> {
-        let address = Url::parse(address)?;
-        let key = key.map(|key| self.vault.decrypt(&key, &belongs_to(id, &address)));
-        Ok(At {
+    /// Where a model server is right now, for whoever was allowed to use it.
+    pub async fn place_of(&self, id: Uuid) -> anyhow::Result<Option<At>> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            address: String,
+            api_key: Option<Vec<u8>>,
+            host_id: Option<Uuid>,
+            host_name: Option<String>,
+            allowed: bool,
+            too_old: bool,
+        }
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT s.address, api_key, s.host_id, h.name AS host_name, a.id IS NOT NULL AS allowed,
+                 reaches_models IS FALSE AS too_old
+             FROM model_servers s LEFT JOIN hosts h ON h.id = s.host_id
+                 LEFT JOIN host_model_addresses a
+                     ON a.host_id = s.host_id AND a.address = s.address
+             WHERE s.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else { return Ok(None) };
+        let address = Url::parse(&row.address)?;
+        let place = belongs_to(id, &address, row.host_id);
+        let key = row.api_key.map(|key| self.vault.decrypt(&key, &place));
+        Ok(Some(At {
             key: key.transpose()?,
             address,
-        })
+            host: row.host_id.map(|id| OnHost {
+                id,
+                name: row.host_name.unwrap_or_default(),
+                allowed: row.allowed,
+                too_old: row.too_old,
+            }),
+        }))
+    }
+
+    /// What a host may reach, for administrators.
+    pub async fn addresses_of(&self, host: Uuid) -> sqlx::Result<Vec<HostAddress>> {
+        sqlx::query_as(
+            "SELECT a.id, a.address, ARRAY(SELECT m.name FROM shared_models m
+                     JOIN model_servers s ON s.id = server_id
+                 WHERE published AND s.host_id = a.host_id AND s.address = a.address
+                 ORDER BY lower(m.name)) AS models
+             FROM host_model_addresses a WHERE a.host_id = $1 ORDER BY a.address",
+        )
+        .bind(host)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Lets a host reach a model server. Only administrators may.
+    pub async fn add_address(
+        &self,
+        by: &SignedIn,
+        host: Uuid,
+        address: &Url,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, host).await? else {
+            return Ok(Saved::Missing);
+        };
+        let added = sqlx::query(
+            "INSERT INTO host_model_addresses (host_id, address) SELECT $1, $2
+             WHERE (SELECT count(*) FROM host_model_addresses WHERE host_id = $1) < $3
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(host)
+        .bind(address.as_str())
+        .bind(MOST_ADDRESSES)
+        .execute(&mut *change)
+        .await?;
+        if added.rows_affected() == 0 {
+            let problem = format!("It is on the list already, or that has {MOST_ADDRESSES}.");
+            return Ok(Saved::Refused(problem));
+        }
+        Entry::new(Action::ModelAddressAdded)
+            .by(&by.username)
+            .about(&name)
+            .detail(without_slash(address.as_str()))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.hosts.say_changed();
+        Ok(Saved::Done)
+    }
+
+    /// Running answers from there end too.
+    pub async fn remove_address(&self, by: &SignedIn, host: Uuid, id: Uuid) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let Some(name) = lock_host(&mut change, host).await? else {
+            return Ok(Saved::Missing);
+        };
+        let address: Option<String> = sqlx::query_scalar(
+            "DELETE FROM host_model_addresses WHERE id = $1 AND host_id = $2 RETURNING address",
+        )
+        .bind(id)
+        .bind(host)
+        .fetch_optional(&mut *change)
+        .await?;
+        let Some(address) = address else {
+            return Ok(Saved::Missing);
+        };
+        let models: Vec<String> = sqlx::query_scalar(
+            "SELECT m.name FROM shared_models m JOIN model_servers s ON s.id = server_id
+             WHERE published AND host_id = $1 AND address = $2 ORDER BY lower(m.name)",
+        )
+        .bind(host)
+        .bind(&address)
+        .fetch_all(&mut *change)
+        .await?;
+        let detail = sentences([without_slash(&address).into(), listed("Models", &models)]);
+        Entry::new(Action::ModelAddressRemoved)
+            .by(&by.username)
+            .about(&name)
+            .detail(&detail)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.hosts.say_changed();
+        Ok(Saved::Done)
+    }
+
+    /// The hosts that reach any model server.
+    pub async fn hosts_with_addresses(&self) -> sqlx::Result<Vec<ModelHost>> {
+        sqlx::query_as(
+            "SELECT h.id, h.name, array_agg(address ORDER BY address) AS addresses
+             FROM hosts h JOIN host_model_addresses ON host_id = h.id
+             WHERE NOT revoked GROUP BY h.id ORDER BY lower(h.name)",
+        )
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Publishes a model of a server, for everyone or only for whoever does this.
@@ -621,14 +791,49 @@ impl Models {
 }
 
 /// A key only opens for the address that it was entered for.
-fn belongs_to(id: Uuid, address: &Url) -> String {
-    format!("key of model server {id} at {address}")
+fn belongs_to(id: Uuid, address: &Url, host: Option<Uuid>) -> String {
+    let from = host.map(|host| format!(" from host {host}"));
+    format!(
+        "key of model server {id} at {address}{}",
+        from.unwrap_or_default()
+    )
+}
+
+/// As people read it.
+fn without_slash(address: &str) -> &str {
+    address.trim_end_matches('/')
+}
+
+/// Why nobody can reach it from the host that they chose, if so. The host's row stays locked, so
+/// that this holds until the change is saved.
+async fn why_not_from(
+    change: &mut PgConnection,
+    new: &ServerSettings,
+) -> sqlx::Result<Option<&'static str>> {
+    let Some(host) = new.host else {
+        return Ok(None);
+    };
+    let found: Option<(Option<bool>, bool)> = sqlx::query_as(
+        "SELECT reaches_models, EXISTS (SELECT 1 FROM host_model_addresses
+                 WHERE host_id = h.id AND address = $2)
+         FROM hosts h WHERE id = $1 AND NOT revoked FOR SHARE",
+    )
+    .bind(host)
+    .bind(new.address.as_str())
+    .fetch_optional(change)
+    .await?;
+    Ok(match found {
+        Some((Some(false), _)) => Some(OLD_WORKER),
+        Some((_, true)) => None,
+        _ => Some(NOT_LISTED),
+    })
 }
 
 #[derive(sqlx::FromRow)]
 struct Locked {
     name: String,
     address: String,
+    host_id: Option<Uuid>,
     api_key: Option<Vec<u8>>,
     has_key: bool,
     most_requests: i32,
@@ -642,7 +847,7 @@ async fn lock_server(
     id: Uuid,
 ) -> sqlx::Result<Option<Locked>> {
     let query = format!(
-        "SELECT name, address, api_key, api_key IS NOT NULL AS has_key, most_requests
+        "SELECT name, address, host_id, api_key, api_key IS NOT NULL AS has_key, most_requests
          FROM model_servers s WHERE {MANAGES} AND id = $3 FOR UPDATE"
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))

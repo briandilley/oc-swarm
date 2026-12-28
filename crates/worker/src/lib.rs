@@ -8,6 +8,7 @@ pub mod docker;
 pub mod keeper;
 mod links;
 mod meter;
+pub mod models;
 pub mod network;
 pub mod outside;
 pub mod qemu;

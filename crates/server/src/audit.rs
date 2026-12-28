@@ -82,6 +82,8 @@ actions! {
     MemberRemoved "group.member_removed" "Removed someone from a group"
     RunnerGiven "runner.given" "Gave access to a machine"
     RunnerTaken "runner.taken" "Removed access to a machine"
+    ModelAddressAdded "host.model_address_added" "Let a host reach a model server"
+    ModelAddressRemoved "host.model_address_removed" "Stopped a host from reaching a model server"
     AddingModelsAllowed "model_servers.allowed" "Let someone add model servers"
     AddingModelsStopped "model_servers.stopped" "Stopped someone from adding model servers"
     ModelServerAdded "model_server.added" "Added a model server"

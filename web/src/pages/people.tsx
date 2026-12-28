@@ -229,7 +229,7 @@ function PersonDetails({ person }: { person: Person }) {
             person.administrator
               ? "Administrators can always add model servers and share their models."
               : person.mayAddModels
-                ? "They can add self-hosted model servers and choose who uses the models. That lets them point the swarm at addresses in your private network."
+                ? "They can add self-hosted model servers and choose who uses the models. That lets them point the swarm at addresses in your private network, and at the model servers that your hosts reach."
                 : "They can't add self-hosted model servers."
           }
         >
@@ -247,7 +247,7 @@ function PersonDetails({ person }: { person: Person }) {
                     })
                   : confirm({
                       title: `Let ${person.username} add model servers?`,
-                      text: "They will be able to point the swarm at addresses in your private network, and it sends requests there from the swarm server. To share models, they also see everyone's username and the names of all groups.",
+                      text: "They will be able to point the swarm at addresses in your private network, and it sends requests there from the swarm server. They can also use the model servers that your hosts reach, as each host's page lists them. To share models, they also see everyone's username and the names of all groups.",
                       action: "Allow",
                       run: () => setMayAddModels.mutate(true),
                     })

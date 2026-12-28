@@ -29,6 +29,16 @@ message OpenSandbox {
   // Leads to a port. Some programs only answer once they know that nothing more comes, so the
   // sandbox hears when the server has sent everything, and that doesn't cancel the request.
   bool port = 5;
+  // Connects to a model server instead, and to no sandbox. The stream then carries one HTTP
+  // request.
+  OpenModelServer model_server = 6;
+}
+
+// An administrator put this address on the list of what the host may reach. The worker can't
+// check that. So it checks each address itself, and lets only requests to models through.
+message OpenModelServer {
+  // With scheme, host and port, such as `http://127.0.0.1:11434`.
+  string address = 1;
 }
 
 message Opened {

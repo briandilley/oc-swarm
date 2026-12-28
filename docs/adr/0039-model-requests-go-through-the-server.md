@@ -80,6 +80,40 @@ exactly those. It never follows a redirect. It refuses:
 Every request to a model server has a header that says so, and our server answers no request that
 has it. So a model server can't be the swarm itself, whichever name or proxy leads there.
 
+## Model servers that only a host reaches
+
+Many model servers only listen on their own computer, and Ollama does so by default. If that computer
+is a host, its worker can pass the requests on. Nobody has to open a port for that.
+
+An administrator lists on the host's page which addresses it reaches: one address and one port each,
+without ranges or wildcards. The list starts empty. People who may add model servers choose from it,
+and can't enter another address for a host. Changes to it go to the audit log. If an address is taken
+away, nobody can use the models behind it any more, and running answers from there end.
+
+**The list is on the server**, like everything else about a host. A file on the host would be safer if
+somebody takes over the server, because they couldn't change it. But then Alex would have to sign in to
+that computer for each change, the page could only show what the worker last said, and it couldn't say
+which models stop working. Someone with the server can already run programs of their choice in
+sandboxes on every host, and can read all prompts.
+
+So whoever takes over the server can add any address to the list. What they get with that is new,
+because until now nothing led from the server to a service that only listens on a host. The worker
+doesn't rely on the server for the rest, and checks each request itself:
+
+- It reads the request, and only lets through those of the four protocols and those that list models.
+  They could use every model server on the host or in its network, and find out which ports answer. They
+  can't load, delete or stop models, or use another kind of service, unless it has one of those few paths.
+- It makes a new request with only the type, the key and the version of the protocol, so nothing else
+  can hide in there. One connection carries one request.
+- It looks up a name for each connection, checks every address that it finds, and connects to exactly
+  those. It refuses the special addresses that the server refuses too, the networks of Docker's
+  containers, and the swarm's own server. A name can't lead to loopback, except for `localhost`. So a
+  listed name can't later lead to a service that only listens on that computer.
+- It never follows a redirect, and leaves out where that would lead.
+
+Requests to models have places of their own, 128 for each host, so that they can't hold up its
+sandboxes. A sandbox can't use this way. It only gets to models through the server, like before.
+
 The page warns that prompts and the key travel unencrypted with `http`, and that this isn't meant for
 sharing a personal key of an AI service.
 

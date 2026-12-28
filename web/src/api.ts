@@ -162,6 +162,8 @@ export type Host = {
   needsUpdate: "worker" | "server" | null
   /** Whether its worker knows the normal network. Null until it first connects. */
   tellsNetworks: boolean | null
+  /** The same for requests to model servers. */
+  reachesModels: boolean | null
   draining: boolean
   revoked: boolean
   outageLimitSeconds: number
@@ -358,6 +360,9 @@ export type ModelServer = {
   id: string
   name: string
   address: string
+  /** Which one reaches it. Null if the swarm server does. */
+  hostId: string | null
+  hostName: string | null
   hasKey: boolean
   /** Missing if they were removed. */
   owner: string | null
@@ -365,6 +370,10 @@ export type ModelServer = {
   createdAt: string
   models: SharedModel[]
 }
+/** Where a host may send requests to models, and the published ones that need it. */
+export type HostAddress = { id: string; address: string; models: string[] }
+/** A host that reaches any model servers. */
+export type ModelHost = { id: string; name: string; addresses: string[] }
 /** What a model server says about its models. Missing parts are unknown. */
 export type FoundModels = {
   protocol: Protocol

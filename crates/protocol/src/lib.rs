@@ -46,8 +46,17 @@ pub const HOST_QUESTIONS: usize = 128;
 pub const SANDBOX_QUESTIONS: usize = 4;
 
 /// The same for requests to shared models, which can take minutes. So logins never wait for them.
+/// As many again go the other way, to model servers that the host reaches, besides
+/// [`HOST_REQUESTS`].
 pub const HOST_MODEL_REQUESTS: usize = 128;
 pub const SANDBOX_MODEL_REQUESTS: usize = 16;
+
+/// Every request to a model server has this. The swarm's own server refuses it, whichever name
+/// or proxy it came through, so nobody can send it to itself.
+pub const TO_MODEL_SERVER: &str = "x-swarm-to-model-server";
+
+/// The worker's answer has this if the model server gave none.
+pub const NO_MODEL_SERVER: &str = "x-swarm-no-model-server";
 
 /// How many connections to the internet one sandbox can have at the same time.
 pub const SANDBOX_CONNECTIONS: usize = 128;

@@ -255,7 +255,12 @@ someone reads, and closing a stream ends its request.
 One thing is new: until now, not even the server could reach a service on a host's loopback. If it
 only sent an address and bytes, whoever takes over the server could use every such service on every
 host. So the worker should read the beginning of each request itself, and let only the paths
-above pass, one request for each stream. It has code for reading that already, in the proxy.
+above pass, one request for each stream.
+
+Built like that in `crates/worker/src/models.rs`, with hyper for reading the request and a new request
+for the model server. An administrator lists the addresses on the host's page, and
+[ADR 0039](../adr/0039-model-requests-go-through-the-server.md#model-servers-that-only-a-host-reaches)
+says why that list is on the server.
 
 Never allowed, from anywhere: link-local addresses, including `169.254.169.254` and the other places
 where rented servers get credentials, `0.0.0.0/8`, multicast and broadcast. In addition:
@@ -393,8 +398,9 @@ circles.
   publishing, who may use a model, limits, and who is waiting. It warns if a context is below 64,000
   tokens, if an address is unencrypted, and if a model really runs at ollama.com. For Ollama it
   suggests Ollama's own API.
-- **Before opening a host's loopback:** "Whoever may add model servers can make the swarm ask
-  services that only listen on this computer." The right to add servers says the same on its page.
+- **On a host's page:** "Model servers that this host reaches", with the addresses and the published
+  models that need them. Adding one says that everyone who may add model servers can then use it, and
+  removing one says which models stop working. The right to add servers says the same on its page.
 - **OpenCode:** "Shared local models" in `/models`. While waiting: "Waiting for a free place (2nd)".
   Offline: "The server of this model doesn't answer. Try again, or choose another model." The session
   keeps its work, and nothing goes on by itself.

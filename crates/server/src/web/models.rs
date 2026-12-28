@@ -4,22 +4,22 @@ use axum::{
     Json, Router,
     extract::State,
     http::StatusCode,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{Body, Ids, ModelAdder},
+    request::{Administrator, Body, Ids, ModelAdder},
 };
 use crate::{
     hosts::Saved,
     identity::SignedIn,
-    model_server::{Listing, Protocol, is_model_name, parse_address},
+    model_server::{Listing, Protocol, is_model_name, parse_address, parse_host_address},
     models::{
-        AddedModel, Audience, ModelGrant, ModelServer, ModelSettings, Models, NewKey,
-        ServerSettings, UsableModel,
+        AddedModel, AddedServer, Audience, HostAddress, ModelGrant, ModelHost, ModelServer,
+        ModelSettings, Models, NewKey, ServerSettings, UsableModel,
     },
     name::Name,
     providers::key_problem,
@@ -34,6 +34,15 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/shared-models", get(usable))
         .route("/model-audiences", get(audiences))
+        .route("/model-hosts", get(model_hosts))
+        .route(
+            "/hosts/{id}/model-addresses",
+            get(addresses).post(add_address),
+        )
+        .route(
+            "/hosts/{id}/model-addresses/{address}",
+            delete(remove_address),
+        )
         .route("/model-servers", get(list).post(add))
         .route(
             "/model-servers/{id}",
@@ -90,6 +99,8 @@ async fn show(
 struct EnteredServer {
     name: String,
     address: String,
+    /// Which one reaches it. Missing if the swarm's server does.
+    host_id: Option<Uuid>,
     /// Empty if it needs none. Missing to keep the saved one.
     key: Option<Secret>,
     most_requests: i32,
@@ -98,7 +109,11 @@ struct EnteredServer {
 impl EnteredServer {
     fn check(self) -> Result<ServerSettings, Problem> {
         let name = Name::parse(&self.name).map_err(Problem::mistake)?;
-        let address = parse_address(&self.address).map_err(Problem::mistake)?;
+        let address = match self.host_id {
+            Some(_) => parse_host_address(&self.address),
+            None => parse_address(&self.address),
+        };
+        let address = address.map_err(Problem::mistake)?;
         let key = match self.key {
             None => NewKey::Keep,
             Some(key) if key.reveal().trim().is_empty() => NewKey::None,
@@ -113,6 +128,7 @@ impl EnteredServer {
         Ok(ServerSettings {
             name,
             address,
+            host: self.host_id,
             key,
             most_requests: at_once(self.most_requests)?,
         })
@@ -141,9 +157,48 @@ async fn add(
 ) -> Result<Json<Added>, Problem> {
     let new = entered.check()?;
     match models.add_server(&by, &new).await? {
-        Some(id) => Ok(Json(Added { id })),
-        None => Err(Problem::name_taken("model server", new.name.as_str())),
+        AddedServer::Done(id) => Ok(Json(Added { id })),
+        AddedServer::NameTaken => Err(Problem::name_taken("model server", new.name.as_str())),
+        AddedServer::Refused(why) => Err(Problem::mistake(why)),
     }
+}
+
+async fn model_hosts(
+    State(models): State<Models>,
+    ModelAdder(_): ModelAdder,
+) -> Result<Json<Vec<ModelHost>>, Problem> {
+    Ok(Json(models.hosts_with_addresses().await?))
+}
+
+async fn addresses(
+    State(models): State<Models>,
+    Administrator(_): Administrator,
+    Ids(host): Ids<Uuid>,
+) -> Result<Json<Vec<HostAddress>>, Problem> {
+    Ok(Json(models.addresses_of(host).await?))
+}
+
+#[derive(Deserialize)]
+struct EnteredAddress {
+    address: String,
+}
+
+async fn add_address(
+    State(models): State<Models>,
+    Administrator(by): Administrator,
+    Ids(host): Ids<Uuid>,
+    Body(entered): Body<EnteredAddress>,
+) -> Result<StatusCode, Problem> {
+    let address = parse_host_address(&entered.address).map_err(Problem::mistake)?;
+    without_name(models.add_address(&by, host, &address).await?)
+}
+
+async fn remove_address(
+    State(models): State<Models>,
+    Administrator(by): Administrator,
+    Ids((host, id)): Ids<(Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    without_name(models.remove_address(&by, host, id).await?)
 }
 
 async fn change(

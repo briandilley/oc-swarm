@@ -27,7 +27,7 @@ use swarm_protocol::{
         worker_message,
     },
 };
-use swarm_worker::keeper::Keeper;
+use swarm_worker::{keeper::Keeper, models};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy, split},
     net::TcpStream,
@@ -71,7 +71,10 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
     }
 }
 
-pub struct Connection(Socket);
+pub struct Connection {
+    socket: Socket,
+    server: Url,
+}
 
 /// Where the server is now, and its fingerprint, if it is on this computer and stopped using
 /// plain HTTP. Nobody can change that answer on its way, as they could from another computer.
@@ -110,7 +113,10 @@ pub async fn greet(settings: &Settings) -> anyhow::Result<(Connection, Challenge
     let (socket, _) = timeout(CONNECT_TIMEOUT, connect)
         .await
         .context("no answer")??;
-    let mut connection = Connection(socket);
+    let mut connection = Connection {
+        socket,
+        server: settings.server.clone(),
+    };
 
     match connection.receive().await? {
         server_message::Body::Challenge(challenge) => Ok((connection, challenge)),
@@ -167,7 +173,7 @@ impl Connection {
         keeper: &Arc<Keeper>,
         mut backends: watch::Receiver<Vec<Backend>>,
     ) -> Failure {
-        let (mut sink, mut frames) = self.0.split();
+        let (mut sink, mut frames) = self.socket.split();
         let (tunnel, requests) = Tunnel::new();
         let Tunnel {
             arrived,
@@ -242,8 +248,11 @@ impl Connection {
                 }
             }
         };
-        let relay = |stream| relay(keeper.clone(), stream);
-        let end = End::Far(HOST_REQUESTS, HOST_QUESTIONS + HOST_MODEL_REQUESTS);
+        let relay = |stream| relay(keeper.clone(), self.server.clone(), stream);
+        let end = End::Far(
+            HOST_REQUESTS + HOST_MODEL_REQUESTS,
+            HOST_QUESTIONS + HOST_MODEL_REQUESTS,
+        );
         let (opener, relaying) = streams::connect(requests, end, relay);
         keeper.reach_server(opener);
         tokio::select! {
@@ -254,11 +263,11 @@ impl Connection {
     }
 
     async fn send(&mut self, body: worker_message::Body) -> anyhow::Result<()> {
-        send(&mut self.0, body).await
+        send(&mut self.socket, body).await
     }
 
     async fn receive(&mut self) -> anyhow::Result<server_message::Body> {
-        timeout(CONNECT_TIMEOUT, next(&mut self.0))
+        timeout(CONNECT_TIMEOUT, next(&mut self.socket))
             .await
             .context("no answer from the server")?
     }
@@ -296,12 +305,15 @@ async fn next(
     }
 }
 
-/// Connects one request to its sandbox. If either end leaves, so does the other. Only a program at a
-/// port may still answer after the server has sent everything.
-async fn relay(keeper: Arc<Keeper>, mut request: streams::Stream) {
+/// Connects one request to its sandbox, or to a model server. If either end leaves, so does the
+/// other. Only a program at a port may still answer after the server has sent everything.
+async fn relay(keeper: Arc<Keeper>, server: Url, mut request: streams::Stream) {
     let Ok(open) = streams::read::<OpenSandbox>(&mut request).await else {
         return;
     };
+    if let Some(open) = open.model_server {
+        return models::serve(request, &open.address, &server).await;
+    }
     let opened = async {
         let (id, owner) = (&open.sandbox_id, &open.owner_id);
         if let Some(asked) = open.claude_sign_in {

@@ -8,14 +8,14 @@ use std::{
 use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{Connection as _, PgConnection, PgExecutor, PgPool, types::Json};
 use swarm_protocol::{
-    OLDEST_WORKER, PROTOCOL_VERSION,
+    HOST_MODEL_REQUESTS, OLDEST_WORKER, PROTOCOL_VERSION,
     capacity::Need,
     proof,
     streams::Opener,
     v1::{self, HostUsage, SandboxReport, SandboxReports, WorkerHello, rejected::Reason},
 };
 use time::OffsetDateTime;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use uuid::Uuid;
 
 use crate::{
@@ -60,6 +60,8 @@ pub struct Host {
     pub needs_update: Option<String>,
     /// Whether its worker knows the normal network. Missing until it first connects.
     pub tells_networks: Option<bool>,
+    /// The same for requests to model servers.
+    reaches_models: Option<bool>,
     pub draining: bool,
     pub revoked: bool,
     pub outage_limit_seconds: i32,
@@ -264,6 +266,9 @@ const SIGN_INS_SINCE: u32 = 30;
 
 /// The first version of the protocol whose workers can list ports, and lead to them for long.
 const PORTS_SINCE: u32 = 31;
+
+/// The first version that passes requests on to model servers.
+const MODELS_SINCE: u32 = 33;
 
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
@@ -569,9 +574,9 @@ pub enum Admission {
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, may_work_until, needs_update, tells_networks, draining, revoked,
-    outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb, max_storage_mb,
-    agent_cpu_millis, agent_memory_mb FROM hosts";
+    last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, draining,
+    revoked, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
+    max_storage_mb, agent_cpu_millis, agent_memory_mb FROM hosts";
 
 impl Hosts {
     pub fn new(pool: PgPool) -> Self {
@@ -695,11 +700,21 @@ impl Hosts {
             });
         }
         let sandboxes = deleted_sandboxes(&mut change, id).await?;
+        let models: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM model_servers WHERE host_id = $1 ORDER BY lower(name)",
+        )
+        .bind(id)
+        .fetch_all(&mut *change)
+        .await?;
         sqlx::query("DELETE FROM hosts WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
             .await?;
-        let detail = sentences([listed("Its machines", &removed), sandboxes]);
+        let detail = sentences([
+            listed("Its machines", &removed),
+            sandboxes,
+            listed("Its model servers", &models),
+        ]);
         Entry::new(Action::HostRemoved)
             .by(&by.username)
             .about(&name)
@@ -708,6 +723,7 @@ impl Hosts {
             .await?;
         change.commit().await?;
         self.connected.disconnect(id);
+        self.say_changed();
         Ok(())
     }
 
@@ -1180,6 +1196,12 @@ impl Hosts {
         Some(self.connected.lock().get(&host)?.opener.clone())
     }
 
+    /// How many requests to models an online host may still get. They never take the places that
+    /// its sandboxes need.
+    pub fn model_places(&self, host: Uuid) -> Option<Arc<Semaphore>> {
+        Some(self.connected.lock().get(&host)?.models.clone())
+    }
+
     /// Sends a host its list of sandboxes, because it changed.
     pub fn sync(&self, host: Uuid) {
         self.connected.sync(host);
@@ -1587,7 +1609,8 @@ async fn admit_known(
     let outage_limit: i32 = sqlx::query_scalar(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
-             needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4, tells_networks = $6
+             needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4, tells_networks = $6,
+             reaches_models = $7
          WHERE id = $1 RETURNING outage_limit_seconds",
     )
     .bind(id)
@@ -1596,6 +1619,7 @@ async fn admit_known(
     .bind(Backend::all(&hello.backends))
     .bind(hello.protocol_version < PROTOCOL_VERSION)
     .bind(hello.protocol_version >= NETWORKS_SINCE)
+    .bind(hello.protocol_version >= MODELS_SINCE)
     .fetch_one(change)
     .await?;
     Ok(Ok(Admission::Welcome {
@@ -1795,6 +1819,7 @@ struct Connection {
     kept: Vec<Kept>,
     /// Opens streams to its sandboxes.
     opener: Opener,
+    models: Arc<Semaphore>,
 }
 
 #[derive(Clone, Default)]
@@ -1852,6 +1877,7 @@ impl Connected {
             sandboxes: HashMap::new(),
             kept: Vec::new(),
             opener,
+            models: Arc::new(Semaphore::new(HOST_MODEL_REQUESTS)),
         };
         self.lock().insert(host, connection);
         (presence, receiver)
