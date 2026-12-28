@@ -69,6 +69,8 @@ const NEVER_FULL = 1_000_000_000
 /** How often to look for what other devices did, and whether an agent can still work, in milliseconds. */
 const OFTEN = 3_000
 const SOON = 2_000
+/** Between two questions of a session. The terminal looks for them every second, so it shows that the first is gone. */
+const BETWEEN = 1_500
 /** How long to wait for an agent to stop before saying that it takes longer, in milliseconds. */
 const LONGEST_STOP = 30_000
 /** How long an agent may wait before its answer says why, in milliseconds. */
@@ -1223,6 +1225,9 @@ class Native {
     const prompt = { ...bound.prompt! }
     const over = new AbortController()
     const forms = new Map<string, AbortController>()
+    // One at a time, and never one right after the other. An app shows the next one that it has as soon as the first
+    // is gone, and a tap or a click for that one would answer it.
+    let asked = Promise.resolve()
     // What an earlier reply here ended with, such as when OpenCode was closed, isn't said twice.
     const written = new Map<string, number>(bound.part && [[bound.part.id, bound.part.length]])
     const open = new Set<string>()
@@ -1287,7 +1292,12 @@ class Native {
         else if (!forms.has(item.id)) {
           const settled = new AbortController()
           forms.set(item.id, settled)
-          void answerIn(context, local, bound.remote, item, AbortSignal.any([settled.signal, over.signal, signal]))
+          const gone = AbortSignal.any([settled.signal, over.signal, signal])
+          asked = asked.then(async () => {
+            if (gone.aborted) return
+            await answerIn(context, local, bound.remote, item, gone)
+            await sleep(BETWEEN)
+          })
         }
       }
       const writing = conversation.items.findLast(

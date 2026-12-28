@@ -303,6 +303,11 @@ export class Terminal {
   paste = (text: string) => this.type(`\x1b[200~${text}\x1b[201~`)
 
   enter = () => this.type("\r")
+  /** Presses keys for a question of OpenCode in a remote session, once someone could have read it. */
+  async answer(...keys: string[]) {
+    await sleep(1_200)
+    for (const key of keys) await this.type(key)
+  }
   escape = () => this.type("\x1b")
   tab = () => this.type("\t")
   pageDown = () => this.type("\x1b[6~")

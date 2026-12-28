@@ -71,6 +71,7 @@ import { chooseShared } from "./share.ts"
 import { accountOf, type Kept, Sharing } from "./sharing.ts"
 import { isSharedId } from "./speaks.ts"
 import { inFours, plain, titleOf } from "./text.ts"
+import { keepUnread } from "./unread.ts"
 
 export const ID = "oc-swarm"
 /** The list of remote sessions, both as a page and as a panel. */
@@ -231,6 +232,8 @@ export class Swarm {
     const { hurry } = this
     const types = () => void (this.typed = Date.now())
     renderer.keyInput.on("keypress", hurry)
+    // First, so that the listeners below still hear of what it keeps.
+    keepUnread(this.context, () => Boolean(this.native()), this.stopped.signal)
     // Before all others, because OpenCode keeps the keys to itself that do something there, such as Enter.
     renderer.keyInput.prependListener("keypress", types)
     renderer.keyInput.prependListener("paste", types)

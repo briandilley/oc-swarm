@@ -924,10 +924,53 @@ test("a question of a remote agent only opens in the terminal once Alex stops ty
   // An Enter for the prompt would have allowed it.
   assert.equal((await api("GET", `${session.at}/form`)).body.data.length, 1)
   await terminal.shows("Allow once")
-  await terminal.enter()
+  await terminal.answer("\r")
   await session.ends("Agent: [shell asked\n] | Nothing left")
   // What Alex wrote is still there.
   await terminal.shows(/My next\.{10}/)
+  await terminal.close()
+})
+
+test("an Enter for one question of a remote agent never answers the next one", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await session.send("$ echo first ‖ echo second ‖ echo third")
+  const remote = await until("the remote session", session.remote)
+  const waiting = async () =>
+    (await questions(JSON.parse(await readFile(laptop.account, "utf8")))).filter(({ sessionId }) => sessionId === remote)
+  await until("all questions", async () => (await waiting()).length === 3)
+  const now = async () => (await api("GET", `${session.at}/form`)).body.data
+  const shows = (command: string) => terminal.shows(new RegExp(`wants to run this\\. \\$ echo ${command} .*Allow once`))
+  const phone = (form: string) => api("POST", `${session.at}/form/${form}/reply`, { answer: { answer: "once" } })
+  const web = async () => {
+    const [question] = await waiting()
+    await alex("POST", `/sessions/${remote}/questions/${encodeURIComponent(question!.id)}`, { answer: "once" })
+  }
+  for (const [answer, command, key] of [[phone, "second", "\r"], [web, "third", "1"]] as const) {
+    await terminal.shows("Allow once")
+    // Alex reads it, and doesn't touch the keyboard for a while.
+    await sleep(2_000)
+    const [before, ...more] = await now()
+    assert.deepEqual(more, [], "OpenCode has more than one question")
+    await answer(before.id)
+    await until("no question for a moment", async () => !(await now()).length)
+    const gone = Date.now()
+    // They press the key for the one before at the very moment when the next one is there.
+    await shows(command)
+    assert.ok(Date.now() - gone > 1_000, `the next one came after ${Date.now() - gone} ms`)
+    // Pressing it again and again doesn't help either, until they look.
+    for (let i = 0, last = Date.now(); i < 8; i++) {
+      const pause = Date.now() - last
+      last += pause
+      await terminal.type(key)
+      const [next] = await now()
+      const still = next?.fields[0].description.includes(`echo ${command}`)
+      assert.ok(still, `key ${i + 1} answered it, ${pause} ms after the one before`)
+    }
+  }
+  await terminal.capture("native-next-question")
+  await terminal.answer("\r")
+  await session.ends(/first\n\] .*second\n\] .*third\n\] \| Nothing left$/s)
   await terminal.close()
 })
 
@@ -964,7 +1007,7 @@ test("Alex can only allow a long command once they saw its end", async () => {
   await terminal.shows("This is only the beginning.")
   await terminal.capture("native-long-question")
   assert.doesNotMatch(terminal.text(), /Allow once/)
-  await terminal.enter()
+  await terminal.answer("\r")
   await terminal.shows(/more lines? below/)
   await terminal.capture("native-long-page")
   await sleep(1_500)
@@ -973,7 +1016,7 @@ test("Alex can only allow a long command once they saw its end", async () => {
   // Going back decides nothing.
   await terminal.escape()
   await terminal.shows("This is only the beginning.")
-  await terminal.enter()
+  await terminal.answer("\r")
   await terminal.shows(/more lines? below/)
   await terminal.type("\x1b[F")
   await terminal.shows("This is the end")
@@ -2306,7 +2349,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.shows("Allow once")
   await terminal.neverShows("needs your answer", sleep(7_000))
   await terminal.capture("native-asks")
-  await terminal.escape()
+  await terminal.answer("\x1b")
   await terminal.hides("Allow once")
   await until("no question", async () => !(await questions(JSON.parse(await readFile(laptop.account, "utf8")))).length)
 
@@ -2331,7 +2374,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.type("\x7f".repeat("/not/a/file".length))
   await terminal.enter()
   await terminal.shows("Allow once")
-  await terminal.enter()
+  await terminal.answer("\r")
   // OpenCode folds what a command returned, so this looks at what the server has. It is only a checksum, because
   // OpenCode keeps what the agent says, and nothing else here may have the contents.
   await until("the file", async () =>
@@ -2359,13 +2402,13 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.enter()
   await terminal.shows("Does this file hold secrets?")
   await terminal.capture("native-file-secret")
-  await terminal.enter()
+  await terminal.answer("\r")
   await terminal.shows("Not sent, because you left out .env")
   // The prompt comes back with its file.
   await terminal.type("\x1b[A")
   await terminal.enter()
   await terminal.shows("Does this file hold secrets?")
-  await terminal.escape()
+  await terminal.answer("\x1b")
   await terminal.hides("Does this file hold secrets?")
   assert.equal(sent(), 3)
   assert.deepEqual(await copiesOf(contents), [])
@@ -2450,7 +2493,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.shows("Go on with second-model (Work)?")
   await terminal.shows("Stay with test-model (Work)")
   await terminal.capture("native-model-question")
-  await terminal.enter()
+  await terminal.answer("\r")
   await until("the answer", async () => terminal.text().split("Not on purpose").length === 3)
   await terminal.shows(/ test-model \(Work\) Swarm/)
   await terminal.neverShows(

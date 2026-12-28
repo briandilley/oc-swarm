@@ -242,7 +242,7 @@ export class Swarm {
 
   /** An AI service that does what the prompt says. Each line is a command, one with & for the
    * background, something for another agent to do, a shared tool with its input, or a reply. Commands have ⏎ where they
-   * go on in another line. */
+   * go on in another line, and ‖ between those that start at the same time. */
   private async startService() {
     this.service = createWebServer(async (request, response) => {
       if (request.url === "/claude") {
@@ -287,8 +287,11 @@ export class Swarm {
             : line.startsWith("&")
               ? ["shell", { command: rest, background: true }]
             : ["subagent", { agent: "general", description: "Helps", prompt: rest }]
-        const call = { name, arguments: JSON.stringify(input) }
-        send({ tool_calls: [{ index: 0, id: `call-${done}`, type: "function", function: call }] })
+        const inputs = name === "shell" ? input.command.split(" ‖ ").map((command: string) => ({ ...input, command })) : [input]
+        for (const [index, input] of inputs.entries()) {
+          const call = { name, arguments: JSON.stringify(input) }
+          send({ tool_calls: [{ index, id: `call-${done + index}`, type: "function", function: call }] })
+        }
         send({}, "tool_calls")
       } else {
         const [start, rest] = line.split(" ... ")
