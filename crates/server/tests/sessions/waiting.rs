@@ -145,7 +145,9 @@ async fn a_large_sandbox_gets_its_place_in_the_end() {
     large["memoryMb"] = (4 * small).into();
     let settings = add_machine(alex, &place.home.host, "Large", "linux").await;
     set_access(alex, &settings, &person(alex, "riley").await, true).await;
-    let change = json!({ "sandboxes": large, "shares": shares(9, 9) });
+    let change = json!({
+        "sandboxes": large, "network": { "network": "proxy" }, "shares": shares(9, 9)
+    });
     done(alex.patch(&settings, change).await).await;
     // Beside the agent daemon.
     let memory = async |megabytes: u64| {
@@ -431,7 +433,7 @@ async fn an_agent_stops_if_there_is_no_place_for_its_sandbox_any_more() {
     place.share(3, 2).await;
     let other = place.sandbox(&place.start("say: Other").await).await;
     place.home.wait_until(&other, "running").await;
-    let session = place.start("shell: sleep 4252\nsay: Never said").await;
+    let session = place.start("shell: sleep 4246\nsay: Never said").await;
     let question = asks(&place, &session, 0).await;
     allow(&place, &session, &question).await;
     let sandbox = place.sandbox(&session).await;

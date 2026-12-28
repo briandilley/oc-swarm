@@ -385,7 +385,8 @@ async fn the_oldest_worker_never_gets_the_normal_network() {
     let mut worker = connect(PROTOCOL_VERSION).await;
     let settings = add_machine(&alex, &host, "Linux", "linux").await;
     let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
-    done(alex.patch(&settings, json!({ "sandboxes": limits })).await).await;
+    let change = json!({ "sandboxes": limits, "shares": shares(2, 2) });
+    done(alex.patch(&settings, change).await).await;
     let choose = async |network: &str| {
         let change = json!({ "network": { "network": network } });
         alex.patch(&settings, change).await
