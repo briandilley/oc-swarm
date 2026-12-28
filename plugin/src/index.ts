@@ -20,7 +20,7 @@ export default Plugin.define({
     const over = new AbortController()
     // First, and it never fails. If anything here did, OpenCode would drop all of the plugin's hooks,
     // also those that keep what remote agents wrote away from local ones.
-    const { problem, offer, drop } = await registerNative(context, over.signal)
+    const { problem, offer, choose, drop } = await registerNative(context, over.signal)
     await registerShared(context, over.signal)
     let signedIn = Boolean(await load().catch(() => undefined))
     const available = () => signedIn
@@ -32,6 +32,10 @@ export default Plugin.define({
         problem: async () => ({ problem }),
         offer: async (input) => {
           await offer((input as { model: string }).model)
+          return {}
+        },
+        choose: async (input) => {
+          await choose(input as Parameters<typeof choose>[0])
           return {}
         },
         drop: async (input) => drop(input as Parameters<typeof drop>[0]),

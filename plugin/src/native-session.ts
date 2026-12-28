@@ -149,6 +149,16 @@ export const State = Rpc.define({
       },
       output: { type: "object", properties: { plan: { type: "object" } }, additionalProperties: false },
     },
+    /** The person chose this model for the next prompt of a session, in OpenCode's own list. */
+    choose: {
+      input: {
+        type: "object",
+        properties: { session: { type: "string" }, model: { type: "string" } },
+        required: ["session", "model"],
+        additionalProperties: false,
+      },
+      output: { type: "object", additionalProperties: false },
+    },
     /** Reads files that were dropped on the prompt of a session. */
     drop: {
       input: {

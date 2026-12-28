@@ -40,7 +40,23 @@ also in Alex's projects. Without the plugin, nothing refuses such a session. A l
 remote one wrote, but the settings in the folder allow its tools nothing.
 
 The session shows the model that the next prompt uses, also after another device chose it ([ADR
-0041](0041-a-new-model-waits-for-the-next-prompt.md)). Choosing one in OpenCode comes next.
+0041](0041-a-new-model-waits-for-the-next-prompt.md)). Alex chooses one with `/models` or in another client of OpenCode:
+
+- **Only models for remote agents are in the list.** In a machine's folder, the plugin removes all others. Everywhere
+  else, OpenCode doesn't know these. So local and remote models never meet in one list.
+- **A change goes along with the next prompt.** OpenCode's terminal tells nobody about a choice before that. The answer
+  starts with a short line that names the new model.
+- **Within one AI connection, there is no question.** Alex decided in the list already.
+- **Another AI connection needs an answer first.** The whole conversation goes to another service or account then, and may
+  cost money there. A form says what the agent keeps, and what a Claude plan won't know. Alex can change the model, stay
+  with the one from before, or close the form. Then the prompt isn't sent. This also holds from one shared model to
+  another: they have the same connection, but may be on computers of different people.
+- **Without a choice in the list, there is always a question.** To OpenCode's server, `/models`, a key that goes through
+  recent models, `opencode --model` and another client all look the same. So our part of the terminal notes what Alex
+  chooses while OpenCode's list is open, and tells our part of the server. That forgets it after a restart, after
+  another device chose, and with the next prompt. Other clients can't say so, and get the question each time.
+- **A prompt while the agent works follows the same rules.** It never goes to a model that Alex didn't choose.
+- **If another device chose first, the prompt stays here.** The session shows that choice, and says so.
 
 When a prompt wakes up a [sleeping sandbox](0045-unused-sandboxes-sleep.md), its answer says so first and names the
 programs that ended, because that reaches every client. Until then, only our part of the terminal can say that the sandbox

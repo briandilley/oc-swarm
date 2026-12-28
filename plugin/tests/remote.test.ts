@@ -955,38 +955,221 @@ test("machines with names that look the same as folders stay apart", async () =>
   assert.equal((await alex("GET", `/sessions/${await session.remote()}`)).machineName, ALIKE[0])
 })
 
-test("a session shows the model that another device chose, and doesn't change it by itself", async () => {
-  const session = await onMachine()
-  await session.send("One")
-  await session.ends("Agent: One")
-  const remote = await session.remote()
-  const shown = async () => (await api("GET", session.at)).body.data.model.id
-  const of = (model: string) => `${connection}/${model}`
+/** Another device of Alex, which saw this many choices. */
+async function elsewhere(remote: string, model: string, choices: number) {
   const account = JSON.parse(await readFile(laptop.account, "utf8"))
-  const chosen = await fetch(`${account.server}/api/device/sessions/${remote}/ai-connection`, {
+  const { status } = await fetch(`${account.server}/api/device/sessions/${remote}/ai-connection`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${account.token}`,
       "content-type": "application/json",
       "swarm-device-version": String(VERSION),
     },
-    body: JSON.stringify({ aiConnectionId: connection, model: "other-model", choices: 0 }),
+    body: JSON.stringify({ aiConnectionId: connection, model, choices }),
   })
-  assert.equal(chosen.status, 204)
-  await until("the new model", async () => (await shown()) === of("other-model"))
-  await session.send("Two")
-  await session.ends("Agent: Two")
-  assert.equal((await alex("GET", `/sessions/${remote}`)).model, "other-model")
-  assert.equal(await shown(), of("other-model"))
+  assert.equal(status, 204)
+}
+const modelOf = (model: string, of = connection) => `${of}/${model}`
+const shownModel = async (session: ReturnType<typeof native>) => (await api("GET", session.at)).body.data.model.id
+const choose = (session: ReturnType<typeof native>, id: string) =>
+  api("POST", `${session.at}/model`, { model: { providerID: "swarm", id } })
+/** Answers what comes before another model, and returns what it says. */
+async function settle(session: ReturnType<typeof native>, model?: "change" | "keep") {
+  const form = await until("the question", async () =>
+    (await api("GET", `${session.at}/form`)).body.data.find(({ title }: { title: string }) =>
+      title.startsWith("Go on with"),
+    ),
+  ).catch(async (error) => {
+    throw new Error(`${error.message}, but with ${await shownModel(session)}:\n${(await session.story()).join("\n")}`)
+  })
+  if (model) await api("POST", `${session.at}/form/${form.id}/reply`, { answer: { model } })
+  else await api("DELETE", `${session.at}/form/${form.id}`)
+  return `${form.title}\n${form.fields[0].description}\n${form.fields[0].options.map(({ label }: { label: string }) => label)}`
+}
 
-  // Choosing one here isn't possible yet. It says so, sends nothing, and shows the right one again.
-  await api("POST", `${session.at}/model`, { model: { providerID: "swarm", id: of("test-model") } })
+test("another model goes on with a session, from here and from another device", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const used = async () => (await alex("GET", `/sessions/${remote}`)).model
+  await elsewhere(remote, "other-model", 0)
+  await until("the new model", async () => (await shownModel(session)) === modelOf("other-model"))
+  await session.send("Two")
+  await session.ends("Agent: Now with other-model (Work). | Two")
+
+  // Nothing leaves before Alex knows what it means, and closing the question sends nothing.
+  await choose(session, modelOf("test-model"))
   await session.send("Three")
-  await session.ends(/^Problem: Not sent\. The model of a remote session can't be changed here yet/)
-  assert.equal(await shown(), of("other-model"))
+  const asked = await settle(session)
+  assert.match(asked, /^Go on with test-model \(Work\)\?\nThe agent keeps its conversation/)
+  assert.match(asked, /replaced with a summary\.\nStay with other-model \(Work\),Change the model$/)
+  await session.ends("Problem: Not sent, because you didn't choose a model.")
   assert.equal(promptsIn(remote), 2)
   await session.send("Four")
+  await settle(session, "keep")
   await session.ends("Agent: Four")
+  assert.equal(await shownModel(session), modelOf("other-model"))
+  await choose(session, modelOf("test-model"))
+  await session.send("Five")
+  await settle(session, "change")
+  await session.ends("Agent: Now with test-model (Work). | Five")
+  assert.equal(await used(), "test-model")
+  await session.send("Six")
+  await session.ends("Agent: Six")
+
+  // The agent ends what it does with the old one. The prompt after that also waits for the answer.
+  await session.send("Half ... rest")
+  const finish = await half()
+  await choose(session, modelOf("other-model"))
+  await session.send("Seven")
+  await sleep(1_000)
+  await session.send("Eight")
+  assert.match(await settle(session, "change"), /first finishes what it does now/)
+  await until("both", async () => promptsIn(remote) === 8)
+  assert.equal(await used(), "test-model")
+  finish()
+  const lines = await session.ends(/Eight$/)
+  assert.ok(lines.includes("Agent: Half rest"), lines.join("\n"))
+  assert.equal(lines.at(-1), "Agent: Now with other-model (Work). | Seven | Eight")
+  assert.equal(lines.filter((line) => line.includes("Now with other-model (Work).")).length, 2)
+  assert.equal(await used(), "other-model")
+  assert.equal(promptsIn(remote), 8)
+})
+
+/** As our part of the terminal, which saw what Alex chose in OpenCode's list. */
+const inTheList = (session: ReturnType<typeof native>, model: string) =>
+  api("POST", `/rpc/oc-swarm/choose?location[directory]=${encodeURIComponent(folder())}`, {
+    input: { session: session.id, model },
+  })
+
+test("only a choice in the list, within one AI connection, needs no answer", async () => {
+  const at = `?location[directory]=${encodeURIComponent(folder())}`
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const used = async () => {
+    const { aiConnectionId, model } = await alex("GET", `/sessions/${remote}`)
+    return modelOf(model, aiConnectionId)
+  }
+  const asksNothing = async () => assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
+
+  const offer = (model: string) => api("POST", `/rpc/oc-swarm/offer${at}`, { input: { model } })
+  await offer(modelOf("other-model"))
+  await inTheList(session, modelOf("other-model"))
+  await choose(session, modelOf("other-model"))
+  await session.send("Two")
+  await session.ends("Agent: Now with other-model (Work). | Two")
+  await asksNothing()
+  assert.equal(await used(), modelOf("other-model"))
+
+  // While the agent works, too.
+  await session.send("Half ... rest")
+  const finish = await half()
+  await inTheList(session, modelOf("test-model"))
+  await choose(session, modelOf("test-model"))
+  await session.send("Three")
+  await until("the prompt", async () => promptsIn(remote) === 4)
+  finish()
+  await session.ends("Agent: Now with test-model (Work). | Three")
+
+  // Another service gets the whole conversation.
+  const second = await connectAi(alex, "Second")
+  for (const model of ["test-model", "other-model", "third-model"]) await offer(modelOf(model, second))
+  await inTheList(session, modelOf("test-model", second))
+  await choose(session, modelOf("test-model", second))
+  await session.send("Four")
+  assert.match(
+    await settle(session, "change"),
+    /^Go on with test-model \(Second\)\?[^]*\nChange the model,Stay with test-model \(Work\)$/,
+  )
+  await session.ends("Agent: Now with test-model (Second). | Four")
+  assert.equal(await used(), modelOf("test-model", second))
+
+  // Everything else may be a mistake: a choice that Alex took back, another one than in the list,
+  // one from before a restart, and one that OpenCode or another client made by itself.
+  const stays = async (text: string) => {
+    await session.send(text)
+    await settle(session, "keep")
+    await session.ends(`Agent: ${text}`)
+    assert.equal(await used(), modelOf("test-model", second))
+    assert.equal(await shownModel(session), modelOf("test-model", second))
+  }
+  await inTheList(session, modelOf("other-model", second))
+  await session.send("As before")
+  await session.ends("Agent: As before")
+  await choose(session, modelOf("other-model", second))
+  await stays("Five")
+  await inTheList(session, modelOf("other-model", second))
+  await choose(session, modelOf("third-model", second))
+  await stays("Six")
+  await inTheList(session, modelOf("other-model", second))
+  await choose(session, modelOf("other-model", second))
+  // Without the commands of another test. If OpenCode still reads some, no prompt leaves.
+  await laptop.configure(localAi)
+  laptop.run("service", "restart")
+  await stays("Seven")
+  await inTheList(session, modelOf("other-model", second))
+  await elsewhere(remote, "third-model", (await alex("GET", `/sessions/${remote}`)).choices)
+  await until("the choice of the other device", async () => (await shownModel(session)) === modelOf("third-model"))
+  await choose(session, modelOf("other-model"))
+  await session.send("Eight")
+  await settle(session, "keep")
+  await session.ends("Agent: Now with third-model (Work). | Eight")
+
+  // One without any model of its own goes on with what it began with.
+  const other = await onMachine({ model: undefined })
+  await other.send("One")
+  await other.ends("Agent: One")
+  await other.send("Two")
+  await other.ends("Agent: Two")
+  assert.deepEqual((await api("GET", `${other.at}/form`)).body.data, [])
+  await alex("DELETE", `/ai-connections/${second}`)
+})
+
+test("a choice of a model counts once or not at all", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const choices = async () => (await alex("GET", `/sessions/${remote}`)).choices
+
+  // Another device is first while Alex reads.
+  await choose(session, modelOf("other-model"))
+  await session.send("Two")
+  await session.form()
+  await elsewhere(remote, "third-model", 0)
+  await settle(session, "change")
+  await session.ends(/^Problem: Not sent\. Another model was chosen for this session in the meantime/)
+  assert.equal(await shownModel(session), modelOf("third-model"))
+  assert.equal(promptsIn(remote), 1)
+
+  // It arrives, but nobody hears of it.
+  await choose(session, modelOf("other-model"))
+  await session.send("Three")
+  await session.form()
+  cable.loseAnswers()
+  await settle(session, "change")
+  await sleep(3_000)
+  assert.equal(await choices(), 2)
+  cable.change()
+  await session.ends("Agent: Now with other-model (Work). | Three")
+  assert.equal(await choices(), 2)
+  assert.equal(promptsIn(remote), 2)
+
+  // One that isn't there, such as after it was disconnected.
+  const gone = modelOf("model", "00000000-0000-4000-8000-000000000000")
+  await api("POST", `/rpc/oc-swarm/offer?location[directory]=${encodeURIComponent(folder())}`, {
+    input: { model: gone },
+  })
+  await choose(session, gone)
+  await session.send("Four")
+  await settle(session, "change")
+  await session.ends(/^Problem: Not sent\. This AI connection can't be used here any more/)
+  await session.send("Five")
+  await session.ends("Agent: Five")
+  assert.equal(promptsIn(remote), 3)
 })
 
 test("a local session that was on a machine stays away from local agents", async () => {
@@ -1058,7 +1241,8 @@ test("whatever fails in the plugin, no local agent goes on with what a remote on
     await writeFile(source("index.ts"), start)
 
     // Neither the provider of shared models, nor what it adds. Everything else still works.
-    const refused = async () => (await moved.story()).filter((line) => /^Problem: This session belongs/.test(line)).length
+    const refused = async () =>
+      (await moved.story()).filter((line) => /^Problem: This session belongs/.test(line)).length
     for (const [from, to] of [
       ["await provider.transform(", "await (provider as any).gone("],
       ["const models = this.kept", 'if (editor) throw new Error("broken")\n        const models = this.kept'],
@@ -1404,8 +1588,8 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
     )
     if (found.includes("·")) break
     await terminal.capture("native-question")
-    // The last model is there already, unless this is the first session.
-    if (found.startsWith("Model for") && !terminal.text().includes("test-model")) await terminal.type("test-model")
+    // The model of the last session is there already, if there is one.
+    if (found.startsWith("Model for")) await terminal.type(`${"\x7f".repeat(20)}test-model`)
     await terminal.enter()
     await sleep(1_000)
   }
@@ -1527,6 +1711,40 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await until("the answer", async () => terminal.text().split("Good morning").length === 3)
   await terminal.hides("Your sandbox is")
   await terminal.capture("native-awake")
+
+  const at = `?location[directory]=${encodeURIComponent(folder())}`
+  await api("POST", `/rpc/oc-swarm/offer${at}`, { input: { model: modelOf("second-model") } })
+  await terminal.command("/models")
+  await terminal.shows("Search models")
+  await terminal.type("second-model")
+  await terminal.capture("native-models")
+  await terminal.enter()
+  await terminal.shows(/second-model \(Work\) Swarm/)
+  await terminal.command("With another one")
+  await terminal.neverShows("Go on with second-model (Work)?", terminal.shows("Now with second-model (Work)."))
+  await until("the answer", async () => terminal.text().split("With another one").length === 3)
+  await terminal.capture("native-model-changed")
+  // A key that goes through recent models may be a slip, and so may a list that Alex closed.
+  await terminal.command("/models")
+  await terminal.shows("Search models")
+  await terminal.type("test-model (Work)")
+  await terminal.enter()
+  await terminal.shows(/ test-model \(Work\) Swarm/)
+  await terminal.command("Back again")
+  await terminal.shows("Now with test-model (Work).")
+  await terminal.command("/models")
+  await terminal.shows("Search models")
+  await terminal.escape()
+  await terminal.hides("Search models")
+  await terminal.type("\x1bOQ")
+  await terminal.shows(/second-model \(Work\) Swarm/)
+  await terminal.command("Not on purpose")
+  await terminal.shows("Go on with second-model (Work)?")
+  await terminal.shows("Stay with test-model (Work)")
+  await terminal.capture("native-model-question")
+  await terminal.enter()
+  await until("the answer", async () => terminal.text().split("Not on purpose").length === 3)
+  await terminal.shows(/ test-model \(Work\) Swarm/)
   await terminal.neverShows(
     "Agent not found",
     terminal.command("/new").then(() => sleep(3_000)),
@@ -1535,7 +1753,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   assert.equal(ai.seen.slice(seen), "", "the local AI saw something of it")
   await terminal.command("On this computer")
   await until("the local AI", async () => ai.seen.length > seen)
-  assert.equal(sent(), 4)
+  assert.equal(sent(), 7)
   assert.ok(existsSync(join(laptop.home, "project", "started-here")))
   assert.ok(!existsSync(join(folder(), "started-here")), "an MCP server started for the machine")
   await terminal.close()
@@ -1543,7 +1761,10 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
 
 test("Alex sees where a shared tool works before a session on a machine uses it", async () => {
   const there = await Elsewhere.start()
-  await laptop.configure({ ...localAi, mcp: { servers: { tracker: { type: "remote", url: there.url, oauth: false } } } })
+  await laptop.configure({
+    ...localAi,
+    mcp: { servers: { tracker: { type: "remote", url: there.url, oauth: false } } },
+  })
   laptop.run("service", "restart")
   const terminal = await laptop.opencode()
   try {
@@ -1559,14 +1780,21 @@ test("Alex sees where a shared tool works before a session on a machine uses it"
     await terminal.command("Share it")
     await terminal.shows("Your remote agents can use “tracker”")
     type Device = { away: boolean; servers: unknown[] }
-    await until("shared", async () => (await alex("GET", "/shared-tools")).some(({ away, servers }: Device) => !away && servers.length))
+    await until("shared", async () =>
+      (await alex("GET", "/shared-tools")).some(({ away, servers }: Device) => !away && servers.length),
+    )
 
     const session = await onMachine()
     const use = (text: string) => session.send(`shared_tracker_echo: ${JSON.stringify({ text })}\nDone.`)
     const reply = async (answer: string) => {
       const { id, fields } = await session.form()
       const { origin } = new URL(there.url)
-      assert.ok(fields[0].description.includes(`This is a tool of the MCP server “tracker” at ${origin}, which you share from there.`), fields[0].description)
+      assert.ok(
+        fields[0].description.includes(
+          `This is a tool of the MCP server “tracker” at ${origin}, which you share from there.`,
+        ),
+        fields[0].description,
+      )
       assert.ok(fields[0].description.includes("can do what you can do at that address"))
       await api("POST", `${session.at}/form/${id}/reply`, { answer: { answer } })
     }
@@ -1609,4 +1837,80 @@ test("a long conversation arrives in parts", () => {
   const message = { kind: "prompt" as const, id: "m", text: "Use 1f3a.", from: "Fix the parser", files: [] }
   assert.equal(excerpt({ ...all, items: [message] }), "[1] Message from the agent for “Fix the parser”: Use 1f3a.")
   assert.notEqual(marked("x"), marked("x"))
+})
+
+test("before a Claude plan goes on with a session, Alex reads what it won't know", async () => {
+  const people = await alex("GET", "/people")
+  const { id: person } = people.find(({ username }: { username: string }) => username === "alex")
+  const plan = async () => (await alex("GET", "/claude-plans"))[0]
+  const { id } = await alex("POST", "/claude-plans", { machineId: machine, name: "Alex's plan" })
+  await swarm.claude(person, id, "login")
+  await until("the login", async () => (await plan())?.signedIn)
+  const session = await onMachine()
+  await session.send("Hello")
+  await session.ends("Agent: Hello")
+  const opus = modelOf("opus", (await plan()).id)
+  await api("POST", `/rpc/oc-swarm/offer?location[directory]=${encodeURIComponent(folder())}`, {
+    input: { model: opus },
+  })
+  await choose(session, opus)
+  await session.send("Hello penguins")
+  assert.match(
+    await settle(session, "change"),
+    /This is a Claude plan\. The agent won't know what the model before it thought/,
+  )
+  await session.ends(/^Agent: Now with opus \(Alex's plan\)\. .*Claude opus heard: /)
+  // Back, nothing gets lost.
+  await choose(session, modelOf("test-model"))
+  await session.send("Back")
+  assert.doesNotMatch(await settle(session, "change"), /Claude plan\. The/)
+  await session.ends(/Now with test-model \(Work\)\. \| Back$/)
+})
+
+test("every shared model needs an answer, because each can be on another computer", async () => {
+  swarm.askModel = new Models().ask
+  const people = await alex("GET", "/people")
+  const { id: person } = people.find(({ username }: { username: string }) => username === "alex")
+  const server = { name: "Tower", address: swarm.modelServer, key: "model-secret", mostRequests: 4, hostId: null }
+  const tower = `/model-servers/${(await alex("POST", "/model-servers", server)).id}`
+  for (const [name, model, protocol] of [
+    ["Coder", "org/real-coder", "chat-completions"],
+    ["Thinker", "org/real-thinker", "messages"],
+  ]) {
+    const numbers = { context: 65_536, longestAnswer: 8_192, mostRequests: null }
+    const more = { ...numbers, tools: true, pictures: true, everyone: false }
+    const { id } = await alex("POST", `${tower}/models`, { name, model, protocol, ...more })
+    await alex("PUT", `${tower}/models/${id}/access/person-${person}`)
+  }
+  // OpenCode asks for the list when it starts, and then every few minutes.
+  await laptop.configure(localAi)
+  laptop.run("service", "restart")
+  const session = await onMachine()
+  const at = `?location[directory]=${encodeURIComponent(folder())}`
+  const called = (name: string) =>
+    until(name, async () => {
+      const { data } = (await api("GET", `/model${at}`)).body
+      return data.find((one: { name: string }) => one.name === `${name} (Shared local models)`)?.id as string
+    })
+  await session.send("One")
+  await session.ends("Agent: One")
+
+  const [coder, thinker] = [await called("Coder"), await called("Thinker")]
+  assert.equal(coder.split("/")[0], thinker.split("/")[0])
+  await inTheList(session, coder)
+  await choose(session, coder)
+  await session.send("Two")
+  const first = await settle(session, "change")
+  assert.match(first, /^Go on with Coder \(Shared local models\)\?/)
+  assert.doesNotMatch(first, /Claude/)
+  await session.ends("Agent: Now with Coder (Shared local models). | All done")
+  await inTheList(session, thinker)
+  await choose(session, thinker)
+  await session.send("Three")
+  assert.match(
+    await settle(session, "change"),
+    /^Go on with Thinker \(Shared local models\)\?[^]*\nChange the model,Stay with Coder \(Shared local models\)$/,
+  )
+  await session.ends("Agent: Now with Thinker (Shared local models). | All done")
+  await alex("DELETE", tower)
 })

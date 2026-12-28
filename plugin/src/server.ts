@@ -117,6 +117,8 @@ export type Session = {
   modelName?: string
   /** What the next prompt uses instead, if someone chose that. Older servers don't say. */
   next?: { aiConnectionId: string; connection: string; model: string; modelName?: string } | null
+  /** How often someone chose. Older servers don't say, and only replace a connection that can't be used. */
+  choices?: number
   /** What its sandbox clones before the agent starts. */
   repository: string | null
   branch: string | null
@@ -393,6 +395,10 @@ export function modelOf({ aiConnectionId, model, next }: Session) {
 /** Replaces an AI connection that was disconnected or can't be used. */
 export const reconnect = (access: Access, id: string, aiConnectionId: string, model: string) =>
   ask<void>(access, "POST", `${at(id)}/ai-connection`, { body: { aiConnectionId, model } })
+
+/** Has the next prompt use another model. `seen` is `choices` of the session that the person saw. */
+export const choose = (access: Access, id: string, aiConnectionId: string, model: string, seen: number | undefined) =>
+  ask<void>(access, "POST", `${at(id)}/ai-connection`, { body: { aiConnectionId, model, choices: seen } })
 
 export const questions = (access: Access, signal?: AbortSignal) =>
   ask<Asking[]>(access, "GET", "/questions", { signal })

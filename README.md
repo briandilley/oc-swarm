@@ -739,6 +739,12 @@ with the reason, and the up arrow gets it back. OpenCode keeps no copy of the fi
 terminal keeps pictures that you paste from the clipboard, as long as your prompt is in its history. It does keep the
 conversation, and so whatever the agent quotes from a file.
 
+To go on with another model, run `/models`. In such a session, it lists only what remote agents can use on that machine. The
+change goes along with your next prompt. If the model belongs to another AI connection, OpenCode asks first, because
+the whole conversation then goes to that service. The same holds for another shared model. It also asks if you changed the model in another way than in this
+list, such as with a key or on your phone, because it can't tell whether you meant to. Until you answer, nothing is sent.
+If the agent is still working, it finishes with the model from before.
+
 If nobody uses your sandbox for a while, it [goes to sleep](#unused-sandboxes-sleep). A line above the prompt says so, and names
 the programs that ended. Your next prompt wakes it up, and the answer starts by saying that, also in OpenCode's other
 apps.

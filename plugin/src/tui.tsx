@@ -8,6 +8,7 @@ import { Agents, AgentsPanel } from "./agents.tsx"
 import { ChangesPage } from "./changes.tsx"
 import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
+import { onChoice } from "./choosing.ts"
 import { PlanPage } from "./plan.tsx"
 import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
@@ -171,6 +172,7 @@ export default Plugin.define({
       slash: { name: slash, ...(takesText && { arguments: takesText }) },
       run: () => context.ui.toast.show({ message, duration: 8_000 }),
     })
+    const choice = onChoice(context, swarm.choose)
     // OpenCode would look for the machine's agent on this computer, and say that it isn't there.
     const anew = (id: string, title: string, slash: string, before = () => {}) => ({
       id,
@@ -199,6 +201,18 @@ export default Plugin.define({
             explain("session.move", "Worktrees", "This session stays on its machine. Run /new to work on this computer.", "worktrees"),
             explain("session.terminal", "New terminal", "A terminal would open on this computer and not on the machine. Run /new first for one here.", "terminal"),
             {
+              id: "model.list",
+              title: "Switch model",
+              group: "Agent",
+              palette: true,
+              slash: { name: "models" },
+              run: () => {
+                choice.begin(swarm.native()!.local)
+                // OpenCode's own list opens then.
+                return false
+              },
+            },
+            {
               id: "diff.open",
               title: "What the remote agent changed",
               group: "Session",
@@ -222,6 +236,7 @@ export default Plugin.define({
     }, FORMS_EVERY)
     return () => {
       clearInterval(forms)
+      choice.stop()
       swarm.stop()
       for (const remove of added) remove()
     }

@@ -14,6 +14,7 @@ import { load } from "./account.ts"
 import { allow } from "./allowed.ts"
 import { type Attached, AttachedFiles } from "./attached.ts"
 import { careful } from "./careful.ts"
+import { change, isAtLimit, isSameService, nameIn, partsOf, questionFor } from "./change-model.ts"
 import {
   add,
   type Answer,
@@ -39,7 +40,7 @@ import {
   type Start,
 } from "./native-session.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
-import { answer, arrived, entries, entryOf, modelOf, models, Problem, reconnect, type Session, stop } from "./server.ts"
+import { answer, arrived, entries, entryOf, modelOf, models, Problem, type Session, stop } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
 
@@ -62,6 +63,8 @@ const NEVER_FULL = 1_000_000_000
 /** How often to look for what other devices did, and whether an agent can still work, in milliseconds. */
 const OFTEN = 3_000
 const SOON = 2_000
+/** How often to look whether there are other models to choose from. */
+const SOMETIMES = 5 * 60_000
 /** How long to wait at most before asking a server again that didn't answer. */
 const LONGEST_REST = 20_000
 
@@ -86,7 +89,11 @@ type Line = { stop: AbortController; prompts: Map<string, Promise<unknown>> }
 /** How many to remember of each session. Only the last few can still be on their way. */
 const MOST_SENT = 20
 
-type Offered = { machine: string; models: { id: string; name: string }[] }
+type Offered = {
+  machine: string
+  /** With `typed`, someone entered its name, and the service may not list it. */
+  models: { id: string; name: string; typed?: true }[]
+}
 
 /** Where a local session works. It stays there for good. */
 export type Bound = {
@@ -113,13 +120,14 @@ export async function register(context: Context, left: AbortSignal) {
     return {
       problem: works ? "" : NOT_HERE,
       offer: async (model: string) => native?.offer(model),
+      choose: async (what: { session: string; model: string }) => native?.choose(what),
       drop: async (what: Drop) => native?.drop(what) ?? {},
     }
   } catch (error) {
     console.error("swarm: remote sessions", error)
     // Half of the protection isn't enough for a remote agent to go on, so nobody answers there.
     if (place !== undefined) await shut(context).catch((error) => console.error("swarm: shut", error))
-    return { problem: NOT_HERE, offer: async () => {}, drop: async () => ({}) }
+    return { problem: NOT_HERE, offer: async () => {}, choose: async () => {}, drop: async () => ({}) }
   }
 }
 
@@ -200,6 +208,10 @@ class Native {
   /** The prompts that were sent from each local session, to tell them from those of other devices. */
   private readonly sent = new Map<string, Sent[]>()
   private readonly looked = new Map<string, string>()
+  /** What the next prompt of each session uses. Kept with the session too, for after a restart. */
+  private readonly models = new Map<string, string>()
+  /** What people chose in the list of the terminal and didn't use yet, and what the session had then. */
+  private readonly chosen = new Map<string, { model: string; instead: string }>()
   private readonly attached = new AttachedFiles()
   /** The prompts of each session that are on their way or arrived, until their turn is over or the person stops it. */
   private readonly lines = new Map<string, Line>()
@@ -362,16 +374,20 @@ class Native {
   /** Adds a model that `/swarm` is about to use, because people can type one that the service doesn't list. */
   async offer(id: string) {
     if (this.offered.models.some((one) => one.id === id)) return
-    const model = id.split("/").slice(1).join("/")
-    // Its own name comes with the next list.
-    const name = isSharedId(model) ? "Shared local model" : model
-    this.offered = { ...this.offered, models: [...this.offered.models, { id, name }] }
+    const { connection, model } = partsOf(id)
+    const all = this.offered.machine ? await connectionsFor(this.offered.machine).catch(() => []) : []
+    const name = all.find((one) => one.id === connection)?.name
+    // The name of a shared one comes with the next list, and nobody types its ID.
+    const added = isSharedId(model)
+      ? { id, name: "Shared local model" }
+      : { id, name: named(model, name), typed: true as const }
+    this.offered = { ...this.offered, models: [...this.offered.models, added] }
     await this.context.storage.set(`machine/${this.name}`, this.offered)
     await this.context.provider.reload()
     await this.context.agent.reload()
   }
 
-  /** Asks once which models there are, as soon as the server answers. */
+  /** Asks which models there are as soon as the server answers, and again from time to time. */
   private async keepOffering() {
     const pace = new Pace(new Link(() => {}), 0, LONGEST_REST)
     while (!this.left.aborted) {
@@ -382,7 +398,15 @@ class Native {
       if (done) break
       await pace.rest(false, this.left)
     }
-    await Promise.all([this.context.provider.reload(), this.context.agent.reload()])
+    const reload = () => Promise.all([this.context.provider.reload(), this.context.agent.reload()])
+    await reload()
+    while (!this.left.aborted) {
+      await sleep(SOMETIMES, undefined, { signal: this.left })
+      const before = JSON.stringify(this.offered)
+      // Without the server, the list stays as it is.
+      await this.refresh().catch(() => {})
+      if (JSON.stringify(this.offered) !== before) await reload()
+    }
   }
 
   /** Asks which models the machine can use. */
@@ -391,14 +415,28 @@ class Native {
     const own = this.name.toLowerCase()
     const place = (await places()).find(({ machine }) => agentOf(machine.name).toLowerCase() === own)
     if (!place) return
-    const listed = await Promise.all(
-      (await connectionsFor(place.machine.id)).map(async (one) => {
-        const all = await reach((access) => models(access, one.id)).catch(() => [])
-        return all.map(({ id, name }) => ({ id: `${one.id}/${id}`, name: `${inLine(name)} (${inLine(one.name)})` }))
+    const lists = await Promise.all(
+      (await connectionsFor(place.machine.id)).map(async ({ id, name }) => {
+        // The service may not answer right now.
+        const all = await reach((access) => models(access, id)).catch(() => undefined)
+        return { connection: id, name, all }
       }),
     )
-    // Sessions may use those that were offered before.
-    const found = new Map([...this.offered.models, ...listed.flat()].map((one) => [one.id, one]))
+    const used = new Set((await this.everyBound()).map(([, { model }]) => model))
+    // Nothing waits from here on, because `/swarm` may add one at any time.
+    const known = this.offered.models
+    const listed = lists.flatMap(({ connection, name, all }) => {
+      const own = known.filter(({ id }) => partsOf(id).connection === connection)
+      const typed = own.filter((one) => one.typed).map((one) => ({ ...one, name: named(partsOf(one.id).model, name) }))
+      if (!all) return [...own, ...typed]
+      return [...typed, ...all.map((one) => ({ id: `${connection}/${one.id}`, name: named(one.name, name) }))]
+    })
+    // Sessions keep showing what they have, even if its connection is gone. These come last, because the first one is
+    // for new sessions that name none.
+    const kept = known.filter(({ id }) => used.has(id) || id.startsWith("none/"))
+    const found = new Map(
+      [...listed, ...kept.filter(({ id }) => !listed.some((one) => one.id === id))].map((one) => [one.id, one]),
+    )
     this.offered = { machine: place.machine.id, models: [...found.values()] }
     await this.context.storage.set(`machine/${this.name}`, this.offered)
   }
@@ -479,8 +517,13 @@ class Native {
     return found
   }
 
-  private bound = async (local: string) => (await this.context.storage.get(keyOf(local))) as Bound | undefined
-  private bind = (local: string, bound: Bound) => this.context.storage.set(keyOf(local), bound)
+  private bound = async (local: string) => {
+    const bound = (await this.context.storage.get(keyOf(local))) as Bound | undefined
+    return bound && { ...bound, model: this.models.get(local) ?? bound.model }
+  }
+  /** A turn that goes on doesn't know which model was chosen meanwhile. */
+  private bind = (local: string, bound: Bound) =>
+    this.context.storage.set(keyOf(local), { ...bound, model: this.models.get(local) ?? bound.model })
 
   private async titleOf(sessionID: string) {
     const messages = await this.context.session.context({ sessionID: sessionID as never })
@@ -506,6 +549,8 @@ class Native {
         this.stopLine(local)
         this.attached.leave(local)
         this.sent.delete(local)
+        this.models.delete(local)
+        this.chosen.delete(local)
         continue
       }
       const bound = await this.bound(local)
@@ -545,6 +590,7 @@ class Native {
     this.remember(local, { id, text: prompt.text })
     const now = (async () => {
       await before
+      await this.settleModel(local, remote, over)
       const files = await this.uploaded(local, id, prompt, over)
       if (files) await send(remote, id, prompt.text, files, over)
       this.attached.forget(local, prompt.id, true)
@@ -741,7 +787,10 @@ class Native {
     // The one that the person chose, even if it got another name since.
     if (!begins.machine && !this.offered.machine) await this.refresh()
     const machine = begins.machine ?? this.offered.machine
-    if (!bound && begins.remote) bound = { machine, model: "", remote: begins.remote, seen: 0 }
+    if (!bound && begins.remote) {
+      bound = { machine, model: "", remote: begins.remote, seen: 0 }
+      await this.bind(local, bound)
+    }
     // OpenCode asks once for all that came while the agent worked. Those before the last one went already.
     const earlier = bound ? earlierThan(last.id, messages as Prompted[]) : []
     prompts.push(...earlier.map(({ id }) => id), last.id)
@@ -771,17 +820,16 @@ class Native {
         : (await reach((access) => arrived(access, promptId)))!
       this.attached.forget(local, last.id, true)
       bound = { machine, model, remote, seen: 0 }
+      this.models.set(local, model)
       await this.context.session.update({
         sessionID: local as never,
         metadata: { ...metadata, swarm: { ...begins, remote: bound.remote } },
       })
     } else {
-      if (!from && bound.model !== model) await this.changeModel(local, bound, model)
       if (!from) await this.deliver(local, bound.remote, last, signal)
     }
     const prompt = bound.prompt?.message === last.id ? bound.prompt : { message: last.id, ...(from && { entry: from }) }
-    // One from another device says nothing about what the person chose here.
-    bound = { ...bound, model: from ? bound.model : model, prompt }
+    bound = { ...bound, prompt }
     await this.bind(local, bound)
     this.working.add(local)
     if (!from) this.remember(local, { id: promptId, text: last.text })
@@ -791,23 +839,83 @@ class Native {
   }
 
   /**
-   * Someone chose another model here. That only works in a session whose AI connection is gone. Otherwise the
-   * local session gets back what the next prompt really uses.
+   * OpenCode may name another model with a prompt. If the person chose it in the list, and it is of the same AI
+   * connection, it just goes along. Otherwise this asks before anything leaves. A prompt from another device
+   * never gets here.
    */
-  private async changeModel(local: string, { remote }: Bound, model: string) {
-    const now = modelOf(await look(remote))
-    // Another device was first with the same.
-    if (now === model) return
-    const [connection = "", ...rest] = model.split("/")
-    try {
-      return await ask((access) => reconnect(access, remote, connection, rest.join("/")))
-    } catch (error) {
-      if (!(error instanceof Problem) || error.status !== 409 || !now) throw error
+  private async settleModel(local: string, remote: string, over: AbortSignal) {
+    const chosen = (await this.context.session.get({ sessionID: local as never })).model
+    const bound = await this.bound(local)
+    if (!bound || chosen?.providerID !== PROVIDER) return
+    // Whatever they chose before, they took it back.
+    if (chosen.id === bound.model) return void this.chosen.delete(local)
+    const now = await look(remote)
+    const model = modelOf(now)
+    if (chosen.id === model) return this.use(local, model)
+    const stays = async (why: string, instead = model) => {
+      if (instead) await this.show(local, instead)
+      return refusal(`Not sent. ${why}`)
     }
-    await this.show(local, now)
-    throw refusal(
-      "Not sent. The model of a remote session can't be changed here yet, so this one goes on with its own. Send your prompt again.",
-    )
+    const meanwhile = (other: string) =>
+      stays(
+        `Meanwhile, ${this.nameOf(other)} was chosen for this session on another device. Send your prompt again to go on with that, or choose another model.`,
+        other,
+      )
+    // What the person saw when they chose is what this computer knew.
+    if (model && bound.model && model !== bound.model) throw await meanwhile(model)
+    if (model && now.choices === undefined)
+      throw await stays("The server can't change the model of a session yet. Ask its administrator to update it.")
+    if (model && (await isAtLimit(model)))
+      throw await stays("This session's ChatGPT plan has reached a limit, so its model can't be changed right now.")
+    const wasChosen = this.wasChosen(local, chosen.id, bound.model)
+    if (!wasChosen || !model || !isSameService(model, chosen.id)) {
+      const { title, about, options } = await questionFor(now, chosen.id, wasChosen, this.nameOf)
+      const field = {
+        key: "model",
+        type: "string",
+        title: "The next prompt",
+        description: about,
+        required: true,
+        options,
+      }
+      const given = await filledIn(this.context, local, title, [field], over)
+      over.throwIfAborted()
+      if (given?.model === "keep" && model) return this.show(local, model)
+      if (given?.model !== "change") throw refusal("Not sent, because you didn't choose a model.")
+    }
+    let then: string | undefined
+    try {
+      then = modelOf(await change(remote, now, chosen.id, over))
+    } catch (error) {
+      if (!(error instanceof Problem) || error.passes || over.aborted) throw error
+      const gone = "This AI connection can't be used here any more. Choose another model."
+      throw await stays(error.status === 404 ? gone : error.message, modelOf(await look(remote)))
+    }
+    if (then && then !== chosen.id) throw await meanwhile(then)
+    await this.use(local, chosen.id)
+  }
+
+  /** Whether the person chose this in the list, for the session as it still is. */
+  private wasChosen(local: string, model: string, instead: string) {
+    const chosen = this.chosen.get(local)
+    return chosen?.model === model && chosen.instead === instead
+  }
+
+  /** The person chose a model in the list of the terminal. Forgotten after a restart, and then this asks. */
+  async choose({ session, model }: { session: string; model: string }) {
+    const bound = (await this.here(session)) && (await this.bound(session))
+    if (bound) this.chosen.set(session, { model, instead: bound.model })
+  }
+
+  /** What the list in OpenCode calls a model. */
+  private nameOf = (id: string) => nameIn(this.offered.models)(id)
+
+  /** Remembers what the next prompt uses. */
+  private async use(local: string, model: string) {
+    this.models.set(local, model)
+    this.chosen.delete(local)
+    const bound = await this.bound(local)
+    if (bound) await this.bind(local, bound)
   }
 
   /** Has a local session show the model that its remote one uses for the next prompt. */
@@ -817,8 +925,7 @@ class Native {
       sessionID: local as never,
       model: { providerID: PROVIDER, id: model } as never,
     })
-    const bound = await this.bound(local)
-    if (bound) await this.bind(local, { ...bound, model })
+    await this.use(local, model)
   }
 
   /** Returns whether there was anything to show. */
@@ -866,8 +973,14 @@ class Native {
           seen = number
           return save()
         }
+        // One from here waited for the same as this one, and stands above it already.
+        if (!begun && (await this.isOwn(local, entry))) return
         if (!begun)
-          return say(emit, entry.message ? sayWho(entry) : `Meanwhile, from another device: ${visible(entry.text)}`, entry.id)
+          return say(
+            emit,
+            entry.message ? sayWho(entry) : `Meanwhile, from another device: ${visible(entry.text)}`,
+            entry.id,
+          )
         // The next one gets an answer of its own in the local session too.
         if (!shown) say(emit, "The agent answers this together with what comes next.")
         await finish(number - 1)
@@ -951,6 +1064,9 @@ async function isEntryOf(sent: Sent, entry: { id: string; text: string }) {
   return sent.entry ? sent.entry === entry.id : sent.text.slice(0, 1_000).trim() === entry.text.slice(0, 1_000).trim()
 }
 
+/** Two AI connections can have the same model. */
+const named = (model: string, connection?: string) => inLine(connection ? `${model} (${connection})` : model)
+
 function asModel(id: string, name: string) {
   return {
     id,
@@ -993,6 +1109,9 @@ function partOf(item: Item, written: Map<string, number>, open: Set<string>, emi
       emit({ type: `${kind}-delta`, id: item.id, delta: item.text.slice(before ?? 0) })
     if (!item.writing) emit({ type: `${kind}-end`, id: item.id })
     written.set(item.id, item.writing ? item.text.length : Infinity)
+  } else if (item.kind === "model" && before === undefined) {
+    say(emit, `Now with ${inLine(item.model)} (${inLine(item.connection)}).`, item.id)
+    written.set(item.id, Infinity)
   } else if (item.kind === "tool") {
     if (before === undefined && item.input !== undefined) {
       emit({

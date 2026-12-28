@@ -344,6 +344,12 @@ export class Swarm {
     return (await this.stateRpc().drop(what, { location: { directory } })) as Dropped
   }
 
+  /** Tells the plugin's part in the folder of the session. If that doesn't arrive, OpenCode asks once more. */
+  choose = (session: string, model: string) => {
+    const directory = this.context.data.session.get(session)?.location.directory
+    void this.stateRpc().choose({ session, model }, { location: { directory } }).catch(() => {})
+  }
+
   /** The remote session on the screen, if it shows what its agent asks. OpenCode's own only do while their agent works. */
   shown = () => {
     const { local = "", remote = "" } = this.native() ?? {}

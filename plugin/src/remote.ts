@@ -113,18 +113,25 @@ export const begin = (what: NewSession, left: AbortSignal) =>
   )
 
 /** Sends a file before the prompt that names it. That can be tried again, because it replaces what is there. */
-export async function upload(file: NewFile, left: AbortSignal): Promise<void> {
+export const upload = (file: NewFile, left: AbortSignal) =>
+  untilHeard(
+    (access) => sendFile(access, file, left),
+    `The connection was lost before ${inLine(file.name)} arrived, so your prompt wasn't sent either. Send it again.`,
+    left,
+  )
+
+/** Repeats a request that can arrive more than once, as long as the connection may come back. */
+export async function untilHeard<T>(request: (access: Access) => Promise<T>, lost: string, left: AbortSignal): Promise<T> {
   const pace = new Pace(new Link(() => {}), 0, LONGEST_REST)
   let end = 0
   for (;;) {
     try {
-      return await ask((access) => sendFile(access, file, left))
+      return await ask(request)
     } catch (error) {
       left.throwIfAborted()
       if (!(error instanceof Problem) || !error.passes) throw error
       end ||= Date.now() + LONGEST_DOUBT
-      if (Date.now() > end)
-        throw new Problem(`The connection was lost before ${inLine(file.name)} arrived, so your prompt wasn't sent either. Send it again.`)
+      if (Date.now() > end) throw new Problem(lost)
     }
     await pace.rest(false, left)
   }

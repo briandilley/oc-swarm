@@ -68,9 +68,12 @@ has to do this:
    `/ai-connections/{id}/models`. Offer nothing while the session's ChatGPT plan is `limited` in
    `/chatgpt-plans`, and never suggest a change because of a limit. At a limit of a Claude plan, the
    server refuses every other Claude plan, and says so.
-3. **Say what gets lost, before the change.** From any other service to a Claude plan: the agent
-   won't know what the model before it thought. It keeps prompts, replies, results and pictures. For
-   every change: if the conversation is too long for the new model, OpenCode sums up its older part.
+3. **Ask before the change if it leads to another AI connection,** because the whole conversation goes
+   to another service or account then. Ask for another shared model too: they all have the same
+   connection, but each may be on someone else's computer. Say what gets lost. To a Claude plan: the
+   agent won't know what the model before it thought. It keeps prompts, replies, results and pictures.
+   To any connection: if the conversation is too long for the new model, OpenCode sums up its older
+   part. Otherwise, don't ask someone who just chose the model. Ask whenever that isn't certain.
 4. **Send** `POST /api/device/sessions/{id}/ai-connection` with `aiConnectionId`, `model` and
    `choices`, the number from the session that the person saw. Never leave out `choices`: without it
    the server only replaces a connection that can't be used any more.
