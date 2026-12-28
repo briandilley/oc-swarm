@@ -18,7 +18,7 @@ use swarm_protocol::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{OwnedSemaphorePermit, Semaphore},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use uuid::Uuid;
@@ -41,6 +41,8 @@ const MOST_ON_HOST: usize = 256;
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// A program in the sandbox answers at once or not at all, so its host is stuck after this long.
 const LONGEST_CONNECT: Duration = Duration::from_secs(20);
+/// How long it may take to hear that a port is closed after its sandbox is gone.
+const FIND_OUT_WHY: Duration = Duration::from_secs(1);
 const UNUSED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone)]
@@ -118,14 +120,22 @@ impl OpenedPorts {
         let opened = self.all.get(id).ok_or(NoConnection::Closed)?;
         let connect = async {
             let place = self.places.take(opened.host, opened.sandbox).await?;
-            let connected = timeout(LONGEST_CONNECT, self.reach(&opened)).await;
-            let stream = connected.unwrap_or_else(|_| Err(LOST_HOST.into()))?;
-            Ok(Connection::new(stream, opened.clone(), place))
+            let reached = timeout(LONGEST_CONNECT, self.reach(&opened)).await;
+            match reached.unwrap_or_else(|_| Err(LOST_HOST.into())) {
+                Ok(program) => Ok(Connection::new(program?, opened.clone(), place)),
+                Err(problem) => {
+                    drop(place);
+                    // A sandbox that stops can be quicker than whoever closes its ports.
+                    sleep(FIND_OUT_WHY).await;
+                    Err(problem)
+                }
+            }
         };
         opened.unless_closed(connect).await
     }
 
-    async fn reach(&self, opened: &Opened) -> Result<Stream, String> {
+    /// The inner problem is about the program, and the outer one about its sandbox.
+    async fn reach(&self, opened: &Opened) -> Result<Result<Stream, String>, String> {
         let hosts = &self.sandboxes.hosts;
         let open = hosts.open_sandbox(opened.host, opened.sandbox, opened.by, false);
         let mut stream = open.await?;
@@ -140,8 +150,8 @@ impl OpenedPorts {
             streams::read::<HelperReply>(&mut stream).await
         };
         match answer.await.map_err(|_| LOST_HOST)?.body {
-            Some(Body::Done(_)) => Ok(stream),
-            Some(Body::Problem(problem)) => Err(problem.chars().take(300).collect()),
+            Some(Body::Done(_)) => Ok(Ok(stream)),
+            Some(Body::Problem(problem)) => Ok(Err(problem.chars().take(300).collect())),
             _ => Err(LOST_HOST.into()),
         }
     }
@@ -357,7 +367,6 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt, duplex, split},
         sync::{mpsc, oneshot},
-        time::sleep,
     };
 
     use super::*;
