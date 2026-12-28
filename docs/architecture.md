@@ -787,6 +787,38 @@ the web pages, in `plugin/src/conversation.ts`. So are the words for questions a
   no prompt goes by itself when they open their laptop the next morning.
 - Whatever isn't only read gets a new connection. Older ones may have gone silent.
 
+## How another version of OpenCode is built
+
+An administrator can try a release of OpenCode that the swarm wasn't tested with. A container beside
+the server, `builder`, builds the agent daemon with it and tries it. The container has no network, and one
+socket leads to the server.
+
+```mermaid
+sequenceDiagram
+  participant B as builder
+  participant S as Server
+  participant N as npm's registry
+  B->>S: I'm here, and from this version of the swarm
+  S->>B: Build OpenCode 2.7.0
+  B->>S: Which versions of these packages are there?
+  S->>N: The same
+  B->>S: The lock file with npm's choice
+  S->>N: Are these signed, and where were they built?
+  B->>S: The proofs fit, OpenCode's release built them
+  B->>S: The packages of the lock file
+  S->>N: The same, compared with their checksums
+  B->>S: The finished program
+  Note over B,S: From here on, the builder gets nothing any more
+  B->>B: Runs the new version and tries each part
+  B->>S: Which parts passed
+  B->>B: Ends, and starts again with empty memory
+```
+
+The server refuses a version if any part fails, except for the ones about Claude and ChatGPT plans. An
+administrator can use a version that only fails there, after a warning. Why it is built like this, and what
+a bad version could still do, is in
+[ADR 0062](adr/0062-other-opencode-versions-are-built-beside-the-server.md).
+
 ## Which versions work together
 
 The plugin and the server send a number with everything they say to each other, in the header
@@ -878,6 +910,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
 - [Hosts fetch the agent daemon from the server](adr/0055-hosts-fetch-the-agent-daemon-from-the-server.md)
 - [An agent daemon changes when nobody's work is lost](adr/0059-an-agent-daemon-changes-when-nobodys-work-is-lost.md)
+- [Other OpenCode versions are built beside the server, without a network](adr/0062-other-opencode-versions-are-built-beside-the-server.md)
 
 ## First version
 
