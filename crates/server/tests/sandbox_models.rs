@@ -224,6 +224,22 @@ async fn programs_use_the_models_of_their_owner() {
     let large = sends(large, 4_000_000);
     let said = hears(&home.riley, &sandbox, &large).await;
     assert!(said.contains("There are only shared models"), "{said}");
+
+    // Nothing in the sandbox knows where the model server is, and neither does the server's log.
+    let secrets = [KEY, &place.models.at, "org/real-coder"];
+    let search = format!(
+        "all='-F -e {} -e {} -e {}'; cat /proc/[0-9]*/environ 2>/dev/null | grep -a $all
+        grep -rl $all /home /tmp /run /etc /var 2>/dev/null; true",
+        secrets[0], secrets[1], secrets[2]
+    );
+    assert_eq!(home.inside(&sandbox, &search).await, "");
+    // It does find what is there.
+    let known = search.replace(secrets[1], "127.0.0.1:3129");
+    assert_ne!(home.inside(&sandbox, &known).await, "");
+    let log = home.server.output();
+    for secret in secrets {
+        assert!(!log.contains(secret), "{log}");
+    }
 }
 
 #[tokio::test]
