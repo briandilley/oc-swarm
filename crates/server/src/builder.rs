@@ -77,8 +77,10 @@ const LARGEST_LOCK: usize = 4 * 1024 * 1024;
 const LARGEST_MESSAGE: usize = 256 * 1024;
 
 const TOO_LONG: &str = "It took longer than an hour, so the server stopped it.";
-const GONE: &str = "What builds it stopped in the middle. If that happens again, the server's \
-    computer may not have enough memory for it.";
+/// Also if its memory ran out, because the container ends then and says nothing about the version.
+const GONE: &str = "What builds it stopped in the middle, which says nothing about this version. If \
+    that happens again, it needs more memory: a higher SWARM_BUILDER_MEMORY in deploy/.env, or more \
+    in the server's computer.";
 const NOT_BUILT: &str =
     "What came out isn't an agent program for these hosts. The server's log says more.";
 

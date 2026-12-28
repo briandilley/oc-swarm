@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { copySource, tryParts } from "../try.mjs"
+import { copySource, fullHeaps, tryParts } from "../try.mjs"
 
 const repository = fileURLToPath(new URL("../../", import.meta.url))
 const TESTED = join(repository, "target/sandbox/agent-daemon.mjs")
@@ -43,4 +43,25 @@ test("an OpenCode without a hook that we use doesn't fit", async () => {
 test("an OpenCode that never calls one of our hooks fails with sandboxes", async () => {
   // Neither the types nor the check on a host can notice that.
   assert.deepEqual(await tryWith("src/guidance.ts", 'hook("context"', 'hook("gone" as string as "context"', ["fits", "basics", "sandbox"]), ["sandbox"])
+})
+
+test("a failure for lack of memory can be told apart from others", async () => {
+  const before = fullHeaps
+  // This is the last test here, so nothing else needs it.
+  rmSync(join(agent, "tests/hooks.test.mjs"))
+  const file = join(agent, "tests/memory.test.mjs")
+  const fails = async (text) => {
+    writeFileSync(file, text)
+    assert.deepEqual(await tryParts(top, TESTED, ["sandbox"]), ["sandbox"])
+  }
+  try {
+    await fails("throw new Error()")
+    assert.equal(fullHeaps, before)
+    const all = "const all = []; for (;;) all.push(new Array(1e5).fill(0))"
+    await fails(`import { spawnSync } from "node:child_process"
+      process.exit(spawnSync(process.execPath, ["--max-old-space-size=30", "-e", ${JSON.stringify(all)}], { stdio: "inherit" }).status ?? 1)`)
+    assert.ok(fullHeaps > before)
+  } finally {
+    rmSync(file)
+  }
 })

@@ -46,6 +46,9 @@ export const PARTS = {
   back: "go back to the version from before",
 }
 
+/** How many steps failed because Node gave up. It sizes its memory by what the container may use. */
+export let fullHeaps = 0
+
 /** Ends everything that a step started, also if it takes too long. */
 function run(program, words, { cwd, env }) {
   return new Promise((resolve) => {
@@ -66,6 +69,7 @@ function run(program, words, { cwd, env }) {
     child.on("close", (code) => {
       clearTimeout(late)
       process.off("exit", end)
+      if (code !== 0 && said.includes("heap out of memory")) fullHeaps++
       if (code !== 0) console.error(`${[program, ...words].join(" ")}\n${said.trimEnd()}\n`)
       resolve({ works: code === 0, said })
     })

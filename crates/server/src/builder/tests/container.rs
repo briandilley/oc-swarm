@@ -110,6 +110,11 @@ struct Both {
 
 impl Both {
     async fn start(image: &str) -> Self {
+        Self::start_with(image, &[]).await
+    }
+
+    /// The last of the same settings counts.
+    async fn start_with(image: &str, settings: &[&str]) -> Self {
         let place = registry().await;
         let builder = Builder::new(place.registry.clone());
         let folder = tempfile::tempdir().unwrap();
@@ -126,6 +131,7 @@ impl Both {
         arguments.extend(["--user".into(), format!("{user}:{user}")]);
         arguments.extend(["--name".into(), name.clone()]);
         arguments.extend(flags());
+        arguments.extend(settings.iter().map(|one| one.to_string()));
         let socket = format!("{}:/run/builder:ro", folder.path().display());
         arguments.extend(["-v".into(), socket, image.into()]);
         docker(&arguments.iter().map(String::as_str).collect::<Vec<_>>()).await;
@@ -277,6 +283,21 @@ async fn the_older_open_code_goes_the_whole_way() {
     let tested = both.server.builder.registry().tested().number();
     assert_eq!(label.goes_back_to, [tested]);
     println!("the program has {} bytes", program.size);
+    both.is_ready().await;
+}
+
+/// A small computer can't make a good version look bad.
+#[tokio::test]
+#[ignore = "needs the image of the container, see ./check-images"]
+async fn too_little_memory_says_nothing_about_a_version() {
+    let small = ["--memory", "1g", "--memory-swap", "1g"];
+    let both = Both::start_with(&image(), &small).await;
+    let build = both.begin().await;
+    let ended = timeout(LONG, build.ended()).await.expect("it goes on");
+    let said = docker(&["logs", &both.name]).await;
+    println!("{ended:?}\n{said}");
+    assert_eq!(unfinished_because(&ended), GONE);
+    assert!(said.contains("there wasn't enough memory to"));
     both.is_ready().await;
 }
 

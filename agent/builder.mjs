@@ -9,7 +9,7 @@
 // it without the signal that opens Node's debugger, and with a Node that nobody can read, which has
 // Linux keep others of the same user out.
 
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import { join } from "node:path"
@@ -19,7 +19,7 @@ import { gzipSync } from "node:zlib"
 
 import { labelOf } from "./label.mjs"
 import { originOf } from "./origin.mjs"
-import { npm, PARTS, prepare, tryParts } from "./try.mjs"
+import { fullHeaps, npm, PARTS, prepare, tryParts } from "./try.mjs"
 
 /** As in `crates/server/src/builder.rs`. Both change together. */
 const VERSION = 1
@@ -121,13 +121,24 @@ async function getPackages(job, folder) {
   return true
 }
 
+/** How often something here ended for lack of memory: Linux did that, also for the whole computer, or Node by itself. */
+function memoryRanOut() {
+  const events = "/sys/fs/cgroup/memory.events"
+  const byLinux = existsSync(events) ? /^oom_kill (\d+)$/m.exec(readFileSync(events, "utf8"))?.[1] : 0
+  return Number(byLinux ?? 0) + fullHeaps
+}
+
 async function build(job) {
   console.log(`OpenCode ${job.openCode}`)
   const [folder, home, tmp] = ["src", "home", "tmp"].map((name) => join(WORK, name))
   for (const one of [folder, home, tmp]) mkdirSync(one, { recursive: true })
   Object.assign(process.env, { HOME: home, TMPDIR: tmp, npm_config_cache: join(WORK, "npm"), npm_config_update_notifier: "false" })
   const toNpm = await openToNpm()
+  let ranOut = 0
   const tells = async (part, state) => {
+    if (state === "running") ranOut = memoryRanOut()
+    // That says nothing about this version. If this only ends, the server takes it like that.
+    if (state === "failed" && memoryRanOut() > ranOut) throw new Error(`there wasn't enough memory to ${PARTS[part]}`)
     if (part === "fits" && state === "passed") {
       // Before anything of this version runs, so that it can't change what hosts get.
       toNpm.close()
