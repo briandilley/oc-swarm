@@ -4141,11 +4141,13 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "ignore",
+ "libc",
  "rustix",
  "sha2",
  "smoltcp",
  "swarm-protocol",
  "tar",
+ "tempfile",
  "tokio",
 ]
 

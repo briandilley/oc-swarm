@@ -1,6 +1,6 @@
 //! Linux says everything about processes in `/proc`.
 
-use std::{collections::HashMap, fs, io, path::PathBuf};
+use std::{collections::HashMap, fs, io, path::PathBuf, process::Command};
 
 use rustix::process::{Pid, getpid, set_child_subreaper};
 
@@ -69,6 +69,12 @@ impl Family {
             group: Some(command),
         }
     }
+
+    /// Has to be done to each command that a supervisor starts. Linux needs no mark.
+    pub fn mark(&self, _: &mut Command) {}
+
+    /// Has to hear of each process that starts a session of its own. Linux finds it anyway.
+    pub fn add_session_of(&mut self, _: Pid) {}
 
     pub fn running(&mut self) -> Vec<Pid> {
         let mut found = descendants(self.first);

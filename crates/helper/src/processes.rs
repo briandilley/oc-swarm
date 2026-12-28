@@ -4,6 +4,9 @@
 #[cfg(target_os = "linux")]
 #[path = "processes/linux.rs"]
 mod system;
+#[cfg(target_os = "macos")]
+#[path = "processes/macos.rs"]
+mod system;
 
 pub use system::{Family, all, arguments, file, name, own_file};
 

@@ -681,8 +681,10 @@ pub async fn supervise(is_shell: bool, command: Vec<OsString>) -> io::Result<()>
         .stdin(screen.try_clone()?)
         .stdout(screen.try_clone()?)
         .stderr(screen);
+    family.mark(&mut shell);
     let shell = memory::sooner(|| shell.spawn())?;
     let shell = Pid::from_child(&shell);
+    family.add_session_of(shell);
     let mut byte = [0];
     'runs: loop {
         while let Ok(Some((process, status))) = wait(WaitOptions::NOHANG) {

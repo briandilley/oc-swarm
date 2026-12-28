@@ -1,6 +1,7 @@
 //! Runs commands. Each has a supervisor: a second copy of this program that
-//! adopts everything the command starts, so that all of it can be ended, however it
-//! was started. The supervisor stays as long as any of that runs.
+//! keeps track of everything the command starts, so that all of it can be ended, however it
+//! was started. The supervisor stays as long as any of that runs. How it does that, and what
+//! can escape from it, depends on the system and is in `processes`.
 
 use std::{
     collections::HashSet,
@@ -279,6 +280,7 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
         .args(arguments)
         .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .process_group(0);
+    family.mark(&mut command);
     let started = memory::sooner(|| command.spawn());
     let main = match started {
         Ok(child) => {

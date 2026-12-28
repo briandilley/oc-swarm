@@ -13,6 +13,8 @@ mod files;
 mod handover;
 #[cfg(any(target_os = "linux", test))]
 mod kept;
+#[cfg(target_os = "macos")]
+mod libproc;
 #[cfg(target_os = "linux")]
 mod logins;
 #[cfg(any(target_os = "linux", test))]
