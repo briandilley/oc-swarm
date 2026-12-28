@@ -2358,6 +2358,37 @@ test("a session says when the AI service has a problem, and when it refuses a pi
   }
 })
 
+test("OpenCode's list of models has a new one as soon as Alex opens it", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await terminal.command("/models")
+  await terminal.shows("Search models")
+  await terminal.type("Brand new")
+  await sleep(1_000)
+  assert.doesNotMatch(terminal.text(), /Shared local models/)
+  await terminal.escape()
+  await terminal.hides("Search models")
+
+  const [{ id: person }] = await alex("GET", "/people")
+  const server = { name: "Shed", address: swarm.modelServer, key: "model-secret", mostRequests: 4, hostId: null }
+  const shed = `/model-servers/${(await alex("POST", "/model-servers", server)).id}`
+  const about = { name: "Brand new", model: "org/brand-new", protocol: "chat-completions", context: 65536, longestAnswer: 8192 }
+  const { id: model } = await alex("POST", `${shed}/models`, { ...about, mostRequests: null, tools: true, pictures: true, everyone: false })
+  try {
+    await alex("PUT", `${shed}/models/${model}/access/person-${person}`)
+    await terminal.command("/models")
+    await terminal.shows("Search models")
+    await terminal.type("Brand new")
+    await terminal.shows("Brand new (Shared local models)")
+    await terminal.capture("native-new-model")
+    await terminal.close()
+  } finally {
+    await alex("DELETE", shed)
+  }
+})
+
 test("the terminal says above the prompt what keeps a session from going on, and what helps", async () => {
   const session = await onMachine()
   await session.send("One")

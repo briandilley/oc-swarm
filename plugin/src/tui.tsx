@@ -232,6 +232,7 @@ export default Plugin.define({
               slash: { name: "models" },
               run: () => {
                 choice.begin(swarm.native()!.local)
+                swarm.refreshModels()
                 // OpenCode's own list opens then.
                 return false
               },

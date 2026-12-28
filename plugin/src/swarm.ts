@@ -384,6 +384,13 @@ export class Swarm {
     return start && session ? { local: session.id, remote: start.remote } : undefined
   }
 
+  /** Has OpenCode list what the machine of the open session can use now. Without the server, its list stays as it is. */
+  refreshModels = () => {
+    const { local = "" } = this.native() ?? {}
+    const directory = this.context.data.session.get(local)?.location.directory
+    if (directory) void this.stateRpc().refresh({}, { location: { directory } }).catch(() => {})
+  }
+
   /** Has the plugin's part in the folder of the session read files that were dropped on its prompt. */
   private drop = async (what: { session: string; pasted: string; prompt: string }) => {
     const directory = this.context.data.session.get(what.session)?.location.directory
@@ -674,6 +681,7 @@ export class Swarm {
     this.signedInFirst(async () => {
       const added = await this.copyKey()
       if (!added) return
+      this.refreshModels()
       const now = await this.context.ui.dialog.confirm({
         title: `${added.name} was added`,
         message: "Your remote agents can use it from now on. Start a remote session with it?",

@@ -139,6 +139,11 @@ export const State = Rpc.define({
       },
       output: { type: "object", additionalProperties: false },
     },
+    /** Asks which models the machine can use now. */
+    refresh: {
+      input: { type: "object", additionalProperties: false },
+      output: { type: "object", additionalProperties: false },
+    },
     /** The plan for several agents that a chat proposed, if one waits or runs. */
     plan: {
       input: {

@@ -167,6 +167,7 @@ export async function register(context: Context, left: AbortSignal) {
     return {
       problem: works ? "" : NOT_HERE,
       offer: async (model: string) => native?.offer(model),
+      refresh: async () => native?.renew(),
       choose: async (what: { session: string; model: string }) => native?.choose(what),
       drop: async (what: Drop) => native?.drop(what) ?? {},
       follow: async (session: string) => native?.follow(session),
@@ -178,6 +179,7 @@ export async function register(context: Context, left: AbortSignal) {
     return {
       problem: NOT_HERE,
       offer: async () => {},
+      refresh: async () => {},
       choose: async () => {},
       drop: async () => ({}),
       follow: async () => {},
@@ -520,16 +522,24 @@ class Native {
       if (done) break
       await pace.rest(false, this.left)
     }
-    const reload = () => Promise.all([this.context.provider.reload(), this.context.agent.reload()])
-    await reload()
+    await this.reload()
     while (!this.left.aborted) {
       await sleep(SOMETIMES, undefined, { signal: this.left })
-      const before = JSON.stringify(this.offered)
       // Without the server, the list stays as it is.
-      await this.refresh().catch(() => {})
-      if (JSON.stringify(this.offered) !== before) await reload()
+      await this.renew().catch(() => {})
     }
   }
+
+  private reload = () => Promise.all([this.context.provider.reload(), this.context.agent.reload()])
+
+  /** Has OpenCode show what the machine can use now. Also when someone opens its list of models. */
+  renew = () =>
+    (this.renewing ??= (async () => {
+      const before = JSON.stringify(this.offered)
+      await this.refresh()
+      if (JSON.stringify(this.offered) !== before) await this.reload()
+    })().finally(() => void (this.renewing = undefined)))
+  private renewing: Promise<void> | undefined
 
   /** Asks which models the machine can use. */
   private async refresh() {
