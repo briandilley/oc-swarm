@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react"
 
 import { inLine } from "../../plugin/src/text"
 import { client, request } from "./api"
+import { sendFile } from "./send-file"
 
 export type Kind = "file" | "folder" | "link" | "other" | "missing"
 /** Something in a folder. */
@@ -60,6 +61,8 @@ type Started = { state: "waiting" | "started" } | { state: "refused"; problem: s
 /** Where sessions work, and commands start. */
 export const WORKSPACE = "/workspace"
 const LARGEST_UPLOAD = 1024 ** 3
+/** In bytes, as long as Linux allows. */
+const LONGEST_NAME = 255
 
 /** How the server writes a name. */
 const written = (name: string) => name.replace(/[%\p{Cc}]/gu, encodeURIComponent)
@@ -132,8 +135,12 @@ export type Upload = {
   /** What it is called now, which can be another name. */
   name?: string
   problem?: string
+  /** Whether it can be sent again after it failed. */
+  again?: boolean
+  /** Whether an attempt that failed may have arrived after all. */
+  mayBeThere?: boolean
 }
-type Outcome = Pick<Upload, "state" | "exists" | "name" | "problem">
+type Outcome = Pick<Upload, "state" | "exists" | "name" | "problem" | "again" | "mayBeThere">
 
 /** Sends files one after another. They stop when the page closes, and then leave nothing behind. */
 export function useUploads(sandbox: string) {
@@ -153,7 +160,8 @@ export function useUploads(sandbox: string) {
     send(sandbox, next, stop.signal, (sent) => change(id, { sent })).then((outcome) => {
       sending.current = undefined
       change(id, outcome)
-      if (outcome.state === "done") client.invalidateQueries({ queryKey: ["files", sandbox] })
+      // Someone who has to decide about a file looks at what is there first.
+      if (outcome.state === "done" || outcome.state === "asks") client.invalidateQueries({ queryKey: ["files", sandbox] })
     })
   })
   useEffect(() => () => sending.current?.stop.abort(), [])
@@ -165,7 +173,10 @@ export function useUploads(sandbox: string) {
         ...all.filter(({ state }) => state !== "done" && state !== "canceled"),
         ...files.map((file) => ({ id: (count.current += 1), file, folder, state: "waiting" as const, sent: 0 })),
       ]),
-    answer: (id: number, choice: NonNullable<Upload["choice"]>) => change(id, { state: "waiting", choice }),
+    answer: (id: number, choice: NonNullable<Upload["choice"]>) =>
+      change(id, { state: "waiting", choice, mayBeThere: false }),
+    /** Forgets what the person chose. It was about what was there then, which may be this file by now. */
+    retry: (id: number) => change(id, { state: "waiting", choice: undefined }),
     cancel: (id: number) => {
       if (sending.current?.id === id) sending.current.stop.abort()
       else change(id, { state: "canceled" })
@@ -177,6 +188,8 @@ export function useUploads(sandbox: string) {
 async function send(sandbox: string, upload: Upload, signal: AbortSignal, progress: (sent: number) => void): Promise<Outcome> {
   const { file, folder, choice } = upload
   if (file.size > LARGEST_UPLOAD) return { state: "failed", problem: "A file can have up to 1 GB." }
+  if (new TextEncoder().encode(file.name).length > LONGEST_NAME)
+    return { state: "failed", problem: "This name is too long. Give the file a shorter one, and choose it again." }
   if (!choice) {
     // Asks before all of it is sent for nothing. The server checks again.
     const path = inFolder(folder, file.name)
@@ -185,31 +198,11 @@ async function send(sandbox: string, upload: Upload, signal: AbortSignal, progre
     if (there && !("file" in there)) return { state: "failed", problem: "There is already a folder with this name." }
     if (there) return { state: "asks", exists: there.file }
   }
-  return new Promise((done) => {
-    // `fetch` doesn't say how much it has sent.
-    const sender = new XMLHttpRequest()
-    sender.open("POST", `/api${filesApi(sandbox, "", { path: folder, name: file.name, ...choice })}`)
-    sender.upload.onprogress = ({ loaded }) => progress(loaded)
-    sender.onload = () => {
-      const answer = parsed(sender.responseText)
-      if (sender.status === 200 && answer.file) done({ state: "done", name: answer.file.name })
-      else if (answer.exists) done({ state: "asks", exists: answer.exists })
-      else done({ state: "failed", problem: answer.error ?? "The server gave an unexpected answer." })
-      // Shows the sign-in page if that is why.
-      if (sender.status === 401) client.invalidateQueries({ queryKey: ["/status"] })
-    }
-    sender.onerror = () =>
-      done({ state: "failed", problem: "This was cut off. Check your connection and that the file is still there." })
-    sender.onabort = () => done({ state: "canceled" })
-    signal.addEventListener("abort", () => sender.abort())
-    sender.send(file)
-  })
-}
-
-function parsed(text: string): { file?: Entry; exists?: Entry; error?: string } {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return {}
-  }
+  const address = `/api${filesApi(sandbox, "", { path: folder, name: file.name, ...choice })}`
+  const sent = await sendFile<{ file: Entry; exists: Entry }>("POST", address, file, signal, progress)
+  const { status, answer, problem, again, whole } = sent
+  if (signal.aborted) return { state: "canceled" }
+  if (status === 200 && answer.file) return { state: "done", name: answer.file.name }
+  if (answer.exists) return { state: "asks", exists: answer.exists }
+  return { state: "failed", problem, again, ...(again && whole ? { mayBeThere: true } : {}) }
 }

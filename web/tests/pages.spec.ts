@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { readFile, rm, truncate, writeFile } from "node:fs/promises"
+import { type AddressInfo, connect, createServer, type Socket } from "node:net"
 
-import { type Browser, expect, type Locator, type Page, test } from "@playwright/test"
+import { type Browser, type BrowserContextOptions, expect, type FileChooser, type Locator, type Page, test } from "@playwright/test"
 
 import { Swarm } from "./swarm"
 
@@ -16,8 +17,8 @@ let riley: Page
 const problems: string[] = []
 
 /** Someone's own browser, which reports anything the pages get wrong. */
-async function open(browser: Browser) {
-  const context = await browser.newContext({ baseURL: swarm.url })
+async function open(browser: Browser, options: BrowserContextOptions = {}) {
+  const context = await browser.newContext({ baseURL: swarm.url, ...options })
   const page = await context.newPage()
   page.on("pageerror", (error) => problems.push(error.message))
   page.on("console", (message) => {
@@ -25,6 +26,38 @@ async function open(browser: Browser) {
     if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) problems.push(message.text())
   })
   return page
+}
+
+/** A way to the server that can break, like the one of a phone that leaves its Wi-Fi. */
+async function breakable() {
+  const sockets = new Set<Socket>()
+  let isBroken = false
+  const proxy = createServer((from) => {
+    if (isBroken) return from.destroy()
+    const to = connect(Number(new URL(swarm.url).port), "127.0.0.1")
+    const pass = (one: Socket, other: Socket) => {
+      sockets.add(one)
+      one.on("close", () => sockets.delete(one))
+      one.on("error", () => other.destroy())
+      one.pipe(other)
+    }
+    pass(from, to)
+    pass(to, from)
+  })
+  await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done))
+  const cut = () => {
+    isBroken = true
+    for (const socket of sockets) socket.destroy()
+  }
+  return {
+    server: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+    cut,
+    repair: () => (isBroken = false),
+    close: () => {
+      cut()
+      proxy.close()
+    },
+  }
 }
 
 const dialog = (page: Page) => page.getByRole("dialog")
@@ -753,6 +786,170 @@ test("Riley looks through, downloads and uploads files", async () => {
   await expect.poll(async () => JSON.parse(await send("GET", "/sandboxes")).length, { timeout: 30_000 }).toBe(0)
 })
 
+test("Riley tries interrupted uploads again without choosing the files", async ({ browser }) => {
+  const send = async (method: string, path: string, data?: object) => {
+    const response = await riley.request.fetch(`/api${path}`, { method, data, headers: { "sec-fetch-site": "same-origin" } })
+    expect(response.ok(), `${method} ${path}: ${await response.text()}`).toBe(true)
+    return response.text()
+  }
+  const [{ id: machine }] = JSON.parse(await send("GET", "/machines"))
+  const { id } = JSON.parse(await send("POST", `/machines/${machine}/sandboxes`, { name: "Shop" }))
+  await expect.poll(async () => JSON.parse(await send("GET", `/sandboxes/${id}`)).state, { timeout: 30_000 }).toBe("running")
+  const inside = async (command: string) => {
+    const lines = (await send("POST", `/sandboxes/${id}/commands`, { command })).trim().split("\n")
+    return lines.map((line) => Buffer.from(JSON.parse(line).stdout ?? "", "base64").toString()).join("")
+  }
+  await inside("mkdir photos other")
+  const way = await breakable()
+  const page = await open(browser, { proxy: { server: way.server }, storageState: await riley.context().storageState() })
+  await page.goto(`/sandboxes/${id}/files?path=/workspace/photos`)
+  const folder = page.getByRole("navigation", { name: "Folder" })
+  const files = page.getByRole("table", { name: "Files" })
+  const uploads = page.getByRole("region", { name: "Uploads" })
+  const one = (name: string) => uploads.getByRole("group", { name, exact: true }).last()
+  const again = (name: string) => one(name).getByRole("button", { name: "Try again", exact: true })
+  const upload = async (chosen: Parameters<FileChooser["setFiles"]>[0]) => {
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), press(page, "Upload files")])
+    await chooser.setFiles(chosen)
+  }
+  const file = (name: string, text: string | Buffer) => ({ name, mimeType: "text/plain", buffer: Buffer.from(text) })
+  const CUT_OFF = "This was cut off. Check your connection, then try again."
+
+  // The connection breaks in the middle of the second of three files.
+  const network = await page.context().newCDPSession(page)
+  await network.send("Network.enable")
+  const speed = (uploadThroughput: number) =>
+    network.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput })
+  await upload(file("first.txt", "first"))
+  await expect(one("first.txt").getByText("Uploaded")).toBeVisible()
+  await speed(20_000)
+  const large = Buffer.alloc(3_000_000, "large")
+  await upload([file("large-photo-from-the-phone-of-riley.bin", large), file("last.txt", "last")])
+  const photo = "large-photo-from-the-phone-of-riley.bin"
+  await expect(one(photo).getByText(/^[1-9]\d?% of 3 MB/)).toBeVisible({ timeout: 20_000 })
+  await expect.poll(() => inside("ls -A photos")).toContain(".swarm-")
+  way.cut()
+  await expect(one(photo).getByRole("alert")).toHaveText(CUT_OFF)
+  await expect(one("last.txt").getByRole("alert")).toHaveText(CUT_OFF)
+  await expect(uploads.getByText("You can try again until you leave the files of this sandbox.")).toBeVisible()
+  await expect.poll(() => inside("ls -A photos"), { timeout: 15_000 }).toBe("first.txt\n")
+  // Without a connection, it fails again and can still be tried.
+  await again("last.txt").click()
+  await expect(one("last.txt").getByRole("alert")).toHaveText(CUT_OFF)
+  await page.screenshot({ path: "test-results/files-try-again.png", fullPage: true })
+  await page.setViewportSize({ width: 375, height: 700 })
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: "test-results/files-try-again-phone.png" })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await speed(-1)
+  way.repair()
+
+  // It goes to the folder that was open then. The others stay as they are.
+  await folder.getByRole("link", { name: "workspace" }).click()
+  await files.getByRole("link", { name: "other", exact: true }).click()
+  await expect(one(photo)).toContainText("In /workspace/photos")
+  await again(photo).click()
+  await expect(one(photo).getByText("Uploaded")).toBeVisible({ timeout: 20_000 })
+  await expect(one("last.txt").getByRole("alert")).toHaveText(CUT_OFF)
+  expect(await inside("ls -A other; ls -A photos; cat photos/large* | wc -c; tail -c 5 photos/large*")).toBe(
+    `first.txt\n${photo}\n3000000\nlarge`,
+  )
+
+  // Someone else put a file there meanwhile.
+  await inside("printf theirs > photos/last.txt")
+  await again("last.txt").click()
+  await expect(one("last.txt")).toContainText("There is already a file with this name (6 bytes")
+  await expect(one("last.txt")).not.toContainText("may have arrived")
+  expect(await inside("cat photos/last.txt")).toBe("theirs")
+  await choose(one("last.txt"), "Keep both")
+  await expect(one("last.txt")).toContainText("Uploaded as last (1).txt")
+
+  // All of it arrives, but the answer gets lost.
+  await folder.getByRole("link", { name: "workspace" }).click()
+  await files.getByRole("link", { name: "photos", exact: true }).click()
+  const loseAnswer = async (act: () => Promise<void>) => {
+    const lost = new Promise<void>((done) =>
+      network.once("Fetch.requestPaused", async ({ requestId, responseStatusCode }) => {
+        expect(responseStatusCode).toBe(200)
+        await network.send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" })
+        done()
+      }),
+    )
+    await network.send("Fetch.enable", { patterns: [{ urlPattern: "*/files?*name=*", requestStage: "Response" }] })
+    await act()
+    await lost
+    await network.send("Fetch.disable")
+  }
+  await loseAnswer(() => upload(file("report.txt", "report")))
+  await expect(one("report.txt").getByRole("alert")).toHaveText(CUT_OFF)
+  await again("report.txt").click()
+  await expect(one("report.txt")).toContainText("There is already a file with this name (6 bytes")
+  await expect(one("report.txt")).toContainText("Your last attempt may have arrived after all.")
+  await expect(files.getByRole("link", { name: "report.txt", exact: true })).toBeVisible()
+  await page.screenshot({ path: "test-results/files-may-have-arrived.png", fullPage: true })
+  // What Riley chose counts for one attempt only, or this would make a third file.
+  await loseAnswer(() => choose(one("report.txt"), "Keep both"))
+  await again("report.txt").click()
+  await expect(one("report.txt")).toContainText("Your last attempt may have arrived after all.")
+  await expect(files.getByRole("link", { name: "report (1).txt", exact: true })).toBeVisible()
+  await choose(one("report.txt"), "Skip")
+  expect(await inside("cd photos; ls report*")).toBe("report (1).txt\nreport.txt\n")
+
+  // The server refuses it for now.
+  await inside("rmdir other")
+  await page.goto(`/sandboxes/${id}/files?path=/workspace`)
+  await inside("mkdir other")
+  await press(page, "Refresh")
+  await files.getByRole("link", { name: "other", exact: true }).click()
+  await expect(page.getByText("Nothing to show in this folder.")).toBeVisible()
+  await inside("rmdir other")
+  await upload(file("notes.txt", "notes"))
+  await expect(one("notes.txt").getByRole("alert")).toContainText("doesn't exist")
+  await inside("mkdir other")
+  await again("notes.txt").click()
+  await expect(one("notes.txt").getByText("Uploaded")).toBeVisible()
+  expect(await inside("cat other/notes.txt")).toBe("notes")
+
+  // The file is gone from Riley's computer.
+  const moved = test.info().outputPath("moved.txt")
+  await writeFile(moved, "moved")
+  way.cut()
+  await upload(moved)
+  await expect(one("moved.txt").getByRole("alert")).toHaveText(CUT_OFF)
+  await rm(moved)
+  way.repair()
+  await again("moved.txt").click()
+  await expect(one("moved.txt").getByRole("alert")).toHaveText(
+    "Your browser can't read this file any more. It may have been moved, changed or deleted. Choose it again.",
+  )
+  await expect(again("moved.txt")).toHaveCount(0)
+  await page.screenshot({ path: "test-results/files-unreadable.png", fullPage: true })
+
+  // These can never work.
+  const huge = test.info().outputPath("huge.iso")
+  await writeFile(huge, "")
+  await truncate(huge, 1024 ** 3 + 1)
+  await upload(huge)
+  await expect(one("huge.iso").getByRole("alert")).toHaveText("A file can have up to 1 GB.")
+  await expect(again("huge.iso")).toHaveCount(0)
+  await rm(huge)
+  // Short enough for a Mac, but not for Linux.
+  const long = `${"\u5199\u771f".repeat(50)}.jpg`
+  await upload(file(long, "x"))
+  await expect(one(long).getByRole("alert")).toHaveText("This name is too long. Give the file a shorter one, and choose it again.")
+  await expect(again(long)).toHaveCount(0)
+  await upload(file(".swarm-x", "x"))
+  await expect(one(".swarm-x").getByRole("alert")).toHaveText("A file can't have this name.")
+  await expect(again(".swarm-x")).toHaveCount(0)
+  await expect(uploads.getByText("You can try again until")).toHaveCount(0)
+
+  await page.context().close()
+  way.close()
+  await send("DELETE", `/sandboxes/${id}`)
+  await expect.poll(async () => JSON.parse(await send("GET", "/sandboxes")).length, { timeout: 30_000 }).toBe(0)
+})
+
 test("Riley adds an AI connection that nobody else sees", async () => {
   await press(riley, "Account: riley")
   await riley.getByRole("menuitem", { name: "AI connections" }).click()
@@ -1168,7 +1365,7 @@ test("Riley adds files to prompts", async () => {
   await riley.getByRole("textbox", { name: "Prompt" }).fill("I can't see it.")
   await riley.route("**/api/prompt-files/*", (route) => route.abort())
   await add("Pictures", [file("screen.png")])
-  await expect(added.getByRole("alert")).toHaveText("This was cut off. Check your connection and that the file is still there.")
+  await expect(added.getByRole("alert")).toHaveText("This was cut off. Check your connection, then try again.")
   await expect(send).toBeDisabled()
   await riley.setViewportSize({ width: 375, height: 700 })
   await riley.waitForTimeout(300)

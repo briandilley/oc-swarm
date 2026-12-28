@@ -72,7 +72,7 @@ export function FileList({ files }: { files: PromptFiles }) {
       )}
       {files.files.length > 0 && (
         <Group gap={6} role="list" aria-label="Files of this prompt">
-          {files.files.map(({ id, file, state, sent, problem }) => (
+          {files.files.map(({ id, file, state, sent, problem, again }) => (
             <Paper key={id} role="listitem" withBorder pl="xs" pr={4} py={4} maw="100%">
               <Group gap={6} wrap="nowrap">
                 <FileIcon isPicture={file.type.startsWith("image/")} />
@@ -92,7 +92,7 @@ export function FileList({ files }: { files: PromptFiles }) {
                     <Progress value={file.size ? (sent / file.size) * 100 : 0} size="xs" my={6} aria-label="Sent" />
                   )}
                 </Stack>
-                {state === "failed" && (
+                {state === "failed" && again && (
                   <Button size="compact-xs" variant="default" style={{ flexShrink: 0 }} onClick={() => files.retry(id)}>
                     Try again
                   </Button>

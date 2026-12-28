@@ -502,9 +502,12 @@ function Line({ text, parts }: { text: string; parts: Colored[number] | undefine
   ))
 }
 
-function Uploads({ place, uploads: { uploads, answer, cancel, clear } }: { place: Place; uploads: ReturnType<typeof useUploads> }) {
+function Uploads({ place, uploads: { uploads, answer, retry, cancel, clear } }: { place: Place; uploads: ReturnType<typeof useUploads> }) {
   if (uploads.length === 0) return null
   const isOpen = ({ state }: Upload) => ["waiting", "sending", "asks"].includes(state)
+  const note = uploads.some(isOpen)
+    ? "Uploads stop if you leave the files of this sandbox."
+    : uploads.some(canRetry) && "You can try again until you leave the files of this sandbox."
   return (
     <Paper withBorder component="section" aria-label="Uploads" p="md">
       <Group justify="space-between" mb="xs">
@@ -515,9 +518,9 @@ function Uploads({ place, uploads: { uploads, answer, cancel, clear } }: { place
           </Button>
         )}
       </Group>
-      {uploads.some(isOpen) && (
+      {note && (
         <Text size="sm" c="dimmed" mb="xs">
-          Uploads stop if you leave the files of this sandbox.
+          {note}
         </Text>
       )}
       <Stack gap="sm">
@@ -527,6 +530,7 @@ function Uploads({ place, uploads: { uploads, answer, cancel, clear } }: { place
             upload={upload}
             elsewhere={upload.folder !== place.path}
             answer={(choice) => answer(upload.id, choice)}
+            retry={() => retry(upload.id)}
             cancel={() => cancel(upload.id)}
           />
         ))}
@@ -535,13 +539,16 @@ function Uploads({ place, uploads: { uploads, answer, cancel, clear } }: { place
   )
 }
 
+const canRetry = ({ state, again }: Upload) => state === "failed" && Boolean(again)
+
 function UploadView(props: {
   upload: Upload
   elsewhere: boolean
   answer: (choice: NonNullable<Upload["choice"]>) => void
+  retry: () => void
   cancel: () => void
 }) {
-  const { upload, answer, cancel } = props
+  const { upload, answer, retry, cancel } = props
   const { file, state, sent, exists, problem } = upload
   const name = visible(file.name)
   const percent = file.size ? Math.min(100, Math.floor((sent / file.size) * 100)) : 0
@@ -573,6 +580,11 @@ function UploadView(props: {
           )}
         </div>
         {(state === "waiting" || state === "sending") && <CloseButton size="sm" onClick={cancel} aria-label={`Cancel ${name}`} />}
+        {canRetry(upload) && (
+          <Button size="compact-xs" variant="default" style={{ flexShrink: 0 }} onClick={retry}>
+            Try again
+          </Button>
+        )}
       </Group>
       {state === "sending" && <Bar value={percent} mt={4} aria-label={`Progress of ${name}`} />}
       {state === "asks" && exists && (
@@ -585,6 +597,7 @@ function UploadView(props: {
               </>
             )}
             ).
+            {upload.mayBeThere && " Your last attempt may have arrived after all. Look in the folder before you choose."}
           </Text>
           <Group gap="xs">
             <Button size="xs" variant="default" onClick={() => answer({ keepBoth: "true" })}>

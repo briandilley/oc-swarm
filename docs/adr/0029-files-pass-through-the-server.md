@@ -63,4 +63,7 @@ code could do everything that the person can.
   than its disk. A transfer that doesn't go on for five minutes ends.
 - Text is shown up to 1 MB, and pictures up to 20 MB and 50 megapixels.
 - A prepared download only works for ten minutes, in the browser where the person prepared it.
-- A cut-off transfer starts again from the beginning.
+- A cut-off transfer starts again from the beginning. For an upload, the page still has the file
+  until the person leaves the files of the sandbox, so they don't have to choose it again. All of
+  it may have arrived although the page heard nothing. So another attempt never repeats an earlier
+  "Keep both" or "Replace", and asks if there is a file with this name.

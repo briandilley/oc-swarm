@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react"
 
-import { client } from "./api"
+import { sendFile } from "./send-file"
 
 const MOST = 10
 const LARGEST = 20 * 1024 ** 2
@@ -19,6 +19,8 @@ export type Added = {
   /** Since when the server has it. */
   since?: number
   problem?: string
+  /** Whether it can be sent again after it failed. */
+  again?: boolean
 }
 
 export type PromptFiles = ReturnType<typeof usePromptFiles>
@@ -37,9 +39,10 @@ export function usePromptFiles() {
     const stop = new AbortController()
     sending.current = { id, stop }
     change(id, { state: "sending", sent: 0 })
-    send(id, file, stop.signal, (sent) => change(id, { sent })).then((problem) => {
+    const address = `/api/prompt-files/${id}?${new URLSearchParams({ name: file.name })}`
+    sendFile("PUT", address, file, stop.signal, (sent) => change(id, { sent })).then(({ status, problem, again }) => {
       sending.current = undefined
-      change(id, problem ? { state: "failed", problem } : { state: "done", since: Date.now() })
+      change(id, status === 204 ? { state: "done", since: Date.now() } : { state: "failed", problem, again })
     })
   })
   useEffect(() => () => sending.current?.stop.abort(), [])
@@ -79,32 +82,6 @@ export function usePromptFiles() {
       setProblem("The server doesn't keep files for long, so they are sent again. Then send your prompt.")
       return undefined
     },
-  }
-}
-
-/** Returns what went wrong, if anything. */
-const send = (id: string, file: File, signal: AbortSignal, progress: (sent: number) => void) =>
-  new Promise<string | undefined>((done) => {
-    // `fetch` doesn't say how much it has sent.
-    const sender = new XMLHttpRequest()
-    sender.open("PUT", `/api/prompt-files/${id}?${new URLSearchParams({ name: file.name })}`)
-    sender.upload.onprogress = ({ loaded }) => progress(loaded)
-    sender.onload = () => {
-      done(sender.status === 204 ? undefined : problemIn(sender.responseText))
-      // Shows the sign-in page if that is why.
-      if (sender.status === 401) client.invalidateQueries({ queryKey: ["/status"] })
-    }
-    sender.onerror = () => done("This was cut off. Check your connection and that the file is still there.")
-    sender.onabort = () => done("Canceled")
-    signal.addEventListener("abort", () => sender.abort())
-    sender.send(file)
-  })
-
-function problemIn(answer: string): string {
-  try {
-    return JSON.parse(answer).error
-  } catch {
-    return "The server gave an unexpected answer."
   }
 }
 
