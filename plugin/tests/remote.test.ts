@@ -2639,6 +2639,54 @@ test("a prompt that waited while the laptop was closed doesn't go much later, an
   await terminal.close()
 })
 
+test("a model counts as chosen if its list was open before OpenCode had loaded the plugin", async () => {
+  // When the list of plugins changes, OpenCode starts them again one after another. Its terminal only hears of those that
+  // have a part in its server.
+  const [slow, began, goOn] = ["slow", "slow-began", "slow-goes-on"].map((name) => join(laptop.home, name)) as [string, string, string]
+  await mkdir(slow, { recursive: true })
+  const parts = { ".": "./index.js", "./tui": "./tui.js" }
+  await writeFile(join(slow, "package.json"), JSON.stringify({ name: "slow", type: "module", exports: parts }))
+  await writeFile(join(slow, "index.js"), 'export default { id: "slow", setup() {} }')
+  await writeFile(
+    join(slow, "tui.js"),
+    `import { existsSync, writeFileSync } from "node:fs"
+    const setup = async () => {
+      writeFileSync(${JSON.stringify(began)}, "")
+      while (!existsSync(${JSON.stringify(goOn)})) await new Promise((ready) => setTimeout(ready, 50))
+    }
+    export default { id: "slow", setup }`,
+  )
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  try {
+    await laptop.configure({ ...localAi, plugins: [slow, join(laptop.home, "plugin")] })
+    await until("the other plugin", async () => existsSync(began))
+    await onMachine()
+    await api("POST", `/rpc/oc-swarm/offer?location[directory]=${encodeURIComponent(folder())}`, {
+      input: { model: modelOf("other-model") },
+    })
+    await terminal.type("/models")
+    await terminal.shows(/\/models +Switch model/)
+    await terminal.enter()
+    await terminal.shows("Search models")
+    await writeFile(goOn, "")
+    await sleep(2_000)
+    await terminal.type("other-model")
+    await terminal.shows("other-model (Work)")
+    await terminal.enter()
+    await terminal.hides("Search models")
+    // One that OpenCode set by itself would need an answer first.
+    await terminal.command("Two")
+    await session.ends("Agent: Now with other-model (Work). | Two")
+    await terminal.close()
+  } finally {
+    await writeFile(goOn, "")
+    await laptop.configure(localAi)
+  }
+})
+
 test("a choice of a model counts once or not at all", async () => {
   const session = await onMachine()
   await session.send("One")
@@ -2647,6 +2695,9 @@ test("a choice of a model counts once or not at all", async () => {
   const choices = async () => (await alex("GET", `/sessions/${remote}`)).choices
 
   // Another device is first while Alex reads.
+  await api("POST", `/rpc/oc-swarm/offer?location[directory]=${encodeURIComponent(folder())}`, {
+    input: { model: modelOf("other-model") },
+  })
   await choose(session, modelOf("other-model"))
   await session.send("Two")
   await session.form()
