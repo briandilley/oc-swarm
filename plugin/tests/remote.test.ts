@@ -2627,8 +2627,11 @@ test("only a choice in the list, within one AI connection, needs no answer", asy
 
 test("a prompt that waited while the laptop was closed doesn't go much later, and nothing is left behind", async () => {
   const [begun, first, withFile, known] = [await onMachine(), await onMachine(), await onMachine(), await onMachine()]
-  await known.send("Hello")
-  await known.ends("Agent: Hello")
+  const alsoKnown = await onMachine()
+  for (const one of [known, alsoKnown]) {
+    await one.send("Hello")
+    await one.ends("Agent: Hello")
+  }
   await writeFile(join(laptop.home, "project", "late.txt"), "late")
   const terminal = await laptop.opencode("project", "--session", withFile.id)
   await terminal.shows(/Linux Containers · test-model/i)
@@ -2651,6 +2654,8 @@ test("a prompt that waited while the laptop was closed doesn't go much later, an
   await first.send("The first one")
   await terminal.enter()
   await known.send("A later one")
+  const attached = { uri: inUrl(randomBytes(1_000), "application/zip"), name: "data.zip" }
+  await alsoKnown.send("A later one with a file", { files: [attached] })
   await sleep(1_500)
   terminal.sleeps()
   const wakes = await laptop.sleeps()
@@ -2664,11 +2669,12 @@ test("a prompt that waited while the laptop was closed doesn't go much later, an
   }
 
   for (const one of [first, withFile, known]) await one.ends(/^Problem: The connection was lost before this was sent/)
+  await alsoKnown.ends(/^Problem: The connection was lost before data\.zip arrived, so your prompt wasn't sent either/)
   await begun.ends("Agent: Already there")
   await sleep(5_000)
   assert.equal(await all(), before + 1)
   assert.equal(promptsIn(await begun.remote()), 1)
-  assert.equal(promptsIn(await known.remote()), 1)
+  for (const one of [known, alsoKnown]) assert.equal(promptsIn(await one.remote()), 1)
 
   // The text and the file are still there, and go once Alex sends them.
   await terminal.shows("The connection was lost before this was sent")
