@@ -11,6 +11,12 @@ impl Token {
         Self(BASE64_URL_SAFE_NO_PAD.encode(bytes))
     }
 
+    /// OpenCode Mobile only takes one for its own that starts like this. In those of OpenCode, the
+    /// number says when they end. Ours end when the server says so.
+    pub fn for_phone() -> Self {
+        Self(format!("9999999999.{}", Self::new().0))
+    }
+
     pub fn received(text: &str) -> Self {
         Self(text.to_owned())
     }

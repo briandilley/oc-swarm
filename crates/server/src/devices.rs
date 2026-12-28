@@ -76,6 +76,10 @@ impl DeviceName {
             name
         })
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// What a person entered a code for.

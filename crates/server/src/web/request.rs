@@ -8,10 +8,11 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::de::DeserializeOwned;
+use uuid::Uuid;
 
 use super::{App, Problem, passkeys::EXPIRED};
 use crate::{
-    identity::{SignedIn, passkeys::ANSWER_WITHIN_MINUTES},
+    identity::{Kind, SignedIn, passkeys::ANSWER_WITHIN_MINUTES},
     sign_in_provider::accounts,
     token::Token,
 };
@@ -99,20 +100,29 @@ impl Cookies {
 #[derive(Clone, Copy)]
 pub struct FromDevice;
 
+/// Marks the requests of the OpenCode that serves a person's phones. The server knows whose it is
+/// from the connection, so there is no token, and nothing in the request counts.
+#[derive(Clone, Copy)]
+pub struct PhonesOf(pub Uuid);
+
 impl FromRequestParts<App> for SignedIn {
     type Rejection = Problem;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Problem> {
-        let device = parts.extensions.get::<FromDevice>().is_some();
-        let token = if device {
-            bearer(&parts.headers)
+        if let Some(PhonesOf(person)) = parts.extensions.get() {
+            let by = app.identity.with_a_phone(*person).await?;
+            return by.ok_or(Problem::SIGN_IN);
+        }
+        let (kind, token) = if parts.extensions.get::<FromDevice>().is_some() {
+            (Kind::Device, bearer(&parts.headers))
         } else {
             let jar = CookieJar::from_headers(&parts.headers);
             let cookie = jar.get(app.cookies.name());
-            cookie.map(|cookie| Token::received(cookie.value()))
+            let token = cookie.map(|cookie| Token::received(cookie.value()));
+            (Kind::Browser, token)
         };
         app.identity
-            .signed_in(&token.ok_or(Problem::SIGN_IN)?, device)
+            .signed_in(&token.ok_or(Problem::SIGN_IN)?, kind)
             .await?
             .ok_or(Problem::SIGN_IN)
     }

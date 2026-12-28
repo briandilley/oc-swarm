@@ -69,6 +69,8 @@ pub struct SignInSummary {
     pub id: Uuid,
     /// What a device calls itself, or nothing for a browser.
     pub device: Option<String>,
+    /// Whether that is a phone with OpenCode Mobile.
+    pub phone: bool,
     pub user_agent: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -91,6 +93,26 @@ pub enum Client<'a> {
     },
     /// With its name.
     Device(&'a str),
+    /// OpenCode Mobile, with a name for the phone.
+    Phone(&'a str),
+}
+
+/// What a token was given to. None of them can use what is for the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Browser,
+    Device,
+    Phone,
+}
+
+impl Kind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Device => "device",
+            Self::Phone => "phone",
+        }
+    }
 }
 
 /// Who a private link is for.
@@ -621,20 +643,20 @@ impl Identity {
         Ok(counted.rows_affected() == 1)
     }
 
-    /// Finds who sent a request. A browser's token doesn't work for a device, or the
-    /// other way around. While the server is closed after a restore, only the browsers of
-    /// administrators get in.
-    pub async fn signed_in(&self, token: &Token, device: bool) -> sqlx::Result<Option<SignedIn>> {
+    /// Finds who sent a request. A token only works for the kind that it was given to. While the
+    /// server is closed after a restore, only the browsers of administrators get in.
+    pub async fn signed_in(&self, token: &Token, kind: Kind) -> sqlx::Result<Option<SignedIn>> {
         let signed_in: Option<SignedIn> = sqlx::query_as(
             "SELECT s.id, s.user_id, u.username, u.administrator AND device IS NULL AS administrator,
                  (u.administrator OR u.may_add_models) AND device IS NULL AS may_add_models
              FROM current_sign_ins s JOIN users u ON u.id = s.user_id
-             WHERE s.token_hash = $1 AND (device IS NOT NULL) = $2
+             WHERE s.token_hash = $1
+                 AND $2 = CASE WHEN phone THEN 'phone' WHEN device IS NULL THEN 'browser' ELSE 'device' END
                  AND (u.administrator AND device IS NULL
                      OR (SELECT closed_for_backup IS NULL FROM installation))",
         )
         .bind(token.hash())
-        .bind(device)
+        .bind(kind.key())
         .fetch_optional(&self.pool)
         .await?;
         if let Some(signed_in) = &signed_in {
@@ -666,10 +688,34 @@ impl Identity {
         .await;
     }
 
+    /// The person whose phones an OpenCode in the container serves, as the phone that they used last.
+    /// Nobody if they have none, or while the server is closed after a restore.
+    pub async fn with_a_phone(&self, person: Uuid) -> sqlx::Result<Option<SignedIn>> {
+        sqlx::query_as(
+            "SELECT s.id, s.user_id, u.username, false AS administrator, false AS may_add_models
+             FROM current_sign_ins s JOIN users u ON u.id = s.user_id
+             WHERE s.user_id = $1 AND phone
+                 AND (SELECT closed_for_backup IS NULL FROM installation)
+             ORDER BY last_used_at DESC, s.id LIMIT 1",
+        )
+        .bind(person)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Returns once the person has no phone any more. See [`lost`].
+    pub async fn phones_ended(&self, person: Uuid) {
+        lost(self.sign_ins_changed.subscribe(), || async {
+            let found = self.with_a_phone(person).await?;
+            Ok(found.is_none().then_some(()))
+        })
+        .await;
+    }
+
     /// Where the person is signed in, most recently used first.
     pub async fn sign_ins(&self, of: &SignedIn) -> sqlx::Result<Vec<SignInSummary>> {
         sqlx::query_as(
-            "SELECT id, device, user_agent, created_at, last_used_at FROM current_sign_ins
+            "SELECT id, device, phone, user_agent, created_at, last_used_at FROM current_sign_ins
              WHERE user_id = $1
              ORDER BY last_used_at DESC, created_at DESC",
         )
@@ -773,12 +819,18 @@ pub async fn start_sign_in(
     sqlx::query("DELETE FROM sign_ins WHERE id NOT IN (SELECT id FROM current_sign_ins)")
         .execute(&mut *change)
         .await?;
-    let token = Token::new();
     let (action, user_agent, device) = match client {
         Client::Browser(user_agent) | Client::Through { user_agent, .. } => {
             (Action::SignedIn, user_agent, None)
         }
         Client::Device(name) => (Action::DeviceSignedIn, "", Some(name)),
+        Client::Phone(name) => (Action::PhoneAdded, "", Some(name)),
+    };
+    let phone = matches!(client, Client::Phone(_));
+    let token = if phone {
+        Token::for_phone()
+    } else {
+        Token::new()
     };
     // The provider may have known them for days, and then they didn't prove anything now.
     let (provider, confirmed_at, detail) = match client {
@@ -795,8 +847,9 @@ pub async fn start_sign_in(
         _ => (None, None, String::new()),
     };
     sqlx::query(
-        "INSERT INTO sign_ins (token_hash, user_id, user_agent, device, provider_id, confirmed_at)
-         VALUES ($1, $2, $3, $4, $5, least($6, now()))",
+        "INSERT INTO sign_ins
+             (token_hash, user_id, user_agent, device, provider_id, confirmed_at, phone)
+         VALUES ($1, $2, $3, $4, $5, least($6, now()), $7)",
     )
     .bind(token.hash())
     .bind(user_id)
@@ -804,6 +857,7 @@ pub async fn start_sign_in(
     .bind(device)
     .bind(provider)
     .bind(confirmed_at)
+    .bind(phone)
     .execute(&mut *change)
     .await?;
     Entry::new(action)

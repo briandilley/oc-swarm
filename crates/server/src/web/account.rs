@@ -27,7 +27,7 @@ use crate::{
     database::Database,
     hosts::Hosts,
     identity::{
-        Attempt, Chosen, Identity, Invited, SetUp, SignInSummary, SignedIn, parse_username,
+        Attempt, Chosen, Identity, Invited, Kind, SetUp, SignInSummary, SignedIn, parse_username,
     },
     name::Name,
     password::Password,
@@ -278,7 +278,7 @@ pub async fn finish_set_up(
         }
     };
     // Whoever could sign in as them before may have left something running.
-    if let Some(person) = identity.signed_in(&token, false).await? {
+    if let Some(person) = identity.signed_in(&token, Kind::Browser).await? {
         terminals.end_later(person.user_id, Which::All(true));
     }
     Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT))

@@ -1,0 +1,500 @@
+//! What a phone may ask its person's OpenCode for. Everything else is refused, also what a later
+//! version of OpenCode brings.
+//!
+//! That OpenCode runs next to the server, and its own API can run programs and read files. A list
+//! of routes isn't enough against that: an attachment of a normal prompt can name a file there. So
+//! this also reads what is in each request, and builds a new one that only has what it knows.
+
+use axum::http::Method;
+use serde_json::{Map, Value};
+use url::form_urlencoded;
+
+/// Which folder a request is about.
+const FOLDER: &str = "location[directory]";
+const LONGEST_ID: usize = 200;
+
+/// What the server does with the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    AsItIs,
+    /// The server gives it, and doesn't ask that OpenCode.
+    Info,
+    Projects,
+    Sessions,
+    Session,
+}
+
+#[derive(Clone, Copy)]
+enum Takes {
+    /// A body is left out, because OpenCode reads none.
+    Nothing,
+    NewSession,
+    SessionChange,
+    Agent,
+    Model,
+    Prompt,
+    View,
+    FormReply,
+    PermissionReply,
+}
+
+struct Route {
+    method: &'static str,
+    /// Each `{}` is one ID.
+    path: &'static str,
+    query: &'static [&'static str],
+    takes: Takes,
+    answer: Answer,
+}
+
+const fn get(path: &'static str, query: &'static [&'static str]) -> Route {
+    Route {
+        method: "GET",
+        path,
+        query,
+        takes: Takes::Nothing,
+        answer: Answer::AsItIs,
+    }
+}
+
+const fn get_as(path: &'static str, query: &'static [&'static str], answer: Answer) -> Route {
+    Route {
+        answer,
+        ..get(path, query)
+    }
+}
+
+const fn change(method: &'static str, path: &'static str, takes: Takes) -> Route {
+    Route {
+        method,
+        path,
+        query: &[],
+        takes,
+        answer: Answer::AsItIs,
+    }
+}
+
+const ROUTES: &[Route] = &[
+    get_as("/api/info", &[], Answer::Info),
+    get("/api/location", &[FOLDER]),
+    get("/api/agent", &[FOLDER]),
+    get("/api/plugin", &[FOLDER]),
+    get("/api/model", &[FOLDER, "types"]),
+    get("/api/model/default", &[FOLDER]),
+    get("/api/provider", &[FOLDER]),
+    get("/api/mcp", &[FOLDER]),
+    get("/api/command", &[FOLDER]),
+    get("/api/skill", &[FOLDER]),
+    get("/api/form", &[FOLDER]),
+    get("/api/permission/request", &[FOLDER]),
+    get_as("/api/project", &["archived"], Answer::Projects),
+    get("/api/event", &["types"]),
+    get_as(
+        "/api/session",
+        &[
+            "limit",
+            "order",
+            "search",
+            "parentID",
+            "archived",
+            "directory",
+            "project",
+            "cursor",
+        ],
+        Answer::Sessions,
+    ),
+    change("POST", "/api/session", Takes::NewSession),
+    get("/api/session/active", &[]),
+    get_as("/api/session/{}", &[], Answer::Session),
+    change("PATCH", "/api/session/{}", Takes::SessionChange),
+    change("POST", "/api/session/{}/agent", Takes::Agent),
+    change("POST", "/api/session/{}/model", Takes::Model),
+    change("POST", "/api/session/{}/prompt", Takes::Prompt),
+    Route {
+        query: &["resume"],
+        ..change("POST", "/api/session/{}/interrupt", Takes::Nothing)
+    },
+    change("POST", "/api/session/{}/view", Takes::View),
+    get(
+        "/api/session/{}/message",
+        &["limit", "order", "cursor", "type"],
+    ),
+    get("/api/session/{}/message/{}", &[]),
+    get("/api/session/{}/inbox", &[]),
+    change("DELETE", "/api/session/{}/inbox/{}", Takes::Nothing),
+    get("/api/session/{}/form", &[]),
+    get("/api/session/{}/form/{}", &[]),
+    Route {
+        query: &["message"],
+        ..change("DELETE", "/api/session/{}/form/{}", Takes::Nothing)
+    },
+    change("POST", "/api/session/{}/form/{}/reply", Takes::FormReply),
+    get("/api/session/{}/permission", &[]),
+    get("/api/session/{}/permission/{}", &[]),
+    change(
+        "POST",
+        "/api/session/{}/permission/{}/reply",
+        Takes::PermissionReply,
+    ),
+    // Pictures that are in a session.
+    get("/api/experimental/media/{}", &[]),
+];
+
+/// A request that may go on, once each of its folders is one of the person's machines.
+#[derive(Debug, PartialEq)]
+pub struct Allowed {
+    pub method: Method,
+    pub path_and_query: String,
+    pub body: Option<String>,
+    pub folders: Vec<String>,
+    pub answer: Answer,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// As if this OpenCode didn't have it. The app then does without.
+    Route,
+    /// The route is fine, and this part of the request isn't.
+    Part(&'static str),
+}
+
+/// Whether there is such a route at all. Asked before the body arrives.
+pub fn is_known(method: &Method, path: &str) -> bool {
+    find(method, path).is_some()
+}
+
+pub fn check(method: &Method, path: &str, query: &str, body: &[u8]) -> Result<Allowed, Refused> {
+    let route = find(method, path).ok_or(Refused::Route)?;
+    let mut folders = Vec::new();
+    let mut path_and_query = path.to_owned();
+    let mut asks = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+        if !route.query.contains(&&*name) {
+            return Err(Refused::Part("query"));
+        }
+        if [FOLDER, "directory"].contains(&&*name) {
+            folders.push(value.clone().into_owned());
+        }
+        asks.append_pair(&name, &value);
+    }
+    let asks = asks.finish();
+    if !asks.is_empty() {
+        path_and_query = format!("{path_and_query}?{asks}");
+    }
+    let body = match route.takes {
+        Takes::Nothing => None,
+        takes => {
+            let body = serde_json::from_slice(body).map_err(|_| Refused::Part("body"))?;
+            let body = takes.check(body, &mut folders).map_err(Refused::Part)?;
+            Some(Value::Object(body).to_string())
+        }
+    };
+    Ok(Allowed {
+        method: method.clone(),
+        path_and_query,
+        body,
+        folders,
+        answer: route.answer,
+    })
+}
+
+/// Compares the path as it arrived. Anything that another program could read differently, such as
+/// `%2e` or `//`, is in none of these.
+fn find(method: &Method, path: &str) -> Option<&'static Route> {
+    ROUTES.iter().find(|route| {
+        let mut parts = path.split('/');
+        let fits = route.path.split('/').all(|own| match parts.next() {
+            Some(part) if own == "{}" => is_id(part),
+            part => part == Some(own),
+        });
+        method == route.method && fits && parts.next().is_none()
+    })
+}
+
+fn is_id(text: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_-".contains(&byte);
+    (1..=LONGEST_ID).contains(&text.len()) && text.bytes().all(plain)
+}
+
+type Fields = Map<String, Value>;
+type Fits = fn(&Value) -> bool;
+
+const TEXT: Fits = |value| value.is_string();
+const NUMBER: Fits = |value| value.is_number();
+const YES_OR_NO: Fits = |value| value.is_boolean();
+const ID: Fits = |value| value.as_str().is_some_and(is_id);
+
+/// Whether these are all, and each fits. OpenCode takes `null` for one that is missing.
+fn only(fields: &mut Fields, known: &[(&str, Fits)]) -> bool {
+    fields.retain(|_, value| !value.is_null());
+    fields.iter().all(|(name, value)| {
+        let known = known.iter().find(|(known, _)| known == name);
+        known.is_some_and(|(_, fits)| fits(value))
+    })
+}
+
+/// The same for something inside of a body.
+fn only_in(value: &mut Value, known: &[(&str, Fits)]) -> bool {
+    value.as_object_mut().is_some_and(|it| only(it, known))
+}
+
+fn is_model(value: &Value) -> bool {
+    let known = [("id", TEXT), ("providerID", TEXT), ("variant", TEXT)];
+    only_in(&mut value.clone(), &known)
+}
+
+impl Takes {
+    /// Returns what goes on, or the name of the part that may not.
+    fn check(self, mut body: Fields, folders: &mut Vec<String>) -> Result<Fields, &'static str> {
+        let known: &[(&str, Fits)] = match self {
+            Self::Nothing => &[],
+            Self::NewSession => &[
+                ("id", ID),
+                ("title", TEXT),
+                ("agent", TEXT),
+                ("model", is_model),
+                ("location", Value::is_object),
+            ],
+            Self::SessionChange => &[("title", TEXT), ("archived", YES_OR_NO)],
+            Self::Agent => &[("agent", TEXT)],
+            Self::Model => &[("model", is_model)],
+            Self::Prompt => &[
+                ("id", ID),
+                ("text", TEXT),
+                ("delivery", TEXT),
+                ("files", Value::is_array),
+            ],
+            Self::View => &[("idle", NUMBER)],
+            Self::FormReply => &[("answer", Value::is_object)],
+            Self::PermissionReply => &[("decision", TEXT), ("message", TEXT)],
+        };
+        match self {
+            Self::NewSession => {
+                // Notes of the app for itself. Ours are there too, and say which remote session it is.
+                body.remove("metadata");
+                let place = body.get_mut("location").ok_or("location")?;
+                let folder = place["directory"].as_str().unwrap_or_default().to_owned();
+                if !only_in(place, &[("directory", TEXT)]) {
+                    return Err("location");
+                }
+                folders.push(folder);
+            }
+            Self::Prompt => {
+                body.remove("metadata");
+                // These are only names of what OpenCode would run or read by itself.
+                for name in ["agents", "skills"] {
+                    if body
+                        .get(name)
+                        .is_some_and(|all| *all == Value::Array(vec![]))
+                    {
+                        body.remove(name);
+                    }
+                }
+                let files = body.get_mut("files").and_then(Value::as_array_mut);
+                if !files.is_none_or(|files| files.iter_mut().all(came_along)) {
+                    return Err("files");
+                }
+            }
+            _ => {}
+        }
+        if only(&mut body, known) {
+            Ok(body)
+        } else {
+            Err("body")
+        }
+    }
+}
+
+/// Whether a file's contents are in the request itself. Any other address would have OpenCode read
+/// something of its own computer or network.
+fn came_along(file: &mut Value) -> bool {
+    let mention = |value: &Value| {
+        let known = [("start", NUMBER), ("end", NUMBER), ("text", TEXT)];
+        only_in(&mut value.clone(), &known)
+    };
+    let known: [(&str, Fits); 4] = [
+        ("uri", |uri| {
+            uri.as_str().is_some_and(|uri| uri.starts_with("data:"))
+        }),
+        ("name", TEXT),
+        ("description", TEXT),
+        ("mention", mention),
+    ];
+    file.get("uri").is_some() && only_in(file, &known)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const SESSION: &str = "/api/session/ses_1";
+
+    fn sent(method: Method, path: &str, body: &Value) -> Result<Allowed, Refused> {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        check(&method, path, query, body.to_string().as_bytes())
+    }
+
+    fn body_of(method: Method, path: &str, body: &Value) -> Option<Value> {
+        let allowed = sent(method, path, body).ok()?;
+        serde_json::from_str(&allowed.body?).ok()
+    }
+
+    #[test]
+    fn only_plain_paths_that_are_listed_go_on() {
+        for path in [
+            "/api/session",
+            "/api/session/ses_1/message/msg_1",
+            "/api/experimental/media/0a1b",
+        ] {
+            assert!(is_known(&Method::GET, path), "{path}");
+        }
+        for path in [
+            "",
+            "/",
+            "/api",
+            "/api/session/",
+            "/api//session",
+            "/API/session",
+            "/api/session/ses_1/",
+            "/api/session/../shell",
+            "/api/session/%2e%2e/message",
+            "/api/session/ses_1%2f..%2fshell/message",
+            "/api/session/ses 1",
+            "/api/shell",
+            "/api/pair",
+            "/api/fs/read/etc/hosts",
+            "/openapi.json",
+        ] {
+            assert!(!is_known(&Method::GET, path), "{path}");
+        }
+        let long = format!("/api/session/{}", "a".repeat(LONGEST_ID + 1));
+        assert!(!is_known(&Method::GET, &long));
+        // The same path is another route with another method.
+        for method in [Method::DELETE, Method::PUT, Method::HEAD, Method::OPTIONS] {
+            assert!(!is_known(&method, SESSION), "{method}");
+        }
+    }
+
+    #[test]
+    fn questions_only_have_what_is_known() {
+        let ask = |path: &str| sent(Method::GET, path, &Value::Null);
+        let asked = ask("/api/agent?location%5Bdirectory%5D=%2Fpeople%2F1%2FLinux%20one").unwrap();
+        assert_eq!(asked.folders, ["/people/1/Linux one"]);
+        assert_eq!(asked.body, None);
+        // Written anew, so that both understand the same.
+        assert_eq!(
+            asked.path_and_query,
+            "/api/agent?location%5Bdirectory%5D=%2Fpeople%2F1%2FLinux+one"
+        );
+        // Each folder counts, however often there is one.
+        let twice = "/api/agent?location[directory]=/a&location%5bdirectory%5d=/b";
+        assert_eq!(ask(twice).unwrap().folders, ["/a", "/b"]);
+        assert_eq!(ask("/api/session?directory=/a").unwrap().folders, ["/a"]);
+        for path in [
+            "/api/session?auth_token=x",
+            "/api/agent?location=%7B%22directory%22%3A%22%2Fetc%22%7D",
+            "/api/agent?location[workspace]=x",
+            "/api/agent?directory=/etc",
+        ] {
+            assert_eq!(ask(path), Err(Refused::Part("query")), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_can_only_bring_its_own_files() {
+        let path = "/api/session/ses_1/prompt";
+        let kept = json!({ "text": "Look", "files": [
+            { "uri": "data:text/plain;base64,SGk=", "name": "a.txt",
+              "mention": { "start": 0, "end": 2, "text": "@a" } }
+        ] });
+        assert_eq!(body_of(Method::POST, path, &kept), Some(kept.clone()));
+        for file in [
+            json!({ "uri": "file:///etc/hosts", "name": "hosts" }),
+            json!({ "uri": "FILE:///etc/hosts" }),
+            json!({ "uri": "/etc/hosts" }),
+            json!({ "uri": "https://swarm.example/" }),
+            json!({ "uri": " data:," }),
+            json!({ "uri": "data:,", "source": { "type": "file", "path": "/etc/hosts" } }),
+            json!({ "uri": ["data:,"] }),
+            json!({ "name": "hosts" }),
+            json!("file:///etc/hosts"),
+        ] {
+            let prompt = json!({ "text": "Look", "files": [file] });
+            let refused = sent(Method::POST, path, &prompt);
+            assert_eq!(refused, Err(Refused::Part("files")), "{prompt}");
+        }
+        // Not a list, which something could still take for one.
+        let odd = json!({ "text": "Look", "files": { "uri": "file:///etc/hosts" } });
+        assert_eq!(sent(Method::POST, path, &odd), Err(Refused::Part("body")));
+    }
+
+    #[test]
+    fn a_prompt_loses_what_only_the_app_needs() {
+        let path = "/api/session/ses_1/prompt";
+        let prompt = json!({ "id": "msg_1", "text": "Go on", "delivery": null, "agents": [],
+            "metadata": { "swarm": { "entry": "x" } } });
+        let kept = json!({ "id": "msg_1", "text": "Go on" });
+        assert_eq!(body_of(Method::POST, path, &prompt), Some(kept));
+        for more in [
+            json!({ "agents": [{ "name": "build" }] }),
+            json!({ "skills": [{ "id": "x" }] }),
+            json!({ "resume": false }),
+            json!({ "id": "../x" }),
+        ] {
+            let mut prompt = json!({ "text": "Go on" });
+            let more = more.as_object().unwrap().clone();
+            prompt.as_object_mut().unwrap().extend(more);
+            let refused = sent(Method::POST, path, &prompt);
+            assert_eq!(refused, Err(Refused::Part("body")), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_session_starts_in_a_folder_and_with_nothing_else() {
+        let new = |body: Value| sent(Method::POST, "/api/session", &body);
+        let place = json!({ "directory": "/people/1/Linux" });
+        let model = json!({ "id": "m", "providerID": "swarm" });
+        let made = new(json!({ "location": place, "model": model })).unwrap();
+        assert_eq!(made.folders, ["/people/1/Linux"]);
+        for body in [
+            json!({}),
+            json!({ "location": null }),
+            json!({ "location": "/etc" }),
+            json!({ "location": { "directory": "/a", "workspaceID": "x" } }),
+            json!({ "location": place, "permissions": [
+                { "action": "*", "resource": "*", "effect": "allow" }] }),
+            json!({ "location": place, "parentID": "ses_1" }),
+            json!({ "location": place, "model": { "id": "m", "headers": {} } }),
+        ] {
+            assert!(matches!(new(body.clone()), Err(Refused::Part(_))), "{body}");
+        }
+        // One without a text for its folder is about no machine.
+        let odd = new(json!({ "location": { "directory": null } })).unwrap();
+        assert_eq!(odd.folders, [""]);
+    }
+
+    #[test]
+    fn a_session_keeps_its_rights() {
+        let named = json!({ "title": "Fish" });
+        assert_eq!(body_of(Method::PATCH, SESSION, &named), Some(named));
+        for body in [
+            json!({ "permissions": [] }),
+            json!({ "metadata": {} }),
+            json!({ "title": ["Fish"] }),
+            json!([]),
+        ] {
+            assert!(sent(Method::PATCH, SESSION, &body).is_err(), "{body}");
+        }
+    }
+
+    /// Otherwise the last one of these could count for OpenCode, and the first one here.
+    #[test]
+    fn a_repeated_field_goes_on_once() {
+        let body = br#"{"text":"a","files":[{"uri":"file:///etc/hosts"}],"files":[]}"#;
+        let path = "/api/session/ses_1/prompt";
+        let allowed = check(&Method::POST, path, "", body).unwrap();
+        assert_eq!(allowed.body.unwrap(), r#"{"files":[],"text":"a"}"#);
+    }
+}

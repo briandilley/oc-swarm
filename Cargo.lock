@@ -4208,6 +4208,7 @@ dependencies = [
  "sha2",
  "socket2",
  "sqlx",
+ "swarm-phones",
  "swarm-protocol",
  "tempfile",
  "time",
