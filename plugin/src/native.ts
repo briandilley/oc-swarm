@@ -1683,16 +1683,18 @@ async function answerIn(context: Context, local: string, remote: string, questio
     .join("\n\n")
   const all = visible(details)
   const refuse = { value: "refuse", label: "Refuse" }
+  // One with a line break in it would look like two.
+  const similar = question.similar.map(inLine)
   const allowed = [
     { value: "once", label: "Allow once" },
     ...(session
-      ? [{ value: "session", label: "Allow for this session", description: [session, ...question.similar].join("\n") }]
+      ? [{ value: "session", label: "Allow for this session", description: [session, ...similar].join("\n") }]
       : []),
   ]
   const read = { value: "read", label: "Read all of it", description: "You can allow it after that" }
   // Everything has to be on the screen before anyone can allow it, and OpenCode's terminal doesn't scroll here.
   const tooLong = (all: string) => {
-    const whole = [all, ...question.similar].join("\n")
+    const whole = [all, ...similar].join("\n")
     return !question.unknown && beginningOf(whole) !== whole
   }
   const fields = (all: string, isLong: boolean) => [

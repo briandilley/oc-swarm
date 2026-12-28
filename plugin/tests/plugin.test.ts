@@ -1564,6 +1564,56 @@ test("a question that this version doesn't know can't be allowed", async () => {
   }
 })
 
+test("an old question still opens in its session, and nothing in a rule looks like another one", async () => {
+  // A subagent may wait while the agent goes on, for longer than a test can.
+  const session = { id: "s", title: "Long work", machineId: "m", machineName: "Somewhere", aiConnectionId: "a", model: "large", state: "asking", stopping: false, activeAt: "2026-01-01T00:00:00Z" }
+  const asks = { type: "asks", id: "q", tool: "none", name: "shell", subagent: true }
+  const entries = [
+    { type: "started" },
+    { ...asks, input: { command: "the old one", timeout: 5 }, similar: ["the *", "two\nlines"] },
+    ...Array.from({ length: 500 }, (_, n) => ({ type: "text", id: `t${n}`, text: `Part ${n}` })),
+  ]
+  const answers: Record<string, unknown> = {
+    "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
+    "/ai-connections": [{ id: "a", name: "Work" }],
+    "/ai-connections/a/models": [{ id: "large", name: "Large" }],
+    "/questions": [{ id: "q", sessionId: "s", title: "Long work", machineName: "Somewhere" }],
+    "/sessions": [session],
+    "/sessions/s": { ...session, waiting: [], answered: [] },
+  }
+  const given: unknown[] = []
+  const server = standIn(async (request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    if (path.startsWith("/sessions/s/entries")) {
+      for (const [index, entry] of entries.entries()) response.write(`${JSON.stringify({ ...entry, number: index + 1 })}\n`)
+      return response.write('{"type":"ready"}\n')
+    }
+    if (request.method === "GET") return response.end(JSON.stringify(answers[path] ?? []))
+    let body = ""
+    for await (const part of request) body += part
+    given.push([path, JSON.parse(body)])
+    response.writeHead(204).end()
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  try {
+    await signedInTo((server.address() as AddressInfo).port)
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm")
+    await terminal.shows("Long work")
+    await terminal.command("Long work")
+    await terminal.shows(/A subagent wants to run this.* the old one .*timeout: 5 .*Allow once .*the \* two⟨U\+000A⟩lines/)
+    await terminal.capture("old-question")
+    assert.deepEqual(given, [])
+    await terminal.answer("\r")
+    await eventually("the answer arrives", () => given.length > 0)
+    assert.deepEqual(given, [["/sessions/s/questions/q", { answer: "once", reason: "" }]])
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("asking in the background is light, silent and ends with the sign-in", async () => {
   const asked: number[] = []
   let status = 503
