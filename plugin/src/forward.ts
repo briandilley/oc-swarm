@@ -28,8 +28,6 @@ type Outside = {
   link: Link
   load: () => Promise<Account | undefined>
   request: <T>(account: Account, ask: (access: Access) => Promise<T>) => Promise<T>
-  /** What is open, or a problem with it, is different now. */
-  changed: () => void
   /** Tells the person that a port closed without them. */
   tell: (title: string, why: string) => void
 }
@@ -98,7 +96,6 @@ export class Forwards {
     // Something that goes wrong later ends one connection, and not OpenCode.
     listener.on("error", () => {})
     this.all.set(id, one)
-    this.outside.changed()
     void this.watch(one)
     return show(one)
   }
@@ -118,7 +115,6 @@ export class Forwards {
     one.left.abort()
     one.listener.close()
     for (const socket of one.sockets) socket.destroy()
-    this.outside.changed()
   }
 
   /** Has the server forget it. If that doesn't arrive, it still only works for this device. */
@@ -163,18 +159,12 @@ export class Forwards {
       keep(one.sockets, server)
       join(local, server)
       if (first.length) local.write(first)
-      this.say(one, "")
+      one.problem = ""
     } catch (error) {
       const gone = left.signal.aborted || one.left.signal.aborted
       local.destroy()
-      if (!gone) this.say(one, error instanceof Problem ? error.message : "Can't reach the server.")
+      if (!gone) one.problem = error instanceof Problem ? error.message : "Can't reach the server."
     }
-  }
-
-  private say(one: Open, problem: string) {
-    if (one.problem === problem) return
-    one.problem = problem
-    this.outside.changed()
   }
 }
 

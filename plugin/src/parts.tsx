@@ -228,6 +228,12 @@ export function Composer(props: {
   let input: TextareaRenderable | undefined
   const send = () => {
     const text = input?.plainText ?? ""
+    // As in OpenCode's own prompt. An agent couldn't do anything with it.
+    const command = context.keymap.commands().find(({ slash }) => slash?.name.startsWith("swarm") && text.trim() === `/${slash.name}`)
+    if (command?.id) {
+      input?.clear()
+      return context.keymap.dispatch(command.id)
+    }
     if (sending()) return
     if (!text.trim() && !props.optional) {
       if (props.files?.all().length) setProblem("Also write what the agent should do with the files.")

@@ -8,7 +8,6 @@ const forwards = new Forwards({
   link: new Link(() => {}),
   load: async () => ({ server, fingerprint, token, username: "riley" }),
   request: (account, ask) => ask(account),
-  changed: () => {},
   tell: (title, why) => console.error(title, why),
 })
 const { address } = await forwards.open(sandbox, Number(port))

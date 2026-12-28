@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type RequestListener } from "node:http"
 import { createServer as createSecureServer } from "node:https"
-import { type AddressInfo, createServer, type Socket } from "node:net"
+import { type AddressInfo, connect, createServer, type Socket } from "node:net"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
@@ -2917,6 +2917,115 @@ test("only what Alex chose is shared, and stopping it or closing the laptop ends
 })
 
 // The swarm has another address and its own certificate after this, so it has to be the last one.
+/** Has a program in Alex's sandbox repeat what arrives at a port. */
+async function repeatAt(sandbox: string, port: number) {
+  while ((await alex("GET", `/sandboxes/${sandbox}`)).state !== "running") await sleep(200)
+  const command = `setsid nc -lk -s 127.0.0.1 -p ${port} -e cat </dev/null >/dev/null 2>&1 &`
+  await (await alex.send("POST", `/sandboxes/${sandbox}/commands`, { command })).text()
+  const listens = async () => (await alex("GET", `/sandboxes/${sandbox}/ports`)).ports.some(({ number }: { number: number }) => number === port)
+  while (!(await listens())) await sleep(200)
+}
+
+/** What comes back from a port on this computer, or nothing if nobody listens or answers. */
+const repeated = (port: string) =>
+  new Promise<string>((done) => {
+    const socket = connect({ host: "127.0.0.1", port: Number(port) }, () => socket.write("penguins"))
+    socket.on("data", (data) => (done(`${data}`), socket.destroy())).on("error", () => done("")).on("close", () => done(""))
+  })
+
+test("Alex uses ports of a sandbox on the laptop, and only until they close", async () => {
+  const [{ id: sandbox }] = (await alex("GET", "/machines")).find(({ id }: { id: string }) => id === machine).personal
+  await repeatAt(sandbox, 4000)
+  const session = await startSession(await work(), "Done")
+  await until(session, ({ state }) => state === "idle")
+
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  // From local work, it asks for the machine first.
+  await terminal.command("/swarm-ports")
+  await terminal.shows("Where does the program run?")
+  await terminal.capture("ports-machines")
+  await terminal.command("Linux containers")
+  await terminal.shows("Which port should open here?")
+  await terminal.shows("In Linux containers")
+  await terminal.shows(/4000 nc -lk/)
+  await terminal.capture("ports")
+  await terminal.command("4000")
+  await terminal.shows("Open port 4000 here?")
+  await terminal.shows("It is in Linux containers.")
+  await terminal.shows("every program and every person on this computer can reach whatever listens there")
+  await terminal.shows("The swarm runs on this computer too.")
+  await terminal.capture("ports-question")
+  // Nothing is open before Alex agreed.
+  await terminal.escape()
+  await terminal.hides("Open port 4000")
+  await terminal.command("/swarm-ports")
+  await terminal.shows("Where does the program run?")
+  assert.equal(terminal.count("Open on this computer"), 0)
+  await terminal.command("Linux containers")
+  await terminal.shows(/4000 nc -lk/)
+  await terminal.command("4000")
+  await terminal.shows("Open port 4000 here?")
+  await terminal.shows("It is in Linux containers.")
+  await terminal.enter()
+  const [, port] = await terminal.shows(/Port 4000 is at 127\.0\.0\.1:(\d+)/)
+  await terminal.capture("ports-opened")
+  assert.equal(await repeated(port!), "penguins")
+
+  // In a remote session, it is about that session's sandbox, and the agent never gets it as a prompt.
+  await terminal.command("/swarm")
+  await terminal.shows("Remote sessions")
+  await terminal.enter()
+  await terminal.shows(/● Ready/)
+  await terminal.command("/swarm-ports")
+  await terminal.shows("In Checking the kernel on Linux containers")
+  await terminal.shows(new RegExp(`127\\.0\\.0\\.1:${port} Port 4000 of Linux containers Open`))
+  const { state, sandboxId } = await alex("GET", `/sessions/${session}`)
+  assert.equal(state, "idle")
+  assert.notEqual(sandboxId, sandbox)
+  await terminal.command("Another port")
+  await terminal.shows("Enter its number in the sandbox.")
+  await terminal.command("70000")
+  await terminal.shows("Ports have numbers from 1 to 65535.")
+  await terminal.command("4001")
+  await terminal.shows("It is in Checking the kernel on Linux containers.")
+  await terminal.enter()
+  const [, later] = await terminal.shows(/Port 4001 is at 127\.0\.0\.1:(\d+)/)
+  assert.equal(await repeated(later!), "")
+  await terminal.command("/swarm-ports")
+  await terminal.shows("Nothing answers on port 4001.")
+  await terminal.capture("ports-open")
+  await terminal.escape()
+  await repeatAt(sandboxId, 4001)
+  assert.equal(await repeated(later!), "penguins")
+
+  await terminal.command("/swarm-ports")
+  await terminal.shows("Open on this computer")
+  await terminal.command(`127.0.0.1:${port}`)
+  await terminal.shows("Copy the address")
+  await terminal.shows("Port 4000 of Linux containers")
+  await terminal.capture("ports-choose")
+  await terminal.enter()
+  // Not every terminal can copy.
+  const [, by] = await terminal.shows(new RegExp(`(Copied|Copy it yourself:) 127\\.0\\.0\\.1:${port}`))
+  if (by !== "Copied") await terminal.escape()
+  await terminal.command("/swarm-ports")
+  await terminal.shows("Open on this computer")
+  await terminal.command(`127.0.0.1:${port}`)
+  await terminal.shows("Close it")
+  await terminal.command("Close it")
+  await terminal.shows(`127.0.0.1:${port} is closed.`)
+  assert.equal(await repeated(port!), "")
+  assert.equal(await repeated(later!), "penguins")
+
+  // Signing the laptop out in the browser closes the other one, and OpenCode says so.
+  for (const { id } of await devices()) await alex("DELETE", `/sign-ins/${id}`)
+  await terminal.shows("Port 4001 is closed")
+  assert.equal(await repeated(later!), "")
+  await terminal.close()
+})
+
 test("OpenCode follows a server on the same computer to HTTPS", async () => {
   let terminal = await laptop.opencode()
   await signIn(terminal)

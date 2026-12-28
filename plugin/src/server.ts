@@ -210,7 +210,7 @@ export function parseAddress(text: string): string {
   return url.origin
 }
 
-function isThisComputer(address: string) {
+export function isThisComputer(address: string) {
   if (!URL.canParse(address)) return false
   const { hostname } = new URL(address)
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname)

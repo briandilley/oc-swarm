@@ -13,6 +13,7 @@ import type { Answer, Question } from "./conversation.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
+import { Ports } from "./ports.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
   type Access,
@@ -162,6 +163,8 @@ export class Swarm {
   private seen?: ReturnType<typeof seenIn>
   /** What remote agents may use on this computer. */
   private sharing?: Sharing
+  /** Ports of the person's sandboxes that are open on this computer. */
+  readonly ports: Ports
 
   constructor(context: Context) {
     this.context = context
@@ -174,6 +177,17 @@ export class Swarm {
     ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
     ;[this.shown, this.setShown] = createSignal("")
     ;[this.draft, this.setDraft] = createSignal<Draft>()
+    this.ports = new Ports({
+      context,
+      link: this.link,
+      left: this.stopped.signal,
+      load,
+      request: (account, ask) => this.request(account, ask),
+      ask: (request) => this.ask(request),
+      signedIn: (run) => this.signedInFirst(run).finally(() => this.refocus()),
+      patiently: (answer) => this.patiently(answer),
+      sandboxHere: () => this.sandboxHere(),
+    })
   }
 
   /** Notices from now on what makes it worth trying again: the computer woke up, or the
@@ -256,6 +270,15 @@ export class Swarm {
         patiently: (answer, message) => this.patiently(answer, message),
       })
     })
+
+  /** The sandbox of the remote session that is on the screen, if any. */
+  private async sandboxHere() {
+    const page = this.context.ui.router.current()
+    const id = page.type === "plugin" && page.id === ID ? page.data?.id : undefined
+    if (!id) return
+    const now = await this.ask((access) => session(access, id))
+    return now.sandboxId ? { id: now.sandboxId, name: `${titleOf(now)} on ${now.machineName}` } : undefined
+  }
 
   /** Where OpenCode was opened, also while the person looks at a session from elsewhere. */
   private folder = () => (this.context.location ?? this.context.data.location.default()).directory
@@ -775,6 +798,7 @@ export class Swarm {
       })
       if (!confirmed) return
       let left = false
+      this.ports.closeAll()
       try {
         await signOut(account)
       } catch (error) {
@@ -1015,6 +1039,7 @@ export class Swarm {
 
   /** Someone else may sign in next. */
   private forgetAll() {
+    this.ports.closeAll()
     this.known = []
     this.latest = ""
     this.setDraft(undefined)

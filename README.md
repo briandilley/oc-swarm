@@ -623,6 +623,14 @@ which also ends what agents do with it right now. In the web interface, "Tools y
 menu of your account shows what your agents did. MCP servers at a web address can't be shared yet,
 and sharing doesn't work on Windows yet.
 
+To use a development server or a database of your sandbox on your own computer, run `/swarm-ports`. In
+a remote session it shows that sandbox's ports, and otherwise it asks for the machine first. Choose a
+program, or enter another port. OpenCode then shows an address such as `127.0.0.1:3000`. It works
+for every program and every person on your computer while OpenCode is open, but not for others in your
+network. Run `/swarm-ports` again to copy an address or close a port. On the swarm's own computer, use
+another browser for these ports, or open the swarm by its network address, because a hostile page could
+otherwise replace your sign-in to the swarm.
+
 You can close the laptop or change networks at any time, and a short restart of the server
 does no harm either. Agents keep working. OpenCode says when the connection is lost, tries again by itself, and then shows
 everything that happened, once. If it breaks while you send a prompt or an answer, OpenCode

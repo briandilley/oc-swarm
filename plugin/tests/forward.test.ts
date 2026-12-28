@@ -86,7 +86,6 @@ async function place(context: TestContext) {
     link: new Link(() => {}),
     load: async () => account,
     request: (account, ask) => ask(account),
-    changed: () => {},
     tell: (title, why) => void told.push(`${title}: ${why}`),
   })
   context.after(() => {

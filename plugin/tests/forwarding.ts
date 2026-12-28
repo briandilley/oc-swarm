@@ -13,7 +13,6 @@ const forwards = new Forwards({
   link: new Link(() => {}),
   load: async () => swarm,
   request: (account, ask) => ask(account),
-  changed: () => {},
   tell: () => {},
 })
 const all = async (socket: Socket) => {

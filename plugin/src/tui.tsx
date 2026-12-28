@@ -104,6 +104,7 @@ export default Plugin.define({
           slash: { name: "swarm-chatgpt" },
           run: swarm.chatgpt,
         },
+        swarm.ports.command,
         {
           id: "oc-swarm.sign-out",
           title: "Sign out of the swarm",

@@ -56,7 +56,8 @@ among 16 open ports, and OpenCode hasn't asked about them for a minute.
   works with HTTPS too, because browsers trust `localhost` without it, and the prefix `__Host-`
   doesn't help. The program can't read the old sign-in or act with it. But Riley is signed out, or
   is signed in as someone else if the program knows a sign-in of that account. Every program that
-  serves pages on that computer can do the same, also without the swarm.
+  serves pages on that computer can do the same, also without the swarm. OpenCode says so before it
+  opens a port there: use another browser for it, or open the swarm by its network address.
 - It can send requests to other devices at home and to other programs on the computer, like a preview.
 - All forwarded ports share their cookies, with each other and with development servers that run on the
   computer itself. A program can read and change those. Previews of two sandboxes are never open
@@ -70,6 +71,7 @@ among 16 open ports, and OpenCode hasn't asked about them for a minute.
 - A reverse proxy in front of the server has to pass on connections that change their protocol
   (`Upgrade`), as for the worker. We haven't tried one.
 - When a program on the computer has sent everything, the program in the sandbox hears that and can
-  still answer. The worker gives up if it then says nothing for 30 seconds.
+  still answer. The worker gives up if it then says nothing for 30 seconds. All other requests to a
+  sandbox end at once when the server leaves.
 - Forwarded ports and previews share the limits for open ports and connections.
 - They aren't audited, like previews, terminals and commands.
