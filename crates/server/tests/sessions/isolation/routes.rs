@@ -174,7 +174,8 @@ const MODEL: &str = r#"{"name":"Mine","model":"small","protocol":"chat-completio
 const SERVER: &str = r#"{"name":"Mine","address":"http://192.168.1.9:8000","mostRequests":1}"#;
 
 /// These take IDs that belong to someone, in the path or the body, which comes second. Each name in
-/// braces is one that both people have, see [`super::Work`].
+/// braces is one that both people have, see [`super::Work`]. Only `{me}` is always whoever asks,
+/// because everyone who may add models sees with whom they can share those.
 pub const THEIRS: &[(&str, &str)] = &[
     ("GET /api/delegations/{plan}", ""),
     ("POST /api/delegations/{plan}/approve", APPROVE),
@@ -263,6 +264,14 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     (
         "DELETE /api/model-servers/{server}/models/{model}/access/everyone",
+        "",
+    ),
+    (
+        "PUT /api/model-servers/{server}/models/{model}/limits/person-{me}",
+        r#"{"atOnce":2,"perMinute":null}"#,
+    ),
+    (
+        "DELETE /api/model-servers/{server}/models/{model}/limits/person-{me}",
         "",
     ),
     ("PATCH /api/passkeys/{passkey}", TITLE),
@@ -571,6 +580,7 @@ pub fn check(written: &str) {
         // One of a tool or of everyone is still the same route.
         let route = plain(route).replace("/logins/npm", "/logins/{}");
         let route = route.replace("/access/everyone", "/access/{}");
+        let route = route.replace("/limits/person-{me}", "/limits/{}");
         listed.insert(route);
     }
     let new: Vec<_> = told.difference(&listed).collect();

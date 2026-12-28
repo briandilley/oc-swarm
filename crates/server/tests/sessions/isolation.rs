@@ -280,6 +280,15 @@ impl Work {
         });
         let model = add(by, &format!("{server}/models"), model).await;
         ids.insert("model", id(&model).into());
+        let owner = format!(
+            "SELECT owner_id::text FROM sandboxes WHERE id = '{}'",
+            ids["sandbox"]
+        );
+        let owner_id = home.database.text(&owner).await;
+        // For themselves, and so high that it holds nothing up.
+        let limits = format!("{model}/limits/person-{owner_id}");
+        let most = json!({ "atOnce": null, "perMinute": 1000 });
+        done(by.send(reqwest::Method::PUT, &limits, most).await).await;
         ids.insert("agents", text(&by.json("/agent-models").await["id"]));
 
         let version = Uuid::new_v4().to_string();
@@ -329,11 +338,6 @@ impl Work {
         ids.insert("sign_in", text(&of_phone.next().unwrap()["id"]));
 
         // These need a real service or a browser with a passkey, and only the rows matter here.
-        let owner = format!(
-            "SELECT owner_id::text FROM sandboxes WHERE id = '{}'",
-            ids["sandbox"]
-        );
-        let owner_id = home.database.text(&owner).await;
         let owner = format!("'{owner_id}'");
         for (kind, name, more) in [
             (
@@ -472,9 +476,16 @@ impl Work {
         self.ids.insert("view", id(&self.terminal.input).into());
     }
 
+    fn id_in(&self, ids: &Ids, name: &str) -> String {
+        if name == "me" {
+            return self.owner.clone();
+        }
+        ids.get(name).unwrap_or_else(|| panic!("no {name}")).clone()
+    }
+
     /// Sends a request with these in the place of the names in it.
     async fn ask(&self, route: &str, body: &str, ids: &Ids) -> Response {
-        let put = |name: &str| ids.get(name).unwrap_or_else(|| panic!("no {name}")).clone();
+        let put = |name: &str| self.id_in(ids, name);
         let token = match route {
             // The one that shares its tools.
             _ if route.contains(" /api/device/sharing") => Some(&*self.laptop.token),
@@ -539,7 +550,7 @@ async fn tried(by: &Work, route: &str, body: &str, ids: &Ids) -> (StatusCode, He
         .unwrap_or(nothing)
 }
 
-/// Names of IDs in a line of [`THEIRS`].
+/// Names of IDs in a line of [`THEIRS`], without the person who asks.
 fn named(route: &str, body: &str) -> BTreeSet<String> {
     let names = RefCell::new(BTreeSet::new());
     for text in [route, body] {
@@ -548,7 +559,9 @@ fn named(route: &str, body: &str) -> BTreeSet<String> {
             String::new()
         });
     }
-    names.into_inner()
+    let mut names = names.into_inner();
+    names.remove("me");
+    names
 }
 
 /// Tries every route with IDs of `other`, and compares the answers with those for IDs that nobody
@@ -603,8 +616,8 @@ async fn try_all(
             wrong.extend(ended_pages([other, by], &mut alive, &what).await);
             let sent = format!(
                 "{} {}",
-                fill(route, |n| theirs[n].clone()),
-                fill(body, |n| theirs[n].clone())
+                fill(route, |n| by.id_in(&theirs, n)),
+                fill(body, |n| by.id_in(&theirs, n))
             );
             eprintln!("{} {route} with {foreign:?}: {}", by.word, expected.0);
             if other.shows_in(&text, &sent) {
@@ -825,6 +838,7 @@ const HELD: &str = "SELECT 1 FROM sandboxes WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM model_servers WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM shared_models WHERE server_id IN
         (SELECT id FROM model_servers WHERE owner_id = <owner>) FOR UPDATE;
+    SELECT 1 FROM model_limits WHERE user_id = <owner> FOR UPDATE;
     SELECT 1 FROM prompt_files WHERE owner_id = <owner> FOR UPDATE;
     SELECT 1 FROM passkeys WHERE user_id = <owner> FOR UPDATE;
     SELECT 1 FROM sign_ins WHERE user_id = <owner> FOR UPDATE;
@@ -926,6 +940,7 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
         "delegations",
         "git_connections",
         "known_models",
+        "model_limits",
         "model_servers",
         "passkeys",
         "plans",
