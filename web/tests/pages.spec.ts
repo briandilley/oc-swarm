@@ -494,14 +494,33 @@ test("Riley looks through, downloads and uploads files", async () => {
   const running = one("slow.bin").getByText(/^\d\d?% of 3 MB/)
   await expect(running).toBeVisible({ timeout: 20_000 })
   const link = riley.getByRole("link", { name: "Download", exact: true })
+  // The page hears about the first one only after the next click, as over a slow connection.
+  const answers = "**/api/download-attempts/*"
+  const moment = () => {
+    let comes = () => {}
+    const is = new Promise<void>((resolve) => (comes = resolve))
+    return { is, comes }
+  }
+  const [saving, answered, clicked] = [moment(), moment(), moment()]
+  await riley.route(answers, async (route) => {
+    await saving.is
+    const response = await route.fetch()
+    answered.comes()
+    await clicked.is
+    await route.fulfill({ response })
+  })
   const kept = await saved(() => link.click())
   expect((await readFile(kept.path)).toString()).toBe("short\n")
   await expect(running).toBeVisible()
+  saving.comes()
+  await answered.is
   await inside("rm photos/doomed.txt")
   const address = riley.url()
   await link.click()
+  clicked.comes()
   await expect(riley.getByRole("alert")).toContainText("Nothing was downloaded")
   await expect(riley.getByRole("alert")).toContainText("doomed.txt")
+  await riley.unroute(answers)
   expect(riley.url()).toBe(address)
   await expect(running).toBeVisible()
   await riley.screenshot({ path: "test-results/files-refused.png", fullPage: true })

@@ -90,10 +90,9 @@ const LONGEST_START = 80_000
  * browser on the page. Without it, iPhones end uploads as soon as someone taps the link.
  */
 export function useDownload(address: string) {
-  const [attempt, setAttempt] = useState(() => crypto.randomUUID())
   // The browser doesn't tell the page about the answer.
-  const start = useMutation<void, Error>({
-    mutationFn: async () => {
+  const start = useMutation<void, Error, string>({
+    mutationFn: async (attempt) => {
       const end = Date.now() + LONGEST_START
       while (Date.now() < end) {
         const answer = await request<Started>("GET", `/download-attempts/${attempt}`)
@@ -103,16 +102,18 @@ export function useDownload(address: string) {
       }
       throw new Error("This download didn't start. Try again.")
     },
-    // The next tap is another one. Not earlier, because the browser reads the link after `onClick`.
-    onSettled: () => setAttempt(crypto.randomUUID()),
   })
   return {
     problem: start.error?.message,
     link: {
-      href: `/api${address}${address.includes("?") ? "&" : "?"}attempt=${attempt}`,
+      href: `/api${address}`,
       download: true,
-      onClick: () => {
-        if (!start.isPending) start.mutate()
+      // The browser reads the link after this. Each tap has its own number, so that the page
+      // always hears about the last one.
+      onClick: ({ currentTarget }: { currentTarget: HTMLAnchorElement }) => {
+        const attempt = crypto.randomUUID()
+        currentTarget.href = `/api${address}${address.includes("?") ? "&" : "?"}attempt=${attempt}`
+        start.mutate(attempt)
       },
     },
   }
