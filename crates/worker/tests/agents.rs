@@ -621,7 +621,13 @@ async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
     stream.flush().await.unwrap();
     let last = timeout(Duration::from_secs(20), reply(&mut page)).await;
     assert!(matches!(last, Ok(Some(Body::Exit(_)))), "{last:?}");
-    assert_eq!(list().await, 0);
+    // The other plan's ends too, but not at exactly the same moment.
+    let ended = async {
+        while list().await > 0 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), ended).await.unwrap();
 }
 
 const CLAUDE: &str = "#!/bin/sh\necho stand-in\n";
