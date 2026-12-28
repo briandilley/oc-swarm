@@ -5,7 +5,7 @@ mod support;
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -39,8 +39,7 @@ fn list(backend: &str, all: &[(&Spec, Wanted)]) -> Sandboxes {
         image: spec.image.clone(),
         cpu_millis: spec.cpu_millis,
         memory_mb: spec.memory_mb,
-        agent: None,
-        author: None,
+        ..Default::default()
     };
     Sandboxes {
         sandboxes: all.iter().map(describe).collect(),
@@ -450,4 +449,144 @@ async fn agents_use_containers_whatever_their_machine_uses() {
     let is_measured = |reports: &SandboxReports| reports.reports[0].usage.is_some();
     let waited = timeout(Duration::from_secs(30), reports.wait_for(is_measured)).await;
     assert!(waited.is_ok(), "never measured");
+}
+
+/// Never says whether it gave a sandbox another size, like Docker when it is stuck on one.
+#[derive(Default)]
+struct StuckOnResize {
+    sandboxes: Mutex<HashMap<String, Found>>,
+    asked: AtomicUsize,
+}
+
+impl StuckOnResize {
+    fn set(&self, id: &str, condition: Condition) -> Result<(), Failure> {
+        self.sandboxes
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .condition = condition;
+        Ok(())
+    }
+
+    fn is(&self, id: &str, condition: Condition) -> bool {
+        self.sandboxes.lock().unwrap()[id].condition == condition
+    }
+}
+
+#[async_trait]
+impl Backend for StuckOnResize {
+    fn about(&self) -> About {
+        About {
+            label: "Stuck on one",
+            systems: &["linux"],
+            containers: true,
+            least_memory_mb: 0,
+        }
+    }
+
+    async fn readiness(&self) -> Readiness {
+        Readiness::default()
+    }
+
+    async fn list(&self) -> Result<Vec<Found>, Failure> {
+        Ok(self.sandboxes.lock().unwrap().values().cloned().collect())
+    }
+
+    async fn create(&self, spec: &Spec) -> Result<(), Failure> {
+        let found = Found {
+            id: spec.id.clone(),
+            owner: spec.owner.clone(),
+            machine: spec.machine.clone(),
+            condition: Condition::Running,
+            network: spec.network,
+            problem: None,
+        };
+        let mut all = self.sandboxes.lock().unwrap();
+        all.insert(spec.id.clone(), found);
+        Ok(())
+    }
+
+    async fn start(&self, id: &str, _: NetworkKind) -> Result<(), Failure> {
+        self.set(id, Condition::Running)
+    }
+
+    async fn resize(&self, _: &str, _: u32, _: u32) -> Result<(), Failure> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        std::future::pending().await
+    }
+
+    async fn stop(&self, id: &str) -> Result<(), Failure> {
+        self.set(id, Condition::Stopped)
+    }
+
+    async fn delete(&self, id: &str) -> Result<(), Failure> {
+        self.sandboxes.lock().unwrap().remove(id);
+        Ok(())
+    }
+
+    async fn connect(&self, _: &str) -> Result<Box<dyn Io>, Failure> {
+        Err(Failure::Explained("Nothing is in there.".into()))
+    }
+
+    async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
+        Ok(HashMap::new())
+    }
+
+    async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
+        Ok(HashMap::new())
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_that_cannot_be_resized_holds_up_nothing_else() {
+    let backend = Arc::new(StuckOnResize::default());
+    let backends: Backends = HashMap::from([("stuck", backend.clone() as _)]);
+    let (lock, locked) = watch::channel(false);
+    let keeper = Keeper::start(backends, network::Network::new(100), locked, no_agents());
+    let (daemon, first, second) = (spec(""), spec("any"), spec("any"));
+    let want = |memory: u32, first_is: Wanted, second_is: Wanted| {
+        let all = [
+            (&daemon, Wanted::Running),
+            (&first, first_is),
+            (&second, second_is),
+        ];
+        let mut wanted = list("stuck", &all);
+        wanted.sandboxes[0].agent = Some(Agent::default());
+        wanted.sandboxes[0].memory_mb = memory;
+        keeper.want(wanted);
+    };
+    let asked = async |times: usize| {
+        for _ in 0..200 {
+            if backend.asked.load(Ordering::Relaxed) >= times {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        panic!("it never resized {times} times");
+    };
+    // Much less than one try may take.
+    let soon = Duration::from_secs(8);
+    want(1024, Wanted::Running, Wanted::Stopped);
+    asked(1).await;
+    let others_go_on = async {
+        wait_for(&keeper, &first.id, Status::Running).await;
+        want(1024, Wanted::Stopped, Wanted::Running);
+        wait_for(&keeper, &first.id, Status::Stopped).await;
+        wait_for(&keeper, &second.id, Status::Running).await;
+        wait_for(&keeper, &daemon.id, Status::Running).await;
+        // It doesn't ask again and again meanwhile, but does for another size.
+        assert_eq!(backend.asked.load(Ordering::Relaxed), 1);
+        want(2048, Wanted::Stopped, Wanted::Running);
+        asked(2).await;
+        // A host without its server still stops everything.
+        lock.send_replace(true);
+        for id in [&daemon.id, &second.id] {
+            while !backend.is(id, Condition::Stopped) {
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    let waited = timeout(soon, others_go_on).await;
+    assert!(waited.is_ok(), "something waited for the daemon");
 }
