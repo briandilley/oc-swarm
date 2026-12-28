@@ -9,9 +9,10 @@ use std::{
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
     io::Write,
-    path::PathBuf,
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
@@ -352,6 +353,10 @@ impl Helper {
         Self(opener, tasks)
     }
 
+    pub async fn open(&self) -> Stream {
+        self.0.open().await.unwrap()
+    }
+
     pub async fn ask(&self, request: helper_request::Body) -> Stream {
         let mut stream = self.0.open().await.unwrap();
         send(&mut stream, request).await;
@@ -531,3 +536,32 @@ impl Backend for Elsewhere {
         self.0.disk_use().await
     }
 }
+
+/// The files of a container image.
+pub fn export(image: &str, to: &Path) {
+    let to = to.display();
+    let script = format!(
+        "c=$(docker create {image}) && docker export $c | gzip -1 > {to}; docker rm $c >/dev/null"
+    );
+    let done = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .status()
+        .unwrap();
+    assert!(done.success());
+}
+
+/// Taken by whoever uses an address.
+const TAKEN: u16 = 7000;
+
+/// One of this computer's many own addresses, which no other run of these tests has. So all can
+/// use the same ports, which programs in the sandbox know.
+pub static OWN: LazyLock<(Ipv4Addr, TcpListener)> = LazyLock::new(|| {
+    loop {
+        let [a, b, c, ..] = uuid::Uuid::new_v4().into_bytes();
+        let address = Ipv4Addr::new(127, a.max(1), b, c.clamp(1, 254));
+        match TcpListener::bind((address, TAKEN)) {
+            Ok(taken) => return (address, taken),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse),
+        }
+    }
+});

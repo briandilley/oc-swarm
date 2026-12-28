@@ -1,11 +1,13 @@
 //! Lets sandboxes reach the internet, and nothing else. They have no network of
 //! their own. A program inside talks to an HTTP proxy in the helper, which only
-//! passes the bytes here. Everything is decided on this side.
+//! passes the bytes here. It can also connect as on any other computer, and then the
+//! helper says here where to. Everything is decided on this side, by the same rules.
 
 use std::{
     collections::HashMap,
+    future::pending,
     io,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -17,8 +19,9 @@ use nix::{
 };
 use swarm_protocol::{
     address::is_public,
-    streams::{Stream, pass_answer},
-    v1::{Refused, Sandboxes},
+    parts::pass_on,
+    streams::{self, Stream, pass_answer},
+    v1::{Dial, Dialed, Refused, Sandboxes},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
@@ -65,6 +68,8 @@ pub enum Within {
 
 pub struct Network {
     may_reach: fn(IpAddr) -> bool,
+    /// Names that only tests have.
+    known: fn(&str) -> Option<IpAddr>,
     sandboxes: Mutex<HashMap<String, Sandbox>>,
     /// Shared by all sandboxes, on top of what each may have.
     connections: Semaphore,
@@ -144,8 +149,18 @@ impl Network {
 
     /// For tests, which have nothing public to connect to.
     pub fn with_rule(connections: usize, may_reach: fn(IpAddr) -> bool) -> Self {
+        Self::with_names(connections, may_reach, |_| None)
+    }
+
+    /// The same with names of their own.
+    pub fn with_names(
+        connections: usize,
+        may_reach: fn(IpAddr) -> bool,
+        known: fn(&str) -> Option<IpAddr>,
+    ) -> Self {
         Self {
             may_reach,
+            known,
             sandboxes: Mutex::default(),
             connections: Semaphore::new(connections),
             lookups: Arc::new(Semaphore::new(MOST_LOOKUPS)),
@@ -220,8 +235,8 @@ impl Network {
                 "This host has too many connections open. Try again shortly.".into(),
             )),
             Some(request) => {
-                let inside = inside.and_then(|inside| inside(&request.host.to_string()));
-                let to = match inside {
+                let inside = inside.and_then(|inside| inside(&request.to.host.to_string()));
+                let to: Result<Box<dyn Io>, _> = match inside {
                     Some(open) => match open.await {
                         Ok(Within::Sandbox(to)) => Ok(Box::new(to) as _),
                         Ok(Within::Server(to)) => {
@@ -231,8 +246,9 @@ impl Network {
                         Err(problem) => Err(Problem::Failed(problem)),
                     },
                     None => {
-                        allowed = is_agent.then(|| self.while_allowed(sandbox, &request));
-                        self.connect(sandbox, &request).await
+                        allowed = is_agent.then(|| self.while_allowed(sandbox, &request.to));
+                        let to = self.connect(sandbox, &request.to).await;
+                        to.map(|to| Box::new(to) as _)
                     }
                 };
                 to.map(|to| (request, to))
@@ -290,10 +306,42 @@ impl Network {
         let _ = client.shutdown().await;
     }
 
+    /// Handles one connection that a program in a sandbox made without the proxy. Nothing in it
+    /// is trusted.
+    pub async fn serve_program(&self, sandbox: &str, mut stream: Stream) -> io::Result<()> {
+        let dial: Dial = timeout(HEAD_TIMEOUT, streams::read(&mut stream)).await??;
+        let place = self.connections.try_acquire();
+        let connected = match Destination::dialed(&dial) {
+            Some(to) if place.is_ok() => self.connect(sandbox, &to).await,
+            _ => Err(Problem::Unclear),
+        };
+        let answer = Dialed {
+            connected: connected.is_ok(),
+        };
+        // First, so that whoever hears of it can already find it in the list.
+        if let Err(Problem::Refused {
+            destination,
+            reason,
+        }) = &connected
+        {
+            self.record(sandbox, destination.clone(), reason.clone());
+        }
+        streams::write(&mut stream, &answer).await?;
+        let Ok(mut server) = connected else {
+            return stream.shutdown().await;
+        };
+        let passed = pass_on(stream, &mut server, pending()).await;
+        if passed.is_err() {
+            // The other side hears that it was cut off too, instead of a normal end.
+            server.set_zero_linger()?;
+        }
+        passed
+    }
+
     /// Ends some time after a sandbox may no longer connect to what it asked for.
-    fn while_allowed(&self, sandbox: &str, request: &Request) -> impl Future<Output = ()> + use<> {
+    fn while_allowed(&self, sandbox: &str, to: &Destination) -> impl Future<Output = ()> + use<> {
         let policy = self.lock().get(sandbox).map(|one| one.policy.subscribe());
-        let (name, port) = (request.name(), request.port);
+        let (name, port) = (to.name(), to.port);
         async move {
             let Some(mut policy) = policy else { return };
             // Fails once the sandbox is gone, which is as good.
@@ -310,8 +358,8 @@ impl Network {
         }
     }
 
-    async fn connect(&self, sandbox: &str, request: &Request) -> Result<Box<dyn Io>, Problem> {
-        let Request { host, port, .. } = request;
+    async fn connect(&self, sandbox: &str, to: &Destination) -> Result<TcpStream, Problem> {
+        let Destination { host, port } = to;
         let destination = match port {
             80 | 443 => host.to_string(),
             _ => format!("{host}:{port}"),
@@ -328,7 +376,7 @@ impl Network {
             .map(|one| one.policy.borrow().clone());
         let policy = policy.unwrap_or_default();
         // Before looking the name up, because that alone could leak data.
-        if !policy.allows(&request.name(), *port) {
+        if !policy.allows(&to.name(), *port) {
             return refused(if policy.public {
                 "sandboxes can't send mail directly."
             } else {
@@ -339,7 +387,7 @@ impl Network {
         if let Some(address) = self.stand_ins.get(&host.to_string()) {
             let server = TcpStream::connect(address).await;
             let failed = |error: io::Error| Problem::Failed(error.to_string());
-            return Ok(Box::new(server.map_err(failed)?));
+            return server.map_err(failed);
         }
         let addresses: Vec<SocketAddr> = match host {
             Host::Ipv4(address) => vec![(*address, *port).into()],
@@ -362,7 +410,7 @@ impl Network {
             found = true;
             if let Ok(Ok(server)) = timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {
                 let _ = server.set_nodelay(true);
-                return Ok(Box::new(server));
+                return Ok(server);
             }
         }
         if found {
@@ -374,6 +422,9 @@ impl Network {
 
     /// Keeps its place until the lookup really ends, even if nobody waits for it.
     async fn look_up(&self, sandbox: &str, name: &str, port: u16) -> Option<Vec<SocketAddr>> {
+        if let Some(address) = (self.known)(name) {
+            return Some(vec![(address, port).into()]);
+        }
         let own = self.lock().get(sandbox)?.lookups.clone();
         let own: OwnedSemaphorePermit = own.acquire_owned().await.ok()?;
         let shared = self.lookups.clone().acquire_owned().await.ok()?;
@@ -422,9 +473,42 @@ async fn read_head(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     Ok(head)
 }
 
-struct Request {
+/// Where a program wants to connect.
+struct Destination {
     host: Host,
     port: u16,
+}
+
+impl Destination {
+    /// Returns nothing for a name that is too long.
+    fn new(host: Host, port: u16) -> Option<Self> {
+        let long =
+            matches!(&host, Host::Domain(name) if name.trim_end_matches('.').len() > LONGEST_NAME);
+        (!long).then_some(Self { host, port })
+    }
+
+    fn dialed(dial: &Dial) -> Option<Self> {
+        let port = u16::try_from(dial.port).ok().filter(|&port| port != 0)?;
+        if dial.datagrams {
+            return None;
+        }
+        let host = if dial.name.is_empty() {
+            Host::Ipv4(Ipv4Addr::from_bits(dial.address))
+        } else {
+            // This also turns unusual spellings of an IP address into the usual one.
+            Host::parse(&dial.name).ok()?
+        };
+        Self::new(host, port)
+    }
+
+    /// The host as policies have it.
+    fn name(&self) -> String {
+        self.host.to_string().trim_end_matches('.').to_owned()
+    }
+}
+
+struct Request {
+    to: Destination,
     /// The program speaks to the destination itself, usually over TLS.
     tunnel: bool,
     /// What to send to the destination first.
@@ -432,11 +516,6 @@ struct Request {
 }
 
 impl Request {
-    /// The host as policies have it.
-    fn name(&self) -> String {
-        self.host.to_string().trim_end_matches('.').to_owned()
-    }
-
     fn parse(head: &[u8]) -> Option<Self> {
         let mut headers = [httparse::EMPTY_HEADER; MOST_HEADERS];
         let mut request = httparse::Request::new(&mut headers);
@@ -452,16 +531,11 @@ impl Request {
             Url::parse(target)
         };
         let url = url.ok().filter(|url| url.scheme() == "http")?;
-        let host = url.host()?.to_owned();
-        if matches!(&host, Host::Domain(name) if name.trim_end_matches('.').len() > LONGEST_NAME) {
-            return None;
-        }
-        let port = url.port_or_known_default()?;
+        let to = Destination::new(url.host()?.to_owned(), url.port_or_known_default()?)?;
         let rest = &head[length..];
         if tunnel {
             return Some(Self {
-                host,
-                port,
+                to,
                 tunnel,
                 first: rest.into(),
             });
@@ -488,12 +562,7 @@ impl Request {
         }
         first.extend(b"\r\n");
         first.extend(rest);
-        Some(Self {
-            host,
-            port,
-            tunnel,
-            first,
-        })
+        Some(Self { to, tunnel, first })
     }
 }
 
@@ -638,7 +707,7 @@ mod tests {
     fn requests_are_understood_and_rewritten() {
         let target = |line: &str| {
             let request = Request::parse(format!("{line} HTTP/1.1\r\n\r\n").as_bytes())?;
-            Some((request.host.to_string(), request.port))
+            Some((request.to.host.to_string(), request.to.port))
         };
         for (line, host, port) in [
             ("CONNECT Example.com:443", "example.com", 443),

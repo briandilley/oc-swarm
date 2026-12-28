@@ -27,7 +27,8 @@ use rustix::{
     thread::set_no_new_privs,
 };
 use swarm_protocol::{
-    GIT_SETTINGS, VM_CONNECTIONS, VM_NETWORK_CONNECTIONS, archive, names,
+    GIT_SETTINGS, NORMAL_NETWORK, ONLY_PROXY, PROXY_NETWORK, READY, VM_CONNECTIONS,
+    VM_NETWORK_CONNECTIONS, archive, names,
     streams::{self, End, Stream},
     v1::Run,
 };
@@ -37,7 +38,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-use crate::{commands::signal_all, network};
+use crate::{commands::signal_all, lookups::Names, network};
 
 /// Where the disk goes until it becomes the whole system.
 const ROOT: &str = "/root";
@@ -49,11 +50,30 @@ const MOST_PROCESSES: u64 = 2048;
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// What programs in a virtual machine can connect with, besides the proxy.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Network {
+    None,
+    Normal,
+    /// Connections go to the worker by name, and it decides as it does for the proxy.
+    Proxy,
+}
+
+impl Network {
+    pub fn from(wanted: &str) -> Self {
+        match wanted {
+            NORMAL_NETWORK => Self::Normal,
+            PROXY_NETWORK => Self::Proxy,
+            _ => Self::None,
+        }
+    }
+}
+
 /// Does `work`, tells the worker how it went, and turns the virtual machine off. [`boot`] only
 /// comes back if it fails, because it otherwise becomes the helper that stays.
 pub fn start(work: fn() -> io::Result<()>) -> ! {
     let said = match work() {
-        Ok(()) => "ready\n".into(),
+        Ok(()) => format!("{READY}\n"),
         Err(error) => format!("{error}\n"),
     };
     if let Ok(mut port) = open_port() {
@@ -270,8 +290,9 @@ fn name_user(new: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Runs what the worker asks for, until it leaves.
-pub async fn virtual_machine(with_network: bool) -> io::Result<()> {
+/// Runs what the worker asks for, until it leaves. Without the normal network, programs can still
+/// connect as if they had it, unless that doesn't work here. They have the proxy as well.
+pub async fn virtual_machine(network: Network) -> io::Result<()> {
     // So that nobody inside can become root.
     set_no_new_privs(true)?;
     let most = Some(MOST_PROCESSES);
@@ -281,7 +302,14 @@ pub async fn virtual_machine(with_network: bool) -> io::Result<()> {
     };
     setrlimit(Resource::Nproc, limit)?;
     let mut child_ended = signal(SignalKind::child())?;
-    let device = with_network.then(network::create).transpose()?;
+    let (device, problem) = match network {
+        Network::None => (None, None),
+        Network::Normal => (Some(network::create()?), None),
+        Network::Proxy => match network::create() {
+            Ok(device) => (Some(device), None),
+            Err(error) => (None, Some(error)),
+        },
+    };
     let port = open_port()?;
     // Reads and writes wait on threads of their own, because Linux doesn't reliably say
     // when more has arrived here.
@@ -289,7 +317,11 @@ pub async fn virtual_machine(with_network: bool) -> io::Result<()> {
         tokio::fs::File::from_std(port.try_clone()?),
         tokio::fs::File::from_std(port),
     );
-    port.write_all(b"ready\n").await?;
+    let said = match problem {
+        None => format!("{READY}\n"),
+        Some(problem) => format!("{ONLY_PROXY}{problem}\n"),
+    };
+    port.write_all(said.as_bytes()).await?;
     port.flush().await?;
     let end = End::Far(VM_CONNECTIONS, VM_NETWORK_CONNECTIONS);
     let (opener, serving) = streams::connect(port, end, async |stream| {
@@ -298,7 +330,10 @@ pub async fn virtual_machine(with_network: bool) -> io::Result<()> {
     });
     let network = async {
         match device {
-            Some(device) => network::run(device, opener).await,
+            Some(device) => {
+                let names = (network == Network::Proxy).then(Names::new);
+                network::run(device, opener, names).await
+            }
             None => pending().await,
         }
     };

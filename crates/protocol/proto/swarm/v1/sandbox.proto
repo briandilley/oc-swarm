@@ -300,9 +300,9 @@ message Packed {
   bool more_hidden = 4;
 }
 
-// A virtual machine with the normal network opens one stream to the worker for each
-// connection that a program makes, and one for each pair of addresses that exchange
-// datagrams. After a good answer, both sides send parts: two bytes with the length, and
+// A virtual machine opens one stream to the worker for each connection that a program makes
+// without the proxy. With the normal network, it also opens one for each pair of addresses
+// that exchange datagrams. After a good answer, both sides send parts: two bytes with the length, and
 // that many bytes. A part of a connection can end anywhere, but each datagram is one
 // part. An empty part means that no more follow in that direction. After a second one,
 // nobody needs what would still come in the other direction. A stream that ends without
@@ -312,6 +312,9 @@ message Dial {
   fixed32 address = 1;
   uint32 port = 2;
   bool datagrams = 3;
+  // What the program looked up, instead of an address. Only from sandboxes that don't have
+  // the normal network, because those look names up themselves.
+  string name = 4;
 }
 
 message Dialed {

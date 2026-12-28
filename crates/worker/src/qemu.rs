@@ -1,5 +1,5 @@
 //! Makes sandboxes with QEMU. Each one is a small virtual machine with its own Linux. It
-//! has no network, and only one connection, which leads to this worker.
+//! has no network card, and only one connection, which leads to this worker.
 
 mod confine;
 pub mod image;
@@ -22,12 +22,12 @@ use rustix::process::getuid;
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
     NO_PROXY,
-    streams::{self, CantOpen},
+    streams::{self, CantOpen, Stream},
     v1::{NetworkKind, Run},
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::mpsc};
 use virtual_machine::{BOOT, Disk, Space, UNSAVED, VirtualMachine, is_in_use, wait_until_ended};
-pub use virtual_machine::{ForTests, Setup, check, enter, keep};
+pub use virtual_machine::{Connects, ForTests, Setup, check, enter, keep};
 
 use crate::{
     backend::{
@@ -207,17 +207,26 @@ impl Qemu {
         if !wait_until_ended(&lock).await {
             return Err(Failure::Explained("This sandbox is still stopping.".into()));
         }
-        let normal = network == NetworkKind::Normal;
-        if normal
-            && !folder.join(image::NETWORK).exists()
-            && !image::add_network(&self.folder, folder)?
-        {
-            return Err(Failure::Explained(
-                "This sandbox's image is too old for the normal network. An administrator can \
-                 change that on the host with: swarm-worker prepare-image"
-                    .into(),
-            ));
-        }
+        let has_driver = folder.join(image::NETWORK).exists().then_some(true);
+        let has_driver = has_driver.map_or_else(|| image::add_network(&self.folder, folder), Ok);
+        let connects = match (network, has_driver) {
+            (NetworkKind::Normal, Err(error)) => return Err(error.into()),
+            (NetworkKind::Normal, Ok(true)) => Connects::Normal,
+            (NetworkKind::Normal, Ok(false)) => {
+                return Err(Failure::Explained(
+                    "This sandbox's image is too old for the normal network. An administrator \
+                     can change that on the host with: swarm-worker prepare-image"
+                        .into(),
+                ));
+            }
+            (_, Ok(true)) => Connects::Proxy,
+            (_, Ok(false)) => Connects::OnlyProxy,
+            (_, Err(error)) => {
+                let error = format!("{error:#}");
+                tracing::warn!(id, error, "programs in a virtual machine need the proxy");
+                Connects::OnlyProxy
+            }
+        };
         // It starts either way, and its owner hears about it.
         let lost = folder.join(LOST);
         if folder.join(UNSAVED).exists() {
@@ -233,7 +242,7 @@ impl Qemu {
             kernel: folder.join(image::KERNEL),
             start: start.clone(),
             work: BOOT.into(),
-            network: normal,
+            network: connects,
             disks: vec![Disk {
                 name: "system".into(),
                 path: folder.join(CHANGES),
@@ -304,7 +313,7 @@ impl Backend for Qemu {
             let has = |name: &str| folder.join(name).exists();
             let running = self.virtual_machine(&id);
             let network = match &running {
-                Some(running) if running.normal_network => NetworkKind::Normal,
+                Some(running) if running.connects == Connects::Normal => NetworkKind::Normal,
                 Some(_) => NetworkKind::Proxy,
                 // Its connections ended along with the worker's side of them.
                 None => NetworkKind::Unspecified,
@@ -439,7 +448,7 @@ impl Backend for Qemu {
         })?;
         // Its helper came with the virtual machine, so it is always this worker's version.
         let path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-        let normal = running.normal_network;
+        let normal = running.connects == Connects::Normal;
         let mut environment = vec![(HOME.0, HOME.1.into()), ("PATH", path.into())];
         let mut command = vec!["/.swarm/helper".into(), "serve".into()];
         if normal {
@@ -459,6 +468,12 @@ impl Backend for Qemu {
         };
         streams::write(&mut stream, &serve).await?;
         Ok(Box::new(stream))
+    }
+
+    async fn connections(&self, id: &str) -> Result<Option<mpsc::Receiver<Stream>>, Failure> {
+        Ok(self
+            .virtual_machine(id)
+            .and_then(|running| running.connections()))
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {

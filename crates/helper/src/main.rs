@@ -13,6 +13,8 @@ mod files;
 mod kept;
 #[cfg(target_os = "linux")]
 mod logins;
+#[cfg(any(target_os = "linux", test))]
+mod lookups;
 #[cfg(target_os = "linux")]
 mod models;
 #[cfg(target_os = "linux")]
@@ -132,8 +134,8 @@ async fn main() -> ExitCode {
         Some("fill") => boot::start(boot::fill),
         #[cfg(target_os = "linux")]
         Some("virtual-machine") => {
-            let with_network = arguments.next().is_some_and(|wanted| wanted == "network");
-            boot::virtual_machine(with_network).await
+            let network = boot::Network::from(&next(&mut arguments));
+            boot::virtual_machine(network).await
         }
         _ => Err(io::Error::other(
             "the OpenCode Swarm worker runs this inside sandboxes",

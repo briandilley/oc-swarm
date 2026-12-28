@@ -1,6 +1,7 @@
-//! The normal network of a virtual machine. Programs inside use it like any other. What
-//! they send arrives here instead of at a network card. This makes connections of it, and
-//! the worker makes the real ones, which it may also refuse.
+//! The network of a virtual machine. Programs inside use it like any other. What they send
+//! arrives here instead of at a network card. This makes connections of it, and the worker makes
+//! the real ones, which it may also refuse. Without the normal network, the worker hears by name
+//! where they should lead, and decides as it does for the proxy.
 
 use std::{
     collections::HashMap,
@@ -24,8 +25,8 @@ use smoltcp::{
     socket::tcp::{self, RecvError, State},
     time::Instant,
     wire::{
-        HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr,
-        TcpPacket, UdpPacket, UdpRepr,
+        HardwareAddress, Icmpv4DstUnreachable, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr,
+        IpEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket, UdpRepr,
     },
 };
 use swarm_protocol::{
@@ -41,7 +42,10 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::device;
+use crate::{
+    device,
+    lookups::{Forgotten, Names},
+};
 
 const NAME: &str = "net0";
 /// Neither exists on any real network.
@@ -54,6 +58,7 @@ const BUFFER: usize = 128 * 1024;
 const AT_ONCE: usize = 32;
 /// How many datagrams may wait. More get lost, as on any network.
 const MOST_WAITING: usize = 64;
+const NAME_PORT: u16 = 53;
 /// How long a program that asked for a connection may take to notice that it has one.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often to ask whether a program that has stopped sending is still there. Linux itself
@@ -97,8 +102,9 @@ impl Connections {
 /// Between which addresses datagrams go: the program's, and the other one.
 type Pair = (SocketAddrV4, SocketAddrV4);
 
-/// Works for as long as the virtual machine does.
-pub async fn run(device: File, opener: Opener) -> io::Result<()> {
+/// Works for as long as the virtual machine does. With `names`, the worker gets those instead of
+/// addresses, and there is nothing but connections.
+pub async fn run(device: File, opener: Opener, mut names: Option<Names>) -> io::Result<()> {
     #[expect(
         deprecated,
         reason = "the other way is unsafe, for files that close too early. This one never does"
@@ -147,7 +153,21 @@ pub async fn run(device: File, opener: Opener) -> io::Result<()> {
                 let packet = &arrived[..length];
                 taken += 1;
                 match Arrived::read(packet) {
-                    Some(Arrived::Datagram(pair, contents)) => flows.pass_on(pair, contents),
+                    Some(Arrived::Datagram(pair, contents)) => match &mut names {
+                        None => flows.pass_on(pair, contents),
+                        Some(names) => {
+                            let (program, to) = pair;
+                            let reply = if to == SocketAddrV4::new(NAME_SERVER, NAME_PORT) {
+                                let found = names.answer(contents);
+                                found.and_then(|found| answer(to, program, &found))
+                            } else {
+                                refusal(packet)
+                            };
+                            if let Some(reply) = reply {
+                                send(device.get_ref(), &reply);
+                            }
+                        }
+                    },
                     Some(Arrived::Connection { from, to, new }) => {
                         if new && let Some(handle) = all.add(from, to) {
                             let connections = connections.clone();
@@ -157,7 +177,14 @@ pub async fn run(device: File, opener: Opener) -> io::Result<()> {
                                 in_order: false,
                                 silent: false,
                             };
-                            tokio::spawn(connect(connection, to, opener.clone()));
+                            let (to, opener) = (place(to, names.as_mut()), opener.clone());
+                            tokio::spawn(async move {
+                                // Otherwise the program hears at once that nobody is there. Not
+                                // before this runs, because that also needs what is locked now.
+                                if let Ok(to) = to {
+                                    connect(connection, to, opener).await;
+                                }
+                            });
                         }
                         let mut device = Taken(Some(packet), device.get_ref(), &mut leaving);
                         interface.poll_ingress_single(now, &mut device, &mut all.sockets);
@@ -335,7 +362,13 @@ async fn exchange(
     answers: mpsc::Sender<Vec<u8>>,
     opener: Opener,
 ) -> io::Result<()> {
-    let (mut from, mut to) = split(dial(&opener, other, true).await?);
+    let to = Dial {
+        address: other.ip().to_bits(),
+        port: other.port().into(),
+        datagrams: true,
+        name: String::new(),
+    };
+    let (mut from, mut to) = split(dial(&opener, &to).await?);
     let leaving = async {
         let mut part = vec![0; 2 + LARGEST_PART];
         while let Some(datagram) = waiting.recv().await {
@@ -393,18 +426,61 @@ fn answer(from: SocketAddrV4, to: SocketAddrV4, contents: &[u8]) -> Option<Vec<u
     Some(packet)
 }
 
-/// Has the worker connect to an address.
-async fn dial(opener: &Opener, to: SocketAddrV4, datagrams: bool) -> io::Result<Stream> {
+/// Tells a program that nobody takes its datagram, so that it doesn't wait for an answer.
+fn refusal(packet: &[u8]) -> Option<Vec<u8>> {
+    /// The most of a packet that comes back, which is enough for Linux to find the program.
+    const QUOTED: usize = 8;
+    let packet = Ipv4Packet::new_checked(packet).ok()?;
+    let data = packet.payload();
+    let refusal = Icmpv4Repr::DstUnreachable {
+        reason: Icmpv4DstUnreachable::PortUnreachable,
+        header: Ipv4Repr {
+            src_addr: packet.src_addr(),
+            dst_addr: packet.dst_addr(),
+            next_header: packet.next_header(),
+            payload_len: data.len(),
+            hop_limit: packet.hop_limit(),
+        },
+        data: &data[..data.len().min(QUOTED)],
+    };
+    let around = Ipv4Repr {
+        src_addr: packet.dst_addr(),
+        dst_addr: packet.src_addr(),
+        next_header: IpProtocol::Icmp,
+        payload_len: refusal.buffer_len(),
+        hop_limit: 64,
+    };
+    let checks = ChecksumCapabilities::default();
+    let mut answer = vec![0; around.buffer_len() + refusal.buffer_len()];
+    around.emit(&mut Ipv4Packet::new_unchecked(&mut answer), &checks);
+    let inside = &mut answer[around.buffer_len()..];
+    refusal.emit(&mut Icmpv4Packet::new_unchecked(inside), &checks);
+    Some(answer)
+}
+
+/// Where a program wants to connect, as the worker should hear it.
+fn place(to: SocketAddrV4, names: Option<&mut Names>) -> Result<Dial, Forgotten> {
+    let name = match names {
+        // Only answers questions that come in one datagram, and has short answers for all.
+        Some(_) if *to.ip() == NAME_SERVER => return Err(Forgotten),
+        Some(names) => names.name(*to.ip())?,
+        None => None,
+    };
+    Ok(Dial {
+        address: to.ip().to_bits(),
+        port: to.port().into(),
+        datagrams: false,
+        name: name.unwrap_or_default(),
+    })
+}
+
+/// Has the worker connect.
+async fn dial(opener: &Opener, to: &Dial) -> io::Result<Stream> {
     let mut stream = opener.open().await.map_err(|error| match error {
         CantOpen::Busy => ErrorKind::ResourceBusy,
         CantOpen::Closed => ErrorKind::ConnectionRefused,
     })?;
-    let dial = Dial {
-        address: to.ip().to_bits(),
-        port: to.port().into(),
-        datagrams,
-    };
-    streams::write(&mut stream, &dial).await?;
+    streams::write(&mut stream, to).await?;
     let answer: Dialed = streams::read(&mut stream).await?;
     if answer.connected {
         Ok(stream)
@@ -415,8 +491,8 @@ async fn dial(opener: &Opener, to: SocketAddrV4, datagrams: bool) -> io::Result<
 
 /// Lets the program wait until the worker has a connection. Only then does it get one, or
 /// hears that there is none.
-async fn connect(mut connection: Connection, to: SocketAddrV4, opener: Opener) {
-    let stream = match dial(&opener, to, false).await {
+async fn connect(mut connection: Connection, to: Dial, opener: Opener) {
+    let stream = match dial(&opener, &to).await {
         Ok(stream) => stream,
         Err(error) => {
             // Linux asks again after a moment, so the program waits for its turn.

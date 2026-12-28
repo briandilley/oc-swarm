@@ -57,9 +57,10 @@ async fn virtual_machines_are_isolated() {
     let status = inside("grep -E 'CapEff|NoNewPrivs' /proc/self/status").await;
     let values: Vec<_> = status.split_whitespace().collect();
     assert_eq!(values, ["CapEff:", "0000000000000000", "NoNewPrivs:", "1"]);
-    // No network, and nothing of the host's.
-    assert_eq!(inside("ls /sys/class/net").await, "lo");
-    assert_eq!(inside("tail -n +2 /proc/net/route").await, "");
+    // No network card, only a device that leads to our helper. Nothing of the host's.
+    let cards = "ls /sys/class/net; ls -d /sys/class/net/*/device 2>/dev/null";
+    assert_eq!(inside(cards).await, "lo\nnet0");
+    assert_eq!(inside("cat /sys/class/net/net0/tun_flags").await, "0x1001");
     // Some kinds of computers always have an empty PCI bus, with only its bridge.
     let others = "cat /sys/bus/pci/devices/*/class 2>/dev/null | grep -v 0x060000";
     assert_eq!(inside(others).await, "");

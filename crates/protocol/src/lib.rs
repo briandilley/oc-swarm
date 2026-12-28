@@ -69,12 +69,20 @@ pub const SANDBOX_CONNECTIONS: usize = 128;
 /// connection, and shortly a second one when it connects again.
 pub const VM_CONNECTIONS: usize = 8;
 
-/// How many connections one virtual machine with the normal network can have at the same
-/// time. As many of them can each make the worker keep 256 KB.
+/// How many connections programs in one virtual machine can have at the same time without the
+/// proxy. As many of them can each make the worker keep 256 KB.
 pub const VM_NETWORK_CONNECTIONS: usize = 256;
 
-/// Where virtual machines with the normal network ask for names. The worker passes that on
-/// to the host's own name servers. Nothing on any real network has an address like this.
+/// What the worker asks of a virtual machine's network, and what that answers once it has
+/// started. The second answer continues with the reason.
+pub const NORMAL_NETWORK: &str = "network";
+pub const PROXY_NETWORK: &str = "proxy-network";
+pub const READY: &str = "ready";
+pub const ONLY_PROXY: &str = "ready with only the proxy: ";
+
+/// Where virtual machines ask for names. With the normal network, the worker passes that on
+/// to the host's own name servers. Otherwise the helper answers by itself. Nothing on any real
+/// network has an address like this.
 pub const NAME_SERVER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 
 /// Where the helper offers its HTTP proxy, inside the sandbox only.

@@ -7,6 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+use swarm_protocol::streams::Stream;
 use tokio::{
     net::TcpStream,
     time::{Duration, Instant, sleep},
@@ -97,6 +98,11 @@ fn docker(arguments: &[&str]) {
 
 /// None of them is told anything about the network. Each has to be done before `limit`.
 pub async fn work(helper: &Helper, limit: Duration) {
+    work_with(async || helper.open().await, limit).await;
+}
+
+/// The same with streams to a sandbox's helper.
+pub async fn work_with(open: impl AsyncFn() -> Stream, limit: Duration) {
     let database = format!("psql -At -h {NAME} -p {DATABASE} -U postgres -c 'select 40 + 2'");
     let clone = format!("git clone -q ssh://git@{NAME}:{SSH}/home/git/shop; cat shop/page.txt");
     // Node only gives each address of a name 250 ms, which can be too short on a busy computer.
@@ -110,7 +116,8 @@ pub async fn work(helper: &Helper, limit: Duration) {
         (fetch, "fetched\n"),
     ] {
         let start = Instant::now();
-        let (said, errors, _) = helper.shell(&format!("cd /workspace; {script}")).await;
+        let script = format!("cd /workspace; {script}");
+        let (said, errors, _) = Helper::finish(open().await, &script).await;
         let took = start.elapsed();
         assert_eq!(said, expected, "{script}: {errors}");
         // Programs don't wait for an address that leads nowhere.

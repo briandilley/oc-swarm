@@ -1,0 +1,431 @@
+//! Programs in sandboxes with the proxy that don't know about it. They connect as on any other
+//! computer, through everything between them and the destination. The destinations are on this
+//! computer, at an address that only this test has.
+
+mod support;
+
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use support::{Helper, OWN, TestQemu, export, helpers, no_agents, spec, tools};
+use swarm_protocol::{
+    VM_NETWORK_CONNECTIONS,
+    v1::{Machine, Network as Policy, NetworkKind, Sandbox, Sandboxes, sandbox::Wanted},
+};
+use swarm_worker::{
+    backend::{Backend, Spec},
+    keeper::Keeper,
+    network::{Network, own_networks},
+    outside::Outside,
+    qemu::Qemu,
+};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncWriteExt, copy},
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinSet,
+    time::sleep,
+};
+
+const ECHOES: u16 = 7003;
+const CUTS_OFF: u16 = 7005;
+const NOBODY: u16 = 7999;
+
+/// What runs in the sandbox.
+const CLIENT: &str = r#"
+const net = require('net'), dgram = require('dgram'), dns = require('dns').promises, crypto = require('crypto')
+const open = (host, port) => new Promise((done, fail) => {
+  const socket = net.connect({ host, port, allowHalfOpen: true }, () => done(socket))
+  socket.once('error', fail)
+})
+const rest = async (socket) => { const all = []; for await (const part of socket) all.push(part); return Buffer.concat(all) }
+const failure = (run) => run().then(() => 'connected', (error) => error.code)
+const todo = {
+  // Each with how long it took to hear about it.
+  async connect(...places) {
+    for (const place of places) {
+      const split = place.lastIndexOf(':'), start = performance.now()
+      const how = await failure(() => open(place.slice(0, split), place.slice(split + 1)))
+      console.log(place, how, Math.round(performance.now() - start))
+    }
+  },
+  async echo(count, bytes) {
+    const one = async () => { const socket = await open('shop.test', 7003), sent = crypto.randomBytes(bytes); socket.end(sent); const same = sent.equals(await rest(socket)); console.log('.'); return same }
+    const all = await Promise.allSettled(Array.from({ length: count }, one))
+    console.log(all.filter(({ value }) => value).length)
+  },
+  async cut() { const socket = await open('shop.test', 7005); console.log(await failure(() => rest(socket))) },
+  async datagram(host) {
+    const socket = dgram.createSocket('udp4'), start = performance.now()
+    const heard = new Promise((done) => socket.once('error', (error) => done(error.code)).once('message', () => done('answer')))
+    await new Promise((done) => socket.connect(7003, host, done))
+    socket.send('hello')
+    console.log(await Promise.race([heard, new Promise((done) => setTimeout(done, 5000, 'nothing'))]), Math.round(performance.now() - start))
+  },
+  async names() {
+    const one = await dns.resolve4('shop.test'), same = await dns.resolve4('SHOP.test'), other = await dns.resolve4('other.test')
+    console.log(one.length, one[0] === same[0], one[0] !== other[0], await failure(() => dns.resolve6('shop.test')))
+  },
+  // Uses the same address of a name twice, whatever happened to that in between.
+  async keep() {
+    const { address } = await dns.lookup('moves.test')
+    console.log(await failure(() => open(address, 7003)))
+    await new Promise((done) => process.stdin.once('data', done))
+    console.log(await failure(() => open(address, 7003)))
+  },
+}
+const [what, ...how] = process.argv.slice(2)
+todo[what](...how.map((one) => (isNaN(one) ? one : Number(one)))).catch((error) => console.log('FAILED', error)).finally(() => process.exit())
+"#;
+
+/// Docker's own address on this computer. An address like [`OWN`] always means the sandbox itself
+/// in there, so programs need a name for that.
+static BRIDGE: LazyLock<IpAddr> = LazyLock::new(|| {
+    let networks = own_networks().unwrap();
+    let mut bridges = networks.iter().filter(|one| one.interface == "docker0");
+    bridges.find(|one| one.address.is_ipv4()).unwrap().address
+});
+
+/// Whether that name leads to this computer's metadata service by now.
+static MOVED: AtomicBool = AtomicBool::new(false);
+
+/// The names of this test. Nothing here asks a real name server.
+fn known(name: &str) -> Option<IpAddr> {
+    match name {
+        "shop.test" | "other.test" | tools::NAME => Some(OWN.0.into()),
+        "moves.test" if !MOVED.load(Ordering::Relaxed) => Some(OWN.0.into()),
+        "moves.test" | "metadata.test" => Some("169.254.169.254".parse().unwrap()),
+        _ => Some("127.0.0.1".parse().unwrap()),
+    }
+}
+
+/// Only this test's own addresses, in place of what is public.
+fn network() -> Network {
+    Network::with_names(
+        4096,
+        |address| address == OWN.0 || address == *BRIDGE,
+        known,
+    )
+}
+
+/// A sandbox, and the worker around it.
+struct Home {
+    keeper: Keeper,
+    backend: &'static str,
+    /// Never locked.
+    _lock: watch::Sender<bool>,
+    sandbox: Spec,
+    /// Ends last, because the image is in there.
+    _state: TempDir,
+}
+
+impl Home {
+    /// In a virtual machine with the files of a container image.
+    async fn in_virtual_machine(image: &str, network: Network) -> Self {
+        // Makes the other image if it's missing.
+        drop(TestQemu::new());
+        let target = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
+        let state = tempfile::tempdir_in(target).unwrap();
+        let files = state.path().join("files");
+        export(image, &files);
+        let paths = [state.path(), &files].map(|path| path.to_str().unwrap());
+        support::prepare(&[
+            "--state-dir",
+            paths[0],
+            "--name",
+            "node",
+            "--files",
+            paths[1],
+        ]);
+        let qemu = Qemu::new(
+            state.path().join("qemu"),
+            &format!("test-{}", uuid::Uuid::new_v4()),
+            env!("CARGO_BIN_EXE_swarm-worker").into(),
+            helpers(),
+            Arc::new(Outside::new(0)),
+        );
+        let sandbox = Spec {
+            cpu_millis: 2000,
+            memory_mb: 768,
+            ..spec("node")
+        };
+        Self::start("qemu", Arc::new(qemu), sandbox, network, state).await
+    }
+
+    async fn start(
+        name: &'static str,
+        backend: Arc<dyn Backend>,
+        sandbox: Spec,
+        network: Network,
+        state: TempDir,
+    ) -> Self {
+        let (lock, unlocked) = watch::channel(false);
+        let backends = HashMap::from([(name, backend)]);
+        let home = Self {
+            keeper: Keeper::start(backends, network, unlocked, no_agents()),
+            backend: name,
+            _lock: lock,
+            sandbox,
+            _state: state,
+        };
+        home.allow(false, &[]);
+        let write = format!("cat > /tmp/client.js <<'END'\n{CLIENT}\nEND");
+        assert_eq!(home.shell(&write).await, "");
+        home
+    }
+
+    fn allow(&self, public: bool, destinations: &[&str]) {
+        let sandbox = Sandbox {
+            id: self.sandbox.id.clone(),
+            owner_id: self.sandbox.owner.clone(),
+            machine_id: self.sandbox.machine.clone(),
+            wanted: Wanted::Running.into(),
+            backend: self.backend.into(),
+            image: self.sandbox.image.clone(),
+            cpu_millis: self.sandbox.cpu_millis,
+            memory_mb: self.sandbox.memory_mb,
+            ..Default::default()
+        };
+        let policy = Policy {
+            public,
+            destinations: destinations.iter().map(|&one| one.into()).collect(),
+            kind: NetworkKind::Proxy.into(),
+        };
+        self.keeper.want(Sandboxes {
+            sandboxes: vec![sandbox],
+            machines: vec![Machine {
+                id: self.sandbox.machine.clone(),
+                network: Some(policy),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+
+    /// Runs a script the way a person would.
+    async fn shell(&self, script: &str) -> String {
+        // Only shown for a test that fails, so that the log says how far it came.
+        println!("{script}");
+        for _ in 0..600 {
+            let (id, owner) = (&self.sandbox.id, &self.sandbox.owner);
+            if let Ok(stream) = self.keeper.open(id, owner).await {
+                let (stdout, stderr, _) = Helper::finish(stream, script).await;
+                return stdout + &stderr;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the sandbox didn't start");
+    }
+
+    async fn run(&self, what: &str) -> String {
+        let said = self.shell(&format!("node /tmp/client.js {what}")).await;
+        said.trim().to_owned()
+    }
+
+    /// What programs hear when they connect to each of these. They always hear it soon.
+    async fn connect(&self, places: &[&str]) -> Vec<String> {
+        let said = self.run(&format!("connect {}", places.join(" "))).await;
+        let heard: Vec<_> = said
+            .lines()
+            .zip(places)
+            .map(|(line, place)| {
+                let words: Vec<_> = line.split(' ').collect();
+                let [seen, how, time] = words[..] else {
+                    panic!("{said}");
+                };
+                assert_eq!(seen, *place, "{said}");
+                assert!(time.parse::<u32>().unwrap() < 1000, "{line}");
+                how.to_owned()
+            })
+            .collect();
+        assert_eq!(heard.len(), places.len(), "{said}");
+        heard
+    }
+
+    /// What the administrator sees, sorted.
+    async fn refused(&self) -> Vec<String> {
+        let mut reports = self.keeper.reports();
+        // The current look may have started before.
+        for _ in 0..2 {
+            reports.changed().await.unwrap();
+        }
+        let refused = &reports.borrow().reports[0].refused;
+        let mut refused: Vec<_> = refused.iter().map(|one| one.destination.clone()).collect();
+        refused.sort();
+        refused
+    }
+}
+
+/// The destinations, until this is dropped.
+async fn serve() -> JoinSet<()> {
+    let mut all = JoinSet::new();
+    let bind = async |port| TcpListener::bind((OWN.0, port)).await.unwrap();
+    let (echoes, cuts_off) = (bind(ECHOES).await, bind(CUTS_OFF).await);
+    async fn echo(mut stream: TcpStream) -> std::io::Result<()> {
+        let (mut from, mut to) = stream.split();
+        copy(&mut from, &mut to).await?;
+        to.shutdown().await
+    }
+    all.spawn(async move {
+        loop {
+            tokio::spawn(echo(echoes.accept().await.unwrap().0));
+        }
+    });
+    all.spawn(async move {
+        loop {
+            let (mut stream, _) = cuts_off.accept().await.unwrap();
+            stream.write_all(&[1; 5000]).await.unwrap();
+            // Otherwise the program may not hear what came before.
+            sleep(Duration::from_millis(300)).await;
+            stream.set_zero_linger().unwrap();
+        }
+    });
+    all
+}
+
+/// The same for every backend.
+async fn programs_connect_by_the_same_rules(home: &Home) {
+    const REFUSED: &str = "ECONNREFUSED";
+    let _services = serve().await;
+    let (shop, other) = (
+        format!("shop.test:{ECHOES}"),
+        format!("other.test:{ECHOES}"),
+    );
+    let direct = TcpListener::bind((*BRIDGE, 0)).await.unwrap();
+    let itself = direct.local_addr().unwrap().to_string();
+    home.allow(
+        false,
+        &[
+            &shop,
+            &format!("shop.test:{CUTS_OFF}"),
+            &format!("shop.test:{NOBODY}"),
+            &format!("moves.test:{ECHOES}"),
+            "metadata.test",
+            "*.inside.test",
+        ],
+    );
+    assert_eq!(home.run("names").await, "1 true true ENODATA");
+    // Another name or no name for the same place isn't approved, nor is another port.
+    let places = [&*shop, &other, "shop.test:22", "example.com:443"];
+    let heard = home.connect(&places).await;
+    assert_eq!(heard, ["connected", REFUSED, REFUSED, REFUSED]);
+    // Approved names that lead to somewhere private. Only the last one isn't there at all.
+    let nobody = format!("shop.test:{NOBODY}");
+    let places = ["metadata.test:80", "a.inside.test:443", &nobody];
+    assert_eq!(home.connect(&places).await, [REFUSED; 3]);
+    let refused = home.refused().await;
+    let expected = [
+        "a.inside.test",
+        "example.com",
+        "metadata.test",
+        &other,
+        "shop.test:22",
+    ];
+    assert_eq!(refused, expected);
+
+    // Everything arrives, in both directions, and more than fit wait for their turn.
+    let last = |said: String| said.lines().last().unwrap_or_default().to_owned();
+    assert_eq!(last(home.run("echo 20 2000000").await), "20");
+    let more = VM_NETWORK_CONNECTIONS + 50;
+    assert_eq!(
+        last(home.run(&format!("echo {more} 1000")).await),
+        more.to_string()
+    );
+    // A connection that breaks off doesn't look like one that ended.
+    assert_eq!(home.run("cut").await, "ECONNRESET");
+
+    // An address that a program keeps is only worth as much as its name is at that moment.
+    let kept = "(sleep 4; echo) | node /tmp/client.js keep";
+    let moves = async {
+        sleep(Duration::from_secs(2)).await;
+        MOVED.store(true, Ordering::Relaxed);
+    };
+    let (kept, ()) = tokio::join!(home.shell(kept), moves);
+    assert_eq!(kept, format!("connected\n{REFUSED}\n"));
+
+    // Without a name, it is the address that counts.
+    home.allow(false, &[&itself]);
+    let places = [&*itself, &shop];
+    assert_eq!(home.connect(&places).await, ["connected", REFUSED]);
+    home.allow(true, &[]);
+    let places = [&*shop, &other, &itself, "shop.test:25"];
+    let heard = home.connect(&places).await;
+    assert_eq!(heard, ["connected", "connected", "connected", REFUSED]);
+
+    // Nothing else than connections works, and nobody waits for an answer.
+    for host in ["shop.test", "203.0.113.9"] {
+        let heard = home.run(&format!("datagram {host}")).await;
+        let (how, time) = heard.split_once(' ').unwrap();
+        assert_eq!(how, REFUSED);
+        assert!(time.parse::<u32>().unwrap() < 1000, "{heard}");
+    }
+    // An ordinary user can't change any of that.
+    let change = "ip link set net0 down 2>&1; ip addr add 10.9.9.9/32 dev net0 2>&1; \
+        echo nameserver 1.1.1.1 2>&1 >> /etc/resolv.conf; ls /dev/net/tun";
+    home.shell(change).await;
+    assert_eq!(home.connect(&[&shop]).await, ["connected"]);
+
+    // The proxy goes on next to it, and says why it refuses something.
+    home.allow(false, &[]);
+    let ask = format!("printf 'CONNECT {shop} HTTP/1.1\\r\\n\\r\\n' | nc -w 5 127.0.0.1 3128");
+    let said = home.shell(&ask).await;
+    assert!(said.contains("isn't an approved destination"), "{said}");
+}
+
+/// With the rule of real workers.
+async fn nothing_private_is_ever_reached(home: &Home) {
+    home.allow(true, &[]);
+    let places = [
+        "169.254.169.254:80",
+        "10.0.0.1:443",
+        "172.17.0.1:22",
+        "192.168.1.1:80",
+        "100.64.0.1:80",
+        "0.0.0.1:80",
+        "localhost.:80",
+    ];
+    let heard = home.connect(&places).await;
+    assert_eq!(heard, ["ECONNREFUSED"; 7]);
+    let refused = home.refused().await;
+    for place in &places[..6] {
+        let place = place.trim_end_matches(":80").trim_end_matches(":443");
+        assert!(
+            refused.iter().any(|one| one == place),
+            "{place}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn programs_in_virtual_machines_connect_by_the_same_rules() {
+    let home = Home::in_virtual_machine("node:24-alpine", network()).await;
+    programs_connect_by_the_same_rules(&home).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn nothing_private_is_ever_reached_from_virtual_machines() {
+    let home = Home::in_virtual_machine("node:24-alpine", Network::new(100)).await;
+    nothing_private_is_ever_reached(&home).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs QEMU and KVM. ./check runs it where it can"]
+async fn everyday_tools_need_no_settings_in_virtual_machines_with_the_proxy() {
+    let image = tools::make_image();
+    let _services = tools::Services::start(&image, OWN.0).await;
+    let home = Home::in_virtual_machine(&image, network()).await;
+    home.allow(true, &[]);
+    let (id, owner) = (&home.sandbox.id, &home.sandbox.owner);
+    let open = async || home.keeper.open(id, owner).await.unwrap();
+    tools::work_with(open, Duration::from_secs(2)).await;
+}

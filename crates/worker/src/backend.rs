@@ -12,8 +12,11 @@ use std::{
 
 use anyhow::Context;
 use async_trait::async_trait;
-use swarm_protocol::{PROXY_PORT, WORKSPACE, v1::NetworkKind};
-use tokio::io::{AsyncRead, AsyncWrite};
+use swarm_protocol::{PROXY_PORT, WORKSPACE, streams::Stream, v1::NetworkKind};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::mpsc,
+};
 
 #[async_trait]
 pub trait Backend: Send + Sync {
@@ -57,6 +60,13 @@ pub trait Backend: Send + Sync {
     /// sessions remember that.
     fn folders(&self, _id: &str) -> Folders {
         Folders::default()
+    }
+
+    /// What programs in a running sandbox connect to without the proxy, one stream for each
+    /// connection. Until someone asks, and once this is dropped, they can't. Returns nothing if
+    /// they only have the proxy.
+    async fn connections(&self, _id: &str) -> Result<Option<mpsc::Receiver<Stream>>, Failure> {
+        Ok(None)
     }
 
     /// What each sandbox is doing, or nothing for those that aren't running.

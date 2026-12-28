@@ -28,7 +28,7 @@ use rustix::{
     thread::{sched_getaffinity, sched_setaffinity},
 };
 use support::layers;
-use swarm_worker::qemu::{ForTests, Setup};
+use swarm_worker::qemu::{Connects, ForTests, Setup};
 use tempfile::TempDir;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_swarm-worker");
@@ -110,7 +110,7 @@ impl Host {
             kernel: any.clone(),
             start: any,
             work: String::new(),
-            network: false,
+            network: Connects::OnlyProxy,
             disks: Vec::new(),
             cpu_millis: 1000,
             memory_mb: 128,

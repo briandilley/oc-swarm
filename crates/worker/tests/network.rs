@@ -6,7 +6,7 @@ mod support;
 
 use std::{net::IpAddr, time::Duration};
 
-use support::{Helper, TestSandboxes, no_agents};
+use support::{Helper, TestSandboxes, no_agents, on_qemu};
 use swarm_protocol::v1::{
     Machine, Network as Policy, NetworkKind, Refused, Sandbox, Sandboxes, sandbox::Wanted,
 };
@@ -163,7 +163,12 @@ async fn sandboxes_reach_only_what_is_approved() {
         .iter()
         .map(|one| (one.destination.as_str(), one.count))
         .collect();
-    assert_eq!(refused, [("example.com", 1), (other.as_str(), 2)]);
+    let mut expected = vec![("example.com", 1), (other.as_str(), 2)];
+    if on_qemu() {
+        // Programs there can try without the proxy, and the same rules count for them.
+        expected.insert(0, ("1.1.1.1", 1));
+    }
+    assert_eq!(refused, expected);
 
     // Changes apply to a running sandbox at once.
     home.allow(false, &[]);

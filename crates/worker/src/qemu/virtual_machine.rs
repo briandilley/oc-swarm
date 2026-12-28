@@ -33,12 +33,13 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 use swarm_protocol::{
-    VM_CONNECTIONS, VM_NETWORK_CONNECTIONS,
-    streams::{self, End, Opener},
+    NORMAL_NETWORK, ONLY_PROXY, PROXY_NETWORK, READY, VM_CONNECTIONS, VM_NETWORK_CONNECTIONS,
+    streams::{self, End, Opener, Stream},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     net::UnixStream,
+    sync::mpsc,
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -102,14 +103,24 @@ pub struct Setup {
     pub start: PathBuf,
     /// What the helper does in there.
     pub work: String,
-    /// Whether it has the normal network.
-    pub network: bool,
+    pub network: Connects,
     pub disks: Vec<Disk>,
     pub cpu_millis: u32,
     pub memory_mb: u32,
     /// The user that QEMU runs as if the worker is root.
     pub user: u32,
     pub for_tests: ForTests,
+}
+
+/// How programs in a virtual machine can connect.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Connects {
+    /// With the normal network.
+    Normal,
+    /// By themselves too, but the same is allowed as with the proxy.
+    Proxy,
+    /// Not without the proxy.
+    OnlyProxy,
 }
 
 /// What tests change.
@@ -180,10 +191,14 @@ pub struct Disk {
     pub base: Option<PathBuf>,
 }
 
+type Programs = Arc<Mutex<Option<mpsc::Sender<Stream>>>>;
+
 /// A virtual machine that answered. Ends when dropped.
 pub struct VirtualMachine {
     pub opener: Opener,
-    pub normal_network: bool,
+    pub connects: Connects,
+    /// Who hears of connections that programs make, unless it has the normal network.
+    programs: Programs,
     process: u32,
     memory_bytes: u64,
     watcher: Mutex<tokio::process::Child>,
@@ -192,7 +207,8 @@ pub struct VirtualMachine {
 
 impl VirtualMachine {
     /// Starts a virtual machine and waits until its helper answers. `program` is the worker.
-    /// Connections only go anywhere if it has the normal network.
+    /// Connections go through `outside` if it has the normal network. Otherwise someone has to
+    /// ask for them.
     pub async fn start(
         program: &Path,
         setup: &Setup,
@@ -238,16 +254,28 @@ impl VirtualMachine {
             let said = said.ok().and_then(Result::ok).unwrap_or_default();
             bail!("the virtual machine ended: {said}");
         }
-        if answer != "ready" {
+        let mut connects = setup.network;
+        if let Some(problem) = answer.strip_prefix(ONLY_PROXY) {
+            tracing::warn!(problem, "programs in a virtual machine need the proxy");
+            connects = Connects::OnlyProxy;
+        } else if answer != READY {
             bail!("the virtual machine can't start: {answer}");
         }
         let end = End::Near(VM_CONNECTIONS, VM_NETWORK_CONNECTIONS);
-        let (places, allowed) = (Places::default(), setup.network);
+        let places = Places::default();
+        let programs = Programs::default();
+        let wanted = programs.clone();
         let connect = move |stream| {
             let (outside, places) = (outside.clone(), places.clone());
+            let wanted = wanted.clone();
             async move {
-                if allowed {
-                    outside.serve(places, stream).await;
+                if connects == Connects::Normal {
+                    return outside.serve(places, stream).await;
+                }
+                let wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(wanted) = &*wanted {
+                    // The program hears that nobody is there if this fails.
+                    let _ = wanted.try_send(stream);
                 }
             }
         };
@@ -259,7 +287,8 @@ impl VirtualMachine {
         });
         Ok(Self {
             opener,
-            normal_network: setup.network,
+            connects,
+            programs,
             process: process.trim().parse().context("no process")?,
             memory_bytes: u64::from(setup.memory_mb) << 20,
             watcher: Mutex::new(watcher),
@@ -272,6 +301,16 @@ impl VirtualMachine {
         let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
         // QEMU ends along with it. Fails if both have ended already.
         let _ = watcher.start_kill();
+    }
+
+    /// What programs connect to from now on. Nobody else gets these any more.
+    pub fn connections(&self) -> Option<mpsc::Receiver<Stream>> {
+        if self.connects != Connects::Proxy {
+            return None;
+        }
+        let (sender, connections) = mpsc::channel(VM_NETWORK_CONNECTIONS);
+        *self.programs.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        Some(connections)
     }
 
     pub fn has_ended(&self) -> bool {
@@ -614,7 +653,11 @@ fn arguments(setup: &Setup, passed: &mut Passed) -> anyhow::Result<Vec<String>> 
         "quiet panic=-1 reboot=t initcall_blacklist=cmos_init \
          page_reporting.page_reporting_order=5 {}{}",
         setup.work,
-        if setup.network { " network" } else { "" },
+        match setup.network {
+            Connects::Normal => format!(" {NORMAL_NETWORK}"),
+            Connects::Proxy => format!(" {PROXY_NETWORK}"),
+            Connects::OnlyProxy => String::new(),
+        },
     );
     let mut opened = |path| {
         let number = passed.add(path, false)?;

@@ -18,7 +18,7 @@ use tokio::process::Command;
 
 use super::{
     PROCESSOR, create_private, find, hardware_problem, user_for,
-    virtual_machine::{Disk, ForTests, Setup, VirtualMachine, wait_until_ended},
+    virtual_machine::{Connects, Disk, ForTests, Setup, VirtualMachine, wait_until_ended},
 };
 use crate::{backend::Programs, outside::Outside};
 
@@ -26,7 +26,7 @@ pub const NAME: &str = "alpine-3.25.1";
 pub const KERNEL: &str = "kernel";
 pub const DRIVERS: &str = "drivers";
 pub const DISK: &str = "disk";
-/// Says that the drivers include the one for the normal network. Older images lack it.
+/// Says that the drivers include the one for networks. Without it, there is only the proxy.
 pub const NETWORK: &str = "network";
 
 const SOURCE: &str = "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases";
@@ -162,7 +162,7 @@ pub async fn prepare(
             kernel: kernel.clone(),
             start,
             work: "fill".into(),
-            network: false,
+            network: Connects::OnlyProxy,
             disks: vec![
                 disk("drivers", &all_drivers, false),
                 disk("files", &files, false),

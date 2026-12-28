@@ -12,11 +12,12 @@ use anyhow::Context;
 use swarm_protocol::{
     AGENT_REQUESTS, GIT_AUTHOR, HOST_AGENT_REQUESTS, HOST_MODEL_REQUESTS, LOGINS, MODELS,
     SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS, SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
+    VM_NETWORK_CONNECTIONS,
     streams::{self, CantOpen, End, Opener, Stream},
     v1::{Author, FromSandbox, NetworkKind},
 };
 use tokio::{
-    sync::{self, Semaphore, watch},
+    sync::{self, Semaphore, mpsc, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -43,6 +44,7 @@ const TOO_MANY_AGENTS: &str = "Too many agents on this machine use shared models
     prompt again shortly.";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const PLACE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Links {
     network: Arc<Network>,
@@ -256,6 +258,16 @@ impl Links {
             Ok(io) => io?,
             Err(_) => return Err(Failure::Explained("The sandbox isn't answering.".into())),
         };
+        // Programs still have the proxy without this.
+        let connections = if agent || kind != NetworkKind::Proxy {
+            None
+        } else {
+            let connections = backend.connections(id).await;
+            let about = format!("letting programs in sandbox {id} connect without the proxy");
+            self.problems.note(about, &connections);
+            connections.unwrap_or_default()
+        };
+        let about = Arc::<str>::from(id);
         let places = Arc::new(Semaphore::new(SANDBOX_CONNECTIONS));
         let questions = Arc::new(Semaphore::new(SANDBOX_QUESTIONS));
         let (places_here, asks) = if agent {
@@ -264,7 +276,7 @@ impl Links {
             (SANDBOX_MODEL_REQUESTS, Asks::Model)
         };
         let models = Arc::new(Semaphore::new(places_here));
-        let (network, id) = (self.network.clone(), Arc::<str>::from(id));
+        let (network, id) = (self.network.clone(), about.clone());
         // Weak, because this connection belongs to them.
         let links = Arc::downgrade(self);
         let proxy = move |stream| {
@@ -322,6 +334,9 @@ impl Links {
         let (opener, connection) = streams::connect(io, end, proxy);
         let mut work = JoinSet::new();
         work.spawn(connection);
+        if let Some(connections) = connections {
+            work.spawn(serve_programs(self.network.clone(), about, connections));
+        }
         *link = Some(Link {
             opener: opener.clone(),
             _work: work,
@@ -344,6 +359,33 @@ impl Links {
         links.retain(|id, _| running.contains(id));
         let mut authors = self.authors.lock().unwrap_or_else(PoisonError::into_inner);
         authors.retain(|id, _| running.contains(id));
+    }
+}
+
+/// Connects programs that don't use the proxy, until this is dropped.
+async fn serve_programs(
+    network: Arc<Network>,
+    id: Arc<str>,
+    mut connections: mpsc::Receiver<Stream>,
+) {
+    let mut serving = JoinSet::new();
+    let places = Arc::new(Semaphore::new(VM_NETWORK_CONNECTIONS));
+    loop {
+        tokio::select! {
+            stream = connections.recv() => {
+                let Some(stream) = stream else { return };
+                let (network, id, places) = (network.clone(), id.clone(), places.clone());
+                serving.spawn(async move {
+                    // The helper should keep to this by itself, but may be hostile. It can also
+                    // know a little earlier than this side that another connection has ended.
+                    if let Ok(Ok(_place)) = timeout(PLACE_TIMEOUT, places.acquire()).await {
+                        // Whoever asked has left, or hears that it was cut off.
+                        let _ = network.serve_program(&id, stream).await;
+                    }
+                });
+            }
+            Some(_) = serving.join_next() => {}
+        }
     }
 }
 

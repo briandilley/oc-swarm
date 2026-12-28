@@ -6,13 +6,11 @@ mod support;
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
-    path::Path,
     process::Command,
-    sync::LazyLock,
     time::{Duration, Instant},
 };
 
-use support::{Helper, PROXY, TestQemu, spec, tools};
+use support::{Helper, OWN, PROXY, TestQemu, export, spec, tools};
 use swarm_protocol::{VM_NETWORK_CONNECTIONS, v1::NetworkKind};
 use swarm_worker::{
     backend::{Backend, Spec},
@@ -29,8 +27,6 @@ use tokio::{
 const NORMAL: NetworkKind = NetworkKind::Normal;
 /// Only for documentation, so no real network has it.
 const HERE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
-/// Taken by whoever uses an address.
-const TAKEN: u16 = 7000;
 const SENDS: u16 = 7001;
 const COUNTS: u16 = 7002;
 const ECHOES: u16 = 7003;
@@ -154,16 +150,6 @@ impl Place {
     }
 }
 
-/// The files of a container image.
-fn export(image: &str, to: &Path) {
-    let to = to.display();
-    let script = format!(
-        "c=$(docker create {image}) && docker export $c | gzip -1 > {to}; docker rm $c >/dev/null"
-    );
-    let done = Command::new("sh").args(["-c", &script]).status().unwrap();
-    assert!(done.success());
-}
-
 async fn run(helper: &Helper, what: &str) -> String {
     // Only shown for a test that fails, so that the log says how far it came.
     println!("{what}");
@@ -178,19 +164,6 @@ fn split_time(answer: &str) -> (&str, u64) {
     let split = split.and_then(|(answer, time)| Some((answer, time.parse().ok()?)));
     split.unwrap_or_else(|| panic!("{answer}"))
 }
-
-/// One of this computer's many own addresses, which no other run of these tests has. So all can
-/// use the same ports, which programs in the sandbox know.
-static OWN: LazyLock<(Ipv4Addr, std::net::TcpListener)> = LazyLock::new(|| {
-    loop {
-        let [a, b, c, ..] = uuid::Uuid::new_v4().into_bytes();
-        let address = Ipv4Addr::new(127, a.max(1), b, c.clamp(1, 254));
-        match std::net::TcpListener::bind((address, TAKEN)) {
-            Ok(taken) => return (address, taken),
-            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse),
-        }
-    }
-});
 
 /// Leads to this computer, but only from the one address.
 fn outside() -> Outside {
@@ -374,7 +347,10 @@ async fn virtual_machines_can_have_the_normal_network() {
 
     // The next start sets the network anew, and files stay.
     helper.shell("echo kept > /workspace/file").await;
-    for (network, seen) in [(PROXY, "kept\n6\nlo\n"), (NORMAL, "kept\n0\nlo\nnet0\n")] {
+    for (network, seen) in [
+        (PROXY, "kept\n6\nlo\nnet0\n"),
+        (NORMAL, "kept\n0\nlo\nnet0\n"),
+    ] {
         backend.stop(&sandbox.id).await.unwrap();
         backend.start(&sandbox.id, network).await.unwrap();
         assert_eq!(backend.list().await.unwrap()[0].network, network);
