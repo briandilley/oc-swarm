@@ -21,8 +21,9 @@ use swarm_protocol::{
     PROTOCOL_VERSION,
     streams::{self, End, Tunnel},
     v1::{
-        Authorized, Backends, Challenge, ClaudeCode, FromSandbox, Rejected, SandboxReports,
-        ServerMessage, Welcome, WorkerMessage, rejected::Reason, server_message, worker_message,
+        Authorized, Backends, Challenge, ClaudeCode, FromSandbox, HostPrograms, Rejected,
+        SandboxReports, ServerMessage, Welcome, WorkerMessage, rejected::Reason, server_message,
+        worker_message,
     },
 };
 use tokio::{
@@ -216,6 +217,15 @@ async fn serve(
                 }
                 News::Backends(all) => hosts.offer(id, &all.backends).await.map_err(Into::into),
                 News::Claude(told) => plans.report_claude(id, told).await.map_err(Into::into),
+                News::Programs(told) => match sandboxes.programs.report(id, told).await {
+                    Ok(changed) => {
+                        if changed {
+                            hosts.sync(id);
+                        }
+                        Ok(())
+                    }
+                    Err(error) => Err(error.into()),
+                },
             };
             if unless_away(saved)?.is_none() {
                 unsaved.keep(next);
@@ -242,8 +252,7 @@ async fn serve(
                 }
                 Some(worker_message::Body::Backends(all)) => unsaved.add(News::Backends(all)),
                 Some(worker_message::Body::ClaudeCode(told)) => unsaved.add(News::Claude(told)),
-                // Nothing asks for these yet.
-                Some(worker_message::Body::Programs(_)) => {}
+                Some(worker_message::Body::Programs(told)) => unsaved.add(News::Programs(told)),
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
@@ -272,7 +281,8 @@ async fn serve(
     }
 }
 
-/// Answers a program in a sandbox, or an agent daemon. Hosts ask nothing else this way.
+/// Answers a program in a sandbox, an agent daemon, or the worker itself, which only asks for
+/// programs of agent daemons this way.
 async fn answer(
     host: Uuid,
     mut stream: streams::Stream,
@@ -284,6 +294,10 @@ async fn answer(
     let Ok(Ok(from)) = timeout(HELLO_TIMEOUT, from).await else {
         return;
     };
+    if !from.program.is_empty() {
+        let programs = &sandboxes.programs;
+        return programs.serve(host, &from.program, stream).await;
+    }
     let Ok(sandbox) = Uuid::parse_str(&from.sandbox_id) else {
         return;
     };
@@ -306,18 +320,19 @@ enum News {
     Look,
     Backends(Backends),
     Claude(ClaudeCode),
+    Programs(HostPrograms),
 }
 
 /// The newest of each kind. Workers say most of it only once per connection, so it stays here while
 /// the database is away.
 #[derive(Default)]
 struct Unsaved {
-    news: Mutex<[Option<News>; 6]>,
+    news: Mutex<[Option<News>; 7]>,
     more: Notify,
 }
 
 impl Unsaved {
-    fn all(&self) -> MutexGuard<'_, [Option<News>; 6]> {
+    fn all(&self) -> MutexGuard<'_, [Option<News>; 7]> {
         self.news.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -354,6 +369,7 @@ impl News {
             Self::Kept => 3,
             Self::Backends(_) => 4,
             Self::Claude(_) => 5,
+            Self::Programs(_) => 6,
         }
     }
 }

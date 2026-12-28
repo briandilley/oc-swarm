@@ -75,6 +75,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_TIME_ZONE", default_value = "UTC")]
     pub time_zone: String,
 
+    /// File with the agent daemon that hosts get from this server, compressed with gzip. The
+    /// server's image has one. Without it, hosts keep the one that came with their worker
+    #[arg(long, env = "SWARM_AGENT_PROGRAM")]
+    pub agent_program: Option<PathBuf>,
+
     #[command(subcommand)]
     pub task: Option<Task>,
 

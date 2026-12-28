@@ -7,12 +7,12 @@ use futures_util::{SinkExt, StreamExt};
 use prost::Message;
 use serde_json::{Value, json};
 use swarm_protocol::{
-    HOST_REQUESTS, PROTOCOL_VERSION, WORKER_PATH, proof,
+    HOST_QUESTIONS, HOST_REQUESTS, PROTOCOL_VERSION, WORKER_PATH, proof,
     streams::{self, End, Opener, Stream, Tunnel},
     v1::{
-        FromSandbox, Heartbeat, Login, LoginRequest, NetworkKind, Sandbox, SandboxReport,
-        SandboxReports, ServerMessage, WorkerHello, WorkerMessage, rejected::Reason,
-        sandbox::Wanted, sandbox_report::Status, server_message, worker_message,
+        FilePart, FromSandbox, Heartbeat, Login, LoginRequest, NetworkKind, ProgramStart, Sandbox,
+        SandboxReport, SandboxReports, ServerMessage, WantedPrograms, WorkerHello, WorkerMessage,
+        rejected::Reason, sandbox::Wanted, sandbox_report::Status, server_message, worker_message,
     },
 };
 use tempfile::TempDir;
@@ -283,6 +283,22 @@ impl FakeWorker {
         said.expect("the server disconnected")
     }
 
+    /// The programs in the next list from the server, if it says anything about them.
+    pub async fn wanted_programs(&mut self) -> Option<WantedPrograms> {
+        loop {
+            if let server_message::Body::Sandboxes(list) = self.next().await.unwrap() {
+                return list.programs;
+            }
+        }
+    }
+
+    /// Asks for programs until `work` is done.
+    pub async fn fetch<T>(self, work: impl AsyncFnOnce(Fetching) -> T) -> T {
+        let work = async |opener: Opener| work(Fetching(opener)).await;
+        let done = self.serve_while(streams::refuse, work).await;
+        done.expect("the server disconnected")
+    }
+
     /// Asks for a login, and claims that it comes from this sandbox.
     pub async fn ask_login(self, sandbox: &str, request: LoginRequest) -> Login {
         let ask = async |opener: Opener| {
@@ -311,7 +327,8 @@ impl FakeWorker {
         F: Future<Output = ()> + Send + 'static,
     {
         let (mut tunnel, io) = Tunnel::new();
-        let (opener, requests) = streams::connect(io, End::Far(HOST_REQUESTS, 1), handle);
+        let (opener, requests) =
+            streams::connect(io, End::Far(HOST_REQUESTS, HOST_QUESTIONS), handle);
         let connection = async {
             let mut heartbeat = interval(Duration::from_secs(5));
             loop {
@@ -340,6 +357,42 @@ impl FakeWorker {
             () = requests => None,
             done = work(opener) => Some(done),
         }
+    }
+}
+
+/// Asks the server for programs of agent daemons, as a worker does.
+pub struct Fetching(Opener);
+
+impl Fetching {
+    /// Doesn't wait for the answer.
+    pub async fn ask(&self, sha256: &[u8]) -> Stream {
+        let mut stream = self.0.open().await.unwrap();
+        let from = FromSandbox {
+            program: sha256.into(),
+            ..Default::default()
+        };
+        streams::write(&mut stream, &from).await.unwrap();
+        stream
+    }
+
+    /// Returns the packed file, or why there is none.
+    pub async fn read(stream: &mut Stream) -> Result<Vec<u8>, String> {
+        let read = async {
+            let start: ProgramStart = streams::read(stream).await.unwrap();
+            if !start.problem.is_empty() {
+                return Err(start.problem);
+            }
+            let mut all = Vec::new();
+            loop {
+                let part: FilePart = streams::read(stream).await.unwrap();
+                assert!(part.contents.len() <= 256 * 1024);
+                all.extend(part.contents);
+                if part.last {
+                    return Ok(all);
+                }
+            }
+        };
+        timeout(PATIENCE, read).await.unwrap()
     }
 }
 

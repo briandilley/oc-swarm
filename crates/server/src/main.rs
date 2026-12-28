@@ -233,6 +233,7 @@ async fn main() -> anyhow::Result<()> {
         identity.clone(),
         settings.url.clone(),
         settings.time_zone,
+        settings.agent_program,
     );
     let address = web::Address {
         url: settings.url,
@@ -447,6 +448,7 @@ async fn prepare(
     identity: Identity,
     url: Url,
     time_zone: String,
+    agent_program: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     loop {
         let result = async {
@@ -456,6 +458,7 @@ async fn prepare(
             }
             usage::set_time_zone(&database.pool, &time_zone).await?;
             shared_calls::close_all(&database.pool).await?;
+            programs::save_own(&database.pool, agent_program.as_deref()).await?;
             identity.remember_name().await?;
             print_setup_link(&identity, &url).await?;
             anyhow::Ok(true)

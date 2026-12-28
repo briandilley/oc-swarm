@@ -22,6 +22,7 @@ mod phones;
 mod ports;
 mod previews;
 mod problem;
+mod programs;
 mod prompt_files;
 mod request;
 pub mod sandbox_models;
@@ -70,6 +71,7 @@ use crate::{
     plans::Plans,
     ports::Ports,
     previews::{Addresses, Previews},
+    programs::Programs,
     prompt_files::PromptFiles,
     repositories::Clones,
     sandboxes::Sandboxes,
@@ -123,6 +125,7 @@ struct App {
     phones: Option<Phones>,
     ports: Ports,
     previews: Previews,
+    programs: Programs,
     prompt_files: PromptFiles,
     sandboxes: Sandboxes,
     sessions: Sessions,
@@ -206,6 +209,7 @@ pub fn router(
         claude_sign_ins,
         ports: Ports::new(sandboxes.clone(), lasting.clone()),
         lasting,
+        programs: sandboxes.programs.clone(),
         sandboxes,
         sharing: agents.sharing().clone(),
         models: Models::new(
@@ -260,6 +264,7 @@ pub fn router(
         .merge(people::router())
         .merge(ports::router())
         .merge(previews::router())
+        .merge(programs::router())
         .merge(prompt_files::router())
         .merge(sandboxes::router())
         .merge(sessions::router())

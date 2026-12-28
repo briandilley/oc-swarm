@@ -1,0 +1,451 @@
+//! The programs of agent daemons that hosts get from the server, with a stand-in for the worker.
+
+mod support;
+
+use std::{io::Write, path::PathBuf, time::Duration};
+
+use ed25519_dalek::SigningKey;
+use flate2::{Compression, read::MultiGzDecoder, write::GzEncoder};
+use futures_util::future::{join, join_all};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use support::{
+    PATIENCE, Server, TestDatabase,
+    browser::{Browser, PASSWORD, done, invite, refused, set_up},
+    worker::{FakeWorker, Fetching, add_host, create_code},
+};
+use swarm_protocol::{
+    PROTOCOL_VERSION,
+    streams::{self, Stream},
+    v1::{
+        AgentProgram, HostPrograms, ProgramStart, ProgramState, program_state::State,
+        worker_message::Body,
+    },
+};
+use tempfile::TempDir;
+use tokio::{
+    sync::{Notify, mpsc},
+    time::{sleep, timeout},
+};
+
+/// The first one whose workers can fetch programs.
+const PROGRAMS_SINCE: u32 = 44;
+
+fn label(version: &str, source: char, protocol: u32, oldest_worker: u32) -> String {
+    let source = source.to_string().repeat(64);
+    json!({ "openCode": version, "protocol": protocol, "oldestWorker": oldest_worker,
+        "goesBackTo": [], "source": source })
+    .to_string()
+}
+
+/// A server with one administrator, one host, and programs to choose from.
+struct Place {
+    database: TestDatabase,
+    server: Server,
+    alex: Browser,
+    folder: TempDir,
+    key: SigningKey,
+}
+
+impl Place {
+    async fn new() -> Self {
+        let (database, server, alex) = set_up().await;
+        let place = Self {
+            database,
+            server,
+            alex,
+            folder: TempDir::new().unwrap(),
+            key: SigningKey::from_bytes(&[7; 32]),
+        };
+        let host = add_host(&place.alex, "Tower").await;
+        let code = create_code(&place.alex, &host).await;
+        let mut worker = FakeWorker::connect(&place.server).await;
+        let hello = worker.hello(&place.key, &code);
+        assert_eq!(worker.introduce(hello).await, Ok(()));
+        place
+    }
+
+    /// Saves a program with this label, and starts the server with it. Returns its checksum.
+    async fn bring(&mut self, label: &str) -> Vec<u8> {
+        // Nothing that gzip makes much smaller, and larger than what fits on its way.
+        let random = (0..40_000u32).flat_map(|n| Sha256::digest(n.to_be_bytes()));
+        let mut contents = format!("// swarm-agent {label}\n").into_bytes();
+        contents.extend(random);
+        self.start_with(&contents).await;
+        Sha256::digest(&contents).to_vec()
+    }
+
+    async fn start_with(&mut self, contents: &[u8]) {
+        let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
+        packed.write_all(contents).unwrap();
+        std::fs::write(self.file(), packed.finish().unwrap()).unwrap();
+        self.start_again(true).await;
+    }
+
+    fn file(&self) -> PathBuf {
+        self.folder.path().join("agent-daemon.mjs.gz")
+    }
+
+    async fn start_again(&mut self, with_program: bool) {
+        let file = self.file().to_str().unwrap().to_owned();
+        let settings = [("SWARM_AGENT_PROGRAM".to_owned(), file)];
+        let settings = if with_program { &settings[..] } else { &[] };
+        self.server.process.kill().await.unwrap();
+        self.server.start_again(&self.database, settings).await;
+    }
+
+    async fn connect(&self, version: u32) -> FakeWorker {
+        let mut worker = FakeWorker::connect(&self.server).await;
+        let mut hello = worker.hello(&self.key, "");
+        hello.protocol_version = version;
+        assert_eq!(worker.introduce(hello).await, Ok(()));
+        worker
+    }
+
+    /// A host that has said what came with its worker.
+    async fn host_with(&self, own: &str) -> FakeWorker {
+        let mut worker = self.connect(PROTOCOL_VERSION).await;
+        worker.send(Body::Programs(told(own, Vec::new()))).await;
+        worker
+    }
+
+    async fn overview(&self) -> Value {
+        self.alex.json("/programs").await
+    }
+
+    /// Waits until the only host is shown like this.
+    async fn shows(&self, state: Value) -> Value {
+        let is = |all: &Value| all["hosts"][0]["state"] == state;
+        self.alex.wait_for("/programs", is).await["hosts"][0].clone()
+    }
+}
+
+fn told(own_label: &str, states: Vec<ProgramState>) -> HostPrograms {
+    HostPrograms {
+        own_label: own_label.into(),
+        own_sha256: vec![9; 32],
+        only_own: false,
+        states,
+    }
+}
+
+fn state(sha256: &[u8], state: State, percent: u32, problem: &str) -> ProgramState {
+    ProgramState {
+        sha256: sha256.into(),
+        state: state.into(),
+        percent,
+        problem: problem.into(),
+        asked: 0,
+    }
+}
+
+/// Reads lists until one has exactly this many programs. `None` is for a list that says nothing.
+async fn wanted(worker: &mut FakeWorker, count: Option<usize>) -> Vec<AgentProgram> {
+    let wanted = async {
+        loop {
+            let programs = worker.wanted_programs().await.map(|all| all.programs);
+            if programs.as_ref().map(Vec::len) == count {
+                return programs.unwrap_or_default();
+            }
+        }
+    };
+    timeout(PATIENCE, wanted).await.unwrap()
+}
+
+/// The next few lists say nothing about programs, even after the host told what it has.
+async fn wants_nothing(worker: &mut FakeWorker) {
+    for _ in 0..2 {
+        assert_eq!(worker.wanted_programs().await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_host_fetches_the_program_of_its_server() {
+    let mut place = Place::new().await;
+    let older = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+    let mut worker = place.host_with(&older).await;
+    wants_nothing(&mut worker).await;
+    let shown = place.shows(Value::Null).await;
+    assert_eq!(shown["openCode"], "2.6.4");
+    assert_eq!(place.overview().await["openCode"], Value::Null);
+    drop(worker);
+
+    let newer = label("2.6.7", 'b', PROTOCOL_VERSION, 42);
+    let sum = place.bring(&newer).await;
+    let mut worker = place.host_with(&older).await;
+    let [program] = wanted(&mut worker, Some(1)).await.try_into().unwrap();
+    assert_eq!(program.sha256, sum);
+    assert_eq!(program.asked, 0);
+    let shown = place.shows(json!("waiting")).await;
+    assert_eq!(shown["name"], "Tower");
+    assert_eq!(place.overview().await["openCode"], "2.6.7");
+
+    for (step, percent, problem, name) in [
+        (State::Fetching, 40, "", "fetching"),
+        (State::Waiting, 0, "The disk is full", "waiting"),
+        (State::Checking, 0, "", "checking"),
+        (State::Failed, 0, "answer a prompt", "failed"),
+        (State::Ready, 0, "", "ready"),
+    ] {
+        let states = vec![state(&sum, step, percent, problem)];
+        worker.send(Body::Programs(told(&older, states))).await;
+        let has = |all: &Value| all["hosts"][0]["problem"] == problem;
+        place.alex.wait_for("/programs", has).await;
+        let shown = place.shows(json!(name)).await;
+        assert_eq!(
+            (&shown["percent"], &shown["problem"]),
+            (&json!(percent), &json!(problem))
+        );
+    }
+
+    let packed = worker
+        .fetch(async |asks| Fetching::read(&mut asks.ask(&sum).await).await)
+        .await
+        .unwrap();
+    assert_eq!(packed.len() as u64, program.packed_size);
+    let mut contents = Vec::new();
+    std::io::copy(&mut MultiGzDecoder::new(packed.as_slice()), &mut contents).unwrap();
+    assert_eq!(contents.len() as u64, program.size);
+    assert_eq!(Sha256::digest(&contents).to_vec(), sum);
+}
+
+#[tokio::test]
+async fn only_hosts_that_take_a_program_get_it() {
+    let mut place = Place::new().await;
+    let newer = label("2.6.7", 'b', PROTOCOL_VERSION, PROGRAMS_SINCE);
+    let older = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+    let sum = place.bring(&newer).await;
+    let refuses = async |worker: FakeWorker| {
+        let read = async |asks: Fetching| Fetching::read(&mut asks.ask(&sum).await).await;
+        let problem = worker.fetch(read).await.unwrap_err();
+        assert!(problem.contains("for this host"), "{problem}");
+    };
+
+    // Its worker came with the same one, however that was built.
+    let mut worker = place.host_with(&newer).await;
+    wanted(&mut worker, Some(0)).await;
+    place.shows(json!("current")).await;
+    refuses(worker).await;
+
+    // Its administrator refuses all.
+    let mut worker = place.connect(PROTOCOL_VERSION).await;
+    let only_own = HostPrograms {
+        only_own: true,
+        ..told(&older, vec![state(&sum, State::Ready, 0, "")])
+    };
+    worker.send(Body::Programs(only_own)).await;
+    let shown = place.shows(json!("refuses")).await;
+    assert_eq!(shown["openCode"], "2.6.4");
+    wants_nothing(&mut worker).await;
+    refuses(worker).await;
+
+    // It is too old to fetch any.
+    let mut worker = place.connect(PROGRAMS_SINCE - 1).await;
+    wants_nothing(&mut worker).await;
+    refuses(worker).await;
+
+    // Another program than the one that it should have.
+    let worker = place.host_with(&older).await;
+    let other = async |asks: Fetching| {
+        for sum in [&[0; 32][..], b"x", &[0; 1000]] {
+            Fetching::read(&mut asks.ask(sum).await).await.unwrap_err();
+        }
+        Fetching::read(&mut asks.ask(&sum).await).await.unwrap();
+    };
+    worker.fetch(other).await;
+
+    // The program needs a newer worker than any that exists.
+    let too_new = label("9.0.0", 'c', PROTOCOL_VERSION, PROTOCOL_VERSION + 1);
+    place.bring(&too_new).await;
+    let mut worker = place.host_with(&older).await;
+    place.shows(json!("tooOld")).await;
+    wants_nothing(&mut worker).await;
+}
+
+#[tokio::test]
+async fn after_a_restore_hosts_keep_what_they_have() {
+    let mut place = Place::new().await;
+    let sum = place
+        .bring(&label("2.6.7", 'b', PROTOCOL_VERSION, 42))
+        .await;
+    place.server.process.kill().await.unwrap();
+    place.database.finish_restore().await;
+    place.start_again(true).await;
+    let alex = &place.alex;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+
+    let older = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+    let mut worker = place.host_with(&older).await;
+    place.shows(json!("waiting")).await;
+    wants_nothing(&mut worker).await;
+    let read = async |asks: Fetching| Fetching::read(&mut asks.ask(&sum).await).await;
+    worker.fetch(read).await.unwrap_err();
+
+    done(alex.post("/open", Value::Null).await).await;
+    let mut worker = place.host_with(&older).await;
+    wanted(&mut worker, Some(1)).await;
+}
+
+/// The server sends it from now on. It stops soon if nobody reads.
+async fn starts(stream: &mut Stream) {
+    let start = streams::read::<ProgramStart>(stream);
+    let start = timeout(PATIENCE, start).await.unwrap().unwrap();
+    assert_eq!(start.problem, "");
+}
+
+async fn waits(stream: &mut Stream) {
+    let early = timeout(Duration::from_secs(1), Fetching::read(stream));
+    assert!(early.await.is_err(), "it didn't wait");
+}
+
+#[tokio::test]
+async fn four_hosts_fetch_at_once_and_each_only_one() {
+    let mut place = Place::new().await;
+    let new = label("2.6.7", 'b', PROTOCOL_VERSION, 42);
+    let sum = place.bring(&new).await;
+    let older = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+    let mut hosts = Vec::new();
+    for n in 1..=5 {
+        let host = add_host(&place.alex, &format!("Host {n}")).await;
+        let code = create_code(&place.alex, &host).await;
+        let mut worker = FakeWorker::connect(&place.server).await;
+        let hello = worker.hello(&SigningKey::from_bytes(&[n; 32]), &code);
+        assert_eq!(worker.introduce(hello).await, Ok(()));
+        worker.send(Body::Programs(told(&older, Vec::new()))).await;
+        wanted(&mut worker, Some(1)).await;
+        hosts.push(worker);
+    }
+    let last = hosts.pop().unwrap();
+    let (started, mut all) = mpsc::unbounded_channel();
+    let leave = Notify::new();
+    let four = join_all(hosts.into_iter().map(|worker| {
+        worker.fetch(async |asks| {
+            let mut stream = asks.ask(&sum).await;
+            starts(&mut stream).await;
+            started.send(()).unwrap();
+            leave.notified().await;
+        })
+    }));
+    let fifth = last.fetch(async |asks| {
+        for _ in 0..4 {
+            all.recv().await.unwrap();
+        }
+        let mut stream = asks.ask(&sum).await;
+        waits(&mut stream).await;
+        leave.notify_one();
+        starts(&mut stream).await;
+        // Now this host has its one.
+        let mut second = asks.ask(&sum).await;
+        leave.notify_waiters();
+        waits(&mut second).await;
+        drop(stream);
+        Fetching::read(&mut second).await.unwrap();
+    });
+    timeout(PATIENCE, join(four, fifth)).await.unwrap();
+}
+
+/// The one from before, so that people can go back, and whatever an agent daemon runs.
+#[tokio::test]
+async fn the_server_keeps_what_someone_may_need() {
+    let mut place = Place::new().await;
+    let versions = "SELECT string_agg(label->>'openCode' || CASE WHEN own THEN ' own' ELSE '' END,
+         ', ' ORDER BY label->>'openCode') FROM agent_programs";
+    let of = |version: &str, source| label(version, source, PROTOCOL_VERSION, 42);
+    let first = place.bring(&of("1.0.0", 'a')).await;
+    place.start_again(true).await;
+    assert_eq!(place.database.text(versions).await, "1.0.0 own");
+    place.bring(&of("2.0.0", 'b')).await;
+    assert_eq!(place.database.text(versions).await, "1.0.0, 2.0.0 own");
+    place.bring(&of("3.0.0", 'c')).await;
+    assert_eq!(place.database.text(versions).await, "2.0.0, 3.0.0 own");
+
+    // Back to an earlier server. The one from before is the newer one then.
+    assert_eq!(place.bring(&of("1.0.0", 'a')).await, first);
+    assert_eq!(place.database.text(versions).await, "1.0.0 own, 3.0.0");
+
+    // Without a program, or with a damaged one, everything else works.
+    for damage in [
+        None,
+        Some(b"no program".as_slice()),
+        Some(b"// swarm-agent {}\n"),
+    ] {
+        match damage {
+            None => place.start_again(false).await,
+            Some(contents) => place.start_with(contents).await,
+        }
+        assert_eq!(place.overview().await["openCode"], Value::Null);
+        assert_eq!(place.database.text(versions).await, "1.0.0");
+    }
+    std::fs::write(place.file(), "not packed").unwrap();
+    place.start_again(true).await;
+    assert_eq!(place.overview().await["openCode"], Value::Null);
+}
+
+#[tokio::test]
+async fn nobody_else_sees_programs_and_hosts_cant_make_them_up() {
+    let mut place = Place::new().await;
+    let sum = place
+        .bring(&label("2.6.7", 'b', PROTOCOL_VERSION, 42))
+        .await;
+    let (_, riley) = invite(&place.server, &place.alex, "riley").await;
+    refused(riley.get("/programs").await, StatusCode::FORBIDDEN).await;
+    let stranger = Browser::new(&place.server, "Someone");
+    refused(stranger.get("/programs").await, StatusCode::UNAUTHORIZED).await;
+
+    let mut worker = place.connect(PROTOCOL_VERSION).await;
+    let long = "x".repeat(2000) + "\0";
+    let states = vec![
+        state(&[5; 32], State::Ready, 0, ""),
+        state(b"short", State::Ready, 0, ""),
+        state(&sum, State::Failed, 4_000_000_000, &long),
+    ];
+    let lie = r#"{"openCode":"<b>","protocol":44,"oldestWorker":1,"source":"x"}"#;
+    worker.send(Body::Programs(told(lie, states))).await;
+    let shown = place.shows(json!("failed")).await;
+    assert_eq!(shown["openCode"], Value::Null);
+    assert_eq!(shown["percent"], 100);
+    assert_eq!(shown["problem"], "x".repeat(500));
+    assert_eq!(place.database.count("agent_programs").await, "1");
+    assert_eq!(place.database.count("host_programs").await, "1");
+}
+
+/// A daemon can know more or less than its worker.
+#[tokio::test]
+async fn a_daemon_has_a_protocol_of_its_own() {
+    let mut place = Place::new().await;
+    let sum = place.bring(&label("2.6.7", 'b', 37, 30)).await;
+    let knows =
+        "SELECT coalesce(daemon_protocol(h.id, u.id)::text, 'nothing') FROM hosts h, users u";
+    let worker = place.connect(PROTOCOL_VERSION).await;
+    drop(worker);
+    let own = PROTOCOL_VERSION.to_string();
+    assert_eq!(place.database.text(knows).await, own);
+    let hex: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    let agent = format!(
+        "INSERT INTO agents (id, host_id, owner_id, backend, cpu_millis, memory_mb, program)
+         SELECT gen_random_uuid(), h.id, u.id, 'docker', 1000, 1024, '\\x{hex}'
+         FROM hosts h, users u"
+    );
+    place.database.run(&agent).await;
+    assert_eq!(place.database.text(knows).await, "37");
+
+    // One that nobody knows came with the worker.
+    let other = "UPDATE agents SET program = sha256('other')";
+    place.database.run(other).await;
+    assert_eq!(place.database.text(knows).await, own);
+
+    // An older worker can only run its own.
+    place
+        .database
+        .run(&format!("UPDATE agents SET program = '\\x{hex}'"))
+        .await;
+    drop(place.connect(PROGRAMS_SINCE - 1).await);
+    let older = (PROGRAMS_SINCE - 1).to_string();
+    let known = async {
+        while place.database.text(knows).await != older {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, known).await.unwrap();
+}

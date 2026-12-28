@@ -27,6 +27,7 @@ use crate::{
     line::{Full, Line, Start, Waits},
     name::Name,
     people::lock_owner,
+    programs::Programs,
     sleep::explain_ended,
     stops::{Because, stop_in_sandboxes, stop_without_access},
 };
@@ -41,6 +42,7 @@ pub struct Sandboxes {
     pub(crate) pool: PgPool,
     pub(crate) access: Access,
     pub(crate) hosts: Hosts,
+    pub(crate) programs: Programs,
 }
 
 #[derive(serde::Serialize)]
@@ -305,6 +307,7 @@ impl Denied {
 impl Sandboxes {
     pub fn new(pool: PgPool, access: Access, hosts: Hosts) -> Self {
         Self {
+            programs: Programs::new(pool.clone()),
             pool,
             access,
             hosts,
@@ -874,7 +877,7 @@ impl Sandboxes {
             sandboxes: rows.into_iter().map(describe).chain(agents).collect(),
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
-            programs: None,
+            programs: self.programs.wanted_on(host).await?,
         };
         if closed {
             // It may be the wrong backup, and another one could still know what this one doesn't.
