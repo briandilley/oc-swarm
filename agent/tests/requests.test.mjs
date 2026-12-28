@@ -4,6 +4,7 @@
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import http from "node:http"
+import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, afterEach, before, beforeEach, test } from "node:test"
@@ -35,6 +36,17 @@ let opencode
 let model
 const plans = new Map()
 const run = (effect) => Effect.runPromise(effect)
+
+// OpenCode runs in here, so this ends whatever it sends past the stand-in's proxy, also over
+// WebSockets, before anything leaves this computer or a name is looked up.
+const left = []
+const { connect } = net.Socket.prototype
+net.Socket.prototype.connect = function (...given) {
+  const [{ host = "localhost", path }] = Array.isArray(given[0]) ? given[0] : net._normalizeArgs(given)
+  if (path || ["127.0.0.1", "::1", "localhost"].includes(host)) return connect.apply(this, given)
+  left.push(host)
+  return this.destroy(new Error(`Tests can't connect to ${host}`))
+}
 
 before(async () => {
   // Before anything reads it. The daemon keeps its files there.
@@ -94,7 +106,7 @@ beforeEach(() => {
   openai.limits.clear()
 })
 
-afterEach(() => assert.deepEqual(openai.unsupported, []))
+afterEach(() => assert.deepEqual([openai.unsupported, left], [[], []]))
 
 async function until(condition) {
   const end = Date.now() + 30_000
@@ -123,6 +135,16 @@ async function ask(session, text) {
 }
 
 const asked = () => openai.requests.filter(({ path }) => path === "/v1/responses")
+
+test("nothing can leave these tests", async () => {
+  // Names that nobody can have, in case this doesn't work.
+  await assert.rejects(new Promise((resolve, fail) => net.connect(443, "one.invalid", resolve).on("error", fail)), /Tests can't connect/)
+  await assert.rejects(new Promise((resolve, fail) => tls.connect({ host: "two.invalid", port: 443 }, resolve).on("error", fail)), /Tests can't connect/)
+  // Both of these go to the proxy, which refuses them.
+  await assert.rejects(fetch("https://three.invalid"))
+  await new Promise((resolve) => new WebSocket("wss://four.invalid").addEventListener("error", resolve))
+  assert.deepEqual(left.splice(0), ["one.invalid", "two.invalid"])
+})
 
 test("requests have only what a plan takes", async () => {
   const session = await start(HOME_PLAN)
