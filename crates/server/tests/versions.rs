@@ -4,15 +4,19 @@ mod support;
 
 use std::time::Duration;
 
+use ed25519_dalek::SigningKey;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use support::{
     Server, TestDatabase,
     browser::{Browser, done, invite, refused, set_up},
     building::{self, Building, label, write_program},
     programs,
     registry::{self, PUBLISHED, Registry, tested},
+    worker::{FakeWorker, add_host, create_code},
 };
+use swarm_protocol::v1::{HostPrograms, ProgramState, program_state::State, worker_message::Body};
 use tempfile::TempDir;
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -416,6 +420,433 @@ async fn a_try_that_doesnt_end_says_nothing_about_the_version() {
     assert_eq!(place.database.text(PROGRAMS).await, "");
 }
 
+/// Two hosts, and a server that came with a program. Both of them have that one.
+struct Hosts {
+    place: Place,
+    attic: Host,
+    garage: Host,
+}
+
+struct Host {
+    id: String,
+    key: SigningKey,
+    worker: FakeWorker,
+}
+
+impl Host {
+    async fn join(place: &Place, name: &str, key: u8) -> Self {
+        let host = add_host(&place.alex, name).await;
+        let code = create_code(&place.alex, &host).await;
+        let key = SigningKey::from_bytes(&[key; 32]);
+        let mut worker = FakeWorker::connect(&place.server).await;
+        let hello = worker.hello(&key, &code);
+        assert_eq!(worker.introduce(hello).await, Ok(()));
+        let id = host.rsplit('/').next().unwrap().into();
+        Self { id, key, worker }
+    }
+
+    async fn connect(&mut self, place: &Place) {
+        self.worker = FakeWorker::connect(&place.server).await;
+        let hello = self.worker.hello(&self.key, "");
+        assert_eq!(self.worker.introduce(hello).await, Ok(()));
+    }
+
+    /// Says that these work here. Its worker came with something older.
+    async fn has(&mut self, programs: &[&str]) {
+        let state = |sum: &&str| ProgramState {
+            sha256: bytes(sum),
+            state: State::Ready.into(),
+            ..Default::default()
+        };
+        let told = HostPrograms {
+            own_label: label("1.0.0", &[], &"f".repeat(64)),
+            own_sha256: vec![9; 32],
+            only_own: false,
+            states: programs.iter().map(state).collect(),
+        };
+        self.worker.send(Body::Programs(told)).await;
+    }
+
+    /// Reads lists until this program is on one, or isn't any more.
+    async fn is_offered(&mut self, sum: &str, offered: bool) {
+        let read = async {
+            loop {
+                let list = self.worker.wanted_programs().await;
+                let programs = list.map(|list| list.programs).unwrap_or_default();
+                if programs.iter().any(|one| one.sha256 == bytes(sum)) == offered {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(support::PATIENCE, read).await.unwrap();
+    }
+}
+
+fn bytes(sum: &str) -> Vec<u8> {
+    let byte = |at| u8::from_str_radix(&sum[at..at + 2], 16).unwrap();
+    (0..sum.len()).step_by(2).map(byte).collect()
+}
+
+impl Hosts {
+    async fn new() -> (Self, String) {
+        let mut place = Place::new().await;
+        let own = place.updated(&label(&tested(), &[], &"a".repeat(64))).await;
+        let mut attic = Host::join(&place, "Attic", 1).await;
+        let mut garage = Host::join(&place, "Garage", 2).await;
+        attic.has(&[&own]).await;
+        garage.has(&[&own]).await;
+        let ready = |all: &Value| {
+            let hosts = all["hosts"].as_array().unwrap();
+            hosts.iter().all(|host| host["state"] == "ready")
+        };
+        place.alex.wait_for("/programs", ready).await;
+        let hosts = Self {
+            place,
+            attic,
+            garage,
+        };
+        done(hosts.choose(&own, None, &[]).await).await;
+        (hosts, own)
+    }
+
+    async fn choose(&self, sum: &str, host: Option<&Host>, without: &[&str]) -> Response {
+        let mark = self.place.alex.json("/programs").await["mark"].take();
+        let hosts = host.map(|host| vec![&host.id]);
+        let body = json!({ "program": sum, "hosts": hosts, "without": without, "mark": mark });
+        self.place.alex.post("/programs/use", body).await
+    }
+
+    async fn goes_back(&self, host: &Host) -> Response {
+        let mark = self.place.alex.json("/programs").await["mark"].take();
+        let body = json!({ "hosts": [host.id], "mark": mark });
+        self.place.alex.post("/programs/back", body).await
+    }
+
+    /// Attic, and then Garage, as administrators see them.
+    async fn shown(&self) -> [Value; 2] {
+        let mut shown = self.place.alex.json("/programs").await;
+        let hosts: Vec<Value> = serde_json::from_value(shown["hosts"].take()).unwrap();
+        hosts.try_into().unwrap()
+    }
+
+    /// Builds a version that passes, or only fails with these plans. Returns its checksum.
+    async fn build(&self, version: &str, failed: &[&str]) -> String {
+        self.place.registry.publish("latest", version);
+        let sum = self.place.builder.hands_in(version, &self.tested().await);
+        self.place.builder.does(json!({ "failed": failed }));
+        self.place.database.run("DELETE FROM tried_versions").await;
+        done(self.place.tries(version).await).await;
+        assert_eq!(self.place.ended(version).await["program"], sum.as_str());
+        sum
+    }
+
+    /// The version that the server came with.
+    async fn tested(&self) -> String {
+        let shown = self.place.alex.json("/programs").await;
+        shown["openCode"].as_str().unwrap().into()
+    }
+
+    /// As after an update of the swarm.
+    async fn update(&mut self, label: &str) -> String {
+        let own = self.place.updated(label).await;
+        self.attic.connect(&self.place).await;
+        self.garage.connect(&self.place).await;
+        own
+    }
+}
+
+#[tokio::test]
+async fn one_host_gets_it_first_and_goes_back() {
+    let (mut hosts, own) = Hosts::new().await;
+    let next = hosts.build(NEXT, &[]).await;
+    // Passing alone brings it to nobody.
+    hosts.garage.has(&[&own]).await;
+    hosts.garage.is_offered(&next, false).await;
+    done(hosts.choose(&next, Some(&hosts.garage), &[]).await).await;
+    hosts.garage.is_offered(&next, true).await;
+    hosts.attic.has(&[&own]).await;
+    hosts.attic.is_offered(&next, false).await;
+
+    let [attic, garage] = hosts.shown().await;
+    assert_eq!(attic["untested"], Value::Null);
+    assert_eq!(attic["openCode"], tested());
+    let untested = &garage["untested"];
+    assert_eq!(garage["openCode"], NEXT);
+    assert!(untested["since"].is_string(), "{garage}");
+    assert_eq!(untested["failingPlans"], json!([]));
+    assert_eq!(untested["missesFixes"], false);
+    assert_eq!(untested["canTakeOwn"], true);
+    let listed = hosts.place.alex.json("/hosts").await;
+    let named: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| &host["untestedOpenCode"])
+        .collect();
+    assert_eq!(named, [&Value::Null, &json!(NEXT)]);
+
+    // The next one that nobody tested doesn't take the place of the tested one.
+    hosts.garage.has(&[&own, &next]).await;
+    let after = hosts.build(AFTER, &[]).await;
+    done(hosts.choose(&after, Some(&hosts.garage), &[]).await).await;
+    let [_, garage] = hosts.shown().await;
+    assert_eq!(garage["openCode"], AFTER);
+    assert_eq!(garage["goesBackTo"], tested());
+
+    // Then all of them, and back on one.
+    done(hosts.choose(&after, None, &[]).await).await;
+    done(hosts.goes_back(&hosts.garage).await).await;
+    let [attic, garage] = hosts.shown().await;
+    assert_eq!(attic["openCode"], AFTER);
+    assert_eq!(
+        (&garage["openCode"], &garage["untested"]),
+        (&json!(tested()), &Value::Null)
+    );
+    let events = hosts.place.audit().await;
+    let own = tested();
+    for said in [
+        format!("From {own} to {NEXT}. Nobody tested it with the swarm"),
+        format!("From {AFTER} to {own}"),
+    ] {
+        assert!(events.contains(&said), "{said}: {events}");
+    }
+}
+
+#[tokio::test]
+async fn going_back_to_an_older_tested_version_leaves_a_tried_one_alone() {
+    let (mut hosts, own) = Hosts::new().await;
+    let newer = label("97.0.0", &[&tested()], &"b".repeat(64));
+    let newer = hosts.update(&newer).await;
+    hosts.attic.has(&[&own, &newer]).await;
+    hosts.garage.has(&[&own, &newer]).await;
+    let ready = |all: &Value| {
+        let hosts = all["hosts"].as_array().unwrap();
+        hosts.iter().all(|host| host["state"] == "ready")
+    };
+    hosts.place.alex.wait_for("/programs", ready).await;
+    done(hosts.choose(&newer, None, &[]).await).await;
+    let next = hosts.build(NEXT, &[]).await;
+    let before = hosts.place.alex.json("/programs").await["mark"].take();
+    done(hosts.choose(&next, Some(&hosts.garage), &[]).await).await;
+    let [attic, garage] = hosts.shown().await;
+    assert_eq!(attic["goesBackTo"], tested());
+    assert_eq!(garage["goesBackTo"], "97.0.0");
+
+    // A page from before still has the button for all hosts.
+    let all = json!({ "mark": before });
+    let answer = hosts.place.alex.post("/programs/back", all).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let wanted = hosts.place.database.text(WANTED).await;
+    assert_eq!(wanted, format!("Attic {newer};Garage {next}"));
+
+    done(hosts.goes_back(&hosts.attic).await).await;
+    let wanted = hosts.place.database.text(WANTED).await;
+    assert_eq!(wanted, format!("Attic {own};Garage {next}"));
+    let [_, garage] = hosts.shown().await;
+    assert_eq!(garage["openCode"], NEXT);
+    assert_eq!(garage["goesBackTo"], "97.0.0");
+}
+
+#[tokio::test]
+async fn nobody_stops_agents_with_a_plan_by_accident() {
+    let (hosts, _) = Hosts::new().await;
+    let next = hosts.build(NEXT, &["claude"]).await;
+    for without in [&[][..], &["chatgpt"], &["claude", "chatgpt"]] {
+        let answer = hosts.choose(&next, Some(&hosts.garage), without).await;
+        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        let answer = answer.text().await.unwrap();
+        assert!(answer.contains("these plans: Claude."), "{answer}");
+    }
+    assert_eq!(hosts.shown().await[1]["untested"], Value::Null);
+    done(hosts.choose(&next, Some(&hosts.garage), &["claude"]).await).await;
+    let [_, garage] = hosts.shown().await;
+    assert_eq!(garage["untested"]["failingPlans"], json!(["claude"]));
+    let events = hosts.place.audit().await;
+    let said = "and it doesn't work with these plans: Claude";
+    assert!(events.contains(said), "{events}");
+}
+
+#[tokio::test]
+async fn after_an_update_of_the_swarm_a_host_keeps_it_until_someone_chooses() {
+    let (mut hosts, _) = Hosts::new().await;
+    let next = hosts.build(NEXT, &[]).await;
+    done(hosts.choose(&next, Some(&hosts.garage), &[]).await).await;
+
+    // The swarm was tested with something older. Nothing is built or changed by itself.
+    let own = label("97.0.0", &[], &"b".repeat(64));
+    let own = hosts.update(&own).await;
+    hosts.garage.has(&[]).await;
+    hosts.garage.is_offered(&next, true).await;
+    let [_, garage] = hosts.shown().await;
+    assert_eq!(garage["openCode"], NEXT);
+    assert_eq!(garage["untested"]["missesFixes"], true);
+    assert_eq!(garage["untested"]["canTakeOwn"], false);
+    let shown = hosts.place.alex.json("/programs").await;
+    assert_eq!(shown["tries"]["running"], Value::Null);
+    assert_eq!(shown["tries"]["last"]["outdated"], true);
+
+    // Others don't get the old build, and nobody tried the way to the older one.
+    let answer = hosts.choose(&next, Some(&hosts.attic), &[]).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let answer = answer.text().await.unwrap();
+    assert!(answer.contains("Build and check it again"), "{answer}");
+    let answer = hosts.choose(&own, Some(&hosts.garage), &[]).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let answer = answer.text().await.unwrap();
+    assert!(
+        answer.contains("on these hosts") && answer.contains("Garage"),
+        "{answer}"
+    );
+    done(hosts.choose(&own, None, &[]).await).await;
+    let [attic, garage] = hosts.shown().await;
+    assert_eq!(attic["openCode"], "97.0.0");
+    assert_eq!(garage["openCode"], NEXT);
+
+    // Building it again helps, because its check tries that way.
+    let again = hosts.build(NEXT, &[]).await;
+    assert_ne!(again, next);
+    done(hosts.choose(&again, Some(&hosts.garage), &[]).await).await;
+    let [_, garage] = hosts.shown().await;
+    assert_eq!(garage["untested"]["missesFixes"], false);
+    assert_eq!(garage["untested"]["canTakeOwn"], true);
+    done(hosts.choose(&own, Some(&hosts.garage), &[]).await).await;
+    assert_eq!(hosts.shown().await[1]["untested"], Value::Null);
+
+    // With something newer in the swarm, there is nothing to build again.
+    done(hosts.choose(&again, Some(&hosts.garage), &[]).await).await;
+    let own = label(AFTER, &[], &"c".repeat(64));
+    let own = hosts.update(&own).await;
+    let [_, garage] = hosts.shown().await;
+    assert_eq!(garage["untested"]["missesFixes"], true);
+    assert_eq!(garage["untested"]["canTakeOwn"], true);
+    done(hosts.choose(&own, None, &[]).await).await;
+    assert_eq!(hosts.shown().await[1]["openCode"], AFTER);
+}
+
+impl Place {
+    /// Has every change of this kind wait while a test holds the returned connection.
+    async fn pause(&self, when: &str) -> PgConnection {
+        let stop = format!(
+            "CREATE FUNCTION pause() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN PERFORM pg_advisory_xact_lock(79); RETURN NULL; END $$;
+             CREATE TRIGGER pause AFTER {when} FOR EACH ROW EXECUTE FUNCTION pause();"
+        );
+        self.database.run(&stop).await;
+        self.database.hold("SELECT pg_advisory_xact_lock(79)").await
+    }
+
+    /// Waits until this many changes wait for others.
+    async fn waiting(&self, count: &str) {
+        let waiting = "SELECT count(*)::text FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        let wait = async {
+            while self.database.text(waiting).await != count {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let waited = tokio::time::timeout(support::PATIENCE, wait).await;
+        waited.expect("nothing waited for the other one");
+    }
+}
+
+/// Whether the program that each host should run is there.
+const WANTED: &str =
+    "SELECT string_agg(h.name || ' ' || encode(p.sha256, 'hex'), ';' ORDER BY h.name)
+    FROM hosts h LEFT JOIN agent_programs p ON p.sha256 = wanted_program";
+
+#[tokio::test]
+async fn a_program_stays_if_someone_chooses_it_while_another_try_ends() {
+    let (hosts, own) = Hosts::new().await;
+    let place = &hosts.place;
+    let next = hosts.build(NEXT, &[]).await;
+    place.registry.publish("latest", AFTER);
+    let after = place.builder.hands_in(AFTER, &tested());
+    place.builder.does(json!({ "hold": "back" }));
+    done(place.tries(AFTER).await).await;
+    place.is_at("back").await;
+    // Counts also what is taken back, so a try that is saved again shows.
+    let count = "CREATE SEQUENCE saves;
+        CREATE FUNCTION note_save() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN PERFORM nextval('saves'); RETURN NULL; END $$;
+        CREATE TRIGGER note_save AFTER UPDATE ON tried_versions FOR EACH ROW
+            WHEN (OLD.state = 'running') EXECUTE FUNCTION note_save();";
+    place.database.run(count).await;
+
+    let held = place.pause("UPDATE OF wanted_program ON hosts").await;
+    let choice = hosts.choose(&next, Some(&hosts.garage), &[]);
+    let meanwhile = async {
+        place.waiting("1").await;
+        place.builder.does(json!({}));
+        // The try has ended, and would forget the program.
+        place.waiting("2").await;
+        drop(held);
+    };
+    let (answer, ()) = tokio::join!(choice, meanwhile);
+    done(answer).await;
+    assert_eq!(place.ended(AFTER).await["program"], after.as_str());
+    let wanted = place.database.text(WANTED).await;
+    assert_eq!(wanted, format!("Attic {own};Garage {next}"));
+    let saves = "SELECT last_value::text FROM saves";
+    assert_eq!(place.database.text(saves).await, "1");
+}
+
+#[tokio::test]
+async fn a_program_that_is_being_forgotten_cant_be_chosen() {
+    let (hosts, own) = Hosts::new().await;
+    let place = &hosts.place;
+    let next = hosts.build(NEXT, &[]).await;
+    place.registry.publish("latest", AFTER);
+    place.builder.hands_in(AFTER, &tested());
+    let held = place.pause("DELETE ON agent_programs").await;
+    done(place.tries(AFTER).await).await;
+    place.waiting("1").await;
+    let choice = hosts.choose(&next, Some(&hosts.garage), &[]);
+    let meanwhile = async {
+        place.waiting("2").await;
+        drop(held);
+    };
+    let (answer, ()) = tokio::join!(choice, meanwhile);
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let answer = answer.text().await.unwrap();
+    assert!(answer.contains("Look at the page again"), "{answer}");
+    let wanted = place.database.text(WANTED).await;
+    assert_eq!(wanted, format!("Attic {own};Garage {own}"));
+}
+
+#[tokio::test]
+async fn a_new_check_counts_for_further_hosts() {
+    let (hosts, own) = Hosts::new().await;
+    let next = hosts.build(NEXT, &[]).await;
+    done(hosts.choose(&next, Some(&hosts.garage), &[]).await).await;
+
+    // The same program again, and now a plan fails. The host that has it keeps it, and says so.
+    assert_eq!(hosts.build(NEXT, &["claude"]).await, next);
+    let [_, garage] = hosts.shown().await;
+    assert_eq!(garage["openCode"], NEXT);
+    assert_eq!(garage["untested"]["failingPlans"], json!(["claude"]));
+    let answer = hosts.choose(&next, Some(&hosts.attic), &[]).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let answer = answer.text().await.unwrap();
+    assert!(answer.contains("these plans: Claude."), "{answer}");
+    done(hosts.choose(&next, Some(&hosts.attic), &["claude"]).await).await;
+    done(hosts.choose(&own, Some(&hosts.attic), &[]).await).await;
+
+    // Then everything fails. Someone may still look at the page from before.
+    hosts.place.builder.does(json!({ "failed": ["basics"] }));
+    done(hosts.place.tries(NEXT).await).await;
+    let refused = |all: &Value| all["tries"]["last"]["state"] == "refused";
+    hosts.place.alex.wait_for("/programs", refused).await;
+    let answer = hosts.choose(&next, Some(&hosts.attic), &["claude"]).await;
+    assert_eq!(answer.status(), StatusCode::CONFLICT);
+    let answer = answer.text().await.unwrap();
+    assert!(answer.contains("failed its last check"), "{answer}");
+    let [attic, garage] = hosts.shown().await;
+    assert_eq!(
+        (&attic["openCode"], &garage["openCode"]),
+        (&json!(tested()), &json!(NEXT))
+    );
+}
+
 #[tokio::test]
 async fn what_the_database_refuses_ends_the_try() {
     let place = Place::new().await;
@@ -434,4 +865,16 @@ async fn what_the_database_refuses_ends_the_try() {
     );
     assert_eq!(last["program"], Value::Null);
     assert_eq!(place.database.text(PROGRAMS).await, "");
+}
+
+#[tokio::test]
+async fn the_same_program_counts_again_once_it_was_built_after_an_update() {
+    let (mut hosts, _) = Hosts::new().await;
+    let next = hosts.build(NEXT, &[]).await;
+    done(hosts.choose(&next, Some(&hosts.garage), &[]).await).await;
+    hosts.update(&label(&tested(), &[], &"b".repeat(64))).await;
+    assert_eq!(hosts.shown().await[1]["untested"]["missesFixes"], true);
+    assert_eq!(hosts.build(NEXT, &[]).await, next);
+    assert_eq!(hosts.shown().await[1]["untested"]["missesFixes"], false);
+    done(hosts.choose(&next, Some(&hosts.attic), &[]).await).await;
 }

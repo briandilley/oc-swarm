@@ -87,6 +87,8 @@ struct Tried {
     ended_at: Option<OffsetDateTime>,
     /// What to call it when choosing it for hosts. Missing if none may have it.
     program: Option<String>,
+    /// Whether the swarm was updated since. Then it has to be built again before a host gets it.
+    outdated: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -100,14 +102,19 @@ struct Row {
     started_at: OffsetDateTime,
     ended_at: Option<OffsetDateTime>,
     program: Option<String>,
+    outdated: bool,
 }
 
 impl Versions {
     pub async fn tries(&self) -> sqlx::Result<Tries> {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT DISTINCT ON (state = 'running') id, version, state, parts, problem, asked_by,
-                 started_at, ended_at, encode(program, 'hex') AS program
-             FROM tried_versions ORDER BY state = 'running', started_at DESC",
+                 started_at, ended_at, encode(program, 'hex') AS program,
+                 coalesce(built_beside IS DISTINCT FROM (
+                     SELECT label->>'source' FROM agent_programs WHERE own), false)
+                     AND program IS NOT NULL AS outdated
+             FROM tried_versions LEFT JOIN agent_programs ON sha256 = program
+             ORDER BY state = 'running', started_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -137,6 +144,7 @@ impl Versions {
                     problem: row.problem,
                     ended_at: row.ended_at,
                     program: row.program,
+                    outdated: row.outdated,
                 });
             }
         }
@@ -321,10 +329,14 @@ async fn save_program(
     plans: &[&str],
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO agent_programs (sha256, label, packed, size, own, tested, failing_plans)
-         VALUES ($1, $2, $3, $4, false, false, $5)
+        "INSERT INTO agent_programs (sha256, label, packed, size, own, tested, failing_plans,
+             built_beside)
+         VALUES ($1, $2, $3, $4, false, false, $5,
+             (SELECT label->>'source' FROM agent_programs WHERE own))
          -- The same version gives the same program, and the last check counts.
-         ON CONFLICT (sha256) DO UPDATE SET failing_plans = $5 WHERE NOT agent_programs.tested",
+         ON CONFLICT (sha256) DO UPDATE SET failing_plans = $5,
+             built_beside = EXCLUDED.built_beside
+         WHERE NOT agent_programs.tested",
     )
     .bind(program.sha256.to_vec())
     .bind(Json(&program.label))

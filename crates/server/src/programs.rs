@@ -17,13 +17,14 @@ use flate2::read::MultiGzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgExecutor, PgPool, types::Json};
+use sqlx::{AssertSqlSafe, PgConnection, PgExecutor, PgPool, types::Json};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
         AgentProgram, FilePart, HostPrograms, ProgramStart, WantedPrograms, program_state::State,
     },
 };
+use time::OffsetDateTime;
 use tokio::{
     sync::Semaphore,
     task::spawn_blocking,
@@ -36,6 +37,7 @@ use crate::{
     backup::closed_for,
     hosts::lock_host,
     identity::SignedIn,
+    packages::Version,
     sandboxes::Denied,
 };
 
@@ -57,6 +59,8 @@ const LONGEST_SILENCE: Duration = Duration::from_secs(60);
 const CHANGED: &str =
     "Something changed in the meantime. Look at the page again, and then choose again.";
 const NO_WAY_BACK: &str = "There is no version that these hosts can go back to.";
+const BUILT_BEFORE: &str = "This one was built before the swarm was updated, so it misses the \
+    swarm's own fixes. Build and check it again first.";
 const NOT_YOURS: &str = "The server doesn't have this program for this host.";
 
 /// What a program says about itself, as far as the server needs it.
@@ -93,6 +97,18 @@ impl Label {
             && label.source.len() == 64
             && label.source.chars().all(|one| one.is_ascii_hexdigit());
         fits.then_some(label)
+    }
+
+    /// Whether agents can go on with another program after this one. An older OpenCode may not
+    /// understand what this one wrote, unless the build tried that.
+    fn can_change_to(&self, other: &Self) -> bool {
+        let version = |label: &Self| Version::parse(&label.open_code);
+        let is_newer = version(other)
+            .zip(version(self))
+            .and_then(|(other, this)| other.is_newer_than(&this));
+        is_newer == Some(true)
+            || other.open_code == self.open_code
+            || self.goes_back_to.contains(&other.open_code)
     }
 }
 
@@ -184,16 +200,25 @@ pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<Opti
 /// Deletes programs that nobody needs any more. What stays are those that hosts have, the one that
 /// came with the server before this one, and the last one that was tried here.
 pub async fn forget_unused(change: &mut PgConnection) -> sqlx::Result<()> {
-    sqlx::query(
-        "DELETE FROM agent_programs p WHERE NOT own
-             AND NOT EXISTS (SELECT 1 FROM agents WHERE p.sha256 IN (program, wanted_program))
-             AND NOT EXISTS (SELECT 1 FROM hosts
-                 WHERE p.sha256 IN (wanted_program, program_before))
-             AND sha256 IS DISTINCT FROM (SELECT sha256 FROM agent_programs WHERE NOT own AND tested
-                 ORDER BY own_since DESC LIMIT 1)
-             AND sha256 IS DISTINCT FROM (SELECT program FROM tried_versions
-                 WHERE program IS NOT NULL ORDER BY started_at DESC LIMIT 1)",
-    )
+    const UNUSED: &str = "NOT own
+        AND NOT EXISTS (SELECT 1 FROM agents WHERE p.sha256 IN (program, wanted_program))
+        AND NOT EXISTS (SELECT 1 FROM hosts WHERE p.sha256 IN (wanted_program, program_before))
+        AND sha256 IS DISTINCT FROM (SELECT sha256 FROM agent_programs WHERE NOT own AND tested
+            ORDER BY own_since DESC LIMIT 1)
+        AND sha256 IS DISTINCT FROM (SELECT program FROM tried_versions
+            WHERE program IS NOT NULL ORDER BY started_at DESC LIMIT 1)";
+    // Someone may be choosing one of them for a host. This waits for that, and nobody can choose
+    // them after it.
+    let unused: Vec<Vec<u8>> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT sha256 FROM agent_programs p WHERE {UNUSED} ORDER BY sha256 FOR UPDATE"
+    )))
+    .fetch_all(&mut *change)
+    .await?;
+    // So it has to look again.
+    sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM agent_programs p WHERE sha256 = ANY($1) AND {UNUSED}"
+    )))
+    .bind(unused)
     .execute(change)
     .await?;
     Ok(())
@@ -473,6 +498,30 @@ pub struct OnHost {
     goes_back_to: Option<String>,
     /// Whether anything of this failed and waits for someone.
     can_retry: bool,
+    /// Missing if what an administrator chose for it was tested with the swarm.
+    untested: Option<Untested>,
+}
+
+/// About a version that was built here, on a host that should run it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Untested {
+    #[serde(with = "time::serde::rfc3339::option")]
+    since: Option<OffsetDateTime>,
+    /// The plans whose agents can't work there.
+    failing_plans: Vec<String>,
+    /// Whether the swarm was updated since. Then this host misses the swarm's own fixes.
+    misses_fixes: bool,
+    /// Whether its agents can go on with the version of this server.
+    can_take_own: bool,
+}
+
+/// The same from the database.
+#[derive(Deserialize)]
+struct BuiltHere {
+    label: Label,
+    failing_plans: Vec<String>,
+    built_beside: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -501,6 +550,9 @@ struct OnHostRow {
     #[sqlx(json(nullable))]
     chosen_step: Option<ChosenStep>,
     goes_back_to: Option<String>,
+    program_chosen_at: Option<OffsetDateTime>,
+    #[sqlx(json(nullable))]
+    built_here: Option<BuiltHere>,
     #[sqlx(flatten)]
     host: Takes,
 }
@@ -536,6 +588,13 @@ impl OnHostRow {
 
     fn describe(self, own: Option<&Label>, online: bool) -> OnHost {
         let change = self.change();
+        let built_here = self.built_here.filter(|_| !self.host.only_own_program);
+        let untested = built_here.map(|built| Untested {
+            since: self.program_chosen_at,
+            misses_fixes: own.is_some_and(|own| built.built_beside.as_ref() != Some(&own.source)),
+            can_take_own: own.is_some_and(|own| built.label.can_change_to(own)),
+            failing_plans: built.failing_plans,
+        });
         let state = own.and_then(|own| match self.state.as_deref() {
             _ if self.host.only_own_program => Some("refuses"),
             _ if self.host.is_too_old(own) == Some(true) => Some("tooOld"),
@@ -573,6 +632,7 @@ impl OnHostRow {
             change,
             goes_back_to: self.goes_back_to,
             can_retry,
+            untested,
         }
     }
 }
@@ -608,7 +668,11 @@ impl Programs {
                      ORDER BY cant_start LIMIT 1) AS cant_start,
                  (SELECT to_jsonb(c) FROM host_programs c
                      WHERE c.host_id = h.id AND c.sha256 = wanted_program) AS chosen_step,
-                 (SELECT b.open_code FROM ways_back b WHERE b.id = h.id) AS goes_back_to
+                 (SELECT b.open_code FROM ways_back b WHERE b.id = h.id) AS goes_back_to,
+                 program_chosen_at,
+                 (SELECT to_jsonb(u) FROM (SELECT label, failing_plans, built_beside
+                     FROM agent_programs p WHERE p.sha256 = wanted_program AND NOT tested) u)
+                     AS built_here
              FROM hosts h LEFT JOIN host_programs s ON s.host_id = h.id
                  AND s.sha256 = (SELECT sha256 FROM agent_programs WHERE own)
              ORDER BY name, id",
@@ -630,12 +694,14 @@ impl Programs {
 
     /// Has agents on these hosts run a program of this server, or on all that take one. `seen` is
     /// the mark of what the administrator saw, so that two of them can't undo each other's choice by
-    /// accident. Returns the hosts that changed.
+    /// accident. `without` has the plans that they know not to work with it. Returns the hosts that
+    /// changed.
     pub async fn use_on(
         &self,
         by: &SignedIn,
         program: &str,
         hosts: Option<&[Uuid]>,
+        without: &[String],
         seen: &str,
     ) -> sqlx::Result<Result<Vec<Uuid>, Denied>> {
         let mut change = self.pool.begin().await?;
@@ -643,16 +709,34 @@ impl Programs {
             Ok(ids) => ids,
             Err(denied) => return Ok(Err(denied)),
         };
-        let found: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT sha256 FROM agent_programs WHERE encode(sha256, 'hex') = $1 AND tested
-             FOR SHARE",
+        let found: Option<Wanted> = sqlx::query_as(
+            "SELECT sha256, label, tested, failing_plans, NOT tested AND built_beside
+                 IS DISTINCT FROM (SELECT label->>'source' FROM agent_programs WHERE own)
+                 AS outdated,
+                 NOT tested AND EXISTS (SELECT 1 FROM tried_versions
+                     WHERE state = 'refused' AND version = label->>'openCode'
+                         AND started_at > coalesce((SELECT max(started_at) FROM tried_versions
+                             WHERE program = sha256), '-infinity')) AS refused
+             FROM agent_programs WHERE encode(sha256, 'hex') = $1 FOR SHARE",
         )
         .bind(program)
         .fetch_optional(&mut *change)
         .await?;
-        let Some(sha256) = found else {
+        let Some(wanted) = found else {
             return Ok(Denied::unavailable(CHANGED));
         };
+        if wanted.outdated {
+            return Ok(Denied::unavailable(BUILT_BEFORE));
+        }
+        if wanted.refused {
+            return Ok(Err(Denied::Unavailable(format!(
+                "OpenCode {} failed its last check, so no further host can get it.",
+                wanted.label.open_code
+            ))));
+        }
+        if let Some(problem) = wanted.stops_others(without) {
+            return Ok(Err(Denied::Unavailable(problem)));
+        }
         let refusing: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM hosts WHERE id = ANY($1) AND only_own_program ORDER BY name",
         )
@@ -665,26 +749,44 @@ impl Programs {
                 refusing.join(", ")
             ))));
         }
+        let stuck = stuck(&mut change, &ids, &wanted.label).await?;
+        if hosts.is_some() && !stuck.is_empty() {
+            let names: Vec<_> = stuck.iter().map(|(_, name)| name.as_str()).collect();
+            return Ok(Err(Denied::Unavailable(format!(
+                "Nobody tried whether agents on these hosts can go on with the older OpenCode {}: \
+                 {}. Build and check their version again first.",
+                wanted.label.open_code,
+                names.join(", ")
+            ))));
+        }
+        let ids: Vec<Uuid> = ids
+            .into_iter()
+            .filter(|id| stuck.iter().all(|(host, _)| host != id))
+            .collect();
         let changed: Vec<Chosen> = sqlx::query_as(
             "WITH before AS (
                  SELECT h.id, coalesce(label, own_program)->>'openCode' AS open_code,
                      -- One that never worked there is nothing to go back to.
                      wanted_program IS NULL OR EXISTS (SELECT 1 FROM host_programs s
                          WHERE s.host_id = h.id AND s.sha256 = wanted_program
-                             AND state = 'ready') AS worked
+                             AND state = 'ready')
+                         -- One that nobody tested doesn't take the place of the last that was.
+                         AND tested AS worked
                  FROM hosts h LEFT JOIN agent_programs p ON p.sha256 = wanted_program)
              UPDATE hosts h SET wanted_program = $2, goes_back = goes_back OR worked,
-                 program_before = CASE WHEN worked THEN wanted_program ELSE program_before END
+                 program_before = CASE WHEN worked THEN wanted_program ELSE program_before END,
+                 program_chosen_at = now()
              FROM before, agent_programs p
              WHERE h.id = ANY($1) AND before.id = h.id AND p.sha256 = $2 AND NOT only_own_program
                  AND wanted_program IS DISTINCT FROM $2
              RETURNING h.id, h.name, before.open_code AS before, label->>'openCode' AS now",
         )
         .bind(&ids)
-        .bind(sha256)
+        .bind(&wanted.sha256)
         .fetch_all(&mut *change)
         .await?;
-        let ids = chosen(&mut change, by, changed, "To another agent program").await?;
+        let another = "To another agent program";
+        let ids = chosen(&mut change, by, changed, another, &wanted.warning()).await?;
         change.commit().await?;
         Ok(Ok(ids))
     }
@@ -708,7 +810,7 @@ impl Programs {
                  FROM ways_back b JOIN hosts USING (id)
                      JOIN agent_programs p ON p.sha256 = wanted_program)
              UPDATE hosts h SET wanted_program = back.program, goes_back = false,
-                 program_before = NULL
+                 program_before = NULL, program_chosen_at = now()
              FROM back WHERE h.id = ANY($1) AND back.id = h.id
              RETURNING h.id, h.name, back.before, back.open_code AS now",
         )
@@ -723,6 +825,7 @@ impl Programs {
             by,
             changed,
             "Back to the agent program from before",
+            "",
         )
         .await?;
         change.commit().await?;
@@ -763,6 +866,89 @@ impl Programs {
     }
 }
 
+/// The program that an administrator chose.
+#[derive(sqlx::FromRow)]
+struct Wanted {
+    sha256: Vec<u8>,
+    label: Json<Label>,
+    tested: bool,
+    failing_plans: Vec<String>,
+    /// Whether it was built here, and the swarm was updated since.
+    outdated: bool,
+    /// Whether a later check of the same version failed.
+    refused: bool,
+}
+
+impl Wanted {
+    /// Why nobody may choose it yet, unless they said that they know which plans it stops.
+    fn stops_others(&self, known: &[String]) -> Option<String> {
+        let mut known = known.to_vec();
+        known.sort_unstable();
+        let mut failing = self.failing_plans.clone();
+        failing.sort_unstable();
+        (known != failing).then(|| {
+            format!(
+                "OpenCode {} doesn't work with these plans: {}. Look at the page again, and \
+                 confirm that first.",
+                self.label.open_code,
+                self.plans()
+            )
+        })
+    }
+
+    fn plans(&self) -> String {
+        let names = self.failing_plans.iter().map(|plan| match plan.as_str() {
+            "claude" => "Claude",
+            "chatgpt" => "ChatGPT",
+            other => other,
+        });
+        let names: Vec<_> = names.collect();
+        if names.is_empty() {
+            "none".into()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    /// For the audit log. Empty if there is nothing to say.
+    fn warning(&self) -> String {
+        match (self.tested, self.failing_plans.is_empty()) {
+            (true, _) => String::new(),
+            (false, true) => ". Nobody tested it with the swarm".into(),
+            (false, false) => format!(
+                ". Nobody tested it with the swarm, and it doesn't work with these plans: {}",
+                self.plans()
+            ),
+        }
+    }
+}
+
+/// Those of these hosts that have a version that was built here, whose agents may not be able to go
+/// on with this program.
+async fn stuck(
+    change: &mut PgConnection,
+    hosts: &[Uuid],
+    wanted: &Label,
+) -> sqlx::Result<Vec<(Uuid, String)>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        name: String,
+        label: Json<Label>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT h.id, name, label FROM hosts h JOIN agent_programs ON sha256 = wanted_program
+         WHERE h.id = ANY($1) AND NOT tested AND NOT only_own_program ORDER BY name",
+    )
+    .bind(hosts)
+    .fetch_all(change)
+    .await?;
+    let stuck = rows
+        .into_iter()
+        .filter(|row| !row.label.can_change_to(wanted));
+    Ok(stuck.map(|row| (row.id, row.name)).collect())
+}
+
 /// A host for which an administrator chose another program.
 #[derive(sqlx::FromRow)]
 struct Chosen {
@@ -795,12 +981,13 @@ async fn locked(
 }
 
 /// Notes who chose this, and returns the hosts. `another` says it where the version of OpenCode stays
-/// the same.
+/// the same. `warning` comes after what changed.
 async fn chosen(
     change: &mut PgConnection,
     by: &SignedIn,
     changed: Vec<Chosen>,
     another: &str,
+    warning: &str,
 ) -> sqlx::Result<Vec<Uuid>> {
     for one in &changed {
         let version = |version: &Option<String>| match version {
@@ -809,9 +996,9 @@ async fn chosen(
         };
         let (before, now) = (version(&one.before), version(&one.now));
         let detail = if one.now.is_some() && before == now {
-            format!("{another}, with the same OpenCode {now}")
+            format!("{another}, with the same OpenCode {now}{warning}")
         } else {
-            format!("From {before} to {now}")
+            format!("From {before} to {now}{warning}")
         };
         Entry::new(Action::OpenCodeChosen)
             .by(&by.username)

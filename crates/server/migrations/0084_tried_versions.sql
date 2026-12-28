@@ -18,7 +18,13 @@ ALTER TABLE agent_programs
     ADD COLUMN tested boolean NOT NULL DEFAULT true,
     -- The plans that don't work with it. An administrator has to accept that before a host gets it.
     ADD COLUMN failing_plans text[] NOT NULL DEFAULT '{}'
-        CHECK (failing_plans <@ ARRAY['claude', 'chatgpt'] AND (NOT tested OR failing_plans = '{}'));
+        CHECK (failing_plans <@ ARRAY['claude', 'chatgpt'] AND (NOT tested OR failing_plans = '{}')),
+    -- The source of the program that came with the server when this one was built, see `label.mjs`.
+    -- After an update of the swarm, it is another one, and this program misses what is new in ours.
+    ADD COLUMN built_beside text;
+
+-- Since when each host should run what it should run. Missing if nobody ever chose.
+ALTER TABLE hosts ADD COLUMN program_chosen_at timestamptz;
 
 -- Each try of a version, also of those that no host may ever get. Only the others have a program.
 CREATE TABLE tried_versions (

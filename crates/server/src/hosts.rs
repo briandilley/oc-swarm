@@ -64,6 +64,9 @@ pub struct Host {
     pub tells_networks: Option<bool>,
     /// The same for requests to model servers.
     reaches_models: Option<bool>,
+    /// The version of OpenCode that an administrator chose for it, if nobody tested that one with the
+    /// swarm.
+    untested_open_code: Option<String>,
     pub draining: bool,
     pub revoked: bool,
     /// Whether sandboxes may run directly on it, see `direct.rs`.
@@ -676,7 +679,9 @@ pub enum Admission {
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
     last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, draining,
     revoked, direct, beside_server, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
-    max_storage_mb, agent_cpu_millis, agent_memory_mb, idle_minutes, most_awake_hours
+    max_storage_mb, agent_cpu_millis, agent_memory_mb, idle_minutes, most_awake_hours,
+    (SELECT label->>'openCode' FROM agent_programs
+        WHERE sha256 = wanted_program AND NOT tested AND NOT only_own_program) AS untested_open_code
     FROM hosts";
 
 impl Hosts {

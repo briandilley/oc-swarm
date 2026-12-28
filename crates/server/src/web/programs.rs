@@ -114,6 +114,9 @@ struct Choice {
     program: String,
     /// All that take one, if missing.
     hosts: Option<Vec<Uuid>>,
+    /// The plans that the administrator knows not to work with it.
+    #[serde(default)]
+    without: Vec<String>,
     mark: String,
 }
 
@@ -123,9 +126,14 @@ async fn choose(
     State(hosts): State<Hosts>,
     Body(choice): Body<Choice>,
 ) -> Result<StatusCode, Problem> {
-    let Choice { program, mark, .. } = &choice;
-    let only = choice.hosts.as_deref();
-    for host in programs.use_on(&by, program, only, mark).await?? {
+    let Choice {
+        program,
+        hosts: only,
+        without,
+        mark,
+    } = &choice;
+    let changed = programs.use_on(&by, program, only.as_deref(), without, mark);
+    for host in changed.await?? {
         hosts.sync(host);
     }
     Ok(StatusCode::NO_CONTENT)
