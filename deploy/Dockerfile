@@ -28,6 +28,8 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+# The server compares the packages of other OpenCode versions with ours.
+COPY agent/package-lock.json agent/
 COPY --from=pages /src/web/dist web/dist
 RUN cargo build --release --locked -p swarm-server
 
