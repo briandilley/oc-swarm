@@ -845,7 +845,7 @@ test("Alex copies an API key from OpenCode and works with it right away", async 
     // Agents can use it. From before the first one does, it leads to the stand-in for the service.
     swarm.database(`UPDATE ai_connections SET provider = 'compatible', address = 'http://model.test/v1' WHERE id = '${id}'`)
     await terminal.enter()
-    await terminal.shows(/Linux containers Linux Online/)
+    await terminal.shows(/Linux containers Linux, Through the proxy Online/)
     await terminal.enter()
     await terminal.shows("Which AI connection should it use? ")
     // It is chosen already.
@@ -1064,7 +1064,7 @@ test("Riley has only a Claude plan, and goes on with a key from OpenCode when th
     await terminal.hides("Your code is")
     await terminal.escape()
     await terminal.command("/swarm-new")
-    await terminal.shows(/Linux containers Linux Online/)
+    await terminal.shows(/Linux containers Linux, Through the proxy Online/)
     await terminal.enter()
     await terminal.shows("Which AI connection should it use?")
     await terminal.enter()
@@ -1174,7 +1174,7 @@ test("Alex signs in to their own ChatGPT accounts", async () => {
   // Alex chooses which account a session uses.
   while (!(await accounts()).every(({ signedIn }) => signedIn)) await sleep(100)
   await terminal.command("/swarm-new")
-  await terminal.shows(/Linux containers Linux Online/)
+  await terminal.shows(/Linux containers Linux, Through the proxy Online/)
   await terminal.enter()
   await terminal.shows(/Which AI connection should it use\?.*ChatGPT.*Office/)
   await terminal.command("Office")
@@ -1265,7 +1265,7 @@ test("Alex gives an agent files by dropping them or by their path", () => throug
   await signIn(terminal, cable.url)
   await terminal.escape()
   await terminal.command("/swarm-new")
-  await terminal.shows(/Linux containers Linux Online/)
+  await terminal.shows(/Linux containers Linux, Through the proxy Online/)
   await terminal.enter()
   await terminal.shows("Which AI connection should it use?")
   await terminal.command("Work")
