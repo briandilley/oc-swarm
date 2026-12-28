@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
     browser::{
-        Browser, add, add_machine, audit, done, invite, person, refused, set_access, set_up,
+        Browser, PASSWORD, add, add_machine, audit, done, invite, person, refused, set_access,
+        set_up,
     },
     home::shares,
     worker::{FakeWorker, add_host, create_code},
@@ -525,6 +526,33 @@ async fn a_host_that_joins_again_starts_without_them() {
     tower.state(&sandbox, "stopped").await;
     let why = "The host joined again, and may be another computer now. 1 sandbox stopped";
     assert_eq!(*tower.log().await.last().unwrap(), ["", OFF, why]);
+}
+
+/// The backup may be from before they were turned off, and its new server on any computer.
+#[tokio::test]
+async fn a_restored_server_starts_without_them() {
+    let mut tower = Tower::new().await;
+    let worker = tower.connect(1, "another", vec![accounts("")]).await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    let sandbox = tower.create("Tests").await;
+    drop(worker);
+    tower.server.process.kill().await.unwrap();
+    tower.database.finish_restore().await;
+    tower.server.start_again(&tower.database, &[]).await;
+    done(tower.alex.sign_in("alex", PASSWORD).await).await;
+    done(tower.alex.post("/open", Value::Null).await).await;
+    done(tower.riley.sign_in("riley", PASSWORD).await).await;
+
+    let _worker = tower.connect(1, "another", vec![accounts("")]).await;
+    assert_eq!(tower.is_on().await, false);
+    let reason = refused(tower.run(&sandbox, true).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("turned off sandboxes"), "{reason}");
+    let why = "The server was restored from a backup, and may be on another computer now";
+    assert_eq!(*tower.log().await.last().unwrap(), ["", OFF, why]);
+    done(tower.allow("elsewhere").await).await;
+    done(tower.run(&sandbox, true).await).await;
 }
 
 #[tokio::test]
