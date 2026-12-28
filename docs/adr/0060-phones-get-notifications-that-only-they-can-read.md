@@ -64,5 +64,8 @@ whole server ends with an error. A test that forgot the stand-in can't pass then
 - If notifications are off, the app says that its plugin isn't installed, and offers to have an agent install it. We can't
   hide that. The README says to ignore it.
 - Someone else can use the swarm on the same phone later. The first person's access stays until they sign that phone out,
-  but their notifications there end once the app agrees on a key for the second one, which can take a day.
+  but their notifications there end with the second one's first prompt or "Always Notify", or once the app agrees on a
+  key for the second one. That can take a day, and the second one gets none until then.
+- An iPhone doesn't tell the server that its person removed the swarm from the app. Until they sign that phone out, or
+  its address ends after 30 days, it can show "New activity" without saying where.
 - Android has another way to ask for notifications, which the server refuses until it knows it.

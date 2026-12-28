@@ -626,9 +626,17 @@ async fn fulfill(app: &App, by: &SignedIn, wish: Wish) -> Result<Response, Refus
                 Pairs::No => return Err(Refusal::NOT_ALLOWED),
             }
         }
-        Wish::Prompt(session) => all.follow(by.id, &session, false).await?,
-        Wish::Always(session, true) => all.follow(by.id, &session, true).await?,
-        Wish::Always(session, false) => all.leave(by.id, &session).await?,
+        Wish::Prompt(session, address) => {
+            all.take_over(by.id, &address).await?;
+            all.follow(by.id, &session, false).await?;
+        }
+        Wish::Always(session, true, address) => {
+            if let Some(address) = address {
+                all.take_over(by.id, &address).await?;
+            }
+            all.follow(by.id, &session, true).await?;
+        }
+        Wish::Always(session, false, _) => all.leave(by.id, &session).await?,
     }
     Ok(StatusCode::NO_CONTENT.into_response())
 }

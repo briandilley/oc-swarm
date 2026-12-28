@@ -240,6 +240,7 @@ impl Notifications {
         let secret = Secret::new(&serde_json::to_string(&paired)?);
         let secret = self.vault.encrypt(&secret, &belongs_to(phone))?;
         let app = Sha256::digest(&wanted.r#ref).to_vec();
+        let address = Sha256::digest(&paired.address).to_vec();
         // Waits for a change that turns them off, so that none is saved after it. And for others that
         // pair, so that of two for the same phone, the last one sees the first.
         let mut change = self.pool.begin().await?;
@@ -251,13 +252,15 @@ impl Notifications {
         // Never without encryption, because someone in the network could then put their key in the
         // place of ours.
         let saved = sqlx::query(
-            "INSERT INTO phone_notifications (sign_in_id, secret, app)
-             SELECT id, $2, $3 FROM sign_ins WHERE id = $1 AND NOT unencrypted
-             ON CONFLICT (sign_in_id) DO UPDATE SET secret = excluded.secret, app = excluded.app",
+            "INSERT INTO phone_notifications (sign_in_id, secret, app, address)
+             SELECT id, $2, $3, $4 FROM sign_ins WHERE id = $1 AND NOT unencrypted
+             ON CONFLICT (sign_in_id) DO UPDATE SET secret = excluded.secret, app = excluded.app,
+                 address = excluded.address",
         )
         .bind(phone)
         .bind(secret)
         .bind(&app)
+        .bind(address)
         .execute(&mut *change)
         .await?;
         if saved.rows_affected() == 0 {
@@ -274,6 +277,24 @@ impl Notifications {
         change.commit().await?;
         self.drop_if(|one| before.contains(&one.phone));
         Ok(Pairs::Yes(public))
+    }
+
+    /// Ends the notifications of whoever used the swarm on this phone before. The app may only agree on
+    /// a new key a day later, and could open theirs until then.
+    pub async fn take_over(&self, phone: Uuid, callback_url: &str) -> sqlx::Result<()> {
+        let Some(address) = address_in(callback_url) else {
+            return Ok(());
+        };
+        let before: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM phone_notifications WHERE address = $1 AND sign_in_id <> $2
+             RETURNING sign_in_id",
+        )
+        .bind(Sha256::digest(address).to_vec())
+        .bind(phone)
+        .fetch_all(&self.pool)
+        .await?;
+        self.drop_if(|one| before.contains(&one.phone));
+        Ok(())
     }
 
     /// Notes that a phone wants to hear of a session: of everything, or how its prompt goes on.
@@ -562,16 +583,17 @@ fn app_session(session: Uuid) -> String {
     format!("ses_{hash}")
 }
 
+/// The part that only the service can read. Nothing if the rest isn't exactly its address.
+fn address_in(callback_url: &str) -> Option<&str> {
+    let address = callback_url.strip_prefix(SERVICE)?.strip_prefix(NOTIFY)?;
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
+    let fits = (1..=LONGEST_ADDRESS).contains(&address.len()) && address.bytes().all(is_plain);
+    fits.then_some(address)
+}
+
 /// Works out the key for one phone, and what it needs to do the same.
 fn agree(wanted: &Pairing) -> Option<(Paired, String)> {
-    let address = wanted
-        .callback_url
-        .strip_prefix(SERVICE)?
-        .strip_prefix(NOTIFY)?;
-    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
-    if !(1..=LONGEST_ADDRESS).contains(&address.len()) || !address.bytes().all(is_plain) {
-        return None;
-    }
+    let address = address_in(&wanted.callback_url)?;
     let id: Uuid = wanted.r#ref.parse().ok()?;
     if id.to_string() != wanted.r#ref {
         return None;

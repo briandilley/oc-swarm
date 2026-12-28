@@ -32,10 +32,12 @@ pub enum Answer {
 pub enum Wish {
     /// With what the phone sent, which nobody has looked at yet.
     Pair(Value),
-    /// To hear how this prompt goes on, in the session with this ID in the app.
-    Prompt(String),
-    /// To hear of everything in the session from now on, or not any more.
-    Always(String, bool),
+    /// To hear how this prompt goes on, in the session with this ID in the app. Also has the address
+    /// for notifications that the phone names.
+    Prompt(String, String),
+    /// To hear of everything in the session from now on, or not any more. An address only comes with
+    /// the first.
+    Always(String, bool, Option<String>),
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +275,11 @@ fn is_model(value: &Value) -> bool {
     only_in(&mut value.clone(), &known)
 }
 
+fn address_in(notes: &Value) -> Option<String> {
+    let address = notes["notification"]["callbackURL"].as_str();
+    address.map(str::to_owned)
+}
+
 impl Takes {
     /// Takes out what is about notifications. The app has that in its notes for itself.
     fn wish(self, path: &str, body: &mut Fields) -> Option<Wish> {
@@ -280,14 +287,13 @@ impl Takes {
         match self {
             Self::Prompt => {
                 let notes = body.remove("metadata")?;
-                let address = &notes["notification"]["callbackURL"];
-                address.is_string().then(|| Wish::Prompt(session()))
+                Some(Wish::Prompt(session(), address_in(&notes)?))
             }
             // It always sends all of its notes, so none about this means that it doesn't want any.
             Self::SessionChange => {
                 let notes = body.remove("metadata").filter(Value::is_object)?;
                 let always = notes["notification"]["always"] == true;
-                Some(Wish::Always(session(), always))
+                Some(Wish::Always(session(), always, address_in(&notes)))
             }
             Self::Pairing => body.remove("input").map(Wish::Pair),
             _ => None,
@@ -557,7 +563,14 @@ mod tests {
             json!({ "text": "Hi", "metadata": notes }),
         );
         let left = r#"{"text":"Hi"}"#.to_owned();
-        assert_eq!(asked, (Some(Wish::Prompt(session())), Answer::AsItIs, left));
+        assert_eq!(
+            asked,
+            (
+                Some(Wish::Prompt(session(), address.to_owned())),
+                Answer::AsItIs,
+                left
+            )
+        );
 
         // Together with something else, that goes on.
         let always = json!({ "notification": { "always": true, "callbackURL": address } });
@@ -572,7 +585,7 @@ mod tests {
             ),
         ] {
             let asked = ask(Method::PATCH, SESSION, body);
-            let wish = Some(Wish::Always(session(), on));
+            let wish = Some(Wish::Always(session(), on, on.then(|| address.to_owned())));
             assert_eq!(asked, (wish, answer, left.to_owned()));
         }
 

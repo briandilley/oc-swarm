@@ -199,3 +199,33 @@ async fn whoever_uses_a_phone_last_gets_its_notifications() {
     );
     assert_eq!(saved(&swarm).await, "2");
 }
+
+/// The app may only agree on a new key a day later, and could open what is for Alex until then.
+#[tokio::test]
+async fn the_first_wish_of_someone_else_on_a_phone_ends_what_was_before() {
+    let swarm = Swarm::new().await;
+    let rileys = Phone::added(&swarm.server, &swarm.riley).await;
+    let own = Pair::with(&Phone::added(&swarm.server, &swarm.riley).await).await;
+    for always in [false, true] {
+        let alexs = Phone::added(&swarm.server, &swarm.alex).await;
+        let pair = Pair::with(&alexs).await;
+        // Alex's own wishes change nothing, and neither does one that names another address.
+        pair.prompt(&alexs, "ses_1").await;
+        pair.always(&alexs, "ses_1", true).await;
+        pair.always(&rileys, "ses_1", false).await;
+        Pair::new().prompt(&rileys, "ses_1").await;
+        assert_eq!(saved(&swarm).await, "2");
+        if always {
+            pair.always(&rileys, "ses_1", true).await;
+        } else {
+            pair.prompt(&rileys, "ses_1").await;
+        }
+        assert_eq!(saved(&swarm).await, "1", "always: {always}");
+        assert_eq!(alexs.status().await, StatusCode::OK);
+    }
+    // Riley's other phone goes on.
+    let left = "SELECT encode(address, 'hex') FROM phone_notifications";
+    let expected = format!("SELECT encode(sha256('{}'), 'hex')", own.sealed);
+    let expected = swarm.database.text(&expected).await;
+    assert_eq!(swarm.database.text(left).await, expected);
+}

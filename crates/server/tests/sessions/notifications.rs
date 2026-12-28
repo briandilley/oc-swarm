@@ -257,9 +257,19 @@ async fn nothing_is_tried_again_once_it_is_of_no_use() {
     service.stays_quiet(12).await;
 }
 
-/// Alex's could only be opened with the key that the app had before.
 #[tokio::test]
 async fn someone_who_used_a_phone_before_is_not_heard_there() {
+    // With a new key, the app can't open what is for them.
+    not_heard_after(async |old, phone| drop(old.taken_over(phone).await)).await;
+}
+
+/// The app still has the old key then, and would show the titles of someone else's sessions.
+#[tokio::test]
+async fn a_prompt_of_someone_else_is_enough_for_that() {
+    not_heard_after(async |old, phone| old.prompt(phone, "ses_2").await).await;
+}
+
+async fn not_heard_after(taken_over: impl AsyncFn(&Pair, &Phone)) {
     let all = Notified::new().await;
     let (place, service) = (&all.place, &all.service);
     let riley = &place.home.riley;
@@ -273,7 +283,7 @@ async fn someone_who_used_a_phone_before_is_not_heard_there() {
 
     // This one is still being tried when Alex takes the phone.
     let phone = Phone::added(&place.home.server, &place.home.alex).await;
-    old.taken_over(&phone).await;
+    taken_over(&old, &phone).await;
     service.heard();
     service.say(Says::Status(202));
     service.stays_quiet(12).await;
