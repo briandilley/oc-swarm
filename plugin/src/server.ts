@@ -57,6 +57,7 @@ const PAUSE = 16
 /** Where this device is signed in, and as whom. */
 export type Access = Server & {
   token: string
+  socket?: string
   /** Ends when there is reason to ask for something again instead of waiting for it. */
   renewed?: AbortSignal
 }
@@ -501,7 +502,7 @@ export async function entries(access: Access, id: string, after: number, signal:
 
 const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
-type To = Server & { token?: string; renewed?: AbortSignal | undefined }
+type To = Server & { token?: string; socket?: string; renewed?: AbortSignal | undefined }
 type Options = {
   body?: object
   file?: Uint8Array<ArrayBuffer>
@@ -561,7 +562,7 @@ const versionOf = ({ headers }: Response) => Number(headers.get(VERSION_HEADER) 
 
 async function send(to: To, method: string, path: string, options: Options): Promise<Response> {
   const { body, file, signal, endless } = options
-  const { token, renewed } = to
+  const { token, socket, renewed } = to
   const { server, fingerprint } = whereIs(to)
   const headers: Record<string, string> = { ...options.headers, [VERSION_HEADER]: String(VERSION) }
   if (token) headers.authorization = `Bearer ${token}`
@@ -581,7 +582,10 @@ async function send(to: To, method: string, path: string, options: Options): Pro
     // Bun gives up after some minutes otherwise.
     ...(endless && { timeout: false }),
   }
-  const response = await fetchFrom({ server, fingerprint }, `/api/device${path}`, init).catch(async (error) => {
+  const place = `/api/device${path}`
+  // Only Bun's `fetch` knows sockets.
+  const asked = socket ? fetch(server + place, { ...init, unix: socket } as RequestInit) : fetchFrom({ server, fingerprint }, place, init)
+  const response = await asked.catch(async (error) => {
     if (error instanceof Impostor) throw new Problem(`${server} ${IMPOSTOR}`)
     if (error instanceof CannotCheck) throw new Problem(`${server} ${CANNOT_CHECK}`)
     if (!fingerprint && server.startsWith("https:") && isUntrusted(error)) {

@@ -13,6 +13,8 @@ import { isFingerprint, parseAddress } from "./server.ts"
 export type Account = Server & {
   username: string
   token: string
+  /** Where the server is instead, on this computer. */
+  socket?: string
   /** The server's version when the person approved this device. Missing from before 7. */
   version?: number | undefined
 }
@@ -20,8 +22,16 @@ export type Account = Server & {
 export const folder = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "oc-swarm")
 const file = join(folder, "device.json")
 
+/**
+ * In the container for phones, nobody signs in. The server knows whose OpenCode this is from the socket, which only
+ * that person's Linux user can open. So there is no token that something here could give away.
+ */
+const socket = process.env.SWARM_PHONES_SOCKET
+export const forPhones: Account | undefined = socket ? { server: "http://swarm", socket, username: "", token: "" } : undefined
+
 /** Reads it every time, because another OpenCode may have signed in or out. */
 export async function load(): Promise<Account | undefined> {
+  if (forPhones) return forPhones
   try {
     const opened = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {

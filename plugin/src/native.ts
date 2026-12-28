@@ -202,7 +202,7 @@ async function each(...steps: (() => Promise<unknown>)[]) {
 }
 
 /** Has no agent answer in this folder, neither a remote one nor one of this computer. */
-const shut = ({ session, permission }: Context) =>
+export const shut = ({ session, permission }: Context) =>
   each(
     ...(["context", "compaction", "generate"] as const).map(
       (kind) => () =>

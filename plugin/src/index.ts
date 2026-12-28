@@ -4,10 +4,11 @@
 
 import { Plugin } from "@opencode/plugin"
 
-import { load } from "./account.ts"
+import { forPhones, load } from "./account.ts"
 import { placeIn } from "./line.ts"
 import { register as registerNative } from "./native.ts"
 import { State } from "./native-session.ts"
+import { register as registerForPhones } from "./phones.ts"
 import { goBack } from "./reading.ts"
 import { register as registerShared } from "./shared-models.ts"
 import { Tools } from "./tools.ts"
@@ -20,6 +21,10 @@ export default Plugin.define({
   id: "oc-swarm",
   async setup(context) {
     const over = new AbortController()
+    if (forPhones) {
+      await registerForPhones(context, over.signal)
+      return () => over.abort()
+    }
     // First, and it never fails. If anything here did, OpenCode would drop all of the plugin's hooks,
     // also those that keep what remote agents wrote away from local ones.
     const { problem, offer, refresh, choose, drop, follow } = await registerNative(context, over.signal)
