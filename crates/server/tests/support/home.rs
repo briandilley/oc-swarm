@@ -35,6 +35,10 @@ pub fn only(limits: Value) -> Value {
         .collect()
 }
 
+/// Seconds. A worker gives its check of Docker's network 60 of them, and it needs many while Docker
+/// has a lot to do.
+pub const NETWORK_CHECK: u64 = 90;
+
 /// Alex's host with a machine that Riley may use.
 pub struct Home {
     pub database: TestDatabase,
@@ -159,7 +163,7 @@ impl Home {
             let backend = backends.find(|one| one["name"] == name).unwrap();
             backend["networks"] == json!(["proxy", "normal"])
         };
-        self.alex.wait_for(&self.host, can).await;
+        self.alex.wait_within(NETWORK_CHECK, &self.host, can).await;
         let change = json!({ "network": { "network": "normal" } });
         done(self.alex.patch(&self.settings, change).await).await;
     }

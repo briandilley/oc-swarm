@@ -15,7 +15,7 @@ use support::{
     backend::{on_qemu, sandboxes},
     browser::{Browser, add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
-    home::{BEFORE_NETWORKS, Home, docker, id, only, shares},
+    home::{BEFORE_NETWORKS, Home, NETWORK_CHECK, docker, id, only, shares},
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
 use swarm_protocol::v1::{
@@ -371,7 +371,7 @@ async fn home_with_the_normal_network() -> Home {
 /// Every worker checks it anew.
 async fn wait_until_checked(home: &Home) {
     let can = |host: &Value| backend(host)["networks"] == json!(["proxy", "normal"]);
-    home.alex.wait_for(&home.host, can).await;
+    home.alex.wait_within(NETWORK_CHECK, &home.host, can).await;
 }
 
 async fn choose_network(home: &Home, network: &str) {

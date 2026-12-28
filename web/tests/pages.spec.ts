@@ -429,7 +429,8 @@ test("Alex opens a machine's network and closes it again", async () => {
   await press(riley, "Stop Network")
   await press(riley, "Start Network")
   await expect(riley.getByRole("cell", { name: "Normal network" })).toBeVisible({ timeout: 30_000 })
-  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 15_000 })
+  // The host first checks its network, for which it takes up to a minute.
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 90_000 })
 
   await press(alex, "Change network")
   await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
