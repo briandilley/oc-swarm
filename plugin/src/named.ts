@@ -4,6 +4,7 @@
 import { nameOf, reach } from "./remote.ts"
 import { webAddress } from "./repository.ts"
 import { type Choice, models, Problem, type Session } from "./server.ts"
+import { isSharedId } from "./speaks.ts"
 import { inLine } from "./text.ts"
 
 const MOST_LISTED = 30
@@ -23,8 +24,14 @@ export function named<T>(all: T[], name: string, nameOfOne: (one: T) => string, 
 /** The model with this name, or the one that was used last with an AI connection. */
 export async function modelFor(connection: Choice, name: string, known: Session[]) {
   const model = name || known.find(({ aiConnectionId }) => aiConnectionId === connection.id)?.model
-  if (model) return model
-  const names = (await reach((access) => models(access, connection.id))).map(({ id }) => id)
+  // People know shared models by their names, but the server wants the ID. They only work on some machines.
+  if (model && (!name || !connection.machines || isSharedId(name))) return model
+  const all = await reach((access) => models(access, connection.id))
+  const names = all.map(({ id, name }) => (isSharedId(id) ? name : id))
+  const at = names.findIndex((one) => one.toLowerCase() === name.toLowerCase())
+  if (name && at >= 0) return all[at]!.id
+  // Not all models of other connections are in their list.
+  if (name && !all.some(({ id }) => isSharedId(id))) return name
   throw new Problem(`Name a model. This AI connection has: ${names.slice(0, MOST_LISTED).map(inLine).join(", ") || "none that it lists"}.`)
 }
 
