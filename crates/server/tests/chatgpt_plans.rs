@@ -777,7 +777,10 @@ async fn a_login_survives_a_worker_that_ends_while_it_is_renewed() {
     let ended = timeout(Duration::from_secs(40), place.home.worker.wait()).await;
     assert!(ended.expect("it didn't end").unwrap().success());
 
-    place.openai.ask("set", json!({ "trouble": {} })).await;
+    // The next prompt needs another renewal, which only works with what the daemon saved.
+    let refusals = json!([[401, "token_expired"]]);
+    let settings = json!({ "trouble": {}, "refusals": refusals });
+    place.openai.ask("set", settings).await;
     (place.home.worker, place.home.worker_files.log) = place.home.worker_files.run_logged();
     let riley = &place.home.riley;
     place.stopped(riley, &session).await;
@@ -785,6 +788,7 @@ async fn a_login_survives_a_worker_that_ends_while_it_is_renewed() {
     place
         .hears(riley, &session, "riley heard: Are you there?")
         .await;
+    assert_eq!(renewals().await, 2);
     assert_eq!(place.openai.seen().await["open"], json!(["riley"]));
 }
 
