@@ -301,11 +301,14 @@ pub async fn sign_in_to_claude(
 }
 
 fn sign_in(start: StartClaudeSignIn) -> Option<StartTerminal> {
-    let mut command = match start.own_folder {
+    // With threads for V8, Node 24 can hang forever when it ends (nodejs/node#64274). The page
+    // would then never hear how signing in ended.
+    let mut command = vec!["node", "--single-threaded", PLACE];
+    match start.own_folder {
         // The daemon's program checks the ID, because that becomes the name of a folder.
-        true => vec!["node", PLACE, "claude-plan", &start.id],
-        false => vec!["node", PLACE, "claude"],
-    };
+        true => command.extend(["claude-plan", &start.id]),
+        false => command.push("claude"),
+    }
     command.extend(["auth", "login"]);
     match start.account() {
         ClaudeAccount::Plan => {}

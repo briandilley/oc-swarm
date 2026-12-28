@@ -46,7 +46,7 @@ import { execFile, spawn } from "node:child_process"
 import { existsSync, statSync } from "node:fs"
 import http from "node:http"
 if (process.argv[2]?.startsWith("claude")) {
-  console.log(`${process.argv.slice(2).join(" ")}, a terminal: ${process.stdin.isTTY}`)
+  console.log(`${[...process.execArgv, ...process.argv.slice(2)].join(" ")}, a terminal: ${process.stdin.isTTY}`)
   process.stdin.resume()
   await new Promise(() => {})
 }
@@ -530,14 +530,17 @@ async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
         sign_in(&keeper, &agent.id, Asked::Show(show)).await
     };
     for (account, expected) in [
-        (ClaudeAccount::Plan, "claude auth login, a terminal: true"),
+        (
+            ClaudeAccount::Plan,
+            "--single-threaded claude auth login, a terminal: true",
+        ),
         (
             ClaudeAccount::Sso,
-            "claude auth login --sso, a terminal: true",
+            "--single-threaded claude auth login --sso, a terminal: true",
         ),
         (
             ClaudeAccount::Console,
-            "claude auth login --console, a terminal: true",
+            "--single-threaded claude auth login --console, a terminal: true",
         ),
     ] {
         let mut stream = sign_in(&keeper, &agent.id, start(account)).await;
@@ -569,7 +572,7 @@ async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
         ..Default::default()
     };
     let mut further = sign_in(&keeper, &agent.id, Asked::Show(further)).await;
-    let expected = format!("claude-plan {id} auth login, a terminal: true");
+    let expected = format!("--single-threaded claude-plan {id} auth login, a terminal: true");
     let shown = shows(&mut further, "\r\n").await;
     assert!(shown.starts_with(&expected), "{shown}");
     let broken_out = "ls /tmp/broken-out 2>/dev/null | wc -l";
