@@ -200,6 +200,7 @@ async fn answer_as_model(mut stream: Stream, sandbox: &str) {
     let mut request = [0; 1024];
     let length = stream.read(&mut request).await.unwrap();
     if request[..length].starts_with(b"GET /slow ") {
+        stream.write_all(b"has a place").await.unwrap();
         while stream
             .read(&mut request)
             .await
@@ -291,13 +292,15 @@ async fn logins_never_wait_for_models() {
     let home = Home::new().await;
     home.want(None);
     home.give("ghu_first");
-    // Keeps its side open, as programs do. Each has a file of its own for what it hears.
+    // Keeps its side open, as programs do. Each has a file of its own for what it hears. The quick
+    // one only comes after that, or it could take one of their places.
     let ask = "ask() { (printf \"GET /$1 HTTP/1.1\\r\\n\\r\\n\"; sleep $2) | nc 127.0.0.1 3129; }";
     let all = SANDBOX_MODEL_REQUESTS;
     let script = format!(
         "{ask}
         for one in $(seq {all}); do ask slow 60 > /tmp/said-$one 2>&1 & done
-        for try in $(seq 100); do
+        until [ $(grep -l 'has a place' /tmp/said-* | wc -l) = {all} ]; do sleep 0.1; done
+        for try in $(seq 15); do
             ask quick 1 > /tmp/last
             grep -q 'at once' /tmp/last && break
         done
@@ -315,7 +318,7 @@ async fn logins_never_wait_for_models() {
     // Their places are free again once they leave.
     let script = format!(
         "{ask}
-        for try in $(seq 100); do
+        for try in $(seq 15); do
             ask quick 1 > /tmp/last
             grep -q 'a model' /tmp/last && break
         done
