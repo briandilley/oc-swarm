@@ -192,6 +192,17 @@ type Shown = {
   content?: { type: string; text?: string; name?: string; state?: { status: string; content?: { text: string }[] } }[]
 }
 
+/** Waits until OpenCode's terminal started our plugin, which can be a moment after it shows the prompt. What someone pastes
+ * before that is only text. */
+const pluginStarted = (terminal: Terminal) =>
+  until("the plugin in the terminal", async () => {
+    await terminal.type("/swarm-details")
+    await sleep(500)
+    const isThere = terminal.line().includes("Its state, repository")
+    await terminal.type("\x15")
+    return isThere
+  })
+
 /** Has the remote stand-in stop in the middle of its reply, and returns how to let it go on. */
 async function half() {
   const finish = await until("half a reply", async () => swarm.finishReply !== nothing && swarm.finishReply)
@@ -2333,6 +2344,7 @@ test("a prompt that waited while the laptop was closed doesn't go much later, an
   await writeFile(join(laptop.home, "project", "late.txt"), "late")
   const terminal = await laptop.opencode("project", "--session", withFile.id)
   await terminal.shows(/Linux Containers · test-model/i)
+  await pluginStarted(terminal)
   await terminal.paste(join(laptop.home, "project", "late.txt"))
   await terminal.shows(/\[File \d+: late\.txt\]/)
   await terminal.type("With a file")

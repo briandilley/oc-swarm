@@ -2496,22 +2496,22 @@ test("OpenCode says that a sandbox is still starting", { skip: !onQemu && "conta
     model: "test-model",
     text: "$ echo slow-start\nThere at last",
   })
+  // Its agent would only give it a title once it runs.
+  swarm.database(`UPDATE sessions SET title = 'Slow to start' WHERE id = '${id}'`)
   const goOn = await held
   try {
-    await terminal.shows(/● Starting · Linux containers/)
-    await terminal.enter()
+    await openSession(terminal, "Slow to start")
     await terminal.shows(/\$ echo slow-start .*Getting the agent and its sandbox ready…/)
     // Longer than anything else here needs, and it still says so.
     await sleep(15_000)
     assert.equal((await alex("GET", `/sessions/${id}`)).state, "starting")
-    await terminal.shows(/● Starting · Remote on Linux containers .*Getting the agent and its sandbox ready…/)
+    await terminal.shows("Getting the agent and its sandbox ready…")
     await terminal.capture("starting")
   } finally {
     goOn()
   }
-  await terminal.shows(/The agent wants to run this .*echo slow-start/, 60_000)
-  await terminal.control("y")
-  await decide(terminal, "a")
+  await terminal.shows(/The agent wants to run this\. .*echo slow-start .*Allow once/, 60_000)
+  await terminal.answer("\r")
   await terminal.shows("There at last")
   await terminal.close()
 })
