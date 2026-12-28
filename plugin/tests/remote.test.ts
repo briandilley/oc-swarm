@@ -2286,6 +2286,40 @@ test("a session says when its machine is offline while the agent works, and then
   await terminal.close()
 })
 
+test("a lost connection starts one remote agent or none", async () => {
+  const all = async () => (await sessions()).length
+  const before = await all()
+  // It arrives, and only the answer is lost.
+  const session = await onMachine()
+  const starts = cable.hold("POST /api/device/sessions ")
+  await session.send("Do it once")
+  const letGo = await starts
+  cable.loseAnswers()
+  letGo()
+  await until("the session", async () => (await all()) === before + 1)
+  await sleep(1_000)
+  cable.change()
+  await session.ends("Agent: Do it once")
+  assert.equal(await all(), before + 1)
+  assert.equal(promptsIn(await session.remote()), 1)
+
+  // It never arrives, and nothing starts one later.
+  const other = await onMachine()
+  const leaves = cable.hold("POST /api/device/sessions ")
+  await other.send("Not started")
+  await leaves
+  await cable.unplug()
+  await cable.plugIn()
+  await other.ends(/^Problem: /)
+  await sleep(3_000)
+  assert.equal(await all(), before + 1)
+  // Only Alex does.
+  await other.send("Now")
+  await other.ends(/^Agent: .*Now$/)
+  assert.equal(await all(), before + 2)
+  assert.deepEqual(readBy(await other.remote()), ["Now"])
+})
+
 test("another model goes on with a session, from here and from another device", async () => {
   const session = await onMachine()
   await session.send("One")
