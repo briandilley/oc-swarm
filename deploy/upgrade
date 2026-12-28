@@ -33,6 +33,10 @@ if [ "$has" -ge 4194304 ]; then
 fi
 
 with_new compose build server || fail "The new version can't be built. Nothing was changed, and the server still runs."
+# Only the new version may know what is wrong with this name.
+if [ -n "$(setting SWARM_PREVIEW_NAME)" ]; then
+  with_new ./start --check || fail "Nothing was changed, and the server still runs."
+fi
 # With the new version, because the first ones didn't know about backups.
 with_new ./backup "$folder" || fail "Without a backup there is no upgrade. Nothing was changed, and the server still runs."
 echo

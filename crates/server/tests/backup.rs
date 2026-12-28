@@ -184,6 +184,69 @@ async fn an_upgrade_opens_the_ports_for_previews_or_changes_nothing() {
     has_everything(&home, &alex, "the upgrade").await;
 }
 
+/// The real server decides, and the version from before knows nothing about names.
+#[tokio::test]
+async fn an_upgrade_brings_previews_to_a_name_or_changes_nothing() {
+    let home = Installation::new().await;
+    let old = home.path("before-names");
+    let server = env!("CARGO_BIN_EXE_swarm-server");
+    let program = format!(
+        "#!/bin/sh\n[ \"${{1-}}\" != check-settings ] || {{\n\
+         echo \"error: unrecognized subcommand 'check-settings'\" >&2; exit 2; }}\n\
+         [ -z \"${{SWARM_PREVIEW_NAME-}}${{SWARM_PREVIEW_PORTS-}}\" ] || exit 1\nexec {server} \"$@\"\n"
+    );
+    fs::write(&old, program).unwrap();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+    home.use_version(old.to_str().unwrap());
+    let set = |name: &str| {
+        let settings = format!("SWARM_URL=https://swarm.example.com\nSWARM_PREVIEW_NAME={name}\n");
+        home.write("deploy/.env", &settings);
+    };
+    set("previews.example.com");
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    assert!(started.text.contains("doesn't know SWARM_PREVIEW_NAME yet"));
+    let (runs, process) = (home.runs(), home.read("stand-in/process"));
+
+    let refused = home.run("upgrade", &["backups"]).await;
+    assert!(!refused.worked);
+    for words in [
+        "same site, example.com",
+        "Nothing was changed, and the server still runs",
+    ] {
+        assert!(refused.text.contains(words), "{}", refused.text);
+    }
+    assert_eq!(home.read("stand-in/process"), process);
+    assert!(home.backups().is_empty());
+
+    // The name is fine now, but the upgrade isn't. The version from before still starts.
+    set("previews.example.net");
+    home.next_version("exit 1");
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(
+        !failed.worked && failed.text.contains("version from before runs again"),
+        "{}",
+        failed.text
+    );
+    assert_eq!(home.runs(), runs);
+
+    home.next_version("");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert!(!upgraded.text.contains("doesn't know"), "{}", upgraded.text);
+    let asked = reqwest::Client::new().get(&home.url);
+    let asked = asked.header("host", "previews.example.net:28080");
+    let answer = asked.send().await.unwrap().text().await.unwrap();
+    assert!(answer.contains("preview is closed"), "{answer}");
+
+    // A typing mistake later doesn't stop it either.
+    let process = home.read("stand-in/process");
+    set("swarm.example.com");
+    let refused = home.run("start", &[]).await;
+    assert!(!refused.worked && refused.text.contains("under another domain"));
+    assert_eq!(home.read("stand-in/process"), process);
+}
+
 #[tokio::test]
 async fn a_restore_opens_the_ports_for_previews_or_says_which_is_taken() {
     let (home, backup) = backed_up().await;

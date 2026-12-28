@@ -27,7 +27,7 @@ impl Computer {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
         fs::create_dir_all(computer.path("deploy")).unwrap();
         fs::create_dir_all(computer.path("bin")).unwrap();
-        for name in ["start", "common.sh"] {
+        for name in ["start", "common.sh", "upgrade"] {
             fs::copy(from.join(name), computer.path("deploy").join(name)).unwrap();
         }
         let usual = addresses.first().map(|(_, address)| {
@@ -74,9 +74,21 @@ impl Computer {
     }
 
     fn start(&self, settings: &[(&str, &str)]) -> Started {
+        self.run("start", &[], settings)
+    }
+
+    /// What Docker was asked for since the last time.
+    fn asked(&self) -> Vec<String> {
+        let asked = fs::read_to_string(self.path("compose")).unwrap();
+        fs::remove_file(self.path("compose")).unwrap();
+        asked.lines().map(str::to_owned).collect()
+    }
+
+    fn run(&self, script: &str, arguments: &[&str], settings: &[(&str, &str)]) -> Started {
         let bin = self.path("bin");
         let output = Command::new("sh")
-            .arg(self.path("deploy/start"))
+            .arg(self.path("deploy").join(script))
+            .args(arguments)
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .envs(settings.iter().copied())
@@ -214,7 +226,7 @@ fn an_own_address_or_certificate_stays_as_it_is() {
     proxied.has("SWARM_PUBLISH", "127.0.0.1");
     proxied.has("SWARM_URL", "https://swarm.example");
     assert!(!proxied.settings.contains("CERTIFICATE_NAMES"));
-    // Previews need an address of their own there, which nobody can choose yet.
+    // Previews need another name there.
     assert!(!proxied.settings.contains("PREVIEW"));
     // That would be plain HTTP.
     let open = home.start(&[url, ("SWARM_OPEN_TO", "network")]);
@@ -235,4 +247,131 @@ fn an_own_address_or_certificate_stays_as_it_is() {
     assert_eq!(fs::read_to_string(copy).unwrap(), "key");
     assert!(!home.start(&[certificate, key]).worked);
     assert!(!home.start(&[url, certificate]).worked);
+}
+
+const NAME: (&str, &str) = ("SWARM_PREVIEW_NAME", "swarm-previews.example");
+const URL: (&str, &str) = ("SWARM_URL", "https://swarm.example");
+
+#[test]
+fn previews_can_have_a_name_of_their_own() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let ports = "28080,28081,28082,28083,28084,28085,28086,28087";
+    let proxied = home.start(&[URL, NAME]);
+    proxied.has("SWARM_PREVIEW_NAME", "swarm-previews.example");
+    proxied.has("SWARM_PREVIEW_PORTS", ports);
+    proxied.has("SWARM_PUBLISH", "127.0.0.1");
+    // The proxy has the ports, so nothing else may open them, or ask whether they are free.
+    assert!(!proxied.settings.contains("SWARM_PREVIEW_RANGE"));
+    let asked = home.asked();
+    assert!(
+        !asked
+            .iter()
+            .any(|one| one.contains("previews.yaml") || one.starts_with("run"))
+    );
+    let files = "compose -p oc-swarm -f compose.yaml -f preview-name.yaml";
+    let check = format!("{files} run --rm -T --no-deps server check-settings");
+    let check = asked.iter().position(|one| *one == check).unwrap();
+    let up = asked
+        .iter()
+        .position(|one| *one == format!("{files} up -d"));
+    assert!(check < up.unwrap());
+    let moved = home.start(&[URL, NAME, ("SWARM_PREVIEW_PORT", "30000")]);
+    assert!(moved.settings.contains("SWARM_PREVIEW_PORTS=30000,30001,"));
+
+    // With a certificate of its own, the server has the ports itself.
+    fs::write(home.path("mine.pem"), "both").unwrap();
+    let mine = home.path("mine.pem");
+    let mine = mine.to_str().unwrap();
+    home.asked();
+    let own = home.start(&[URL, NAME, ("SWARM_TLS_CERT", mine), ("SWARM_TLS_KEY", mine)]);
+    own.has("SWARM_PREVIEW_RANGE", "28080-28087");
+    own.has("SWARM_PREVIEW_PORTS", ports);
+    let files = "-f compose.yaml -f own-certificate.yaml -f previews.yaml -f preview-name.yaml";
+    let up = format!("compose -p oc-swarm {files} up -d");
+    assert!(home.asked().contains(&up));
+
+    let alone = home.start(&[NAME]);
+    assert!(!alone.worked && alone.text.contains("together with SWARM_URL"));
+}
+
+#[test]
+fn a_wrong_name_stops_nothing() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let docker = |answer: &str| {
+        let script = format!(
+            r#"echo "$*" >> ../compose; env | grep ^SWARM_ | sort > ../settings
+            case $* in *check-settings) {answer} ;; esac"#
+        );
+        home.program("docker", &script);
+    };
+    docker("echo ' Container started' >&2; echo 'Error: Both are one site' >&2; exit 1");
+    let refused = home.start(&[URL, NAME]);
+    assert!(!refused.worked);
+    assert_eq!(refused.text, "Both are one site.\n");
+    let does_more = |one: &String| {
+        [" up ", " stop", " restart"]
+            .iter()
+            .any(|word| one.contains(word))
+    };
+    assert!(!home.asked().iter().any(does_more));
+
+    // A version from before would end at its start if it got a name.
+    docker(r#"echo "error: unrecognized subcommand 'check-settings'" >&2; exit 2"#);
+    let old = home.start(&[URL, NAME]);
+    assert!(
+        old.worked && old.text.contains("./deploy/upgrade"),
+        "{}",
+        old.text
+    );
+    assert!(!old.settings.contains("PREVIEW"), "{}", old.settings);
+    let up = "compose -p oc-swarm -f compose.yaml up -d";
+    assert!(home.asked().iter().any(|one| one == up));
+}
+
+/// Whoever doesn't set a name gets exactly what they had, however the server is reached.
+#[test]
+fn an_upgrade_without_a_name_changes_nothing_about_previews() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    // A database of 1 MB, on a disk with room.
+    home.program(
+        "docker",
+        r#"echo "$*" >> ../compose
+        case $* in
+          *' up -d') env | grep ^SWARM_ | sort > ../settings ;;
+          *pg_database_size*) echo 1024 ;;
+          *'df -Pk'*) printf 'Filesystem\n/dev/x 9 9 9999999 9%% /\n' ;;
+          *'SELECT count'*) echo 0 ;;
+          inspect*) echo /run/database ;;
+        esac"#,
+    );
+    fs::write(home.path("deploy/backup"), "#!/bin/sh\n").unwrap();
+    let executable = fs::Permissions::from_mode(0o755);
+    for script in ["backup", "start"] {
+        fs::set_permissions(home.path("deploy").join(script), executable.clone()).unwrap();
+    }
+    fs::write(home.path("mine.pem"), "mine").unwrap();
+    let mine = home.path("mine.pem");
+    let mine = mine.to_str().unwrap();
+    for (settings, files) in [
+        (&[][..], "-f compose.yaml -f previews.yaml"),
+        (&[URL], "-f compose.yaml"),
+        (
+            &[URL, ("SWARM_TLS_CERT", mine), ("SWARM_TLS_KEY", mine)],
+            "-f compose.yaml -f own-certificate.yaml",
+        ),
+    ] {
+        let before = home.start(settings);
+        assert!(before.worked, "{}", before.text);
+        let up = format!("compose -p oc-swarm {files} up -d");
+        assert!(home.asked().contains(&up));
+        let upgraded = home.run("upgrade", &["/backups"], settings);
+        assert!(upgraded.worked, "{}", upgraded.text);
+        assert_eq!(upgraded.settings, before.settings);
+        assert!(!upgraded.settings.contains("SWARM_PREVIEW_NAME"));
+        let asked = home.asked();
+        assert!(asked.contains(&up));
+        let has_name =
+            |one: &String| one.contains("check-settings") || one.contains("preview-name");
+        assert!(!asked.iter().any(has_name), "{asked:#?}");
+    }
 }

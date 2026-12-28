@@ -1,5 +1,5 @@
-# Added by ./start if the server makes its own certificate. Each port shows one program that runs
-# in a sandbox. Browsers have to find them under the numbers that the server knows.
+# Added by ./start, unless a proxy has these ports or previews have no address. Each port shows one
+# program that runs in a sandbox. Browsers have to find them under the numbers that the server knows.
 services:
   server:
     environment:

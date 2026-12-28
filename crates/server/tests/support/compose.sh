@@ -21,8 +21,9 @@ program() {
   if [ -n "$previews" ]; then
     SWARM_PREVIEW_PORTS=$(echo "$SWARM_PREVIEW_PORTS" | sed 's/[0-9][0-9]*/0/g')
   else
-    unset SWARM_PREVIEW_PORTS
+    [ -n "$name" ] || unset SWARM_PREVIEW_PORTS
   fi
+  [ -n "$name" ] || unset SWARM_PREVIEW_NAME
   exec env SWARM_LISTEN="127.0.0.1:${SWARM_PORT:-8080}" SWARM_URL="${SWARM_URL:-http://localhost:8080}" \
     DATABASE_URL="$(echo "$url" | sed "s|@[^/]*/|@$database/|")" \
     DATABASE_PASSWORD_FILE=secrets/database-password \
@@ -31,6 +32,7 @@ program() {
 }
 url=postgres://swarm@socket/swarm
 previews=
+name=
 
 # Like Docker, if this computer's ports aren't all free. $STAND_IN/taken has one of another program.
 taken() {
@@ -67,6 +69,7 @@ esac
 shift
 while :; do
   [ "$1 $2" != "-f previews.yaml" ] || previews=yes
+  [ "$1 $2" != "-f preview-name.yaml" ] || name=yes
   case $1 in -p | -f) shift 2 ;; *) break ;; esac
 done
 command=$1
@@ -116,6 +119,6 @@ case $command in
     echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;
   stop) stop ;;
-  restart) stop; "$0" compose ${previews:+-f previews.yaml} up -d ;;
+  restart) stop; "$0" compose ${previews:+-f previews.yaml} ${name:+-f preview-name.yaml} up -d ;;
   logs) cat "$STAND_IN/log" ;;
 esac

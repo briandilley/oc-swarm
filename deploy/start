@@ -63,6 +63,7 @@ url=$(setting SWARM_URL)
 open_to=$(setting SWARM_OPEN_TO)
 certificate=$(setting SWARM_TLS_CERT)
 key=$(setting SWARM_TLS_KEY)
+preview_name=$(setting SWARM_PREVIEW_NAME)
 note=
 
 case $open_to in
@@ -84,6 +85,26 @@ if [ -z "$open_to" ] && [ -z "$all" ]; then
   note="This computer isn't in a network. Start again once it is, to open the server to others."
 fi
 
+# Eight more ports, which show programs that run in sandboxes.
+choose_preview_ports() {
+  first=$(setting SWARM_PREVIEW_PORT)
+  first=${first:-28080}
+  case $first in
+    *[!0-9]* | ??????*) fail "Set SWARM_PREVIEW_PORT to a number up to 65528." ;;
+  esac
+  last=$((first + 7))
+  [ "$first" -ge 1024 ] && [ "$last" -le 65535 ] ||
+    fail "Set SWARM_PREVIEW_PORT to a number from 1024 to 65528."
+  if [ "$port" -ge "$first" ] && [ "$port" -le "$last" ]; then
+    fail "Port $port is among the eight for previews. Set SWARM_PREVIEW_PORT or SWARM_PORT to another."
+  fi
+  SWARM_PREVIEW_PORTS=$(seq -s , "$first" "$last" | sed 's/,$//')
+  SWARM_PREVIEW_RANGE=$first-$last
+  export SWARM_PREVIEW_PORTS SWARM_PREVIEW_RANGE
+}
+
+[ -z "$preview_name" ] || [ -n "$url" ] ||
+  fail "SWARM_PREVIEW_NAME only works together with SWARM_URL. Without a domain, previews need no name."
 if [ -n "$certificate$key" ]; then
   [ -n "$certificate" ] && [ -n "$key" ] || fail "Set both SWARM_TLS_CERT and SWARM_TLS_KEY."
   case $url in
@@ -113,27 +134,42 @@ else
     url=https://$(echo "$all" | head -n 1):$port
   fi
   local=https://127.0.0.1:$port
-
-  # Eight more ports, which show programs that run in sandboxes.
-  first=$(setting SWARM_PREVIEW_PORT)
-  first=${first:-28080}
-  case $first in
-    *[!0-9]* | ??????*) fail "Set SWARM_PREVIEW_PORT to a number up to 65528." ;;
-  esac
-  last=$((first + 7))
-  [ "$first" -ge 1024 ] && [ "$last" -le 65535 ] ||
-    fail "Set SWARM_PREVIEW_PORT to a number from 1024 to 65528."
-  if [ "$port" -ge "$first" ] && [ "$port" -le "$last" ]; then
-    fail "Port $port is among the eight for previews. Set SWARM_PREVIEW_PORT or SWARM_PORT to another."
-  fi
-  SWARM_PREVIEW_PORTS=$(seq -s , "$first" "$last" | sed 's/,$//')
-  SWARM_PREVIEW_RANGE=$first-$last
-  export SWARM_PREVIEW_PORTS SWARM_PREVIEW_RANGE
+  choose_preview_ports
   files="$files -f previews.yaml"
 fi
 SWARM_PUBLISH=127.0.0.1
 [ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0
 export SWARM_PUBLISH SWARM_URL="$url"
+
+# The server knows which names are separate enough. It is asked before anything stops.
+name_previews() {
+  [ -n "$preview_name" ] || return 0
+  without=$files
+  choose_preview_ports
+  if [ -n "$certificate" ]; then
+    files="$files -f previews.yaml"
+  else
+    # The proxy has these ports.
+    unset SWARM_PREVIEW_RANGE
+  fi
+  files="$files -f preview-name.yaml"
+  export SWARM_PREVIEW_NAME="$preview_name"
+  docker image inspect "$image" >/dev/null 2>&1 || compose build server || fail "The server can't be built."
+  problem=$(ask_server server check-settings 2>&1) && return 0
+  case $problem in
+    *"unrecognized subcommand"* | *"unexpected argument"*) ;;
+    *)
+      reason=$(echo "$problem" | sed -n 's/^Error: //p')
+      fail "${reason:-$problem}."
+      ;;
+  esac
+  # Before an upgrade, or after one that failed. That version wouldn't start with a name.
+  files=$without
+  unset SWARM_PREVIEW_NAME SWARM_PREVIEW_PORTS SWARM_PREVIEW_RANGE
+  note="This version of the server doesn't know SWARM_PREVIEW_NAME yet, so it shows no previews.
+Run ./deploy/upgrade for a newer one."
+}
+name_previews
 
 # Docker only notices that a port is taken after it has stopped the server that runs now. So this
 # first has it open those that the server doesn't have yet, for a container that does nothing.

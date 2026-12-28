@@ -35,6 +35,10 @@ pub enum Task {
     /// Print a link for someone who can't sign in any more, such as the only administrator. It
     /// works once, for one hour, and replaces everything that they sign in with
     SignInLink { username: String },
+    /// Say what is wrong with the name for previews, if anything. `deploy/start` runs this before
+    /// it stops the server that runs now
+    #[command(hide = true)]
+    CheckSettings,
     /// Describe this installation for a backup. `deploy/backup` runs this by itself
     #[command(hide = true)]
     DescribeBackup,

@@ -1,0 +1,6 @@
+# Added by ./start if previews have a name of their own. Behind a proxy, only that one has their ports.
+services:
+  server:
+    environment:
+      SWARM_PREVIEW_NAME: ${SWARM_PREVIEW_NAME}
+      SWARM_PREVIEW_PORTS: ${SWARM_PREVIEW_PORTS}

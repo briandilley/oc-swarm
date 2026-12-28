@@ -172,7 +172,7 @@ again, and every host has to join again."
   fi
 
   # Settings from the backup may need a correction first, which is easier once they are here.
-  [ -n "$new_settings" ] || ./start --check || fail "The server couldn't start here with the backup."
+  [ -n "$new_settings" ] || with_new ./start --check || fail "The server couldn't start here with the backup."
   echo "Loading the backup."
   # Left by something that a power cut ended.
   sql "DROP DATABASE IF EXISTS swarm_new"

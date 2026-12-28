@@ -303,6 +303,14 @@ async fn run(
                  one hour,\nand ends what {name} uses now.\n\n  {link}\n"
             );
         }
+        Task::CheckSettings => {
+            let second = settings.second()?;
+            if let (Some(second), Some(cert)) = (second, &settings.tls_cert)
+                && let Some(problem) = lacks(cert, &second.name)?
+            {
+                bail!(problem);
+            }
+        }
         Task::DescribeBackup => {
             let certificate_key = settings.certificate_key_file.as_deref();
             println!(
@@ -368,14 +376,18 @@ async fn serve(
     }
 }
 
+/// What is wrong with a certificate from someone else, if previews have this name.
+fn lacks(cert: &Path, name: &str) -> anyhow::Result<Option<String>> {
+    let problem = "Get one for both names, or browsers refuse previews";
+    Ok((!certificate::is_for(cert, name)?)
+        .then(|| format!("The certificate in SWARM_TLS_CERT isn't for {name}. {problem}")))
+}
+
 /// The certificate may need another name `also`.
 async fn tls(cert: PathBuf, key: PathBuf, also: Option<String>) -> anyhow::Result<RustlsConfig> {
     let lacks = move |cert: &Path| match &also {
-        Some(name) if !certificate::is_for(cert, name)? => anyhow::Ok(Some(format!(
-            "the certificate in SWARM_TLS_CERT isn't for {name}. Get one for both names, or browsers \
-             refuse previews"
-        ))),
-        _ => Ok(None),
+        Some(name) => lacks(cert, name),
+        None => Ok(None),
     };
     let config = RustlsConfig::from_pem_file(&cert, &key)
         .await
