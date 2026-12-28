@@ -229,6 +229,10 @@ async fn remove(
     without_name(models.remove_server(&by, id).await?)
 }
 
+/// For a shared model. Its name is unique for everyone, so another person may have it, and whoever
+/// asks may not know that model.
+const NOT_FREE: &str = "This name isn't free. Choose another one.";
+
 /// For changes in which no name can be taken.
 fn without_name(saved: Saved) -> Result<StatusCode, Problem> {
     saved.or_problem("model", "")
@@ -300,7 +304,7 @@ async fn publish(
     match models.publish(&by, server, &new, everyone).await? {
         AddedModel::Done(id) => Ok(Json(Added { id })),
         AddedModel::Missing => Err(Problem::NOT_FOUND),
-        AddedModel::NameTaken => Err(Problem::name_taken("shared model", new.name.as_str())),
+        AddedModel::NameTaken => Err(Problem::mistake(NOT_FREE)),
         AddedModel::Known => Err(Problem::mistake(format!(
             "{} is already in the list of this server's shared models.",
             new.model
@@ -316,7 +320,10 @@ async fn change_model(
 ) -> Result<StatusCode, Problem> {
     let new = entered.check()?;
     let saved = models.change_model(&by, server, id, &new).await?;
-    saved.or_problem("shared model", new.name.as_str())
+    match saved {
+        Saved::NameTaken => Err(Problem::mistake(NOT_FREE)),
+        saved => without_name(saved),
+    }
 }
 
 async fn remove_model(

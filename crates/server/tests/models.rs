@@ -308,7 +308,10 @@ async fn people_only_see_models_that_are_shared_with_them() {
     assert_eq!(alex.json(&tower).await["models"][1]["model"], "llama");
     for (new, reason) in [
         (model("llama", "Again", true), "already in the list"),
-        (model("other", "TALK", true), "already a shared model"),
+        (
+            model("other", "TALK", true),
+            "This name isn't free. Choose another one.",
+        ),
         (model(" ", "Empty", true), "what the server calls"),
     ] {
         let answer = alex.post(&models, new).await;

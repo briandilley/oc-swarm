@@ -141,5 +141,7 @@ sharing a personal key of an AI service.
 - Whoever runs the model server can read all prompts, and so can the swarm's server on their way.
 - Somebody with the right can find out which addresses in the private network answer, from how
   the page explains a failure. They could have the swarm send requests there anyway.
+- Whoever may add models can work out that a shared model's name is in use, also by one they can't
+  see, because programs choose a model by its name and it has to be unique for everyone.
 - `https` needs a certificate that browsers accept. For others, `http` in the private network
   remains.
