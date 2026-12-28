@@ -1,3 +1,5 @@
+import { request as plainRequest } from "node:http"
+import { request } from "node:https"
 import { networkInterfaces } from "node:os"
 
 import { type Browser, type BrowserContext, expect, type Page } from "@playwright/test"
@@ -33,6 +35,8 @@ case $path in
   /clear) say text/html "<!doctype html><title>Cleared</title>" "Clear-Site-Data: \"cookies\"$end
 " ;;
   /seen) say text/plain "$cookies" ;;
+  /events) printf 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: first\n\n'; sleep 60 ;;
+  /upload) say text/plain "$(head -c 5000000 | wc -c)" ;;
   /kept.js) say text/javascript "window.kept = '$(cat /tmp/name)'" "Cache-Control: max-age=31536000, immutable$end
 " ;;
   *) say text/html "<!doctype html><title>Development server</title><h1>It works</h1><script src=/kept.js></script>" \
@@ -41,9 +45,23 @@ case $path in
 esac
 `
 
+/** Asks without a browser, which would never say something wrong about itself. */
+export const ask = (url: string, headers: Record<string, string>, to: { ip: string; port?: string; plain?: boolean }) =>
+  new Promise<{ status?: number; to?: string; text: string }>((done, failed) => {
+    const { hostname, port, host, pathname } = new URL(url)
+    const options = { host: to.ip, port: to.port ?? port, path: pathname, servername: hostname, rejectUnauthorized: false, headers: { host, ...headers } }
+    const asked = (to.plain ? plainRequest : request)(options, async (response) => {
+      let text = ""
+      for await (const part of response) text += part
+      done({ status: response.statusCode, to: response.headers.location, text })
+    })
+    asked.on("error", failed).end()
+  })
+
 /** Riley's browser, with a machine for sandboxes whose programs are hostile. */
 export class Riley {
   private machine = ""
+  private host = ""
 
   private constructor(
     readonly swarm: Swarm,
@@ -63,7 +81,8 @@ export class Riley {
     const { fingerprint } = await riley.send("GET", "/status")
     const { code } = await riley.send("POST", `/hosts/${host}/code`)
     await swarm.joinHost(host, code, `swarm-worker join ${swarm.address} ${fingerprint ? `--fingerprint ${fingerprint}` : `--ca-file ${swarm.certificate}`}`)
-    await expect.poll(async () => (await riley.send("GET", `/hosts/${host}`)).online).toBe(true)
+    riley.host = host
+    await riley.isOnline()
     const machine = (await riley.send("GET", `/hosts/${host}`)).machines[0].id
     riley.machine = machine
     await riley.send("PUT", `/hosts/${host}/machines/${machine}/access/person-${person}`)
@@ -73,6 +92,13 @@ export class Riley {
       network: { network: "proxy" },
     })
     return riley
+  }
+
+  /** Waits until the host is there. */
+  async isOnline() {
+    const online = async () => (await this.send("GET", `/hosts/${this.host}`)).online
+    // While a proxy starts, nobody answers.
+    await expect.poll(() => online().catch(String), { timeout: 30_000 }).toBe(true)
   }
 
   /** Asks from the swarm's page, because only the browser knows where a name leads. */

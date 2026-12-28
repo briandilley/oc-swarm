@@ -157,9 +157,7 @@ async fn main() -> anyhow::Result<()> {
     let second = settings.second()?;
     let also = second.as_ref().map(|second| second.name.clone());
     let has_name = also.is_some();
-    if has_name && settings.tls_cert.is_none() {
-        bail!("SWARM_PREVIEW_NAME needs SWARM_TLS_CERT and SWARM_TLS_KEY");
-    }
+    let behind_proxy = second.as_ref().is_some_and(|second| second.behind_proxy);
     let own = match &settings.certificate_key_file {
         Some(key) if !settings.certificate_names.is_empty() => {
             Some(OwnCertificate::open(key, &settings.certificate_names)?)
@@ -190,14 +188,18 @@ async fn main() -> anyhow::Result<()> {
     let preview_tls = preview_tls.or_else(|| tls.clone().filter(|_| has_name));
     let preview_tls = preview_tls.map(|tls| Listener::new(tls, settings.url.clone(), None));
     let tls = tls.map(|tls| Listener::new(tls, settings.url.clone(), fingerprint.clone()));
-    let previews = settings.preview_ports.iter();
+    let previews = settings.preview_ports.iter().filter(|_| !behind_proxy);
     let previews = previews.map(|port| listen_on((settings.listen.ip(), *port).into()));
     let previews = previews.collect::<anyhow::Result<Vec<_>>>()?;
     let preview_ports = previews
         .iter()
         .map(|listener| Ok(listener.local_addr()?.port()));
     let preview_addresses = Addresses {
-        ports: preview_ports.collect::<anyhow::Result<_>>()?,
+        ports: if behind_proxy {
+            settings.preview_ports
+        } else {
+            preview_ports.collect::<anyhow::Result<_>>()?
+        },
         secure: settings.url.scheme() == "https",
         network: Addresses::network(&settings.certificate_names),
         second,

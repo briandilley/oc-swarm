@@ -46,6 +46,7 @@ export class Swarm {
   /** Where a stand-in for Ollama is, with a key. */
   modelServer = ""
   url = ""
+  port = 0
   /** Where programs find it, which don't know the names that a browser is told. */
   address = ""
   /** The certificate for names, if it has some. */
@@ -54,8 +55,9 @@ export class Swarm {
 
   /** Runs the server for this computer only, or for the network with a database of its own.
    * Both have a certificate that the server makes itself, like after `./deploy/start`. With an
-   * address, it also has previews. With names for both, it has a certificate from someone else. */
-  static async start(forNetwork = false, database = forNetwork ? "network" : "", address?: string, names?: { swarm: string; previews: string }) {
+   * address, it also has previews. With names for both, it has a certificate from someone else, or
+   * a proxy has that and the ports for previews. */
+  static async start(forNetwork = false, database = forNetwork ? "network" : "", address?: string, names?: { swarm: string; previews: string; proxied?: string }) {
     if (!process.env.TEST_PAGES_DATABASE) throw new Error("run the tests with ./check, which starts PostgreSQL")
     const swarm = new Swarm()
     if (database) {
@@ -65,15 +67,15 @@ export class Swarm {
     }
     if (onQemu) await mkdir(join(shared, "qemu/images"), { recursive: true })
     swarm.folder = await mkdtemp(join(onQemu ? shared : tmpdir(), "swarm-pages-"))
-    const port = await freePort()
+    const port = (swarm.port = await freePort())
     swarm.url = forNetwork ? `https://${address ?? "127.0.0.1"}:${port}` : `http://localhost:${port}`
-    if (names) swarm.url = `https://${names.swarm}:${port}`
+    if (names) swarm.url = `https://${names.swarm}${names.proxied ? "" : `:${port}`}`
     const ip = !address || address === "localhost" ? "127.0.0.1" : address
     const [key, certificateKey] = [join(swarm.folder, "encryption-key"), join(swarm.folder, "certificate-key")]
     await writeFile(key, "5e".repeat(32))
     await writeFile(certificateKey, "c7".repeat(32))
     swarm.address = names ? `https://${ip}:${port}` : swarm.url
-    if (names) await swarm.makeCertificate([names.swarm, names.previews], ip)
+    if (names) await swarm.makeCertificate([names.swarm, names.previews], names.proxied ? "127.0.0.1" : ip)
     const env = {
       SWARM_TEST_GITHUB: await swarm.startGitHub(),
       SWARM_TEST_MODEL_SERVERS: await swarm.startModels(),
@@ -84,7 +86,12 @@ export class Swarm {
       SWARM_URL: swarm.url,
       ...(address && { SWARM_PREVIEW_PORTS: "0,0,0,0" }),
       ...(names
-        ? { SWARM_PREVIEW_NAME: names.previews, SWARM_TLS_CERT: swarm.certificate, SWARM_TLS_KEY: `${swarm.certificate}.key` }
+        ? {
+            SWARM_PREVIEW_NAME: names.previews,
+            ...(names.proxied
+              ? { SWARM_PREVIEW_PORTS: names.proxied }
+              : { SWARM_TLS_CERT: swarm.certificate, SWARM_TLS_KEY: `${swarm.certificate}.key` }),
+          }
         : {
             SWARM_CERTIFICATE_NAMES: `localhost,127.0.0.1${ip === "127.0.0.1" ? "" : `,${ip}`}`,
             SWARM_CERTIFICATE_KEY_FILE: certificateKey,
@@ -536,7 +543,7 @@ function processes(): Process[] {
   })
 }
 
-function freePort() {
+export function freePort() {
   return new Promise<number>((found) => {
     const server = createServer().listen(0, "127.0.0.1", () => {
       const { port } = server.address() as AddressInfo

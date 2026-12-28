@@ -3,7 +3,11 @@ mod support;
 use std::fs;
 
 use support::{PATIENCE, Server, TestDatabase, command, link::Link};
-use tokio::time::timeout;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
 
 #[tokio::test]
 async fn keeps_its_data_after_a_restart() {
@@ -230,4 +234,110 @@ async fn previews_at_a_name_need_a_certificate_for_it() {
         assert!(server.log().contains("previews"));
         server.stop().await;
     }
+}
+
+async fn behind_a_proxy(database: &TestDatabase, ports: &str) -> (Server, String) {
+    let mut command = command(&database.url());
+    command
+        .env("SWARM_URL", "https://swarm.example.com")
+        .env("SWARM_PREVIEW_NAME", "previews.example.net")
+        .env("SWARM_PREVIEW_PORTS", ports);
+    let server = Server::run(command).await;
+    server.wait_for_line("database is ready").await;
+    let started = server.wait_for_line("server started").await;
+    let (_, address) = started.trim().rsplit_once("address=").unwrap();
+    let address = address.to_owned();
+    (server, address)
+}
+
+async fn ask(address: &str, request: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("{request}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+/// What asks the server past its proxy can choose any host, but gets no further with that.
+#[tokio::test]
+async fn behind_a_proxy_the_host_only_decides_who_answers() {
+    let database = TestDatabase::new().await;
+    let (server, address) = behind_a_proxy(&database, "28080,28081").await;
+    let ask = async |request: &str| ask(&address, request).await;
+    let is = |answer: &str, status: &str, text: &str| {
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{answer}"
+        );
+        assert!(answer.contains(text), "{answer}");
+        assert!(!answer.to_lowercase().contains("set-cookie"), "{answer}");
+    };
+    // Nothing of the swarm is there, not even what everyone may ask.
+    for path in [
+        "/",
+        "/live",
+        "/ready",
+        "/api/status",
+        "/api/sandboxes/1",
+        "/worker",
+    ] {
+        for host in ["previews.example.net:28080", "Previews.Example.net:28081"] {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: __Host-sign-in=a");
+            is(&ask(&request).await, "403", "preview is closed");
+        }
+        // No preview has these. A proxy may have left out the port.
+        for host in [
+            "previews.example.net",
+            "previews.example.net:443",
+            "previews.example.net:28082",
+        ] {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nSec-Fetch-Mode: navigate");
+            is(&ask(&request).await, "421", "$http_host");
+        }
+    }
+    // The other way round, a preview's cookie or link means nothing.
+    for host in ["swarm.example.com", "127.0.0.1:8080", "evil.test"] {
+        let request =
+            format!("GET /api/people HTTP/1.1\r\nHost: {host}\r\nCookie: __Host-preview=a");
+        is(&ask(&request).await, "401", "Sign in first");
+        let request = format!("GET /.swarm-preview/open/a HTTP/1.1\r\nHost: {host}");
+        is(&ask(&request).await, "421", "$http_host");
+    }
+    // All parts of the server go by the same one, however someone says two.
+    let twice =
+        "GET https://swarm.example.com/api/status HTTP/1.1\r\nHost: previews.example.net:28080";
+    is(&ask(twice).await, "403", "preview is closed");
+    let twice =
+        "GET https://previews.example.net:28080/api/people HTTP/1.1\r\nHost: swarm.example.com";
+    is(&ask(twice).await, "401", "Sign in first");
+    // Who signs in at the previews' name says so, even if the proxy doesn't.
+    let hidden = "POST /api/sign-in HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 0\r\n\
+        Sec-Fetch-Site: same-origin\r\nOrigin: https://previews.example.net:28080";
+    is(
+        &ask(hidden).await,
+        "403",
+        "Open the swarm at https://swarm.example.com/ instead",
+    );
+    // Only what the page needs to show that reason isn't refused.
+    let script = "GET /assets/none.js HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\
+        Origin: https://previews.example.net:28080";
+    is(&ask(script).await, "404", "");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn behind_a_proxy_a_preview_may_have_the_usual_port() {
+    let database = TestDatabase::new().await;
+    let (server, address) = behind_a_proxy(&database, "443,28080").await;
+    // Browsers leave it out.
+    let request = "GET / HTTP/1.1\r\nHost: previews.example.net";
+    let answer = ask(&address, request).await;
+    assert!(
+        answer.starts_with("HTTP/1.1 403 ") && answer.contains("preview is closed"),
+        "{answer}"
+    );
+    server.stop().await;
 }

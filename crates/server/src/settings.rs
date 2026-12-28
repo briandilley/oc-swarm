@@ -45,7 +45,8 @@ pub struct Settings {
     pub certificate_key_file: Option<PathBuf>,
 
     /// More ports on the same address, separated by commas. Each can show a program that runs in a
-    /// sandbox. People need to reach them under the same numbers
+    /// sandbox. People need to reach them under the same numbers. Behind a proxy, only that one has
+    /// them, and passes all on to the address in SWARM_LISTEN with an unchanged Host header
     #[arg(long, env = "SWARM_PREVIEW_PORTS", value_delimiter = ',')]
     pub preview_ports: Vec<u16>,
 
@@ -128,9 +129,13 @@ impl Settings {
         if self.preview_ports.is_empty() {
             bail!("SWARM_PREVIEW_NAME needs SWARM_PREVIEW_PORTS too");
         }
+        if self.tls_cert.is_none() && self.preview_ports.contains(&0) {
+            bail!("SWARM_PREVIEW_PORTS has 0, but the server has to know the proxy's ports");
+        }
         Ok(Some(Second {
             name,
             swarm: self.url.clone(),
+            behind_proxy: self.tls_cert.is_none(),
         }))
     }
 

@@ -233,6 +233,14 @@ pub fn router(
         .route("/live", get(StatusCode::OK))
         .route("/ready", get(ready))
         .with_state(app);
+    if let Some(second) = &previews.addresses.second
+        && second.behind_proxy
+    {
+        return Ok(Apps {
+            swarm: previews::by_host(swarm, &previews, second),
+            previews: Vec::new(),
+        });
+    }
     let places = 0..previews.addresses.ports.len();
     Ok(Apps {
         swarm,
@@ -367,17 +375,19 @@ fn host<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
 ///
 /// If previews have a name, nobody needs the swarm there, not even a script. A proxy may hide the
 /// name that a browser went to. So this also looks where a page says that it is, which browsers do
-/// for everything that signs someone in.
+/// for everything that signs someone in. They also say it for our scripts and styles, which are no
+/// secret. Without those, people would see an empty page instead of the reason.
 fn where_previews_are(request: &Request, previews: &Addresses) -> Option<Response> {
     let headers = request.headers();
     let mode = headers.get("sec-fetch-mode");
-    if previews.second.is_some() {
+    if let Some(second) = &previews.second {
         let page = headers
             .get(header::ORIGIN)
             .and_then(|page| page.to_str().ok());
         let page = page.and_then(|page| page.split_once("://"));
-        if page.is_some_and(|(_, host)| previews.swarm_instead_of(host).is_some()) {
-            return Some(Problem::OTHER_SITE.into_response());
+        let is_public = request.uri().path().starts_with("/assets/");
+        if !is_public && page.is_some_and(|(_, host)| previews.swarm_instead_of(host).is_some()) {
+            return Some(Problem::only_at(&second.swarm).into_response());
         }
     } else if mode.is_none() && !headers.contains_key(header::COOKIE) {
         return None;

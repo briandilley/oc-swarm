@@ -3,6 +3,8 @@
 //! Whatever comes from there is hostile. It gets a host of its own, never learns the cookie that
 //! opened it, and leaves nothing in the browser that works for the next sandbox.
 
+use std::sync::Arc;
+
 use axum::{
     Json, Router,
     body::Body as Contents,
@@ -18,8 +20,8 @@ use axum::{
     routing::{delete, get, post},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use hyper::{client::conn::http1, upgrade};
-use hyper_util::rt::TokioIo;
+use hyper::{client::conn::http1, service::Service, upgrade};
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::copy_bidirectional;
@@ -111,6 +113,39 @@ async fn close(
 struct Place {
     previews: Previews,
     n: usize,
+}
+
+/// Behind a proxy, the swarm and all previews arrive at one port, and only the host says for which of
+/// them a request is. Pages can't choose that, and browsers keep cookies by it.
+///
+/// Anything else can ask for any host. That only decides who answers, and each still asks for its own
+/// cookie or link. So nobody gets further than through the proxy.
+pub fn by_host(swarm: Router, previews: &Previews, second: &Second) -> Router {
+    let ports = previews.addresses.ports.iter().enumerate();
+    let places = ports.map(|(n, port)| {
+        let place = place(previews.clone(), n);
+        (*port, TowerToHyperService::new(place))
+    });
+    let places: Arc<[_]> = places.collect();
+    let name: Arc<str> = second.name.as_str().into();
+    let swarm = TowerToHyperService::new(swarm.route("/.swarm-preview/{*rest}", get(lost)));
+    Router::new().fallback(async move |request: Request| {
+        let host = super::host(request.headers(), request.uri());
+        let url = host.and_then(|host| Url::parse(&format!("https://{host}/")).ok());
+        let goes_to = match url {
+            Some(url) if url.host_str() == Some(&name) => {
+                // Browsers leave out 443.
+                let port = url.port_or_known_default();
+                let Some((_, place)) = places.iter().find(|(own, _)| Some(*own) == port) else {
+                    return lost().await;
+                };
+                place
+            }
+            _ => &swarm,
+        };
+        let Ok(answer) = goes_to.call(request).await;
+        answer
+    })
 }
 
 /// What answers at one of the server's ports for previews.
@@ -472,6 +507,14 @@ const CLOSED: &str = "This preview is closed. Open it again on the sandbox's pag
 
 fn elsewhere() -> Response {
     let text = "There is nothing at this address.";
+    say(StatusCode::MISDIRECTED_REQUEST, text, None)
+}
+
+/// For a preview, but nobody knows which one.
+async fn lost() -> Response {
+    let text = "There is no preview here. If you opened one on a sandbox's page, the proxy in front \
+        of the server hides which one. It has to pass on the Host header unchanged, with the port. \
+        With nginx, that is: proxy_set_header Host $http_host;";
     say(StatusCode::MISDIRECTED_REQUEST, text, None)
 }
 

@@ -5,6 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use url::Url;
 
 use crate::hosts::Saved;
 
@@ -42,6 +43,15 @@ impl Problem {
         Self {
             status,
             text: Cow::Borrowed(text),
+        }
+    }
+
+    /// Someone uses the swarm at the name that previews have.
+    pub fn only_at(swarm: &Url) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            text: format!("Open the swarm at {swarm} instead. This name is only for previews.")
+                .into(),
         }
     }
 

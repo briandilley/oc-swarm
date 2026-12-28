@@ -43,6 +43,8 @@ pub struct Second {
     pub name: String,
     /// Where the swarm is, which browsers take for another site.
     pub swarm: Url,
+    /// Whether a proxy has the ports, and everything arrives at the swarm's own one.
+    pub behind_proxy: bool,
 }
 
 impl Addresses {
@@ -83,7 +85,7 @@ impl Addresses {
         }
         let scheme = if self.secure { "https" } else { "http" };
         let mut url = Url::parse(&format!("{scheme}://{host}/")).ok()?;
-        if let Some(Second { name, swarm }) = &self.second {
+        if let Some(Second { name, swarm, .. }) = &self.second {
             let is_theirs = site::is_same(&url.host()?, &Host::Domain(name));
             return is_theirs.then(|| swarm.clone());
         }
@@ -400,6 +402,7 @@ mod tests {
             second: Some(Second {
                 name: "previews.example.net".into(),
                 swarm: "https://swarm.example.com/".parse().unwrap(),
+                behind_proxy: false,
             }),
             ..addresses(true)
         };
