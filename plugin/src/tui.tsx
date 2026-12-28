@@ -96,6 +96,15 @@ export default Plugin.define({
           run: swarm.share,
         },
         {
+          id: "oc-swarm.chatgpt",
+          title: "Sign in to ChatGPT for remote agents",
+          description: "Let agents on your machines use your own ChatGPT plan",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-chatgpt" },
+          run: swarm.chatgpt,
+        },
+        {
           id: "oc-swarm.sign-out",
           title: "Sign out of the swarm",
           description: "End this device's access to the swarm",

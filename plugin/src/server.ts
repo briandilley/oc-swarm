@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { CannotCheck, canCheck, fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
 import type { Changes } from "./changes.ts"
+import type { Finished } from "./chatgpt.ts"
 import type { Answer, PromptFile } from "./conversation.ts"
 import type { Tool } from "./mcp.ts"
 import { safe } from "./text.ts"
@@ -13,7 +14,7 @@ import type { SessionUsed } from "./used.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 5
+export const VERSION = 6
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
@@ -21,6 +22,8 @@ const OLDEST_SERVER = 3
 const TAKES_KEYS = 4
 /** The first one that takes the files of prompts. */
 const TAKES_FILES = 5
+/** The same for ChatGPT accounts. */
+const HAS_CHATGPT = 6
 const VERSION_HEADER = "swarm-device-version"
 const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
@@ -37,6 +40,8 @@ const BYTES_IN_A_MILLISECOND = 50
 const PATIENCE_FOR_ORDERS = 30_000
 /** With pictures, also over a slow connection. */
 const PATIENCE_FOR_RESULTS = 60_000
+/** The agent's daemon asks OpenAI, which may take a while. */
+const PATIENCE_FOR_SIGN_IN = 60_000
 /** Far more than anything in a session. */
 const LONGEST_LINE = 4_000_000
 /** Leaves OpenCode time to draw and to read keys, however fast entries arrive. */
@@ -66,6 +71,21 @@ export type Choice = {
   name: string
   /** The only machines where it works. Missing if that is everywhere. */
   machines?: string[]
+}
+/** One of the person's own ChatGPT accounts, on one host. */
+export type ChatgptPlan = {
+  id: string
+  name: string
+  /** The person's machines where it works. */
+  machines: { id: string; name: string }[]
+  signedIn: boolean
+  signingOut: boolean
+  /** Whether the person can get a link to sign in now. */
+  canSignIn: boolean
+  /** It can still be asked, and only that shows when the limit is over. */
+  limited: boolean
+  /** Why it can't be used right now, and what to do. */
+  problem: string | null
 }
 export type Session = {
   id: string
@@ -202,6 +222,22 @@ export const models = (access: Access, connection: string) =>
     patience: PATIENCE_FOR_MODELS,
   })
 
+export const chatgptPlans = (access: Access) => ask<ChatgptPlan[]>(access, "GET", "/chatgpt-plans", { oldest: HAS_CHATGPT })
+/** Gets the agent's daemon ready for signing in to another account there. */
+export const addChatgpt = (access: Access, machineId: string, name: string) =>
+  ask<{ id: string }>(access, "POST", "/chatgpt-plans", { body: { machineId, name } })
+/** The same for one that the person signed in to before. */
+export const startChatgpt = (access: Access, id: string, machineId: string) =>
+  ask<void>(access, "POST", `${account(id)}/start`, { body: { machineId } })
+/** The link to OpenAI's page. Check it before anything opens it. */
+export const linkToChatgpt = (access: Access, id: string, port?: number) =>
+  ask<{ address: string }>(access, "POST", `${account(id)}/link`, { body: { port }, patience: PATIENCE_FOR_SIGN_IN })
+/** Takes the address that OpenAI's page led to. */
+export const finishChatgpt = (access: Access, id: string, address: string) =>
+  ask<Finished>(access, "POST", `${account(id)}/finish`, { body: { address }, patience: PATIENCE_FOR_SIGN_IN })
+export const removeChatgpt = (access: Access, id: string) => ask<void>(access, "DELETE", account(id))
+const account = (id: string) => `/chatgpt-plans/${encodeURIComponent(id)}`
+
 export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sessions")
 export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })
@@ -302,6 +338,8 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
   if (options.file && [404, 405].includes(response.status) && versionOf(response) < TAKES_FILES)
     throw new Problem(`${to.server} doesn't take files yet. Ask its administrator to update it, or remove the files.`, TOO_OLD)
   const answer = await read(to, response, options.exact && response.ok)
+  // An older one doesn't know the address at all.
+  if (options.oldest && response.status === 404) checkVersion(to, response, options.oldest)
   if (!response.ok) throw refusal(response, answer)
   if (!options.anyVersion) checkVersion(to, response, options.oldest)
   return answer as T

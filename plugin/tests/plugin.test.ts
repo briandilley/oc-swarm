@@ -1099,6 +1099,141 @@ test("Riley has only a Claude plan, and goes on with a key from OpenCode when th
   }
 })
 
+test("Alex signs in to their own ChatGPT accounts", async () => {
+  const accounts = () => alex("GET", "/chatgpt-plans") as Promise<{ id: string; name: string; signedIn: boolean }[]>
+  const agree = async (address: string, sub: string) =>
+    (await swarm.atOpenAi("sign-in", { address, account: { sub, email: `${sub}@example.com` } })).address as string
+  const terminal = await laptop.opencode()
+  await signIn(terminal)
+  await terminal.escape()
+  const add = async (name: string) => {
+    await terminal.shows("Where should agents use this account?")
+    await terminal.command("Linux containers")
+    // Everyone reads this first.
+    await terminal.shows(/“a remote runtime only that user controls”.*whoever has root there.*“Creating multiple accounts/)
+    await terminal.shows("https://openai.com/policies/sign-in-with-chatgpt-terms")
+    await terminal.capture("chatgpt-rules")
+    await terminal.enter()
+    await terminal.shows("What should this account be called?")
+    await terminal.command(name)
+  }
+
+  // The usual way: the browser comes back to this computer, and nobody has to copy anything.
+  await laptop.opened()
+  await terminal.command("/swarm-chatgpt")
+  await add("")
+  const [link] = await laptop.opens()
+  await terminal.shows("Sign in on the page that opened in your browser")
+  await terminal.capture("chatgpt-waiting")
+  const back = await fetch(await agree(link!, "alex-private"))
+  assert.equal(back.status, 200)
+  assert.match(await back.text(), /Go back to OpenCode/)
+  await terminal.shows("You signed in as a…@example.com. Agents can use ChatGPT now.", 60_000)
+  await terminal.capture("chatgpt-signed-in")
+  await terminal.enter()
+  await terminal.hides("You signed in as")
+
+  // Someone who changes their mind leaves nothing behind.
+  await terminal.command("/swarm-chatgpt")
+  // Both are on the same host.
+  await terminal.shows(/ChatGPT Linux containers, Not set up Signed in/)
+  await terminal.capture("chatgpt-accounts")
+  await terminal.command("Sign in to another")
+  await add("chatgpt")
+  await terminal.shows("already")
+  // The dialog has the name in it, and they add to that.
+  await terminal.command(" at work")
+  await laptop.opens()
+  await terminal.shows("Sign in on the page that opened")
+  await terminal.escape()
+  while ((await accounts()).length > 1) await sleep(100)
+
+  // Without a browser here, such as over SSH, they use another device and copy the address.
+  const noBrowser = join(laptop.home, "no-browser")
+  await writeFile(noBrowser, "")
+  try {
+    await terminal.command("/swarm-chatgpt")
+    await terminal.shows("Your ChatGPT accounts")
+    await terminal.command("Sign in to another")
+    await add("Work")
+    const [, shown] = await terminal.shows(/on any device, and sign in there(?:\. It is in your clipboard too)?: (https:.*) If your browser says/, 60_000)
+    await terminal.capture("chatgpt-link")
+    await terminal.command("http://127.0.0.1:1234/auth/callback?code=1&state=other")
+    await terminal.shows("That isn't the address of the page that opened")
+    const address = await agree(shown!.replaceAll(" ", ""), "alex-work")
+    await terminal.command(address.replace("http://", ""))
+    await terminal.shows("Agents can use Work now.", 60_000)
+    await terminal.enter()
+  } finally {
+    await rm(noBrowser)
+  }
+
+  // Alex chooses which account a session uses.
+  while (!(await accounts()).every(({ signedIn }) => signedIn)) await sleep(100)
+  await terminal.command("/swarm-new")
+  await terminal.shows(/Linux containers Linux Online/)
+  await terminal.enter()
+  await terminal.shows(/Which AI connection should it use\?.*ChatGPT.*Work/)
+  await terminal.command("Work")
+  await terminal.shows("GPT-6.2 Sol")
+  // Alex may have another connection with this name.
+  await terminal.command("6.2 Sol")
+  await terminal.shows("New remote session")
+  await terminal.command("Hello penguins")
+  await terminal.shows("alex-work heard: Hello penguins", 90_000)
+
+  // At a limit, the session waits. Nothing offers another account.
+  await swarm.atOpenAi("limit", { sub: "alex-work", how: "now" })
+  await terminal.command("Hello seals")
+  await terminal.shows(/Your ChatGPT account "Work" has reached a limit of its plan\. .*Send your prompt again later/, 60_000)
+  await terminal.capture("chatgpt-limit")
+  assert.doesNotMatch(terminal.line(), /choose AI connection/)
+  await swarm.atOpenAi("limit", { sub: "alex-work" })
+  await terminal.command("Hello whales")
+  await terminal.shows("alex-work heard: Hello whales", 60_000)
+  await terminal.close()
+  for (const { id } of await accounts()) await alex("DELETE", `/chatgpt-plans/${id}`)
+  while ((await accounts()).length) await sleep(200)
+})
+
+test("a server can't send people to another page than OpenAI's", async () => {
+  const plan = { id: "p", name: "Work", machines: [{ id: "m", name: "Somewhere" }], signedIn: false, signingOut: false, canSignIn: true, limited: false, problem: null }
+  const asked: string[] = []
+  let isOld = true
+  const server = standIn((request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    if (isOld) return void response.setHeader("swarm-device-version", 5).writeHead(path === "/chatgpt-plans" ? 404 : 200).end("[]")
+    if (request.method !== "GET") asked.push(`${request.method} ${path}`)
+    if (path === "/chatgpt-plans") return void response.end(JSON.stringify([plan]))
+    if (path.endsWith("/link")) return void response.end(JSON.stringify({ address: "https://auth.openai.com.evil.example/api/accounts/authorize?state=1" }))
+    if (path.endsWith("/start")) return void response.writeHead(204).end()
+    response.end("[]")
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  try {
+    await signedInTo((server.address() as AddressInfo).port)
+    await laptop.opened()
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm-chatgpt")
+    await terminal.shows("is too old for the swarm's plugin")
+    await terminal.enter()
+    isOld = false
+    await terminal.command("/swarm-chatgpt")
+    await terminal.shows("Work Somewhere Not signed in")
+    await terminal.enter()
+    await terminal.shows("Before you sign in")
+    await terminal.enter()
+    await terminal.shows("This link isn't safe")
+    assert.doesNotMatch(terminal.line(), /evil/)
+    assert.deepEqual(await laptop.opened(), [])
+    assert.deepEqual(asked, ["POST /chatgpt-plans/p/start", "POST /chatgpt-plans/p/link"])
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 /** Does something while the connection to the server is broken in some way. */
 async function through(run: (cable: Cable) => Promise<void>) {
   const cable = await Cable.to(swarm.url)

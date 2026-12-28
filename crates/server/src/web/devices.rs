@@ -6,13 +6,13 @@ use axum::{
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    App, Problem, ai,
+    App, Problem, ai, chatgpt,
     machines::{self, MachineView},
     prompt_files,
     request::{Body, FromDevice},
@@ -49,8 +49,8 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// 1 is what devices spoke before they sent a number. 2 added IDs for prompts. 3 added personal
 /// sandboxes. A device that doesn't name one still gets a new sandbox for each session. 4 lets
 /// devices add AI connections. 5 added files of prompts, which a device doesn't send to an
-/// older server.
-const VERSION: u16 = 5;
+/// older server. 6 lets devices sign in to ChatGPT accounts.
+const VERSION: u16 = 6;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;
@@ -78,7 +78,8 @@ async fn check_version(request: Request, next: Next) -> Response {
 /// Everything a device can use. A device keeps its token in a file, where other
 /// programs of the same person can read it, so leave out anything that manages the
 /// swarm, sign-ins, passwords or other devices, or that shows, changes or removes AI
-/// keys. A device can only add one. These requests never use cookies. When a device can do
+/// keys. A device can only add one, and sign its person in to or out of AI plans, whose logins
+/// it never gets. These requests never use cookies. When a device can do
 /// more, the page where people approve it has to say so, and those from before must be
 /// approved again.
 pub fn device_router() -> Router<App> {
@@ -108,6 +109,11 @@ pub fn device_router() -> Router<App> {
         .route("/machines", get(list_machines))
         .route("/ai-connections", get(ai_connections).post(add_connection))
         .route("/ai-connections/{id}/models", get(ai::models))
+        .route("/chatgpt-plans", get(chatgpt::list).post(chatgpt::add))
+        .route("/chatgpt-plans/{id}", delete(chatgpt::sign_out))
+        .route("/chatgpt-plans/{id}/start", post(chatgpt::start))
+        .route("/chatgpt-plans/{id}/link", post(chatgpt::link))
+        .route("/chatgpt-plans/{id}/finish", post(chatgpt::finish))
         .merge(sessions)
         // Only takes files, which nobody can get back from here.
         .merge(prompt_files::router())

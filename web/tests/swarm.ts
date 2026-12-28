@@ -25,6 +25,7 @@ export class Swarm {
   private service?: Server
   private gitHost?: Server
   private gitHub?: Server
+  private openai?: { control: string }
   private worker?: { child: ChildProcess; env: Record<string, string> }
   private server?: { child: ChildProcess; env: Record<string, string> }
   private databaseUrl = process.env.TEST_PAGES_DATABASE!
@@ -93,7 +94,11 @@ export class Swarm {
     this.host = id
     const env: Record<string, string> = { SWARM_STATE_DIR: join(this.folder, "worker") }
     const [model, git] = [await this.startService(), await this.startGitHost()]
-    env.SWARM_TEST_SERVICE = `model.test=127.0.0.1:${model},git.test=127.0.0.1:${git}`
+    const { service, certificate } = await this.startOpenAi()
+    const names = [`model.test=127.0.0.1:${model}`, `git.test=127.0.0.1:${git}`]
+    for (const name of ["api", "auth"]) names.push(`${name}.openai.com=${service}`)
+    env.SWARM_TEST_SERVICE = names.join(",")
+    env.SWARM_TEST_CERTIFICATE = certificate
     env.SWARM_TEST_CLAUDE = `http://127.0.0.1:${model}/claude ${createHash("sha256").update(claude).digest("hex")}`
     // Where to find Docker.
     for (const name of ["HOME", "DOCKER_HOST"]) if (process.env[name]) env[name] = process.env[name]
@@ -237,6 +242,24 @@ export class Swarm {
         await new Promise((wake) => setTimeout(wake, 1000))
       }
     }
+  }
+
+  /** Stands in for OpenAI, so that nothing here ever reaches the real one. */
+  private async startOpenAi() {
+    const program = new URL("../../agent/tests/stand-in.mjs", import.meta.url).pathname
+    const child = spawn("node", [program], { stdio: ["pipe", "pipe", "inherit"] })
+    this.running.push(child)
+    const started = JSON.parse(await printed(child, /{.*}/)) as { service: string; certificate: string; control: string }
+    this.openai = started
+    return started
+  }
+
+  /** Has it do something, such as what a person does on its page, see `stand-in.mjs`. */
+  async atOpenAi(what: string, body: object = {}) {
+    const answer = await fetch(`http://${this.openai!.control}/${what}`, { method: "POST", body: JSON.stringify(body) })
+    const text = await answer.text()
+    if (!answer.ok) throw new Error(text)
+    return JSON.parse(text)
   }
 
   /** Has one public repository, for `git.test/shop`. Waits before each answer about it. */

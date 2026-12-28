@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { hostname } from "node:os"
 import { createSignal } from "solid-js"
 
+import { openAccounts } from "./accounts.ts"
 import { type Account, forget, load, prepare, save } from "./account.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
@@ -248,6 +249,19 @@ export class Swarm {
 
   /** Where OpenCode was opened, also while the person looks at a session from elsewhere. */
   private folder = () => (this.context.location ?? this.context.data.location.default()).directory
+
+  /** Shows the person's ChatGPT accounts, or signs them in to one. */
+  chatgpt = () =>
+    this.signedInFirst(() =>
+      openAccounts({
+        context: this.context,
+        ask: (request) => this.ask(request),
+        patiently: (answer, message) => this.patiently(answer, message),
+        tell: (title, message) => this.tell(title, message),
+        page: () => `${this.server}/ai`,
+        signal: this.stopped.signal,
+      }),
+    )
 
   /** Lets the person start from something else than they chose before. */
   changeRepository = () =>
@@ -817,7 +831,7 @@ export class Swarm {
         title: except ? "No other AI connection" : "No AI connections yet",
         message:
           `${except ? "This session needs another one to go on" : "Agents need an AI service"}. You can copy an API key that you saved in OpenCode. ` +
-          `Or enter one at ${this.server}/ai, then try again.`,
+          `Or enter one at ${this.server}/ai${except ? "" : ", or run /swarm-chatgpt to use your ChatGPT plan"}, then try again.`,
         label: { confirm: "Choose a key", cancel: "Cancel" },
       })
       return copy ? this.copyKey() : undefined

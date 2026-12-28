@@ -195,7 +195,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
   const stopped = () => current.value?.endedBecause ?? current.value?.stoppedBecause
   const busy = () => (talk.working || current.value?.state === "working") && !stopped()
   const disconnected = () => Boolean(current.value && !current.value.endedBecause && !current.value.aiConnectionId)
-  // Someone whose Claude plan can't be used right now may also wait until it can.
+  // Someone whose plan can't be used right now may also wait until it can.
   const needsConnection = () => disconnected() || Boolean(current.value?.needsConnection)
   const choosing = () => swarm.unsure().has(choiceIn(id))
   const notCloned = () => current.value?.state === "notCloned" && !current.value.endedBecause
