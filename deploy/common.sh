@@ -44,8 +44,22 @@ image=${image:-oc-swarm-server:local}
 new=${image%:*}:new
 before=${image%:*}:before-upgrade
 files="-f compose.yaml"
+# The container for OpenCode Mobile, if someone turned it on. It belongs to the server's version, so
+# their images are built and changed together.
+phones=$(setting SWARM_PHONES)
+[ "$phones" != off ] || phones=
+phones_of() {
+  echo "${1%:*}-phones:${1##*:}"
+}
+if [ -n "$phones" ]; then
+  SWARM_PHONES_IMAGE=$(phones_of "$image")
+  export SWARM_PHONES_IMAGE
+fi
 # As in compose.yaml.
 database_image=postgres:17-alpine
+
+# Not every command needs all files. Without this, Compose advises to remove the container for phones.
+export COMPOSE_IGNORE_ORPHANS=true
 
 compose() {
   # shellcheck disable=SC2086 # Several words on purpose.
@@ -54,7 +68,24 @@ compose() {
 
 # Runs something with the version of this source, which was built but isn't in use yet.
 with_new() {
-  (export SWARM_IMAGE="$new" && "$@")
+  (export SWARM_IMAGE="$new" SWARM_PHONES_IMAGE="$(phones_of "$new")" && "$@")
+}
+
+build() {
+  compose ${phones:+-f phones.yaml} build server ${phones:+phones}
+}
+
+# Gives one version of the server another name, and the container for phones too if it is there.
+tag() {
+  docker tag "$1" "$2" || return 1
+  [ -n "$phones" ] && docker image inspect "$(phones_of "$1")" >/dev/null 2>&1 || return 0
+  docker tag "$(phones_of "$1")" "$(phones_of "$2")"
+}
+
+# Both have another name by now, or nobody needs them.
+remove_new() {
+  docker image rm "$new" >/dev/null 2>&1 || true
+  [ -z "$phones" ] || docker image rm "$(phones_of "$new")" >/dev/null 2>&1 || true
 }
 
 # Those that aren't there yet.
@@ -175,7 +206,7 @@ settle_restore() {
   done
   # Someone may have deleted it. Not being able to ask is something else.
   there=$(docker image ls -q "$version") || return 1
-  [ -z "$there" ] || docker tag "$version" "$image" || return 1
+  [ -z "$there" ] || tag "$version" "$image" || return 1
   # Usage is added up for the days of this time zone, so it goes on with the same one.
   if [ "$keys" = new ] && [ -s "$notes/zone" ]; then
     set_zone "$(cat "$notes/zone")" || return 1
@@ -196,7 +227,7 @@ settle_restore() {
 undo_upgrade() {
   echo $$ > secrets/going-back && write_out secrets/going-back secrets || return 1
   compose stop server >/dev/null 2>&1 || true
-  docker tag "$before" "$image" || return 1
+  tag "$before" "$image" || return 1
   there=$(has_database swarm_old) || return 1
   [ "$there" = 0 ] || swap swarm_old swarm_new || return 1
   rm secrets/going-back

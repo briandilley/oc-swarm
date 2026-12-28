@@ -2,7 +2,12 @@
 
 mod support;
 
-use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    process::Command,
+    time::Duration,
+};
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -10,6 +15,7 @@ use support::{
     browser::{Browser, PASSWORD, add, choice, done},
     home::docker,
     installation::{Container, Ended, Installation},
+    keeper::Keeper,
     passkey::Passkey,
     worker::add_host,
 };
@@ -245,6 +251,84 @@ async fn an_upgrade_brings_previews_to_a_name_or_changes_nothing() {
     let refused = home.run("start", &[]).await;
     assert!(!refused.worked && refused.text.contains("under another domain"));
     assert_eq!(home.read("stand-in/process"), process);
+}
+
+/// The container and the server know each other's version, so they always change together.
+#[tokio::test]
+async fn phones_come_with_a_setting_and_go_along_with_upgrades_and_restores() {
+    let home = Installation::new().await;
+    let set = |more: &str| {
+        let settings = format!("SWARM_URL=https://swarm.example\n{more}\n");
+        home.write("deploy/.env", &settings);
+    };
+    let offers = async |home: &Installation| {
+        let status = reqwest::get(format!("{}/api/status", home.url)).await;
+        let status: serde_json::Value = status.unwrap().json().await.unwrap();
+        status["phones"] == true
+    };
+    let start = async || {
+        let started = home.run("start", &[]).await;
+        assert!(started.worked, "{}", started.text);
+        started.text
+    };
+    let add = "open https://swarm.example/phones/add";
+    let image = "stand-in/images/oc-swarm-server-phones:local";
+    set("");
+    assert!(!start().await.contains("phone"));
+    assert!(!offers(&home).await);
+
+    // Docker can't start their container, and everyone else notices nothing.
+    set("SWARM_PHONES=on");
+    home.write("stand-in/no-phones", "");
+    let text = start().await;
+    assert!(text.contains("Everything else works") && !text.contains(add));
+    fs::remove_file(home.path("stand-in/no-phones")).unwrap();
+    let keeper = Keeper::start();
+    symlink(keeper.socket(), home.path("stand-in/phones.sock")).unwrap();
+    assert!(start().await.contains(add));
+    assert!(offers(&home).await);
+
+    let old = home.runs();
+    assert_eq!(home.read("stand-in/phones"), old);
+    home.next_version("exit 1");
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked && failed.text.contains("version from before runs again"));
+    assert_eq!([home.runs(), home.read("stand-in/phones")], [&*old, &*old]);
+    assert!(offers(&home).await);
+    home.next_version("");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(
+        upgraded.worked && upgraded.text.contains(add),
+        "{}",
+        upgraded.text
+    );
+    let new = home.runs();
+    assert_ne!(new, old);
+    assert_eq!(home.read("stand-in/phones"), new);
+    let left = "stand-in/images/oc-swarm-server-phones:new";
+    assert!(!home.path(left).exists());
+    let before = "stand-in/images/oc-swarm-server-phones:before-upgrade";
+    assert_eq!(home.read(before), old);
+
+    // On an empty computer, the setting comes with the backup.
+    let other = Installation::new().await;
+    symlink(keeper.socket(), other.path("stand-in/phones.sock")).unwrap();
+    other.type_in(&home.read("deploy/secrets/encryption-key"));
+    let backup = home.backups().pop().unwrap();
+    let restored = other.run("restore", &[backup.to_str().unwrap()]).await;
+    assert!(
+        restored.worked && restored.text.contains(add),
+        "{}",
+        restored.text
+    );
+    assert_eq!(other.read("stand-in/phones"), other.runs());
+    assert!(offers(&other).await);
+
+    set("SWARM_PHONES=off");
+    assert!(!start().await.contains("phone"));
+    assert!(!offers(&home).await);
+    assert!(!home.path("stand-in/phones").exists() && !home.path(image).exists());
+    assert!(!home.path(before).exists());
 }
 
 #[tokio::test]

@@ -331,6 +331,15 @@ async fn run(
                 bail!(problem);
             }
         }
+        Task::CheckPhones => {
+            let Some(socket) = settings.phones.clone() else {
+                bail!("SWARM_PHONES isn't set, so there is nothing for phones");
+            };
+            let Some(version) = Keeper::new(socket).version().await else {
+                bail!("the container for phones doesn't answer");
+            };
+            println!("{version}");
+        }
         Task::DescribeBackup => {
             let certificate_key = settings.certificate_key_file.as_deref();
             println!(

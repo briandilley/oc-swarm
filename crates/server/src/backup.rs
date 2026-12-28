@@ -40,6 +40,10 @@ pub enum Task {
     /// it stops the server that runs now
     #[command(hide = true)]
     CheckSettings,
+    /// Say which OpenCode the container for phones has, or fail if it doesn't answer. `deploy/start`
+    /// runs this next to the server
+    #[command(hide = true)]
+    CheckPhones,
     /// Describe this installation for a backup. `deploy/backup` runs this by itself
     #[command(hide = true)]
     DescribeBackup,

@@ -105,6 +105,14 @@ choose_preview_ports() {
 
 [ -z "$preview_name" ] || [ -n "$url" ] ||
   fail "SWARM_PREVIEW_NAME only works together with SWARM_URL. Without a domain, previews need no name."
+if [ -n "$phones" ]; then
+  [ "$phones" = on ] || fail "Set SWARM_PHONES to on or off."
+  case $url in
+    https://*) ;;
+    *) fail "SWARM_PHONES=on only works with a domain so far, because phones have to trust the certificate.
+Set SWARM_URL to its https:// address, or remove SWARM_PHONES." ;;
+  esac
+fi
 if [ -n "$certificate$key" ]; then
   [ -n "$certificate" ] && [ -n "$key" ] || fail "Set both SWARM_TLS_CERT and SWARM_TLS_KEY."
   case $url in
@@ -215,6 +223,11 @@ wait_until_ready() {
   done
 }
 
+# Phones come last and by themselves, so that a problem there never keeps the server from starting.
+if [ -n "$phones" ]; then
+  files="$files -f phones.yaml"
+  [ $# != 0 ] || set -- server database
+fi
 compose up -d "$@"
 wait_until_ready
 status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p $project -f deploy/compose.yaml logs"
@@ -227,6 +240,42 @@ case $status in
     ;;
 esac
 
+# The server asks the container for phones, because nobody else can reach that.
+start_phones() {
+  phones_note="Phones can't connect, because the container for them doesn't start. Everything else works. See:
+  docker compose -p $project -f deploy/compose.yaml -f deploy/phones.yaml logs phones"
+  compose up -d phones || return 0
+  tries=0
+  until problem=$(compose exec -T server /swarm-server check-phones 2>&1); do
+    case $problem in
+      *"unrecognized subcommand"* | *"unexpected argument"*)
+        phones_note="This version of the server doesn't know SWARM_PHONES yet, so nobody can add a phone.
+Run ./deploy/upgrade for a newer one."
+        return ;;
+    esac
+    tries=$((tries + 1))
+    [ "$tries" -lt 20 ] || return 0
+    sleep 0.5
+  done
+  phones_note="To use it from OpenCode Mobile, open ${url%/}/phones/add"
+}
+
+# If someone turned them off again. What it had were only copies of sessions.
+remove_phones() {
+  left=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.volume=phones-people) || return 0
+  [ -n "$left" ] || return 0
+  compose -f phones.yaml rm --stop --force phones >/dev/null 2>&1 || return 0
+  # Also the one from before an upgrade, or going back after a later one could bring that again.
+  for one in "$image" "$before"; do
+    docker image rm "$(phones_of "$one")" >/dev/null 2>&1 || true
+  done
+  docker volume rm "${project}_phones-socket" "$left" >/dev/null 2>&1 || true
+}
+
+phones_note=
+if [ -n "$phones" ]; then start_phones; else remove_phones; fi
+
 rm -rf secrets/restored
 echo "OpenCode Swarm is ready at ${url%/}"
 fingerprint=$(echo "$status" | sed -n 's/.*"fingerprint":"\([0-9a-f]*\)".*/\1/p')
@@ -238,7 +287,9 @@ if [ -n "$fingerprint" ] && [ "$open_to" != computer ]; then
   echo
   echo "  $fingerprint" | sed 's/[0-9a-f]\{4\}/& /g'
 fi
-if [ -n "$note" ]; then
-  echo
-  echo "$note"
-fi
+for one in "$note" "$phones_note"; do
+  if [ -n "$one" ]; then
+    echo
+    echo "$one"
+  fi
+done

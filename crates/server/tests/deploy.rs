@@ -328,6 +328,64 @@ fn a_wrong_name_stops_nothing() {
     assert!(home.asked().iter().any(|one| one == up));
 }
 
+const PHONES: (&str, &str) = ("SWARM_PHONES", "on");
+
+#[test]
+fn phones_only_come_if_someone_wants_them() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    for settings in [&[][..], &[URL], &[URL, ("SWARM_PHONES", "off")]] {
+        let without = home.start(settings);
+        assert!(without.worked && !without.text.contains("phone"));
+        assert!(!without.settings.contains("SWARM_PHONES_IMAGE"));
+        let asked = home.asked();
+        // Only whether there is something from before.
+        let about: Vec<_> = asked.iter().filter(|one| one.contains("phones")).collect();
+        assert!(
+            about.len() == 1 && about[0].starts_with("volume ls"),
+            "{about:#?}"
+        );
+    }
+
+    // Phones would refuse the certificate that the server makes itself.
+    for (settings, why) in [
+        (&[PHONES][..], "SWARM_URL to its https:// address"),
+        (&[PHONES, ("SWARM_URL", "http://swarm.example")], "https://"),
+        (&[URL, ("SWARM_PHONES", "yes")], "on or off"),
+    ] {
+        let refused = home.start(settings);
+        assert!(!refused.worked && refused.text.contains(why));
+        assert!(!home.path("compose").exists(), "{:#?}", home.asked());
+    }
+
+    let with = home.start(&[URL, PHONES, ("SWARM_IMAGE", "second:local")]);
+    with.has("SWARM_PHONES_IMAGE", "second-phones:local");
+    assert!(with.text.contains("open https://swarm.example/phones/add"));
+    // A problem with phones can't keep the server from starting, because it comes first.
+    let files = "compose -p oc-swarm -f compose.yaml -f phones.yaml";
+    let asked = home.asked();
+    let at = |what: &str| {
+        let what = format!("{files} {what}");
+        asked.iter().position(|one| *one == what).expect(&what)
+    };
+    let server = at("up -d server database");
+    let phones = at("up -d phones");
+    assert!(server < phones && phones < at("exec -T server /swarm-server check-phones"));
+}
+
+#[test]
+fn an_older_version_says_that_it_has_nothing_for_phones() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    home.program(
+        "docker",
+        r#"case $* in *check-phones)
+             echo "error: unrecognized subcommand 'check-phones'" >&2; exit 2 ;;
+           esac"#,
+    );
+    let old = home.start(&[URL, PHONES]);
+    assert!(old.worked && old.text.contains("Run ./deploy/upgrade"));
+    assert!(!old.text.contains("/phones/add"));
+}
+
 /// Whoever doesn't set a name gets exactly what they had, however the server is reached.
 #[test]
 fn an_upgrade_without_a_name_changes_nothing_about_previews() {

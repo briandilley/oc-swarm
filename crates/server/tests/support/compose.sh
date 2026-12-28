@@ -24,6 +24,8 @@ program() {
     [ -n "$name" ] || unset SWARM_PREVIEW_PORTS
   fi
   [ -n "$name" ] || unset SWARM_PREVIEW_NAME
+  # Only the file for phones gives the server their socket, whatever the settings say.
+  if [ -n "$phones" ]; then export SWARM_PHONES="$STAND_IN/phones.sock"; else unset SWARM_PHONES; fi
   exec env SWARM_LISTEN="127.0.0.1:${SWARM_PORT:-8080}" SWARM_URL="${SWARM_URL:-http://localhost:8080}" \
     DATABASE_URL="$(echo "$url" | sed "s|@[^/]*/|@$database/|")" \
     DATABASE_PASSWORD_FILE=secrets/database-password \
@@ -33,6 +35,7 @@ program() {
 url=postgres://swarm@socket/swarm
 previews=
 name=
+phones=
 
 # Like Docker, if this computer's ports aren't all free. $STAND_IN/taken has one of another program.
 taken() {
@@ -64,18 +67,27 @@ case $1 in
     for one; do case $one in 127.0.0.1:*) all=${all-},${one##*:} ;; esac; done
     if taken "$all"; then exit 125; fi
     exit ;;
+  volume)
+    case $2 in
+      ls) [ ! -f "$STAND_IN/phones" ] || echo oc-swarm_phones-people; exit ;;
+      rm) exec rm "$STAND_IN/phones" ;;
+    esac ;;
   port) exec sed 's/^/x -> 127.0.0.1:/' "$STAND_IN/ports" ;;
 esac
 shift
 while :; do
   [ "$1 $2" != "-f previews.yaml" ] || previews=yes
   [ "$1 $2" != "-f preview-name.yaml" ] || name=yes
+  [ "$1 $2" != "-f phones.yaml" ] || phones=yes
   case $1 in -p | -f) shift 2 ;; *) break ;; esac
 done
 command=$1
 shift
 case $command in
-  build) cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}" ;;
+  build)
+    cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}"
+    # The container for phones only says which version it is from.
+    case " $* " in *" phones "*) cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE" ;; esac ;;
   exec)
     if [ "$2" = server ]; then
       shift 3
@@ -100,11 +112,16 @@ case $command in
   ps) [ ! -f "$STAND_IN/process" ] || echo server ;;
   up)
     [ "${2-}" != database ] || exit 0
+    if [ "${2-}" = phones ]; then
+      [ ! -f "$STAND_IN/no-phones" ] || { echo "Error response from daemon: no such sysctl" >&2; exit 1; }
+      [ -f "$images/$SWARM_PHONES_IMAGE" ] || cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE"
+      exec cp "$images/$SWARM_PHONES_IMAGE" "$STAND_IN/phones"
+    fi
     now=$(cat "$images/${SWARM_IMAGE:-oc-swarm-server:local}")
     # It may have ended without anyone asking for that. Compose also starts it again if its
     # settings changed.
     if [ ! -f "$STAND_IN/without-socket" ] && [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
-      [ "$(cat "$STAND_IN/zone" 2>/dev/null)" = "${SWARM_TIME_ZONE-}" ] &&
+      [ "$(cat "$STAND_IN/zone" 2>/dev/null)" = "${SWARM_TIME_ZONE-}$phones" ] &&
       kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
     rm -f "$STAND_IN/without-socket"
@@ -115,10 +132,10 @@ case $command in
     fi
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
-    echo "${SWARM_TIME_ZONE-}" > "$STAND_IN/zone"
+    echo "${SWARM_TIME_ZONE-}$phones" > "$STAND_IN/zone"
     echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;
   stop) stop ;;
-  restart) stop; "$0" compose ${previews:+-f previews.yaml} ${name:+-f preview-name.yaml} up -d ;;
+  restart) stop; "$0" compose ${previews:+-f previews.yaml} ${name:+-f preview-name.yaml} ${phones:+-f phones.yaml} up -d ;;
   logs) cat "$STAND_IN/log" ;;
 esac

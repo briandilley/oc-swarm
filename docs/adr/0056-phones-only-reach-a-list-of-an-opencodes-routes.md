@@ -82,6 +82,19 @@ If more people use their phones than there is room for, the app hears that it sh
 only show that something went wrong, so the web page tells that person why their phone waits. Nobody
 else sees that, and the server only remembers it in memory for a minute and a half.
 
+## One setting turns it on
+
+An administrator sets `SWARM_PHONES=on`, and `deploy/start` adds the container. It refuses that without an
+`https://` address of the administrator's own, because the app would refuse the certificate that the server makes.
+
+**Phones can't take the server down.** `deploy/start` starts the server first and the container after it. Then
+it asks the server whether the container answers. If not, it says so and still succeeds, or an upgrade
+would go back only because of phones.
+
+**Both images change together,** also when an upgrade goes back or a backup is restored, because the
+container refuses a server that speaks another version. Turning phones off deletes the container and
+the copies in it.
+
 ## The container isn't trusted
 
 The server checks what it says like anything from outside: how long it is, how long it takes, no unknown

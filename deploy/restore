@@ -144,7 +144,7 @@ load() {
 
   make_secrets
   echo "Building the server of this source. The first time takes some minutes."
-  with_new compose build server || fail "The server can't be built."
+  with_new build || fail "The server can't be built."
   cp secrets/encryption-key "$work/key"
   if ! check; then
     grep -q "but this backup needs" "$work/problem" || fail "$(cat "$work/problem")"
@@ -166,7 +166,7 @@ again, you the client secret of your sign-in provider, and every host has to joi
     cp "$work/settings" .env
     . ./common.sh
     # The first name may be another one.
-    with_new compose build server || fail "The server can't be built."
+    with_new build || fail "The server can't be built."
   fi
   if [ -z "$people" ]; then
     look_for_people
@@ -210,7 +210,7 @@ again, you the client secret of your sign-in provider, and every host has to joi
   # From here on, settle in common.sh can finish this or undo it. That includes the version.
   there=$(docker image ls -q "$image") || fail "Can't tell which version of the server is here."
   if [ -n "$there" ]; then
-    docker tag "$image" "$before"
+    tag "$image" "$before"
   else
     docker image rm "$before" >/dev/null 2>&1 || true
   fi
@@ -264,7 +264,7 @@ if [ -n "$others" ] && [ "$others" != "$(without_zone .env)" ]; then
 fi
 trap - EXIT
 rm -rf "$work"
-docker image rm "$new" >/dev/null 2>&1 || true
+remove_new
 trap - HUP INT TERM
 
 echo

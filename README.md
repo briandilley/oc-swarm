@@ -134,6 +134,8 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_TLS_CERT=/path/to/cert.pem` | Your own certificate for that domain, with all certificates it needs |
 | `SWARM_TLS_KEY=/path/to/key.pem` | The key of your certificate |
 | `SWARM_PREVIEW_NAME=swarm-previews.example` | A second name, only for programs that run in sandboxes. See [Previews with a domain](#previews-with-a-domain) |
+| `SWARM_PHONES=on` | Lets people use the swarm from OpenCode Mobile. See [OpenCode Mobile](#opencode-mobile) |
+| `SWARM_PHONES_MEMORY=4g` | How much memory that may use. Usually 2 GB, enough for six people at the same moment |
 | `SWARM_BACKUP_FOLDER=/path/to/folder` | Where `./deploy/backup` and `./deploy/upgrade` keep backups |
 | `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
 | `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port, ports for previews and image |
@@ -234,6 +236,42 @@ Any other proxy has to pass on the `Host` header unchanged with its port, and We
 to sign in for previews, because programs in sandboxes could get that login. **Cloudflare's proxy and Tailscale Funnel don't work
 for previews**, because they don't offer these ports. If one of them is in front of the swarm, have the second name lead
 to your computer directly.
+
+### OpenCode Mobile
+
+People can see their remote sessions on their phone, go on with them, answer agents and start new ones, while
+their own computers are off. It is off until you turn it on.
+
+**It needs a domain** and a certificate that phones trust by themselves, such as from Let's Encrypt. The app can't
+accept the one that the server makes itself. Phones at home without a domain come later.
+
+1. Set up the domain as in [Settings](#settings), with certificate files or a proxy. Phones have to reach that
+   address, over your network, a VPN or the internet.
+2. Put this in `deploy/.env`, and run `./deploy/start`:
+
+   ```sh
+   SWARM_URL=https://swarm.example
+   SWARM_PHONES=on
+   ```
+
+3. Everyone adds their own phone under "Where you're signed in" in the menu with their name, with **Add a phone**.
+
+This starts one more container, `phones`. It has a stock OpenCode for each person who uses their phone right now, and
+no network. The first time, building it takes a few minutes. If it doesn't start, everything else works as before, and
+`./deploy/start` says so. It keeps nothing that the server doesn't have, so backups leave it out.
+
+**A proxy** needs nothing more than for the swarm itself. The settings under
+[Previews with a domain](#previews-with-a-domain) work for phones too, and our tests run that. Without previews, leave
+out the second name and its ports. With others, make sure that the proxy
+
+- passes on the `Authorization` header, and doesn't ask people to sign in to the proxy itself, because the app can't,
+- passes on answers as they arrive, without collecting them first. In nginx, that is `proxy_buffering off`.
+
+If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
+Give it more memory with `SWARM_PHONES_MEMORY`.
+
+`SWARM_PHONES=off` and `./deploy/start` remove the container with all it has. Phones that people added stay listed
+until they sign them out, and work again if you turn it back on within 30 days.
 
 ### Back up
 

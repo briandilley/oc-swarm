@@ -1,7 +1,10 @@
+import { type IncomingMessage } from "node:http"
 import { request } from "node:https"
+import { json } from "node:stream/consumers"
 
 import { type Browser, chromium, expect, test } from "@playwright/test"
 
+import { PhonesContainer } from "./phones-container"
 import { fromReadme, Proxy, PORTS, replace } from "./proxy"
 import { address, ask, Riley } from "./riley"
 import { Swarm } from "./swarm"
@@ -158,6 +161,42 @@ for (const { kind, image, file, settings } of kinds) {
         "preview /api/people both",
       ])
       await page.close()
+    })
+
+    test("a phone gets in, hears of events at once, and its sign-out ends them", async () => {
+      const container = await PhonesContainer.start()
+      try {
+        await swarm.restart({ SWARM_PHONES: container.socket })
+        await riley.isOnline()
+        const through = { host: "127.0.0.1", port: proxy.ports.get(443), servername: names.swarm, rejectUnauthorized: false }
+        const phone = (path: string, headers: Record<string, string>) =>
+          new Promise<IncomingMessage>((answer, failed) =>
+            request({ ...through, path, headers: { host: names.swarm, accept: "application/json", ...headers } }, answer).on("error", failed).end(),
+          )
+        const { code, urls } = await riley.send("POST", "/phones/code", { onThisPhone: true })
+        expect(urls).toEqual([swarm.url])
+        const { token } = (await json(await phone(`/auth/connect/${code}`, {}))) as { token: string }
+        const signIn = (token: string) => ({ authorization: `Basic ${Buffer.from(`opencode:${token}`).toString("base64")}` })
+        const headers = signIn(token)
+        expect((await phone("/api/event", signIn(`${token}x`))).statusCode).toBe(401)
+
+        const events = await phone("/api/event", headers)
+        expect(events.statusCode).toBe(200)
+        const heard = events[Symbol.asyncIterator]()
+        const next = async () => String((await heard.next()).value)
+        expect(await next()).toBe("data: 1\n\n")
+        // A proxy that waits for more would keep this one.
+        container.say("data: 2\n\n")
+        expect(await next()).toBe("data: 2\n\n")
+        const all = await riley.send("GET", "/sign-ins")
+        await riley.send("DELETE", `/sign-ins/${all.find((one: { phone?: boolean }) => one.phone).id}`)
+        await expect(next()).rejects.toThrow()
+        expect((await phone("/api/event", headers)).statusCode).toBe(401)
+      } finally {
+        await swarm.restart({})
+        await riley.isOnline()
+        await container.stop()
+      }
     })
 
     if (kind !== "nginx") return

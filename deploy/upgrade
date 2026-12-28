@@ -32,7 +32,7 @@ if [ "$has" -ge 4194304 ]; then
   echo "work after a while without the server. Their owners can continue them afterward."
 fi
 
-with_new compose build server || fail "The new version can't be built. Nothing was changed, and the server still runs."
+with_new build || fail "The new version can't be built. Nothing was changed, and the server still runs."
 # Only the new version may know what is wrong with this name.
 if [ -n "$(setting SWARM_PREVIEW_NAME)" ]; then
   with_new ./start --check || fail "Nothing was changed, and the server still runs."
@@ -61,7 +61,7 @@ Once Docker works, ./deploy/start tries this again."
 # take an old one for the server's data.
 sql "DROP DATABASE IF EXISTS swarm_new"
 sql "DROP DATABASE IF EXISTS swarm_old"
-docker tag "$image" "$before"
+tag "$image" "$before"
 trap go_back EXIT
 trap 'exit 1' HUP INT TERM
 compose stop server
@@ -69,14 +69,14 @@ compose stop server
 sql "CREATE DATABASE swarm_new TEMPLATE swarm STRATEGY file_copy"
 with_new ask_server -e DATABASE_URL="$(address_of swarm_new)" server migrate
 # In this order, the new version always has a database that it can use, even after a power cut.
-docker tag "$new" "$image"
+tag "$new" "$image"
 swap swarm_new swarm_old
 ./start
 trap - EXIT HUP INT TERM
 sql "DROP DATABASE swarm_old" || true
 # From when the database had one.
 docker network rm "${project}_database" >/dev/null 2>&1 || true
-docker image rm "$new" >/dev/null 2>&1 || true
+remove_new
 
 echo
 echo "The upgrade is done. Update your hosts next. Until then, their page says which ones wait."
