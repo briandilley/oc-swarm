@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     task::{Context, Poll, ready},
     time::Duration,
 };
@@ -100,7 +100,6 @@ impl OpenedPorts {
         // Looks again, because they may have lost it since.
         let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
         let opened = Opened::new(by.user_id, host, sandbox, port);
-        let lost = async { drop(lost.await) };
         Ok(self.all.open(opened, lost).map_err(Denied::Unavailable))
     }
 
@@ -109,6 +108,20 @@ impl OpenedPorts {
         if let Some(opened) = self.all.get(id) {
             opened.closed.cancel();
         }
+    }
+
+    /// Nothing if it is closed.
+    pub fn get(&self, id: Uuid) -> Option<Arc<Opened>> {
+        self.all.get(id)
+    }
+
+    /// Whether someone can open another one.
+    pub fn has_room(&self, person: Uuid) -> bool {
+        lock(&self.all.0)
+            .values()
+            .filter(|one| one.counts_for(person))
+            .count()
+            < MOST_OPENED
     }
 
     pub fn is_open(&self, id: Uuid) -> bool {
@@ -157,13 +170,15 @@ impl OpenedPorts {
     }
 }
 
-struct Opened {
+pub struct Opened {
     by: Uuid,
     host: Uuid,
     sandbox: Uuid,
     port: u16,
     used: Mutex<Instant>,
     closed: CancellationToken,
+    /// Why, in words to show the owner. Set before it is closed.
+    because: OnceLock<String>,
 }
 
 impl Opened {
@@ -175,7 +190,29 @@ impl Opened {
             port,
             used: Mutex::new(Instant::now()),
             closed: CancellationToken::new(),
+            because: OnceLock::new(),
         }
+    }
+
+    fn counts_for(&self, person: Uuid) -> bool {
+        self.by == person && !self.is_closed()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.is_cancelled()
+    }
+
+    /// Cuts everything that goes through it.
+    pub fn close(&self, because: &str) {
+        // The first reason counts.
+        let _ = self.because.set(because.into());
+        self.closed.cancel();
+    }
+
+    /// Returns once it is closed, and why if anyone knows.
+    pub async fn closed(&self) -> Option<String> {
+        self.closed.cancelled().await;
+        self.because.get().cloned()
     }
 
     fn use_now(&self) {
@@ -208,16 +245,16 @@ impl Opened {
 struct All(Arc<Mutex<HashMap<Uuid, Arc<Opened>>>>);
 
 impl All {
-    /// Keeps it until it is closed, nobody used it for long, or `lost` is over.
+    /// Keeps it until it is closed, nobody used it for long, or `lost` says why it has to end.
     fn open(
         &self,
         opened: Opened,
-        lost: impl Future<Output = ()> + Send + 'static,
+        lost: impl Future<Output = Option<String>> + Send + 'static,
     ) -> Result<Uuid, String> {
         let id = Uuid::new_v4();
         let opened = Arc::new(opened);
         let mut all = lock(&self.0);
-        if all.values().filter(|one| one.by == opened.by).count() >= MOST_OPENED {
+        if all.values().filter(|one| one.counts_for(opened.by)).count() >= MOST_OPENED {
             return Err(format!(
                 "You have {MOST_OPENED} ports open already. Close one first."
             ));
@@ -226,13 +263,16 @@ impl All {
         drop(all);
         let all = self.clone();
         tokio::spawn(async move {
-            tokio::select! {
-                () = lost => {}
-                () = opened.unused() => {}
-                () = opened.closed.cancelled() => {}
-            }
+            let because = tokio::select! {
+                because = lost => because,
+                () = opened.unused() => Some("Nobody used it for 24 hours.".into()),
+                () = opened.closed.cancelled() => None,
+            };
             lock(&all.0).remove(&id);
-            opened.closed.cancel();
+            match because {
+                Some(because) => opened.close(&because),
+                None => opened.closed.cancel(),
+            }
         });
         Ok(id)
     }
@@ -411,7 +451,9 @@ mod tests {
     async fn losing_the_sandbox_cuts_both_directions_at_once() {
         let all = All::default();
         let (lose, lost) = oneshot::channel::<()>();
-        let id = all.open(port(RILEY), async { drop(lost.await) }).unwrap();
+        let gone = async { lost.await.ok().map(|()| "It stopped.".into()) };
+        let id = all.open(port(RILEY), gone).unwrap();
+        let opened = all.get(id).unwrap();
         let (connection, mut far) = connection(&all, id).await;
         let (mut from, mut to) = split(connection);
         let reading = tokio::spawn(async move { from.read_u8().await });
@@ -427,6 +469,7 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
         }
         assert!(all.get(id).is_none() && lock(&all.0).is_empty());
+        assert_eq!(opened.closed().await.unwrap(), "It stopped.");
         // The program hears it too.
         let rest = async { far.read_to_end(&mut Vec::new()).await };
         let _ = timeout(Duration::from_secs(1), rest).await.unwrap();

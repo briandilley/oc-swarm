@@ -13,6 +13,7 @@ mod devices;
 mod files;
 mod folders;
 mod follower;
+mod forwards;
 mod git;
 mod github;
 mod history;
@@ -27,6 +28,7 @@ mod logins;
 mod name;
 mod next_model;
 mod opened;
+mod own_cookies;
 mod own_usage;
 mod password;
 mod people;
@@ -80,6 +82,7 @@ use listen::Listener;
 use previews::Addresses;
 use prompt_files::PromptFiles;
 use settings::Settings;
+use socket2::{SockRef, TcpKeepalive};
 use time::OffsetDateTime;
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -95,6 +98,8 @@ use url::Url;
 use vault::Vault;
 
 const RETRY_EVERY: Duration = Duration::from_secs(1);
+/// When to find out whether the other end of a quiet connection is still there.
+const QUIET_FOR: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How soon a renewed certificate is used.
 const RELOAD_CERTIFICATE_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -314,6 +319,12 @@ fn listen_on(address: SocketAddr) -> anyhow::Result<TcpListener> {
     let listener =
         TcpListener::bind(address).with_context(|| format!("can't listen on {address}"))?;
     listener.set_nonblocking(true)?;
+    // Every connection gets this too. A computer that is gone without saying so must not keep its
+    // places for connections to a sandbox.
+    let alive = TcpKeepalive::new()
+        .with_time(QUIET_FOR)
+        .with_interval(QUIET_FOR / 4);
+    SockRef::from(&listener).set_tcp_keepalive(&alive)?;
     Ok(listener)
 }
 

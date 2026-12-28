@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    App, Problem, ai, chatgpt,
+    App, Problem, ai, chatgpt, forwards,
     machines::{self, MachineView},
     prompt_files,
     request::{Body, FromDevice},
@@ -118,6 +118,7 @@ pub fn device_router() -> Router<App> {
         // Only takes files, which nobody can get back from here.
         .merge(prompt_files::router())
         .merge(sharing::device_router())
+        .merge(forwards::device_router())
         .layer(middleware::from_fn(check_version))
         // Everyone can leave, however old their device is.
         .route("/sign-out", post(sign_out))

@@ -44,6 +44,14 @@ impl Problem {
         }
     }
 
+    /// Something behind the server doesn't answer. It may later.
+    pub fn unreachable(text: String) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            text: text.into(),
+        }
+    }
+
     /// Something the person can fix in what they entered.
     pub fn mistake(text: impl Into<Cow<'static, str>>) -> Self {
         Self {

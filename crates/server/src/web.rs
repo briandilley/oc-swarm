@@ -8,6 +8,7 @@ mod chatgpt;
 mod claude;
 mod devices;
 mod files;
+mod forwards;
 mod git;
 mod hosts;
 mod machines;
@@ -44,6 +45,7 @@ use crate::{
     database::Database,
     devices::Devices,
     files::Files,
+    forwards::Forwards,
     git::GitConnections,
     hosts::Hosts,
     identity::Identity,
@@ -89,6 +91,7 @@ struct App {
     database: Database,
     devices: Devices,
     files: Files,
+    forwards: Forwards,
     git: GitConnections,
     hosts: Hosts,
     identity: Identity,
@@ -144,9 +147,11 @@ pub fn router(
     let claude_sign_ins =
         ClaudeSignIns::new(hosts.clone(), plans.clone(), lasting.clone(), views.clone());
     let opened = OpenedPorts::new(sandboxes.clone(), lasting.clone());
+    let forwards = Forwards::new(opened.clone());
     let previews = Previews::new(opened, address.previews.clone());
     let app = App {
         previews: previews.clone(),
+        forwards,
         sessions: Sessions::new(
             database.pool.clone(),
             sandboxes.clone(),
@@ -258,6 +263,7 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             ["git-connections", _, "repositories"]
             // Asks a host.
             | ["sandboxes", _, "ports"]
+            | ["device", "sandboxes", _, "ports"]
         );
     }
     match parts[..] {
@@ -435,6 +441,8 @@ mod tests {
             (Method::GET, "/git-connections/1/repositories", false),
             (Method::GET, "/sandboxes/1/ports", false),
             (Method::POST, "/sandboxes/1/previews", false),
+            (Method::GET, "/device/sandboxes/1/ports", false),
+            (Method::POST, "/device/sandboxes/1/forwards", false),
             (Method::GET, "/sandboxes/1", true),
             (Method::GET, "/git-connections", true),
             (Method::GET, "/sessions/1/entries", true),
