@@ -339,6 +339,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Leave the login under Claude Code's control. Never collect, copy, synchronize or proxy it.
   Keep it out of sandboxes, the server, history, logs and agent context. Whatever shows
   Claude Code's sign-in must not record it.
+- Let people sign in on a web page, also on a phone, and come back to it later. Show them Claude
+  Code's own questions. Never offer a shell next to an agent daemon.
 - Everyone can use their plan on every host where they have a machine, without an
   administrator. Before they sign in, explain that the plan has to be their own, that only
   they may use it, and that what agents read goes to Anthropic.
@@ -349,7 +351,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
   limit. The session says so and waits for its owner.
 - Delete a login when its owner signs out or loses access to the host's machines.
 
-See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md).
+See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md) and
+[ADR 0037](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md).
 
 #### ChatGPT plans
 
@@ -573,8 +576,6 @@ user trust, aggregate-only owner visibility, and trust after ownership changes.
 
 ## Open questions
 
-- How do people see Claude Code's sign-in in their agent daemon without the platform
-  recording it?
 - How should an approved plan respond if a Git host expands an attached
   credential's scope after approval?
 - Which workflows must work without internet access?

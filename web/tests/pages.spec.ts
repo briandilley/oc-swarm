@@ -1729,26 +1729,80 @@ test("Riley uses their own Claude plan", async () => {
   // The machine has no room for another one.
   for (const { id } of (await ask("get", "/sessions")) as { id: string }[]) await ask("delete", `/sessions/${id}`)
 
-  // Signing in has no page yet.
   const machines: { id: string; name: string }[] = await ask("get", "/machines")
   const machineId = machines.find(({ name }) => name === "Linux containers")?.id
   let arrive = () => {}
   swarm.download = new Promise((resolve) => (arrive = resolve))
-  await ask("post", "/claude-plans", { machineId })
   await riley.goto("/ai")
   const plan = riley.getByRole("region", { name: "Your Claude plan" })
-  await expect(plan).toContainText(/ [45]\d% has arrived/, { timeout: 60_000 })
-  const before = plan.getByRole("alert", { name: "Before you sign in" })
+  await expect(plan).toContainText("You aren't signed in to Claude anywhere.")
+  await plan.getByRole("link", { name: "Sign in to Claude" }).click()
+  await heading(riley, "Sign in to Claude")
+  const before = riley.getByRole("alert", { name: "Before you sign in" })
   await expect(before).toContainText("The plan has to be your own, and only you may use it")
   await expect(before).toContainText("Everything that an agent reads for its work goes to Anthropic")
   await expect(before).toContainText("about 260 MB")
+  await riley.getByRole("radio", { name: "Linux containers" }).check()
+  await riley.screenshot({ path: "test-results/claude-sign-in-new.png" })
+  await press(riley, "Continue")
+  await expect(riley.getByRole("status")).toContainText(/ [45]\d% has arrived/, { timeout: 60_000 })
   await riley.waitForTimeout(300)
-  await riley.screenshot({ path: "test-results/claude-plan-download.png" })
+  await riley.screenshot({ path: "test-results/claude-sign-in-download.png" })
+
+  // Riley leaves, and comes back from the list.
+  const signIn = riley.url()
+  await riley.goto("/ai")
+  await expect(plan).toContainText(/ [45]\d% has arrived/)
+  await plan.getByRole("link", { name: "Sign in to Claude on Linux containers" }).click()
+  expect(riley.url()).toBe(signIn)
   arrive()
-  const people: { id: string; username: string }[] = await (await alex.request.get("/api/people")).json()
-  await swarm.claude(people.find(({ username }) => username === "riley")!.id, "login")
-  await expect(plan.getByText("Signed in", { exact: true })).toBeVisible({ timeout: 60_000 })
-  await expect(before).toBeHidden()
+  await expect(riley.getByRole("status")).toContainText("Claude Code is ready", { timeout: 60_000 })
+  await press(riley, "Other ways")
+  await riley.getByRole("menuitem", { name: "Anthropic Console account, not for agents" }).click()
+  await expect(dialog(riley)).toContainText("no agent will use it")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-sign-in-console.png" })
+  await dialog(riley).getByRole("button", { name: "Cancel" }).click()
+  await press(riley, "Sign in with your plan")
+
+  // Only with keys. A code can be wrong, and what Claude Code prints can't be trusted.
+  const terminal = riley.getByRole("region", { name: "Terminal", exact: true })
+  const code = riley.getByRole("textbox", { name: "Code from Claude" })
+  await expect(terminal).toContainText("Paste code here", { timeout: 20_000 })
+  await expect(code).toBeFocused()
+  await riley.keyboard.type("https://claude.ai.evil.test/oauth?for=claude.ai")
+  await riley.keyboard.press("Enter")
+  await expect(riley.getByRole("status")).toContainText("Claude Code ended before that", { timeout: 20_000 })
+  await expect(terminal).toContainText("That code isn't valid.")
+  const line = terminal.locator(".xterm-rows > div").filter({ hasText: "evil.test" }).last()
+  await line.scrollIntoViewIfNeeded()
+  const evil = (await line.boundingBox())!
+  await riley.mouse.move(evil.x + 280, evil.y + evil.height / 2, { steps: 3 })
+  await riley.mouse.click(evil.x + 280, evil.y + evil.height / 2)
+  await expect(dialog(riley)).toContainText("Claude Code wrote this address.")
+  await expect(dialog(riley).getByRole("alert")).toContainText("This address isn't at claude.ai, claude.com or anthropic.com.")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-sign-in-warning.png" })
+  await riley.keyboard.press("Escape")
+  await press(riley, "Sign in with your plan")
+
+  // The same one after a reload. Its own link is whole and has no warning.
+  await expect(terminal).toContainText("Paste code here", { timeout: 20_000 })
+  await expect(terminal).not.toContainText("That code isn't valid.")
+  await riley.reload()
+  await expect(terminal).toContainText("Paste code here", { timeout: 20_000 })
+  await press(riley, "Open the link")
+  const link = dialog(riley).getByRole("link", { name: "Open" })
+  await expect(link).toHaveAttribute("href", /^https:\/\/claude\.ai\/oauth\/authorize\?kind=plan&state=[0-9a-f]{320}&end=1$/)
+  await expect(dialog(riley).getByRole("alert")).toHaveCount(0)
+  await riley.keyboard.press("Escape")
+  await expect(dialog(riley)).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/claude-sign-in.png" })
+  await code.fill("right")
+  await riley.keyboard.press("Enter")
+  await expect(riley.getByRole("status")).toContainText("Your agents on Linux containers can use your Claude plan now.", { timeout: 60_000 })
+  await riley.getByRole("link", { name: "Back to AI connections" }).click()
+  await expect(plan.getByText("Signed in", { exact: true })).toBeVisible()
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/claude-plan.png" })
 
@@ -1800,7 +1854,7 @@ test("Riley uses their own Claude plan", async () => {
   await choose(plan, "Sign out of Claude on Linux containers")
   await expect(dialog(riley)).toContainText("This also deletes your login")
   await dialog(riley).getByRole("button", { name: "Sign out" }).click()
-  await expect(plan).toBeHidden({ timeout: 60_000 })
+  await expect(plan).toContainText("You aren't signed in to Claude anywhere.", { timeout: 60_000 })
   // Where the next tests go on.
   await alex.getByRole("link", { name: "Linux containers" }).click()
   await heading(alex, "Linux containers")
@@ -2185,7 +2239,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })

@@ -441,8 +441,10 @@ machine, or when you disconnect its AI connection. Nothing goes on or runs again
 Send a prompt to continue.
 
 You can use your own Claude plan, such as Pro or Max, instead of an API key, on every machine
-that you may use. Nobody has to allow that. **There is no page for signing in yet.** Before you
-sign in, know that:
+that you may use. Nobody has to allow that. Open **AI connections**, then **Sign in to Claude**.
+Claude Code itself asks you there, also on a phone: you open its link, approve, and paste the code
+that you get. You can leave the page and come back, and have 15 minutes each time. Before you sign
+in, know that:
 
 - The plan has to be your own, and only you may use it
 - Everything that an agent reads for its work goes to Anthropic

@@ -85,8 +85,11 @@ export class Connection {
     this.again = false
     let tries = 0
     while (true) {
+      const wasHidden = document.visibilityState === "hidden"
       await visible(this.left.signal)
       if (this.left.signal.aborted) return
+      // Someone who comes back uses it, also if they only look.
+      this.active ||= wasHidden
       const slow = setTimeout(() => this.say({ waiting: "" }), 500)
       const end = await this.follow(() => {
         clearTimeout(slow)

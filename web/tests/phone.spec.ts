@@ -8,6 +8,7 @@ const PASSWORD = "correct horse battery"
 
 // As on a phone in the same network, where nobody vouches for the server's certificate.
 test("Alex sets up a new server on a phone and follows a session", async ({ browser }) => {
+  test.setTimeout(240_000)
   const swarm = await Swarm.start(true)
   const context = await browser.newContext({ ...devices["iPhone 15"], baseURL: swarm.url, ignoreHTTPSErrors: true })
   const page = await context.newPage()
@@ -173,6 +174,35 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
     await expect(page.getByText("Can't reach the server.")).toBeHidden()
     await type("echo aga''in")
     await expect(terminal).toContainText(/tick1.*tick2.*tick3.*tick4.*tick5.*tick6.*again/)
+
+    // Signing in to Claude, with its page in another tab. Nothing here reaches the real one.
+    await context.route("https://claude.ai/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>Your code is right</title>" }))
+    await page.goto("/ai/claude")
+    await page.getByRole("button", { name: "Continue" }).tap()
+    await page.getByRole("button", { name: "Sign in with your plan" }).tap({ timeout: 90_000 })
+    await expect(terminal).toContainText("Paste code here", { timeout: 20_000 })
+    await fits()
+    await page.getByRole("button", { name: "Open the link" }).tap()
+    await expect(dialog).toContainText("Claude Code wrote this address.")
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: "test-results/phone-claude-link.png" })
+    const [approval] = await Promise.all([context.waitForEvent("page"), dialog.getByRole("link", { name: "Open" }).tap()])
+    await expect(approval).toHaveTitle("Your code is right")
+    expect(approval.url()).toMatch(/^https:\/\/claude\.ai\/oauth\/authorize\?kind=plan&state=[0-9a-f]{320}&end=1$/)
+    // The phone has no network for a moment when Alex comes back.
+    await context.setOffline(true)
+    await approval.close()
+    await expect(page.getByText("Can't reach the server.")).toBeVisible({ timeout: 40_000 })
+    await context.setOffline(false)
+    await expect(page.getByText("Can't reach the server.")).toBeHidden({ timeout: 20_000 })
+    const code = page.getByRole("textbox", { name: "Code from Claude" })
+    for (const [name, value] of Object.entries({ autocomplete: "off", autocorrect: "off", autocapitalize: "none", spellcheck: "false" }))
+      await expect(code).toHaveAttribute(name, value)
+    await code.fill("right")
+    await fits()
+    await page.screenshot({ path: "test-results/phone-claude.png", fullPage: true })
+    await page.getByRole("button", { name: "Send" }).tap()
+    await expect(page.getByRole("status")).toContainText("can use your Claude plan now", { timeout: 60_000 })
   } finally {
     await swarm.stop()
     await context.close()

@@ -137,7 +137,24 @@ function Terminals({ sandbox }: { sandbox: Sandbox }) {
 /** What a dialog asks or shows about the terminal. */
 type Asking = { paste: string } | { link: string } | { text: string }
 
-function Shown({ path, close }: { path: string; close: ReactNode }) {
+/** What differs between terminals for work and one for a single purpose. */
+type ShownProps = {
+  path: string
+  close?: ReactNode
+  /** Who wrote the links in it. */
+  author?: string
+  /** What people have to know about a link before they open it. */
+  warning?: (address: string) => string | undefined
+  /** Offers the first link in a button with this text. */
+  link?: string
+  /** What people write in the text box, which is always there then. */
+  box?: string
+  height?: string
+  /** How people go on after its program ended, or after a problem, which has no exit code. */
+  ended?: (exit?: number) => ReactNode
+}
+
+export function Shown({ path, close, author = "A program in the sandbox", warning, link, box: label, height, ended }: ShownProps) {
   const box = useRef<HTMLDivElement>(null)
   const [screen, setScreen] = useState<TerminalScreen>()
   const [connection, setConnection] = useState<Connection>()
@@ -155,7 +172,8 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
   }, [asking])
   const touch = useMediaQuery("(pointer: coarse)")
   const [boxOpened, setBoxOpened] = useState(false)
-  const withBox = touch || boxOpened
+  const withBox = touch || boxOpened || label !== undefined
+  const [firstLink, setFirstLink] = useState<string>()
 
   useEffect(() => {
     let leave = () => {}
@@ -171,6 +189,7 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
         link: (link) => ask({ link }),
         selected: setSelected,
         touched: (active) => connection.touch(active),
+        written: () => link && setFirstLink(screen.firstLink()),
       })
       const lost = () =>
         notifications.show({ color: "yellow", title: "Check the terminal", message: "What you typed last may not have arrived." })
@@ -208,7 +227,7 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
           <Button size="compact-sm" variant="default" onClick={() => screen && ask({ text: screen.text() })}>
             Show as text
           </Button>
-          {!touch && (
+          {!touch && !label && (
             <Button
               size="compact-sm"
               variant="default"
@@ -224,12 +243,19 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
           {close}
         </Group>
       </Group>
-      <Happened state={state} takeBack={() => connection?.show()} />
+      <Happened state={state} takeBack={() => connection?.show()} ended={ended} />
+      {link && firstLink && typeof state === "string" && (
+        <div>
+          <Button variant="default" onClick={() => ask({ link: firstLink })}>
+            {link}
+          </Button>
+        </div>
+      )}
       <Box
         ref={box}
         role="region"
         aria-label="Terminal"
-        h={touch ? "max(240px, calc(100dvh - 472px))" : `max(280px, calc(100dvh - ${boxOpened ? 422 : 332}px))`}
+        h={height ?? (touch ? "max(240px, calc(100dvh - 472px))" : `max(280px, calc(100dvh - ${boxOpened ? 422 : 332}px))`)}
         p={6}
         bg="#1a1b1e"
         // xterm.js fills all of the height with lines, which must not include the padding.
@@ -237,14 +263,14 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
       />
       {touch && screen && connection && <Keys screen={screen} type={(text) => connection.type(text)} />}
       {withBox && screen && connection && (
-        <TextBox screen={screen} type={(text) => connection.type(text)} autoFocus={!touch} />
+        <TextBox label={label ?? "Text to type"} screen={screen} type={(text) => connection.type(text)} autoFocus={!touch} />
       )}
-      <Asked asking={asking} type={(text) => connection?.type(text)} done={() => setAsking(undefined)} />
+      <Asked author={author} warning={warning} asking={asking} type={(text) => connection?.type(text)} done={() => setAsking(undefined)} />
     </Stack>
   )
 }
 
-function Happened({ state, takeBack }: { state: State; takeBack: () => void }) {
+function Happened({ state, takeBack, ended }: { state: State; takeBack: () => void; ended: ShownProps["ended"] }) {
   if (state === "open") return null
   if (state === "moved")
     return (
@@ -263,10 +289,14 @@ function Happened({ state, takeBack }: { state: State; takeBack: () => void }) {
         {state.waiting || "Connecting to the terminal. Programs in it keep running."}
       </Alert>
     )
+  if ("exit" in state && ended) return ended(state.exit)
   return (
-    <Alert color={"problem" in state ? "red" : "gray"} role="status">
-      {"problem" in state ? state.problem : "This terminal has ended."}
-    </Alert>
+    <>
+      <Alert color={"problem" in state ? "red" : "gray"} role="status">
+        {"problem" in state ? state.problem : "This terminal has ended."}
+      </Alert>
+      {ended?.()}
+    </>
   )
 }
 
@@ -332,7 +362,7 @@ function Keys({ screen, type }: Types) {
 }
 
 /** A line to write or paste before it is sent. */
-function TextBox({ screen, type, autoFocus }: Types & { autoFocus: boolean }) {
+function TextBox({ label, screen, type, autoFocus }: Types & { label: string; autoFocus: boolean }) {
   const [text, setText] = useState("")
   const [hidden, setHidden] = useState(false)
   return (
@@ -348,8 +378,8 @@ function TextBox({ screen, type, autoFocus }: Types & { autoFocus: boolean }) {
           <TextInput
             // iPhones zoom in on anything smaller.
             size="md"
-            aria-label="Text to type"
-            placeholder="Text to type"
+            aria-label={label}
+            placeholder={label}
             autoFocus={autoFocus}
             value={text}
             onChange={(event) => setText(event.currentTarget.value)}
@@ -372,8 +402,14 @@ function TextBox({ screen, type, autoFocus }: Types & { autoFocus: boolean }) {
   )
 }
 
-function Asked(props: { asking: Asking | undefined; type: (text: string) => void; done: () => void }) {
-  const { asking, type, done } = props
+type AskedProps = Pick<ShownProps, "warning"> & {
+  author: string
+  asking: Asking | undefined
+  type: (text: string) => void
+  done: () => void
+}
+
+function Asked({ asking, type, done, author, warning }: AskedProps) {
   if (!asking) return null
   if ("paste" in asking)
     return (
@@ -401,14 +437,20 @@ function Asked(props: { asking: Asking | undefined; type: (text: string) => void
   if ("link" in asking) {
     // Shows letters of other alphabets in the name of a site as what they are.
     const address = URL.canParse(asking.link) ? new URL(asking.link).href : asking.link
+    const careful = warning?.(address)
     return (
       <Modal opened onClose={done} title="Open this link?" size="lg">
         <Stack>
-          <Text size="sm">A program in the sandbox wrote this address.</Text>
+          <Text size="sm">{author} wrote this address.</Text>
+          {careful && (
+            <Alert color="red" role="alert">
+              {careful}
+            </Alert>
+          )}
           <Content text={address} />
           <Group justify="flex-end">
             <Copy text={address} />
-            <Button component="a" href={address} target="_blank" rel="noopener noreferrer" onClick={done}>
+            <Button component="a" variant={careful ? "default" : "filled"} href={address} target="_blank" rel="noopener noreferrer" onClick={done}>
               Open
             </Button>
           </Group>

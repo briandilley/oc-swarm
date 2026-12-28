@@ -269,6 +269,8 @@ export type ClaudePlan = {
   /** The person's machines where it works. */
   machines: { id: string; name: string }[]
   signedIn: boolean
+  /** Whether there is any login, also one that can't be used. */
+  login: boolean
   signingOut: boolean
   /** How much of Claude Code has arrived, in percent, while the person waits to sign in. */
   preparing: number | null

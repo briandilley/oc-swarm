@@ -16,6 +16,8 @@ type Happens = {
   selected: (any: boolean) => void
   /** The person did something, or the size changed. */
   touched: (active: boolean) => void
+  /** There is something new to see. */
+  written: () => void
 }
 
 /** Draws a terminal and reads the keyboard. */
@@ -46,6 +48,7 @@ export class TerminalScreen implements Screen {
     this.fit.fit()
     this.resized.observe(box)
     terminal.onResize(() => happens.touched(false))
+    terminal.onWriteParsed(happens.written)
     terminal.onSelectionChange(() => happens.selected(terminal.hasSelection()))
     terminal.onBinary(happens.typedBytes)
     terminal.onData((text) => {
@@ -122,6 +125,16 @@ export class TerminalScreen implements Screen {
 
   selection() {
     return this.terminal.getSelection()
+  }
+
+  /** The first link in it, for those who can't point at one. */
+  firstLink() {
+    const { length } = this.terminal.buffer.active
+    for (let row = 1; row <= length; row++) {
+      const [link] = linksIn(this.terminal, row, this.happens.link)
+      if (link) return link.text
+    }
+    return undefined
   }
 
   /** Everything it still has. */

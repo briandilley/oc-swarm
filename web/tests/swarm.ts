@@ -243,7 +243,7 @@ export class Swarm {
     return (this.service.address() as AddressInfo).port
   }
 
-  /** Signs in or out in someone's agent daemon with Claude Code itself, which has no page yet. */
+  /** Signs in or out in someone's agent daemon with Claude Code itself, without its page. */
   async claude(owner: string, command: string) {
     const filters = [`label=swarm.host=${this.host}`, `label=swarm.owner=${owner}`, "ancestor=node:24-alpine"]
     const list = ["ps", "-q", ...filters.flatMap((filter) => ["--filter", filter])]

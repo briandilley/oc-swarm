@@ -69,17 +69,25 @@ export function AiConnections() {
           )
         }
       </Loaded>
-      {plans.data && plans.data.length > 0 && (
+      {plans.data && (
         <Section
           title="Your Claude plan"
-          about="Where you use Claude Code with your own plan. Your login stays on that computer, and only your agents there can use it."
+          about="Where you use Claude Code with your own plan, such as Pro or Max. Your login stays on that computer, and only your agents there can use it."
+          action={
+            <Button size="xs" variant="default" component={Link} to="/ai/claude">
+              Sign in to Claude
+            </Button>
+          }
         >
-          {plans.data.some(({ signedIn, signingOut }) => !signedIn && !signingOut) && <BeforeSigningIn />}
-          <List head={["Machines", "Status", ""]} minWidth={480}>
-            {plans.data.map((plan) => (
-              <Plan key={plan.id} plan={plan} />
-            ))}
-          </List>
+          {plans.data.length === 0 ? (
+            <Empty>You aren't signed in to Claude anywhere.</Empty>
+          ) : (
+            <List head={["Machines", "Status", ""]} minWidth={480}>
+              {plans.data.map((plan) => (
+                <Plan key={plan.id} plan={plan} />
+              ))}
+            </List>
+          )}
         </Section>
       )}
       {accounts.data?.length === 0 && (
@@ -252,12 +260,14 @@ export function BeforeSigningIn() {
 }
 
 function Plan({ plan }: { plan: ClaudePlan }) {
-  const where = plan.machines.map(({ name }) => name).join(", ")
-  const signOut = useChange(() => request("DELETE", `/claude-plans/${plan.id}`))
+  const where = machinesOf(plan)
+  const waits = plan.canSignIn && !plan.login
   const [label, color] = plan.signingOut
     ? ["Signing out", "gray"]
     : plan.preparing !== null
       ? ["Getting ready", "blue"]
+      : waits
+        ? ["Not signed in", "blue"]
       : plan.problem
         ? ["Can't be used", "yellow"]
         : plan.limitedUntil
@@ -279,6 +289,8 @@ function Plan({ plan }: { plan: ClaudePlan }) {
             ) : (
               "Claude Code has arrived and starts now."
             )
+          ) : waits ? (
+            "Claude Code is there and waits for you to sign in."
           ) : plan.problem ? (
             plan.problem
           ) : plan.limitedUntil ? (
@@ -290,25 +302,54 @@ function Plan({ plan }: { plan: ClaudePlan }) {
       </Table.Td>
       <Table.Td ta="right">
         {!plan.signingOut && (
-          <Button
-            size="xs"
-            variant="default"
-            aria-label={`Sign out of Claude on ${where}`}
-            loading={signOut.isPending}
-            onClick={() =>
-              confirm({
-                title: "Sign out of Claude there?",
-                text: "Agents that use your plan there stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This also deletes your login and everything else that Claude Code kept there.",
-                action: "Sign out",
-                run: () => signOut.mutate(),
-              })
-            }
-          >
-            Sign out
-          </Button>
+          <Group gap="xs" justify="flex-end" wrap="nowrap">
+            {!plan.signedIn && (
+              <Button size="xs" component={Link} to={`/ai/claude/${plan.id}`} aria-label={`Sign in to Claude on ${where}`}>
+                Sign in
+              </Button>
+            )}
+            <SignOutOfClaude plan={plan} />
+          </Group>
         )}
       </Table.Td>
     </Table.Tr>
+  )
+}
+
+export const machinesOf = (plan: ClaudePlan) => plan.machines.map(({ name }) => name).join(", ")
+
+/** Signs out, or gives up a sign-in that has no login yet. */
+export function SignOutOfClaude({ plan }: { plan: ClaudePlan }) {
+  const signOut = useChange(() => request("DELETE", `/claude-plans/${plan.id}`))
+  if (!plan.login)
+    return (
+      <Button
+        size="xs"
+        variant="default"
+        aria-label={`Cancel signing in to Claude on ${machinesOf(plan)}`}
+        loading={signOut.isPending}
+        onClick={() => signOut.mutate()}
+      >
+        Cancel
+      </Button>
+    )
+  return (
+    <Button
+      size="xs"
+      variant="default"
+      aria-label={`Sign out of Claude on ${machinesOf(plan)}`}
+      loading={signOut.isPending}
+      onClick={() =>
+        confirm({
+          title: "Sign out of Claude there?",
+          text: "Agents that use your plan there stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This also deletes your login and everything else that Claude Code kept there.",
+          action: "Sign out",
+          run: () => signOut.mutate(),
+        })
+      }
+    >
+      Sign out
+    </Button>
   )
 }
 

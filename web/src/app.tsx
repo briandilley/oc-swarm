@@ -38,6 +38,7 @@ import { client, request, type Status, useApi, useChange } from "./api"
 import { confirm, NotFound, Trouble, When } from "./parts"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
+import { ClaudeSignInPage, NewClaudeSignIn } from "./pages/claude"
 import { ConnectDevice } from "./pages/device"
 import { FilesPage } from "./pages/files"
 import { GitConnections } from "./pages/git"
@@ -90,6 +91,8 @@ export function App() {
         <Route path="/sessions/:id" element={<SessionPage />} />
         <Route path="/usage" element={<Usage />} />
         <Route path="/ai" element={<AiConnections />} />
+        <Route path="/ai/claude" element={<NewClaudeSignIn />} />
+        <Route path="/ai/claude/:id" element={<ClaudeSignInPage />} />
         <Route path="/git" element={<GitConnections />} />
         <Route path="/shared-tools" element={<SharedTools />} />
         <Route path="/ways-to-sign-in" element={<WaysToSignIn username={user.username} passkeysAt={passkeysAt} />} />
