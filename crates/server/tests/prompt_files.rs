@@ -275,7 +275,7 @@ async fn a_new_encryption_key_drops_prompts_with_files() {
     let dropped = "SELECT string_agg(entry->>'type', ' ' ORDER BY number) FROM session_entries";
     assert_eq!(home.database.text(dropped).await, "prompt dropped");
     let events = audit(&home.alex).await;
-    let replaced = events.iter().find(|event| event[3].contains("files"));
+    let replaced = events.iter().find(|event| event[3].contains("with files"));
     assert_eq!(
         replaced.unwrap()[3],
         "All saved AI and Git connections were deleted, and prompts that waited with files were dropped"
