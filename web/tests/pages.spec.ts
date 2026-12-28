@@ -263,6 +263,9 @@ test("Riley uses a sandbox", async () => {
   await fill(alex, "CPU", "2", "Save")
   await expect(dialog(alex)).toHaveCount(0)
   await expect(agents.getByText("rough guide, that is enough for 14 sessions")).toBeVisible()
+  await expect(dialog(alex)).toHaveCount(0)
+  await alex.evaluate(() => window.scrollTo(0, 0))
+  await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/host.png", fullPage: true })
   await alex.getByRole("link", { name: "Linux containers" }).click()
 
@@ -316,6 +319,9 @@ test("Riley uses a sandbox", async () => {
   const theirs = all.getByRole("row", { name: /riley/ })
   await expect(theirs).toContainText("Exception")
   await expect(theirs).toContainText("1 of 20")
+  await expect(dialog(alex)).toHaveCount(0)
+  await alex.evaluate(() => window.scrollTo(0, 0))
+  await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/shares.png", fullPage: true })
   // Riley sees their own, and nothing about the others.
   await expect(riley.getByText("1 of 20 sandboxes, 1 of 9 running")).toBeVisible({ timeout: 10_000 })
@@ -1214,7 +1220,9 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await riley.getByRole("radio", { name: "Games" }).check()
   await riley.screenshot({ path: "test-results/choose-sandbox.png", fullPage: true })
   await riley.goBack()
-  await press(riley, "Delete Games")
+  await several.getByRole("link", { name: "Games" }).click()
+  await heading(riley, "Games")
+  await press(riley, "Delete")
   await expect(dialog(riley)).toContainText("No session works in it.", { timeout: 30_000 })
   await choose(dialog(riley), "Delete")
   await expect(own).toBeVisible({ timeout: 30_000 })
@@ -1268,6 +1276,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(riley.getByRole("alert")).toContainText("This machine has reached its running sandbox limit.")
   await expect(riley.getByRole("alert")).toContainText("goes on by itself")
   await riley.getByRole("textbox", { name: "Prompt" }).fill("On my own.")
+  await riley.evaluate(() => window.scrollTo(0, 0))
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/has-to-wait.png", fullPage: true })
   await press(riley, "Start")
@@ -1281,6 +1290,9 @@ test("Riley sets up a machine, works there and resets it", async () => {
     expect((await alex.request.patch(settings, { data: { shares }, headers })).ok()).toBe(true)
   }
   await share({ ...swarm.shares, personRunning: 3 })
+  // The form sends all numbers, so it has to know that one.
+  await alex.reload()
+  await expect(alex.getByText("100 sandboxes, 3 running at once")).toBeVisible()
   await press(alex, "Change limits")
   await fill(alex, "Running sandboxes", "6", "Save")
   await expect(waits).toContainText("You already run as many sandboxes on this machine as you may.", { timeout: 20_000 })
@@ -1670,9 +1682,10 @@ test("Riley uses their own Claude plan", async () => {
   await go(alex, "Hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
   await expect(alex.getByText("Online")).toBeVisible({ timeout: 60_000 })
-  // Administrators don't decide about it.
+  // Administrators don't decide about it. They only read how much memory it needs.
   await expect(alex.getByRole("region", { name: "Settings" })).toBeVisible()
-  await expect(alex.getByText("Claude")).toHaveCount(0)
+  await expect(alex.getByText("Claude")).toHaveCount(1)
+  await expect(alex.getByText("Claude")).toContainText("As a rough guide")
 
   const ask = async (method: "get" | "post" | "delete", path: string, data?: object) => {
     const answer = await riley.request[method](`/api${path}`, { data, headers: { "sec-fetch-site": "same-origin" } })
