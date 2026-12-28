@@ -18,6 +18,7 @@ use crate::{
     identity::SignedIn,
     opened::{Connection, NoConnection, OpenedPorts},
     sandboxes::Denied,
+    site,
     token::Token,
 };
 
@@ -32,6 +33,16 @@ pub struct Addresses {
     pub secure: bool,
     /// For people who open the server by a name.
     pub network: Option<Ipv4Addr>,
+    /// Instead of all addresses, if the server has a domain.
+    pub second: Option<Second>,
+}
+
+/// A name that only previews have.
+#[derive(Clone)]
+pub struct Second {
+    pub name: String,
+    /// Where the swarm is, which browsers take for another site.
+    pub swarm: Url,
 }
 
 impl Addresses {
@@ -44,6 +55,9 @@ impl Addresses {
     /// A preview needs another host than the swarm, or it would get the swarm's cookies. The same
     /// IPv4 address written as IPv6 is another host for browsers, and leads to the same place.
     fn beside(&self, swarm: &str, port: u16) -> Option<Url> {
+        if let Some(Second { name, .. }) = &self.second {
+            return Url::parse(&format!("https://{name}:{port}/")).ok();
+        }
         let swarm = Url::parse(&format!("http://{swarm}")).ok()?;
         let address = match swarm.host()? {
             Host::Ipv4(address) => address,
@@ -61,13 +75,18 @@ impl Addresses {
         Url::parse(&format!("{scheme}://{host}:{port}/")).ok()
     }
 
-    /// Where the swarm is instead, if this host is one that only previews may have.
+    /// Where the swarm is instead, if this host is one that only previews may have. With a name for
+    /// them, that is every name of the same site.
     pub fn swarm_instead_of(&self, host: &str) -> Option<Url> {
         if self.ports.is_empty() {
             return None;
         }
         let scheme = if self.secure { "https" } else { "http" };
         let mut url = Url::parse(&format!("{scheme}://{host}/")).ok()?;
+        if let Some(Second { name, swarm }) = &self.second {
+            let is_theirs = site::is_same(&url.host()?, &Host::Domain(name));
+            return is_theirs.then(|| swarm.clone());
+        }
         let address = address_of_preview(&url)?;
         let swarm = if address.is_loopback() {
             "localhost".into()
@@ -347,6 +366,7 @@ mod tests {
             ports: vec![28080],
             secure,
             network: Addresses::network(&names),
+            second: None,
         }
     }
 
@@ -372,6 +392,32 @@ mod tests {
             assert!(all.swarm_instead_of(swarm).is_none(), "{swarm}");
         }
         assert!(addresses(true).beside("[fd00::1]:8080", 28080).is_none());
+    }
+
+    #[test]
+    fn a_name_for_previews_is_never_the_swarms() {
+        let all = Addresses {
+            second: Some(Second {
+                name: "previews.example.net".into(),
+                swarm: "https://swarm.example.com/".parse().unwrap(),
+            }),
+            ..addresses(true)
+        };
+        // However people opened the swarm.
+        for swarm in ["swarm.example.com", "192.168.1.20:8080"] {
+            let url = all.beside(swarm, 28080).unwrap();
+            assert_eq!(url.as_str(), "https://previews.example.net:28080/");
+            assert!(all.swarm_instead_of(swarm).is_none(), "{swarm}");
+        }
+        for host in [
+            "previews.example.net:28080",
+            "PREVIEWS.example.net.",
+            "example.net:8080",
+            "swarm.example.net",
+        ] {
+            let swarm = all.swarm_instead_of(host).unwrap();
+            assert_eq!(swarm.as_str(), "https://swarm.example.com/", "{host}");
+        }
     }
 
     #[test]

@@ -364,10 +364,22 @@ fn host<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
 
 /// Browsers share cookies between all ports of a host. So no browser may use the swarm where
 /// previews are, and people who go there are sent on. Hosts and scripts have no cookies.
+///
+/// If previews have a name, nobody needs the swarm there, not even a script. A proxy may hide the
+/// name that a browser went to. So this also looks where a page says that it is, which browsers do
+/// for everything that signs someone in.
 fn where_previews_are(request: &Request, previews: &Addresses) -> Option<Response> {
     let headers = request.headers();
     let mode = headers.get("sec-fetch-mode");
-    if mode.is_none() && !headers.contains_key(header::COOKIE) {
+    if previews.second.is_some() {
+        let page = headers
+            .get(header::ORIGIN)
+            .and_then(|page| page.to_str().ok());
+        let page = page.and_then(|page| page.split_once("://"));
+        if page.is_some_and(|(_, host)| previews.swarm_instead_of(host).is_some()) {
+            return Some(Problem::OTHER_SITE.into_response());
+        }
+    } else if mode.is_none() && !headers.contains_key(header::COOKIE) {
         return None;
     }
     let mut swarm = previews.swarm_instead_of(host(headers, request.uri())?)?;

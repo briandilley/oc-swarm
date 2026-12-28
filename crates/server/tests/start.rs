@@ -122,3 +122,63 @@ async fn explains_bad_settings_without_showing_secrets() {
         assert!(!text.contains("SECRET"), "secret shown: {text}");
     }
 }
+
+#[tokio::test]
+async fn refuses_a_name_for_previews_that_isnt_separate() {
+    let url = "https://swarm.example.com";
+    let own = ("SWARM_CERTIFICATE_NAMES", "swarm.example.com");
+    let ports = ("SWARM_PREVIEW_PORTS", "28080,28081");
+    for (name, url, more, reason) in [
+        ("preview.example.com", url, ports, "same site, example.com."),
+        ("preview.swarm.example.com", url, ports, "same site"),
+        ("example.com", url, ports, "same site"),
+        ("SWARM.example.com.", url, ports, "same site"),
+        (
+            "preview.tail1234.ts.net",
+            "https://swarm.tail1234.ts.net",
+            ports,
+            "same site, tail1234.ts.net.",
+        ),
+        (
+            "https://preview.example.net",
+            url,
+            ports,
+            "without https://",
+        ),
+        ("preview.example.net:28080", url, ports, "without https://"),
+        ("192.168.1.20", url, ports, "isn't a name"),
+        ("not a name", url, ports, "isn't a name"),
+        (
+            "preview.example.net",
+            "https://192.168.1.20",
+            ports,
+            "SWARM_URL",
+        ),
+        (
+            "preview.example.net",
+            "http://localhost:8080",
+            ports,
+            "HTTPS",
+        ),
+        ("preview.example.net", url, own, "certificate"),
+        (
+            "preview.example.net",
+            url,
+            ("A", "b"),
+            "SWARM_PREVIEW_PORTS",
+        ),
+    ] {
+        let mut command = command("postgres://a@127.0.0.1:1/db");
+        command
+            .env("SWARM_PREVIEW_NAME", name)
+            .env("SWARM_URL", url);
+        command.env(more.0, more.1);
+        if more == own {
+            command.env("SWARM_CERTIFICATE_KEY_FILE", "/dev/null");
+        }
+        let output = timeout(PATIENCE, command.output()).await.unwrap().unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(!output.status.success(), "{name} should be refused");
+        assert!(text.contains(reason), "{name}: {text}");
+    }
+}

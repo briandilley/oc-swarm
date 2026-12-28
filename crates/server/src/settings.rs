@@ -3,9 +3,9 @@ use std::{fs, net::SocketAddr, path::PathBuf, str::FromStr};
 use anyhow::{Context, bail};
 use sqlx::postgres::PgConnectOptions;
 use swarm_protocol::address;
-use url::Url;
+use url::{Host, Url};
 
-use crate::backup::Task;
+use crate::{backup::Task, previews::Second, site};
 
 /// Settings the server needs before it can start. Administrators manage
 /// everything else in web settings.
@@ -49,6 +49,12 @@ pub struct Settings {
     #[arg(long, env = "SWARM_PREVIEW_PORTS", value_delimiter = ',')]
     pub preview_ports: Vec<u16>,
 
+    /// Another name of this server that is only for these programs, if people open it by a name.
+    /// Browsers have to take the two for different sites, or a hostile program could sign people
+    /// out. Best use its domain for nothing else
+    #[arg(long, env = "SWARM_PREVIEW_NAME")]
+    pub preview_name: Option<String>,
+
     /// File containing the key that protects saved secrets, as 64 hexadecimal digits
     #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
     pub encryption_key_file: Option<PathBuf>,
@@ -83,6 +89,49 @@ impl Settings {
             Some(url)
         });
         [self.url.clone()].into_iter().chain(others).collect()
+    }
+
+    /// The name for previews, if there is one and nothing speaks against it.
+    pub fn second(&self) -> anyhow::Result<Option<Second>> {
+        let name = self.preview_name.as_deref().unwrap_or_default().trim();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        if name.contains(['/', ':', ',']) {
+            bail!(
+                "SWARM_PREVIEW_NAME has {name:?}. Give one name only, without https:// or a port, \
+                 such as swarm-previews.example"
+            );
+        }
+        let Ok(Host::Domain(name)) = Host::parse(name.trim_end_matches('.')) else {
+            bail!("SWARM_PREVIEW_NAME has {name:?}, which isn't a name");
+        };
+        let Some(Host::Domain(swarm)) = self.url.host() else {
+            bail!("SWARM_PREVIEW_NAME only works if SWARM_URL has a name too");
+        };
+        if self.url.scheme() != "https" || !self.certificate_names.is_empty() {
+            bail!(
+                "SWARM_PREVIEW_NAME only works with HTTPS and a certificate from someone else, or a \
+                 proxy that has one. Without a domain, previews need no name"
+            );
+        }
+        if site::is_same(&Host::Domain(swarm), &Host::Domain(&name)) {
+            let shared = site::of(swarm).map(|site| format!(", {site}"));
+            bail!(
+                "Previews can't be at {name}, because browsers take that and {swarm} for the same \
+                 site{}. A hostile page there could sign people out of the swarm. Choose a name \
+                 under another domain for SWARM_PREVIEW_NAME, such as a second one from a service \
+                 for dynamic DNS",
+                shared.unwrap_or_default()
+            );
+        }
+        if self.preview_ports.is_empty() {
+            bail!("SWARM_PREVIEW_NAME needs SWARM_PREVIEW_PORTS too");
+        }
+        Ok(Some(Second {
+            name,
+            swarm: self.url.clone(),
+        }))
     }
 
     pub fn database(&self) -> anyhow::Result<PgConnectOptions> {

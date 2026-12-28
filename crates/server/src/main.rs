@@ -52,6 +52,7 @@ mod sessions;
 mod settings;
 mod shared_calls;
 mod sharing;
+mod site;
 mod sleep;
 mod stops;
 mod terminals;
@@ -153,6 +154,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let addresses = settings.addresses();
+    let second = settings.second()?;
     let own = match &settings.certificate_key_file {
         Some(key) if !settings.certificate_names.is_empty() => {
             Some(OwnCertificate::open(key, &settings.certificate_names)?)
@@ -160,8 +162,12 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let fingerprint = own.as_ref().map(OwnCertificate::fingerprint);
-    if !settings.preview_ports.is_empty() && own.is_none() && settings.url.scheme() == "https" {
-        bail!("SWARM_PREVIEW_PORTS only works with a certificate that the server makes itself");
+    let has_place = own.is_some() || second.is_some() || settings.url.scheme() == "http";
+    if !settings.preview_ports.is_empty() && !has_place {
+        bail!(
+            "SWARM_PREVIEW_PORTS needs SWARM_PREVIEW_NAME too, or a certificate that the server \
+             makes itself"
+        );
     }
     // Another certificate, so that hosts and devices never take a preview for the server.
     let preview_tls = match &own {
@@ -189,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
         ports: preview_ports.collect::<anyhow::Result<_>>()?,
         secure: settings.url.scheme() == "https",
         network: Addresses::network(&settings.certificate_names),
+        second,
     };
     let listener = listen_on(settings.listen)?;
     if !preview_addresses.ports.is_empty() {
