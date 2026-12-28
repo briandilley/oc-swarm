@@ -6,11 +6,16 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::Duration,
 };
 
 use rustix::process::geteuid;
 use swarm_protocol::v1::{Port, Ports, helper_reply::Body};
-use tokio::{net::TcpStream, task::spawn_blocking};
+use tokio::{
+    net::TcpStream,
+    task::spawn_blocking,
+    time::{Instant, sleep},
+};
 
 use crate::{Around, Stop, around, own_port};
 
@@ -22,11 +27,15 @@ const LISTENS: &str = "0A";
 const CONNECTED: &str = "01";
 /// The number of a socket that no program has open, such as one that waits to be accepted.
 const NOBODYS: &str = "0";
+/// How long a program may take to accept a connection. The server gives up after 20 seconds, and
+/// then can't say why.
+pub const LONGEST_ACCEPT: Duration = Duration::from_secs(15);
+/// Most programs accept at once.
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+const LONGEST_PAUSE: Duration = Duration::from_millis(250);
 
 /// A line of Linux's list.
 struct Socket {
-    /// IPv4 and IPv6 have a list each.
-    list: &'static str,
     own: SocketAddr,
     other: SocketAddr,
     state: String,
@@ -35,10 +44,9 @@ struct Socket {
 }
 
 impl Socket {
-    fn parse(list: &'static str, line: &str) -> Option<Self> {
+    fn parse(line: &str) -> Option<Self> {
         let mut words = line.split_whitespace().skip(1);
         Some(Self {
-            list,
             own: address_of(words.next()?)?,
             other: address_of(words.next()?)?,
             state: words.next()?.into(),
@@ -47,15 +55,19 @@ impl Socket {
         })
     }
 
-    /// Whether connections to this address on this computer arrive here.
-    fn takes(&self, to: IpAddr) -> bool {
+    /// Whether connections to this place on this computer arrive here.
+    fn takes(&self, to: SocketAddr) -> bool {
+        self.own.port() == to.port() && self.is_reached_at(to.ip())
+    }
+
+    fn is_reached_at(&self, to: IpAddr) -> bool {
         let own = self.own.ip();
         let everywhere = own.is_unspecified() && (own.is_ipv6() || to.is_ipv4());
         self.state == LISTENS && (own == to || everywhere)
     }
 }
 
-/// In each list, those that listen come first, and Linux looks at them first too.
+/// In each list, those that listen come first.
 fn sockets() -> io::Result<Vec<Socket>> {
     let mut all = Vec::new();
     for list in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -66,56 +78,99 @@ fn sockets() -> io::Result<Vec<Socket>> {
             Err(error) => return Err(error),
         };
         for line in lines.skip(1) {
-            all.extend(Socket::parse(list, &line?));
+            all.extend(Socket::parse(&line?));
         }
     }
     Ok(all)
 }
 
-/// Connects to a program with our user number, and never to one of somebody else.
+async fn look() -> io::Result<Vec<Socket>> {
+    // Elsewhere, because there can be many.
+    spawn_blocking(sockets).await?
+}
+
+/// Connects to a program with our user number, and never to one of somebody else. The error is
+/// `TimedOut` if there is one, but it doesn't take the connection.
 ///
 /// A port can change hands at any moment. So looking at it first only keeps us from disturbing
 /// others, and what counts is whose the connection is, before anything goes through it.
-pub async fn connect_to_ours(places: [SocketAddr; 2]) -> Option<TcpStream> {
+pub async fn connect_to_ours(places: [SocketAddr; 2]) -> io::Result<TcpStream> {
     let us = geteuid().as_raw();
-    let look = async || spawn_blocking(sockets).await.ok()?.ok();
+    let late = Instant::now() + LONGEST_ACCEPT;
+    let mut problem = io::ErrorKind::ConnectionRefused;
     for place in places {
         let all = look().await?;
-        if !all.iter().any(|one| takes(one, place) && one.user == us) {
+        if !all.iter().any(|one| one.user == us && one.takes(place)) {
             continue;
         }
         let Ok(stream) = TcpStream::connect(place).await else {
             continue;
         };
-        if is_ours(&look().await?, us, place, stream.local_addr().ok()?) {
-            return Some(stream);
+        let mut other_end = OtherEnd::new(place, stream.local_addr()?);
+        let mut pause = FIRST_PAUSE;
+        loop {
+            match other_end.see(&look().await?) {
+                Seen::Named(user) if user == us => return Ok(stream),
+                Seen::Named(_) | Seen::Gone => break,
+                Seen::Again => {}
+                Seen::Waits if Instant::now() >= late => {
+                    problem = io::ErrorKind::TimedOut;
+                    break;
+                }
+                Seen::Waits => {
+                    sleep(pause).await;
+                    pause = (2 * pause).min(LONGEST_PAUSE);
+                }
+            }
         }
     }
-    None
+    Err(problem.into())
 }
 
-fn takes(socket: &Socket, place: SocketAddr) -> bool {
-    socket.own.port() == place.port() && socket.takes(place.ip())
+/// Whoever is at the other end of our connection to `place`.
+struct OtherEnd {
+    place: SocketAddr,
+    from: SocketAddr,
+    /// The socket's number, once it has one.
+    number: Option<String>,
 }
 
-/// Whether the other end of our connection to `place` belongs to this user.
-fn is_ours(all: &[Socket], user: u32, place: SocketAddr, from: SocketAddr) -> bool {
-    let end = all
-        .iter()
-        .find(|one| one.state == CONNECTED && (one.own, one.other) == (place, from));
-    // If it has closed the connection already, nobody can say any more whose it was.
-    let Some(end) = end else {
-        return false;
-    };
-    if end.number != NOBODYS {
-        return end.user == user;
+enum Seen {
+    /// It has closed the connection already, so nobody can say any more whose it was.
+    Gone,
+    /// No program has it yet. Whose port that is now says nothing, because one may have taken the
+    /// connection just before the port changed hands, and Linux only names it a moment later.
+    Waits,
+    /// It has a name, but Linux doesn't read a line all at once. So the owner may be from before.
+    Again,
+    Named(u32),
+}
+
+impl OtherEnd {
+    fn new(place: SocketAddr, from: SocketAddr) -> Self {
+        Self {
+            place,
+            from,
+            number: None,
+        }
     }
-    // No program has accepted it yet. It waits at the port, and would have ended with that. So
-    // whoever has the port now is who gets it.
-    let there = all.iter();
-    let there = there.filter(|one| one.list == end.list && takes(one, place));
-    let users: Vec<_> = there.map(|one| one.user).collect();
-    !users.is_empty() && users.iter().all(|one| *one == user)
+
+    fn see(&mut self, all: &[Socket]) -> Seen {
+        let is_it = |one: &&Socket| {
+            one.state == CONNECTED && (one.own, one.other) == (self.place, self.from)
+        };
+        let Some(end) = all.iter().find(is_it) else {
+            return Seen::Gone;
+        };
+        if end.number == NOBODYS {
+            return Seen::Waits;
+        }
+        if self.number.as_ref() == Some(&end.number) {
+            return Seen::Named(end.user);
+        }
+        self.number = Some(end.number.clone());
+        Seen::Again
+    }
 }
 
 /// Leaves out those that the helper itself needs, and those of others on the same computer.
@@ -154,7 +209,8 @@ fn find() -> io::Result<Ports> {
 
 /// Whether a connection to this computer itself arrives there.
 fn is_reached(socket: &Socket) -> bool {
-    socket.takes(Ipv4Addr::LOCALHOST.into()) || socket.takes(Ipv6Addr::LOCALHOST.into())
+    socket.is_reached_at(Ipv4Addr::LOCALHOST.into())
+        || socket.is_reached_at(Ipv6Addr::LOCALHOST.into())
 }
 
 fn address_of(text: &str) -> Option<SocketAddr> {
@@ -236,7 +292,7 @@ mod tests {
                 "   0: {address}:1F90 00000000:0000 {state} 00000000:00000000 00:00000000 \
                  00000000  1000        0 4242 1 0000000000000000 100 0 0 10 0"
             );
-            let socket = Socket::parse("tcp", &line).unwrap();
+            let socket = Socket::parse(&line).unwrap();
             assert_eq!(
                 (socket.own.port(), socket.user, &*socket.number),
                 (8080, 1000, "4242")
@@ -256,46 +312,49 @@ mod tests {
         assert!(!read("0100007F", "01"));
         assert!(!read("0200007F", "0A"));
         assert!(!read("0B00007F", "0A"));
-        assert!(Socket::parse("tcp", "nonsense").is_none());
+        assert!(Socket::parse("nonsense").is_none());
     }
 
     #[test]
-    fn a_connection_belongs_to_whoever_has_its_other_end() {
+    fn a_connection_belongs_to_whoever_takes_it() {
         let (ours, others) = (70001, 70002);
         let from = SocketAddr::from((Ipv4Addr::LOCALHOST, 50000));
         let place = SocketAddr::from((Ipv4Addr::LOCALHOST, 8080));
-        let socket = |own: &str, state: &str, user, number: &str| Socket {
-            list: "tcp",
-            own: own.parse().unwrap(),
+        let socket = |state: &str, user, number: &str| Socket {
+            own: place,
             other: if state == CONNECTED {
                 from
             } else {
-                "0.0.0.0:0".parse().unwrap()
+                (Ipv4Addr::UNSPECIFIED, 0).into()
             },
             state: state.into(),
             user,
             number: number.into(),
         };
-        let port = |user| socket("127.0.0.1:8080", LISTENS, user, "1");
-        let accepted = |user| socket("127.0.0.1:8080", CONNECTED, user, "2");
-        let waits = || socket("127.0.0.1:8080", CONNECTED, 0, NOBODYS);
-        let is_ours = |all: &[Socket]| is_ours(all, ours, place, from);
-        assert!(is_ours(&[port(ours), accepted(ours)]));
-        assert!(is_ours(&[accepted(ours)]));
-        assert!(is_ours(&[port(ours), waits()]));
-        // The port changed hands before or after that.
-        assert!(!is_ours(&[port(ours), accepted(others)]));
-        assert!(!is_ours(&[port(others), waits()]));
-        assert!(!is_ours(&[waits()]));
-        // It may wait at either of these.
-        let everywhere = socket("0.0.0.0:8080", LISTENS, others, "3");
-        assert!(!is_ours(&[port(ours), everywhere, waits()]));
-        // Closed again, or about something else.
-        assert!(!is_ours(&[port(ours)]));
-        assert!(!is_ours(&[
-            port(ours),
-            socket("127.0.0.1:8081", CONNECTED, ours, "2")
-        ]));
+        let port = |user| socket(LISTENS, user, "1");
+        let taken = |user| socket(CONNECTED, user, "2");
+        let waits = |user| socket(CONNECTED, user, NOBODYS);
+
+        // Others took it just before the port was ours. Newer Linux already names an owner while it
+        // waits, which is whoever had the port.
+        let mut end = OtherEnd::new(place, from);
+        for early in [0, ours] {
+            assert!(matches!(end.see(&[port(ours), waits(early)]), Seen::Waits));
+        }
+        assert!(matches!(end.see(&[port(ours), taken(ours)]), Seen::Again));
+        let seen = end.see(&[port(ours), taken(others)]);
+        assert!(matches!(seen, Seen::Named(user) if user == others));
+
+        let mut end = OtherEnd::new(place, from);
+        assert!(matches!(end.see(&[taken(0)]), Seen::Again));
+        let seen = end.see(&[port(others), taken(ours)]);
+        assert!(matches!(seen, Seen::Named(user) if user == ours));
+
+        // Closed again, or somebody else's connection.
+        assert!(matches!(end.see(&[port(ours)]), Seen::Gone));
+        let mut other = taken(ours);
+        other.other.set_port(50001);
+        assert!(matches!(end.see(&[port(ours), other]), Seen::Gone));
     }
 
     #[test]

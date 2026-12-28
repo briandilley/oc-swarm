@@ -343,7 +343,16 @@ async fn pass_on(mut stream: Stream, to: Connect) {
         Err(problem)
     } else {
         let program = connect(places).await;
-        program.ok_or_else(|| format!("Nothing answers on port {}.", to.port))
+        program.map_err(|error| match error.kind() {
+            #[cfg(target_os = "linux")]
+            io::ErrorKind::TimedOut if around() == Around::Others => format!(
+                "The program on port {} hasn't accepted the connection for {} seconds. It may be \
+                 busy or stuck. Try again, or restart the program.",
+                to.port,
+                ports::LONGEST_ACCEPT.as_secs()
+            ),
+            _ => format!("Nothing answers on port {}.", to.port),
+        })
     };
     let body = match &program {
         Ok(_) => DONE,
@@ -359,12 +368,12 @@ async fn pass_on(mut stream: Stream, to: Connect) {
     }
 }
 
-async fn connect(places: [SocketAddr; 2]) -> Option<TcpStream> {
+async fn connect(places: [SocketAddr; 2]) -> io::Result<TcpStream> {
     #[cfg(target_os = "linux")]
     if around() == Around::Others {
         return ports::connect_to_ours(places).await;
     }
-    TcpStream::connect(&places[..]).await.ok()
+    TcpStream::connect(&places[..]).await
 }
 
 /// Why nobody can open this port, if the helper needs it.

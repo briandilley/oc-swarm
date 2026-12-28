@@ -271,6 +271,103 @@ async fn each_account_only_has_its_own_ports() {
     assert_eq!(riley.whose(8002).await, Ok(RILEY.to_string()));
 }
 
+/// Keeps the program from accepting anything until this file is there.
+fn busy_until(file: &str) -> String {
+    format!(
+        "const nap = new Int32Array(new SharedArrayBuffer(4))
+        while (!require(\"fs\").existsSync(\"{file}\")) Atomics.wait(nap, 0, 0, 20)"
+    )
+}
+
+/// Returns once a connection to this port waits for its program.
+async fn waits_at(account: &Account, port: u32) {
+    let is_there = format!(
+        "until awk '$2 ~ /:{port:04X}$/ && $4 == \"01\" && $10 == 0' /proc/net/tcp | grep -q .
+        do sleep 0.1; done"
+    );
+    assert_eq!(account.helper.shell(&is_there).await.2, 0);
+}
+
+#[tokio::test]
+async fn a_program_can_take_its_time_to_accept() {
+    let computer = Computer::new().await;
+    let alex = computer.account(ALEX, "").await;
+    let listen = |port: u32, file: &str| {
+        let busy = busy_until(file);
+        format!(
+            "exec node -e '
+                const server = require(\"net\").createServer((socket) =>
+                    socket.on(\"data\", () => socket.end(String(process.getuid()))))
+                server.listen({port}, \"127.0.0.1\", () => {{ {busy} }})'"
+        )
+    };
+    let _late = alex.helper.start(&listen(8000, "/tmp/go")).await;
+    let _never = alex.helper.start(&listen(8001, "/tmp/never")).await;
+    alex.wait_for(&[8000, 8001]).await;
+
+    let late = async {
+        let connect = Request::Connect(Connect { port: 8000 });
+        let mut stream = alex.helper.ask(connect).await;
+        waits_at(&alex, 8000).await;
+        let early = timeout(Duration::from_secs(1), reply(&mut stream)).await;
+        assert!(
+            early.is_err(),
+            "connected before anyone accepted: {early:?}"
+        );
+        alex.run("touch /tmp/go").await;
+        assert!(matches!(reply(&mut stream).await, Some(Body::Done(_))));
+        drop(stream);
+        assert_eq!(alex.whose(8000).await, Ok(ALEX.to_string()));
+    };
+    let never = async {
+        let problem = alex.whose(8001).await.unwrap_err();
+        let expected = "The program on port 8001 hasn't accepted the connection for 15 seconds.";
+        assert!(problem.starts_with(expected), "{problem}");
+    };
+    tokio::join!(late, never);
+}
+
+/// Linux accepts a connection first, and says whose it is a moment later. The port may be Alex's by
+/// then. Nobody can stop Linux in between, so this looks the same from outside for longer: the port
+/// is Alex's while the connection waits, and Riley's program is the one that gets it.
+#[tokio::test]
+async fn whoever_has_the_port_may_not_get_the_connection() {
+    let computer = Computer::new().await;
+    let alex = computer.account(ALEX, "").await;
+    let busy = busy_until("/tmp/go");
+    let program = format!(
+        "const server = require(\"net\").createServer((socket) => {{
+            socket.on(\"error\", () => {{}})
+            socket.on(\"close\", () => require(\"fs\").writeFileSync(\"/tmp/closed\", \"\"))
+            socket.on(\"data\", (data) => {{
+                require(\"fs\").appendFileSync(\"/tmp/heard\", data)
+                socket.end(String(process.geteuid()))
+            }})
+        }})
+        process.seteuid({ALEX})
+        server.listen(8000, \"127.0.0.1\", () => {{
+            process.seteuid(0)
+            process.seteuid({RILEY})
+            {busy}
+        }})"
+    );
+    run_docker(&["exec", "-d", &computer.name, "node", "-e", &program]).await;
+    alex.wait_for(&[8000]).await;
+
+    let go = async {
+        waits_at(&alex, 8000).await;
+        computer.as_root("touch /tmp/go").await;
+    };
+    let (answer, ()) = tokio::join!(alex.whose(8000), go);
+    assert_eq!(answer, Err("Nothing answers on port 8000.".into()));
+    // It did get the connection, but nothing came through.
+    let heard =
+        "until [ -e /tmp/closed ]; do sleep 0.1; done; stat -c %u /tmp/closed; ls /tmp/heard";
+    let heard = alex.run(heard).await;
+    assert!(heard.starts_with(&format!("{RILEY}\n")), "{heard}");
+    assert!(heard.contains("No such file"), "{heard}");
+}
+
 /// Looking at whose port it is before connecting isn't enough: here, that went wrong for about one in
 /// four connections.
 #[tokio::test]
