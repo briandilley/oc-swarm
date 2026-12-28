@@ -252,12 +252,19 @@ async fn an_agent_daemon_saves_its_logins_before_it_stops() {
                 };
                 let request =
                     format!("GET /{path} HTTP/1.1\r\nHost: agent\r\nConnection: close\r\n\r\n");
-                stream.write_all(request.as_bytes()).await.unwrap();
-                stream.flush().await.unwrap();
                 let mut answer = String::new();
-                stream.read_to_string(&mut answer).await.unwrap();
-                let (_, body) = answer.split_once("\r\n\r\n").unwrap();
-                return body.to_owned();
+                let asked = async {
+                    stream.write_all(request.as_bytes()).await?;
+                    stream.flush().await?;
+                    stream.read_to_string(&mut answer).await
+                };
+                // One that is about to stop may end before it has heard this or answered.
+                if asked.await.is_ok()
+                    && let Some((_, body)) = answer.split_once("\r\n\r\n")
+                {
+                    return body.to_owned();
+                }
+                sleep(Duration::from_millis(200)).await;
             }
         };
         timeout(Duration::from_secs(60), ask).await.unwrap()
