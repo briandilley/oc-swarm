@@ -165,6 +165,8 @@ fn export(image: &str, to: &Path) {
 }
 
 async fn run(helper: &Helper, what: &str) -> String {
+    // Only shown for a test that fails, so that the log says how far it came.
+    println!("{what}");
     let (out, errors, _) = helper.shell(&format!("node /tmp/client.js {what}")).await;
     assert_eq!(errors, "", "{what}");
     out.trim().to_owned()
