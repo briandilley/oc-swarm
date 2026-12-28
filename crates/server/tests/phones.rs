@@ -600,6 +600,78 @@ async fn signing_out_a_phone_ends_all_of_it_at_once() {
     );
 }
 
+#[tokio::test]
+async fn removing_a_person_ends_all_their_phones_at_once() {
+    let swarm = Swarm::new().await;
+    let (alex, riley) = (swarm.id_of("alex").await, swarm.id_of("riley").await);
+    let phones = [
+        Phone::added(&swarm.server, &swarm.riley).await,
+        Phone::added(&swarm.server, &swarm.riley).await,
+    ];
+    let others = Phone::added(&swarm.server, &swarm.alex).await;
+    let mut events = Vec::new();
+    for phone in phones.iter().chain([&others]) {
+        let mut one = phone.get("/api/event").await;
+        assert_eq!(one.chunk().await.unwrap().unwrap(), "data: {}\n\n");
+        events.push(one);
+    }
+    let mut of_alex = events.pop().unwrap();
+    let mut plugin = swarm.keeper.plugin(riley).await;
+    // One more phone is about to get in.
+    let made = code(&swarm.riley, false).await;
+    let late = tokio::spawn({
+        let (phone, made) = (Phone::new(&swarm.server), made.clone());
+        async move { phone.connect(&made).await.status() }
+    });
+    wait_until_asked(&swarm.riley).await;
+    swarm.keeper.heard();
+
+    let start = Instant::now();
+    let path = person(&swarm.alex, "riley").await;
+    done(swarm.alex.delete(&path).await).await;
+    for mut one in events {
+        assert!(timeout(PATIENCE, one.chunk()).await.unwrap().is_err());
+    }
+    let closed = timeout(PATIENCE, plugin.read(&mut [0])).await.unwrap();
+    assert!(matches!(closed, Ok(0) | Err(_)));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    for phone in &phones {
+        assert_eq!(phone.status().await, StatusCode::UNAUTHORIZED);
+    }
+    let answer = answer(&swarm.riley, &made, true, "").await;
+    refused(answer, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(late.await.unwrap(), StatusCode::UNAUTHORIZED);
+    let (status, _) = swarm.keeper.ask_server(riley, "GET", "/sessions").await;
+    assert!([0, 401].contains(&status), "{status}, but Riley is gone");
+    assert_eq!(
+        swarm.keeper.heard(),
+        [],
+        "something still got to Riley's OpenCode"
+    );
+
+    // Alex's goes on.
+    assert!(
+        timeout(Duration::from_millis(500), of_alex.chunk())
+            .await
+            .is_err()
+    );
+    assert_eq!(others.status().await, StatusCode::OK);
+    let (status, _) = swarm.keeper.ask_server(alex, "GET", "/sessions").await;
+    assert_eq!(status, 200);
+}
+
+/// A code that needs no answer is worth nothing either once its person is gone.
+#[tokio::test]
+async fn a_code_ends_with_its_person() {
+    let swarm = Swarm::new().await;
+    let made = code(&swarm.riley, true).await;
+    let path = person(&swarm.alex, "riley").await;
+    done(swarm.alex.delete(&path).await).await;
+    let status = Phone::new(&swarm.server).connect(&made).await.status();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(swarm.database.count("sign_ins WHERE phone").await, "0");
+}
+
 /// The plugin there needs no token, so this is all that it can do.
 #[tokio::test]
 async fn the_plugin_only_gets_what_sessions_need() {
