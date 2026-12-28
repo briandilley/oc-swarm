@@ -101,14 +101,13 @@ export default Plugin.define({
           run: swarm.open,
         },
         {
-          // Until files can be sent from a session of OpenCode.
-          id: "oc-swarm.pages",
-          title: "Open the swarm's own pages",
-          description: "Your remote sessions, with files and changes",
+          id: "oc-swarm.list",
+          title: "List your remote sessions",
+          description: "Stays open beside your chat and updates by itself",
           group: "Swarm",
           palette: true,
-          slash: { name: "swarm-pages" },
-          run: swarm.openPages,
+          slash: { name: "swarm-list" },
+          run: swarm.openList,
         },
         {
           id: "oc-swarm.start",

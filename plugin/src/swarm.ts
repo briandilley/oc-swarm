@@ -299,9 +299,10 @@ export class Swarm {
     }
   }
 
-  /** Shows the remote sessions, or signs in first. */
+  /** Lets the person choose a machine or a remote session, or signs in first. */
   open = () => this.openWith(() => this.pick())
-  openPages = () => this.openWith(() => this.showSessions())
+  /** Shows them in a list that stays next to the chat. */
+  openList = () => this.openWith(() => this.showSessions())
   /** What to open, also after the person signed in. */
   private opens = () => this.pick()
   private openWith(open: () => Promise<void>) {

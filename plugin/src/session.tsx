@@ -266,7 +266,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
       { bind: "ctrl+r", title: "Clone the repository again", enabled: canClone(), run: () => void cloneAgain() },
       { bind: "ctrl+g", title: "Show changes", enabled: hasFiles(), run: () => swarm.openChanges(id) },
       { bind: "escape", title: "Back to local work", run: swarm.leave },
-      { bind: "tab", title: "Remote sessions", run: () => void swarm.openPages() },
+      { bind: "tab", title: "Remote sessions", run: () => void swarm.openList() },
       { bind: "pageup", title: "Scroll up", run: () => view?.scrollBy(-0.5, "viewport") },
       { bind: "pagedown", title: "Scroll down", run: () => view?.scrollBy(0.5, "viewport") },
     ],

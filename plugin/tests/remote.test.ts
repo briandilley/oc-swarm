@@ -844,8 +844,8 @@ test("an agent of a plan has the title of its task everywhere", async () => {
   await terminal.escape()
   await terminal.hides("● Running")
 
-  // The lists of remote sessions, on our own pages and in OpenCode's dialog.
-  await terminal.command("/swarm-pages")
+  // The lists of remote sessions, next to the chat and in OpenCode's dialog.
+  await terminal.command("/swarm-list")
   await terminal.shows(/Remote sessions .*Count them/)
   await terminal.shows(/Sort the words .*● Ready · Linux containers/)
   await terminal.escape()
@@ -863,6 +863,50 @@ test("an agent of a plan has the title of its task everywhere", async () => {
   assert.equal(opened.title, "Sort the words")
   await terminal.close()
   await alex("POST", `/delegations/${id}/end`)
+})
+
+test("/swarm-list stays beside the chat, follows each session, and opens it as a normal one", async () => {
+  const usual = swarm.title
+  swarm.title = "Listed here"
+  try {
+    const id = await startOf(alex, "Listed ... to its end")
+    const finish = await half()
+    await until("its title", async () => (await alex("GET", `/sessions/${id}`)).title === "Listed here")
+    const local = await chat()
+    const terminal = await laptop.opencode("project", "--session", local.id)
+    await terminal.type("/swarm-list")
+    await terminal.shows("Stays open beside your chat and updates by itself")
+    await terminal.type("\x15")
+    await terminal.type("!")
+    await terminal.command("echo local-$((40 + 2))")
+    await terminal.shows("local-42")
+    // The old name of `/swarm`, for those who are used to it.
+    await terminal.command("/swarm-new")
+    await terminal.shows(/Remote agents .*Listed here/)
+    await terminal.escape()
+    await terminal.hides("Remote agents")
+    await terminal.command("/swarm-list")
+    await terminal.shows(/Remote sessions .*Listed here [^●]*● Working · Linux containers/)
+    await terminal.shows("local-42")
+    await terminal.capture("list")
+    finish()
+    await becomes(id, "idle")
+    await terminal.shows(/Listed here [^●]*● Ready · Linux containers/)
+    await swarm.stopWorker()
+    try {
+      await terminal.shows(/Listed here [^●]*● Offline · Linux containers/, 60_000)
+    } finally {
+      swarm.startWorker()
+    }
+    await terminal.shows(/Listed here [^●]*● Ready · Linux containers/, 60_000)
+    await terminal.enter()
+    await terminal.hides("Remote sessions")
+    await terminal.shows(/Linux Containers · test-model/i)
+    await terminal.shows(/Listed to its end/)
+    await terminal.close()
+  } finally {
+    swarm.title = usual
+  }
 })
 
 test("Alex corrects one agent from the panel, and the other one works on", async () => {

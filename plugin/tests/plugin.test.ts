@@ -97,13 +97,6 @@ async function signIn(terminal: Terminal, address = swarm.url) {
   await terminal.hides("Remote agents")
 }
 
-/** Signs in, and shows the list on the swarm's own page. */
-async function signInOnPage(terminal: Terminal, address = swarm.url) {
-  await signIn(terminal, address)
-  await terminal.command("/swarm-pages")
-  await terminal.shows("Remote sessions")
-}
-
 /** Opens a session of the machine as one of OpenCode's. Its title has to be the only one of its kind. */
 async function openSession(terminal: Terminal, title: string) {
   await terminal.command("/swarm")
@@ -1352,30 +1345,32 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
   const remove = () => laptop.configure({ plugins: [] })
   const isBefore = async (terminal: Terminal) => {
     await terminal.shows("local-42")
+    // It was beside the chat until OpenCode removed the plugin.
+    await terminal.hides("Remote sessions")
     assert.doesNotMatch(terminal.line(), /swarm|remote/i)
     await terminal.type("!")
     await terminal.command("echo without-$((40 + 5))")
     await terminal.shows("without-45")
-    await terminal.command("/swarm-pages")
+    await terminal.command("/swarm-list")
     await sleep(1_000)
-    assert.doesNotMatch(terminal.line(), /Remote sessions|Open the swarm/)
+    assert.doesNotMatch(terminal.line(), /Remote sessions|List your/)
   }
   try {
-    // While its page is open.
+    // While its list is open.
     let terminal = await laptop.opencode()
     await worksLocally(terminal)
-    await signInOnPage(terminal)
-    await terminal.enter()
-    await terminal.shows(/● Ready/, 90_000)
+    await signIn(terminal)
+    await terminal.command("/swarm-list")
+    await terminal.shows(/Remote sessions .*● Ready/, 90_000)
     await remove()
     await isBefore(terminal)
     await terminal.close()
 
-    // Its panel was the last thing open when OpenCode ended.
+    // That was the last thing open when OpenCode ended.
     await laptop.configure()
     terminal = await laptop.opencode()
     await worksLocally(terminal)
-    await terminal.command("/swarm-pages")
+    await terminal.command("/swarm-list")
     await terminal.shows("Remote sessions")
     await terminal.close()
     await remove()

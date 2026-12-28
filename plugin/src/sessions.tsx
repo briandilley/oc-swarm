@@ -28,14 +28,17 @@ export function Sessions(props: { swarm: Swarm; panel?: PanelInput }) {
   }
   const open = () => {
     const session = all()[index()]
-    if (session) swarm.openSession(session.id)
+    if (!session) return
+    swarm.latest = session.id
+    context.ui.panel.close()
+    void swarm.openRemote(session)
   }
   context.keymap.layer(() => ({
     commands: [
       { bind: "up", title: "Previous remote session", run: () => move(-1) },
       { bind: "down", title: "Next remote session", run: () => move(1) },
       { bind: "return", title: "Open the remote session", run: open },
-      { bind: "n", title: "Start a remote session", run: () => void swarm.start() },
+      { bind: "n", title: "Start a remote session", run: () => void swarm.open() },
       { bind: "escape", title: "Back to local work", run: swarm.leave },
     ],
   }))

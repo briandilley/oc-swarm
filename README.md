@@ -1123,7 +1123,8 @@ or the one on the server's page in a browser where you're signed in, and type `y
 the same. From then on, OpenCode sends nothing to any other server at that address.
 
 Then open the page it shows in your browser and type in the code. `/swarm` now lists your machines and your remote
-sessions, first those that need you. Type to search.
+sessions, first those that need you. Type to search. `/swarm-list` shows your remote sessions as well, but stays open beside
+your chat and updates by itself.
 
 Choose a machine to start a session there, then an AI connection and a model. If you have several sandboxes on a machine,
 each has a line of its own. Before anything starts, OpenCode shows which repository and branch the agent begins with, what it
@@ -1167,8 +1168,7 @@ own commands are refused there, and OpenCode says so. An `@` is refused too, bec
 computer. To name a file on the machine, write its path without the `@`.
 
 `/diff` shows what the remote agent changed. `/swarm-details` shows the state of the session, its repository, its model and
-what it used, with links to its web pages. `/swarm-pages` lists all your sessions on the swarm's own pages, and `/swarm-new`
-starts one there.
+what it used, with links to its web pages. `/swarm-new` starts a session on the swarm's own page.
 
 If a session can't go on, a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
 `/swarm-clone`, which tries again.
