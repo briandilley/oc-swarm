@@ -888,6 +888,59 @@ test("a question of a remote agent only opens in the terminal once Alex stops ty
   await terminal.close()
 })
 
+test("Alex can only allow a long command once they saw its end", async () => {
+  const lines = Array.from({ length: 40 }, (_, at) => `echo line-${at}`)
+  const long = `$ ${lines.join("⏎")}`
+  const values = (form: { fields: { options: { value: string }[] }[] }) => form.fields[0]!.options.map(({ value }) => value)
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  // Apps without our page scroll, so they get all of it as soon as someone wants to read it.
+  await session.send(long)
+  const short = await session.form()
+  assert.deepEqual(values(short), ["read", "refuse"])
+  assert.doesNotMatch(short.fields[0].description, /line-39/)
+  await api("POST", `${session.at}/form/${short.id}/reply`, { answer: { answer: "read" } })
+  const whole = await until("all of it", async () => {
+    const form = await session.form()
+    return form.id !== short.id && form
+  })
+  assert.deepEqual(values(whole).slice(0, 1), ["once"])
+  assert.match(whole.fields[0].description, /line-0\n[^]*line-39/)
+  // A terminal that shows the session meanwhile doesn't show that form, where the end may be missing.
+  await terminal.shows(/more lines? below/)
+  assert.match(terminal.text(), /Allow once/)
+  await terminal.enter()
+  assert.equal((await session.form()).id, whole.id)
+  await api("POST", `${session.at}/form/${whole.id}/reply`, { answer: { answer: "once" } })
+  await session.ends(/line-39\n\] \| Nothing left$/)
+  // Its page goes, because the answer came from elsewhere.
+  await terminal.shows("Nothing left")
+
+  await session.send(long)
+  await terminal.shows("Read all of it")
+  await terminal.shows("This is only the beginning.")
+  await terminal.capture("native-long-question")
+  assert.doesNotMatch(terminal.text(), /Allow once/)
+  await terminal.enter()
+  await terminal.shows(/more lines? below/)
+  await terminal.capture("native-long-page")
+  await sleep(1_500)
+  await terminal.type("a")
+  await terminal.shows("Read it to the end first, then you can allow it.")
+  // Going back decides nothing.
+  await terminal.escape()
+  await terminal.shows("This is only the beginning.")
+  await terminal.enter()
+  await terminal.shows(/more lines? below/)
+  await terminal.type("\x1b[F")
+  await terminal.shows("This is the end")
+  await sleep(1_500)
+  await terminal.type("a")
+  await until("both", async () => (await session.story()).join("\n").split("line-39\n]").length === 3)
+  await terminal.shows(/test-model/)
+  await terminal.close()
+})
+
 test("everything arrives once and in order, also from elsewhere and while OpenCode is closed", async () => {
   const session = await onMachine()
   await session.send("One")

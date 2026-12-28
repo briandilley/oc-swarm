@@ -10,6 +10,7 @@ import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
 import { onChoice } from "./choosing.ts"
 import { PlanPage } from "./plan.tsx"
+import { QuestionPage } from "./question-page.tsx"
 import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
 import { AGENTS, ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
@@ -37,6 +38,16 @@ export default Plugin.define({
         ),
       }),
       router.register({
+        name: "question",
+        render: ({ data }) => (
+          <Show when={data?.question} keyed>
+            {(question: string) => (
+              <QuestionPage swarm={swarm} id={data!.id!} question={question} local={data!.local!} />
+            )}
+          </Show>
+        ),
+      }),
+      router.register({
         name: "changes",
         render: ({ data }) => (
           <Show when={data?.id} keyed>
@@ -52,7 +63,7 @@ export default Plugin.define({
           </Show>
         ),
       }),
-      slot({ append: "session.composer.top", render: (session) => <Turn session={session.sessionID} /> }),
+      slot({ append: "session.composer.top", render: (session) => <Turn swarm={swarm} session={session.sessionID} /> }),
       slot({ append: "app", render: () => <Banner swarm={swarm} /> }),
       slot({ append: "session.composer.top", render: () => <Asleep swarm={swarm} /> }),
       slot({

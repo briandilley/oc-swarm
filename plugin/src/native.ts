@@ -41,6 +41,7 @@ import {
   sayWho,
   type Start,
 } from "./native-session.ts"
+import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
 import { answer, arrived, entries, entryOf, modelOf, models, Problem, type Session, stop } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
@@ -1380,24 +1381,27 @@ async function answerIn(context: Context, local: string, remote: string, questio
   const details = [about, command && `$ ${command}`, ...inputs.map(([name, value]) => `${name}: ${value}`)]
     .filter(Boolean)
     .join("\n\n")
+  const all = visible(details)
   const refuse = { value: "refuse", label: "Refuse" }
-  const options = question.unknown
-    ? [refuse]
-    : [
-        { value: "once", label: "Allow once" },
-        ...(session
-          ? [
-              {
-                value: "session",
-                label: "Allow for this session",
-                description: [session, ...question.similar].join("\n"),
-              },
-            ]
-          : []),
-        refuse,
-      ]
-  const fields = [
-    { key: "answer", type: "string", title: `${title}?`, description: visible(details), required: true, options },
+  const allowed = [
+    { value: "once", label: "Allow once" },
+    ...(session
+      ? [{ value: "session", label: "Allow for this session", description: [session, ...question.similar].join("\n") }]
+      : []),
+  ]
+  const read = { value: "read", label: "Read all of it", description: "You can allow it after that" }
+  // Everything has to be on the screen before anyone can allow it, and OpenCode's terminal doesn't scroll here.
+  const whole = [all, ...question.similar].join("\n")
+  const isLong = !question.unknown && beginningOf(whole) !== whole
+  const fields = (isLong: boolean) => [
+    {
+      key: "answer",
+      type: "string",
+      title: `${title}?`,
+      description: isLong ? `${beginningOf(all)}\n\n… This is only the beginning.` : all,
+      required: true,
+      options: [...(question.unknown ? [] : isLong ? [read] : allowed), refuse],
+    },
     {
       key: "reason",
       type: "string",
@@ -1407,12 +1411,23 @@ async function answerIn(context: Context, local: string, remote: string, questio
     },
   ]
   try {
-    const given = await filledIn(context, local, "The remote agent asks", fields, over)
-    if (!given) return
-    const { answer: chosen = "refuse", reason = "" } = given as { answer?: Answer; reason?: string }
-    // First, because the call may arrive before this hears that the answer did.
-    if (question.shared && chosen !== "refuse") await allow(question.id)
-    await ask((access) => answer(access, remote, question.id, chosen, reason))
+    for (;;) {
+      const title = "The remote agent asks"
+      let given = await filledIn(context, local, title, fields(isLong), over)
+      if (given?.answer === "read") {
+        const about = { whole: { question: question.id, remote } }
+        given = await whileRead(question.id, over, (over) =>
+          filledIn(context, local, title, fields(false), over, about),
+        )
+        // They went back without an answer.
+        if (!given && !over.aborted) continue
+      }
+      if (!given) return
+      const { answer: chosen = "refuse", reason = "" } = given as { answer?: Answer; reason?: string }
+      // First, because the call may arrive before this hears that the answer did.
+      if (question.shared && chosen !== "refuse") await allow(question.id)
+      return await ask((access) => answer(access, remote, question.id, chosen, reason))
+    }
   } catch (error) {
     if (!over.aborted) console.error("swarm: question", error)
   }
@@ -1442,9 +1457,17 @@ async function isMeant(context: Context, local: string, files: Attached[], over:
 }
 
 /** Shows a form and waits for what the person fills in. Empty if they close it, and nothing if it is over before. */
-async function filledIn(context: Context, local: string, title: string, fields: object[], over: AbortSignal) {
+async function filledIn(
+  context: Context,
+  local: string,
+  title: string,
+  fields: object[],
+  over: AbortSignal,
+  swarm?: object,
+) {
   const { form } = context.session
-  const { id } = await form.create({ sessionID: local, title, metadata: { kind: "question" }, fields } as never)
+  const metadata = { kind: "question", ...(swarm && { swarm }) }
+  const { id } = await form.create({ sessionID: local, title, metadata, fields } as never)
   const at = { sessionID: local, formID: id } as never
   for (;;) {
     if (over.aborted) return void (await form.cancel(at))

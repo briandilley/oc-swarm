@@ -21,6 +21,7 @@ import { agentOf, folderOf, prepareFolder, PROVIDER, type Start, State } from ".
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
 import { Ports } from "./ports.ts"
+import { type Whole, wholeIn } from "./reading.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
   type Access,
@@ -359,6 +360,25 @@ export class Swarm {
   choose = (session: string, model: string) => {
     const directory = this.context.data.session.get(session)?.location.directory
     void this.stateRpc().choose({ session, model }, { location: { directory } }).catch(() => {})
+  }
+
+  /** Shows all of a question that is too long for OpenCode's own. */
+  read = (local: string, { question, remote }: Whole) => this.show("question", { id: remote, question, local })
+
+  /** Closes that page, once OpenCode has nothing left that would open it again. */
+  stopReading = async (local: string, question: string) => {
+    const { session } = this.context.data
+    const directory = session.get(local)?.location.directory
+    // Nothing happens if it has an answer.
+    await this.stateRpc().goBack({ question }, { location: { directory } }).catch(() => {})
+    for (const end = Date.now() + STARTS_WITHIN; Date.now() < end; await sleep(200)) {
+      session.form.invalidate(local)
+      await session.form.sync(local).catch(() => {})
+      if (wholeIn(session.form.list(local))?.question !== question) break
+    }
+    const page = this.context.ui.router.current()
+    // The person may be somewhere else by now.
+    if (page.type === "plugin" && page.data?.question === question) this.leave()
   }
 
   /** The remote session on the screen, if it shows what its agent asks. OpenCode's own only do while their agent works. */

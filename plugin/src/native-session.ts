@@ -185,6 +185,16 @@ export const State = Rpc.define({
         additionalProperties: false,
       },
     },
+    /** Someone closed the page with all of a long question, and didn't answer it. */
+    goBack: {
+      input: {
+        type: "object",
+        properties: { question: { type: "string" } },
+        required: ["question"],
+        additionalProperties: false,
+      },
+      output: { type: "object", additionalProperties: false },
+    },
     /** Where a session is in line for a shared model, or 0 if it doesn't wait, and whether only its
      * owner's own limit is why. */
     place: {

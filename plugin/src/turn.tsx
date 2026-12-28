@@ -1,16 +1,18 @@
 import { usePlugin } from "@opencode/plugin/tui"
-import { createSignal, onCleanup, Show } from "solid-js"
+import { createEffect, createSignal, onCleanup, Show } from "solid-js"
 
 import { inLineAt } from "./conversation.ts"
 import type { Place } from "./line.ts"
 import { State } from "./native-session.ts"
+import { wholeIn } from "./reading.ts"
+import type { Swarm } from "./swarm.ts"
 
 const OFTEN = 1_000
 const NOWHERE: Place = { place: 0, limited: false }
 
 /** Says above the prompt that a session waits for a shared model, and why. OpenCode itself
- * only shows that it is busy. */
-export function Turn(props: { session: string }) {
+ * only shows that it is busy. Also covers a question that is too long for OpenCode's terminal. */
+export function Turn(props: { swarm: Swarm; session: string }) {
   const context = usePlugin()
   const [at, setAt] = createSignal(NOWHERE)
   let asking = false
@@ -29,6 +31,11 @@ export function Turn(props: { session: string }) {
     asking = false
     if (session === props.session) setAt(found as Place)
   }
+  // Before anyone can answer it here, because the end may not be on the screen.
+  createEffect(() => {
+    const whole = wholeIn(context.data.session.form.list(props.session))
+    if (whole) props.swarm.read(props.session, whole)
+  })
   const timer = setInterval(() => void look(), OFTEN)
   onCleanup(() => clearInterval(timer))
   return (

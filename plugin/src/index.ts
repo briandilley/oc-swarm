@@ -8,6 +8,7 @@ import { load } from "./account.ts"
 import { placeIn } from "./line.ts"
 import { register as registerNative } from "./native.ts"
 import { State } from "./native-session.ts"
+import { goBack } from "./reading.ts"
 import { register as registerShared } from "./shared-models.ts"
 import { Tools } from "./tools.ts"
 
@@ -49,6 +50,10 @@ export default Plugin.define({
           return (plan ? { plan } : {}) as never
         },
         place: async (input) => placeIn((input as { session: string }).session),
+        goBack: async (input) => {
+          await goBack((input as { question: string }).question)
+          return {}
+        },
       })
     await answer().catch((error) => console.error("swarm: rpc", error))
     const timer = setInterval(async () => {

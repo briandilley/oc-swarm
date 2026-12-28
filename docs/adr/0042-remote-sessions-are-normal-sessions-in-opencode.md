@@ -14,6 +14,11 @@ Approvals are forms and not OpenCode's permission questions. OpenCode can be set
 only Alex may answer for a remote agent. "Allow once" comes first, as in OpenCode's own questions. So a new form only
 opens in the terminal once Alex hasn't used the keyboard for a second. Otherwise, an Enter for the prompt could allow it.
 
+Those forms don't scroll in the terminal. Something that may not fit has "Read all of it" instead of "Allow once". After
+that comes a form with the whole text, which other apps show at any length. A terminal always covers that form with a page
+of ours, also if Alex chose to read it on a phone. As with a plan, they can allow it there only after the end was on the
+screen. Going back brings the short form again, and decides nothing.
+
 ### A folder of its own
 
 Such a session never lives in Alex's project. When it did, `/undo` took back a change that Alex had made meanwhile,
