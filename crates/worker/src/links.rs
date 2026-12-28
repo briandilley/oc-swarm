@@ -26,6 +26,7 @@ use crate::{
     agents,
     backend::{Backend, Failure, Problems},
     network::{Inside, Network, Within},
+    programs::Sum,
 };
 
 pub const NOT_RUNNING: &str = "This sandbox isn't running.";
@@ -98,12 +99,20 @@ struct Link {
     _work: JoinSet<()>,
 }
 
-/// All that anything on this host can ask the server.
+/// All that anything in a sandbox or next to an agent daemon can ask the server.
 #[derive(Clone, Copy, PartialEq)]
 enum Asks {
     Login,
     Model,
     ModelForAgent,
+}
+
+/// Who asks the server.
+enum Asker<'a> {
+    /// A sandbox, or an agent daemon.
+    Sandbox(&'a str, Asks),
+    /// The worker itself, for the program for agents with this checksum.
+    Worker(&'a Sum),
 }
 
 impl Links {
@@ -126,19 +135,30 @@ impl Links {
         *server = Some(opener);
     }
 
-    /// Lets a program in a sandbox, or an agent daemon, ask the server for something. The server
-    /// decides.
-    async fn ask_server(&self, id: &str, asks: Asks) -> Result<Stream, String> {
+    /// The answer starts with a `ProgramStart`.
+    pub async fn ask_for_program(&self, sum: &Sum) -> Result<Stream, String> {
+        self.ask_server(Asker::Worker(sum)).await
+    }
+
+    /// Lets a program in a sandbox, an agent daemon or the worker itself ask the server for
+    /// something. The server decides.
+    async fn ask_server(&self, asker: Asker<'_>) -> Result<Stream, String> {
         let server = {
             let server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
             server.clone().ok_or(NO_SERVER)?
         };
         let mut stream = server.open().await.map_err(|_| NO_SERVER)?;
-        let from = FromSandbox {
-            sandbox_id: id.to_owned(),
-            models: asks == Asks::Model,
-            agent: asks == Asks::ModelForAgent,
-            program: Vec::new(),
+        let from = match asker {
+            Asker::Sandbox(id, asks) => FromSandbox {
+                sandbox_id: id.to_owned(),
+                models: asks == Asks::Model,
+                agent: asks == Asks::ModelForAgent,
+                ..Default::default()
+            },
+            Asker::Worker(sum) => FromSandbox {
+                program: sum.to_vec(),
+                ..Default::default()
+            },
         };
         let sent = streams::write(&mut stream, &from).await;
         sent.map(|()| stream).map_err(|_| NO_SERVER.into())
@@ -303,7 +323,7 @@ impl Links {
                         };
                         let own = models.try_acquire_owned().map_err(|_| full)?;
                         let shared = all.clone().try_acquire_owned().map_err(|_| too_many)?;
-                        let mut stream = links.ask_server(&from, asks).await?;
+                        let mut stream = links.ask_server(Asker::Sandbox(&from, asks)).await?;
                         stream.hold(own);
                         stream.hold(shared);
                         Ok(Within::Server(stream))
@@ -318,7 +338,7 @@ impl Links {
                 let links = links.upgrade()?;
                 Some(Box::pin(async move {
                     let place = questions.acquire_owned().await;
-                    let mut stream = links.ask_server(&from, Asks::Login).await?;
+                    let mut stream = links.ask_server(Asker::Sandbox(&from, Asks::Login)).await?;
                     stream.hold(place.map_err(|_| NO_SERVER)?);
                     Ok(Within::Server(stream))
                 }))

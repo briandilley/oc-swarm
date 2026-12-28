@@ -13,4 +13,5 @@ pub mod models;
 pub mod network;
 mod notes;
 pub mod outside;
+pub mod programs;
 pub mod qemu;

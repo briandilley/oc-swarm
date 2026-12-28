@@ -22,6 +22,7 @@ use tokio::{
 use crate::{
     claude::{Checked, Claude},
     links::Links,
+    programs,
 };
 
 /// Anything with a recent Node would do.
@@ -63,14 +64,11 @@ pub struct Program {
     pub claude: Arc<Claude>,
 }
 
-impl Program {
-    async fn read(&self) -> anyhow::Result<Vec<u8>> {
-        let mut paths = self.folders.iter().map(|folder| folder.join(FILE));
-        let path = paths
-            .find(|path| path.exists())
-            .with_context(|| format!("can't find {FILE}. Set SWARM_HELPER_DIR to its folder"))?;
-        Ok(tokio::fs::read(path).await?)
-    }
+/// The program that came with the worker.
+pub fn find(folders: &[PathBuf]) -> anyhow::Result<PathBuf> {
+    let mut paths = folders.iter().map(|folder| folder.join(FILE));
+    let path = paths.find(|path| path.exists());
+    path.with_context(|| format!("can't find {FILE}. Set SWARM_HELPER_DIR to its folder"))
 }
 
 /// Keeps a daemon running until dropped.
@@ -127,7 +125,7 @@ async fn run(
     // An earlier daemon may have ended without ending what it started.
     end_all(links, id).await?;
     // Every time, because this worker may be newer than what is there.
-    let contents = program.read().await?;
+    let (contents, _) = programs::read(find(&program.folders)?).await?;
     write(links, id, PLACE, contents.as_slice()).await?;
     let before = killed_for_memory(links, id).await?;
     let told = *out_of_memory;
