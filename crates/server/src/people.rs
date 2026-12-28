@@ -27,7 +27,7 @@ pub struct Person {
     pub id: Uuid,
     pub username: String,
     pub administrator: bool,
-    /// Has chosen a password.
+    /// Can sign in at the address that the server has now.
     pub active: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     pub link_expires_at: Option<OffsetDateTime>,
@@ -55,7 +55,8 @@ pub enum Changed {
     LastAdministrator,
 }
 
-const PERSON: &str = "SELECT u.id, username, administrator, password_hash IS NOT NULL AS active,
+const PERSON: &str = "SELECT u.id, username, administrator,
+        u.id IN (SELECT id FROM able_to_sign_in) AS active,
         l.expires_at AS link_expires_at
     FROM users u LEFT JOIN setup_links l ON l.user_id = u.id AND l.expires_at > now()";
 const GROUP: &str = "SELECT g.id, g.name,
@@ -425,7 +426,9 @@ async fn names(
 }
 
 async fn has_administrator(change: &mut PgConnection) -> sqlx::Result<bool> {
-    sqlx::query_scalar(crate::identity::HAS_ADMINISTRATOR)
-        .fetch_one(change)
-        .await
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users JOIN able_to_sign_in USING (id) WHERE administrator)",
+    )
+    .fetch_one(change)
+    .await
 }

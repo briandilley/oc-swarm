@@ -66,7 +66,7 @@ use clap::Parser;
 use database::{Database, is_too_new};
 use git::GitConnections;
 use hosts::Hosts;
-use identity::Identity;
+use identity::{Identity, passkeys::Passkeys};
 use listen::Listener;
 use prompt_files::PromptFiles;
 use settings::Settings;
@@ -114,7 +114,6 @@ async fn main() -> anyhow::Result<()> {
         println!("The new encryption key is in use. Start the server again without this option.");
         return Ok(());
     }
-    let identity = Identity::new(database.pool.clone());
     let addresses = settings.addresses();
     let own = match &settings.certificate_key_file {
         Some(key) if !settings.certificate_names.is_empty() => {
@@ -123,6 +122,8 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let fingerprint = own.as_ref().map(OwnCertificate::fingerprint);
+    let passkeys = Passkeys::at(database.pool.clone(), &settings.url, own.is_some())?;
+    let identity = Identity::new(database.pool.clone(), passkeys);
     let tls = match (own, settings.tls_cert, settings.tls_key) {
         (Some(own), ..) => Some(own_tls(own)?),
         (None, Some(cert), Some(key)) => Some(tls(cert, key).await?),
@@ -302,6 +303,7 @@ async fn prepare(
             }
             usage::set_time_zone(&database.pool, &time_zone).await?;
             shared_calls::close_all(&database.pool).await?;
+            identity.remember_name().await?;
             print_setup_link(&identity, &url).await?;
             anyhow::Ok(true)
         };

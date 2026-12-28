@@ -8,8 +8,11 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::de::DeserializeOwned;
 
-use super::{App, Problem};
-use crate::{identity::SignedIn, token::Token};
+use super::{App, Problem, passkeys::EXPIRED};
+use crate::{
+    identity::{SignedIn, passkeys::ANSWER_WITHIN_MINUTES},
+    token::Token,
+};
 
 #[derive(Clone, Copy)]
 pub struct Cookies {
@@ -41,6 +44,24 @@ impl Cookies {
         CookieJar::new().add(cookie)
     }
 
+    /// For the browser that a passkey was asked of. No other site can make it send this.
+    pub fn asked(self, token: &Token) -> CookieJar {
+        let mut cookie = self.cookie(token.reveal().to_owned());
+        cookie.set_name(self.asked_name());
+        cookie.set_same_site(SameSite::Strict);
+        let minutes = i64::from(ANSWER_WITHIN_MINUTES);
+        cookie.set_max_age(time::Duration::minutes(minutes));
+        CookieJar::new().add(cookie)
+    }
+
+    fn asked_name(self) -> &'static str {
+        if self.secure {
+            "__Host-passkey"
+        } else {
+            "passkey"
+        }
+    }
+
     pub fn signed_out(self) -> CookieJar {
         let mut cookie = self.cookie(String::new());
         cookie.make_removal();
@@ -69,6 +90,19 @@ impl FromRequestParts<App> for SignedIn {
             .signed_in(&token.ok_or(Problem::SIGN_IN)?, device)
             .await?
             .ok_or(Problem::SIGN_IN)
+    }
+}
+
+/// Proves that this is the browser that a passkey was asked of.
+pub struct Asked(pub Token);
+
+impl FromRequestParts<App> for Asked {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Problem> {
+        let jar = CookieJar::from_headers(&parts.headers);
+        let cookie = jar.get(app.cookies.asked_name()).ok_or(EXPIRED)?;
+        Ok(Self(Token::received(cookie.value())))
     }
 }
 

@@ -56,6 +56,8 @@ struct Status {
     set_up: bool,
     /// What to recognize this server by, if browsers don't know its certificate.
     fingerprint: Option<String>,
+    /// The only address where passkeys work, if there is one.
+    passkeys_at: Option<String>,
     /// Whether only administrators can sign in, because the server was restored.
     closed: bool,
     /// When that backup was made. Only administrators need to know.
@@ -83,6 +85,7 @@ async fn status(
         backup_made_at: closed_for.filter(|_| administrator),
         set_up: identity.is_set_up().await?,
         fingerprint: address.fingerprint,
+        passkeys_at: identity.passkeys.map(|passkeys| passkeys.address),
         user: signed_in.ok().map(|signed_in| User {
             username: signed_in.username,
             administrator: signed_in.administrator,
@@ -193,12 +196,18 @@ async fn sign_in(
             Attempt::Wrong
         }
     };
+    let wrong = Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "That username and password don't match.",
+    );
+    let token = or_problem(attempt, wrong)?;
+    Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT))
+}
+
+pub fn or_problem<T>(attempt: Attempt<T>, wrong: Problem) -> Result<T, Problem> {
     match attempt {
-        Attempt::Done(token) => Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT)),
-        Attempt::Wrong => Err(Problem::new(
-            StatusCode::UNAUTHORIZED,
-            "That username and password don't match.",
-        )),
+        Attempt::Done(done) => Ok(done),
+        Attempt::Wrong => Err(wrong),
         Attempt::Closed => Err(Problem::new(StatusCode::FORBIDDEN, CLOSED)),
         Attempt::TooManyAttempts => Err(Problem::new(
             StatusCode::TOO_MANY_REQUESTS,

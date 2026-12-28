@@ -11,6 +11,7 @@ mod files;
 mod git;
 mod hosts;
 mod machines;
+mod passkeys;
 mod people;
 mod problem;
 mod prompt_files;
@@ -147,6 +148,7 @@ pub fn router(
         .merge(git::router())
         .merge(hosts::router())
         .merge(machines::router())
+        .merge(passkeys::router())
         .merge(people::router())
         .merge(prompt_files::router())
         .merge(sandboxes::router())

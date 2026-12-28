@@ -45,6 +45,7 @@ tracing-subscriber = "0.3.24"
 unicode-normalization = "0.1.26"
 url = "2.5.9"
 uuid = { version = "1.30.0", features = ["serde", "v4"] }
+webauthn-rs = { version = "0.6.3", default-features = false, features = ["conditional-ui", "danger-allow-state-serialisation"] }
 webpki-roots = "1.0.12"
 
 [dev-dependencies]

@@ -1,0 +1,276 @@
+//! The ways in that a person has: a password, passkeys or both. They change their own only
+//! shortly after they proved who they are, and always keep one that works.
+
+use sqlx::{Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use webauthn_rs::prelude::RegisterPublicKeyCredential;
+
+use super::{
+    Attempt, Checked, Identity, SignedIn,
+    passkeys::{ANSWER_WITHIN_MINUTES, Answer, Owner, Purpose, Question},
+};
+use crate::{
+    audit::{Action, Entry},
+    name::Name,
+    password::Password,
+    token::Token,
+};
+
+/// Signing in counts too. After that, a browser that someone left open can't change anything.
+pub const RECENT_MINUTES: u32 = 10;
+pub const MOST_PASSKEYS: i64 = 20;
+
+/// How someone can sign in.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ways {
+    pub password: bool,
+    pub passkeys: Vec<PasskeySummary>,
+    /// Whether they can change any of it now, or have to confirm that it's them.
+    pub confirmed: bool,
+}
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeySummary {
+    pub id: Uuid,
+    pub name: String,
+    pub server_name: String,
+    /// The server has another name now if not.
+    pub works: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_used_at: Option<OffsetDateTime>,
+}
+
+/// How a change of someone's own ways in ended.
+pub enum Change<T = ()> {
+    Done(T),
+    Missing,
+    NotConfirmed,
+    /// They couldn't sign in any more.
+    LastWay,
+    TooMany,
+    /// Passkeys don't work at the server's address.
+    NoPasskeys,
+    /// The answer of the browser isn't right.
+    Wrong,
+    Expired,
+    /// Someone has this passkey already.
+    Taken,
+}
+
+impl Identity {
+    pub async fn ways(&self, by: &SignedIn) -> sqlx::Result<Ways> {
+        let (password, confirmed) = sqlx::query_as(
+            "SELECT password_hash IS NOT NULL, confirmed_at > now() - $2 * interval '1 minute'
+             FROM sign_ins s JOIN users u ON u.id = s.user_id WHERE s.id = $1",
+        )
+        .bind(by.id)
+        .bind(f64::from(RECENT_MINUTES))
+        .fetch_one(&self.pool)
+        .await?;
+        let passkeys = sqlx::query_as(
+            "SELECT id, name, server_name, created_at, last_used_at,
+                 server_name IS NOT DISTINCT FROM $2 AS works
+             FROM passkeys WHERE user_id = $1 ORDER BY created_at, id",
+        )
+        .bind(by.user_id)
+        .bind(self.passkeys.as_ref().map(|passkeys| &passkeys.name))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(Ways {
+            password,
+            passkeys,
+            confirmed,
+        })
+    }
+
+    /// Proves again in this browser who someone is. Counts like signing in, so that nobody can
+    /// guess a password here either.
+    pub async fn confirm_with_password(
+        &self,
+        by: &SignedIn,
+        password: Password,
+    ) -> anyhow::Result<Attempt<()>> {
+        let person = match self.check_password(&by.username, password).await? {
+            Checked::Right(person) => person,
+            Checked::Wrong => return Ok(Attempt::Wrong),
+            Checked::TooManyAttempts => return Ok(Attempt::TooManyAttempts),
+        };
+        let Some(mut change) = self.begin_as(&person).await? else {
+            return Ok(Attempt::Wrong);
+        };
+        confirm(&mut change, by).await?;
+        change.commit().await?;
+        Ok(Attempt::Done(()))
+    }
+
+    pub async fn start_passkey(&self, by: &SignedIn) -> anyhow::Result<Change<Question>> {
+        let Some(passkeys) = &self.passkeys else {
+            return Ok(Change::NoPasskeys);
+        };
+        let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
+            return Ok(Change::NotConfirmed);
+        };
+        if has_too_many(&mut change, by).await? {
+            return Ok(Change::TooMany);
+        }
+        let known =
+            sqlx::query_scalar("SELECT credential_id FROM passkeys WHERE user_id = $1 ORDER BY id")
+                .bind(by.user_id)
+                .fetch_all(&mut *change)
+                .await?;
+        drop(change);
+        let owner = Owner {
+            id: by.user_id,
+            username: by.username.clone(),
+        };
+        let question = passkeys.ask_for_new(Purpose::Add(by.id), owner, known);
+        Ok(Change::Done(question.await?))
+    }
+
+    pub async fn add_passkey(
+        &self,
+        by: &SignedIn,
+        token: &Token,
+        answer: &RegisterPublicKeyCredential,
+        name: &Name,
+    ) -> anyhow::Result<Change> {
+        let Some(passkeys) = &self.passkeys else {
+            return Ok(Change::NoPasskeys);
+        };
+        let new = match passkeys
+            .check_new(Purpose::Add(by.id), token, answer)
+            .await?
+        {
+            Answer::Right(new) => new,
+            Answer::Wrong => return Ok(Change::Wrong),
+            Answer::Expired => return Ok(Change::Expired),
+        };
+        // They had confirmed when they began.
+        let within = RECENT_MINUTES + ANSWER_WITHIN_MINUTES;
+        let Some(mut change) = self.begin_own(by, within).await? else {
+            return Ok(Change::NotConfirmed);
+        };
+        if has_too_many(&mut change, by).await? {
+            return Ok(Change::TooMany);
+        }
+        if !passkeys.save(&mut change, &new, name).await? {
+            return Ok(Change::Taken);
+        }
+        Entry::new(Action::PasskeyAdded)
+            .by(&by.username)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Change::Done(()))
+    }
+
+    pub async fn rename_passkey(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        name: &Name,
+    ) -> sqlx::Result<Change> {
+        let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
+            return Ok(Change::NotConfirmed);
+        };
+        let renamed = sqlx::query("UPDATE passkeys SET name = $3 WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(by.user_id)
+            .bind(name.as_str())
+            .execute(&mut *change)
+            .await?;
+        if renamed.rows_affected() == 0 {
+            return Ok(Change::Missing);
+        }
+        Entry::new(Action::PasskeyRenamed)
+            .by(&by.username)
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Change::Done(()))
+    }
+
+    pub async fn remove_passkey(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Change> {
+        let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
+            return Ok(Change::NotConfirmed);
+        };
+        let removed = sqlx::query("DELETE FROM passkeys WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(by.user_id)
+            .execute(&mut *change)
+            .await?;
+        if removed.rows_affected() == 0 {
+            return Ok(Change::Missing);
+        }
+        finish_removing(change, by, Action::PasskeyRemoved).await
+    }
+
+    /// Begins a change of someone's own ways in, and holds their row until it ends. Returns
+    /// nothing if they didn't prove lately who they are, or their sign-in has ended meanwhile.
+    async fn begin_own(
+        &self,
+        by: &SignedIn,
+        within_minutes: u32,
+    ) -> sqlx::Result<Option<Transaction<'static, Postgres>>> {
+        let mut change = self.pool.begin().await?;
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+            .bind(by.user_id)
+            .execute(&mut *change)
+            .await?;
+        let confirmed = sqlx::query(
+            "SELECT 1 FROM sign_ins WHERE id = $1 AND user_id = $2
+                 AND confirmed_at > now() - $3 * interval '1 minute'",
+        )
+        .bind(by.id)
+        .bind(by.user_id)
+        .bind(f64::from(within_minutes))
+        .fetch_optional(&mut *change)
+        .await?;
+        Ok(confirmed.map(|_| change))
+    }
+}
+
+async fn confirm(change: &mut Transaction<'_, Postgres>, by: &SignedIn) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sign_ins SET confirmed_at = now() WHERE id = $1")
+        .bind(by.id)
+        .execute(&mut **change)
+        .await?;
+    Entry::new(Action::Confirmed)
+        .by(&by.username)
+        .record(&mut **change)
+        .await
+}
+
+async fn has_too_many(change: &mut Transaction<'_, Postgres>, by: &SignedIn) -> sqlx::Result<bool> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE user_id = $1")
+        .bind(by.user_id)
+        .fetch_one(&mut **change)
+        .await?;
+    Ok(count >= MOST_PASSKEYS)
+}
+
+/// Takes the removal back if nothing is left that works at the server's address.
+async fn finish_removing(
+    mut change: Transaction<'_, Postgres>,
+    by: &SignedIn,
+    action: Action,
+) -> sqlx::Result<Change> {
+    let able = sqlx::query("SELECT 1 FROM able_to_sign_in WHERE id = $1")
+        .bind(by.user_id)
+        .fetch_optional(&mut *change)
+        .await?;
+    if able.is_none() {
+        return Ok(Change::LastWay);
+    }
+    Entry::new(action)
+        .by(&by.username)
+        .record(&mut *change)
+        .await?;
+    change.commit().await?;
+    Ok(Change::Done(()))
+}

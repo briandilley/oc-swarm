@@ -1,0 +1,150 @@
+//! Where people see and change how they sign in themselves. Only for browsers, never for devices.
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    routing::{get, patch, post},
+};
+use axum_extra::extract::cookie::CookieJar;
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+use webauthn_rs::prelude::RegisterPublicKeyCredential;
+
+use super::{
+    App, Cookies, Problem,
+    account::or_problem,
+    request::{Asked, Body, Ids},
+};
+use crate::{
+    identity::{
+        Identity, SignedIn,
+        passkeys::Question,
+        ways::{Change, MOST_PASSKEYS, Ways},
+    },
+    name::Name,
+    password::Password,
+};
+
+pub fn router() -> Router<App> {
+    Router::new()
+        .route("/ways-to-sign-in", get(ways))
+        .route("/confirm", post(confirm))
+        .route("/passkeys/start", post(start))
+        .route("/passkeys", post(add))
+        .route("/passkeys/{id}", patch(rename).delete(remove))
+}
+
+pub const NO_PASSKEYS: Problem = Problem::new(
+    StatusCode::CONFLICT,
+    "Browsers allow no passkeys at this server's address. They need a name, such as \
+     swarm.example, and a certificate that browsers trust.",
+);
+pub const EXPIRED: Problem = Problem::new(
+    StatusCode::CONFLICT,
+    "That took too long, or was already used. Try again.",
+);
+
+/// What the browser's answer to a [`Question`] has to come with.
+pub fn asked(cookies: Cookies, question: Question) -> (CookieJar, Json<Value>) {
+    (cookies.asked(&question.token), Json(question.options))
+}
+
+impl<T> Change<T> {
+    pub fn or_problem(self) -> Result<T, Problem> {
+        Err(match self {
+            Self::Done(done) => return Ok(done),
+            Self::Missing => Problem::NOT_FOUND,
+            Self::NotConfirmed => {
+                Problem::new(StatusCode::FORBIDDEN, "Confirm first that it's you.")
+            }
+            Self::LastWay => Problem::conflict(
+                "You couldn't sign in here any more without this. Add another passkey first.",
+            ),
+            Self::TooMany => Problem::conflict(format!(
+                "You can have at most {MOST_PASSKEYS} passkeys. Remove one that you don't use."
+            )),
+            Self::NoPasskeys => NO_PASSKEYS,
+            Self::Wrong => Problem::mistake(
+                "The server can't use that passkey. Try again, or use another device.",
+            ),
+            Self::Expired => EXPIRED,
+            Self::Taken => Problem::conflict("Someone uses that passkey already."),
+        })
+    }
+}
+
+async fn ways(State(identity): State<Identity>, by: SignedIn) -> Result<Json<Ways>, Problem> {
+    Ok(Json(identity.ways(&by).await?))
+}
+
+#[derive(Deserialize)]
+struct Proof {
+    password: Password,
+}
+
+async fn confirm(
+    State(identity): State<Identity>,
+    by: SignedIn,
+    Body(proof): Body<Proof>,
+) -> Result<StatusCode, Problem> {
+    let attempt = identity.confirm_with_password(&by, proof.password).await?;
+    // Not the status for someone who has to sign in.
+    or_problem(attempt, Problem::mistake("That isn't your password."))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn start(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    by: SignedIn,
+) -> Result<(CookieJar, Json<Value>), Problem> {
+    let question = identity.start_passkey(&by).await?.or_problem()?;
+    Ok(asked(cookies, question))
+}
+
+#[derive(Deserialize)]
+pub struct NewPasskey {
+    pub name: String,
+    /// What the browser answered.
+    pub credential: RegisterPublicKeyCredential,
+}
+
+async fn add(
+    State(identity): State<Identity>,
+    by: SignedIn,
+    Asked(token): Asked,
+    Body(new): Body<NewPasskey>,
+) -> Result<StatusCode, Problem> {
+    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
+    let added = identity.add_passkey(&by, &token, &new.credential, &name);
+    added.await?.or_problem()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Renamed {
+    name: String,
+}
+
+async fn rename(
+    State(identity): State<Identity>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+    Body(renamed): Body<Renamed>,
+) -> Result<StatusCode, Problem> {
+    let name = Name::parse(&renamed.name).map_err(Problem::mistake)?;
+    let renamed = identity.rename_passkey(&by, id, &name).await?;
+    renamed.or_problem()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(
+    State(identity): State<Identity>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    identity.remove_passkey(&by, id).await?.or_problem()?;
+    Ok(StatusCode::NO_CONTENT)
+}

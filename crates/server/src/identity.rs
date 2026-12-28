@@ -1,6 +1,9 @@
 //! Who people are and how they sign in.
 
-use sqlx::PgPool;
+pub mod passkeys;
+pub mod ways;
+
+use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -12,9 +15,12 @@ use crate::{
     password::Password,
     token::Token,
 };
+use passkeys::Passkeys;
 
-pub const HAS_ADMINISTRATOR: &str =
-    "SELECT EXISTS (SELECT 1 FROM users WHERE administrator AND password_hash IS NOT NULL)";
+/// Also counts one whose passkeys only work at an earlier address. Otherwise the next person to
+/// start the server elsewhere would set it up again.
+const HAS_ADMINISTRATOR: &str = "SELECT EXISTS (SELECT 1 FROM users u WHERE administrator
+    AND (password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys WHERE user_id = u.id)))";
 
 /// Returns the username in its stored form, or nothing if it breaks the rules.
 pub fn parse_username(text: &str) -> Option<String> {
@@ -30,6 +36,8 @@ pub fn parse_username(text: &str) -> Option<String> {
 #[derive(Clone)]
 pub struct Identity {
     pool: PgPool,
+    /// Missing if they can't work at the server's address.
+    pub passkeys: Option<Passkeys>,
     /// Says whenever sign-ins ended. Some also end because of their age, without this.
     sign_ins_changed: watch::Sender<()>,
 }
@@ -78,20 +86,44 @@ pub enum SetUp {
     UsernameTaken,
 }
 
-pub enum Attempt {
-    Done(Token),
+pub enum Attempt<T = Token> {
+    Done(T),
     Wrong,
     /// Only administrators can sign in until one of them opens the server.
     Closed,
     TooManyAttempts,
 }
 
+/// Whether someone knows a password.
+enum Checked {
+    Right(Person),
+    Wrong,
+    TooManyAttempts,
+}
+
+/// Someone who gave the right password.
+struct Person {
+    id: Uuid,
+    administrator: bool,
+    password_hash: Option<String>,
+}
+
 impl Identity {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: PgPool, passkeys: Option<Passkeys>) -> Self {
         Self {
             pool,
+            passkeys,
             sign_ins_changed: watch::Sender::new(()),
         }
+    }
+
+    /// Remembers what passkeys belong to from now on, so that queries can tell which ones work.
+    pub async fn remember_name(&self) -> sqlx::Result<()> {
+        sqlx::query("UPDATE installation SET passkey_name = $1")
+            .bind(self.passkeys.as_ref().map(|passkeys| &passkeys.name))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn is_set_up(&self) -> sqlx::Result<bool> {
@@ -234,9 +266,32 @@ impl Identity {
         password: Password,
         user_agent: &str,
     ) -> anyhow::Result<Attempt> {
+        let person = match self.check_password(username, password).await? {
+            Checked::Right(person) => person,
+            Checked::Wrong => return Ok(Attempt::Wrong),
+            Checked::TooManyAttempts => return Ok(Attempt::TooManyAttempts),
+        };
+        if !person.administrator && backup::closed_for(&self.pool).await?.is_some() {
+            return Ok(Attempt::Closed);
+        }
+        let Some(mut change) = self.begin_as(&person).await? else {
+            return Ok(Attempt::Wrong);
+        };
+        let token = start_sign_in(
+            &mut change,
+            person.id,
+            username,
+            Client::Browser(user_agent),
+        )
+        .await?;
+        change.commit().await?;
+        Ok(Attempt::Done(token))
+    }
+
+    async fn check_password(&self, username: &str, password: Password) -> anyhow::Result<Checked> {
         if !self.may_attempt(username).await? {
             self.record_failure(username, true).await?;
-            return Ok(Attempt::TooManyAttempts);
+            return Ok(Checked::TooManyAttempts);
         }
         let user: Option<(Uuid, Option<String>, bool)> = sqlx::query_as(
             "SELECT id, password_hash, administrator FROM users WHERE username = $1",
@@ -244,38 +299,36 @@ impl Identity {
         .bind(username)
         .fetch_optional(&self.pool)
         .await?;
-        let administrator = user
-            .as_ref()
-            .is_some_and(|(_, _, administrator)| *administrator);
-        let (user_id, password_hash) = user.map(|(id, hash, _)| (id, hash)).unzip();
-        let password_hash = password_hash.flatten();
-        let matches = password.matches(password_hash.clone()).await?;
-
-        let Some(user_id) = user_id.filter(|_| matches) else {
+        let password_hash = user.as_ref().and_then(|(_, hash, _)| hash.clone());
+        let matches = password.matches(password_hash).await?;
+        let Some((id, password_hash, administrator)) = user.filter(|_| matches) else {
             self.record_failure(username, false).await?;
-            return Ok(Attempt::Wrong);
+            return Ok(Checked::Wrong);
         };
-        if !administrator && backup::closed_for(&self.pool).await?.is_some() {
-            return Ok(Attempt::Closed);
-        }
-        let mut change = self.pool.begin().await?;
-        // A new password ends all sign-ins, so the old one can't start another.
-        let current: Option<Option<String>> =
-            sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 FOR SHARE")
-                .bind(user_id)
-                .fetch_optional(&mut *change)
-                .await?;
-        if current.flatten() != password_hash {
-            return Ok(Attempt::Wrong);
-        }
         sqlx::query("DELETE FROM sign_in_attempts WHERE username = $1")
             .bind(username)
-            .execute(&mut *change)
+            .execute(&self.pool)
             .await?;
-        let token =
-            start_sign_in(&mut change, user_id, username, Client::Browser(user_agent)).await?;
-        change.commit().await?;
-        Ok(Attempt::Done(token))
+        Ok(Checked::Right(Person {
+            id,
+            administrator,
+            password_hash,
+        }))
+    }
+
+    /// Begins a change for someone who gave their password, unless that has changed since. A new
+    /// one ends all sign-ins, so the old one can't start another.
+    async fn begin_as(
+        &self,
+        person: &Person,
+    ) -> sqlx::Result<Option<Transaction<'static, Postgres>>> {
+        let mut change = self.pool.begin().await?;
+        let current: Option<Option<String>> =
+            sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 FOR SHARE")
+                .bind(person.id)
+                .fetch_optional(&mut *change)
+                .await?;
+        Ok((current.flatten() == person.password_hash).then_some(change))
     }
 
     /// An unknown username may be a mistyped password, so it is left out.
