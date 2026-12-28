@@ -79,15 +79,26 @@ place at the model server.
 
 ## What model servers say
 
-| | vLLM (code) | Ollama (tried) | llama.cpp (tried) |
+| | vLLM (tried) | Ollama (tried) | llama.cpp (tried) |
 | --- | --- | --- | --- |
 | Models | `GET /v1/models` | `GET /api/tags` | `GET /v1/models` |
 | Context in use | `max_model_len` there | not in the list, see below | `meta.n_ctx` there, for one request |
 | Tools | doesn't say. Needs `--enable-auto-tool-choice` and a parser | `capabilities` has `tools` | `chat_template_caps` in `/props` (documentation) |
 | Pictures | doesn't say | `capabilities` has `vision` | `architecture.input_modalities` |
 | Protocols | all but Ollama's | all four | all but Ollama's |
-| Prompt too long | not tried | **cut off without an error** | error 400 that OpenCode understands |
-| Unknown model name | not tried | error 404 | ignored if it has only one model |
+| Prompt too long | error 400 that OpenCode understands | **cut off without an error** | error 400 that OpenCode understands |
+| Unknown model name | error 404 | error 404 | ignored if it has only one model |
+
+### vLLM
+
+Tried with version 0.36.0 for processors and `Qwen2.5-0.5B-Instruct`, without a graphics card:
+
+- Tool calls worked in Chat Completions, Messages and Responses, with the parser `hermes`. It has none of
+  Ollama's own paths.
+- A second field `Model` was ignored, but the last of two `model` fields counted.
+- A prompt that was too long got "This model's maximum context length is 8192 tokens…" in all three protocols.
+  OpenCode's own check takes that as a conversation to shorten.
+- When someone left in the middle of an answer, their place was free 1.5 seconds later.
 
 ### Ollama's context
 
@@ -122,8 +133,13 @@ is told otherwise. The number of requests at once on our page has to fit that.
 Ollama recommends at least 64,000 tokens for coding tools. Ollama also lists models that run at
 ollama.com, marked with `remote_host`. Those aren't local, and the page has to say so.
 
+**Too long in OpenCode:** with `truncate: false`, a real conversation that outgrew the context got error 400 from
+Ollama, but with other words than in the table: "the prompt is longer than the context length currently available to the
+model". OpenCode's check doesn't know those, so the session ended with that error, and nothing was shortened. Our model class has
+to turn it into words that OpenCode knows.
+
 **A real tool call:** with `qwen3:1.7b`, `opencode run` ran a shell command through Ollama's own API and our
-model class, and told what it printed, in two of two tries. It took over three minutes each, because the first
+model class, and told what it printed, in two of two tries. So did Chat Completions. It took three to twelve minutes each, because the first
 prompt has about 21 KB and this ran without a graphics card.
 
 The first trial used `smollm2:135m`, which can't use tools. Ollama refused requests with tools on all
