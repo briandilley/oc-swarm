@@ -47,21 +47,24 @@ pub async fn receive(
     // Needed before it arrives, to know that there is room for all of it.
     let bytes = request.body().size_hint().exact();
     let bytes = bytes.ok_or(Problem::mistake("Say how large this file is."))?;
-    if bytes > LARGEST as u64 {
-        return Err(Problem::new(StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE));
-    }
     let mut parts = request.into_body().into_data_stream();
     let new = NewFile {
         id,
         name,
         bytes: bytes as i64,
     };
-    let received = files.receive(&by, new, &mut parts).await?;
+    let received = if bytes > LARGEST as u64 {
+        Err(Problem::new(StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE))
+    } else {
+        files
+            .receive(&by, new, &mut parts)
+            .await?
+            .map_err(Problem::from)
+    };
     if received.is_err() {
         // Many browsers only look at an answer once they have sent everything.
         let rest = async { while let Some(Ok(_)) = parts.next().await {} };
         let _ = timeout(LET_FINISH, rest).await;
     }
-    received?;
-    Ok(StatusCode::NO_CONTENT)
+    received.map(|()| StatusCode::NO_CONTENT)
 }
