@@ -13,7 +13,7 @@ use support::{
         Browser, PASSWORD, add, audit, choice, create_link, done, invite, person, refused,
         set_access, set_up,
     },
-    home::{Home, id},
+    home::{BEFORE_NETWORKS, Home, id},
     worker::{FakeWorker, add_host, create_code},
 };
 use swarm_protocol::v1::{
@@ -190,6 +190,103 @@ async fn nothing_starts_and_nothing_is_deleted_until_the_server_is_open() {
     assert!(home.exists(&unknown).await);
     done(alex.post(&delete_unowned, mark).await).await;
     home.wait_until_removed(&unknown).await;
+}
+
+/// What changed between a backup and restoring it.
+#[derive(Clone, Copy, PartialEq)]
+enum Since {
+    /// The machine got the normal network.
+    Opened,
+    /// The same, and the backup is from a version without networks.
+    Updated,
+    /// The normal network was taken away.
+    Closed,
+}
+
+async fn restore_with_another_network(since: Since) {
+    let mut home = Home::with(&[("SWARM_TEST_NETWORK_CHECK", "on")]).await;
+    home.use_image("alpine:3.20").await;
+    let sandbox = home.create("Tests").await;
+    home.wait_until(&sandbox, "running").await;
+    let proxy = json!({ "network": { "network": "proxy" } });
+    let is = async |home: &Home, network: &str| {
+        let is = |one: &Value| one["state"] == "running" && one["network"] == network;
+        home.riley.wait_for(&sandbox, is).await;
+    };
+    let run = async |home: &Home, running: bool| {
+        let change = json!({ "running": running });
+        done(home.riley.patch(&sandbox, change).await).await;
+        let state = if running { "running" } else { "stopped" };
+        home.wait_until(&sandbox, state).await;
+    };
+    let open_machine = async |home: &Home| {
+        home.choose_normal_network().await;
+        run(home, false).await;
+        run(home, true).await;
+        is(home, "normal").await;
+    };
+    if since == Since::Closed {
+        open_machine(&home).await;
+    }
+    home.server.process.kill().await.unwrap();
+    let backup = home.database.back_up().await;
+    home.start_server_again().await;
+    home.alex.wait_until_online(&home.host, true).await;
+    if since == Since::Closed {
+        done(home.alex.patch(&home.settings, proxy).await).await;
+        is(&home, "proxy").await;
+    } else {
+        open_machine(&home).await;
+    }
+
+    home.kill_worker().await;
+    home.server.process.kill().await.unwrap();
+    if since == Since::Updated {
+        backup.run(BEFORE_NETWORKS).await;
+    }
+    home.database.restore(backup).await;
+    home.start_server_again().await;
+    done(home.alex.sign_in("alex", PASSWORD).await).await;
+    let restored = if since == Since::Closed {
+        "normal"
+    } else {
+        "proxy"
+    };
+    // Its page doesn't claim what only the host knows.
+    let machine = home.alex.json(&home.settings).await;
+    assert_eq!(machine["network"], restored);
+    assert_eq!(machine["unknownNetworks"], 1);
+    home.start_worker_again().await;
+    let told = |machine: &Value| machine["unknownNetworks"] == 0 && machine["stillNormal"] == 0;
+    home.alex.wait_for(&home.settings, told).await;
+    home.wait_until_ended(&sandbox).await;
+
+    // It gets what the machine has now.
+    open(&home.alex).await;
+    done(home.riley.sign_in("riley", PASSWORD).await).await;
+    home.wait_until(&sandbox, "stopped").await;
+    if since == Since::Closed {
+        home.choose_normal_network().await;
+    }
+    run(&home, true).await;
+    is(&home, restored).await;
+    let proxies = home.inside(&sandbox, "env | grep -ic _proxy || true").await;
+    assert_eq!(proxies == "0", restored == "normal", "{proxies}");
+}
+
+#[tokio::test]
+async fn a_backup_from_before_a_machine_was_opened_closes_it_again() {
+    restore_with_another_network(Since::Opened).await;
+}
+
+#[tokio::test]
+async fn a_backup_from_before_networks_closes_every_machine() {
+    restore_with_another_network(Since::Updated).await;
+}
+
+#[tokio::test]
+async fn a_backup_from_before_a_machine_was_closed_opens_it_again() {
+    restore_with_another_network(Since::Closed).await;
 }
 
 /// What a host hears about its earlier self, which an administrator removed.

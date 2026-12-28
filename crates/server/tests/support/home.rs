@@ -33,6 +33,13 @@ pub struct Home {
     server_settings: Vec<(String, String)>,
 }
 
+/// As if the server had been older until now, which couldn't let machines have a network.
+pub const BEFORE_NETWORKS: &str = "
+    ALTER TABLE sandboxes DROP COLUMN network, DROP COLUMN network_unknown;
+    ALTER TABLE machines DROP COLUMN network;
+    ALTER TABLE hosts DROP COLUMN tells_networks;
+    DELETE FROM _sqlx_migrations WHERE version = 29";
+
 impl Home {
     pub async fn new() -> Self {
         Self::with(&[]).await

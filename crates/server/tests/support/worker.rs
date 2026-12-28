@@ -10,7 +10,7 @@ use swarm_protocol::{
     HOST_REQUESTS, PROTOCOL_VERSION, WORKER_PATH, proof,
     streams::{self, End, Stream, Tunnel},
     v1::{
-        Heartbeat, Sandbox, SandboxReport, SandboxReports, ServerMessage, WorkerHello,
+        Heartbeat, NetworkKind, Sandbox, SandboxReport, SandboxReports, ServerMessage, WorkerHello,
         WorkerMessage, rejected::Reason, sandbox::Wanted, sandbox_report::Status, server_message,
         worker_message,
     },
@@ -192,6 +192,18 @@ impl FakeWorker {
 
     /// Waits until this sandbox should be like this, and then reports what became of it.
     pub async fn follow(&mut self, sandbox: &str, wanted: Wanted, status: Status) {
+        let unspecified = NetworkKind::Unspecified;
+        self.follow_with(sandbox, wanted, status, unspecified).await;
+    }
+
+    /// The same, and says what network it has.
+    pub async fn follow_with(
+        &mut self,
+        sandbox: &str,
+        wanted: Wanted,
+        status: Status,
+        network: NetworkKind,
+    ) {
         let asked = async {
             loop {
                 if let Some(server_message::Body::Sandboxes(list)) = self.next().await {
@@ -206,6 +218,7 @@ impl FakeWorker {
         let report = SandboxReport {
             id: sandbox.into(),
             status: status.into(),
+            network: network.into(),
             ..Default::default()
         };
         let reports = SandboxReports {

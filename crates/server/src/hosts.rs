@@ -58,6 +58,8 @@ pub struct Host {
     pub may_work_until: Option<OffsetDateTime>,
     /// "worker" or "server", if one is too old to talk to the other.
     pub needs_update: Option<String>,
+    /// Whether its worker knows the normal network. Missing until it first connects.
+    pub tells_networks: Option<bool>,
     pub draining: bool,
     pub revoked: bool,
     pub outage_limit_seconds: i32,
@@ -233,6 +235,8 @@ pub struct Machine {
     #[serde(skip)]
     #[sqlx(json)]
     host_backends: Vec<Backend>,
+    #[serde(skip)]
+    tells_networks: Option<bool>,
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub sandboxes: SandboxSettings,
@@ -242,6 +246,29 @@ pub struct Machine {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub limits: Limits,
+}
+
+/// The first version of the protocol with networks. Workers before it always start sandboxes
+/// with the proxy, but leave a container connected that has the normal network already, and
+/// don't say so.
+const NETWORKS_SINCE: u32 = 28;
+
+pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
+     normal network.";
+
+impl Machine {
+    /// Whether nothing can run there until someone updates the worker.
+    pub fn needs_update(&self) -> bool {
+        self.network.network == Some(NetworkKind::Normal) && self.tells_networks == Some(false)
+    }
+
+    /// Why its sandboxes can't have the normal network with this image, if so.
+    fn refuses_normal_network(&self, backend: &Backend, image: &str) -> Option<String> {
+        if self.tells_networks == Some(false) {
+            return Some(NEEDS_UPDATE.into());
+        }
+        backend.refuses_normal_network(image)
+    }
 }
 
 /// How sandboxes connect.
@@ -463,7 +490,7 @@ impl Machine {
 
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
-        network, public_internet, destinations, h.backends AS host_backends,
+        network, public_internet, destinations, h.backends AS host_backends, tells_networks,
         m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb
     FROM machines m JOIN hosts h ON h.id = host_id";
 
@@ -527,8 +554,9 @@ pub enum Admission {
 }
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
-    last_seen_at, may_work_until, needs_update, draining, revoked, outage_limit_seconds, backends,
-    max_running, max_cpu_millis, max_memory_mb, max_storage_mb FROM hosts";
+    last_seen_at, may_work_until, needs_update, tells_networks, draining, revoked,
+    outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb, max_storage_mb
+    FROM hosts";
 
 impl Hosts {
     pub fn new(pool: PgPool) -> Self {
@@ -798,7 +826,7 @@ impl Hosts {
             }
             if is_new
                 && machine.network.network == Some(NetworkKind::Normal)
-                && let Some(reason) = backend.refuses_normal_network(&settings.image)
+                && let Some(reason) = machine.refuses_normal_network(backend, &settings.image)
             {
                 return Ok(Saved::Refused(format!(
                     "This machine has the normal network. {reason}"
@@ -852,12 +880,15 @@ impl Hosts {
         if machine.network == settings {
             return Ok(Saved::Done);
         }
+        if settings.network == Some(NetworkKind::Normal) && machine.tells_networks == Some(false) {
+            return Ok(Saved::Refused(NEEDS_UPDATE.into()));
+        }
         if settings.network == Some(NetworkKind::Normal)
             && let Some(name) = &machine.sandboxes.backend
         {
             let backend = find_backend(&machine.host_backends, name, machine.system);
             let reason = match backend {
-                Some(backend) => backend.refuses_normal_network(&machine.sandboxes.image),
+                Some(backend) => machine.refuses_normal_network(backend, &machine.sandboxes.image),
                 None => Some("Connect this host first, to find out what it can use.".into()),
             };
             if let Some(reason) = reason {
@@ -1358,7 +1389,7 @@ async fn admit_known(
     let outage_limit: i32 = sqlx::query_scalar(
         "UPDATE hosts SET platform = $2, worker_version = $3, last_seen_at = now(),
              may_work_until = now() + make_interval(secs => outage_limit_seconds),
-             needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4
+             needs_update = CASE WHEN $5 THEN 'worker' END, backends = $4, tells_networks = $6
          WHERE id = $1 RETURNING outage_limit_seconds",
     )
     .bind(id)
@@ -1366,6 +1397,7 @@ async fn admit_known(
     .bind(shorten(&hello.worker_version))
     .bind(Backend::all(&hello.backends))
     .bind(hello.protocol_version < PROTOCOL_VERSION)
+    .bind(hello.protocol_version >= NETWORKS_SINCE)
     .fetch_one(change)
     .await?;
     Ok(Ok(Admission::Welcome {

@@ -14,7 +14,7 @@ use support::{
     backend::{on_qemu, sandboxes},
     browser::{add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
-    home::{Home, docker, id},
+    home::{BEFORE_NETWORKS, Home, docker, id},
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
 use swarm_protocol::v1::{
@@ -316,11 +316,7 @@ async fn machines_from_before_keep_the_proxy() {
     let sandbox = home.create("Tests").await;
     home.wait_until(&sandbox, "running").await;
     home.server.process.kill().await.unwrap();
-    let before = "
-        ALTER TABLE sandboxes DROP COLUMN network;
-        ALTER TABLE machines DROP COLUMN network;
-        DELETE FROM _sqlx_migrations WHERE version = 29";
-    home.database.run(before).await;
+    home.database.run(BEFORE_NETWORKS).await;
     home.start_server_again().await;
 
     assert_eq!(home.alex.json(&home.settings).await["network"], "proxy");

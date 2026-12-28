@@ -12,8 +12,8 @@ use support::{
     worker::{FakeWorker, TestHost, add_host, create_code, running_host, signal},
 };
 use swarm_protocol::v1::{
-    Backend, Disk, Heartbeat, HostUsage, rejected::Reason, sandbox::Wanted, sandbox_report::Status,
-    server_message, worker_message,
+    Backend, Disk, Heartbeat, HostUsage, NetworkKind, rejected::Reason, sandbox::Wanted,
+    sandbox_report::Status, server_message, worker_message,
 };
 use swarm_protocol::{OLDEST_WORKER, PROTOCOL_VERSION};
 use tokio::{process::Command, time::Instant};
@@ -332,6 +332,8 @@ async fn the_oldest_worker_still_runs_sandboxes() {
     let settings = add_machine(&alex, &host, "Linux", "linux").await;
     let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
     done(alex.patch(&settings, json!({ "sandboxes": limits })).await).await;
+    let proxy = json!({ "network": { "network": "proxy" } });
+    done(alex.patch(&settings, proxy).await).await;
     set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
     let id = settings.rsplit('/').next().unwrap();
     let sandboxes = format!("/machines/{id}/sandboxes");
@@ -352,6 +354,117 @@ async fn the_oldest_worker_still_runs_sandboxes() {
     worker.follow(id, Wanted::Deleted, Status::Gone).await;
     alex.wait_for(&sandboxes, |all| all.as_array().is_some_and(Vec::is_empty))
         .await;
+}
+
+/// It would start a container with the normal network again, and never say so.
+#[tokio::test]
+async fn the_oldest_worker_never_gets_the_normal_network() {
+    let (_database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Old laptop").await;
+    let code = create_code(&alex, &host).await;
+    let connect = async |version: u32| {
+        let mut worker = FakeWorker::connect(&server).await;
+        let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+        hello.protocol_version = version;
+        let mut backend = Backend {
+            name: "docker".into(),
+            label: "Docker".into(),
+            systems: vec!["linux".into()],
+            containers: true,
+            least_memory_mb: 64,
+            ..Default::default()
+        };
+        if version > OLDEST_WORKER {
+            backend.networks = vec![NetworkKind::Proxy.into(), NetworkKind::Normal.into()];
+        }
+        hello.backends = vec![backend];
+        worker.introduce(hello).await.unwrap();
+        worker
+    };
+    let mut worker = connect(PROTOCOL_VERSION).await;
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+    done(alex.patch(&settings, json!({ "sandboxes": limits })).await).await;
+    let choose = async |network: &str| {
+        let change = json!({ "network": { "network": network } });
+        alex.patch(&settings, change).await
+    };
+    done(choose("normal").await).await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let machine = format!("/machines/{}", settings.rsplit('/').next().unwrap());
+    let sandboxes = format!("{machine}/sandboxes");
+    let sandbox = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
+    let id = sandbox.rsplit('/').next().unwrap();
+    let path = format!("/sandboxes/{id}");
+    let state = async |expected: &str| {
+        alex.wait_for(&path, |sandbox| sandbox["state"] == expected)
+            .await
+    };
+    worker
+        .follow_with(id, Wanted::Running, Status::Running, NetworkKind::Normal)
+        .await;
+    state("running").await;
+    let before = alex.json(&settings).await;
+    assert_eq!(before["host"]["tellsNetworks"], true);
+    assert_eq!(before["unknownNetworks"], 0);
+
+    // Somebody goes back to the version from before. Nothing goes on there, and nobody hears
+    // that it is closed.
+    drop(worker);
+    let mut worker = connect(OLDEST_WORKER).await;
+    worker.follow(id, Wanted::Stopped, Status::Running).await;
+    state("starting").await;
+    let shown = alex.json(&settings).await;
+    assert_eq!(shown["host"]["tellsNetworks"], false);
+    assert_eq!(shown["unknownNetworks"], 1);
+    worker.follow(id, Wanted::Stopped, Status::Stopped).await;
+    let failed = state("failed").await;
+    let problem = failed["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("too old for the normal network"),
+        "{problem}"
+    );
+    let shown = alex.json(&machine).await;
+    assert_eq!(shown["unavailable"], problem);
+
+    // Also once its machine has the proxy, because the container still has the other one.
+    done(choose("proxy").await).await;
+    worker.follow(id, Wanted::Stopped, Status::Stopped).await;
+    state("failed").await;
+    let shown = alex.json(&settings).await;
+    assert_eq!(shown["unknownNetworks"], 1);
+    done(alex.patch(&path, json!({ "running": false })).await).await;
+    worker.follow(id, Wanted::Stopped, Status::Stopped).await;
+    state("stopped").await;
+    // Nothing connects from there now.
+    assert_eq!(alex.json(&settings).await["unknownNetworks"], 0);
+    let start = json!({ "running": true });
+    let start = alex.patch(&path, start).await;
+    assert_eq!(refused(start, StatusCode::CONFLICT).await, problem);
+    // Others can run with the proxy, and nobody claims to know.
+    let other = add(&alex, &sandboxes, json!({ "name": "Other" })).await;
+    let other = other.rsplit('/').next().unwrap();
+    worker.follow(other, Wanted::Running, Status::Running).await;
+    let unknown = |machine: &Value| machine["unknownNetworks"] == 1;
+    alex.wait_for(&settings, unknown).await;
+
+    let reason = refused(choose("normal").await, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("needs an update first"), "{reason}");
+
+    // A new worker takes the network away before it starts anything.
+    drop(worker);
+    let mut worker = connect(PROTOCOL_VERSION).await;
+    worker
+        .follow_with(other, Wanted::Running, Status::Running, NetworkKind::Proxy)
+        .await;
+    let known = |machine: &Value| machine["unknownNetworks"] == 0;
+    alex.wait_for(&settings, known).await;
+    done(alex.patch(&path, json!({ "running": true })).await).await;
+    worker
+        .follow_with(id, Wanted::Running, Status::Running, NetworkKind::Proxy)
+        .await;
+    assert_eq!(state("running").await["network"], "proxy");
+    assert_eq!(alex.json(&settings).await["stillNormal"], 0);
 }
 
 #[tokio::test]

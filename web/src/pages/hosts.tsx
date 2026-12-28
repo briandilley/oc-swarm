@@ -672,6 +672,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
 
 /** Why this machine's sandboxes can't have the normal network, if so. */
 function whyNotNormal({ host, backend, image }: MachineSettings) {
+  if (host.tellsNetworks === false) return "This host needs an update first. Its worker is too old for this."
   const used = host.backends.find(({ name }) => name === backend)
   if (!used) return
   if (!used.networks.includes("normal"))
@@ -787,11 +788,15 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
   )
 }
 
-function aboutNetwork({ network, publicInternet, destinations, stillNormal }: MachineSettings) {
+function aboutNetwork({ network, publicInternet, destinations, stillNormal, unknownNetworks }: MachineSettings) {
   if (!network) return "Nothing can run here until you choose how sandboxes connect."
   if (network === "normal") return `${NETWORKS.normal}. Sandboxes connect like any program on the host, but are kept apart from each other.`
   const count = destinations.length
-  const start = stillNormal === 0 ? `${NETWORKS.proxy}. Sandboxes` : "Still changing to the proxy. After that, sandboxes"
+  const start = stillNormal
+    ? "Still changing to the proxy. After that, sandboxes"
+    : unknownNetworks
+      ? "Through the proxy, but the host hasn't confirmed that. Once it has, sandboxes"
+      : `${NETWORKS.proxy}. Sandboxes`
   if (publicInternet) return `${start} can connect anywhere on the public internet.`
   if (count === 0) return `${start} can't connect anywhere. Agents still send what they read to their AI service.`
   return `${start} can only connect to ${count} approved ${count === 1 ? "destination" : "destinations"}.`
@@ -815,6 +820,33 @@ function StillNormal({ machine: { host, stillNormal } }: { machine: MachineSetti
     <Alert color="yellow" mb="sm">
       The host is offline. Its sandboxes should {new Date(until) < new Date() ? "have stopped" : "stop"} by{" "}
       <When at={until} />, but that only shows once it is back.
+    </Alert>
+  )
+}
+
+/** While the host can't say what its sandboxes have, or hasn't yet. */
+function UnknownNetworks({ machine: { host, network, unknownNetworks: count } }: { machine: MachineSettings }) {
+  const isOld = host.tellsNetworks === false
+  if (isOld && network === "normal")
+    return (
+      <Alert color="yellow" mb="sm">
+        Nothing runs here, because the worker on this host is too old for the normal network. Update the worker. Sandboxes
+        that ran before then start again.
+      </Alert>
+    )
+  if (count === 0) return null
+  const connect = count === 1 ? "1 sandbox connects" : `${count} sandboxes connect`
+  if (isOld)
+    return (
+      <Alert color="yellow" mb="sm">
+        The worker on this host is too old to say how {connect}. Update the worker to be sure. Until then, those that had the
+        normal network last don't run.
+      </Alert>
+    )
+  return (
+    <Alert color="yellow" mb="sm">
+      The host hasn't said how {connect} since the server was restored from a backup.
+      {!host.online && " That shows once it is back."}
     </Alert>
   )
 }
@@ -942,6 +974,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
           </Button>
         </Setting>
         <StillNormal machine={machine} />
+        <UnknownNetworks machine={machine} />
         <Divider />
         <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
           <Button

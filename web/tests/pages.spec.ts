@@ -381,10 +381,11 @@ test("Alex opens a machine's network and closes it again", async () => {
   // While a host is offline, the page doesn't claim what it can't know.
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
   let change = {}
+  let networks: object = { stillNormal: 2 }
   await alex.route(isMachine, async (route) => {
     const response = await route.fetch()
     const machine = await response.json()
-    if (machine.host) Object.assign(machine, { stillNormal: 2, host: { ...machine.host, ...change } })
+    if (machine.host) Object.assign(machine, { ...networks, host: { ...machine.host, ...change } })
     await route.fulfill({ response, json: machine })
   })
   await alex.reload()
@@ -396,6 +397,27 @@ test("Alex opens a machine's network and closes it again", async () => {
   await alex.reload()
   await expect(about(/^The host is offline\. Its sandboxes should have stopped by .*, but that only shows once it is back\.$/)).toBeVisible()
   await alex.screenshot({ path: "test-results/network-offline.png", fullPage: true })
+  // After a restore, until the host has said it.
+  networks = { stillNormal: 0, unknownNetworks: 2 }
+  await alex.reload()
+  await expect(about(/^Through the proxy, but the host hasn't confirmed that\. Once it has, sandboxes can only connect/)).toBeVisible()
+  await expect(about(/^The host hasn't said how 2 sandboxes connect .* That shows once it is back\.$/)).toBeVisible()
+  await alex.screenshot({ path: "test-results/network-unknown.png", fullPage: true })
+  // An older worker never says it.
+  change = { tellsNetworks: false }
+  await alex.reload()
+  await expect(about(/^The worker on this host is too old to say how 2 sandboxes connect\. Update the worker to be sure\./)).toBeVisible()
+  await alex.screenshot({ path: "test-results/network-old-worker.png", fullPage: true })
+  await press(alex, "Change network")
+  await expect(dialog(alex).getByRole("radio", { name: "Normal network" })).toBeDisabled()
+  await expect(dialog(alex).getByText("This host needs an update first.")).toBeVisible()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/network-needs-update.png" })
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toBeHidden()
+  networks = { network: "normal", unknownNetworks: 1 }
+  await alex.reload()
+  await expect(about(/^Nothing runs here, because the worker on this host is too old/)).toBeVisible()
   await alex.unroute(isMachine)
   await alex.reload()
 

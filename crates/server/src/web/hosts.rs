@@ -20,7 +20,7 @@ use crate::{
     hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
     limits::{Limits, TakenView},
     name::Name,
-    sandboxes::{MachineUsage, Sandboxes, Unowned},
+    sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
 };
 
 /// In seconds. The database enforces the same range.
@@ -71,9 +71,8 @@ struct MachineView {
     /// Missing while its host is offline.
     usage: Option<MachineUsage>,
     taken: TakenView,
-    /// How many sandboxes still have the normal network, although it was taken away. As their
-    /// host said last, which may be long ago while it is offline.
-    still_normal: i64,
+    #[serde(flatten)]
+    networks: Networks,
 }
 
 async fn with_usage(
@@ -82,9 +81,9 @@ async fn with_usage(
 ) -> Result<Vec<MachineView>, Problem> {
     let usage = sandboxes.usage(&machines).await?;
     let capacity = sandboxes.capacity(&machines).await?;
-    let still_normal = sandboxes.still_normal(&machines).await?;
+    let networks = sandboxes.networks(&machines).await?;
     let view = |machine: Machine| MachineView {
-        still_normal: still_normal.get(&machine.id).copied().unwrap_or_default(),
+        networks: networks.get(&machine.id).copied().unwrap_or_default(),
         usage: usage.get(&machine.id).copied(),
         taken: capacity.machine_view(&machine),
         machine,

@@ -281,6 +281,8 @@ Some things to know about the normal network:
   proxy on such a host.
 - If Docker on the host doesn't keep containers apart, they can't have this network, and the
   page says what to change.
+- A host whose worker is from before this network can't have it until you update the worker. If you
+  go back to such a worker, sandboxes with the normal network stay stopped until you update it again.
 - Images for virtual machines from an older version only work with the proxy. Run
   `swarm-worker prepare-image` once more.
 

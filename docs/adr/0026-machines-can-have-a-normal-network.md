@@ -103,6 +103,25 @@ the computer restarts. We can't solve that, but nobody may think that such a san
 - If Docker can't even say what runs, what the host said last still counts.
   Locking the host and other kinds of sandboxes don't wait for its answer for long.
 
+## Older workers and restored servers
+
+The server also lets in workers from before this, which is version 27 of the protocol. Such a
+worker doesn't know networks. It never says which one a sandbox has. It gives new sandboxes the
+proxy, but if somebody went back to it from a newer one, it leaves a running container on the
+normal network, and starts a stopped one with that again. So:
+
+- The server refuses the normal network for a host with such a worker, and says that it needs an
+  update first.
+- It has every sandbox stop that had the normal network last, or whose machine has it. They
+  don't start again until the worker is new enough, and then do so by themselves.
+- What such a worker reports never counts as closed. The page says that the worker is too old to
+  tell.
+
+A backup can bring back a machine's normal network, and what its sandboxes had then. The server
+is closed after a restore, so nothing runs. Until a host has said what its sandboxes have now, the
+page says that nobody knows. What the machine should have comes from the backup, so the page for a
+restored server tells administrators to look at that.
+
 ## When the worker is gone
 
 A host that loses contact with the server stops its sandboxes after the outage limit. The

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use swarm_protocol::{
     capacity::Need,
     v1::{self, SandboxReports, sandbox::Wanted, sandbox_report::Status},
@@ -176,6 +176,18 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, Default, sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Networks {
+    #[serde(skip)]
+    machine_id: Uuid,
+    /// How many sandboxes still have the normal network, although it was taken away. As their
+    /// host said last, which may be long ago while it is offline.
+    still_normal: i64,
+    /// How many may have any network, because their host can't say or hasn't yet.
+    unknown_networks: i64,
+}
+
 /// A personal sandbox where a session could start.
 #[derive(serde::Serialize)]
 pub struct Personal {
@@ -280,20 +292,28 @@ impl Sandboxes {
         Ok(total)
     }
 
-    /// How many sandboxes on each of these machines still have the normal network, although the
-    /// machine doesn't any more.
-    pub async fn still_normal(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, i64>> {
+    /// Where a machine and its sandboxes may not have the same network, for each of these.
+    pub async fn networks(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, Networks>> {
         let machines: Vec<Uuid> = machines.iter().map(|machine| machine.id).collect();
-        let counted: Vec<(Uuid, i64)> = sqlx::query_as(
-            "SELECT m.id, count(*) FROM sandboxes s JOIN machines m ON m.id = machine_id
-             WHERE m.id = ANY($1) AND s.network = 'normal'
-                 AND m.network IS DISTINCT FROM 'normal'
-             GROUP BY m.id",
+        let counted: Vec<Networks> = sqlx::query_as(
+            "SELECT machine_id, count(*) FILTER (WHERE unknown) AS unknown_networks,
+                 count(*) FILTER (WHERE NOT unknown AND has = 'normal'
+                     AND chosen IS DISTINCT FROM 'normal') AS still_normal
+             FROM (
+                 SELECT machine_id, s.network AS has, m.network AS chosen,
+                     -- Older workers don't say, but nothing connects from one that has stopped.
+                     network_unknown OR tells_networks IS FALSE AND (has_run OR wanted = 'running')
+                         AND reported IS DISTINCT FROM 'stopped' AS unknown
+                 FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
+                 WHERE m.id = ANY($1)
+             ) one
+             GROUP BY machine_id",
         )
         .bind(machines)
         .fetch_all(&self.pool)
         .await?;
-        Ok(counted.into_iter().collect())
+        let of = |one: Networks| (one.machine_id, one);
+        Ok(counted.into_iter().map(of).collect())
     }
 
     /// Returns the new sandbox's ID.
@@ -493,6 +513,8 @@ impl Sandboxes {
             Some("An administrator hasn't chosen how this machine runs sandboxes yet.")
         } else if machine.network.network.is_none() {
             Some("An administrator hasn't chosen this machine's network yet.")
+        } else if machine.needs_update() {
+            Some(WORKER_TOO_OLD)
         } else if !machine.takes_new_work() {
             Some("This machine is draining, so nothing new can run there.")
         } else if !self.hosts.is_online(machine.host_id) {
@@ -581,6 +603,10 @@ impl Sandboxes {
                 return Ok(Err(Denied::Missing));
             };
             let need = need(found.cpu_millis, found.memory_mb);
+            // Its worker would start it with that network again.
+            if found.network == Some(NetworkKind::Normal) && found.tells_networks == Some(false) {
+                return Ok(Denied::unavailable(WORKER_TOO_OLD));
+            }
             if let Some(reason) = self.why_not(change, &machine, &need, agent).await? {
                 return Ok(Err(Denied::Unavailable(reason)));
             }
@@ -602,13 +628,14 @@ impl Sandboxes {
             .fetch_all(&self.pool)
             .await?;
         let mut authors = git::authors_on(&self.pool, host).await?;
+        let waiting = waiting_for_update(&self.pool, host).await?;
         let describe = |row: Row| v1::Sandbox {
             author: authors.remove(&row.id),
             id: row.id.to_string(),
             owner_id: row.owner_id.to_string(),
             machine_id: row.machine_id.to_string(),
             wanted: match row.wanted.as_str() {
-                "running" => Wanted::Running,
+                "running" if !waiting.contains(&row.id) => Wanted::Running,
                 "deleted" => Wanted::Deleted,
                 _ => Wanted::Stopped,
             }
@@ -690,8 +717,8 @@ impl Sandboxes {
             // files are lost if it is missing later. What it may use is what its machine gives.
             let given: Option<(String, String)> = sqlx::query_as(
                 "INSERT INTO sandboxes (id, machine_id, owner_id, name, backend, image, cpu_millis,
-                     memory_mb, wanted, has_run)
-                 SELECT $1, m.id, u.id, $5, $6, image, cpu_millis, memory_mb, 'stopped', true
+                     memory_mb, wanted, has_run, network_unknown)
+                 SELECT $1, m.id, u.id, $5, $6, image, cpu_millis, memory_mb, 'stopped', true, true
                  FROM machines m, users u
                  WHERE m.id::text = $2 AND host_id = $3 AND u.id = $4
                      AND NOT EXISTS (SELECT 1 FROM removed_sandboxes WHERE id = $1)
@@ -811,6 +838,7 @@ impl Sandboxes {
         // All at once, or people would see some sandboxes as they were before this report.
         let mut change = self.pool.begin().await?;
         lock_host(&mut change, host).await?;
+        let waiting = waiting_for_update(&mut *change, host).await?;
         for report in reports {
             let Ok(id) = Uuid::parse_str(&report.id) else {
                 continue;
@@ -828,16 +856,28 @@ impl Sandboxes {
             };
             // The database can't store that character, and would refuse the whole report.
             let problem = report.problem.chars().filter(|&one| one != '\0');
-            let problem: String = problem.take(300).collect();
+            let mut problem: String = problem.take(300).collect();
+            let mut reported = reported;
+            if waiting.contains(&id) {
+                match reported {
+                    "running" => reported = "preparing",
+                    "stopped" => (reported, problem) = ("failed", WORKER_TOO_OLD.into()),
+                    _ => {}
+                }
+            }
             let network = NetworkKind::told(report.network());
             sqlx::query(
                 "UPDATE sandboxes s SET reported = $3, problem = $4,
-                     network = CASE WHEN $6 THEN s.network ELSE $5 END,
+                     network = CASE WHEN known THEN $5 ELSE s.network END,
+                     network_unknown = network_unknown AND NOT known,
                      has_run = has_run OR $3 = 'running'
-                 FROM machines m
-                 WHERE s.id = $1 AND m.id = machine_id AND host_id = $2
-                     AND (reported, problem, s.network) IS DISTINCT FROM
-                         ($3, $4, CASE WHEN $6 THEN s.network ELSE $5 END)",
+                 FROM (
+                     SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
+                     FROM machines m JOIN hosts h ON h.id = host_id WHERE host_id = $2
+                 ) m
+                 WHERE s.id = $1 AND m.id = machine_id
+                     AND ((reported, problem) IS DISTINCT FROM ($3, $4)
+                         OR known AND (s.network IS DISTINCT FROM $5 OR network_unknown))",
             )
             .bind(id)
             .bind(host)
@@ -901,6 +941,8 @@ struct Found {
     wanted: String,
     cpu_millis: i32,
     memory_mb: i32,
+    network: Option<NetworkKind>,
+    tells_networks: Option<bool>,
 }
 
 /// What a stopped sandbox takes once it runs.
@@ -921,6 +963,24 @@ pub struct Opening {
     pub room: Option<u64>,
 }
 
+const WORKER_TOO_OLD: &str = "The worker on this host is too old for the normal network. An \
+     administrator has to update it first.";
+
+/// What would run on a host with the normal network, although its worker doesn't know that. It
+/// couldn't take it away again. They go on as soon as the worker is new enough.
+async fn waiting_for_update(from: impl PgExecutor<'_>, host: Uuid) -> sqlx::Result<HashSet<Uuid>> {
+    let waiting: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.id FROM sandboxes s JOIN machines m ON m.id = machine_id
+             JOIN hosts h ON h.id = host_id
+         WHERE host_id = $1 AND tells_networks IS FALSE AND wanted = 'running'
+             AND 'normal' IN (s.network, m.network)",
+    )
+    .bind(host)
+    .fetch_all(from)
+    .await?;
+    Ok(waiting.into_iter().collect())
+}
+
 async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT 1 FROM hosts WHERE id = (
@@ -937,8 +997,8 @@ async fn lock_host_of(change: &mut PgConnection, sandbox: Uuid) -> sqlx::Result<
 async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Found>> {
     sqlx::query_as(
         "SELECT machine_id, m.name AS machine_name, host_id, personal, wanted,
-             s.cpu_millis, s.memory_mb
-         FROM sandboxes s JOIN machines m ON m.id = machine_id
+             s.cpu_millis, s.memory_mb, s.network, tells_networks
+         FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
          WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR UPDATE OF s",
     )
     .bind(id)

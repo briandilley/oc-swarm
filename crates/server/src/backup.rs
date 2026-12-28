@@ -216,6 +216,8 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
              renewal_token = NULL, renewed_at = NULL",
         "DELETE FROM git_given",
         "UPDATE agents SET outlived_restore = true, logins_unchecked = true",
+        // An administrator may have changed these since.
+        "UPDATE sandboxes SET network_unknown = true",
         // Nobody waits for these any more. Otherwise the page wouldn't say who isn't signed in.
         "UPDATE plans SET signing_in_until = NULL",
     ] {

@@ -122,6 +122,8 @@ export type MachineSetup = {
   taken: Taken
   /** How many sandboxes still have the normal network, although it was taken away. */
   stillNormal: number
+  /** How many may have any network, because their host can't say or hasn't yet. */
+  unknownNetworks: number
 } & SandboxSettings &
   NetworkSettings &
   Limits
@@ -134,6 +136,8 @@ export type Host = {
   lastSeenAt: string | null
   mayWorkUntil: string | null
   needsUpdate: "worker" | "server" | null
+  /** Whether its worker knows the normal network. Null until it first connects. */
+  tellsNetworks: boolean | null
   draining: boolean
   revoked: boolean
   outageLimitSeconds: number
