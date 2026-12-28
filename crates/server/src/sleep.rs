@@ -95,6 +95,18 @@ impl Sandboxes {
         self.host_of_running(by, id).await
     }
 
+    /// A program in the sandbox uses something that its owner may use, which the caller checked.
+    pub async fn note_use(&self, sandbox: Uuid) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE sandboxes SET used_at = now()
+             WHERE id = $1 AND wanted = 'running' AND used_at < now() - interval '1 minute'",
+        )
+        .bind(sandbox)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Something goes through a port that the sandbox's owner opened.
     pub async fn note_preview(&self, sandbox: Uuid) -> sqlx::Result<()> {
         sqlx::query("UPDATE sandboxes SET previewed_at = now() WHERE id = $1")

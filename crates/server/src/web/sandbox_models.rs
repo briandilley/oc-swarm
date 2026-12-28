@@ -10,6 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post},
 };
+use futures_util::StreamExt;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -18,7 +19,7 @@ use hyper_util::{
 use serde_json::{Value, json};
 use std::time::Duration;
 use swarm_protocol::streams::Stream;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinSet, time::sleep};
 use url::Url;
 use uuid::Uuid;
 
@@ -31,10 +32,13 @@ use crate::{
     model_server::{MARK, Protocol},
     model_use::{self, By, NOT_RUNNING, Part, Through},
     models::{Models, UsableModel},
+    sandboxes::Sandboxes,
 };
 
 /// How long a program may take to say what it wants.
 const SAYS_NOTHING: Duration = Duration::from_secs(30);
+/// How often the database hears that a model works for a sandbox, so that it stays awake.
+const NOTE_EVERY: Duration = Duration::from_secs(10);
 const PATHS: &str = "There are only shared models at this address, with requests to \
     /v1/chat/completions, /v1/messages, /v1/responses and /api/chat. The lists are at /v1/models \
     and /api/tags.";
@@ -45,14 +49,22 @@ const OTHER_NAME: &str =
 #[derive(Clone)]
 struct From {
     models: Models,
+    sandboxes: Sandboxes,
     sandbox: Uuid,
     host: Uuid,
 }
 
 /// Answers one request that a program in a sandbox sent through its worker.
-pub async fn serve(models: Models, host: Uuid, sandbox: Uuid, stream: Stream) {
+pub async fn serve(
+    models: Models,
+    sandboxes: Sandboxes,
+    host: Uuid,
+    sandbox: Uuid,
+    stream: Stream,
+) {
     let from = From {
         models,
+        sandboxes,
         sandbox,
         host,
     };
@@ -142,7 +154,48 @@ impl From {
             id: self.sandbox,
             host: self.host,
         };
-        Ok(plain(self.models.ask(By { person, through }, request)).await)
+        let answer = self.models.ask(By { person, through }, request);
+        Ok(self.plain(answer).await)
+    }
+
+    /// As the model server gave it. Programs expect nothing before that, so they just wait.
+    async fn plain(&self, mut from: mpsc::Receiver<Part>) -> Response {
+        let mut using = None;
+        let (status, kind) = loop {
+            match from.recv().await {
+                Some(Part::Waiting(_)) => {
+                    using.get_or_insert_with(|| self.uses());
+                }
+                Some(Part::Start { status, kind }) => break (status, kind),
+                _ => return Body::empty().into_response(),
+            }
+        };
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+        // A program that asks again and again for what it can't have doesn't use anything.
+        if status.is_success() {
+            using.get_or_insert_with(|| self.uses());
+        }
+        let parts = body(from).into_data_stream().inspect(move |_| {
+            // Goes on until the whole answer is there or nobody takes it any more.
+            let _ = &using;
+        });
+        let body = Body::from_stream(parts);
+        (status, [(header::CONTENT_TYPE, kind)], body).into_response()
+    }
+
+    /// Counts as use of the sandbox until this is dropped.
+    fn uses(&self) -> JoinSet<()> {
+        let (sandboxes, sandbox) = (self.sandboxes.clone(), self.sandbox);
+        let mut using = JoinSet::new();
+        using.spawn(async move {
+            loop {
+                if let Err(error) = sandboxes.note_use(sandbox).await {
+                    tracing::warn!(%error, "can't note that a sandbox uses a shared model");
+                }
+                sleep(NOTE_EVERY).await;
+            }
+        });
+        using
     }
 }
 
@@ -153,19 +206,6 @@ fn told(problem: &Problem) -> Refusal {
 fn refusal(why: &Refusal, protocol: Protocol) -> Response {
     let status = StatusCode::from_u16(why.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     (status, Json(why.body(protocol))).into_response()
-}
-
-/// As the model server gave it. Programs expect nothing before that, so they just wait.
-async fn plain(mut from: mpsc::Receiver<Part>) -> Response {
-    let (status, kind) = loop {
-        match from.recv().await {
-            Some(Part::Waiting(_)) => {}
-            Some(Part::Start { status, kind }) => break (status, kind),
-            _ => return Body::empty().into_response(),
-        }
-    };
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    (status, [(header::CONTENT_TYPE, kind)], body(from)).into_response()
 }
 
 /// Programs that ask for this list speak one of the protocols from OpenAI or Anthropic. This has

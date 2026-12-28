@@ -18,6 +18,7 @@ about access.
 | a repository that is being cloned | starting a terminal, and typing in one |
 | a command, an upload or a download | starting the sandbox by hand |
 | a question to its owner, for a day | opening a port |
+| a request to a shared model from a program there | |
 | a preview or an opened port, for some hours | |
 
 - Typing is only known in the sandbox, so the server asks there right before it decides. Without an
@@ -30,6 +31,9 @@ about access.
   minute, and not before the server has heard what its agents did.
 - A page in a preview may load by itself, so what goes through opened ports counts only for as long as
   people can keep a sandbox running, after the last other use.
+- A request to a [shared model](0039-model-requests-go-through-the-server.md) counts without a limit in
+  time, even from a program in the background: a model works for the sandbox. Asking which models there
+  are doesn't count, and neither does a request that is refused.
 - A prompt whose session has no AI connection any more doesn't count, because no agent can begin with
   it. It stays while the sandbox sleeps, and goes on once its owner chooses another connection.
 - A title that comes after its turn belongs to that turn.

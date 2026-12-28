@@ -352,3 +352,45 @@ async fn an_answer_ends_with_the_access_or_the_program() {
     set_access(&home.alex, &home.settings, &riley, false).await;
     place.running(0).await;
 }
+
+#[tokio::test]
+async fn an_answer_of_a_model_keeps_its_sandbox_awake() {
+    let models = ModelServer::start(Kind::Vllm, true).await;
+    let settings = [(SETTING, &*models.at), ("SWARM_TEST_SLEEP_LOOKS", "1")];
+    let home = Home::on(set_up_with(&settings).await, &[]).await;
+    let place = Place::with(home, models, Value::Null).await;
+    let home = &place.home;
+    let path = format!("{}/set-up", home.machine);
+    let made = done(home.riley.post(&path, Value::Null).await).await;
+    let sandbox = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    home.wait_until(&sandbox, "running").await;
+
+    // In the background, because a command would count itself.
+    let post = "POST /v1/chat/completions HTTP/1.1";
+    let endless = asks(post, "", &request("messages", "go on"));
+    let start = format!("({endless}) > /dev/null 2>&1 &");
+    home.inside(&sandbox, &start).await;
+    place.running(1).await;
+    // It would sleep after 15 seconds, and hears of the answer every 10.
+    let passes = "UPDATE sandboxes SET used_at = now() - interval '29 minutes 45 seconds'";
+    home.database.run(passes).await;
+    for _ in 0..50 {
+        let shown = home.riley.json(&sandbox).await;
+        assert_eq!(shown["state"], "running", "{shown}");
+        sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(place.models.running(), 1);
+
+    // The lists and what is refused aren't work.
+    let list = asks("GET /v1/models HTTP/1.1", "", "");
+    let refused = request("messages", "answer").replace("Coder", "Unknown");
+    let refused = asks(post, "", &refused);
+    let polls = format!(
+        "pkill node; (while true; do {list}; {refused}; sleep 1; done) > /tmp/said 2>&1 &
+        until grep -q \"doesn't exist\" /tmp/said && grep -q '\"Coder\"' /tmp/said; do sleep 0.1; done"
+    );
+    home.inside(&sandbox, &polls).await;
+    place.running(0).await;
+    home.database.run(passes).await;
+    home.wait_until(&sandbox, "asleep").await;
+}

@@ -36,6 +36,7 @@ use crate::{
     hosts::{Admission, Hosts},
     models::Models,
     plans::Plans,
+    sandboxes::Sandboxes,
     sessions::Sessions,
     web::sandbox_models,
 };
@@ -111,7 +112,10 @@ async fn serve(
             HOST_REQUESTS + HOST_MODEL_REQUESTS,
             HOST_QUESTIONS + HOST_MODEL_REQUESTS,
         ),
-        move |stream| answer(id, stream, git.clone(), models.clone()),
+        {
+            let sandboxes = sandboxes.clone();
+            move |stream| answer(id, stream, git.clone(), models.clone(), sandboxes.clone())
+        },
     );
     let (presence, mut changed) = hosts.connect(id, hello.protocol_version, opener);
     // After `connect`, so that opening the server either counts here already or is heard below.
@@ -265,7 +269,13 @@ async fn serve(
 }
 
 /// Answers a program in a sandbox. Hosts ask nothing else this way.
-async fn answer(host: Uuid, mut stream: streams::Stream, git: GitConnections, models: Models) {
+async fn answer(
+    host: Uuid,
+    mut stream: streams::Stream,
+    git: GitConnections,
+    models: Models,
+    sandboxes: Sandboxes,
+) {
     let from = streams::read::<FromSandbox>(&mut stream);
     let Ok(Ok(from)) = timeout(HELLO_TIMEOUT, from).await else {
         return;
@@ -274,7 +284,7 @@ async fn answer(host: Uuid, mut stream: streams::Stream, git: GitConnections, mo
         return;
     };
     if from.models {
-        sandbox_models::serve(models, host, sandbox, stream).await;
+        sandbox_models::serve(models, sandboxes, host, sandbox, stream).await;
     } else {
         git.answer(host, sandbox, stream).await;
     }
