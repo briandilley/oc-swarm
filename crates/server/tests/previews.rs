@@ -259,6 +259,22 @@ async fn riley_opens_a_preview_and_the_program_sees_a_local_browser() {
     assert_eq!(later.get("/", &page).await.status(), StatusCode::OK);
 
     // All three places are taken, until one is closed.
+    let now = riley.json("/previews").await;
+    assert_eq!(now["available"], true);
+    let mut ports: Vec<_> = now["open"].as_array().unwrap().iter().collect();
+    ports.sort_by_key(|one| one["port"].as_u64());
+    assert!(
+        ports
+            .iter()
+            .all(|one| sandbox.ends_with(one["sandboxId"].as_str().unwrap()))
+    );
+    let ports: Vec<_> = ports
+        .iter()
+        .map(|one| one["port"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ports, [3000, 5173, 8000]);
+    let none = json!({ "available": true, "open": [] });
+    assert_eq!(home.alex.json("/previews").await, none);
     let path = format!("{sandbox}/previews");
     let full = riley.post(&path, json!({ "port": 9000 })).await;
     let problem = refused(full, StatusCode::CONFLICT).await;

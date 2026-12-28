@@ -6,7 +6,10 @@
 use axum::{
     Json, Router,
     body::Body as Contents,
-    extract::{Path, Request, State},
+    extract::{
+        Path, Request, State,
+        ws::{Message, WebSocketUpgrade},
+    },
     http::{
         HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Version, header,
         uri::PathAndQuery,
@@ -30,7 +33,7 @@ use super::{
 use crate::{
     identity::SignedIn,
     opened::NoConnection,
-    previews::{OPEN, Previews, Target, address_of_preview},
+    previews::{Now, OPEN, Previews, Target, address_of_preview},
 };
 
 const ENTER: &str = "/.swarm-preview/enter/";
@@ -50,7 +53,20 @@ const FOR_ONE_CONNECTION: [HeaderName; 8] = [
 pub fn router() -> Router<App> {
     Router::new()
         .route("/sandboxes/{id}/previews", post(open))
+        .route("/previews", get(now))
+        .route("/previews/web-socket", get(web_socket))
         .route("/previews/{id}", delete(close))
+}
+
+async fn now(State(previews): State<Previews>, by: SignedIn) -> Json<Now> {
+    Json(previews.now(&by))
+}
+
+/// Lets a page find out whether its browser allows these. Our own pages need none.
+async fn web_socket(_: SignedIn, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(async |mut socket| {
+        let _ = socket.send(Message::Close(None)).await;
+    })
 }
 
 #[derive(Deserialize)]

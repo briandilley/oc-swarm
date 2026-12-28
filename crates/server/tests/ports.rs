@@ -51,6 +51,14 @@ async fn only_riley_sees_what_listens_in_a_sandbox() {
     assert_eq!(list["ports"][0]["command"], "nc -lk -p 3000 -e true");
     assert_eq!(riley.json(&format!("{other}/ports")).await, none);
 
+    // This server has no ports of its own for them.
+    let previews = json!({ "available": false, "open": [] });
+    assert_eq!(riley.json("/previews").await, previews);
+    let open = json!({ "port": 3000 });
+    let open = riley.post(&format!("{sandbox}/previews"), open).await;
+    let reason = refused(open, StatusCode::CONFLICT).await;
+    assert_eq!(reason, "This server can't show previews.");
+
     // An administrator, a stranger, and Riley's own token as a device.
     let answer = home.alex.get(&ports).await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);

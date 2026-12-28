@@ -21,8 +21,9 @@ import { type GitConnection, type Machine, request, type Sandbox, useApi, useCha
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
 import { GH_NEEDS, mayReach, NETWORKS } from "../network"
-import { bytes, Empty, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
+import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
+import { Ports } from "./ports"
 import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
 import { terminalsPath } from "./terminals"
 
@@ -194,42 +195,6 @@ function Refused({ sandbox }: { sandbox: Sandbox }) {
           </Table.Tr>
         ))}
       </List>
-    </Section>
-  )
-}
-
-type Listening = { ports: { number: number; command: string }[]; more: boolean }
-
-function Ports({ sandbox }: { sandbox: Sandbox }) {
-  const { data, error } = useApi<Listening>(`/sandboxes/${sandbox.id}/ports`)
-  return (
-    <Section
-      title="Ports"
-      about="Programs in this sandbox that wait for connections, such as a development server. Only you can see this list."
-    >
-      {error ? (
-        <Text size="sm">{error.message}</Text>
-      ) : !data ? (
-        <Loader size="xs" aria-label="Looking for ports" />
-      ) : data.ports.length === 0 ? (
-        <Empty>No program waits for connections right now.</Empty>
-      ) : (
-        <List head={["Port", "Program"]}>
-          {data.ports.map(({ number, command }) => (
-            <Table.Tr key={number}>
-              <Table.Td w={100}>{number}</Table.Td>
-              <Table.Td style={{ overflowWrap: "anywhere" }}>
-                {command ? <Code>{command}</Code> : <Text size="sm" c="dimmed">Unknown</Text>}
-              </Table.Td>
-            </Table.Tr>
-          ))}
-        </List>
-      )}
-      {data?.more && (
-        <Text size="sm" c="dimmed" mt="sm">
-          Only the first {data.ports.length} ports are shown.
-        </Text>
-      )}
     </Section>
   )
 }

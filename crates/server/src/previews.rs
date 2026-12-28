@@ -115,6 +115,22 @@ struct Place {
     clean: bool,
 }
 
+/// What a page needs to know about previews.
+#[derive(serde::Serialize)]
+pub struct Now {
+    /// Whether this server can show any.
+    available: bool,
+    open: Vec<Open>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Open {
+    id: Uuid,
+    sandbox_id: Uuid,
+    port: u16,
+}
+
 /// A new preview.
 pub struct Preview {
     pub id: Uuid,
@@ -140,6 +156,27 @@ impl Previews {
 
     fn all(&self) -> MutexGuard<'_, HashMap<Uuid, Shown>> {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the browser that asks shows.
+    pub fn now(&self, by: &SignedIn) -> Now {
+        let all = self.all();
+        let shown = all.get(&by.id).into_iter();
+        let open = shown.flat_map(|shown| {
+            let open = |place: &Place| Open {
+                id: place.opened,
+                sandbox_id: shown.sandbox,
+                port: place.port,
+            };
+            let places = shown.places.iter().flatten();
+            places
+                .filter(|place| self.opened.is_open(place.opened))
+                .map(open)
+        });
+        Now {
+            available: !self.addresses.ports.is_empty(),
+            open: open.collect(),
+        }
     }
 
     /// Shows a port to the browser that asks, which knows the swarm as `host`. Ends its previews of
