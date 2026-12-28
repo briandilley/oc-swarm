@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     io::{self, Read},
     path::PathBuf,
-    sync::Arc,
+    sync::{self, Arc, PoisonError},
     time::Duration,
 };
 
@@ -71,8 +71,11 @@ pub struct Docker {
     api: OnceCell<Api>,
     host: String,
     programs: Programs,
-    /// Held while the user in a sandbox gets its name.
-    naming: Arc<Mutex<()>>,
+    /// One for each container whose user is just getting its name, held until Docker has saved that.
+    /// Docker can get stuck on a single container, and the others go on. A known limit: these are
+    /// only in memory. If the worker itself ends in the middle of a save, only Docker finishing it
+    /// before the next start keeps it from replacing a later change.
+    naming: sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     network: Arc<network::Network>,
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
@@ -88,7 +91,7 @@ impl Docker {
             host: host.into(),
             network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
             programs,
-            naming: Arc::default(),
+            naming: sync::Mutex::default(),
             guard: Box::new(|| {}),
             stop_timeout: STOP_TIMEOUT,
         }
@@ -291,24 +294,34 @@ impl Docker {
     }
 
     /// Gives the user in a container a name, before that starts. `new` means that nothing ever
-    /// ran in it. A sandbox works without a name too, so problems only go to the log.
-    async fn name_user(&self, container: &str, new: bool) {
-        let Ok(api) = self.api().await else {
-            return;
+    /// ran in it. A sandbox works without a name too, so most problems only go to the log. It must
+    /// not start while Docker may still save the file, though, because that could then replace what
+    /// someone changed in the sandbox since.
+    async fn name_user(&self, container: &str, new: bool) -> Result<(), Failure> {
+        let api = self.api().await?.clone();
+        let (lock, container) = (self.naming_lock(container), container.to_owned());
+        let named = async {
+            let alone = lock.lock_owned().await;
+            // Goes on by itself if nobody waits any more, as Docker does. The next start waits for
+            // the lock.
+            let work = tokio::spawn(async move {
+                if let Err(error) = name_user(&api, &container, new).await {
+                    let error = format!("{error:#}");
+                    tracing::warn!(container, error, "can't give the user in a sandbox a name");
+                }
+                drop(alone);
+            });
+            let _ = work.await;
         };
-        let (api, container) = (api.clone(), container.to_owned());
-        // This can be dropped at any moment, for example when the host locks itself, and Docker
-        // would still save the file. So that goes on by itself, and the next start waits for it.
-        // Otherwise it could replace what someone changed in the sandbox since.
-        let alone = self.naming.clone().lock_owned().await;
-        let work = tokio::spawn(async move {
-            if let Err(error) = name_user(&api, &container, new).await {
-                let error = format!("{error:#}");
-                tracing::warn!(container, error, "can't give the user in a sandbox a name");
-            }
-            drop(alone);
-        });
-        let _ = work.await;
+        let stuck = |_| Failure::Explained("Docker isn't answering.".into());
+        timeout(ANSWER_TIMEOUT, named).await.map_err(stuck)
+    }
+
+    fn naming_lock(&self, container: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.naming.lock().unwrap_or_else(PoisonError::into_inner);
+        // Whoever holds one or waits for it has it too.
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        locks.entry(container.into()).or_default().clone()
     }
 }
 
@@ -427,7 +440,7 @@ impl Backend for Docker {
         };
         self.fill(&created.id, true).await?;
         // Certainly new, because it was made just now and only starts after this.
-        self.name_user(&created.id, true).await;
+        self.name_user(&created.id, true).await?;
         self.set_network(&created.id, sandbox.network).await?;
         api.start_container(&created.id, None)
             .await
@@ -443,7 +456,7 @@ impl Backend for Docker {
         if state.and_then(|state| state.running) == Some(true) {
             return Ok(());
         }
-        self.name_user(&container, false).await;
+        self.name_user(&container, false).await?;
         self.set_network(&container, network).await?;
         let started = self.api().await?.start_container(&container, None).await;
         started.map(drop).map_err(explain)
@@ -688,8 +701,10 @@ async fn name_user(api: &Api, container: &str, new: bool) -> anyhow::Result<()> 
         };
         // Replaces a link instead of following it.
         let archive = body_full(archive.into_inner()?.into());
-        api.upload_to_container(container, Some(into), archive)
-            .await?;
+        // Without a time limit, because Docker could still save it after that.
+        let api = api.clone().with_timeout(Duration::MAX);
+        let saved = api.upload_to_container(container, Some(into), archive);
+        saved.await?;
     }
     Ok(())
 }
@@ -789,7 +804,21 @@ fn explain(error: Error) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use super::with_tag;
+    use super::{Docker, with_tag};
+
+    #[test]
+    fn only_keeps_the_locks_that_are_in_use() {
+        let docker = Docker::new("test", Vec::new());
+        let first = docker.naming_lock("first");
+        let held = first.clone().try_lock_owned().unwrap();
+        drop(first);
+        drop(docker.naming_lock("second"));
+        assert!(docker.naming_lock("first").try_lock().is_err());
+        assert_eq!(docker.naming.lock().unwrap().len(), 1);
+        drop(held);
+        assert!(docker.naming_lock("third").try_lock().is_ok());
+        assert_eq!(docker.naming.lock().unwrap().len(), 1);
+    }
 
     #[test]
     fn only_adds_a_missing_tag() {

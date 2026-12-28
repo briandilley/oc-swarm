@@ -386,38 +386,45 @@ async fn docker_follows_links_that_came_with_an_image() {
     assert_eq!(seen, expected.trim());
 }
 
-/// Between a worker and Docker. Holds the next file for a container back for a while, and still
-/// passes it on if the worker has given up on it by then, as a busy Docker would.
+/// Between a worker and Docker. Can hold the next file for a container back until it is let go,
+/// and still passes it on if the worker has given up on it by then, as a stuck Docker would.
 struct SlowDocker {
     folder: tempfile::TempDir,
     hold: Arc<AtomicBool>,
+    let_go: Arc<Notify>,
     late: Arc<Notify>,
     _work: JoinSet<()>,
 }
 
 impl SlowDocker {
-    const HOLDS: Duration = Duration::from_secs(4);
-
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(folder.path().join("socket")).unwrap();
-        let (hold, late) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+        let hold = Arc::new(AtomicBool::new(false));
+        let (let_go, late) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let mut work = JoinSet::new();
-        let (holds, is_late) = (hold.clone(), late.clone());
+        let state = (hold.clone(), let_go.clone(), late.clone());
         work.spawn(async move {
             while let Ok((worker, _)) = listener.accept().await {
-                tokio::spawn(Self::pass_on(worker, holds.clone(), is_late.clone()));
+                let (hold, let_go, late) = state.clone();
+                tokio::spawn(Self::pass_on(worker, hold, let_go, late));
             }
         });
         Self {
             folder,
             hold,
+            let_go,
             late,
             _work: work,
         }
     }
 
-    async fn pass_on(worker: UnixStream, hold: Arc<AtomicBool>, late: Arc<Notify>) {
+    async fn pass_on(
+        worker: UnixStream,
+        hold: Arc<AtomicBool>,
+        let_go: Arc<Notify>,
+        late: Arc<Notify>,
+    ) {
         let docker = std::env::var("DOCKER_HOST").unwrap_or_default();
         let docker = docker
             .strip_prefix("unix://")
@@ -434,7 +441,7 @@ impl SlowDocker {
                 // The rest of it comes at once.
                 let rest = from_worker.read_to_end(&mut request);
                 let _ = timeout(Duration::from_millis(200), rest).await;
-                sleep(Self::HOLDS).await;
+                let_go.notified().await;
             }
             to_docker.write_all(&request).await.unwrap();
             if held {
@@ -444,6 +451,8 @@ impl SlowDocker {
         }
     }
 
+    /// Its time limit is shorter than what a start may take, so that a save that keeps to it
+    /// shows.
     fn api(&self) -> bollard::Docker {
         let socket = self.folder.path().join("socket");
         // Both old and new Dockers have this one.
@@ -451,7 +460,7 @@ impl SlowDocker {
             major_version: 1,
             minor_version: 44,
         };
-        bollard::Docker::connect_with_unix(socket.to_str().unwrap(), 60, &version).unwrap()
+        bollard::Docker::connect_with_unix(socket.to_str().unwrap(), 10, &version).unwrap()
     }
 }
 
@@ -472,10 +481,15 @@ async fn an_interrupted_start_never_undoes_a_change() {
     let start = timeout(Duration::from_secs(1), test.backend.start(id, PROXY));
     assert!(start.await.is_err());
     assert!(!slow.hold.load(Ordering::SeqCst), "it didn't get that far");
+    let let_go = slow.let_go.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_secs(4)).await;
+        let_go.notify_one();
+    });
     test.backend.start(id, PROXY).await.unwrap();
     let change = "sed 's/^agent:/riley:/' /etc/passwd > new && cat new > /etc/passwd; whoami";
     assert_eq!(test.inside(id, change).await, "riley");
-    timeout(SlowDocker::HOLDS * 2, slow.late.notified())
+    timeout(Duration::from_secs(8), slow.late.notified())
         .await
         .unwrap();
     assert_eq!(test.inside(id, "whoami").await, "riley");
@@ -488,4 +502,45 @@ async fn an_interrupted_start_never_undoes_a_change() {
         .inside(id, "cat /etc/passwd; stat -c '%a' /etc/passwd")
         .await;
     assert_eq!(seen, format!("{users}{ours}\n666"));
+}
+
+#[tokio::test]
+async fn a_docker_that_is_stuck_on_one_sandbox_only_holds_up_that_one() {
+    let slow = SlowDocker::new();
+    let mut test = TestDocker::new();
+    test.backend = Docker::new(&test.host, helpers()).at(slow.api());
+    let (stuck, other) = (spec(IMAGE), spec(IMAGE));
+    for sandbox in [&stuck, &other] {
+        test.backend.create(sandbox).await.unwrap();
+        test.backend.stop(&sandbox.id).await.unwrap();
+        let users = "root:x:0:0::/root:/bin/sh\n";
+        test.put(&sandbox.id, &[file("etc/passwd", 0o644, users)]);
+    }
+
+    slow.hold.store(true, Ordering::SeqCst);
+    let others = async {
+        while slow.hold.load(Ordering::SeqCst) {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let start = timeout(
+            Duration::from_secs(10),
+            test.backend.start(&other.id, PROXY),
+        );
+        start.await.expect("it waits for the other one").unwrap();
+        assert_eq!(test.inside(&other.id, "whoami").await, "agent");
+    };
+    let (started, ()) = tokio::join!(test.backend.start(&stuck.id, PROXY), others);
+    let Err(Failure::Explained(problem)) = started else {
+        panic!("it started while Docker still saves a file in it");
+    };
+    assert_eq!(problem, "Docker isn't answering.");
+    // Trying again makes no difference until Docker has saved it.
+    let again = timeout(Duration::from_secs(2), test.backend.start(&stuck.id, PROXY));
+    assert!(again.await.is_err());
+    let now = condition(&test.backend, &stuck.id).await;
+    assert_eq!(now, Some(Condition::Stopped));
+
+    slow.let_go.notify_one();
+    test.backend.start(&stuck.id, PROXY).await.unwrap();
+    assert_eq!(test.inside(&stuck.id, "whoami").await, "agent");
 }
