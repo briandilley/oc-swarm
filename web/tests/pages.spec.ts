@@ -790,6 +790,7 @@ test("Riley adds an AI connection that nobody else sees", async () => {
 })
 
 test("Alex shares models of their own server", async () => {
+  const before = alex.url()
   await go(alex, "Shared models")
   await expect(alex.getByText("No model servers yet.")).toBeVisible()
   await press(alex, "Add model server")
@@ -863,9 +864,11 @@ test("Alex shares models of their own server", async () => {
   await expect(alex.getByText("Published", { exact: true })).toBeVisible()
   // Nobody who only uses it learns where it is.
   expect(await usable()).not.toMatch(/127\.0\.0\.1|qwen3|Tower/)
+  await alex.goto(before)
 })
 
 test("Alex lets a host reach a model server", async () => {
+  const before = alex.url()
   const address = new URL(swarm.modelServer).host
   await go(alex, "Hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
@@ -917,9 +920,11 @@ test("Alex lets a host reach a model server", async () => {
   await go(alex, "Shared models")
   await alex.getByRole("link", { name: "Attic" }).click()
   await expect(alex.getByRole("alert")).toContainText("took this address off the list of what Home server reaches")
+  await alex.goto(before)
 })
 
 test("Alex lets Riley add model servers", async () => {
+  const before = alex.url()
   await expect(riley.getByRole("navigation").getByRole("link", { name: "Shared models" })).toHaveCount(0)
   await go(alex, "People")
   await alex.getByRole("link", { name: "riley", exact: true }).click()
@@ -940,6 +945,7 @@ test("Alex lets Riley add model servers", async () => {
   await riley.goto("/shared-models")
   await heading(riley, "Page not found")
   await riley.goto("/ai")
+  await alex.goto(before)
 })
 
 test("Riley works with an agent", async () => {
