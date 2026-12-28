@@ -14,6 +14,7 @@ import type { Plan } from "./claude"
 import { addThread, deleteUnfinished, Folder } from "./claude-files"
 import { ClaudePlans } from "./claude-plans"
 import { type Connection, Connections } from "./connections"
+import { endBySignal } from "./ending"
 import { addResizer, Files } from "./files"
 import { Guidances } from "./guidance"
 import { Refused } from "./helper"
@@ -257,7 +258,7 @@ const sessions = new Sessions(
 Effect.runPromiseExit(sessions.watch()).then((exit) => {
   // Agents would wait for answers forever. The worker starts this again.
   say(`stopped hearing questions: ${Exit.isFailure(exit) ? exit.cause : "it ended"}`)
-  process.exit(1)
+  endBySignal()
 })
 const server = http.createServer((request, response) => {
   serve(sessions, request, response).catch((error) => {

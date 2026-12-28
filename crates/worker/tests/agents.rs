@@ -54,6 +54,7 @@ const started = Date.now()
 http.createServer((request, response) => {
   if (request.url === "/started") return response.end(String(started))
   if (request.url === "/crash") process.exit(3)
+  if (request.url === "/signal") process.kill(process.pid, "SIGTERM")
   // Like Claude Code would be if the daemon ended without ending it.
   if (request.url === "/leave")
     spawn("sleep", ["4321"], { detached: true, stdio: "ignore" }).on("spawn", () => response.end("left"))
@@ -182,12 +183,14 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
     let answer = docker.inside(&own.id, &script).await;
     assert!(answer.contains("403"), "{answer}");
 
-    let before = get("started").await;
-    assert_eq!(get("crash").await, "");
-    // It starts again by itself.
-    let after = get("started").await;
-    assert_ne!(before, after);
-    assert!(!after.contains("Error"), "{after}");
+    // It starts again by itself, however it ended.
+    for end in ["crash", "signal"] {
+        let before = get("started").await;
+        assert_eq!(get(end).await, "");
+        let after = get("started").await;
+        assert_ne!(before, after, "{end}");
+        assert!(!after.contains("Error"), "{after}");
+    }
 }
 
 /// Takes a while to save something once it hears that it has to end, or crashes then.
