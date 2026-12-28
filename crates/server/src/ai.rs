@@ -74,20 +74,17 @@ impl AiConnections {
         service: &Service,
         key: &Secret,
     ) -> anyhow::Result<Option<Uuid>> {
-        let id = Uuid::new_v4();
         let mut connection = self.pool.acquire().await?;
-        let taken = self
-            .insert(&mut connection, by, id, name, service, key)
-            .await?;
-        Ok((!taken).then_some(id))
+        self.insert(&mut connection, by, None, name, service, key)
+            .await
     }
 
-    /// The same for a device, which chose the ID. If its connection broke, it can't know
-    /// whether this arrived, so sending it again must not add another one.
+    /// The same for a device, which chose an ID only for this. If its connection broke, it can't
+    /// know whether this arrived, so sending it again must not add another one.
     pub async fn add_once(
         &self,
         by: &SignedIn,
-        id: Uuid,
+        chosen: Uuid,
         name: &Name,
         service: &Service,
         key: &Secret,
@@ -98,6 +95,11 @@ impl AiConnections {
             .bind(by.user_id)
             .execute(&mut *change)
             .await?;
+        let before = "SELECT 1 FROM ai_connections WHERE owner_id = $1 AND chosen_id = $2";
+        let before = sqlx::query(before).bind(by.user_id).bind(chosen);
+        if before.fetch_optional(&mut *change).await?.is_some() {
+            return Ok(Added::Done);
+        }
         let theirs: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(
             "SELECT id, name, api_key FROM ai_connections
              WHERE owner_id = $1 AND provider = $2 AND api_key IS NOT NULL",
@@ -106,35 +108,37 @@ impl AiConnections {
         .bind(service.provider.key())
         .fetch_all(&mut *change)
         .await?;
-        if theirs.iter().any(|(known, ..)| *known == id) {
-            return Ok(Added::Done);
-        }
         for (known, name, saved) in theirs {
             let saved = self.open(known, by.user_id, &saved);
             if saved.is_some_and(|saved| saved.reveal() == key.reveal()) {
                 return Ok(Added::Known(name));
             }
         }
-        if self.insert(&mut change, by, id, name, service, key).await? {
+        let added = self
+            .insert(&mut change, by, Some(chosen), name, service, key)
+            .await?;
+        if added.is_none() {
             return Ok(Added::NameTaken);
         }
         change.commit().await?;
         Ok(Added::Done)
     }
 
-    /// Says whether the name was taken instead.
+    /// Returns its ID, or nothing if the name is taken.
     async fn insert(
         &self,
         change: &mut PgConnection,
         by: &SignedIn,
-        id: Uuid,
+        chosen: Option<Uuid>,
         name: &Name,
         service: &Service,
         key: &Secret,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Option<Uuid>> {
+        let id = Uuid::new_v4();
         let added = sqlx::query(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, address, api_key, device)
-             VALUES ($1, $2, $3, $4, $5, $6, (SELECT device FROM sign_ins WHERE id = $7))",
+            "INSERT INTO ai_connections
+                 (id, owner_id, name, provider, address, api_key, device, chosen_id)
+             VALUES ($1, $2, $3, $4, $5, $6, (SELECT device FROM sign_ins WHERE id = $7), $8)",
         )
         .bind(id)
         .bind(by.user_id)
@@ -143,9 +147,10 @@ impl AiConnections {
         .bind(service.address.as_ref().map(|address| address.as_str()))
         .bind(self.vault.encrypt(key, &belongs_to(id, by.user_id))?)
         .bind(by.id)
+        .bind(chosen)
         .execute(change)
         .await;
-        Ok(name_taken(added)?)
+        Ok((!name_taken(added)?).then_some(id))
     }
 
     /// Also plans.

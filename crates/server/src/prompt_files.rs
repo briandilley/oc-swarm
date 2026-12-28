@@ -121,6 +121,15 @@ pub struct NewFile {
     pub bytes: i64,
 }
 
+/// A file that arrives right now.
+#[derive(Clone, Copy)]
+struct Begun {
+    /// Not the one that its page or device chose, which someone else's may have chosen too.
+    id: Uuid,
+    /// Differs each time it is sent.
+    attempt: Uuid,
+}
+
 /// Says what a part belongs to, so that it can't be used anywhere else.
 fn part_of(file: Uuid, owner: Uuid, number: i32) -> String {
     format!("part {number} of file {file} of {owner}")
@@ -293,8 +302,8 @@ impl PromptFiles {
             Ok(place) => place,
             Err(denied) => return Ok(Err(denied)),
         };
-        let attempt = match self.begin(by, &new).await? {
-            Ok(attempt) => attempt,
+        let file = match self.begin(by, &new).await? {
+            Ok(file) => file,
             Err(denied) => return Ok(Err(denied)),
         };
         let mut part = Vec::new();
@@ -316,7 +325,7 @@ impl PromptFiles {
                 let (now, later) = rest.split_at(PART - part.len());
                 part.extend(now);
                 rest = later;
-                if !self.keep(by, &new, attempt, number, &part).await? {
+                if !self.keep(by, file, number, &part).await? {
                     return Ok(Denied::unavailable(SENT_AGAIN));
                 }
                 part.clear();
@@ -327,13 +336,13 @@ impl PromptFiles {
         if total != new.bytes {
             return Ok(Denied::unavailable("This file changed while it was sent."));
         }
-        if !part.is_empty() && !self.keep(by, &new, attempt, number, &part).await? {
+        if !part.is_empty() && !self.keep(by, file, number, &part).await? {
             return Ok(Denied::unavailable(SENT_AGAIN));
         }
         let complete =
             sqlx::query("UPDATE prompt_files SET complete = true WHERE id = $1 AND attempt = $2")
-                .bind(new.id)
-                .bind(attempt)
+                .bind(file.id)
+                .bind(file.attempt)
                 .execute(&self.0.pool)
                 .await?;
         if complete.rows_affected() == 0 {
@@ -343,7 +352,7 @@ impl PromptFiles {
     }
 
     /// Makes room for a file, and forgets what arrived of it before.
-    async fn begin(&self, by: &SignedIn, new: &NewFile) -> sqlx::Result<Result<Uuid, Denied>> {
+    async fn begin(&self, by: &SignedIn, new: &NewFile) -> sqlx::Result<Result<Begun, Denied>> {
         delete_unsent(&self.0.pool).await?;
         let mut change = self.0.pool.begin().await?;
         // Unlike most changes, two of the same person's have to wait for each other here, or
@@ -353,7 +362,8 @@ impl PromptFiles {
             .execute(&mut *change)
             .await?;
         let waiting: i64 = sqlx::query_scalar(
-            "SELECT coalesce(sum(bytes), 0) FROM prompt_files WHERE owner_id = $1 AND id <> $2",
+            "SELECT coalesce(sum(bytes), 0) FROM prompt_files WHERE owner_id = $1
+                 AND chosen_id <> $2",
         )
         .bind(by.user_id)
         .bind(new.id)
@@ -366,48 +376,48 @@ impl PromptFiles {
             ));
         }
         let attempt = Uuid::new_v4();
-        let begun = sqlx::query(
-            "INSERT INTO prompt_files (id, owner_id, name, bytes, attempt)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (id) DO UPDATE SET name = $3, bytes = $4, attempt = $5, complete = false,
-                 created_at = now()
-             WHERE prompt_files.owner_id = $2 AND prompt_files.prompt_id IS NULL",
+        let begun: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO prompt_files (id, chosen_id, owner_id, name, bytes, attempt)
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)
+             ON CONFLICT (owner_id, chosen_id) DO UPDATE SET name = $3, bytes = $4, attempt = $5,
+                 complete = false, created_at = now()
+             WHERE prompt_files.prompt_id IS NULL
+             RETURNING id",
         )
         .bind(new.id)
         .bind(by.user_id)
         .bind(&new.name)
         .bind(new.bytes as i32)
         .bind(attempt)
-        .execute(&mut *change)
+        .fetch_optional(&mut *change)
         .await?;
-        if begun.rows_affected() == 0 {
+        let Some(id) = begun else {
             return Ok(Denied::unavailable("This file was sent already."));
-        }
+        };
         sqlx::query("DELETE FROM prompt_file_parts WHERE file_id = $1")
-            .bind(new.id)
+            .bind(id)
             .execute(&mut *change)
             .await?;
         change.commit().await?;
-        Ok(Ok(attempt))
+        Ok(Ok(Begun { id, attempt }))
     }
 
     /// Returns whether this is still the latest attempt.
     async fn keep(
         &self,
         by: &SignedIn,
-        new: &NewFile,
-        attempt: Uuid,
+        file: Begun,
         number: i32,
         part: &[u8],
     ) -> anyhow::Result<bool> {
-        let of = part_of(new.id, by.user_id, number);
+        let of = part_of(file.id, by.user_id, number);
         // The lock keeps a new attempt from starting in between.
         let kept = sqlx::query(
             "INSERT INTO prompt_file_parts (file_id, number, contents)
              SELECT id, $3, $4 FROM prompt_files WHERE id = $1 AND attempt = $2 FOR SHARE",
         )
-        .bind(new.id)
-        .bind(attempt)
+        .bind(file.id)
+        .bind(file.attempt)
         .bind(number)
         .bind(self.0.vault.encrypt_bytes(part, &of)?)
         .execute(&self.0.pool)
@@ -531,7 +541,7 @@ pub async fn claim(
     let claimed: Vec<i32> = sqlx::query_scalar(
         "UPDATE prompt_files f SET prompt_id = $1, position = chosen.position
          FROM unnest($2::uuid[]) WITH ORDINALITY AS chosen (id, position)
-         WHERE f.id = chosen.id AND owner_id = $3 AND complete AND prompt_id IS NULL
+         WHERE chosen_id = chosen.id AND owner_id = $3 AND complete AND prompt_id IS NULL
          RETURNING bytes",
     )
     .bind(prompt)

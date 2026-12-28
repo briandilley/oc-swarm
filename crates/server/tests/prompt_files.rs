@@ -186,9 +186,15 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
     let file = sent_file(riley, "mine", "mine").await;
     let taken = alex.post("/sessions", with(&theirs, &[file])).await;
     refused(taken, StatusCode::CONFLICT).await;
-    refused(send_file(alex, file, "x", "x").await, StatusCode::CONFLICT).await;
+    // Two people's pages may choose the same ID. Each of them has a file of their own then.
+    let sent = send_file(alex, file, "x", "x").await;
+    assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+    done(alex.post("/sessions", with(&theirs, &[file])).await).await;
     let added = riley.post(&session, json!({ "text": "Mine", "files": [file] }));
     done(added.await).await;
+    let names = "SELECT string_agg(name, ', ' ORDER BY name) FROM prompt_files
+        WHERE prompt_id IS NOT NULL AND name IN ('mine', 'x')";
+    assert_eq!(home.database.text(names).await, "mine, x");
 }
 
 #[tokio::test]

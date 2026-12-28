@@ -252,14 +252,11 @@ impl Sessions {
         let Some(prompt) = prompt else {
             return Ok(None);
         };
-        sqlx::query_scalar(
-            "SELECT s.id FROM prompt_ids p JOIN sessions s ON s.id = session_id
-             WHERE p.id = $1 AND owner_id = $2",
-        )
-        .bind(prompt)
-        .bind(of.user_id)
-        .fetch_optional(&self.pool)
-        .await
+        sqlx::query_scalar("SELECT session_id FROM prompt_ids WHERE id = $1 AND owner_id = $2")
+            .bind(prompt)
+            .bind(of.user_id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// The session of a prompt that arrived, and its entry there.
@@ -269,8 +266,7 @@ impl Sessions {
         prompt: Uuid,
     ) -> sqlx::Result<Option<(Uuid, Option<String>)>> {
         sqlx::query_as(
-            "SELECT s.id, entry_id FROM prompt_ids p JOIN sessions s ON s.id = session_id
-             WHERE p.id = $1 AND owner_id = $2",
+            "SELECT session_id, entry_id FROM prompt_ids WHERE id = $1 AND owner_id = $2",
         )
         .bind(prompt)
         .bind(of.user_id)
@@ -1147,10 +1143,11 @@ async fn add_prompt(
     let message = message_id(OffsetDateTime::now_utc(), Uuid::new_v4());
     if let Some(id) = new.id {
         let added = sqlx::query(
-            "INSERT INTO prompt_ids (id, session_id, entry_id) VALUES ($1, $2, $3)
+            "INSERT INTO prompt_ids (id, owner_id, session_id, entry_id) VALUES ($1, $2, $3, $4)
              ON CONFLICT DO NOTHING",
         )
         .bind(id)
+        .bind(by.user_id)
         .bind(session)
         .bind(&message)
         .execute(&mut *change)

@@ -498,7 +498,7 @@ async fn a_device_adds_an_ai_connection_once() {
     }
     let list = riley.json(path).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
-    assert_eq!(list[0]["id"], json!(work));
+    let connection = list[0]["id"].as_str().unwrap();
     assert_eq!(list[0]["device"], "Riley's laptop");
 
     let id = Uuid::new_v4();
@@ -523,12 +523,12 @@ async fn a_device_adds_an_ai_connection_once() {
         assert!(!text.contains("planted"), "{text}");
     }
 
-    // Nobody learns anything about someone else's, and the same key is new to them.
-    let taken = other.post(path, new(work, json!({ "name": "Mine" }))).await;
-    assert!(taken.status().is_client_error());
+    // Nobody learns anything about someone else's. The same ID, name and key are new to them.
     assert_eq!(alex.json(path).await, json!([]));
-    let mine = other.post(path, new(id, json!({ "name": "Work" }))).await;
+    let mine = other.post(path, new(work, json!({}))).await;
     assert_eq!(mine.status(), StatusCode::NO_CONTENT);
+    assert_eq!(alex.json(path).await.as_array().unwrap().len(), 1);
+    assert_eq!(riley.json(path).await, list);
     assert_eq!(audit(&alex).await, before);
 
     // That is all that a device can do with one.
@@ -538,14 +538,14 @@ async fn a_device_adds_an_ai_connection_once() {
         (Method::GET, ""),
         (Method::POST, "/check"),
     ] {
-        let url = format!("{}{path}/{work}{rest}", laptop.url);
+        let url = format!("{}{path}/{connection}{rest}", laptop.url);
         let request = laptop.client.request(method.clone(), url);
         let request = request.json(&json!({ "name": "Mine" }));
         let answer = request.bearer_auth(&laptop.token).send().await.unwrap();
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{method} {rest}");
     }
     let seen = done(laptop.get(path).await).await;
-    assert_eq!(seen, json!([{ "id": work, "name": "Work" }]));
+    assert_eq!(seen, json!([{ "id": connection, "name": "Work" }]));
 
     // It stays without the device, and still says where it came from.
     done(laptop.post("/sign-out", Value::Null).await).await;
@@ -780,12 +780,15 @@ async fn a_prompt_that_is_sent_again_counts_once() {
     let told = done(laptop.get(&arrived(&first)).await).await;
     assert_eq!(told, json!({ "sessionId": session, "entryId": null }));
 
-    // Nobody else learns about them, or can take their place.
+    // Nobody else learns about them, also not by choosing the same ID.
     let theirs_too = other.get(&arrived(&first)).await.status();
     assert_eq!(theirs_too, StatusCode::NOT_FOUND);
-    let taken = other.post("/sessions", new(&theirs, &first)).await;
-    refused(taken, StatusCode::NOT_FOUND).await;
-    assert_eq!(done(other.get("/sessions").await).await, json!([]));
+    let same = done(other.post("/sessions", new(&theirs, &first)).await).await;
+    assert_ne!(same["id"], session);
+    let told = done(other.get(&arrived(&first)).await).await;
+    assert_eq!(told["sessionId"], same["id"]);
+    let told = done(laptop.get(&arrived(&first)).await).await;
+    assert_eq!(told["sessionId"], session);
     for wrong in ["none", ""] {
         let sent = laptop.post("/sessions", new(&connection, wrong)).await;
         refused(sent, StatusCode::UNPROCESSABLE_ENTITY).await;
@@ -818,7 +821,8 @@ async fn a_device_sends_files_only_for_its_owners_prompts() {
     let (mine, theirs) = (Uuid::new_v4(), Uuid::new_v4());
     done(send(&laptop, mine).await).await;
     done(send(&other, theirs).await).await;
-    refused(send(&other, mine).await, StatusCode::CONFLICT).await;
+    // With the same ID, it is another file.
+    done(send(&other, mine).await).await;
     let taken = laptop.post("/sessions", new(theirs)).await;
     refused(taken, StatusCode::CONFLICT).await;
     // Nobody gets it back from there.
