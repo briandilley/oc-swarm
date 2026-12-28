@@ -18,6 +18,7 @@ use crate::{
     identity::SignedIn,
     name::{Name, name_taken},
     plans::{self, LONGEST_PROBLEM, PlanMachine, Plans, SIGN_IN_MINUTES, Usable, shorten},
+    redact::Keys,
     sandboxes::Denied,
 };
 
@@ -328,7 +329,8 @@ impl Plans {
         };
         let same = told.same.and_then(|other| Some((other, name(&other)?)));
         if same.is_some() {
-            plans::forget(&self.pool, agent, id, true).await?;
+            // Nobody could choose it for a session yet, so there is nothing to show.
+            plans::forget(&self.pool, agent, id, true, &Keys::default()).await?;
         }
         let id = same.as_ref().map_or(id, |(other, _)| *other);
         // Otherwise the list could still say "Not signed in" to someone who was just told that

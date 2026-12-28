@@ -17,8 +17,11 @@ use crate::{
     hosts::{Hosts, Machine, lock_host, lock_host_of_machine},
     identity::SignedIn,
     limits::Capacity,
+    live::Update,
+    next_model,
     people::lock_owner,
     providers::Model,
+    redact::Keys,
     repositories::{Clones, SIGNED_OUT as SIGNED_OUT_FIRST},
     sandboxes::{Denied, GIVEN_BACK},
     sessions::{needs_agent, stop_using},
@@ -387,8 +390,15 @@ pub async fn to_sign_out(pool: &PgPool, agent: Uuid) -> sqlx::Result<Vec<(Uuid, 
 }
 
 /// Forgets a plan whose login is gone, and its agent daemon if nothing else needs that. If the AI
-/// service didn't confirm that the login ended, its owner has to hear that.
-pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid, confirmed: bool) -> sqlx::Result<()> {
+/// service didn't confirm that the login ended, its owner has to hear that. Returns what to show
+/// on open pages of sessions that were about to use it.
+pub async fn forget(
+    pool: &PgPool,
+    agent: Uuid,
+    plan: Uuid,
+    confirmed: bool,
+    keys: &Keys,
+) -> sqlx::Result<Vec<(Uuid, Vec<Update>)>> {
     let mut change = pool.begin().await?;
     sqlx::query(
         "SELECT 1 FROM hosts WHERE id = (SELECT host_id FROM agents WHERE id = $1) FOR UPDATE",
@@ -398,10 +408,14 @@ pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid, confirmed: bool) -> 
     .await?;
     for query in [
         "SELECT 1 FROM ai_connections WHERE id = $1 FOR UPDATE",
-        "SELECT 1 FROM sessions WHERE ai_connection_id = $1 ORDER BY id FOR UPDATE",
+        "SELECT 1 FROM sessions WHERE ai_connection_id = $1
+             OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1)
+         ORDER BY id FOR UPDATE",
     ] {
         sqlx::query(query).bind(plan).execute(&mut *change).await?;
     }
+    // Someone may have chosen it before they lost access to its host.
+    let dropped = next_model::forget(&mut change, plan, keys).await?;
     if !confirmed {
         sqlx::query(
             // After a restore, its owner may have been told already.
@@ -429,7 +443,8 @@ pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid, confirmed: bool) -> 
     .bind(agent)
     .execute(&mut *change)
     .await?;
-    change.commit().await
+    change.commit().await?;
+    Ok(dropped)
 }
 
 /// What an agent daemon has saved, whether or not that still works.

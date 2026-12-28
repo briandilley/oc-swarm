@@ -280,3 +280,47 @@ async fn only_a_conversation_that_is_too_long_is_called_that() {
     assert!(problem.contains("Incorrect API key"), "{problem}");
     assert!(!problem.contains("couldn't shorten"), "{problem}");
 }
+
+/// Everyone locks an AI connection before its sessions. In another order, a disconnect and a new
+/// model can wait for each other, and PostgreSQL ends one of them.
+#[tokio::test]
+async fn a_new_model_and_a_disconnect_wait_for_each_other_in_order() {
+    let place = Place::new().await;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: Hello").await;
+    let before = last_number(&turn(&place, &session, 0).await);
+    // The change of the model takes its time, once it has the session.
+    let slowly = "
+        CREATE FUNCTION slowly() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            PERFORM pg_sleep(2);
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER slowly BEFORE UPDATE OF ai_connection_id ON sessions
+            FOR EACH ROW WHEN (NEW.ai_connection_id IS NOT NULL) EXECUTE FUNCTION slowly()";
+    place.home.database.run(slowly).await;
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    place.prompt(&session, "say: In between").await;
+    let changes = "SELECT count(*)::text FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event = 'PgSleep'";
+    let has_begun = async {
+        while place.home.database.text(changes).await == "0" {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), has_begun).await.unwrap();
+    let answer = place
+        .home
+        .riley
+        .delete(&format!("/ai-connections/{second}"))
+        .await;
+    // Whichever of the two PostgreSQL would have ended.
+    sleep(Duration::from_secs(2)).await;
+    let deadlocks = "SELECT deadlocks::text FROM pg_stat_database
+         WHERE datname = current_database()";
+    assert_eq!(place.home.database.text(deadlocks).await, "0");
+    done(answer).await;
+    stopped_because(&place, &session).await;
+    let changed = until(&place, &session, before, |all| !of(all, "ready").is_empty()).await;
+    assert_eq!(of(&changed, "model").len(), 1);
+}

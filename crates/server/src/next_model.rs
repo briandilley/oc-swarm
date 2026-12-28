@@ -21,7 +21,7 @@ const CHOSEN_MEANWHILE: &str = "Another model was chosen for this session in the
     it, and choose again if you want a different one.";
 const AT_LIMIT: &str = "This session's ChatGPT plan has reached a limit, so its model can't be \
     changed right now. Send your prompt again later.";
-const DISCONNECTED: &str = "You disconnected the AI connection that you chose for this, so the \
+const DISCONNECTED: &str = "The AI connection that you chose for this was disconnected, so the \
     agent never read it.";
 
 /// A model with one of the person's AI connections.
@@ -128,7 +128,7 @@ pub async fn choose(
 }
 
 /// The sessions in an agent daemon that wait to go on with another model, and can do so now.
-const READY: &str = "SELECT s.id, EXISTS (SELECT 1 FROM session_entries e
+const READY: &str = "SELECT s.id, n.ai_connection_id, EXISTS (SELECT 1 FROM session_entries e
              WHERE e.session_id = s.id AND source IS NOT NULL) AS begun
          FROM sessions s JOIN next_models n ON n.session_id = s.id
              JOIN active_sessions a ON a.id = s.id JOIN sandboxes b ON b.id = s.sandbox_id
@@ -140,28 +140,38 @@ const READY: &str = "SELECT s.id, EXISTS (SELECT 1 FROM session_entries e
              AND NOT EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent)";
 
 /// Changes the model of every session in an agent daemon that is about to get its next prompt.
-/// `is_synced` says whether the server has everything from one. Returns what to show on open
-/// pages of each.
+/// `is_quiet` says whether one that has begun is known to do nothing, and won't start by itself
+/// in a moment. Returns what to show on open pages of each.
 pub async fn change_ready(
     pool: &PgPool,
     agent: Uuid,
-    is_synced: impl Fn(Uuid) -> bool,
+    is_quiet: impl Fn(Uuid) -> bool,
 ) -> sqlx::Result<Vec<(Uuid, Vec<Update>)>> {
-    let ready: Vec<(Uuid, bool)> = sqlx::query_as(READY)
+    let ready: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(READY)
         .bind(agent)
         .bind(None::<Uuid>)
         .fetch_all(pool)
         .await?;
     let mut changed = Vec::new();
-    for (session, begun) in ready {
-        // The agent may be at work without the server knowing yet.
-        if begun && !is_synced(session) {
+    for (session, connection, begun) in ready {
+        if begun && !is_quiet(session) {
             continue;
         }
         let mut change = pool.begin().await?;
+        // Before the session, like everywhere else. Using it locks it too, and by then someone who
+        // disconnects it could wait for the session.
+        sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 FOR KEY SHARE")
+            .bind(connection)
+            .execute(&mut *change)
+            .await?;
         lock_session(&mut change, session).await?;
-        let still = sqlx::query(READY).bind(agent).bind(session);
-        if still.fetch_optional(&mut *change).await?.is_none() {
+        let still: Option<(Uuid, Uuid, bool)> = sqlx::query_as(READY)
+            .bind(agent)
+            .bind(session)
+            .fetch_optional(&mut *change)
+            .await?;
+        // If its owner chose another one meanwhile, that isn't locked. It gets its turn soon.
+        if still.is_none_or(|(_, now, _)| now != connection) {
             continue;
         }
         let added = change_now(&mut change, session).await?;
@@ -171,7 +181,7 @@ pub async fn change_ready(
     Ok(changed)
 }
 
-/// Gives a session that is locked what was chosen for it, if anything was. Says so in its history
+/// Gives a session what was chosen for it, if anything was. Both have to be locked. Says so in its history
 /// once the agent has done something there.
 async fn change_now(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Vec<Update>> {
     let changed: Option<(String, String, bool)> = sqlx::query_as(

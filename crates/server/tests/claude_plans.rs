@@ -1732,3 +1732,32 @@ async fn a_conversation_goes_on_from_and_to_a_claude_plan() {
             .unwrap();
     }
 }
+
+/// Someone who loses access to a host also loses their login there, without a sign-out of their
+/// own. If they get access back, nothing goes to the service from before.
+#[tokio::test]
+async fn a_prompt_for_a_plan_that_is_gone_reaches_no_other_service() {
+    let (place, plan) = Place::signed_in().await;
+    let key = place.connect().await;
+    let input = json!({ "command": "true" });
+    let session = place.start(&key, &format!("TOOL shell {input}")).await;
+    place
+        .until(&session, |all| !of(all, "asks").is_empty())
+        .await;
+    let chosen = json!({ "aiConnectionId": plan, "model": "opus", "choices": 0 });
+    let path = format!("{session}/ai-connection");
+    done(place.home.riley.by_device(&path, chosen).await).await;
+    place.prompt(&session, "Only for Claude").await;
+    let lose = "UPDATE plans SET signing_out = true";
+    place.home.database.run(lose).await;
+    let entries = place
+        .until(&session, |all| !of(all, "dropped").is_empty())
+        .await;
+    let problem = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(problem.contains("was disconnected"), "{problem}");
+    place.allow_question(&session, 1).await;
+    place.said(&session, 1).await;
+    sleep(Duration::from_secs(3)).await;
+    let asked = format!("{:?}", place.download.asked.lock().unwrap());
+    assert!(!asked.contains("Only for Claude"));
+}

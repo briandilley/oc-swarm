@@ -7,10 +7,12 @@ use anyhow::{Context, anyhow, bail};
 use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry},
-    prompt_files,
+    next_model, prompt_files,
+    redact::Keys,
 };
 
 /// In case we ever encrypt differently.
@@ -128,6 +130,16 @@ impl Vault {
             .bind(self.encrypt(&Secret::new(CHECK), CHECK)?)
             .execute(&mut *change)
             .await?;
+        // Prompts that waited for one of them must not go to the one from before.
+        let chosen: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT c.id FROM ai_connections c JOIN next_models ON ai_connection_id = c.id
+             WHERE api_key IS NOT NULL",
+        )
+        .fetch_all(&mut *change)
+        .await?;
+        for connection in chosen {
+            next_model::forget(&mut change, connection, &Keys::default()).await?;
+        }
         // Reading any that stayed would fail, and with it all of that person's agents.
         for query in [
             "DELETE FROM ai_connections WHERE api_key IS NOT NULL",

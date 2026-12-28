@@ -1087,7 +1087,7 @@ impl Inner {
             // It may have run only for this.
             self.hosts.sync(agent.host_id);
         }
-        self.sign_out(agent).await?;
+        self.sign_out(agent, keys).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
@@ -1269,18 +1269,24 @@ impl Inner {
     }
 
     /// Has a daemon delete those of its owner's logins that it has to.
-    async fn sign_out(&self, agent: &Agent) -> anyhow::Result<()> {
+    async fn sign_out(&self, agent: &Agent, keys: &Keys) -> anyhow::Result<()> {
         let mut failed = Ok(());
         for (plan, provider) in plans::to_sign_out(&self.pool, agent.id).await? {
             // The others don't wait for one that fails.
-            if let Err(error) = self.sign_out_of(agent, plan, &provider).await {
+            if let Err(error) = self.sign_out_of(agent, plan, &provider, keys).await {
                 failed = Err(error);
             }
         }
         failed
     }
 
-    async fn sign_out_of(&self, agent: &Agent, plan: Uuid, provider: &str) -> anyhow::Result<()> {
+    async fn sign_out_of(
+        &self,
+        agent: &Agent,
+        plan: Uuid,
+        provider: &str,
+        keys: &Keys,
+    ) -> anyhow::Result<()> {
         let path = if provider == plans::CLAUDE {
             "plan/sign-out".into()
         } else {
@@ -1306,7 +1312,10 @@ impl Inner {
             let told: Value = serde_json::from_slice(&told).unwrap_or_default();
             told["confirmed"] == true
         };
-        plans::forget(&self.pool, agent.id, plan, confirmed).await?;
+        let dropped = plans::forget(&self.pool, agent.id, plan, confirmed, keys).await?;
+        for (session, dropped) in dropped {
+            self.live.tell(session, dropped);
+        }
         if !confirmed {
             // The daemon remembers that until it is saved here. If it doesn't hear this, only a
             // note without the login stays there, so nothing has to try again.

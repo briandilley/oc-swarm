@@ -249,6 +249,14 @@ async fn a_new_encryption_key_drops_prompts_with_files() {
     let session = format!("/sessions/{}", added["id"].as_str().unwrap());
     let prompts = format!("{session}/prompts");
     done(riley.post(&prompts, json!({ "text": "Only text" })).await).await;
+    // This one waits for a connection that goes too, and must not reach the one from before.
+    let added = done(riley.post("/sessions", new.clone()).await).await;
+    let other = format!("/sessions/{}", added["id"].as_str().unwrap());
+    let choose = format!(
+        "INSERT INTO next_models SELECT id, ai_connection_id, 'other' FROM sessions WHERE id = '{}'",
+        id(&other)
+    );
+    home.database.run(&choose).await;
 
     home.server.process.kill().await.unwrap();
     let key = NamedTempFile::new().unwrap();
@@ -272,8 +280,15 @@ async fn a_new_encryption_key_drops_prompts_with_files() {
         texts.len() == 1 && texts[0]["text"] == "Only text",
         "{shown}"
     );
-    let dropped = "SELECT string_agg(entry->>'type', ' ' ORDER BY number) FROM session_entries";
-    assert_eq!(home.database.text(dropped).await, "prompt dropped");
+    for session in [&session, &other] {
+        let dropped = format!(
+            "SELECT string_agg(entry->>'type', ' ' ORDER BY number) FROM session_entries
+             WHERE session_id = '{}'",
+            id(session)
+        );
+        assert_eq!(home.database.text(&dropped).await, "prompt dropped");
+    }
+    assert_eq!(home.riley.json(&other).await["waiting"], json!([]));
     let events = audit(&home.alex).await;
     let replaced = events.iter().find(|event| event[3].contains("with files"));
     assert_eq!(
