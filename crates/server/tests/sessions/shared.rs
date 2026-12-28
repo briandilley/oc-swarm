@@ -840,6 +840,8 @@ async fn agent_daemons_learn_nothing_about_sessions_of_others() {
     let call = |theirs: &str| format!("shared_browser_open: {{\"theirs\": \"{theirs}\"}}");
     let session = place.start("say: Ready").await;
     let mut after = last_number(&turn(&place, &session, 0).await);
+    // The daemon may need so long to start that the server takes the device for gone.
+    laptop.share().await;
     // In a plan that runs, in none, and one that never was.
     for theirs in [theirs, theirs, &Uuid::new_v4().to_string()] {
         let work = format!("{}\nsay: Done", call(theirs));
