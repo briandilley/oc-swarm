@@ -66,6 +66,22 @@ everyone needs.
 **Signing out ends everything at once:** requests under way, the events, and with the last phone also
 what the plugin asks. An answer that was cut off looks broken to the app, and not complete.
 
+## Nothing stays of someone without a phone
+
+What the container has is only a copy, but it is a copy of someone's sessions. The server alone knows
+who has a phone. So it tells the container:
+
+- **Forget this person**, at once when their last phone is signed out or they are removed.
+- **Keep only these people**, after each start of the server, every ten minutes, and again every five
+  seconds as long as something didn't work. That finds what was missed while either of them was away,
+  and phones that nobody used for 30 days.
+
+Whoever adds a phone again gets new copies of the same sessions.
+
+If more people use their phones than there is room for, the app hears that it should try again. It may
+only show that something went wrong, so the web page tells that person why their phone waits. Nobody
+else sees that, and the server only remembers it in memory for a minute and a half.
+
 ## The container isn't trusted
 
 The server checks what it says like anything from outside: how long it is, how long it takes, no unknown

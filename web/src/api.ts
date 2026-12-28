@@ -285,6 +285,8 @@ export type SignIn = {
   createdAt: string
   lastUsedAt: string
 }
+/** Why the person's own phones can't get in right now, if so. */
+export type PhonesState = { waits: "full" | "away" | null }
 /** Lets one phone in as whoever made it. */
 export type PhoneCode = { id: string; code: string; urls: string[]; name: string }
 /** What became of the last code of this browser. */

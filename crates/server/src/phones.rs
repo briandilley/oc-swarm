@@ -8,7 +8,8 @@ pub mod keeper;
 pub mod rules;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    convert::Infallible,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -17,17 +18,17 @@ use serde::Serialize;
 use sqlx::PgPool;
 use tokio::{
     sync::oneshot,
-    time::{Instant, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry},
     devices::DeviceName,
-    identity::{Client, SignedIn, start_sign_in},
+    identity::{Client, Identity, SignedIn, start_sign_in},
     token::Token,
 };
-use keeper::Keeper;
+use keeper::{Keeper, NotOpened, Opened};
 
 /// As long as those of OpenCode.
 pub const CODE_WORKS_FOR: Duration = Duration::from_secs(5 * 60);
@@ -35,13 +36,29 @@ pub const CODE_WORKS_FOR: Duration = Duration::from_secs(5 * 60);
 const ANSWER_WITHIN: Duration = Duration::from_secs(12);
 /// How long the page can still hear what became of a code.
 const REMEMBERED_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long the page says that a phone has to wait. The app tries again after half a minute, as long as
+/// someone looks at it.
+const WAITS_FOR: Duration = Duration::from_secs(90);
+/// How often to have the container delete what is there of people without a phone. That also finds phones
+/// that nobody used for 30 days.
+const CLEAR_EVERY: Duration = Duration::from_secs(10 * 60);
+/// The container may be away, or something in it didn't end.
+const CLEAR_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Phones {
     pool: PgPool,
-    pub keeper: Keeper,
+    keeper: Keeper,
     /// The last code of each person. A new one replaces it.
     codes: Arc<Mutex<HashMap<Uuid, Code>>>,
+    /// Whose phones couldn't get to their OpenCode just now, and why.
+    waiting: Arc<Mutex<HashMap<Uuid, (NotOpened, Instant)>>>,
+    /// Everyone who may have something in the container.
+    known: Arc<Mutex<HashSet<Uuid>>>,
+}
+
+fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 struct Code {
@@ -88,11 +105,104 @@ impl Phones {
             pool,
             keeper,
             codes: Arc::default(),
+            waiting: Arc::default(),
+            known: Arc::default(),
         }
     }
 
+    /// The version of OpenCode in the container. The app asks this before anything else.
+    pub async fn version(&self, person: Uuid) -> Option<String> {
+        let version = self.keeper.version().await;
+        match version {
+            None => self.note(person, Some(NotOpened::Away)),
+            // It says nothing about whether there is room.
+            Some(_) if self.waits(person) == Some(NotOpened::Away) => self.note(person, None),
+            Some(_) => {}
+        }
+        version
+    }
+
+    /// A connection to the person's OpenCode, for one request of a phone.
+    pub async fn open(&self, person: Uuid) -> Result<Opened, NotOpened> {
+        // First, so that it is deleted again if the phone is signed out meanwhile.
+        locked(&self.known).insert(person);
+        let opened = self.keeper.open(person).await;
+        self.note(person, opened.as_ref().err().copied());
+        opened
+    }
+
+    fn note(&self, person: Uuid, why: Option<NotOpened>) {
+        let mut waiting = locked(&self.waiting);
+        waiting.retain(|_, (_, since)| since.elapsed() < WAITS_FOR);
+        match why {
+            Some(why) => _ = waiting.insert(person, (why, Instant::now())),
+            None => _ = waiting.remove(&person),
+        }
+    }
+
+    /// Why the person's phones have to wait right now, if they do.
+    pub fn waits(&self, person: Uuid) -> Option<NotOpened> {
+        let waiting = locked(&self.waiting);
+        let (why, since) = waiting.get(&person)?;
+        (since.elapsed() < WAITS_FOR).then_some(*why)
+    }
+
+    /// Has the container end and delete what it has of people who have no phone any more: at once when
+    /// their last one is signed out or they are removed, and of everyone else after a start or if that
+    /// didn't work.
+    pub async fn look_after(self, identity: Identity) -> Infallible {
+        let mut changes = identity.sign_in_changes();
+        let mut is_told = false;
+        loop {
+            changes.mark_unchanged();
+            let until = Instant::now() + CLEAR_EVERY;
+            let mut is_clear = self.keep_owners(&identity).await;
+            while is_clear && timeout_at(until, changes.changed()).await.is_ok() {
+                is_clear = self.forget_others(&identity).await;
+            }
+            if is_clear {
+                is_told = false;
+                continue;
+            }
+            // Once is enough, because it can be away for days.
+            if !std::mem::replace(&mut is_told, true) {
+                tracing::warn!(
+                    "the container for phones didn't delete what it has of people without one"
+                );
+            }
+            sleep(CLEAR_AGAIN_AFTER).await;
+        }
+    }
+
+    async fn keep_owners(&self, identity: &Identity) -> bool {
+        let Ok(owners) = identity.phone_owners().await else {
+            return false;
+        };
+        // Their OpenCodes may run since before the server started.
+        locked(&self.known).extend(&owners);
+        self.keeper.keep(owners).await
+    }
+
+    async fn forget_others(&self, identity: &Identity) -> bool {
+        let Ok(owners) = identity.phone_owners().await else {
+            return false;
+        };
+        // Taken out first, because they could add a phone again meanwhile.
+        let gone: Vec<_> = {
+            let mut known = locked(&self.known);
+            known
+                .extract_if(|person| !owners.contains(person))
+                .collect()
+        };
+        let mut is_clear = true;
+        for person in gone {
+            is_clear &= self.keeper.forget(person).await;
+        }
+        is_clear
+    }
+
     fn codes(&self) -> MutexGuard<'_, HashMap<Uuid, Code>> {
-        let mut codes = self.codes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut codes = locked(&self.codes);
         codes.retain(|_, code| code.until + REMEMBERED_FOR > Instant::now());
         codes
     }

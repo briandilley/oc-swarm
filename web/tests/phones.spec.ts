@@ -69,6 +69,21 @@ test("Alex adds a phone, and refuses one that isn't theirs", async ({ browser })
     await expect(page.getByRole("status")).toContainText("Your phone is added")
     expect(await phone).toMatchObject({ status: 200, token: expect.stringMatching(/^9999999999\./) })
 
+    // The container isn't there, and the page says so once the phone needs it.
+    const wait = page.getByRole("status").filter({ hasText: "Phones can't connect right now" })
+    await expect(wait).toHaveCount(0)
+    const { token } = await phone
+    const headers = { authorization: `Basic ${Buffer.from(`opencode:${token}`).toString("base64")}` }
+    expect((await fetch(`${swarm.url}/api/info`, { headers })).status).toBe(503)
+    const signedIn = await context.newPage()
+    await signedIn.goto("/sign-ins")
+    await expect(signedIn.getByRole("status")).toContainText("Phones can't connect right now")
+    await signedIn.route("**/api/phones", (route) => route.fulfill({ json: { waits: "full" } }))
+    await signedIn.reload()
+    await expect(signedIn.getByRole("status")).toContainText("Your phone has to wait")
+    await signedIn.screenshot({ path: "test-results/phone-waits.png", fullPage: true })
+    await signedIn.close()
+
     await button("Add another phone").click()
     await button("Show a QR code").click()
     phone = connect(swarm.url, await newest(2))

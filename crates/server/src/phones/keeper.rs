@@ -6,6 +6,7 @@
 
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
+use serde::Serialize;
 use swarm_phones::{Answer, Ask, Password, Why};
 use tokio::{net::UnixStream, time::timeout};
 use uuid::Uuid;
@@ -13,6 +14,8 @@ use uuid::Uuid;
 /// It says no by itself before that.
 const LONGEST_START: Duration = Duration::from_secs(25);
 const LONGEST_ANSWER: Duration = Duration::from_secs(3);
+/// One that is just starting has to end first, and everyone's files may have to go.
+const LONGEST_END: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct Keeper {
@@ -28,7 +31,8 @@ pub struct Opened {
 }
 
 /// Why there is none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum NotOpened {
     /// The container is away, or that OpenCode doesn't start.
     Away,
@@ -92,6 +96,22 @@ impl Keeper {
                 Err(NotOpened::Away)
             }
         }
+    }
+
+    /// Ends the OpenCode of a person and deletes all that it has. Returns whether nothing of it is left.
+    pub async fn forget(&self, person: Uuid) -> bool {
+        self.clears(Ask::Forget { person }).await
+    }
+
+    /// The same for everyone else than these.
+    pub async fn keep(&self, people: impl IntoIterator<Item = Uuid>) -> bool {
+        let people = people.into_iter().collect();
+        self.clears(Ask::Keep { people }).await
+    }
+
+    async fn clears(&self, ask: Ask) -> bool {
+        let answer = timeout(LONGEST_END, self.ask(ask)).await;
+        matches!(answer, Ok(Ok((_, Answer::Done))))
     }
 
     /// Waits until someone's OpenCode wants something from the server, and says whose it is.

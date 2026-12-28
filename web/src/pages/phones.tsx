@@ -6,6 +6,7 @@ import { encode } from "uqr"
 
 import { type PhoneCode, request, type ShownPhoneCode, type Status, useApi, useChange } from "../api"
 import { NotFound, Page, Section } from "../parts"
+import { PhoneWaits } from "./phone-waits"
 import { Card } from "./sign-in"
 
 /** Where someone adds a phone with OpenCode Mobile. Only there if the server has what that needs. */
@@ -33,6 +34,7 @@ export function AddPhone({ status }: { status: Status }) {
       about="In OpenCode Mobile, the swarm looks like one more computer, with your machines and all your sessions. Your own computers can be off."
       up={[{ to: "/sign-ins", label: "Where you're signed in" }]}
     >
+      {!code && <PhoneWaits status={status} />}
       {make.error && (
         <Alert color="red" role="alert">
           {make.error.message}

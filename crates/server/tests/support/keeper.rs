@@ -39,6 +39,10 @@ struct Inner {
     /// The ports of real ones. Everyone else has one that only writes down.
     open_codes: HashMap<Uuid, u16>,
     refuses: Option<Why>,
+    /// It can't delete anything.
+    keeps_all: bool,
+    /// What it was told to delete or to keep.
+    cleared: Vec<Ask>,
     /// Says this instead of any answer.
     odd: Option<String>,
     /// Whose it was, and the whole request.
@@ -106,7 +110,17 @@ impl Keeper {
             Ask::Serve => drop(serving.send(stream)),
             Ask::Open { person } => self.open(stream, person).await,
             Ask::Forget { .. } | Ask::Keep { .. } => {
-                answer(&mut stream, &Answer::Done).await.unwrap();
+                let done = {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.cleared.push(ask);
+                    if inner.keeps_all {
+                        Answer::Refused { why: Why::Broken }
+                    } else {
+                        Answer::Done
+                    }
+                };
+                // The server may be stopped right now.
+                let _ = answer(&mut stream, &done).await;
             }
         }
     }
@@ -155,6 +169,34 @@ impl Keeper {
 
     pub fn refuse(&self, why: Option<Why>) {
         self.inner.lock().unwrap().refuses = why;
+    }
+
+    pub fn delete_nothing(&self, so: bool) {
+        self.inner.lock().unwrap().keeps_all = so;
+    }
+
+    /// The next thing that it is told to delete or to keep.
+    pub async fn cleared(&self) -> Ask {
+        let next = async {
+            loop {
+                let next = {
+                    let all = &mut self.inner.lock().unwrap().cleared;
+                    (!all.is_empty()).then(|| all.remove(0))
+                };
+                match next {
+                    Some(next) => return next,
+                    None => sleep(Duration::from_millis(20)).await,
+                }
+            }
+        };
+        timeout(PATIENCE, next)
+            .await
+            .expect("it isn't told anything")
+    }
+
+    /// Whether it was told something that nobody has looked at.
+    pub fn is_told_more(&self) -> bool {
+        !self.inner.lock().unwrap().cleared.is_empty()
     }
 
     pub fn be_odd(&self, says: &str) {

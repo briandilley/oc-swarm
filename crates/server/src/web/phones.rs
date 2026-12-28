@@ -57,12 +57,24 @@ const TRY_AGAIN_IN: &str = "30";
 /// For the page where people add phones. Only there if the server knows a container for them.
 pub fn router() -> Router<App> {
     Router::new()
+        .route("/phones", get(state))
         .route("/phones/code", get(shown).post(offer))
         .route("/phones/code/answer", post(answer))
 }
 
 fn phones(app: &App) -> Result<&Phones, Problem> {
     app.phones.as_ref().ok_or(Problem::NOT_FOUND)
+}
+
+#[derive(Serialize)]
+struct PhonesState {
+    /// Why the person's own phones have to wait, if they do.
+    waits: Option<NotOpened>,
+}
+
+async fn state(State(app): State<App>, by: SignedIn) -> Result<Json<PhonesState>, Problem> {
+    let waits = phones(&app)?.waits(by.user_id);
+    Ok(Json(PhonesState { waits }))
 }
 
 #[derive(Deserialize)]
@@ -350,7 +362,7 @@ async fn pass_on(
         }
     })?;
     if allowed.answer == Answer::Info {
-        let version = phones.keeper.version().await.ok_or(Refusal::AWAY)?;
+        let version = phones.version(by.user_id).await.ok_or(Refusal::AWAY)?;
         return Ok(Json(json!({
             "version": version,
             // Nobody's process. The app only shows it.
@@ -362,7 +374,7 @@ async fn pass_on(
         }))
         .into_response());
     }
-    let opened = phones.keeper.open(by.user_id).await;
+    let opened = phones.open(by.user_id).await;
     let opened = opened.map_err(|why| match why {
         NotOpened::Away => Refusal::AWAY,
         NotOpened::Full => Refusal::FULL,

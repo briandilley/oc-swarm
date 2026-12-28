@@ -21,7 +21,7 @@ use support::{
     phone::{Phone, code},
     worker::add_host,
 };
-use swarm_phones::Why;
+use swarm_phones::{Ask, Why};
 use tokio::{
     io::AsyncReadExt,
     time::{Instant, sleep, timeout},
@@ -753,9 +753,14 @@ async fn a_phone_hears_when_it_has_to_wait() {
         let said = answer.json::<Value>().await.unwrap();
         let full = said["message"].as_str().unwrap().contains("no room");
         assert_eq!(full, why == Why::Full);
+        // The page says so too, and only to them.
+        let waits = if full { "full" } else { "away" };
+        assert_eq!(swarm.alex.json("/phones").await["waits"], waits);
+        assert_eq!(swarm.riley.json("/phones").await["waits"], Value::Null);
     }
     swarm.keeper.refuse(None);
     assert_eq!(phone.status().await, StatusCode::OK);
+    assert_eq!(swarm.alex.json("/phones").await["waits"], Value::Null);
 
     // While a restored server is closed, nobody is told that their phone was signed out.
     let close = "UPDATE installation SET closed_for_backup = now()";
@@ -768,6 +773,67 @@ async fn a_phone_hears_when_it_has_to_wait() {
     let open = "UPDATE installation SET closed_for_backup = NULL";
     swarm.database.run(open).await;
     assert_eq!(phone.status().await, StatusCode::OK);
+}
+
+/// Nothing of a person stays in the container for longer than they have a phone.
+#[tokio::test]
+async fn the_container_forgets_everyone_without_a_phone() {
+    let mut swarm = Swarm::new().await;
+    let keeper = swarm.keeper.clone();
+    let (alex, riley) = (swarm.id_of("alex").await, swarm.id_of("riley").await);
+    let nobody = Ask::Keep { people: vec![] };
+    let only = |person: Uuid| Ask::Keep {
+        people: vec![person],
+    };
+    // It may have something of someone who left while the server was away.
+    assert_eq!(keeper.cleared().await, nobody);
+
+    for by in [&swarm.alex, &swarm.alex, &swarm.riley] {
+        let phone = Phone::added(&swarm.server, by).await;
+        assert_eq!(phone.status().await, StatusCode::OK);
+    }
+    let sign_out = async |by: &Browser| {
+        let all = by.json("/sign-ins").await;
+        let mut phones = all.as_array().unwrap().iter();
+        let phone = phones.find(|one| one["phone"] == true).unwrap();
+        let path = format!("/sign-ins/{}", phone["id"].as_str().unwrap());
+        done(by.delete(&path).await).await;
+    };
+    // The other phone still uses it.
+    sign_out(&swarm.alex).await;
+    sleep(Duration::from_millis(500)).await;
+    assert!(!keeper.is_told_more());
+    sign_out(&swarm.alex).await;
+    assert_eq!(keeper.cleared().await, Ask::Forget { person: alex });
+
+    // If it can't, it is told again until it did.
+    let late = Phone::added(&swarm.server, &swarm.alex).await;
+    keeper.delete_nothing(true);
+    let path = person(&swarm.alex, "riley").await;
+    done(swarm.alex.delete(&path).await).await;
+    assert_eq!(keeper.cleared().await, Ask::Forget { person: riley });
+    assert_eq!(keeper.cleared().await, only(alex));
+    keeper.delete_nothing(false);
+    assert_eq!(keeper.cleared().await, only(alex));
+    sleep(Duration::from_secs(6)).await;
+    assert!(!keeper.is_told_more());
+
+    // Also if the phone did nothing since the server started.
+    let settings = [("SWARM_PHONES".into(), keeper.socket())];
+    swarm.server.process.kill().await.unwrap();
+    swarm.server.start_again(&swarm.database, &settings).await;
+    assert_eq!(keeper.cleared().await, only(alex));
+    sign_out(&swarm.alex).await;
+    assert_eq!(keeper.cleared().await, Ask::Forget { person: alex });
+    assert_eq!(late.status().await, StatusCode::UNAUTHORIZED);
+
+    // One that nobody used for too long counts as none.
+    Phone::added(&swarm.server, &swarm.alex).await;
+    let unused = "UPDATE sign_ins SET last_used_at = now() - interval '31 days' WHERE phone";
+    swarm.database.run(unused).await;
+    swarm.server.process.kill().await.unwrap();
+    swarm.server.start_again(&swarm.database, &settings).await;
+    assert_eq!(keeper.cleared().await, nobody);
 }
 
 /// The container is believed no more than anyone else, and its passwords are in no log.

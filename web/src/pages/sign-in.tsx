@@ -8,6 +8,7 @@ import { client, type FoundAccount, Problem, request, type SignIn, type Status, 
 import { List, Loaded, Page, Trouble, When } from "../parts"
 import { canUsePasskeys, create, prove } from "../passkeys"
 import { leave, leaveToSignIn, problemText, useReturned } from "../provider"
+import { PhoneWaits } from "./phone-waits"
 
 const SHORTEST_PASSWORD = 12
 
@@ -425,6 +426,7 @@ export function SignIns({ status }: { status: Status }) {
         </Group>
       }
     >
+      {status.phones && <PhoneWaits status={status} />}
       <Loaded query={signIns}>
         {(all) => (
           <List head={["Browser or device", "Signed in", "Last used", ""]} minWidth={560}>

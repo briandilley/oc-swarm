@@ -369,3 +369,90 @@ async fn no_route_leads_to_what_someone_else_has() {
         assert_eq!(count(changed, "Alex was here"), 0, "{changed}");
     }
 }
+
+#[tokio::test]
+async fn nothing_of_a_person_stays_after_their_last_phone() {
+    let phones = Phones::start_alone(PHONES, &[]).await;
+    let (place, alex, riley) = two_people(&phones).await;
+    let second = Phone::added(&place.home.server, &riley.browser).await;
+    let (of_alex, of_riley) = tokio::join!(
+        alex.on_the_web(&place, "say: Only|Alex"),
+        riley.on_the_web(&place, "say: Only|Riley"),
+    );
+    tokio::join!(async { alex.lists(&[&of_alex]).await }, async {
+        riley.lists(&[&of_riley]).await
+    });
+    // Such as /people/20001 of /people/20001/home/data/oc-swarm/sessions/Linux containers.
+    let folder = async |someone: &Someone| {
+        let projects = someone.phone.json("/api/project").await;
+        let folder = projects[0]["canonical"].as_str().unwrap();
+        folder.split_once("/home/").unwrap().0.to_owned()
+    };
+    let (alexs, rileys) = (folder(&alex).await, folder(&riley).await);
+    assert!(phones.has(&alexs).await && phones.has(&rileys).await);
+
+    // Signed out one after the other.
+    let sign_out = async || {
+        let all = riley.browser.json("/sign-ins").await;
+        let mut all = all.as_array().unwrap().iter();
+        let phone = all.find(|one| one["phone"] == true).unwrap();
+        let path = format!("/sign-ins/{}", phone["id"].as_str().unwrap());
+        done(riley.browser.delete(&path).await).await;
+    };
+    sign_out().await;
+    let still = [riley.phone.status().await, second.status().await];
+    let left = still.iter().filter(|one| **one == StatusCode::OK).count();
+    assert_eq!(left, 1, "{still:?}");
+    assert_eq!(phones.running().await.len(), 2);
+    sign_out().await;
+    let gone = async |folder: &str| {
+        while phones.has(folder).await {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let quick = Duration::from_secs(10);
+    timeout(quick, gone(&rileys))
+        .await
+        .expect("it is still there");
+    assert_eq!(phones.running().await.len(), 1);
+    for phone in [&riley.phone, &second] {
+        assert_eq!(phone.status().await, StatusCode::UNAUTHORIZED);
+    }
+
+    // Riley adds one again, and has the same sessions, because the container only had copies.
+    let riley = Someone::new(&place, "riley", &riley.browser, &riley.connection).await;
+    riley.lists(&[&of_riley]).await;
+    let rileys = folder(&riley).await;
+
+    // Alex removes Riley, and goes on.
+    let person = person(&alex.browser, "riley").await;
+    done(alex.browser.delete(&person).await).await;
+    timeout(quick, gone(&rileys))
+        .await
+        .expect("it is still there");
+    assert_eq!(riley.phone.status().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(phones.running().await.len(), 1);
+    let own = alex.lists(&[&of_alex]).await;
+    alex.goes_on(&place, &own[0], &of_alex, "still").await;
+}
+
+#[tokio::test]
+async fn a_phone_gets_in_once_someone_else_is_done() {
+    let phones = Phones::start_alone(PHONES, &["SWARM_PHONES_MOST=1"]).await;
+    let (_place, alex, riley) = two_people(&phones).await;
+    let mut events = alex.phone.get("/api/event").await;
+    assert!(events.chunk().await.unwrap().is_some());
+    let full = riley.phone.get(LIST).await;
+    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(full.headers()["retry-after"], "30");
+    assert_eq!(riley.browser.json("/phones").await["waits"], "full");
+    // Alex notices nothing of it.
+    assert_eq!(alex.browser.json("/phones").await["waits"], Value::Null);
+    assert_eq!(alex.phone.status().await, StatusCode::OK);
+
+    // As when Alex leaves the app.
+    drop(events);
+    riley.lists(&[]).await;
+    assert_eq!(riley.browser.json("/phones").await["waits"], Value::Null);
+    assert_eq!(phones.running().await.len(), 1);
+}

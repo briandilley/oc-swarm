@@ -43,7 +43,10 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
-use futures_util::{FutureExt, future::BoxFuture};
+use futures_util::{
+    FutureExt,
+    future::{self, BoxFuture},
+};
 use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use tokio::sync::mpsc;
 use url::Url;
@@ -142,7 +145,7 @@ pub struct Apps {
     pub delegations: Delegations,
     pub asked_by_agents: mpsc::Receiver<team::Request>,
     pub previews: Vec<Router>,
-    /// Answers the OpenCodes that serve phones, if there are any.
+    /// Answers the OpenCodes that serve phones and looks after them, if there are any.
     pub phones: Option<BoxFuture<'static, ()>>,
 }
 
@@ -243,8 +246,12 @@ pub fn router(
         prompt_files,
         address,
     };
-    let keeper = app.address.phones.clone();
-    let open_codes = keeper.map(|keeper| phones::answer_open_codes(app.clone(), keeper).boxed());
+    let keeper = app.address.phones.clone().zip(app.phones.clone());
+    let open_codes = keeper.map(|(keeper, phones)| {
+        let answers = phones::answer_open_codes(app.clone(), keeper);
+        let looks_after = phones.look_after(app.identity.clone());
+        future::join(answers, looks_after).map(drop).boxed()
+    });
     let phones_api = open_codes.as_ref().map(|_| phones::router());
     let api = Router::new()
         .merge(phones_api.unwrap_or_default())

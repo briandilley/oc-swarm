@@ -64,8 +64,9 @@ pub const OWN: &[&str] = &[
     "POST /api/linked-account/start",
     "GET /api/machines",
     "POST /api/passkeys",
-    // Whose code an answer is about goes by the browser that made it. What phones themselves may do
-    // is in `phones/routes.rs`.
+    // Why the person's own phones wait, and their codes. Whose code an answer is about goes by the
+    // browser that made it. What phones themselves may do is in `phones/routes.rs`.
+    "GET /api/phones",
     "GET /api/phones/code",
     "POST /api/phones/code",
     "POST /api/phones/code/answer",

@@ -48,6 +48,8 @@ const NOTHING_OWN: &[&str] = &[
     "GET /api/groups",
     "GET /api/people",
     "GET /api/people/usage?days=30",
+    // Only whether their own phones wait. `tests/phones.rs` has Alex's wait, and Riley sees nothing of it.
+    "GET /api/phones",
 ];
 
 /// Where one answer differs from an earlier one.

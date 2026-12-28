@@ -3,6 +3,8 @@
 pub mod passkeys;
 pub mod ways;
 
+use std::collections::HashSet;
+
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use tokio::sync::watch;
@@ -701,6 +703,20 @@ impl Identity {
         .bind(person)
         .fetch_optional(&self.pool)
         .await
+    }
+
+    /// Everyone who has a phone.
+    pub async fn phone_owners(&self) -> sqlx::Result<HashSet<Uuid>> {
+        let all: Vec<Uuid> =
+            sqlx::query_scalar("SELECT DISTINCT user_id FROM current_sign_ins WHERE phone")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(all.into_iter().collect())
+    }
+
+    /// Says whenever a sign-in may have ended.
+    pub fn sign_in_changes(&self) -> watch::Receiver<()> {
+        self.sign_ins_changed.subscribe()
     }
 
     /// Returns once the person has no phone any more. See [`lost`].
