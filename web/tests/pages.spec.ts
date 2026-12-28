@@ -1325,6 +1325,21 @@ test("Riley connects GitHub once for all sandboxes", async () => {
     await expect(here).toBeChecked()
     await expect(note).toHaveCount(count)
   }
+  // With the normal network, once this sandbox really has it.
+  await changeMachine({ network: { network: "proxy", publicInternet: false, destinations: ["git.test"] } })
+  await changeMachine({ network: { network: "normal" } })
+  await riley.reload()
+  await expect(riley.getByText("Still through the proxy. Stop and start it to use the normal network.")).toBeVisible()
+  await expect(note).toBeVisible()
+  await riley.getByRole("button", { name: /^Stop / }).click()
+  await choose(dialog(riley), "Stop")
+  await riley.getByRole("button", { name: /^Start / }).click()
+  await expect(riley.getByRole("cell", { name: "Normal network" })).toBeVisible({ timeout: 30_000 })
+  await expect(here).toBeChecked()
+  await expect(note).toHaveCount(0)
+  await changeMachine({ network: { network: "proxy", publicInternet: false, destinations: ["git.test", "api.github.com"] } })
+  await expect(riley.getByText("Through the proxy, only to approved destinations")).toBeVisible({ timeout: 30_000 })
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
 
   // A new session can start from one of the repositories.
   await riley.goto("/sessions/new")

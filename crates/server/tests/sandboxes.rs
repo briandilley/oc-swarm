@@ -11,6 +11,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{Connection, Executor, PgConnection};
 use support::{
+    Server,
     backend::{on_qemu, sandboxes},
     browser::{add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
@@ -326,6 +327,31 @@ async fn machines_from_before_keep_the_proxy() {
     // One that is added later has to be chosen for.
     let new = add_machine(&home.alex, &home.host, "Later", "linux").await;
     assert!(home.alex.json(&new).await["network"].is_null());
+}
+
+/// Existing servers have newer migrations already when they get this one.
+#[tokio::test]
+async fn an_older_server_gets_the_same_database_as_a_new_one() {
+    let (database, server, _alex) = set_up().await;
+    server.stop().await;
+    let everything = "SELECT string_agg(what, E'\\n' ORDER BY what) FROM (
+        SELECT concat_ws(' ', table_name, column_name, data_type, column_default, is_nullable)
+        FROM information_schema.columns WHERE table_schema = 'public'
+        UNION ALL
+        SELECT concat_ws(' ', conrelid::regclass, conname, pg_get_constraintdef(oid))
+        FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+        UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+        UNION ALL SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
+        UNION ALL SELECT concat_ws(' ', version, encode(checksum, 'hex')) FROM _sqlx_migrations
+    ) one (what)";
+    let new = database.text(everything).await;
+    assert!(new.contains("tells_networks") && new.contains("api.github.com"));
+    database.run(BEFORE_NETWORKS).await;
+    assert_ne!(database.text(everything).await, new);
+    let server = Server::start(&database.url()).await;
+    server.wait_for_ready(200).await;
+    server.stop().await;
+    assert_eq!(database.text(everything).await, new);
 }
 
 /// The one that this run's sandboxes use.
