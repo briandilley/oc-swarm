@@ -43,6 +43,8 @@ before(async () => {
   mkdirSync(project)
   writeFileSync(join(project, "penguins.txt"), "They swim")
   openai = await OpenAI.start()
+  // Also for WebSockets, which look there. So nothing in here can reach the real OpenAI.
+  Object.assign(process.env, openai.environment())
   http.setGlobalProxyFromEnv(openai.environment())
   tls.setDefaultCACertificates([readFileSync(openai.certificate, "utf8")])
 

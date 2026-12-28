@@ -97,6 +97,11 @@ export class OpenAI {
         json(response, 500, { error: { message: String(error) } })
       })
     })
+    // OpenCode prefers these for OpenAI, but they would pass by every check of the daemon.
+    this.server.on("upgrade", (_, socket) => {
+      this.unsupported.push("WebSocket")
+      socket.end("HTTP/1.1 400 Bad Request\r\n\r\n")
+    })
     // Like the worker's proxy, but only for this.
     this.proxy = http.createServer((_, response) => response.writeHead(403).end())
     this.proxy.on("connect", ({ url }, socket) => {
