@@ -188,21 +188,23 @@ test("Alex sees which OpenCode each host runs", async () => {
   await expect(alex.getByText("This server came without OpenCode")).toBeVisible()
   await expect(alex.getByRole("link", { name: "Home server" })).toBeVisible()
 
-  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", chosen: false, ...more })
+  const host = (name: string, state: string | null, more = {}) => ({ id: name, name, online: true, openCode: "2.6.4", state, percent: 0, problem: "", chosen: false, change: null, goesBackTo: null, canRetry: state?.startsWith("failed") ?? false, ...more })
   const hosts = [
     host("attic", "current", { openCode: "2.6.7" }),
     host("basement", "fetching", { percent: 40 }),
     host("cellar", "failed", { problem: "answer a prompt" }),
-    host("den", "changing", { openCode: "2.6.7", chosen: true }),
-    host("entrance", "failedForSome", { openCode: "2.6.7", chosen: true, problem: "The check took too long." }),
+    host("den", "changing", { openCode: "2.6.7", chosen: true, goesBackTo: "2.6.4" }),
+    host("entrance", "failedForSome", { openCode: "2.6.7", chosen: true, goesBackTo: "2.6.4", problem: "The check took too long." }),
     host("garage", "waiting", { online: false }),
+    host("hall", "ready", { change: { state: "changing", percent: 0, problem: "" } }),
     host("kitchen", "waiting", { problem: "There is too little space on the disk." }),
     host("office", "ready"),
     host("old-laptop", "tooOld", { openCode: null }),
     host("safe", "refuses", { online: false }),
     host("shed", null),
   ]
-  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", mark: "as shown", hosts } }))
+  let ways = ["2.6.4"]
+  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ways, mark: "as shown", hosts } }))
   let problem: string | null = "Something changed in the meantime."
   const chosen: unknown[] = []
   await alex.route("**/api/programs/use", (route) => {
@@ -218,6 +220,7 @@ test("Alex sees which OpenCode each host runs", async () => {
     ["den", "OpenCode 2.6.7 Some agents are still at work. They change once they are done."],
     ["entrance", "It didn't work with the files of some agents. They keep the one that they have. The check took too long."],
     ["garage", "Offline. It goes on once the host is back."],
+    ["hall", "OpenCode 2.6.4 Changes to OpenCode 2.6.4. Some agents are still at work."],
     ["kitchen", "Waits, and tries again by itself. There is too little space on the disk."],
     ["office", "Ready."],
     ["old-laptop", "Unknown Update the worker on this host once."],
@@ -227,15 +230,40 @@ test("Alex sees which OpenCode each host runs", async () => {
     await expect(alex.getByRole("row", { name: new RegExp(`^${name} .*${text.replaceAll(".", "\\.")}`) })).toBeVisible()
   await alex.screenshot({ path: "test-results/opencode-on-hosts.png", fullPage: true })
 
+  const others: string[] = []
+  await alex.route("**/api/hosts/*/program/retry", (route) => {
+    others.push(new URL(route.request().url()).pathname)
+    return route.fulfill({ status: 204 })
+  })
+  await alex.route("**/api/programs/back", (route) => {
+    others.push(JSON.stringify(route.request().postDataJSON()))
+    return route.fulfill({ status: 204 })
+  })
+  await expect(alex.getByRole("button", { name: "Try again" })).toHaveCount(2)
+  await press(alex, "Try again on cellar")
+  await expect.poll(() => others).toEqual(["/api/hosts/cellar/program/retry"])
+  await press(alex, "Go back to OpenCode 2.6.4")
+  await expect(dialog(alex).getByText("All conversations stay, also those from after the update.")).toContainText("This is for: den, entrance.")
+  await alex.screenshot({ path: "test-results/go-back.png", animations: "disabled" })
+  await choose(dialog(alex), "Go back")
+  await expect.poll(() => others.slice(1)).toEqual([JSON.stringify({ mark: "as shown" })])
+  await alex.unroute("**/api/hosts/*/program/retry")
+  await alex.unroute("**/api/programs/back")
+
   // For all of them, and only after a question. It sends what the page showed.
   await press(alex, "Update all hosts")
   await expect(dialog(alex).getByText("Agents finish what they do first")).toBeVisible()
+  await expect(dialog(alex).getByText("You can't go back")).toHaveCount(0)
   await alex.screenshot({ path: "test-results/update-all-hosts.png", animations: "disabled" })
   await choose(dialog(alex), "Update all hosts")
   await expect(alex.getByRole("alert").filter({ hasText: "Something changed in the meantime." }).first()).toBeVisible()
   problem = null
-  for (const one of hosts) if (one.state !== "refuses") one.chosen = true
+  // A version that can't go back says so before.
+  ways = []
+  await alex.reload()
   await press(alex, "Update all hosts")
+  await expect(dialog(alex).getByText("You can't go back afterward on: basement, cellar,")).toBeVisible()
+  for (const one of hosts) if (one.state !== "refuses") one.chosen = true
   await choose(dialog(alex), "Update all hosts")
   await expect(alex.getByRole("button", { name: "Update all hosts" })).toHaveCount(0)
   expect(chosen).toEqual([{ program: "ab12", mark: "as shown" }, { program: "ab12", mark: "as shown" }])

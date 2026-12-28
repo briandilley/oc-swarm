@@ -40,6 +40,13 @@ fn label(version: &str, source: char, protocol: u32, oldest_worker: u32) -> Stri
     .to_string()
 }
 
+/// One that people can go back from.
+fn with_way_back(label: &str, versions: &[&str]) -> String {
+    let mut label: Value = serde_json::from_str(label).unwrap();
+    label["goesBackTo"] = json!(versions);
+    label.to_string()
+}
+
 /// A server with one administrator, one host, and programs to choose from.
 struct Place {
     database: TestDatabase,
@@ -568,9 +575,8 @@ const OWN: [u8; 32] = [9; 32];
 impl Working {
     async fn new() -> Self {
         let mut place = Place::new().await;
-        let sum = place
-            .bring(&label("2.6.7", 'b', PROTOCOL_VERSION, 42))
-            .await;
+        let program = label("2.6.7", 'b', PROTOCOL_VERSION, 42);
+        let sum = place.bring(&with_way_back(&program, &["2.6.4"])).await;
         let shown = place.overview().await;
         let host = format!("/hosts/{}", shown["hosts"][0]["id"].as_str().unwrap());
         let machine = add_machine(&place.alex, &host, "Tests", "linux").await;
@@ -610,8 +616,13 @@ impl Working {
     /// What the host says about the daemon.
     async fn runs(&mut self, program: DaemonProgram) {
         let id = self.place.database.text("SELECT id::text FROM agents");
+        let id = id.await;
+        self.runs_for(&id, program).await;
+    }
+
+    async fn runs_for(&mut self, agent: &str, program: DaemonProgram) {
         let report = SandboxReport {
-            id: id.await,
+            id: agent.into(),
             status: Status::Running.into(),
             program: Some(program),
             ..Default::default()
@@ -648,6 +659,24 @@ impl Working {
         };
         let is = timeout(PATIENCE, is).await;
         assert!(is.is_ok(), "never {what}");
+    }
+
+    async fn goes_back(&self) -> reqwest::Response {
+        let mark = self.place.overview().await["mark"].clone();
+        let back = json!({ "mark": mark });
+        self.place.alex.post("/programs/back", back).await
+    }
+
+    async fn tries_again(&self) {
+        let host = self.place.overview().await["hosts"][0]["id"].clone();
+        let path = format!("/hosts/{}/program/retry", host.as_str().unwrap());
+        done(self.place.alex.post(&path, Value::Null).await).await;
+    }
+
+    /// Waits until administrators see something about the only host.
+    async fn shows(&self, is: impl Fn(&Value) -> bool) -> Value {
+        let is = |all: &Value| is(&all["hosts"][0]);
+        self.place.alex.wait_for("/programs", is).await["hosts"][0].clone()
     }
 
     /// Until the server has certainly looked again.
@@ -848,4 +877,175 @@ async fn a_host_that_begins_to_refuse_runs_its_own() {
     };
     working.worker.send(Body::Programs(only_own)).await;
     working.should_run(&[]).await;
+}
+
+fn runs(sha256: &[u8]) -> DaemonProgram {
+    DaemonProgram {
+        sha256: sha256.into(),
+        ..Default::default()
+    }
+}
+
+/// With the same rules as an update.
+#[tokio::test]
+async fn an_administrator_goes_back_to_the_version_from_before() {
+    let mut working = Working::new().await;
+    let sum = working.sum.clone();
+    assert_eq!(working.shows(|_| true).await["goesBackTo"], Value::Null);
+    refused(working.goes_back().await, StatusCode::CONFLICT).await;
+    let before = working.place.overview().await;
+    working.choose().await;
+    working.should_run(&sum).await;
+    working.runs(runs(&sum)).await;
+    let shown = working.shows(|host| host["state"] == "current").await;
+    assert_eq!(shown["goesBackTo"], "2.6.4");
+    let old = json!({ "mark": before["mark"] });
+    let old = working.place.alex.post("/programs/back", old).await;
+    refused(old, StatusCode::CONFLICT).await;
+
+    let work = |working: bool| format!("UPDATE sessions SET working = {working}");
+    working.place.database.run(&work(true)).await;
+    done(working.goes_back().await).await;
+    working.is("held_since IS NOT NULL").await;
+    let shown = working.shows(|_| true).await;
+    assert_eq!(shown["openCode"], "2.6.4");
+    assert_eq!(shown["change"]["state"], "changing");
+    assert_eq!(shown["goesBackTo"], Value::Null);
+    working.is("wanted_program IS NOT NULL").await;
+    working.place.database.run(&work(false)).await;
+    working.should_run(&[]).await;
+    working.runs(runs(&OWN)).await;
+    let shown = working.shows(|host| host["change"] == Value::Null).await;
+    assert_eq!(shown["chosen"], false);
+    assert_eq!(shown["state"], "ready");
+    let events = working.place.alex.json("/audit").await.to_string();
+    assert!(events.contains("From 2.6.7 to 2.6.4"), "{events}");
+
+    // And forward again.
+    working.choose().await;
+    working.should_run(&sum).await;
+    assert_eq!(working.shows(|_| true).await["goesBackTo"], "2.6.4");
+}
+
+/// Only the program that would be left can say that, and only of one that worked.
+#[tokio::test]
+async fn nobody_goes_back_to_what_was_never_tried() {
+    let mut place = Place::new().await;
+    let version = |version: &str, source| label(version, source, PROTOCOL_VERSION, 42);
+    let own = version("2.6.4", 'a');
+    let choose = async |place: &Place| {
+        let shown = place.overview().await;
+        let choice = json!({ "program": shown["program"], "mark": shown["mark"] });
+        done(place.alex.post("/programs/use", choice).await).await;
+        place.overview().await
+    };
+    place.bring(&version("2.6.7", 'b')).await;
+    let _worker = place.host_with(&own).await;
+    place.shows(json!("waiting")).await;
+    let shown = choose(&place).await;
+    assert_eq!(shown["goesBackTo"], json!([]));
+    assert_eq!(shown["hosts"][0]["goesBackTo"], Value::Null);
+    let back = json!({ "mark": shown["mark"] });
+    refused(
+        place.alex.post("/programs/back", back).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    // The one in between never got there.
+    let last = with_way_back(&version("2.6.8", 'c'), &["2.6.4", "2.6.7"]);
+    place.bring(&last).await;
+    let _worker = place.host_with(&own).await;
+    place.shows(json!("waiting")).await;
+    let shown = choose(&place).await;
+    assert_eq!(shown["hosts"][0]["goesBackTo"], "2.6.4");
+}
+
+#[tokio::test]
+async fn a_failure_stops_the_other_daemons_until_someone_tries_again() {
+    let mut working = Working::new().await;
+    let sum = working.sum.clone();
+    invite(&working.place.server, &working.place.alex, "riley").await;
+    let another = "INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb, reported)
+         SELECT host_id, u.id, 'docker', 1000, 1024, 'running'
+         FROM agents, users u WHERE username = 'riley'";
+    working.place.database.run(another).await;
+    let changing = "SELECT coalesce(string_agg(id::text, ' '), '') FROM agents
+         WHERE wanted_program IS NOT NULL AND program IS DISTINCT FROM wanted_program";
+    let one = async |working: &Working| {
+        let id = async {
+            loop {
+                let id = working.place.database.text(changing).await;
+                if !id.is_empty() {
+                    return id;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(PATIENCE, id).await.unwrap()
+    };
+
+    // One after the other.
+    working.choose().await;
+    let first = one(&working).await;
+    working.looks().await;
+    assert_eq!(working.place.database.text(changing).await, first);
+    assert_eq!(first.len(), 36);
+    let failed = DaemonProgram {
+        sha256: OWN.into(),
+        failed_sha256: sum.clone(),
+        problem: "go on with an older session".into(),
+        asked: 0,
+    };
+    working.runs_for(&first, failed.clone()).await;
+    let shown = working.shows(|host| host["state"] == "failedForSome").await;
+    assert_eq!(shown["canRetry"], true);
+    assert_eq!(shown["problem"], "go on with an older session");
+    working.looks().await;
+    assert_eq!(working.place.database.text(changing).await, "");
+
+    // An answer from before that is about the last try.
+    working.tries_again().await;
+    let next = one(&working).await;
+    working.runs_for(&first, failed).await;
+    working.looks().await;
+    assert_eq!(working.shows(|_| true).await["state"], "changing");
+    working.runs_for(&next, runs(&sum)).await;
+    let second = one(&working).await;
+    assert_ne!(second, next);
+    working.runs_for(&second, runs(&sum)).await;
+    working.shows(|host| host["state"] == "current").await;
+    let asked = "SELECT max(program_asked)::text FROM agents";
+    assert_eq!(working.place.database.text(asked).await, "1");
+    let events = working.place.alex.json("/audit").await.to_string();
+    assert!(events.contains("Tried OpenCode again"), "{events}");
+}
+
+#[tokio::test]
+async fn a_host_that_was_offline_hears_that_it_should_try_again() {
+    let mut working = Working::new().await;
+    let sum = working.sum.clone();
+    working.says(State::Failed).await;
+    working.shows(|host| host["canRetry"] == true).await;
+    let Working { place, worker, .. } = &mut working;
+    let Place { alex, .. } = place;
+    // Its connection ends.
+    *worker = FakeWorker::connect(&place.server).await;
+    alex.wait_for("/programs", |all| all["hosts"][0]["online"] == false)
+        .await;
+    working.tries_again().await;
+    let own = label("2.6.4", 'a', PROTOCOL_VERSION, 42);
+    let mut worker = working.place.connect(PROTOCOL_VERSION).await;
+    let failed = || state(&sum, State::Failed, 0, "answer a prompt");
+    let told_before = told(&own, vec![failed()]);
+    worker.send(Body::Programs(told_before)).await;
+    let [program] = wanted(&mut worker, Some(1)).await.try_into().unwrap();
+    assert_eq!(program.asked, 1);
+    working.shows(|host| host["state"] == "waiting").await;
+    let again = ProgramState {
+        asked: 1,
+        ..failed()
+    };
+    worker.send(Body::Programs(told(&own, vec![again]))).await;
+    working.shows(|host| host["state"] == "failed").await;
 }

@@ -20,12 +20,15 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// As much as administrators read of why a program didn't work.
 const LONGEST_PROBLEM: usize = 500;
 
-/// Daemons `a` on a host `h` that should change to `t`, and could right now. One that failed waits for
-/// an administrator, or for another program.
+/// Daemons `a` on a host `h` that should change to `t`, and could right now. They change one after the
+/// other, and if one fails, the others wait for an administrator too. So a mistake that only shows
+/// with real conversations reaches one person on each host.
 const DUE: &str =
     "FROM agents a JOIN hosts h ON h.id = a.host_id JOIN host_targets t ON t.id = h.id
     WHERE t.ready AND a.wanted_program IS DISTINCT FROM t.program
-        AND (failed_program IS NULL OR failed_program IS DISTINCT FROM t.runs_then)";
+        AND NOT EXISTS (SELECT 1 FROM agents o WHERE o.host_id = h.id
+            AND (o.failed_program = t.runs_then
+                OR o.id <> a.id AND o.changing_since > now() - interval '3 minutes'))";
 
 impl Sessions {
     /// Has the daemons on a host change while it is connected.

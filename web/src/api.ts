@@ -201,7 +201,7 @@ export type Host = {
   AgentSize &
   SleepTimes
 /** The program of this server that agents run in, with OpenCode, and how far each host is with it. */
-export type HostPrograms = { openCode: string | null; program: string | null; mark: string; hosts: ProgramOnHost[] }
+export type HostPrograms = { openCode: string | null; program: string | null; goesBackTo: string[]; mark: string; hosts: ProgramOnHost[] }
 
 export type ProgramOnHost = {
   id: string
@@ -212,6 +212,11 @@ export type ProgramOnHost = {
   state: "refuses" | "tooOld" | "current" | "waiting" | "fetching" | "checking" | "ready" | "failed" | "changing" | "failedForSome" | null
   /** Whether an administrator chose this server's version for it. */
   chosen: boolean
+  /** How far it is with another version that an administrator chose, until all agents run it. */
+  change: { state: "waiting" | "fetching" | "checking" | "failed" | "changing" | "failedForSome"; percent: number; problem: string } | null
+  /** The version from before, if it can go back to that. */
+  goesBackTo: string | null
+  canRetry: boolean
   percent: number
   problem: string
 }

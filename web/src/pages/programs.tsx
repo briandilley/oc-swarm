@@ -5,14 +5,21 @@ import { type HostPrograms, type ProgramOnHost, request, useApi, useChange } fro
 import { confirm, Empty, List, Loaded, Page } from "../parts"
 
 /** The next one for all hosts that take it, once it can be of use anywhere. */
-function UpdateAll({ programs: { openCode, program, mark, hosts } }: { programs: HostPrograms }) {
+function UpdateAll({ programs: { openCode, program, goesBackTo, mark, hosts } }: { programs: HostPrograms }) {
   const update = useChange(() => request("POST", "/programs/use", { program, mark }), { quiet: true })
   const waiting = hosts.filter(({ chosen, state }) => !chosen && state !== "current" && state !== "refuses")
   if (!program || waiting.length === 0) return null
+  const stuck = waiting.filter((host) => host.openCode && !goesBackTo.includes(host.openCode)).map(({ name }) => name)
   const ask = () =>
     confirm({
       title: `Use OpenCode ${openCode} on all hosts?`,
-      text: "Agents finish what they do first, and conversations stay. New prompts can wait for up to 10 minutes. Hosts that are offline or need a newer worker follow later. Hosts that take no programs from the server stay as they are.",
+      text: (
+        <>
+          Agents finish what they do first, and conversations stay. New prompts can wait for up to 10 minutes. Hosts that are offline or need a newer worker
+          follow later. Hosts that take no programs from the server stay as they are.
+          {stuck.length > 0 && <Text size="sm" mt="sm">{`You can't go back afterward on: ${stuck.join(", ")}. Nobody tried that with the version there.`}</Text>}
+        </>
+      ),
       action: "Update all hosts",
       harmless: true,
       run: update.mutate,
@@ -22,6 +29,31 @@ function UpdateAll({ programs: { openCode, program, mark, hosts } }: { programs:
       {update.error && <Alert color="red">{update.error.message}</Alert>}
       <Button onClick={ask} loading={update.isPending}>
         Update all hosts
+      </Button>
+    </Stack>
+  )
+}
+
+/** To the version from before, on all hosts that can. */
+function GoBack({ programs: { mark, hosts } }: { programs: HostPrograms }) {
+  const back = useChange(() => request("POST", "/programs/back", { mark }), { quiet: true })
+  const able = hosts.filter(({ goesBackTo }) => goesBackTo)
+  if (able.length === 0) return null
+  const versions = [...new Set(able.map(({ goesBackTo }) => goesBackTo))]
+  const what = versions.length === 1 ? `OpenCode ${versions[0]}` : "the versions from before"
+  const ask = () =>
+    confirm({
+      title: `Go back to ${what}?`,
+      text: `All conversations stay, also those from after the update. Agents finish what they do first, and new prompts can wait for up to 10 minutes. This is for: ${able.map(({ name }) => name).join(", ")}.`,
+      action: "Go back",
+      harmless: true,
+      run: back.mutate,
+    })
+  return (
+    <Stack gap="xs" align="flex-start">
+      {back.error && <Alert color="red">{back.error.message}</Alert>}
+      <Button variant="default" onClick={ask} loading={back.isPending}>
+        {`Go back to ${what}`}
       </Button>
     </Stack>
   )
@@ -64,6 +96,7 @@ export function Programs() {
                 ))}
               </List>
             )}
+            <GoBack programs={{ openCode, hosts, ...rest }} />
           </Stack>
         )}
       </Loaded>
@@ -72,25 +105,34 @@ export function Programs() {
 }
 
 function Progressing({ host, hasOne }: { host: ProgramOnHost; hasOne: boolean }) {
-  if (!hasOne) return null
-  const { state, percent, problem } = host
+  const retry = useChange(() => request("POST", `/hosts/${host.id}/program/retry`))
+  const { change } = host
+  if (!hasOne && !change) return null
+  // What an administrator chose for it comes first.
+  const { state, percent, problem } = change ?? host
   const failed = state === "failed" || state === "failedForSome"
   const goesOn = state === null || ["waiting", "fetching", "checking", "changing"].includes(state)
   return (
-    <Stack gap={4} style={{ overflowWrap: "anywhere" }}>
-      <Text size="sm">{!host.online && goesOn ? "Offline. It goes on once the host is back." : describe(host)}</Text>
-      {host.online && state === "fetching" && <Progress value={percent} size="sm" aria-label={`${host.name} is fetching it`} />}
+    <Stack gap={4} align="flex-start" style={{ overflowWrap: "anywhere" }}>
+      {change && <Text size="sm">{`Changes to OpenCode ${host.openCode ?? "from its worker"}.`}</Text>}
+      <Text size="sm">{!host.online && goesOn ? "Offline. It goes on once the host is back." : describe({ state, percent, problem })}</Text>
+      {host.online && state === "fetching" && <Progress w="100%" value={percent} size="sm" aria-label={`${host.name} is fetching it`} />}
       {problem && (
         <Text size="sm" c={failed ? "red" : "dimmed"}>
           {/* The check only names the step that failed. Everything else is a sentence. */}
           {failed && !problem.endsWith(".") ? `The check failed at this step: ${problem}.` : problem}
         </Text>
       )}
+      {host.canRetry && (
+        <Button size="compact-sm" variant="default" onClick={() => retry.mutate()} loading={retry.isPending} aria-label={`Try again on ${host.name}`}>
+          Try again
+        </Button>
+      )}
     </Stack>
   )
 }
 
-function describe({ state, percent, problem }: ProgramOnHost) {
+function describe({ state, percent, problem }: Pick<ProgramOnHost, "state" | "percent" | "problem">) {
   switch (state) {
     case "refuses":
       return "This host takes no programs from the server. Update it by hand, together with its worker."
