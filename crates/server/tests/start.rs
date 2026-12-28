@@ -2,7 +2,7 @@ mod support;
 
 use std::fs;
 
-use support::{PATIENCE, Server, TestDatabase, command, link::Link};
+use support::{PATIENCE, Server, TestDatabase, command, home::without_secrets, link::Link};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -22,6 +22,25 @@ async fn keeps_its_data_after_a_restart() {
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;
     assert_eq!(database.text(installation).await, first);
+    server.stop().await;
+}
+
+/// Tests print the server's log when they fail, and it has a link that sets up the server.
+#[tokio::test]
+async fn a_printed_log_lets_nobody_in() {
+    let database = TestDatabase::new().await;
+    let server = Server::start(&database.url()).await;
+    let link = server.wait_for_line("/setup/").await;
+    let (_, code) = link.trim().rsplit_once('/').unwrap();
+    let log = server.log() + "key=\"sk-planted-0123456789\" login ghu_0123456789\n";
+    let printed = without_secrets(&log);
+    for secret in [code, "sk-planted", "ghu_"] {
+        assert!(
+            log.contains(secret) && !printed.contains(secret),
+            "{printed}"
+        );
+    }
+    assert!(printed.contains("server started") && printed.contains("key=\"[removed]\" login"));
     server.stop().await;
 }
 

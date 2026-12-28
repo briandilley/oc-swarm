@@ -47,6 +47,7 @@ mod previews;
 mod prompt_files;
 mod providers;
 mod redact;
+mod repeated;
 mod repositories;
 mod resets;
 mod sandboxes;

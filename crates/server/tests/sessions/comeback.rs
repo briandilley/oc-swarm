@@ -172,6 +172,7 @@ lyingHttp.createServer = (handle) => honest((request, response) => {
     let lie
     try { lie = readLie("/home/agent/lie", "utf8") } catch {}
     if (lie === undefined || request.url !== "/sessions") return handle(request, response)
+    if (lie === "nothing") response.writeHead(500)
     request.resume().on("end", () => response.end(lie))
 })
 "#;
@@ -599,7 +600,7 @@ async fn a_lost_call_waits_until_its_session_is_known() {
     allow(&place, &session, &question).await;
     laptop.call().await;
     let asked = place.asked.by_agents().len();
-    place.answers("nonsense").await;
+    place.answers(r#"{"sessions":"a-planted-key"}"#).await;
     // Its host comes back once the server is open. A new worker would start the daemon again, and
     // then nothing waits for the call any more.
     signal(&place.home.worker, "-STOP").await;
@@ -609,17 +610,31 @@ async fn a_lost_call_waits_until_its_session_is_known() {
     done(alex.post("/open", Value::Null).await).await;
     done(riley.sign_in("riley", PASSWORD).await).await;
     signal(&place.home.worker, "-CONT").await;
-    let cant_tell = async {
+    let whys = || {
+        let log = place.home.server.log();
         let why = "can't see yet which sessions an agent daemon has";
-        while !place.home.server.log().contains(why) {
-            sleep(Duration::from_millis(100)).await;
-        }
+        let whys = log.lines().filter(|line| line.contains(why));
+        whys.map(str::to_owned).collect::<Vec<_>>()
     };
-    let cant_tell = timeout(Duration::from_secs(60), cant_tell).await;
-    assert!(cant_tell.is_ok(), "{}", place.home.server.log());
+    let cant_tell = async |times: usize| {
+        let logged = async {
+            while whys().len() < times {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let logged = timeout(Duration::from_secs(60), logged).await;
+        assert!(logged.is_ok(), "{}", place.home.server.log());
+    };
+    cant_tell(1).await;
     // The server had time to answer the call more than once.
     sleep(Duration::from_secs(6)).await;
     assert_eq!(place.home.database.count("sessions").await, "1");
+    // It logs the same reason only once a minute, but another one at once, and never the answer.
+    assert_eq!(whys().len(), 1, "{:?}", whys());
+    place.answers("nothing").await;
+    cant_tell(2).await;
+    assert!(whys()[1].contains("it answered with 500"), "{:?}", whys());
+    assert!(!place.home.server.log().contains("a-planted-key"));
 
     let daemon = place.daemon().await;
     docker(&["exec", &daemon, "rm", "-f", "/home/agent/lie"]).await;

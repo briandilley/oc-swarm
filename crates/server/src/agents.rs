@@ -39,6 +39,7 @@ use crate::{
     prompt_files::{PromptFiles, Ready},
     providers::Service,
     redact::Keys,
+    repeated::Repeated,
     shared_calls::{self, SharedCalls, Wanted as WantedCall},
     sharing::{Returned, Sharing, is_for_team},
     stops,
@@ -435,7 +436,7 @@ impl Agents {
         };
         let answer = timeout(SIGN_IN_TIMEOUT, ask).await;
         let answer = answer.context("it took too long")??;
-        serde_json::from_slice(&answer).map_err(|_| anyhow!("it sent something damaged"))
+        serde_json::from_slice(&answer).map_err(|_| damaged())
     }
 
     /// While a host is connected, deletes its daemons that only have deleted sessions, but can't
@@ -508,6 +509,27 @@ impl Agents {
     }
 }
 
+/// Instead of the reason, which can quote the answer.
+fn damaged() -> anyhow::Error {
+    anyhow!("it sent something damaged")
+}
+
+fn log_unseen_logins<T>(agent: &Agent, checked: &anyhow::Result<T>, logged: &mut Repeated) {
+    if let Err(error) = checked
+        && let Some(error) = logged.news(error, Instant::now())
+    {
+        tracing::warn!(agent = %agent.id, error, "can't see yet which logins an agent daemon has, trying again");
+    }
+}
+
+fn log_unseen_sessions<T>(agent: &Agent, found: &anyhow::Result<T>, logged: &mut Repeated) {
+    if let Err(error) = found
+        && let Some(error) = logged.news(error, Instant::now())
+    {
+        tracing::warn!(agent = %agent.id, error, "can't see yet which sessions an agent daemon has, trying again");
+    }
+}
+
 impl Inner {
     /// Ends when the connection does. The next look connects again.
     async fn follow(self: &Arc<Self>, agent: &Agent, followed: &Followed) -> anyhow::Result<()> {
@@ -515,17 +537,13 @@ impl Inner {
         self.delete(agent, true).await;
         // Also before it hears of any plan, so that nobody signs in at the same time.
         let mut checked = self.check_logins(agent).await;
-        if let Err(error) = &checked {
-            let error = format!("{error:#}");
-            tracing::warn!(agent = %agent.id, error, "can't see yet which logins an agent daemon has, trying again");
-        }
+        let mut checks = Repeated::default();
+        log_unseen_logins(agent, &checked, &mut checks);
         // And before it has any keys, because some may have to stop.
         let began = Instant::now();
         let mut found = self.find_sessions(agent, began).await;
-        if let Err(error) = &found {
-            let error = format!("{error:#}");
-            tracing::warn!(agent = %agent.id, error, "can't see yet which sessions an agent daemon has, trying again");
-        }
+        let mut searches = Repeated::default();
+        log_unseen_sessions(agent, &found, &mut searches);
         let deleting = async {
             loop {
                 sleep(DELIVER_EVERY).await;
@@ -534,9 +552,11 @@ impl Inner {
                 // to it, so this never takes a new login for an unknown one.
                 if !matches!(checked, Ok(true)) {
                     checked = self.check_logins(agent).await;
+                    log_unseen_logins(agent, &checked, &mut checks);
                 }
                 if !matches!(found, Ok(comeback::Taken { all: true, .. })) {
                     found = self.find_sessions(agent, began).await;
+                    log_unseen_sessions(agent, &found, &mut searches);
                     if matches!(found, Ok(comeback::Taken { added: true, .. })) {
                         // The next connection follows them too.
                         self.hosts.sync(agent.host_id);
@@ -1432,7 +1452,7 @@ impl Inner {
             bail!("it answered with {}", answer.status());
         }
         let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
-        let has = serde_json::from_slice(&answer)?;
+        let has = serde_json::from_slice(&answer).map_err(|_| damaged())?;
         let all = plans::end_unknown(&self.pool, agent.id, &has).await?;
         if all {
             // It may have run only for this.
@@ -1469,7 +1489,7 @@ impl Inner {
             bail!("it answered with {}", answer.status());
         }
         let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
-        let told = serde_json::from_slice(&answer)?;
+        let told = serde_json::from_slice(&answer).map_err(|_| damaged())?;
         let waits = began.elapsed() < LONGEST_COMEBACK;
         Ok(comeback::take(&self.pool, agent.id, told, waits).await?)
     }

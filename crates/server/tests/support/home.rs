@@ -434,9 +434,12 @@ fn send(process: &str, signal: &str) -> bool {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        // A failed test says what its worker was doing.
+        // A failed test says what its worker and its server were doing.
         if std::thread::panicking() {
-            eprintln!("The worker's log:\n{}", self.worker_files.log.text());
+            let log = without_secrets(&self.worker_files.log.text());
+            eprintln!("The worker's log:\n{log}");
+            let log = without_secrets(&self.server.log());
+            eprintln!("The server's log:\n{log}");
         }
         // Stopped first, or it would make them again.
         let _ = self.worker.start_kill();
@@ -451,6 +454,40 @@ impl Drop for Home {
         std::thread::sleep(Duration::from_millis(200));
         left::remove_all(id(&self.host));
     }
+}
+
+/// A log to print where others may read it. The server prints links that let someone in, and a test
+/// can fail because a key is in the log. The keys and logins here all look like one of these.
+pub fn without_secrets(log: &str) -> String {
+    let is_part = |one: char| one.is_ascii_alphanumeric() || "_-./".contains(one);
+    let is_secret = |word: &str| {
+        let starts = [
+            "sk-",
+            "ghu_",
+            "ghr_",
+            "gho_",
+            "ghp_",
+            "ghs_",
+            "github_pat_",
+            "eyJ",
+        ];
+        let has = ["setup/", "SECRET", "planted", "stand-in-"];
+        starts.iter().any(|start| word.starts_with(start))
+            || has.iter().any(|part| word.contains(part))
+    };
+    let log = log.replace(PASSWORD, "[removed]");
+    let words = log.split_inclusive(|one| !is_part(one)).map(|word| {
+        let (word, end) = match word.char_indices().next_back() {
+            Some((at, last)) if !is_part(last) => word.split_at(at),
+            _ => (word, ""),
+        };
+        if is_secret(word) {
+            format!("[removed]{end}")
+        } else {
+            format!("{word}{end}")
+        }
+    });
+    words.collect()
 }
 
 pub fn id(path: &str) -> &str {
