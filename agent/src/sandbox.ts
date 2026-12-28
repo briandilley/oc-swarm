@@ -1,17 +1,17 @@
 // Runs OpenCode's tools in sandboxes. OpenCode only needs a way to start a command,
 // and builds everything else on that, such as reading files.
 
-import { WorkspaceDriver } from "@opencode/sdk/effect"
+import { execDefaults } from "@opencode/core/environment/exec-defaults"
+import { type EnvironmentDriver, EnvironmentFiles, WorkspaceDriver } from "@opencode/sdk/effect"
 import { Effect, PlatformError, Redacted, Sink, Stream } from "effect"
 import { type ChildProcess, ChildProcessSpawner } from "effect/process"
-import { PassThrough } from "node:stream"
 
 import { endGroups, resolvePath, type Running, run } from "./helper"
 import { AGENTS_FILE, isIn, WORKSPACE } from "./ids"
 
 /** Where the worker puts its programs in every sandbox. */
 const SEARCH = "/.swarm/rg"
-/** How much output may wait for OpenCode to read it. */
+/** How much normal output, and how many errors, may wait for OpenCode to read them. */
 const MOST_WAITING = 1024 * 1024
 /** OpenCode gives every command of an agent this variable. */
 const SESSION = "OPENCODE_SESSION_ID"
@@ -68,16 +68,16 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
       yield* Effect.forkScoped(feed)
     }
     const output = new Output(running)
-    const read = (from: () => PassThrough) => Stream.suspend(() => Stream.fromAsyncIterable(from(), failed))
+    const read = (...kinds: Kind[]) => Stream.suspend(() => Stream.fromAsyncIterable(output.read(kinds), failed))
     return ChildProcessSpawner.makeHandle({
       pid: ChildProcessSpawner.ProcessId(++started),
       exitCode: attempt(() => output.exit).pipe(Effect.map(ChildProcessSpawner.ExitCode)),
       isRunning: Effect.sync(() => !output.ended),
       kill: () => Effect.sync(() => output.kill()),
       stdin: Sink.drain,
-      stdout: read(() => output.stdout),
-      stderr: read(() => output.stderr),
-      all: read(() => output.together()),
+      stdout: read("stdout"),
+      stderr: read("stderr"),
+      all: read("stdout", "stderr"),
       getInputFd: () => Sink.drain,
       getOutputFd: () => Stream.empty,
       unref: Effect.succeed(Effect.void),
@@ -98,33 +98,62 @@ async function leadsAway(sandbox: string, line: string[]) {
   return !isIn(folder, (await resolvePath(sandbox, path)).path)
 }
 
-/** Splits what a command prints, or keeps it together in the order it arrived. */
+type Kind = "stdout" | "stderr"
+
+/**
+ * Keeps what a command prints until OpenCode reads it, either apart or in the order it arrived.
+ * Nothing goes missing without an error, however late or often OpenCode asks.
+ */
 class Output {
-  readonly stdout = new PassThrough({ highWaterMark: MOST_WAITING })
-  readonly stderr = new PassThrough({ highWaterMark: MOST_WAITING })
   readonly exit: Promise<number>
   ended = false
-  private all: PassThrough | undefined
+  private waiting: { kind: Kind; contents: Uint8Array }[] = []
+  private readonly size = { stdout: 0, stderr: 0 }
+  private readonly taken = new Set<Kind>()
+  private readonly unwanted = new Set<Kind>()
+  private news = Promise.withResolvers<void>()
   private killed = false
 
   constructor(private readonly running: Running) {
     this.exit = this.pump()
-    // Whoever needs the exit code also gets the failure.
+    // Whoever needs the exit code or the output also gets the failure.
     this.exit.catch(() => {})
   }
 
-  together() {
-    if (!this.all) {
-      this.all = new PassThrough({ highWaterMark: MOST_WAITING })
-      for (const early of [this.stdout.read(), this.stderr.read()]) if (early) this.all.write(early)
-      if (this.ended) this.all.end()
+  async *read(kinds: Kind[]) {
+    if (kinds.some((kind) => this.taken.has(kind))) throw new Error("Something already read this output.")
+    for (const kind of kinds) this.taken.add(kind)
+    try {
+      while (true) {
+        const next = this.take(kinds)
+        if (next.length) yield* next
+        else if (!this.ended) await this.news.promise
+        else return void (await this.exit)
+      }
+    } finally {
+      for (const kind of kinds) this.unwanted.add(kind)
+      this.take(kinds)
     }
-    return this.all
   }
 
   kill() {
     this.killed = true
     this.running.close()
+    this.changed()
+  }
+
+  private take(kinds: Kind[]) {
+    const { true: taken = [], false: rest = [] } = Object.groupBy(this.waiting, ({ kind }) => `${kinds.includes(kind)}`)
+    this.waiting = rest
+    for (const kind of kinds) this.size[kind] = 0
+    // Not otherwise, or two readers would wake each other forever.
+    if (taken.length) this.changed()
+    return taken.map(({ contents }) => contents)
+  }
+
+  private changed() {
+    this.news.resolve()
+    this.news = Promise.withResolvers()
   }
 
   private async pump() {
@@ -132,9 +161,13 @@ class Output {
       for await (const { stdout, stderr, exit, problem } of this.running.replies) {
         if (exit !== undefined) return exit
         if (problem !== undefined) throw new Error(problem)
-        const to = this.all ?? (stderr ? this.stderr : this.stdout)
+        const kind = stderr ? "stderr" : "stdout"
         const contents = stdout ?? stderr
-        if (contents && !to.write(contents)) await drained(to)
+        if (!contents || this.unwanted.has(kind)) continue
+        this.waiting.push({ kind, contents })
+        this.size[kind] += contents.length
+        this.changed()
+        while (this.size[kind] >= MOST_WAITING && !this.killed) await this.news.promise
       }
       throw new Error("The sandbox sent something damaged.")
     } catch (error) {
@@ -142,9 +175,25 @@ class Output {
       throw error
     } finally {
       this.ended = true
-      for (const stream of [this.stdout, this.stderr, this.all]) stream?.end()
+      this.changed()
     }
   }
+}
+
+/**
+ * OpenCode's own way to read a file, which knows how large the file is but doesn't compare. An
+ * agent would take the start of a file for all of it, and could save that.
+ */
+const readWhole = (spawner: EnvironmentDriver.Driver["spawner"]): EnvironmentFiles.Files["read"] => {
+  const { read } = execDefaults(spawner)
+  return (path, range) =>
+    Effect.flatMap(read(path, range), (result) => {
+      const left = Math.max(0, result.info.size - (range?.offset ?? 0))
+      // Linux makes up the size of its own files there.
+      const whole = result.bytes.length >= Math.min(left, range?.length ?? left) || path.startsWith("/sys/")
+      const cause = new Error(`${path} became shorter while it was read.`)
+      return whole ? Effect.succeed(result) : Effect.fail(new EnvironmentFiles.Failed({ path, cause }))
+    })
 }
 
 /** Ends what these sessions left running in the background, which no command waits for. */
@@ -161,21 +210,14 @@ export async function endLeftovers(sandbox: string, sessions: string[]) {
   if (problem) throw problem
 }
 
-const drained = (stream: PassThrough) =>
-  new Promise<void>((resolve) => {
-    const done = () => {
-      stream.off("drain", done).off("close", done)
-      resolve()
-    }
-    stream.on("drain", done).on("close", done)
-  })
-
 /** The sandbox already exists. The server and the worker decide when it runs. */
 export const sandboxes = WorkspaceDriver.make({
   options: { shell: "/bin/sh", home: Effect.succeed("/home/agent"), rg: Effect.succeed(SEARCH) },
   create: () => Effect.die("sandboxes are only attached"),
-  connect: ({ binding }) =>
-    Effect.succeed({ spawner: ChildProcessSpawner.make(spawnIn(String(binding.sandbox))) }),
+  connect: ({ binding }) => {
+    const spawner = ChildProcessSpawner.make(spawnIn(String(binding.sandbox)))
+    return Effect.succeed({ spawner, overrides: { read: readWhole(spawner) } })
+  },
   suspendForIdle: () => Effect.void,
   destroy: () => Effect.void,
 })
