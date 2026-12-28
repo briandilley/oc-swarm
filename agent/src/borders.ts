@@ -10,7 +10,7 @@ import { Effect } from "effect"
 import { posix } from "node:path"
 
 import { foldersOf, resolvePath } from "./helper"
-import { folderOf, isIn, sandboxOf } from "./ids"
+import { isIn, sandboxOf } from "./ids"
 
 /** What OpenCode calls leaving the folder. */
 export const LEAVE_FOLDER = "external_directory"
@@ -57,8 +57,13 @@ export const borders: Plugin = {
       const { directory, workspaceID } = context.location
       const sandbox = sandboxOf(workspaceID)
       if (!sandbox) return
-      /** Works where nothing else is. */
-      const alone = !folderOf(directory)
+      /** Works where nothing else is, which is only certain for the workspace itself. */
+      const isAlone = Effect.promise(() =>
+        foldersOf(sandbox).then(
+          ({ workspace }) => directory === workspace,
+          () => false,
+        ),
+      )
       /** Calls of commands. Their owner sees and allows each as a whole. */
       const commands = new Set<string>()
       yield* context.tool.hook("execute.before", (event) =>
@@ -77,11 +82,12 @@ export const borders: Plugin = {
           if (event.effect === "deny") return
           if (action === LEAVE_FOLDER) {
             const isCommand = source && commands.has(`${source.messageID} ${source.id}`)
-            if (alone || isCommand) event.effect = "allow"
+            if (isCommand || (yield* isAlone)) event.effect = "allow"
             return
           }
-          if (alone) return
-          for (const path of pathsOf(event)) {
+          const paths = pathsOf(event)
+          if (!paths.length || (yield* isAlone)) return
+          for (const path of paths) {
             const found = yield* Effect.promise(() => follow(sandbox, directory, path).catch(() => undefined))
             if (!found) {
               event.effect = "deny"
