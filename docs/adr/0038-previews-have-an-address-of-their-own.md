@@ -34,8 +34,9 @@ worked.
    development servers refuse everyone else. It never gets our cookie.
 4. Closing the preview, signing out, losing access, stopping the sandbox or a day without use cuts
    every connection at once. So does a restart of the server, which keeps all of this in memory.
-   If the worker restarts the sandbox itself, because an administrator changed its network, the
-   preview stays open and finds the program again.
+   If an administrator changes the network, the worker restarts the sandbox. That cuts every
+   connection too. The preview itself also closes if the server sees the sandbox stop, but a
+   container can be too fast for that. Then it finds the program again.
 
 ## What a hostile preview can still do
 
