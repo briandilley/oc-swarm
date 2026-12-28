@@ -88,7 +88,18 @@ start_database() {
     [ "$tries" -lt 60 ] || fail "The database isn't ready. See: docker compose -p $project logs"
     sleep 1
   done
+  remove_leftovers
   settle || fail "Nothing is lost, but the server can't run yet. Once Docker works, ./deploy/start tries this again."
+}
+
+# If Ctrl+C ends ask_server right after Docker made its container, that never starts and stays.
+# Those of the last minute stay too, because another script may be about to start one.
+remove_leftovers() {
+  left=$(docker ps -a --filter "label=com.docker.compose.project=$project" --filter status=created \
+    --filter label=com.docker.compose.oneoff=True --format '{{.ID}} {{.RunningFor}}') || return 0
+  for one in $(echo "$left" | grep -v second | cut -d ' ' -f 1); do
+    docker rm -v "$one" >/dev/null 2>&1 || true
+  done
 }
 
 # Waits for a swap that is still under way. If Ctrl+C ends Docker's command, what that started in

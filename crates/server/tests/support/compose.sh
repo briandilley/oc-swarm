@@ -34,6 +34,12 @@ case $1 in
       rm) exec rm "$images/$3" ;;
     esac ;;
   tag) exec cp "$images/$2" "$images/$3" ;;
+  # Only for the test of these. It writes how old they seem.
+  ps)
+    [ -f "$STAND_IN/leftovers" ] || exit 0
+    "$docker" "$@" | sed "s/ .*/ $(cat "$STAND_IN/leftovers")/"
+    exit ;;
+  rm) exec "$docker" "$@" ;;
 esac
 shift
 while :; do case $1 in -p | -f) shift 2 ;; *) break ;; esac; done

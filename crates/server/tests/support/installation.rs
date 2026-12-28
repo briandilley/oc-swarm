@@ -23,7 +23,7 @@ const CURRENT: &str = "oc-swarm-server:local";
 
 pub struct Installation {
     pub folder: TempDir,
-    container: String,
+    container: Container,
     pub url: String,
     port: u16,
 }
@@ -64,7 +64,8 @@ impl Installation {
             "postgres:17-alpine",
         ])
         .await;
-        let address = docker(&["port", &container, "5432/tcp"]).await;
+        let container = Container(container);
+        let address = docker(&["port", &container.0, "5432/tcp"]).await;
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
         let port = port.unwrap().port();
         let installation = Self {
@@ -81,7 +82,7 @@ impl Installation {
             &format!(
                 "docker={}\ncontainer={}\ndatabase={}\n",
                 real.display(),
-                installation.container,
+                installation.container.0,
                 address.lines().next().unwrap()
             ),
         );
@@ -99,7 +100,7 @@ impl Installation {
         installation.write("stand-in/next", server);
         let ready = [
             "exec",
-            &installation.container,
+            &installation.container.0,
             "pg_isready",
             "-h",
             "127.0.0.1",
@@ -178,7 +179,9 @@ impl Installation {
     }
 
     async fn finish(&self, mut command: Command, settings: &[(&str, &str)]) -> Ended {
-        let _ = fs::remove_file(self.path("stand-in/calls"));
+        for left in ["stand-in/calls", "stand-in/called"] {
+            let _ = fs::remove_file(self.path(left));
+        }
         // Files, because the server that a script starts keeps running with its output.
         let (output, printed) = (self.path("output"), self.path("printed"));
         let status = command
@@ -209,13 +212,13 @@ impl Installation {
 
     /// Asks one of the databases.
     pub async fn sql(&self, database: &str, sql: &str) -> String {
-        let psql = ["exec", &self.container, "psql", "-qAtX", "-U", "swarm"];
+        let psql = ["exec", &self.container.0, "psql", "-qAtX", "-U", "swarm"];
         docker(&[psql.as_slice(), &["-d", database, "-c", sql]].concat()).await
     }
 
     /// What a backup's database says, for people.
     pub async fn plain(&self, dump: &Path) -> Vec<u8> {
-        let restore = ["exec", "-i", &self.container, "pg_restore", "-f", "-"];
+        let restore = ["exec", "-i", &self.container.0, "pg_restore", "-f", "-"];
         let mut restore = Command::new("docker")
             .args(restore)
             .stdin(fs::File::open(dump).unwrap())
@@ -261,6 +264,7 @@ impl Installation {
              case \"$*\" in *'{from}'*) [ -f \"$calls\" ] || echo 0 > \"$calls\" ;; esac\n\
              if [ -f \"$calls\" ]; then\n\
                n=$(($(cat \"$calls\") + 1)); echo $n > \"$calls\"\n\
+               echo \"$n $*\" >> \"$STAND_IN/called\"\n\
                if [ $n = {call} ]; then\n{script}\nfi\n\
              fi"
         ));
@@ -285,7 +289,7 @@ impl Installation {
 
     /// The next version, which also runs this script when it changes the database at `$url`.
     pub fn next_version(&self, script: &str) {
-        let psql = format!("docker exec {} psql -qAtX -U swarm", self.container);
+        let psql = format!("docker exec {} psql -qAtX -U swarm", self.container.0);
         let settings = self.path("stand-in/settings");
         let program = format!(
             "#!/bin/sh\nset -eu\n. {}\nif [ \"${{1-}}\" = migrate ]; then\n\
@@ -342,14 +346,25 @@ impl Drop for Installation {
         if std::thread::panicking() {
             let log = fs::read_to_string(self.path("stand-in/log")).unwrap_or_default();
             eprintln!("The server's log:\n{log}");
+            let called = fs::read_to_string(self.path("stand-in/called")).unwrap_or_default();
+            eprintln!("Docker was called for:\n{called}");
         }
         if let Ok(process) = fs::read_to_string(self.path("stand-in/process")) {
             let _ = std::process::Command::new("kill")
                 .arg(process.trim())
                 .status();
         }
+    }
+}
+
+/// Removed at the end, however the test ends.
+pub struct Container(pub String);
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        // With the volume that PostgreSQL's image makes, which would stay otherwise.
         let _ = std::process::Command::new("docker")
-            .args(["rm", "-f", &self.container])
+            .args(["rm", "-fv", &self.0])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();

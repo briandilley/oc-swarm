@@ -8,7 +8,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use support::{
     browser::{Browser, add, done},
-    installation::Installation,
+    home::docker,
+    installation::{Container, Installation},
     worker::add_host,
 };
 use tokio::time::sleep;
@@ -828,6 +829,50 @@ async fn ctrl_c_on_an_empty_computer_leaves_all_of_the_backup_or_nothing() {
     assert!(again.text.contains("couldn't be written"), "{}", again.text);
     let alex = new.sign_in("alex").await;
     assert_eq!(new.names_of_hosts(&alex).await, ["Later", "Tower"]);
+}
+
+#[tokio::test]
+async fn containers_that_ctrl_c_left_behind_are_removed() {
+    let (home, _) = Installation::with_alex().await;
+    let project = format!("swarm-test-{}", std::process::id());
+    let made = async |project: &str, once: &str| {
+        let project = format!("com.docker.compose.project={project}");
+        let once = format!("com.docker.compose.oneoff={once}");
+        let container = [
+            "create",
+            "--label",
+            &project,
+            "--label",
+            &once,
+            "postgres:17-alpine",
+        ];
+        Container(docker(&container).await)
+    };
+    let left = made(&project, "True").await;
+    let server = made(&project, "False").await;
+    let elsewhere = made(&format!("{project}-too"), "True").await;
+    let volume = ["inspect", "-f", "{{(index .Mounts 0).Name}}", &left.0];
+    let volume = format!("name={}", docker(&volume).await);
+    let exists = async |container: &Container| {
+        let id = format!("id={}", container.0);
+        !docker(&["ps", "-aq", "--filter", &id]).await.is_empty()
+    };
+    let volumes = async || docker(&["volume", "ls", "-q", "--filter", &volume]).await;
+    let settings = [("SWARM_PROJECT", project.as_str())];
+
+    // Another script may be about to start this one.
+    home.write("stand-in/leftovers", "59 seconds ago");
+    let backup = home.run_with("backup", &["backups"], &settings).await;
+    assert!(backup.worked, "{}", backup.text);
+    assert!(exists(&left).await && !volumes().await.is_empty());
+
+    sleep(Duration::from_millis(1100)).await;
+    home.write("stand-in/leftovers", "About a minute ago");
+    let backup = home.run_with("backup", &["backups"], &settings).await;
+    assert!(backup.worked, "{}", backup.text);
+    assert!(!exists(&left).await);
+    assert_eq!(volumes().await, "");
+    assert!(exists(&server).await && exists(&elsewhere).await);
 }
 
 #[tokio::test]
