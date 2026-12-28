@@ -658,11 +658,20 @@ async fn a_title_that_comes_after_its_turn_isnt_use() {
     let session = place.start_in(&sandbox, "say: One", json!({})).await;
     let entries = turn(&place, &session, 0).await;
     assert!(of(&entries, "title").is_empty(), "{entries:?}");
-    place.an_hour_passes().await;
-    assert_eq!(place.uses(&sandbox).await, (false, false));
+    // Not an hour, because its daemon ends a quarter of an hour after the turn.
+    for (table, at) in [("sandboxes", "used_at"), ("sessions", "active_at")] {
+        let change = format!("UPDATE {table} SET {at} = {at} - interval '10 minutes'");
+        place.home.database.run(&change).await;
+    }
+    let lately = format!(
+        "SELECT (in_use OR last_used_at > now() - interval '5 minutes')::text
+         FROM sandbox_uses WHERE id = '{}'",
+        id(&sandbox)
+    );
+    assert_eq!(place.home.database.text(&lately).await, "false");
     place.asked.hold(false);
     until(&place, &session, 0, |all| !of(all, "title").is_empty()).await;
-    assert_eq!(place.uses(&sandbox).await, (false, false));
+    assert_eq!(place.home.database.text(&lately).await, "false");
 }
 
 /// The server hears little of them, but they may work for longer than a day.
