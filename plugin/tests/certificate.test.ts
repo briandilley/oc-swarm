@@ -56,3 +56,20 @@ test("OpenCode checks the fingerprint even if checks are turned off for everythi
   const output = execFileSync(opencode, [join(import.meta.dirname, "impostor.ts"), folder], { env, encoding: "utf8" })
   assert.deepEqual(JSON.parse(output), { first: "ours", then: "Impostor", requests: ["ours /first", "other /plain"] })
 })
+
+// macOS only has 127.0.0.1, unless someone adds the others.
+test("a proxy never gets a request for this computer", { skip: process.platform === "darwin" }, () => {
+  const opencode = join(import.meta.dirname, "../node_modules/.bin/opencode")
+  const env = { ...process.env, BUN_BE_BUN: "1" }
+  const output = execFileSync(opencode, [join(import.meta.dirname, "proxied.ts")], { env, encoding: "utf8", timeout: 30_000 })
+  assert.deepEqual(JSON.parse(output), {
+    text: "first\nlast\n",
+    nothing: 204,
+    strange: "failed",
+    first: "first\n",
+    rest: "failed",
+    secure: "failed",
+    server: ["POST /api Bearer secret {}", "GET /nothing Bearer secret ", "GET /strange Bearer secret ", "GET /endless Bearer secret "],
+    proxy: ["CONNECT swarm.example:443"],
+  })
+})

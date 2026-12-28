@@ -6,6 +6,8 @@ import { createHash, X509Certificate } from "node:crypto"
 import { connect as connectPlain, isIP, type Socket } from "node:net"
 import { connect, type TLSSocket } from "node:tls"
 
+import { direct } from "./direct.ts"
+
 /** A server, and what to recognize it by if nobody else vouches for it. */
 export type Server = { server: string; fingerprint?: string | undefined }
 
@@ -118,10 +120,14 @@ const fingerprintOf = (certificate: Uint8Array) => {
   return createHash("sha256").update(key).digest("hex")
 }
 
+/** Whether a proxy could get a request for this computer. OpenCode only keeps `localhost`,
+ * `127.0.0.1` and `[::1]` from them, but all of 127.0.0.0/8 is this computer. */
+const couldGoAstray = (server: string) => /^http:\/\/127\.(?!0\.0\.1(:|$))/.test(server)
+
 /** Like `fetch`, but only from a server with this fingerprint if it has one. */
 export async function fetchFrom({ server, fingerprint }: Server, path: string, init: RequestInit): Promise<Response> {
   const address = server + path
-  if (!fingerprint) return fetch(address, init)
+  if (!fingerprint) return (couldGoAstray(server) ? direct : fetch)(address, init)
   if (!canCheck()) throw new CannotCheck()
   const key = `${server} ${fingerprint}`
   for (let again = false; ; again = true) {
