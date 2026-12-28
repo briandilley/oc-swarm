@@ -206,17 +206,23 @@ pub async fn prompt(
 #[serde(rename_all = "camelCase")]
 pub struct Arrived {
     session_id: Uuid,
+    /// The ID that the prompt has in the conversation. Unknown for one from before 0054.
+    entry_id: Option<String>,
 }
 
-/// Tells a device whether a prompt arrived, after it lost the connection while sending it.
+/// Tells a device whether a prompt arrived, after it lost the connection while sending it, and
+/// where it is in the conversation.
 pub async fn arrived(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(prompt): Ids<Uuid>,
 ) -> Result<Json<Arrived>, Problem> {
-    let session = sessions.with_prompt(&by, Some(prompt)).await?;
-    let session_id = session.ok_or(Problem::NOT_FOUND)?;
-    Ok(Json(Arrived { session_id }))
+    let arrived = sessions.arrived(&by, prompt).await?;
+    let (session_id, entry_id) = arrived.ok_or(Problem::NOT_FOUND)?;
+    Ok(Json(Arrived {
+        session_id,
+        entry_id,
+    }))
 }
 
 fn checked(text: String) -> Result<String, Problem> {

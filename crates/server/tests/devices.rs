@@ -728,7 +728,7 @@ async fn a_prompt_that_is_sent_again_counts_once() {
     assert_eq!(listed.as_array().unwrap().len(), 1);
     let session = started.0["id"].clone();
     let told = done(laptop.get(&arrived(&first)).await).await;
-    assert_eq!(told, json!({ "sessionId": session }));
+    assert_eq!(told["sessionId"], session);
 
     let path = format!("/sessions/{}", session.as_str().unwrap());
     let prompts = format!("{path}/prompts");
@@ -767,6 +767,18 @@ async fn a_prompt_that_is_sent_again_counts_once() {
         .collect();
     texts.sort_unstable();
     assert_eq!(texts, ["And there", "Look around"]);
+    // Each device recognizes its own ones by their entries.
+    for (prompt, text) in [(&first, "Look around"), (&second, "And there")] {
+        let told = done(laptop.get(&arrived(prompt)).await).await;
+        let entry = entries.iter().find(|one| one["id"] == told["entryId"]);
+        assert_eq!(entry.expect("no such entry")["text"], text);
+    }
+    // Those from before 0054 have none.
+    home.database
+        .run("UPDATE prompt_ids SET entry_id = NULL")
+        .await;
+    let told = done(laptop.get(&arrived(&first)).await).await;
+    assert_eq!(told, json!({ "sessionId": session, "entryId": null }));
 
     // Nobody else learns about them, or can take their place.
     let theirs_too = other.get(&arrived(&first)).await.status();

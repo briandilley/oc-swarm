@@ -227,6 +227,22 @@ impl Sessions {
         .await
     }
 
+    /// The session of a prompt that arrived, and its entry there.
+    pub async fn arrived(
+        &self,
+        of: &SignedIn,
+        prompt: Uuid,
+    ) -> sqlx::Result<Option<(Uuid, Option<String>)>> {
+        sqlx::query_as(
+            "SELECT s.id, entry_id FROM prompt_ids p JOIN sessions s ON s.id = session_id
+             WHERE p.id = $1 AND owner_id = $2",
+        )
+        .bind(prompt)
+        .bind(of.user_id)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
     /// Creates a session. Returns its ID, also if its first prompt arrived before.
     pub async fn create(
         &self,
@@ -994,12 +1010,15 @@ async fn add_prompt(
     session: Uuid,
     new: &NewPrompt,
 ) -> sqlx::Result<Added> {
+    let message = message_id(OffsetDateTime::now_utc(), Uuid::new_v4());
     if let Some(id) = new.id {
         let added = sqlx::query(
-            "INSERT INTO prompt_ids (id, session_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            "INSERT INTO prompt_ids (id, session_id, entry_id) VALUES ($1, $2, $3)
+             ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(session)
+        .bind(&message)
         .execute(&mut *change)
         .await?;
         if added.rows_affected() == 0 {
@@ -1010,7 +1029,6 @@ async fn add_prompt(
         .bind(session)
         .execute(&mut *change)
         .await?;
-    let message = message_id(OffsetDateTime::now_utc(), Uuid::new_v4());
     sqlx::query("INSERT INTO session_prompts (id, session_id, text) VALUES ($1, $2, $3)")
         .bind(&message)
         .bind(session)
