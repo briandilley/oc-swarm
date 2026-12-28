@@ -31,6 +31,7 @@ use crate::{
     name::Name,
     password::Password,
     sharing::Sharing,
+    sign_in_provider::SignInProvider,
     terminals::Terminals,
     token::Token,
 };
@@ -68,12 +69,21 @@ struct Status {
     fingerprint: Option<String>,
     /// The only address where passkeys work, if there is one.
     passkeys_at: Option<String>,
+    /// Where people can sign in instead of here, if an administrator connected one.
+    sign_in_provider: Option<Offered>,
     /// Whether only administrators can sign in, because the server was restored.
     closed: bool,
     /// When that backup was made. Only administrators need to know.
     #[serde(with = "time::serde::rfc3339::option")]
     backup_made_at: Option<OffsetDateTime>,
     user: Option<User>,
+}
+
+#[derive(Serialize)]
+struct Offered {
+    name: String,
+    /// The only address of this server where that works.
+    at: String,
 }
 
 #[derive(Serialize)]
@@ -88,6 +98,7 @@ async fn status(
     State(identity): State<Identity>,
     State(address): State<Address>,
     State(database): State<Database>,
+    State(provider): State<SignInProvider>,
     signed_in: Result<SignedIn, Problem>,
 ) -> Result<Json<Status>, Problem> {
     let closed_for = backup::closed_for(&database.pool).await?;
@@ -98,6 +109,10 @@ async fn status(
         set_up: identity.is_set_up().await?,
         fingerprint: address.fingerprint,
         passkeys_at: identity.passkeys.map(|passkeys| passkeys.address),
+        sign_in_provider: provider.offered().await?.map(|name| Offered {
+            name,
+            at: provider.at(),
+        }),
         user: signed_in.ok().map(|signed_in| User {
             username: signed_in.username,
             administrator: signed_in.administrator,
@@ -324,7 +339,7 @@ async fn sign_in_with_passkey(
     Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT))
 }
 
-fn user_agent(headers: &HeaderMap) -> String {
+pub fn user_agent(headers: &HeaderMap) -> String {
     let text = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())

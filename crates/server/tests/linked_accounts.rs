@@ -44,7 +44,9 @@ async fn home() -> Home {
 /// Where the server sends someone.
 async fn start(by: &Browser) -> String {
     let sent = done(by.post(START, Value::Null).await).await;
-    sent["address"].as_str().unwrap().to_owned()
+    let address = sent["address"].as_str().unwrap();
+    assert!(Provider::asks_again(address));
+    address.to_owned()
 }
 
 async fn agree(by: &Browser) -> reqwest::Response {
@@ -256,7 +258,7 @@ async fn an_answer_counts_once_and_only_where_someone_asked() {
 
     // Another person, another browser of the same one, and a page that makes up an answer.
     let phone = Browser::new(&home.server, "Riley's phone");
-    assert_eq!(phone.open(&back).await, EXPIRED);
+    assert_eq!(phone.open(&back).await, "/sign-in?problem=expired");
     done(phone.sign_in("riley", PASSWORD).await).await;
     start(&sam).await;
     provider.asked();

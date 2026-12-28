@@ -2,7 +2,13 @@
 //! network, and it names further addresses itself. So this decides which ones the server connects
 //! to at all.
 
-use std::{error::Error, io, net::SocketAddr, time::Duration};
+use std::{
+    error::Error,
+    io,
+    net::SocketAddr,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use reqwest::{
@@ -15,8 +21,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::PgPool;
 use swarm_protocol::address::{is_this_computer, may_have_model_server};
-use tokio::{net::lookup_host, sync::Semaphore, time::timeout};
+use tokio::{
+    net::lookup_host,
+    sync::{self, Semaphore, SemaphorePermit},
+    time::timeout,
+};
 use url::{Url, form_urlencoded};
+use uuid::Uuid;
 
 use super::{certificates::Certificates, id_token::SIGNATURES};
 use crate::{model_server::database_addresses, vault::Secret};
@@ -25,6 +36,14 @@ const LONGEST_ADDRESS: usize = 500;
 /// For one request, from looking up the name to the end of the answer.
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MOST_AT_ONCE: usize = 4;
+/// How long a stranger can keep a place, for everything that they cause. A provider that works
+/// needs much less, and others wait for it.
+const STRANGERS_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long someone waits for a place. Longer than that, so they get one after others had theirs.
+const PATIENCE: Duration = Duration::from_secs(8);
+/// How long strangers get what the provider said about itself, and how long that it didn't.
+const KEEP: Duration = Duration::from_secs(5 * 60);
+const KEEP_PROBLEM: Duration = Duration::from_secs(10);
 const LONGEST_ANSWER: usize = 256 * 1024;
 /// Where a provider describes itself, below its address.
 const DESCRIPTION: &str = "/.well-known/openid-configuration";
@@ -74,7 +93,26 @@ type Told<T> = Result<T, String>;
 
 pub struct Requests {
     pool: PgPool,
-    places: Semaphore,
+    /// Strangers have places of their own, so that people who are signed in never wait for them.
+    signed_in: Semaphore,
+    strangers: Semaphore,
+    /// One stranger asks, and the others wait for the same answer.
+    asking: sync::Mutex<()>,
+    described: Mutex<Option<Described>>,
+}
+
+/// Who causes a request.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Asker {
+    SignedIn,
+    /// Anyone who reaches the server.
+    Stranger,
+}
+
+struct Described {
+    provider: Uuid,
+    until: Instant,
+    places: Told<Places>,
 }
 
 /// What a provider says about itself, as far as it matters.
@@ -92,7 +130,7 @@ struct Description {
 }
 
 /// Where a provider answers what.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Places {
     /// Its address, exactly as it says it.
     pub issuer: String,
@@ -129,8 +167,19 @@ impl Requests {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
-            places: Semaphore::new(MOST_AT_ONCE),
+            signed_in: Semaphore::new(MOST_AT_ONCE),
+            strangers: Semaphore::new(MOST_AT_ONCE),
+            asking: sync::Mutex::default(),
+            described: Mutex::default(),
         }
+    }
+
+    async fn place(&self, asker: Asker) -> Option<SemaphorePermit<'_>> {
+        let places = match asker {
+            Asker::SignedIn => &self.signed_in,
+            Asker::Stranger => &self.strangers,
+        };
+        timeout(PATIENCE, places.acquire()).await.ok()?.ok()
     }
 
     /// Finds out whether people could sign in through the provider at this address, as far as
@@ -140,11 +189,12 @@ impl Requests {
         address: &Url,
         certificates: &Certificates,
     ) -> anyhow::Result<Told<Places>> {
-        let places = match self.describe(address, certificates).await? {
+        let asker = Asker::SignedIn;
+        let places = match self.describe(asker, address, certificates).await? {
             Ok(places) => places,
             Err(problem) => return Ok(Err(problem)),
         };
-        let Ok(_place) = self.places.try_acquire() else {
+        let Some(_place) = self.place(asker).await else {
             return Ok(Err(BUSY.into()));
         };
         let tls = certificates.trust()?;
@@ -156,20 +206,65 @@ impl Requests {
         Ok(keys.map(|_| places))
     }
 
-    /// Asks the provider only for where it answers what.
-    pub async fn describe(
+    /// Where the provider answers what, for strangers. They can press the button as often as they
+    /// want, so this asks only now and then.
+    pub async fn described(
         &self,
+        provider: Uuid,
         address: &Url,
         certificates: &Certificates,
     ) -> anyhow::Result<Told<Places>> {
-        let Ok(_place) = self.places.try_acquire() else {
+        if let Some(places) = self.kept(provider) {
+            return Ok(places);
+        }
+        let _turn = self.asking.lock().await;
+        if let Some(places) = self.kept(provider) {
+            return Ok(places);
+        }
+        let asker = Asker::Stranger;
+        let places = self.describe(asker, address, certificates).await?;
+        let keep = if places.is_ok() { KEEP } else { KEEP_PROBLEM };
+        *self.keeping() = Some(Described {
+            provider,
+            until: Instant::now() + keep,
+            places: places.clone(),
+        });
+        Ok(places)
+    }
+
+    fn kept(&self, provider: Uuid) -> Option<Told<Places>> {
+        let kept = self.keeping();
+        let kept = kept.as_ref()?;
+        (kept.provider == provider && kept.until > Instant::now()).then(|| kept.places.clone())
+    }
+
+    fn keeping(&self) -> std::sync::MutexGuard<'_, Option<Described>> {
+        self.described
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the next stranger ask again, because an administrator changed something.
+    pub fn forget(&self) {
+        *self.keeping() = None;
+    }
+
+    /// Asks the provider only for where it answers what.
+    pub async fn describe(
+        &self,
+        asker: Asker,
+        address: &Url,
+        certificates: &Certificates,
+    ) -> anyhow::Result<Told<Places>> {
+        let Some(_place) = self.place(asker).await else {
             return Ok(Err(BUSY.into()));
         };
         let tls = certificates.trust()?;
         let mut place = address.clone();
         let path = address.path().trim_end_matches('/');
         place.set_path(&format!("{path}{DESCRIPTION}"));
-        let description: Told<Description> = self.get(&place, &tls).await?;
+        let asked = self.get(&place, &tls);
+        let description: Told<Description> = in_time(asker, &place, asked).await?;
         Ok(description.and_then(|description| description.check(address)))
     }
 
@@ -177,17 +272,27 @@ impl Requests {
     /// has right now, so that a key which it changed or took back never matters.
     pub async fn id_token(
         &self,
+        asker: Asker,
         places: &Places,
         certificates: &Certificates,
         client: &Client<'_>,
         form: &[(&str, &str)],
     ) -> anyhow::Result<Told<(String, Vec<Value>)>> {
-        let Ok(_place) = self.places.try_acquire() else {
+        let Some(_place) = self.place(asker).await else {
             return Ok(Err(BUSY.into()));
         };
         let tls = certificates.trust()?;
-        let request = exchange(places, client, form)?;
-        let (status, body) = match self.ask(request, &tls).await? {
+        let asked = self.exchange(places, &tls, exchange(places, client, form)?);
+        in_time(asker, &places.token, asked).await
+    }
+
+    async fn exchange(
+        &self,
+        places: &Places,
+        tls: &ClientConfig,
+        request: Request,
+    ) -> anyhow::Result<Told<(String, Vec<Value>)>> {
+        let (status, body) = match self.ask(request, tls).await? {
             Ok(answer) => answer,
             Err(problem) => return Ok(Err(problem)),
         };
@@ -208,7 +313,7 @@ impl Requests {
             Ok(signed) => signed,
             Err(problem) => return Ok(Err(problem)),
         };
-        let keys = self.keys(places, &tls).await?;
+        let keys = self.keys(places, tls).await?;
         Ok(keys.map(|keys| (signed, keys)))
     }
 
@@ -288,6 +393,21 @@ impl Requests {
             .timeout(TIMEOUT)
             .build()?;
         Ok(Ok(client))
+    }
+}
+
+/// Gives up earlier on what a stranger causes.
+async fn in_time<T>(
+    asker: Asker,
+    url: &Url,
+    asked: impl Future<Output = anyhow::Result<Told<T>>>,
+) -> anyhow::Result<Told<T>> {
+    match asker {
+        Asker::SignedIn => asked.await,
+        Asker::Stranger => {
+            let asked = timeout(STRANGERS_TIMEOUT, asked).await;
+            asked.unwrap_or_else(|_| Ok(Err(unreachable(url))))
+        }
     }
 }
 

@@ -80,6 +80,14 @@ pub struct SignInSummary {
 pub enum Client<'a> {
     /// With what it says about itself.
     Browser(&'a str),
+    /// The same, for someone who came through the sign-in provider.
+    Through {
+        user_agent: &'a str,
+        provider: Uuid,
+        name: &'a str,
+        /// When they proved to the provider who they are. Missing if it doesn't say.
+        proved_at: Option<OffsetDateTime>,
+    },
     /// With its name.
     Device(&'a str),
 }
@@ -711,18 +719,41 @@ pub async fn start_sign_in(
         .await?;
     let token = Token::new();
     let (action, user_agent, device) = match client {
-        Client::Browser(user_agent) => (Action::SignedIn, user_agent, None),
+        Client::Browser(user_agent) | Client::Through { user_agent, .. } => {
+            (Action::SignedIn, user_agent, None)
+        }
         Client::Device(name) => (Action::DeviceSignedIn, "", Some(name)),
     };
+    // The provider may have known them for days, and then they didn't prove anything now.
+    let (provider, confirmed_at, detail) = match client {
+        Client::Through {
+            provider,
+            name,
+            proved_at,
+            ..
+        } => {
+            let long_ago = OffsetDateTime::UNIX_EPOCH;
+            let proved_at = proved_at.unwrap_or(long_ago);
+            (Some(provider), Some(proved_at), format!("Through {name}"))
+        }
+        _ => (None, None, String::new()),
+    };
     sqlx::query(
-        "INSERT INTO sign_ins (token_hash, user_id, user_agent, device) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO sign_ins (token_hash, user_id, user_agent, device, provider_id, confirmed_at)
+         VALUES ($1, $2, $3, $4, $5, least($6, now()))",
     )
     .bind(token.hash())
     .bind(user_id)
     .bind(user_agent)
     .bind(device)
+    .bind(provider)
+    .bind(confirmed_at)
     .execute(&mut *change)
     .await?;
-    Entry::new(action).by(username).record(&mut *change).await?;
+    Entry::new(action)
+        .by(username)
+        .detail(&detail)
+        .record(&mut *change)
+        .await?;
     Ok(token)
 }

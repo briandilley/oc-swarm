@@ -1,21 +1,21 @@
-//! Sends people to the sign-in provider, finds out which account they came back with, and links
-//! that to them.
+//! Sends people to the sign-in provider and finds out which account they came back with. Then they
+//! are signed in, have proved again who they are, or can link that account.
 
-use sqlx::types::Json;
+use sqlx::{PgConnection, types::Json};
 use url::Url;
 use uuid::Uuid;
 
 use super::{
     Certificates, SignInProvider,
-    id_token::{self, Account, Expected},
-    requests::{Client, Places},
+    id_token::{self, Account, Expected, Proved},
+    requests::{Asker, Client, Places},
     secret_of,
 };
 use crate::{
     audit::{Action, Entry},
     backup,
     identity::{
-        SignedIn,
+        self, SignedIn, start_sign_in,
         ways::{Change, RECENT_MINUTES, finish_removing},
     },
     token::Token,
@@ -27,10 +27,16 @@ pub const ANSWER_WITHIN_MINUTES: u32 = 10;
 /// How long someone may think about whether an account is theirs.
 const AGREE_WITHIN_MINUTES: u32 = 5;
 const VERIFIER: &str = "sign-in provider's question";
+const SIGN_IN: &str = "sign-in";
+/// Anyone who reaches the server can ask, so this keeps them from filling the database.
+const MOST_WAITING: i64 = 1000;
 
 /// What an answer is for. It counts for nothing else.
 #[derive(Clone, Copy)]
 pub enum Purpose {
+    SignIn,
+    /// Proving again who someone is, in this sign-in.
+    Confirm(Uuid),
     /// Linking an account, in this sign-in.
     Link(Uuid),
 }
@@ -38,6 +44,8 @@ pub enum Purpose {
 impl Purpose {
     fn text(self) -> String {
         match self {
+            Self::SignIn => SIGN_IN.into(),
+            Self::Confirm(sign_in) => format!("confirm {sign_in}"),
             Self::Link(sign_in) => format!("link {sign_in}"),
         }
     }
@@ -70,6 +78,27 @@ pub enum Trouble {
     /// Its answer isn't right.
     Wrong,
     Closed,
+    /// Nobody here linked this account.
+    Unknown,
+    /// It isn't the account that this person linked.
+    Another,
+    /// The provider didn't ask them again, or doesn't say when it did.
+    NotAgain,
+}
+
+/// How someone came back.
+pub enum Came {
+    /// They are signed in now, with this.
+    In(Token),
+    Confirmed,
+    /// With an account that they can link now.
+    WithAccount,
+}
+
+pub struct Back {
+    /// They wanted to sign in. Otherwise, they changed how they do that.
+    pub to_sign_in: bool,
+    pub outcome: Result<Came, Trouble>,
 }
 
 /// How someone's attempt to link an account ended.
@@ -112,7 +141,15 @@ struct Connection {
     certificates: Vec<Vec<u8>>,
 }
 
-type Kept = (Uuid, Vec<u8>, Vec<u8>, Json<Places>);
+/// A question that someone came back with.
+#[derive(sqlx::FromRow)]
+struct Asked {
+    purpose: String,
+    provider_id: Uuid,
+    nonce_hash: Vec<u8>,
+    verifier: Vec<u8>,
+    places: Json<Places>,
+}
 
 impl SignInProvider {
     pub async fn own_account(&self, by: &SignedIn) -> sqlx::Result<Option<OwnAccount>> {
@@ -142,6 +179,11 @@ impl SignInProvider {
         Ok(Change::Done(asked))
     }
 
+    /// Sends a stranger to the provider. Returns nothing if there is none that works.
+    pub async fn start_signing_in(&self) -> anyhow::Result<Option<Result<Question, Trouble>>> {
+        self.ask(Purpose::SignIn).await
+    }
+
     /// Returns nothing if there is no provider that works.
     async fn ask(&self, purpose: Purpose) -> anyhow::Result<Option<Result<Question, Trouble>>> {
         let Some((provider, _)) = self.connection().await? else {
@@ -149,7 +191,19 @@ impl SignInProvider {
         };
         let certificates = Certificates::saved(provider.certificates);
         let address = Url::parse(&provider.issuer)?;
-        let places = self.requests.describe(&address, &certificates).await?;
+        let places = match purpose {
+            Purpose::SignIn => {
+                let described = self
+                    .requests
+                    .described(provider.id, &address, &certificates);
+                described.await?
+            }
+            Purpose::Confirm(_) | Purpose::Link(_) => {
+                let asker = Asker::SignedIn;
+                let described = self.requests.describe(asker, &address, &certificates);
+                described.await?
+            }
+        };
         let places = places.and_then(|places| {
             // Not even a slash more, because it signs exactly this.
             let same = places.issuer == provider.issuer;
@@ -159,7 +213,7 @@ impl SignInProvider {
         let places = match places {
             Ok(places) => places,
             Err(problem) => {
-                self.remember(provider.id, &problem).await?;
+                self.remember(provider.id, &problem, true).await?;
                 return Ok(Some(Err(Trouble::Silent)));
             }
         };
@@ -174,14 +228,27 @@ impl SignInProvider {
             .append_pair("state", state.reveal())
             .append_pair("nonce", nonce.reveal())
             .append_pair("code_challenge", &verifier.challenge())
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("prompt", "login")
-            .append_pair("max_age", "0");
-        // One at a time for each purpose, so nobody can fill the database.
-        sqlx::query("DELETE FROM provider_questions WHERE expires_at <= now() OR purpose = $1")
-            .bind(purpose.text())
-            .execute(&self.pool)
-            .await?;
+            .append_pair("code_challenge_method", "S256");
+        // To sign in, it's enough that the provider still knows them. That's what it is for.
+        if !matches!(purpose, Purpose::SignIn) {
+            address
+                .query_pairs_mut()
+                .append_pair("prompt", "login")
+                .append_pair("max_age", "0");
+        }
+        // Everyone who is signed in has one for each purpose. Making room for strangers instead of
+        // refusing them means that a flood can't keep people out for long.
+        sqlx::query(
+            "DELETE FROM provider_questions WHERE expires_at <= now()
+                 OR (purpose = $1 AND purpose <> $2)
+                 OR token_hash IN (SELECT token_hash FROM provider_questions WHERE purpose = $2
+                     ORDER BY created_at DESC OFFSET $3)",
+        )
+        .bind(purpose.text())
+        .bind(SIGN_IN)
+        .bind(MOST_WAITING - 1)
+        .execute(&self.pool)
+        .await?;
         let verifier = Secret::new(verifier.reveal());
         sqlx::query(
             "INSERT INTO provider_questions
@@ -202,19 +269,191 @@ impl SignInProvider {
         Ok(Some(Ok(Question { token, address })))
     }
 
-    /// Finds out which account someone came back with to link it, and keeps that until they agree.
+    /// Finds out who came back, and does what they had left for.
     pub async fn returned(
+        &self,
+        by: Option<&SignedIn>,
+        token: &Token,
+        answer: &Returned,
+        user_agent: &str,
+    ) -> anyhow::Result<Back> {
+        let Some((purpose, question)) = self.take(by, token, &answer.state).await? else {
+            return Ok(Back {
+                to_sign_in: by.is_none(),
+                outcome: Err(Trouble::Expired),
+            });
+        };
+        let outcome = match (purpose, by) {
+            (Purpose::Confirm(_), Some(by)) => self.confirm(by, question, answer).await?,
+            (Purpose::Link(_), Some(by)) => self.find(by, token, question, answer).await?,
+            _ => self.sign_in(question, answer, user_agent).await?,
+        };
+        Ok(Back {
+            to_sign_in: matches!(purpose, Purpose::SignIn),
+            outcome,
+        })
+    }
+
+    /// Uses up the question at once, also if the answer turns out to be wrong. One with another
+    /// state isn't from the provider, and must not use up the question of someone who is still
+    /// there.
+    async fn take(
+        &self,
+        by: Option<&SignedIn>,
+        token: &Token,
+        state: &str,
+    ) -> sqlx::Result<Option<(Purpose, Asked)>> {
+        let theirs = by.map(|by| [Purpose::Confirm(by.id), Purpose::Link(by.id)]);
+        let mut purposes = vec![Purpose::SignIn];
+        purposes.extend(theirs.into_iter().flatten());
+        let texts: Vec<String> = purposes.iter().map(|purpose| purpose.text()).collect();
+        let asked: Option<Asked> = sqlx::query_as(
+            "DELETE FROM provider_questions
+             WHERE token_hash = $1 AND state_hash = $2 AND purpose = ANY($3) AND expires_at > now()
+             RETURNING purpose, provider_id, nonce_hash, verifier, places",
+        )
+        .bind(token.hash())
+        .bind(Token::received(state).hash())
+        .bind(texts)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(asked.and_then(|asked| {
+            let purpose = purposes.into_iter().find(|one| one.text() == asked.purpose);
+            Some((purpose?, asked))
+        }))
+    }
+
+    /// Signs in whoever linked the account that came back. An unknown one never makes a person.
+    async fn sign_in(
+        &self,
+        question: Asked,
+        answer: &Returned,
+        user_agent: &str,
+    ) -> anyhow::Result<Result<Came, Trouble>> {
+        let failed = Entry::new(Action::SignInFailed);
+        let found = self.account(Asker::Stranger, question, answer).await?;
+        let (provider, account) = match found {
+            Ok(found) => found,
+            Err(trouble) => {
+                if let Trouble::Wrong = trouble {
+                    let entry = failed.detail("Wrong answer from the sign-in provider");
+                    entry.record_occasionally(&self.pool).await?;
+                }
+                return Ok(Err(trouble));
+            }
+        };
+        let mut change = self.pool.begin().await?;
+        let person: Option<(Uuid, String, bool)> = sqlx::query_as(
+            "SELECT u.id, username, administrator FROM users u JOIN linked_accounts ON user_id = u.id
+             WHERE provider_id = $1 AND subject = $2 FOR UPDATE OF u",
+        )
+        .bind(provider)
+        .bind(&account.subject)
+        .fetch_optional(&mut *change)
+        .await?;
+        // Their account may have been unlinked until we got hold of them.
+        let name = match &person {
+            Some((id, ..)) => still_linked(&mut change, provider, &account, *id).await?,
+            None => None,
+        };
+        let (Some((id, username, administrator)), Some(name)) = (person, name) else {
+            drop(change);
+            let entry = failed.detail("Unknown account at the sign-in provider");
+            entry.record_occasionally(&self.pool).await?;
+            return Ok(Err(Trouble::Unknown));
+        };
+        if !administrator && backup::closed_for(&mut *change).await?.is_some() {
+            return Ok(Err(Trouble::Closed));
+        }
+        let client = identity::Client::Through {
+            user_agent,
+            provider,
+            name: &name,
+            proved_at: account.proved.at(),
+        };
+        let token = start_sign_in(&mut change, id, &username, client).await?;
+        change.commit().await?;
+        Ok(Ok(Came::In(token)))
+    }
+
+    /// Sends someone to the provider to prove again who they are. Returns nothing if they have no
+    /// account there, or no provider works.
+    pub async fn start_confirming(
+        &self,
+        by: &SignedIn,
+    ) -> anyhow::Result<Option<Result<Question, Trouble>>> {
+        let linked = sqlx::query("SELECT 1 FROM linked_accounts WHERE user_id = $1")
+            .bind(by.user_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        match linked {
+            Some(_) => self.ask(Purpose::Confirm(by.id)).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Counts from when they proved it there, which only the provider knows. Coming back alone
+    /// proves nothing, because it may not have asked them anything. If it never says when, it
+    /// still counts for someone who has nothing else, because they could never confirm otherwise.
+    async fn confirm(
+        &self,
+        by: &SignedIn,
+        question: Asked,
+        answer: &Returned,
+    ) -> anyhow::Result<Result<Came, Trouble>> {
+        let found = self.account(Asker::SignedIn, question, answer).await?;
+        let (provider, account) = match found {
+            Ok(found) => found,
+            Err(trouble) => return Ok(Err(trouble)),
+        };
+        let mut change = self.pool.begin().await?;
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+            .bind(by.user_id)
+            .execute(&mut *change)
+            .await?;
+        let name = still_linked(&mut change, provider, &account, by.user_id).await?;
+        let Some(name) = name else {
+            return Ok(Err(Trouble::Another));
+        };
+        let confirmed = sqlx::query(
+            "UPDATE sign_ins SET confirmed_at = greatest(confirmed_at, least($2, now()))
+             WHERE id = $1 AND ($2 > now() - $3 * interval '1 minute'
+                 OR $4 AND NOT EXISTS (SELECT 1 FROM able_without_provider WHERE id = $5))",
+        )
+        .bind(by.id)
+        .bind(account.proved.at())
+        .bind(f64::from(RECENT_MINUTES))
+        .bind(account.proved == Proved::Unsaid)
+        .bind(by.user_id)
+        .execute(&mut *change)
+        .await?;
+        if confirmed.rows_affected() == 0 {
+            return Ok(Err(Trouble::NotAgain));
+        }
+        Entry::new(Action::Confirmed)
+            .by(&by.username)
+            .detail(&format!("Through {name}"))
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Ok(Came::Confirmed))
+    }
+
+    /// Finds out which account someone came back with to link it, and keeps that until they agree.
+    async fn find(
         &self,
         by: &SignedIn,
         token: &Token,
+        question: Asked,
         answer: &Returned,
-    ) -> anyhow::Result<Result<(), Trouble>> {
+    ) -> anyhow::Result<Result<Came, Trouble>> {
         // Comes before anything uses the code.
         if backup::closed_for(&self.pool).await?.is_some() {
             return Ok(Err(Trouble::Closed));
         }
         let purpose = Purpose::Link(by.id);
-        let (provider, account) = match self.account(purpose, token, answer).await? {
+        let found = self.account(Asker::SignedIn, question, answer).await?;
+        let (provider, account) = match found {
             Ok(found) => found,
             Err(trouble) => return Ok(Err(trouble)),
         };
@@ -238,34 +477,21 @@ impl SignInProvider {
         .execute(&self.pool)
         .await?;
         Ok(if kept.rows_affected() == 1 {
-            Ok(())
+            Ok(Came::WithAccount)
         } else {
             Err(Trouble::Expired)
         })
     }
 
-    /// Uses up the question, and asks the provider who this is.
+    /// Asks the provider who came back.
     async fn account(
         &self,
-        purpose: Purpose,
-        token: &Token,
+        asker: Asker,
+        question: Asked,
         answer: &Returned,
     ) -> anyhow::Result<Result<(Uuid, Account), Trouble>> {
-        // At once, also if the answer turns out to be wrong. One with another state isn't from the
-        // provider, and must not use up the question of someone who is still there.
-        let kept: Option<Kept> = sqlx::query_as(
-            "DELETE FROM provider_questions
-             WHERE token_hash = $1 AND state_hash = $2 AND purpose = $3 AND expires_at > now()
-             RETURNING provider_id, nonce_hash, verifier, places",
-        )
-        .bind(token.hash())
-        .bind(Token::received(&answer.state).hash())
-        .bind(purpose.text())
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((id, nonce_hash, verifier, Json(places))) = kept else {
-            return Ok(Err(Trouble::Expired));
-        };
+        let id = question.provider_id;
+        let Json(places) = question.places;
         let Some((provider, secret)) = self.connection().await? else {
             return Ok(Err(Trouble::Expired));
         };
@@ -273,6 +499,8 @@ impl SignInProvider {
         if provider.id != id {
             return Ok(Err(Trouble::Expired));
         }
+        // Until the provider signed something, a stranger could have made all of it up.
+        let sure = asker == Asker::SignedIn;
         // Otherwise it could be the answer of another provider.
         let from_it = match &answer.iss {
             Some(iss) => *iss == places.issuer,
@@ -280,19 +508,19 @@ impl SignInProvider {
         };
         if !from_it {
             let problem = "An answer came back that wasn't from the provider.";
-            return self.wrong(id, problem, Trouble::Wrong).await;
+            return self.wrong(id, problem, sure, Trouble::Wrong).await;
         }
         if let Some(error) = &answer.error {
             if error == "access_denied" {
                 return Ok(Err(Trouble::Canceled));
             }
-            return self.wrong(id, &refusal(error), Trouble::Silent).await;
+            return self.wrong(id, &refusal(error), sure, Trouble::Silent).await;
         }
         let Some(code) = &answer.code else {
             let problem = "The provider sent someone back without a code.";
-            return self.wrong(id, problem, Trouble::Wrong).await;
+            return self.wrong(id, problem, sure, Trouble::Wrong).await;
         };
-        let verifier = self.vault.decrypt(&verifier, VERIFIER)?;
+        let verifier = self.vault.decrypt(&question.verifier, VERIFIER)?;
         let certificates = Certificates::saved(provider.certificates);
         let client = Client {
             id: &provider.client_id,
@@ -306,19 +534,19 @@ impl SignInProvider {
         ];
         let asked = self
             .requests
-            .id_token(&places, &certificates, &client, &form);
+            .id_token(asker, &places, &certificates, &client, &form);
         let (signed, keys) = match asked.await? {
             Ok(answer) => answer,
-            Err(problem) => return self.wrong(id, &problem, Trouble::Silent).await,
+            Err(problem) => return self.wrong(id, &problem, sure, Trouble::Silent).await,
         };
         let expected = Expected {
             issuer: &places.issuer,
             client_id: &provider.client_id,
-            nonce_hash: &nonce_hash,
+            nonce_hash: &question.nonce_hash,
         };
         match id_token::check(&signed, &keys, &expected) {
             Ok(account) => Ok(Ok((id, account))),
-            Err(problem) => self.wrong(id, problem.text(), Trouble::Wrong).await,
+            Err(problem) => self.wrong(id, problem.text(), true, Trouble::Wrong).await,
         }
     }
 
@@ -326,9 +554,10 @@ impl SignInProvider {
         &self,
         provider: Uuid,
         problem: &str,
+        sure: bool,
         trouble: Trouble,
     ) -> anyhow::Result<Result<T, Trouble>> {
-        self.remember(provider, problem).await?;
+        self.remember(provider, problem, sure).await?;
         Ok(Err(trouble))
     }
 
@@ -349,13 +578,16 @@ impl SignInProvider {
         Ok(Some((saved, secret)))
     }
 
-    /// Only in our words, because the provider's could be anyone's.
-    async fn remember(&self, provider: Uuid, problem: &str) -> sqlx::Result<()> {
+    /// Only in our words, because the provider's could be anyone's. If a stranger could have made
+    /// it up, it doesn't push out a newer one that administrators may still need.
+    async fn remember(&self, provider: Uuid, problem: &str, sure: bool) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE sign_in_provider SET last_problem = $2, last_problem_at = now() WHERE id = $1",
+            "UPDATE sign_in_provider SET last_problem = $2, last_problem_at = now() WHERE id = $1
+                 AND ($3 OR last_problem_at IS NULL OR last_problem_at < now() - interval '1 hour')",
         )
         .bind(provider)
         .bind(problem)
+        .bind(sure)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -457,6 +689,32 @@ impl SignInProvider {
         self.identity.check_sign_ins();
         Ok(removed.map(|()| ended))
     }
+}
+
+/// Whether the account still belongs to this person, whose row the change holds. Keeps it that way
+/// until the change ends, and returns the provider's name.
+async fn still_linked(
+    change: &mut PgConnection,
+    provider: Uuid,
+    account: &Account,
+    person: Uuid,
+) -> sqlx::Result<Option<String>> {
+    let name = sqlx::query_scalar(
+        "SELECT name FROM sign_in_provider WHERE id = $1 AND client_secret IS NOT NULL FOR SHARE",
+    )
+    .bind(provider)
+    .fetch_optional(&mut *change)
+    .await?;
+    let linked = sqlx::query(
+        "SELECT 1 FROM linked_accounts
+         WHERE provider_id = $1 AND subject = $2 AND user_id = $3 FOR SHARE",
+    )
+    .bind(provider)
+    .bind(&account.subject)
+    .bind(person)
+    .fetch_optional(change)
+    .await?;
+    Ok(name.filter(|_| linked.is_some()))
 }
 
 /// Why the provider sent someone back without a code. Whatever else it says is left out, because

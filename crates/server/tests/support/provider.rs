@@ -50,6 +50,8 @@ pub enum Does {
     Moves,
     /// Never answers.
     Nothing,
+    /// Answers everything except codes.
+    HoldsCodes,
     /// Never ends its answer.
     TooMuch,
     /// It is something else, such as a printer.
@@ -158,6 +160,20 @@ impl Provider {
         *self.shared.claims.lock().unwrap() = claims;
     }
 
+    /// Whether the swarm wants people to sign in there again, even if it still knows them.
+    pub fn asks_again(address: &str) -> bool {
+        let address = Url::parse(address).unwrap();
+        let sent: HashMap<_, _> = address.query_pairs().collect();
+        match (sent.get("prompt"), sent.get("max_age")) {
+            (None, None) => false,
+            (Some(prompt), Some(age)) => {
+                assert_eq!((&**prompt, &**age), ("login", "0"));
+                true
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// Someone follows the swarm's address and signs in with this account. Returns where that
     /// leads them.
     pub fn sign_in(&self, address: &str, subject: &str) -> String {
@@ -167,7 +183,6 @@ impl Provider {
         assert_eq!(sent["response_type"], "code");
         assert_eq!(sent["client_id"], CLIENT_ID);
         assert_eq!(sent["code_challenge_method"], "S256");
-        assert_eq!((&*sent["prompt"], &*sent["max_age"]), ("login", "0"));
         let to = Url::parse(&sent["redirect_uri"]).unwrap();
         let mut codes = self.shared.codes.lock().unwrap();
         let code = format!("code-{}", codes.len());
@@ -277,7 +292,7 @@ fn exchange(shared: &Shared, headers: &HeaderMap, body: &str) -> Response {
     let mut claims = json!({
         "iss": shared.description.lock().unwrap()["issuer"], "aud": CLIENT_ID,
         "sub": kept["subject"], "nonce": kept["nonce"], "iat": now, "exp": now + 300,
-        "preferred_username": kept["subject"],
+        "auth_time": now, "preferred_username": kept["subject"],
     });
     for (name, value) in shared.claims.lock().unwrap().as_object().unwrap() {
         claims[name] = value.clone();
@@ -340,6 +355,8 @@ async fn answer(
             return (StatusCode::FOUND, to).into_response();
         }
         Does::Nothing => std::future::pending().await,
+        Does::HoldsCodes if method == Method::POST => std::future::pending().await,
+        Does::HoldsCodes => {}
         Does::TooMuch => {
             let spaces = stream::repeat_with(|| Ok::<_, std::io::Error>(" ".repeat(16 * 1024)));
             return (json, Body::from_stream(spaces)).into_response();

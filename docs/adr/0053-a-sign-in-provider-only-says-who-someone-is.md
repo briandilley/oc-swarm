@@ -38,7 +38,8 @@ address that the server connects to:
   the swarm's database.
 - The server looks a name up once, checks every address that it gets, and connects only to those. It
   follows no redirect and uses no proxy.
-- A request has 10 seconds, an answer 256 KB, and four go at once.
+- A request has 10 seconds and an answer 256 KB. Four go at once for people who are signed in, and four
+  others for strangers.
 
 So an administrator can find out whether something answers with HTTPS in the server's network. What it
 answers is never shown. That is as much as with a model server
@@ -110,6 +111,44 @@ name.
 
 An account belongs to one person, and a person has one. Unlinking ends their other browsers that came
 through the provider, and is refused if it is their only way in.
+
+## Signing in and confirming
+
+The button on the sign-in page works like linking, with the same checks. The account that comes back has
+to be one that someone linked. An unknown one makes no person, whatever name or email address it has.
+Only the audit log gets an entry. The page names the provider without asking it, so passwords and
+passkeys work the same while it is away.
+
+**Coming back proves nothing about now.** The provider may have known Riley for days, and that is what
+people want from it. So whoever finds an open browser could sign out and in again, and then add a
+passkey of their own. The server therefore takes the time at which the provider last asked Riley
+(`auth_time`) as the last confirmation. Without a time, or with one in the future, nothing counts as
+recent. Riley can still work, but confirms before changing how they sign in.
+
+To confirm, the server asks the provider for a new sign-in. The linked account has to come back, with a
+time in the last 10 minutes. An older time means that the provider didn't ask, so it never counts.
+
+Some providers never say the time, although they have to. Then only the new sign-in that the server
+asked for (`prompt=login`) is left, and nobody can tell whether the provider obeyed. That's enough for
+people who have no password or passkey, because otherwise they could never change anything without a
+new sign-in link. Everyone else confirms with what they have here.
+
+### Strangers
+
+Everyone who reaches the server can press the button and make up answers.
+
+- They have their own places for requests to the provider. However many wait there, people who are
+  signed in confirm and link as usual.
+- Everything that one of them causes there ends after 5 seconds, so nobody can hold a place for long.
+  Someone who waits for a place does so for 8 seconds, which is long enough for the ones before.
+- **Someone who sends a lot can still slow down this way in, or keep it busy.** Passwords, passkeys and
+  everyone who is signed in go on as usual. Wrong answers aren't counted. Guessing is hopeless anyway,
+  because a code is random, ends soon, and only works with our client secret and the browser's own
+  proof. A limit for all strangers together would only make it cheaper to keep people out.
+- The provider is asked for its description at most every five minutes, and ten seconds after it failed.
+- The newest 1000 questions are kept.
+- What a stranger could have made up doesn't replace a problem from the last hour on the provider's
+  page. What the provider signed always does.
 
 ## What counts as signed
 

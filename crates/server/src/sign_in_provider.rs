@@ -106,6 +106,21 @@ impl SignInProvider {
         }
     }
 
+    /// The only address of the server where people can leave for the provider. The cookie that they
+    /// come back with belongs to it.
+    pub fn at(&self) -> String {
+        let at = self.returns_to.strip_suffix("/sign-in/provider");
+        at.unwrap_or_default().to_owned()
+    }
+
+    /// Its name, if people can sign in through it. Never asks the provider, because everyone who
+    /// opens a page here waits for this.
+    pub async fn offered(&self) -> sqlx::Result<Option<String>> {
+        sqlx::query_scalar("SELECT name FROM sign_in_provider WHERE client_secret IS NOT NULL")
+            .fetch_optional(&self.pool)
+            .await
+    }
+
     pub async fn get(&self) -> sqlx::Result<Option<Connected>> {
         let mut connection = self.pool.acquire().await?;
         let row: Option<Row> = sqlx::query_as(ROW).fetch_optional(&mut *connection).await?;
@@ -163,6 +178,7 @@ impl SignInProvider {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.requests.forget();
         Ok(Saved::Done)
     }
 
@@ -239,6 +255,7 @@ impl SignInProvider {
                 .await?;
         }
         change.commit().await?;
+        self.requests.forget();
         Ok(Saved::Done)
     }
 

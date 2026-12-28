@@ -46,6 +46,41 @@ pub struct Account {
     pub subject: String,
     /// What the provider calls it. Someone chose that, so it proves nothing.
     pub name: Option<String>,
+    pub proved: Proved,
+}
+
+/// When they last proved to the provider who they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Proved {
+    At(OffsetDateTime),
+    /// The provider doesn't say.
+    Unsaid,
+    /// It says something that can't be right.
+    Wrong,
+}
+
+impl Proved {
+    pub fn at(self) -> Option<OffsetDateTime> {
+        match self {
+            Self::At(time) => Some(time),
+            Self::Unsaid | Self::Wrong => None,
+        }
+    }
+
+    /// Only takes a time in seconds until now. One in the future, such as in milliseconds, would
+    /// always look recent.
+    fn read(time: &Value, now: OffsetDateTime) -> Self {
+        if time.is_null() {
+            return Self::Unsaid;
+        }
+        let time = time
+            .as_f64()
+            .and_then(|time| OffsetDateTime::from_unix_timestamp(time as i64).ok());
+        match time {
+            Some(time) if time <= now + LEEWAY => Self::At(time),
+            _ => Self::Wrong,
+        }
+    }
 }
 
 /// Why an ID token doesn't count.
@@ -107,6 +142,9 @@ struct Claims {
     preferred_username: Value,
     #[serde(default)]
     name: Value,
+    /// Not every provider says this.
+    #[serde(default)]
+    auth_time: Value,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +202,7 @@ pub fn check(token: &str, keys: &[Value], expected: &Expected<'_>) -> Result<Acc
     Ok(Account {
         subject,
         name: shown(&claims.preferred_username).or_else(|| shown(&claims.name)),
+        proved: Proved::read(&claims.auth_time, now),
     })
 }
 
@@ -215,6 +254,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_a_time_in_seconds_until_now_is_a_proof() {
+        let now = OffsetDateTime::now_utc();
+        let seconds = now.unix_timestamp();
+        for (time, counts) in [
+            (json!(seconds), true),
+            (json!(seconds - 3600), true),
+            (json!(seconds as f64 + 0.5), true),
+            (json!(seconds + 60), true),
+            (json!(seconds + 180), false),
+            (json!(seconds * 1000), false),
+            (json!(1e300), false),
+            (json!(seconds.to_string()), false),
+            (Value::Null, false),
+        ] {
+            let proved = Proved::read(&time, now);
+            assert_eq!(proved.at().is_some(), counts, "{time}");
+            assert_eq!(proved == Proved::Unsaid, time.is_null(), "{time}");
+        }
+    }
 
     #[test]
     fn names_of_accounts_can_not_change_the_text_around_them() {

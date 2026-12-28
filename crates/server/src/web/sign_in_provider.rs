@@ -1,12 +1,12 @@
-//! Where administrators connect a service that people can sign in through, and where people link
-//! their accounts there.
+//! Where administrators connect a service that people can sign in through, where people come
+//! back from it, and where they link their accounts there.
 
 use std::collections::HashSet;
 
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::Redirect,
     routing::{get, post},
 };
@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::{
     App, Cookies, Problem,
+    account::user_agent,
     passkeys::EXPIRED,
     request::{Administrator, Body, Sent},
 };
@@ -25,7 +26,7 @@ use crate::{
     name::Name,
     sign_in_provider::{
         Certificates, Connected, Removed, Settings, SignInProvider,
-        accounts::{Found, Linked, Question, Returned, Trouble},
+        accounts::{Back, Came, Found, Linked, Question, Returned, Trouble},
         parse_address,
     },
     terminals::Terminals,
@@ -41,6 +42,8 @@ pub fn router() -> Router<App> {
             "/sign-in-provider",
             get(show).post(connect).patch(change).delete(remove),
         )
+        .route("/sign-in/provider/start", post(start_signing_in))
+        .route("/confirm/provider/start", post(start_confirming))
         .route("/linked-account/start", post(start_linking))
         .route("/linked-account", get(found).post(link).delete(unlink))
 }
@@ -177,7 +180,30 @@ async fn start_linking(
     State(cookies): State<Cookies>,
     by: SignedIn,
 ) -> Result<(CookieJar, Json<SignInAt>), Problem> {
-    let asked = provider.start_linking(&by).await?.or_problem()?;
+    send(cookies, provider.start_linking(&by).await?.or_problem()?)
+}
+
+async fn start_signing_in(
+    State(provider): State<SignInProvider>,
+    State(cookies): State<Cookies>,
+) -> Result<(CookieJar, Json<SignInAt>), Problem> {
+    let asked = provider.start_signing_in().await?;
+    send(cookies, asked.ok_or(Problem::NOT_FOUND)?)
+}
+
+async fn start_confirming(
+    State(provider): State<SignInProvider>,
+    State(cookies): State<Cookies>,
+    by: SignedIn,
+) -> Result<(CookieJar, Json<SignInAt>), Problem> {
+    let asked = provider.start_confirming(&by).await?;
+    send(cookies, asked.ok_or(Problem::NOT_FOUND)?)
+}
+
+fn send(
+    cookies: Cookies,
+    asked: Result<Question, Trouble>,
+) -> Result<(CookieJar, Json<SignInAt>), Problem> {
     let Question { token, address } = asked.map_err(|_| SILENT)?;
     let address = address.into();
     Ok((cookies.sent(&token), Json(SignInAt { address })))
@@ -187,31 +213,58 @@ async fn start_linking(
 /// when they ask someone for help.
 async fn returned(
     State(provider): State<SignInProvider>,
+    State(cookies): State<Cookies>,
     by: Result<SignedIn, Problem>,
     sent: Result<Sent, Problem>,
+    headers: HeaderMap,
     answer: Result<Query<Returned>, QueryRejection>,
-) -> Redirect {
-    let (Ok(by), Ok(Sent(token)), Ok(Query(answer))) = (by, sent, answer) else {
-        return back("problem=expired");
+) -> (CookieJar, Redirect) {
+    let by = by.ok();
+    let expired = Back {
+        to_sign_in: by.is_none(),
+        outcome: Err(Trouble::Expired),
     };
-    back(match provider.returned(&by, &token, &answer).await {
-        Ok(Ok(())) => "account=found",
-        Ok(Err(Trouble::Expired)) => "problem=expired",
-        Ok(Err(Trouble::Canceled)) => "problem=canceled",
-        Ok(Err(Trouble::Silent)) => "problem=silent",
-        Ok(Err(Trouble::Wrong)) => "problem=wrong",
-        Ok(Err(Trouble::Closed)) => "problem=closed",
+    let returned = match (sent, answer) {
+        (Ok(Sent(token)), Ok(Query(answer))) => {
+            let user_agent = user_agent(&headers);
+            let returned = provider.returned(by.as_ref(), &token, &answer, &user_agent);
+            returned.await
+        }
+        _ => Ok(expired),
+    };
+    let (to_sign_in, what) = match returned {
+        Ok(Back {
+            to_sign_in,
+            outcome,
+        }) => {
+            let what = match outcome {
+                Ok(Came::In(token)) => return (cookies.signed_in(&token), Redirect::to("/")),
+                Ok(Came::Confirmed) => "account=confirmed",
+                Ok(Came::WithAccount) => "account=found",
+                Err(Trouble::Expired) => "problem=expired",
+                Err(Trouble::Canceled) => "problem=canceled",
+                Err(Trouble::Silent) => "problem=silent",
+                Err(Trouble::Wrong) => "problem=wrong",
+                Err(Trouble::Closed) => "problem=closed",
+                Err(Trouble::Unknown) => "problem=unknown",
+                Err(Trouble::Another) => "problem=another",
+                Err(Trouble::NotAgain) => "problem=not-again",
+            };
+            (to_sign_in, what)
+        }
         Err(error) => {
             let error = format!("{error:#}");
             tracing::error!(error, "can't take someone back from the sign-in provider");
-            "problem=unclear"
+            (by.is_none(), "problem=unclear")
         }
-    })
-}
-
-/// The page explains it.
-fn back(what: &str) -> Redirect {
-    Redirect::to(&format!("/ways-to-sign-in?{what}"))
+    };
+    // The page explains it.
+    let page = if to_sign_in {
+        "/sign-in"
+    } else {
+        "/ways-to-sign-in"
+    };
+    (CookieJar::new(), Redirect::to(&format!("{page}?{what}")))
 }
 
 async fn found(
