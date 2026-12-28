@@ -1006,10 +1006,12 @@ test("the answer to a prompt that wakes a sandbox up says so, and what ended the
   await session.ends(/^Agent: \[shell/)
   await fallsAsleep(await session.remote())
   // What local agents hear.
-  assert.match(
-    stateOf(await alex("GET", `/sessions/${await session.remote()}`)),
-    /^It is done\. Its sandbox is asleep, and the next prompt wakes it up\. These ended when it fell asleep: .*sleep/,
-  )
+  const asleep = await alex("GET", `/sessions/${await session.remote()}`)
+  for (const stopping of [true, false])
+    assert.match(
+      stateOf({ ...asleep, stopping }),
+      /^It is done\. Its sandbox is asleep, and the next prompt wakes it up\. These ended when it fell asleep: .*sleep/,
+    )
   const says = "Your sandbox was asleep. It wakes up now, and your prompt starts by itself."
   await session.send("Good morning")
   await session.ends(new RegExp(`^Agent: ${says} These ended when it fell asleep: .*sleep.* \\| Good morning$`))

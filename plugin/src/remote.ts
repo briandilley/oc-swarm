@@ -201,7 +201,8 @@ export function stateOf(session: Session): string {
   const { state, stopping, stoppedBecause, endedBecause, problem, offline } = session
   if (endedBecause) return `It can't continue. ${endedBecause}`
   if (offline) return "Its machine is offline."
-  if (stopping) return "It is stopping."
+  // A sandbox that falls asleep stops its agents too, and that takes a moment.
+  if (stopping && !sleeps(session)) return "It is stopping."
   if (problem) return `It can't work right now. ${problem}`
   if (state === "asking") return "It waits for the person to answer a question. Only the person can do that."
   if (state === "notCloned") return "Its repository couldn't be cloned."
