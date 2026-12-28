@@ -38,6 +38,8 @@ export class Swarm {
   refusesPictures = false
   /** How many of the next requests the AI service can't answer. */
   failures = 0
+  /** What it says then. It can't work at all with a status from 400 to 499. */
+  failure = { status: 503, message: "Too busy right now" }
   /** What it calls every new session. */
   title = "Checking the kernel"
   /** The host has only half of Claude Code until this is over. */
@@ -247,8 +249,8 @@ export class Swarm {
   }
 
   /** An AI service that does what the prompt says. Each line is a command, one with & for the
-   * background, something for another agent to do, a shared tool with its input, or a reply. Commands have ⏎ where they
-   * go on in another line, and ‖ between those that start at the same time. */
+   * background, something for another agent to do, a shared tool with its input, or a reply. Commands and replies have ⏎ where
+   * they go on in another line, and ‖ between those that start at the same time. */
   private async startService() {
     this.service = createWebServer(async (request, response) => {
       if (request.url === "/claude") {
@@ -267,8 +269,9 @@ export class Swarm {
       }
       if (tools && this.failures > 0) {
         this.failures -= 1
-        response.writeHead(503, { "content-type": "application/json" })
-        return void response.end(JSON.stringify({ error: { message: "Too busy right now" } }))
+        const { status, message } = this.failure
+        response.writeHead(status, { "content-type": "application/json" })
+        return void response.end(JSON.stringify({ error: { message } }))
       }
       type Message = { role: string; content: unknown }
       // Pictures that a tool returned come right after its result, as if the person had sent them.
@@ -288,7 +291,7 @@ export class Swarm {
         response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }], usage })}\n\n`)
       }
       response.writeHead(200, { "content-type": "text/event-stream" })
-      const shared = /^(shared_\w+): (.*)$/.exec(line)
+      const shared = /^(shared_\w+|write): (.*)$/.exec(line)
       if (tools && (shared || /^[$&@] /.test(line))) {
         const rest = line.slice(2)
         const [name, input] = shared
@@ -305,7 +308,7 @@ export class Swarm {
         }
         send({}, "tool_calls")
       } else {
-        const [start, rest] = line.split(" ... ")
+        const [start, rest] = line.replaceAll("⏎", "\n").split(" ... ")
         send({ content: start })
         if (rest) {
           await new Promise<void>((finish) => (this.finishReply = finish))

@@ -62,6 +62,8 @@ export class Computer {
       SHELL: "/bin/sh",
       TERM: "xterm-256color",
       OPENCODE_DISABLE_FREE_MODELS: "1",
+      // Otherwise OpenCode writes no links to this terminal, and no test could find one that shouldn't be there.
+      FORCE_HYPERLINK: "1",
       ...more,
     }
   }

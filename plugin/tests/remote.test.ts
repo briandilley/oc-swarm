@@ -2581,6 +2581,109 @@ test("nothing that a remote agent writes can control the terminal of a normal se
   await terminal.close()
 })
 
+/** Where everything leads that a terminal has shown as a link. */
+const linksIn = ({ raw }: { raw: string }) => [
+  ...new Set([...raw.matchAll(/\x1b\]8;[^;]*;([^\x07\x1b]+)/g)].map(([, to]) => to!)),
+]
+
+test("links of a remote agent only lead to web pages, and never look like another one", async () => {
+  const reply = [
+    "Look at [one](file:///one), <file:///two>, ![three](file:///three.png), [four], ftp://five.test and me@six.test.",
+    "Also [https://good.test](https://evil.test/seven) and [a page](https://page.test/), but `[code](file:///code)` is code.",
+    "",
+    "[four]: file:///four",
+  ]
+  const lines = [
+    "$ echo '[out](file:///out) <file:///bare> ftp://out.test'",
+    `write: ${JSON.stringify({ path: "[name](file:name).md", filePath: "[name](file:name).md", content: "[in](file:///in) ftp://in.test" })}`,
+    reply.join("⏎"),
+  ]
+  // From elsewhere, so that its title and prompt come from the server too.
+  const remote = await startOf(alex, lines.join("\n"))
+  await becomes(remote, "asking")
+  const session = await onMachine({ metadata: { swarm: { remote, machine } }, title: "[t](file:///t) ftp://t.test" })
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  assert.equal((await api("POST", `/rpc/oc-swarm/follow${inFolder()}`, { input: { session: session.id } })).status, 200)
+  await terminal.shows("[t](file:///t)")
+  await terminal.shows("Allow once")
+  await terminal.capture("native-links-question")
+  await allow(session)
+  await session.ends(/is code\./)
+  await terminal.shows("is code.")
+  await terminal.capture("native-links")
+  await terminal.shows("[one](file:///one), <file:///two>, ![three](file:///three.png), [four], ftp://five.test and me@six.test.")
+  await terminal.shows("[https://good.test](https://evil.test/seven) and a page, but [code](file:///code) is code.")
+  await terminal.shows("[four]: file:///four")
+
+  // OpenCode opens links itself, also in a terminal that knows none.
+  const click = async (text: string) => {
+    // The last one, because the prompt has the same words.
+    const lines = terminal.text().split("\n")
+    const y = lines.findLastIndex((line) => line.includes(text))
+    const at = { x: lines[y]?.indexOf(text) ?? -1, y }
+    assert.ok(at.x >= 0, terminal.text())
+    await terminal.mouse("press", at)
+    await terminal.mouse("release", at)
+  }
+  await laptop.opened()
+  await click("one](")
+  await sleep(1_000)
+  assert.deepEqual(await laptop.opened(), [])
+  await click("a page")
+  assert.deepEqual(await laptop.opens(), ["https://page.test/"])
+
+  // OpenCode shows what the agent did only after a click.
+  await click("1 command, 1 edit")
+  await sleep(1_000)
+  await terminal.capture("native-links-tools")
+  // Below that line, because the prompt has the same words: what the command wrote, the name of the file, and what is in it.
+  await terminal.shows(
+    /− 1 command, 1 edit .*' \[out\]\(file:\/\/\/out\) <file:\/\/\/bare> ftp:\/\/out\.test # Wrote \[name\]\(file:name\)\.md 1 \[in\]\(file:\/\/\/in\) ftp:\/\/in\.test/,
+  )
+  const links = linksIn(terminal)
+  assert.deepEqual(links.filter((to) => !/^https?:\/\//.test(to)), [])
+  assert.ok(links.includes("https://page.test/"), links.join("\n"))
+  // Only what this computer draws is different.
+  const kept = swarm.database(`SELECT count(*) FROM session_entries WHERE session_id = '${remote}' AND entry->>'text' LIKE '%[one](file:///one)%'`)
+  assert.notEqual(kept, "0")
+  await terminal.close()
+})
+
+test("what the plugin says with words from elsewhere has no other links either", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  const usual = swarm.failure
+  try {
+    // While it tries again, and as the reason why an answer ended.
+    swarm.failure = { status: 503, message: "Busy, see [one](file:///one) or ftp://one.test" }
+    swarm.failures = 1
+    await session.send("Works again")
+    await session.ends(/Works again$/)
+    await terminal.shows("Trying again. It said: Busy, see [one](file:///one) or ftp://one.test")
+    swarm.failure = { status: 400, message: "Never, see [two](file:///two) or ftp://two.test" }
+    swarm.failures = 1
+    await session.send("Never works")
+    await session.ends(/^Problem: .*Never, see/)
+    await terminal.shows("[two](file:///two) or ftp://two.test")
+  } finally {
+    swarm.failure = usual
+    swarm.failures = 0
+  }
+  await terminal.capture("native-links-problems")
+
+  // The name of a command that ended, and a prompt from the browser.
+  await session.send("& sleep 25 # [three](file:///three) ftp://three.test\nBuilding")
+  await allow(session)
+  await session.ends(/^Agent: .*background-result/)
+  await terminal.shows(/\[three\]\(file:\/\/\/three\) ftp:\/\/three\.test ended, and the agent goes on/)
+  await alex("POST", `/sessions/${await session.remote()}/prompts`, { text: "See [four](file:///four) or ftp://four.test" })
+  await session.ends(/^Agent: See /)
+  await terminal.shows("[four](file:///four) or ftp://four.test")
+  await terminal.capture("native-links-notes")
+  assert.deepEqual(linksIn(terminal).filter((to) => !/^https?:\/\//.test(to)), [])
+  await terminal.close()
+})
+
 test("the terminal says above the prompt what keeps a session from going on, and what helps", async () => {
   const session = await onMachine()
   await session.send("One")

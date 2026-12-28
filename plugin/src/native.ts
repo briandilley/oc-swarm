@@ -48,6 +48,7 @@ import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, up
 import { answer, arrived, entries, entryOf, modelOf, models, Problem, questions, type Session, session as sessionOf, stop } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
+import { onlyWebLinks } from "./web-links.ts"
 
 type Context = Plugin.Context
 type Part = LanguageModelV3StreamPart
@@ -1541,7 +1542,7 @@ function idFrom(text: string) {
 
 function say(emit: Emit, text: string, id = "swarm") {
   emit({ type: "text-start", id })
-  emit({ type: "text-delta", id, delta: text })
+  emit({ type: "text-delta", id, delta: onlyWebLinks(text) })
   emit({ type: "text-end", id })
 }
 
@@ -1551,15 +1552,15 @@ function partOf(item: Item, written: Map<string, number>, open: Set<string>, emi
   if (item.kind === "text" || item.kind === "thinking") {
     const kind = item.kind === "text" ? "text" : "reasoning"
     if (before === Infinity) return
+    const text = onlyWebLinks(item.text, item.writing)
     if (!open.has(item.id)) {
-      if (item.text.length <= (before ?? 0)) return
+      if (text.length <= (before ?? 0)) return
       open.add(item.id)
       emit({ type: `${kind}-start`, id: item.id })
     }
-    if (item.text.length > (before ?? 0))
-      emit({ type: `${kind}-delta`, id: item.id, delta: item.text.slice(before ?? 0) })
+    if (text.length > (before ?? 0)) emit({ type: `${kind}-delta`, id: item.id, delta: text.slice(before ?? 0) })
     if (!item.writing) emit({ type: `${kind}-end`, id: item.id })
-    written.set(item.id, item.writing ? item.text.length : Infinity)
+    written.set(item.id, item.writing ? text.length : Infinity)
   } else if (item.kind === "retry") {
     // It can try many times in one answer, and usually for the same reason.
     const id = item.pictures ? item.id : `retry-${item.problem}`
