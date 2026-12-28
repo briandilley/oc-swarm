@@ -221,6 +221,35 @@ async fn one_approval_starts_agents_on_two_hosts_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn two_people_can_choose_the_same_id_for_a_plan() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let theirs = place.for_alex().await;
+    let laptops = [
+        Laptop::new(&place, riley, "Laptop").await,
+        Laptop::new(&place, alex, "Alex's laptop").await,
+    ];
+    let chosen = Uuid::new_v4();
+    let propose = async |laptop: &Laptop, connection: &str| {
+        let own = json!({ "aiConnectionId": connection });
+        let task = with(place.task("Look", "say: Never"), own);
+        let new = json!({ "id": chosen, "chat": "ses_local", "tasks": [task] });
+        done(laptop.post("/delegations", new).await).await
+    };
+    let of_riley = propose(&laptops[0], &place.connection).await;
+    let of_alex = propose(&laptops[1], &theirs).await;
+    assert_ne!(of_riley["id"], of_alex["id"]);
+    // Sent again, each is still the same plan.
+    assert_eq!(propose(&laptops[0], &place.connection).await, of_riley);
+    assert_eq!(propose(&laptops[1], &theirs).await, of_alex);
+    for (by, own) in [(riley, of_riley), (alex, of_alex)] {
+        let plans = by.json("/delegations").await;
+        assert_eq!(plans.as_array().unwrap().len(), 1);
+        assert_eq!(plans[0]["id"], own["id"]);
+    }
+}
+
+#[tokio::test]
 async fn a_plan_only_has_what_its_owner_may_use() {
     let place = Place::new().await;
     let (alex, riley) = (&place.home.alex, &place.home.riley);

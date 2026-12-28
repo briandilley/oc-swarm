@@ -1,5 +1,5 @@
--- Pages and devices choose IDs for files and prompts, so that sending one again counts once. Those
--- only have to differ for one person.
+-- Pages and devices choose IDs for what they send, so that sending it again counts once. Those only
+-- have to differ for one person.
 
 -- The file's own ID is ours from now on. Older ones keep theirs, which their contents are
 -- encrypted for.
@@ -21,3 +21,16 @@ ALTER TABLE prompt_ids
 ALTER TABLE ai_connections ADD COLUMN chosen_id uuid;
 UPDATE ai_connections SET chosen_id = id WHERE device IS NOT NULL;
 CREATE UNIQUE INDEX ai_connections_chosen ON ai_connections (owner_id, chosen_id);
+
+-- And one for each version of a plan that a local agent proposes. The plan's owner is always the
+-- one who proposed it.
+ALTER TABLE delegation_versions
+    ALTER COLUMN id SET DEFAULT gen_random_uuid(),
+    ADD COLUMN proposed_by uuid REFERENCES users ON DELETE CASCADE,
+    ADD COLUMN chosen_id uuid;
+UPDATE delegation_versions v SET chosen_id = v.id, proposed_by = owner_id
+FROM delegations d WHERE d.id = delegation_id;
+ALTER TABLE delegation_versions
+    ALTER COLUMN proposed_by SET NOT NULL,
+    ALTER COLUMN chosen_id SET NOT NULL;
+CREATE UNIQUE INDEX delegation_versions_chosen ON delegation_versions (proposed_by, chosen_id);

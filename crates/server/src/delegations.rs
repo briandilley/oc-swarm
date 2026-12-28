@@ -391,7 +391,7 @@ impl Delegations {
             }
         }
         if let Some(before) = proposed(&mut *change, by, new.id).await? {
-            return Ok(before);
+            return Ok(Ok(before));
         }
         let (id, version) = match new.delegation {
             Some(id) => {
@@ -435,10 +435,12 @@ impl Delegations {
                 (id, 1)
             }
         };
-        let added = sqlx::query(
-            "INSERT INTO delegation_versions (id, delegation_id, version, device, hours, messages)
-             VALUES ($1, $2, $3, coalesce((SELECT device FROM sign_ins WHERE id = $4), ''), $5, $6)
-             ON CONFLICT (id) DO NOTHING",
+        let added: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO delegation_versions
+                 (chosen_id, delegation_id, version, device, hours, messages, proposed_by)
+             VALUES ($1, $2, $3, coalesce((SELECT device FROM sign_ins WHERE id = $4), ''), $5, $6,
+                 $7)
+             ON CONFLICT (proposed_by, chosen_id) DO NOTHING RETURNING id",
         )
         .bind(new.id)
         .bind(id)
@@ -446,17 +448,18 @@ impl Delegations {
         .bind(by.id)
         .bind(new.hours)
         .bind(new.messages)
-        .execute(&mut *change)
+        .bind(by.user_id)
+        .fetch_optional(&mut *change)
         .await?;
-        if added.rows_affected() == 0 {
+        let Some(added) = added else {
             // It arrived twice at the same time, and the other one is saved by now.
             change.rollback().await?;
             let first = proposed(&self.pool, by, new.id).await?;
-            return Ok(first.unwrap_or(Err(Denied::Missing)));
-        }
+            return Ok(first.ok_or(Denied::Missing));
+        };
         for (position, task) in (0..).zip(&new.tasks) {
             if let Err(denied) = self
-                .add_task(&mut change, by, new.id, position, task)
+                .add_task(&mut change, by, added, position, task)
                 .await?
             {
                 return Ok(Err(denied));
@@ -935,22 +938,17 @@ fn on_behalf_of(user_id: Uuid, username: String) -> SignedIn {
 async fn proposed(
     from: impl PgExecutor<'_>,
     by: &SignedIn,
-    id: Uuid,
-) -> sqlx::Result<Option<Result<Proposed, Denied>>> {
-    let found: Option<(Uuid, i32, Uuid)> = sqlx::query_as(
-        "SELECT d.id, version, owner_id FROM delegation_versions v
-             JOIN delegations d ON d.id = delegation_id WHERE v.id = $1",
+    chosen: Uuid,
+) -> sqlx::Result<Option<Proposed>> {
+    let found: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT delegation_id, version FROM delegation_versions
+         WHERE proposed_by = $1 AND chosen_id = $2",
     )
-    .bind(id)
+    .bind(by.user_id)
+    .bind(chosen)
     .fetch_optional(from)
     .await?;
-    Ok(found.map(|(id, version, owner)| {
-        if owner == by.user_id {
-            Ok(Proposed { id, version })
-        } else {
-            Err(Denied::Missing)
-        }
-    }))
+    Ok(found.map(|(id, version)| Proposed { id, version }))
 }
 
 #[derive(sqlx::FromRow)]

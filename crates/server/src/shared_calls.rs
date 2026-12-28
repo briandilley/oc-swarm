@@ -747,8 +747,9 @@ mod tests {
              INSERT INTO delegations (id, owner_id, chat, approved, hours, messages, approved_at,
                      ends_at)
                  VALUES ('{plan}', '{alex}', '', 1, 4, 30, now(), now() + interval '4 hours');
-             INSERT INTO delegation_versions (id, delegation_id, version, device, hours, messages)
-                 VALUES ('{version}', '{plan}', 1, 'Laptop', 4, 30);
+             INSERT INTO delegation_versions
+                     (id, proposed_by, chosen_id, delegation_id, version, device, hours, messages)
+                 VALUES ('{version}', '{alex}', '{version}', '{plan}', 1, 'Laptop', 4, 30);
              INSERT INTO delegation_tasks (version_id, position, title, brief, machine_name,
                      connection_name, model, state, session_id)
                  VALUES ('{version}', 0, 'Look', 'Look', 'Tower', 'Work', 'test-model', 'started',
