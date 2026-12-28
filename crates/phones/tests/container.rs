@@ -197,6 +197,119 @@ async fn nobody_gets_at_anything_of_someone_else() {
     assert_eq!(phones.titles(alex).await, ["About Alex's secret plan"]);
 }
 
+/// What the keeper has open could lead to everyone, so an OpenCode may get none of it.
+#[tokio::test]
+async fn nothing_of_the_keeper_is_left_open() {
+    let phones = Phones::start_probed(&[]).await;
+    let (alex, riley) = (phones.person("Fix the login"), phones.person("Paint it"));
+    // Riley's starts while the keeper has connections of Alex.
+    let _of_alex = phones.open(alex).await.unwrap();
+    phones.titles(riley).await;
+    let list = "const fs = require('node:fs'); return fs.readdirSync('/proc/self/fd').flatMap((fd) => { \
+        try { return [fs.readlinkSync('/proc/self/fd/' + fd)] } catch { return [] } }).join('\\n')";
+    let open = phones.runs(riley, list).await;
+    let home = phones.open(riley).await.unwrap().machines;
+    let home = home.split("/data").next().unwrap();
+    let known = [
+        home,
+        "/dev/",
+        "/proc/",
+        "/swarm/",
+        "/bin/opencode",
+        "/sys/fs/cgroup",
+        "anon_inode:",
+        "pipe:",
+    ];
+    for one in open.lines().filter(|one| !one.starts_with("socket:")) {
+        assert!(known.iter().any(|known| one.starts_with(known)), "{open}");
+    }
+    // Every connection of a network or to a socket that it has is its own.
+    let own = "const fs = require('node:fs'), own = String(process.getuid()); \
+        const open = fs.readdirSync('/proc/self/fd').flatMap((fd) => { \
+            try { return [fs.readlinkSync('/proc/self/fd/' + fd).match(/^socket:\\[(\\d+)\\]$/)?.[1] ?? ''] } catch { return [] } }); \
+        return fs.readFileSync('/proc/self/net/tcp', 'utf8').split('\\n').slice(1).map((line) => line.trim().split(/\\s+/)) \
+            .filter((line) => open.includes(line[9]) && line[7] !== own).length";
+    assert_eq!(phones.runs(riley, own).await, "0");
+}
+
+/// Once Alex's OpenCode has ended, anyone could listen where it did, and wait for the next password.
+#[tokio::test]
+async fn whoever_takes_the_port_of_someone_else_hears_nothing() {
+    let phones = Phones::start_probed(&[]).await;
+    let (alex, riley) = (phones.person("Fix the login"), phones.person("Paint it"));
+    phones.titles(riley).await;
+    phones.titles(alex).await;
+    let own = "const line = require('node:fs').readFileSync('/proc/self/net/tcp', 'utf8').split('\\n') \
+        .map((line) => line.trim().split(/\\s+/)).find((line) => line[3] === '0A' && line[7] === String(process.getuid())); \
+        const [address, port] = line[1].split(':'); \
+        return address.match(/../g).reverse().map((it) => parseInt(it, 16)).join('.') + ':' + parseInt(port, 16)";
+    let at = phones.runs(alex, own).await;
+    let (host, port) = at.split_once(':').unwrap();
+    let wait = format!(
+        "globalThis.heard = []; const server = require('node:net').createServer((one) => {{ \
+            heard.push('connected'); one.on('data', (data) => heard.push(String(data))) }}); \
+         server.on('error', () => setTimeout(() => server.listen({port}, '{host}'), 2)); \
+         server.on('listening', () => heard.push('listens')); server.listen({port}, '{host}'); return 'done'"
+    );
+    assert_eq!(phones.runs(riley, &wait).await, "done");
+    let end = "setTimeout(() => process.kill(process.pid, 9), 100); return 'done'";
+    assert_eq!(phones.runs(alex, end).await, "done");
+    // From before it ends until after another one has started.
+    let late = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < late {
+        let _ = phones.open(alex).await;
+    }
+    let heard = phones.runs(riley, "return heard.join('\\n')").await;
+    // Otherwise this test shows nothing.
+    assert!(heard.starts_with("listens"), "{heard}");
+    assert!(
+        !heard.contains("Basic") && !heard.contains("HTTP"),
+        "{heard}"
+    );
+    assert_eq!(phones.titles(alex).await, ["About Fix the login"]);
+}
+
+#[tokio::test]
+async fn one_who_takes_all_they_can_takes_nothing_from_others() {
+    let phones = Phones::start_probed(&[]).await;
+    let (alex, riley) = (phones.person("Fix the login"), phones.person("Paint it"));
+    let before = phones.open(alex).await.unwrap().password;
+    phones.titles(riley).await;
+    // Connections to the server that say nothing, and as many programs as Linux lets them have.
+    let take = "const { spawn } = require('node:child_process'), net = require('node:net'); globalThis.all = []; \
+        for (let n = 0; n < 1000; n++) all.push(net.connect(process.env.SWARM_PHONES_SOCKET).on('error', () => {})); \
+        let failed = 0; for (let n = 0; n < 60; n++) spawn('/bin/opencode', ['serve', '--port', '0'], { stdio: 'ignore' }).on('error', () => failed++); \
+        return 'done'";
+    let _ = timeout(Duration::from_secs(20), phones.runs(riley, take)).await;
+    phones.add_session(alex, "second", "Started meanwhile");
+    eventually("Alex's goes on", async || {
+        phones.titles(alex).await.len() == 2
+    })
+    .await;
+    assert_eq!(phones.open(alex).await.unwrap().password, before);
+    let forget = Ask::Forget { person: riley };
+    assert_eq!(phones.ask(&forget).await, Some(Answer::Done));
+    assert_eq!(phones.running().await, [alex]);
+}
+
+#[tokio::test]
+async fn sessions_go_on_after_the_server_restarts() {
+    let mut phones = Phones::start(&[]).await;
+    let alex = phones.person("Fix the login");
+    let before = phones.open(alex).await.unwrap().password;
+    phones.stop_serving();
+    phones.add_session(alex, "second", "Started meanwhile");
+    // It answers from what it has.
+    assert_eq!(phones.titles(alex).await.len(), 1);
+    sleep(Duration::from_secs(5)).await;
+    phones.serve();
+    eventually("the new one comes", async || {
+        phones.titles(alex).await.len() == 2
+    })
+    .await;
+    assert_eq!(phones.open(alex).await.unwrap().password, before);
+}
+
 /// The server hears whose OpenCode asks from the keeper, and never from the request.
 #[tokio::test]
 async fn the_socket_says_who_asks() {

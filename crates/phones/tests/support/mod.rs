@@ -29,7 +29,7 @@ use tokio::{
     net::UnixStream,
     process::Command,
     sync::oneshot,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{Instant, sleep, timeout},
 };
 use uuid::Uuid;
@@ -89,10 +89,7 @@ impl Phones {
 
     async fn start_from(image: &str, settings: &[&str]) -> Self {
         let mut phones = Self::start_alone(image, settings).await;
-        for _ in 0..SERVING {
-            let (socket, people) = (phones.socket(), phones.people.clone());
-            phones.serving.push(tokio::spawn(serve(socket, people)));
-        }
+        phones.serve();
         phones
     }
 
@@ -127,6 +124,21 @@ impl Phones {
         };
         phones.ready().await;
         phones
+    }
+
+    /// Answers the plugins from now on.
+    pub fn serve(&mut self) {
+        for _ in 0..SERVING {
+            let (socket, people) = (self.socket(), self.people.clone());
+            self.serving.push(tokio::spawn(serve(socket, people)));
+        }
+    }
+
+    /// Also ends the connections that there are, like a server that ends.
+    pub fn stop_serving(&mut self) {
+        for one in self.serving.drain(..) {
+            one.abort();
+        }
     }
 
     async fn ready(&self) {
@@ -298,7 +310,10 @@ pub async fn get_with(opened: Opened, password: &str, path: &str) -> (StatusCode
 
 /// Answers one plugin after the other, whoever it belongs to.
 async fn serve(socket: PathBuf, people: People) {
+    // They end with this.
+    let mut answering = JoinSet::new();
     loop {
+        while answering.try_join_next().is_some() {}
         let answered = async {
             let mut stream = UnixStream::connect(&socket).await.ok()?;
             let Answer::Asked { person } = ask(&mut stream, &Ask::Serve).await.ok()? else {
@@ -306,7 +321,7 @@ async fn serve(socket: PathBuf, people: People) {
             };
             let people = people.clone();
             // Another one waits meanwhile.
-            tokio::spawn(async move {
+            answering.spawn(async move {
                 let service = service_fn(|request| answer(request, person, people.clone()));
                 let connection = server::conn::http1::Builder::new();
                 let _ = connection
