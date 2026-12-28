@@ -48,6 +48,14 @@ impl Place {
         self.home.riley.wait_for(session, is).await;
     }
 
+    /// Waits until a session that isn't stopped shows this.
+    async fn says_what_ended(&self, session: &str, ended: &str) {
+        let is = |shown: &Value| shown["endedPrograms"] == ended && shown["state"] == "idle";
+        let shown = self.home.riley.wait_within(RESTART, session, is).await;
+        assert_eq!(shown["stoppedBecause"], Value::Null);
+        assert_eq!(shown["background"], Value::Null);
+    }
+
     async fn daemon_runs(&self) -> bool {
         let daemon = self.daemon().await;
         docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await == "true"
@@ -205,22 +213,30 @@ async fn a_command_that_ends_with_its_sandbox_isnt_use() {
     let folder = [("SWARM_HELPER_DIR", daemon.path().to_str().unwrap())];
     let place = Place::with_both("", &folder, &[("SWARM_TEST_SLEEP_LOOKS", "1")]).await;
     let sandbox = place.home.set_up_machine().await;
-    place.keeps_for(0).await;
+    let times = json!({ "sleep": { "idleMinutes": 5, "mostAwakeHours": 0 } });
+    done(place.home.alex.patch(&place.home.host, times).await).await;
     let work = "background: sleep 4246\nsay: Started";
     let session = place.start_in(&sandbox, work, json!({})).await;
     allowed_turn(&place, &session, 0).await;
     place.wait_for_commands(1).await;
     let asked = place.asked.all().len();
-    place.falls_asleep(&sandbox).await;
+    // Long enough for the sandbox and not for the daemon. If that stopped first, nothing would wake the agent.
+    for (table, at) in [("sandboxes", "used_at"), ("sessions", "active_at")] {
+        let change = format!("UPDATE {table} SET {at} = {at} - interval '10 minutes'");
+        place.home.database.run(&change).await;
+    }
+    let unused = "SELECT (NOT in_use AND last_used_at < now() - interval '8 minutes')::text FROM sandbox_uses";
+    let sleeps = |shown: &Value| shown["state"] == "asleep";
+    place.home.riley.wait_for(&sandbox, sleeps).await;
     let wakes = |all: &[Value]| of(all, "started").len() == 2;
     until(&place, &session, 0, wakes).await;
-    assert_eq!(place.uses(&sandbox).await, (false, false));
+    assert_eq!(place.home.database.text(unused).await, "true");
 
     let daemon = place.daemon().await;
     docker(&["exec", &daemon, "touch", "/tmp/tell"]).await;
     let has_stopped = |shown: &Value| shown["state"] == "idle" && shown["stopping"] == false;
     place.home.riley.wait_for(&session, has_stopped).await;
-    assert_eq!(place.uses(&sandbox).await, (false, false));
+    assert_eq!(place.home.database.text(unused).await, "true");
     assert_eq!(place.home.riley.json(&sandbox).await["state"], "asleep");
     let more = place.asked.all().split_off(asked);
     let more: Vec<_> = more
@@ -294,6 +310,10 @@ async fn an_agent_hears_that_its_owner_ended_commands() {
         place.stop(&session).await;
     }
     place.wait_for_commands(0).await;
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+    let note = shown["stoppedNote"].as_str().unwrap();
+    assert!(note.starts_with("You stopped this agent."), "{note}");
     // Another daemon doesn't put it down to its own start.
     place.puts_daemon_to_sleep().await;
     let (count, _) = place.read(&session, after, CANCELLED).await;
@@ -403,6 +423,9 @@ async fn a_command_that_ended_with_its_daemon_does_not_start_it_again() {
         }
     };
     timeout(Duration::from_secs(60), stops).await.unwrap();
+    let ended = "These ended after a while without use: sleep 4246.";
+    place.says_what_ended(&session, ended).await;
+    place.wait_for_commands(0).await;
 
     // Someone uses the sandbox again.
     place
@@ -413,9 +436,11 @@ async fn a_command_that_ended_with_its_daemon_does_not_start_it_again() {
     assert!(place.uses(&sandbox).await.1);
     sleep(Duration::from_secs(20)).await;
     assert!(!place.daemon_runs().await);
+    place.says_what_ended(&session, ended).await;
     let (count, _) = place.read(&session, after, RESTARTED).await;
     assert_eq!(count, 1, "{}", place.last_question());
-    place.wait_for_commands(0).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["endedPrograms"], Value::Null);
 }
 
 #[tokio::test]
@@ -470,4 +495,98 @@ async fn a_command_without_an_end_is_ended_after_a_day() {
     place.home.database.run(ended).await;
     let why = stopped_because(&place, &session).await;
     assert!(why.contains("was ended: sleep 4246 and 1 more."), "{why}");
+}
+
+/// An agent that only waits for a command isn't at work, so nothing else says that this ended.
+#[tokio::test]
+async fn a_session_names_the_commands_that_ended_with_its_daemon() {
+    let place = Place::new().await;
+    // It is done, and anyone may go on with it, so this is no reason to stop.
+    let session = place.start("background: sleep 4247\nsay: Started").await;
+    let after = last_number(&allowed_turn(&place, &session, 0).await);
+    place.wait_for_commands(1).await;
+    docker(&["kill", &place.daemon().await]).await;
+    let ended = "These ended when the agent had to be started again: sleep 4247.";
+    place.says_what_ended(&session, ended).await;
+
+    let work = "background: sleep 4247\nslow: sleep 4246\nsay: Waiting";
+    place.prompt(&session, work).await;
+    allowed_turn(&place, &session, after).await;
+    place.wait_for_commands(2).await;
+    let waits = "Waits for a command to end: sleep 4246";
+    place.shows_commands(&session, "working", waits).await;
+    docker(&["kill", &place.daemon().await]).await;
+    let expected = "The agent was interrupted and had to be started again. Nothing it was doing \
+                    goes on by itself. Commands in the background were ended: sleep 4246 and 1 \
+                    more. Send a prompt to continue.";
+    assert_eq!(stopped_because(&place, &session).await, expected);
+    place.wait_for_commands(0).await;
+    let after = latest_entry(&place).await;
+    let (_, after) = place.read(&session, after, RESTARTED).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+
+    // The same goes for its sandbox.
+    place
+        .prompt(&session, "slow: sleep 4246\nsay: Waiting")
+        .await;
+    allowed_turn(&place, &session, after).await;
+    place.shows_commands(&session, "working", waits).await;
+    let sandbox = place.sandbox(&session).await;
+    let stop = json!({ "running": false });
+    done(place.home.riley.patch(&sandbox, stop).await).await;
+    let expected = "The agent stopped because you stopped its sandbox. A command in the \
+                    background was ended: sleep 4246. Your next prompt starts it again.";
+    assert_eq!(stopped_because(&place, &session).await, expected);
+    place.wait_for_commands(0).await;
+}
+
+#[tokio::test]
+async fn a_long_outage_only_names_commands_that_it_ended() {
+    let mut place = Place::new().await;
+    let limit = json!({ "outageLimitSeconds": 10 });
+    done(place.home.alex.patch(&place.home.host, limit).await).await;
+    let ends = place.start("slow: sleep 4246\nsay: Waiting").await;
+    allowed_turn(&place, &ends, 0).await;
+    let goes_on = place.start(&format!("slow: {WAITS}\nsay: Waiting")).await;
+    allowed_turn(&place, &goes_on, 0).await;
+    let done_before = place.start("background: sleep 4247\nsay: Started").await;
+    allowed_turn(&place, &done_before, 0).await;
+    place.wait_for_commands(3).await;
+    let sandbox = place.sandbox(&goes_on).await;
+    // Long enough for a heartbeat to bring the new limit.
+    sleep(Duration::from_secs(6)).await;
+
+    // The second one ends by itself, while nobody can tell the server.
+    let container = (!on_qemu()).then_some(place.home.container(&sandbox).await);
+    place.home.server.process.kill().await.unwrap();
+    if let Some(container) = &container {
+        docker(&["exec", container, "touch", "/workspace/go"]).await;
+    }
+    let log = place.home.worker_files.log.clone();
+    log.wait_for_line(" locked").await;
+    place.home.wait_until_nothing_runs().await;
+    place.home.start_server_again().await;
+
+    let expected = "The agent stopped because its machine lost contact with the server or \
+                    restarted. A command in the background was ended: sleep 4246. Send a prompt \
+                    to continue.";
+    assert_eq!(stopped_because(&place, &ends).await, expected);
+    let ended =
+        "These ended when the machine lost contact with the server or restarted: sleep 4247.";
+    place.says_what_ended(&done_before, ended).await;
+    place.wait_for_commands(0).await;
+    if container.is_none() {
+        return;
+    }
+    let is_over = |shown: &Value| {
+        let why = shown["stoppedBecause"].as_str().unwrap_or_default();
+        shown["state"] == "idle" && shown["behind"] == false && !why.contains("in the background")
+    };
+    let riley = &place.home.riley;
+    riley.wait_within(RESTART, &goes_on, is_over).await;
+    // Neither may it come back.
+    sleep(Duration::from_secs(5)).await;
+    let shown = riley.json(&goes_on).await;
+    assert!(is_over(&shown), "{shown}");
 }

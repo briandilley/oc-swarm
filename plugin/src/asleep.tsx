@@ -10,7 +10,8 @@ import { inLine } from "./text.ts"
 const TAKE_BACK = / To take it back, stop the session\.$/
 
 /** Says above the prompt of a session on a machine that its sandbox is asleep, or which commands its agent left in the
- * background. While its agent has a prompt, says what that waits for. The answer says that the sandbox wakes up. */
+ * background and what ended meanwhile. While its agent has a prompt, says what that waits for. The answer says that the
+ * sandbox wakes up. */
 export function Asleep(props: { swarm: Swarm }) {
   return (
     <Show when={props.swarm.native()?.remote} keyed>
@@ -29,7 +30,7 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
     // It goes on by itself, or else the answer ends and says why.
     if (works() && problem) return `${problem.replace(TAKE_BACK, "")} ${waiting.length ? "Esc twice takes your prompt back." : "Esc twice stops the agent."}`
     if (works() || stoppedBecause) return ""
-    return [sandboxNote, sandboxNote && endedPrograms, background].filter(Boolean).join(" ")
+    return [sandboxNote, endedPrograms, background].filter(Boolean).join(" ")
   }
   return (
     <Show when={note()}>

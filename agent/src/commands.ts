@@ -3,8 +3,10 @@
 
 import type { OpenCode, Session } from "@opencode/sdk/effect"
 import { DateTime, Effect, Exit, Stream } from "effect"
+import { randomUUID } from "node:crypto"
 
 import { idOf } from "./ids"
+import * as memory from "./memory"
 import { rootOf } from "./questions"
 
 export type Command = {
@@ -16,7 +18,14 @@ export type Command = {
 }
 
 /** All of a session and its subagents, the oldest first. */
-export type Commands = { type: "commands"; commands: Command[] }
+export type Commands = {
+  type: "commands"
+  commands: Command[]
+  /** This run of the daemon. Those from before ended with the one before it. */
+  daemon: string
+  /** Whether that one ended because its memory ran out. */
+  outOfMemory: boolean
+}
 
 export type Running = Command & {
   /** The server's session that it belongs to. */
@@ -45,6 +54,7 @@ const MOST_TOLD = 100
 /** How many to remember. */
 const MOST_ENDED = 1000
 const STARTED = performance.timeOrigin
+const DAEMON = randomUUID()
 
 /** "restarted" is for those that ended with an earlier daemon. */
 type How = "completed" | "error" | "cancelled" | "restarted"
@@ -83,7 +93,8 @@ export class Background {
     const all = [...this.running.values()].filter((one) => one.session === session)
     // Those that an agent waits for matter more.
     const told = [...all.filter((one) => !one.onPurpose), ...all.filter((one) => one.onPurpose)].slice(0, MOST_TOLD)
-    return { type: "commands", commands: told.map(({ id, command, onPurpose }) => ({ id, command, onPurpose })) }
+    const commands = told.map(({ id, command, onPurpose }) => ({ id, command, onPurpose }))
+    return { type: "commands", commands, daemon: DAEMON, outOfMemory: memory.endedLast }
   }
 
   /** Whether an agent waits for one, and goes on by itself after that. */

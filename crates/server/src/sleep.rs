@@ -328,16 +328,18 @@ impl Sandboxes {
     }
 }
 
+/// For the owner of programs that ended without a word from anyone.
+pub fn these_ended(when: &str, names: &str) -> String {
+    format!("These ended {when}: {names}.")
+}
+
 /// For the owner of a sandbox that sleeps. `programs` is missing if its worker is too old to say.
 /// Nothing if nothing ran.
 pub fn explain_ended(programs: Option<&[String]>) -> Option<String> {
     match programs {
         None => Some("Programs that ran in it have ended.".into()),
         Some([]) => None,
-        Some(names) => Some(format!(
-            "These ended when it fell asleep: {}.",
-            names.join(", ")
-        )),
+        Some(names) => Some(these_ended("when it fell asleep", &names.join(", "))),
     }
 }
 

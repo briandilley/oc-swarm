@@ -1112,10 +1112,10 @@ const BEFORE_COMMANDS: &str = "
     SELECT id, agent_id, ai_connection_id, model FROM sessions WHERE false;
     CREATE OR REPLACE VIEW sandbox_uses AS
     SELECT id, used_at AS last_used_at, false AS in_use FROM sandboxes;
-    DROP VIEW kept_commands, awaited_commands, last_uses;
+    DROP VIEW unfinished_sessions, kept_commands, awaited_commands, last_uses;
     DROP TABLE session_commands;
-    ALTER TABLE sessions DROP COLUMN ended_commands;
-    DELETE FROM _sqlx_migrations WHERE version IN (59, 68)";
+    ALTER TABLE sessions DROP COLUMN ended_commands, DROP COLUMN ended_by;
+    DELETE FROM _sqlx_migrations WHERE version IN (59, 68, 71)";
 
 /// The same for the one that lets sandboxes sleep. It also changes why sessions stop, and never
 /// comes before the one for shares.

@@ -17,7 +17,7 @@ use crate::{
     access::{Access, usable_machine},
     agents,
     audit::{Action, Entry},
-    backup, git,
+    background, backup, git,
     hosts::{
         Hosts, Kept, MACHINE, MOST_KEPT, Machine, NetworkKind, Refused, Reported, SandboxUsage,
         has_old_worker, lock_host, lock_host_of_machine,
@@ -198,6 +198,7 @@ impl Row {
             | Because::Unanswered
             | Because::Silent
             | Because::Plan
+            | Because::Unused
             | Because::Connection
             | Because::Command => {
                 "It was stopped because its machine lost contact with the server or restarted."
@@ -1039,6 +1040,7 @@ impl Sandboxes {
         reports.sort_by_key(|report| Uuid::parse_str(&report.id).ok());
         let mut gone = Vec::new();
         let mut failed = Vec::new();
+        let mut stopped = Vec::new();
         // All at once, or people would see some sandboxes as they were before this report.
         let mut change = self.pool.begin().await?;
         lock_host(&mut change, host).await?;
@@ -1108,7 +1110,7 @@ impl Sandboxes {
             {
                 failed.push(id);
             }
-            sqlx::query(
+            let changed = sqlx::query(
                 "UPDATE agents SET reported = $3, problem = $4 WHERE id = $1 AND host_id = $2
                      AND (reported, problem) IS DISTINCT FROM ($3, $4)",
             )
@@ -1118,10 +1120,16 @@ impl Sandboxes {
             .bind(problem)
             .execute(&mut *change)
             .await?;
+            if changed.rows_affected() > 0 && reported == "stopped" {
+                stopped.push(id);
+            }
         }
         // The host locks out everyone else who changes them in another order.
         stop_in_sandboxes(&mut change, &failed, Because::Sandbox).await?;
         change.commit().await?;
+        for id in stopped {
+            background::end_with(&self.pool, id).await?;
+        }
         // Each on its own, because this also locks its sessions, which come after all sandboxes.
         for id in gone {
             sqlx::query(

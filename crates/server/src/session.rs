@@ -11,7 +11,7 @@ use crate::{
     hosts::Hosts,
     line::Waits,
     plans::Usable,
-    sleep::explain_ended,
+    sleep::{explain_ended, these_ended},
     stops::{Because, StoppedBy},
 };
 
@@ -71,7 +71,7 @@ pub struct Session {
     sandbox_state: Option<Sleep>,
     /// The same for its owner, unless something else says more.
     sandbox_note: Option<&'static str>,
-    /// What ran in its sandbox before that fell asleep, in words.
+    /// What ended with its sandbox or its agent daemon since the last prompt, in words.
     ended_programs: Option<String>,
     /// The plan for several agents that it started from, if any.
     delegation: Option<Uuid>,
@@ -153,6 +153,7 @@ pub struct Row {
     stopping: bool,
     stopped_because: Option<Because>,
     ended_commands: Option<Vec<String>>,
+    ended_by: Option<Because>,
     stopped_by: Option<StoppedBy>,
     waits_since: Option<OffsetDateTime>,
     waits_for: Option<Waits>,
@@ -404,6 +405,7 @@ impl Row {
                 "A command ran for a day without an end, so it was ended.",
                 "Send a prompt to continue.",
             ),
+            Because::Unused => return None,
         };
         let why = match (&self.stopped_because, &self.sandbox_problem) {
             (Some(Because::Sandbox), Some(problem)) if !problem.is_empty() => {
@@ -423,11 +425,51 @@ impl Row {
             },
             _ => why.into(),
         };
+        let why = match (&self.stopped_because, self.ended_commands.as_deref()) {
+            (Some(Because::Command), _) | (_, None | Some([])) => why,
+            (_, Some(one @ [_])) => {
+                format!(
+                    "{why} A command in the background was ended: {}.",
+                    name(one)
+                )
+            }
+            (_, Some(all)) => {
+                format!(
+                    "{why} Commands in the background were ended: {}.",
+                    name(all)
+                )
+            }
+        };
         Some(if online && !self.waiting {
             format!("{why} {next}")
         } else {
             why
         })
+    }
+
+    /// Commands that ended although the agent was done. That is no reason to stop, but whoever relies
+    /// on one has to know. Goes away with the next prompt.
+    fn ended_since(&self) -> Option<String> {
+        let commands = self.ended_commands.as_deref().unwrap_or_default();
+        if commands.is_empty() || self.stopped_because.is_some() {
+            return None;
+        }
+        let when = match self.ended_by? {
+            Because::Access => "when you lost access to the machine",
+            Because::Revoked => "when an administrator disconnected the machine",
+            Because::Outage => "when the machine lost contact with the server or restarted",
+            Because::Restart => "when the agent had to be started again",
+            Because::Memory => "when your agents on this machine ran out of memory together",
+            Because::Owner => "when you stopped the sandbox",
+            Because::Sandbox => "when the sandbox failed",
+            Because::Plan => "when the plan ended",
+            Because::Connection => "when the AI connection was disconnected or signed out",
+            Because::Silent | Because::Unanswered => "when the sandbox fell asleep",
+            Because::Unused => "after a while without use",
+            // These say more, or don't end any.
+            Because::Restored | Because::Waited | Because::Command => return None,
+        };
+        Some(these_ended(when, &name(commands)))
     }
 
     fn sleep(&self) -> Option<Sleep> {
@@ -447,8 +489,8 @@ impl Row {
             return false;
         }
         // After the end of a turn there is hardly ever more. Only a command that the agent
-        // left in the background wakes it again.
-        let unfinished = self.working || self.helping || self.stopping;
+        // waits for wakes it again.
+        let unfinished = self.working || self.helping || self.stopping || self.awaited.is_some();
         if online {
             unfinished && self.begun
         } else {
@@ -465,6 +507,7 @@ impl Row {
             Some(_) => None,
         };
         let behind = row.is_behind(online, agents);
+        let ended_since = row.ended_since().filter(|_| ended_because.is_none());
         let sandbox_state = row.sleep().filter(|_| online && ended_because.is_none());
         // What a prompt waits for says more.
         let note = sandbox_state.filter(|_| row.waits_for.is_none());
@@ -613,8 +656,10 @@ impl Row {
             behind: behind && row.usable,
             sandbox_state,
             sandbox_note,
-            ended_programs: sandbox_state
-                .and_then(|_| explain_ended(row.ended_programs.as_deref())),
+            ended_programs: match sandbox_state {
+                Some(_) => explain_ended(row.ended_programs.as_deref()).or(ended_since),
+                None => ended_since,
+            },
             delegation: row.delegation,
             background,
         }

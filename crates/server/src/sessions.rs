@@ -1163,7 +1163,8 @@ async fn add_prompt(
         }
     }
     sqlx::query(
-        "UPDATE sessions SET active_at = now(), stopped_because = NULL, stopped_by = NULL
+        "UPDATE sessions SET active_at = now(), stopped_because = NULL, stopped_by = NULL,
+             ended_commands = NULL, ended_by = NULL
          WHERE id = $1",
     )
     .bind(session)

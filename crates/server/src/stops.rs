@@ -19,6 +19,19 @@ use uuid::Uuid;
 
 use crate::{delegations::fail_without_access, plans::sign_out_without_access, sessions::Author};
 
+/// For a change of sessions `s` whose agents stop or may have stopped. Notes what ends along with
+/// them, those that they wait for first. `by` is where the statement has the [`Because`].
+/// Use it before anything takes the commands from the list.
+pub fn note_commands(by: &str) -> String {
+    let running = "(SELECT array_agg(command ORDER BY on_purpose, c.id) FROM session_commands c
+         WHERE c.session_id = s.id AND (NOT on_purpose OR NOT EXISTS (
+             SELECT 1 FROM agents a WHERE a.id = s.agent_id AND reported = 'stopped')))";
+    format!(
+        "ended_commands = coalesce({running}, ended_commands),
+         ended_by = CASE WHEN {running} IS NULL THEN ended_by ELSE {by} END"
+    )
+}
+
 /// Why the swarm stopped an agent or a sandbox, if its owner didn't.
 #[derive(Clone, Copy, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -51,6 +64,9 @@ pub enum Because {
     Command,
     /// Its AI connection was disconnected or signed out. The same.
     Connection,
+    /// Nobody needed its daemon any more. That only ends commands that it left there on purpose, so it
+    /// is never why an agent stopped.
+    Unused,
 }
 
 /// Who stopped an agent, unless the swarm did.
@@ -86,12 +102,14 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     .bind(Because::Access)
     .fetch_all(&mut *change)
     .await?;
-    sqlx::query(
+    let ended = note_commands("$2");
+    let stop = format!(
         "UPDATE sessions s SET working = false, helping = false, stopping = true,
              stopped_because = CASE WHEN unfinished THEN coalesce(stopped_because, $2)
-                 ELSE stopped_because END
+                 ELSE stopped_because END,
+             {ended}
          FROM (
-             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished
+             SELECT id, id IN (SELECT id FROM unfinished_sessions) AS unfinished
              FROM sessions one
              WHERE NOT stopping AND NOT lost AND agent_id IS NOT NULL
                  AND (sandbox_id = ANY($1) AND id IN (SELECT id FROM open_sessions)
@@ -105,11 +123,12 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
              ORDER BY id FOR UPDATE
          ) found
          WHERE found.id = s.id",
-    )
-    .bind(stopped)
-    .bind(Because::Access)
-    .execute(&mut *change)
-    .await?;
+    );
+    sqlx::query(sqlx::AssertSqlSafe(stop))
+        .bind(stopped)
+        .bind(Because::Access)
+        .execute(&mut *change)
+        .await?;
     // Nothing may start by itself once they have access again.
     sqlx::query(
         "UPDATE sessions SET waits_since = NULL, waits_for = NULL WHERE id IN (
@@ -146,7 +165,36 @@ pub async fn stop_all_on(
     .bind(because)
     .execute(&mut *change)
     .await?;
-    // Without these, their agent daemons would start again for commands that have ended.
+    // Their agents wait for another prompt too, instead of starting again. Those that were
+    // working have to hear that, and still have to say what they did in the meantime. Nobody can
+    // know which commands still ran when a backup was made.
+    let ended = match because {
+        Because::Restored => "ended_commands = NULL, ended_by = NULL".into(),
+        _ => note_commands("$2"),
+    };
+    let stop = format!(
+        "UPDATE sessions s SET working = false, helping = false,
+             stopping = stopping OR at_work,
+             stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
+             {ended},
+             waits_since = CASE WHEN $2 IN ('outage', 'restored') THEN waits_since END,
+             waits_for = CASE WHEN $2 IN ('outage', 'restored') THEN waits_for END,
+             active_at = least(active_at, now() - interval '1 day')
+         FROM (
+             SELECT id, id IN (SELECT id FROM working_sessions) AS at_work,
+                 id IN (SELECT id FROM unfinished_sessions) AS unfinished
+             FROM sessions
+             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost
+             ORDER BY id FOR UPDATE
+         ) found
+         WHERE found.id = s.id"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(stop))
+        .bind(host)
+        .bind(because)
+        .execute(&mut *change)
+        .await?;
+    // Otherwise their agent daemons would start again for commands that have ended.
     sqlx::query(
         "DELETE FROM session_commands WHERE session_id IN (
              SELECT id FROM sessions
@@ -154,26 +202,6 @@ pub async fn stop_all_on(
              ORDER BY id FOR UPDATE)",
     )
     .bind(host)
-    .execute(&mut *change)
-    .await?;
-    // Their agents wait for another prompt too, instead of starting again. Those that were
-    // working have to hear that, and still have to say what they did in the meantime.
-    sqlx::query(
-        "UPDATE sessions s SET working = false, helping = false,
-             stopping = stopping OR unfinished,
-             stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
-             waits_since = CASE WHEN $2 IN ('outage', 'restored') THEN waits_since END,
-             waits_for = CASE WHEN $2 IN ('outage', 'restored') THEN waits_for END,
-             active_at = least(active_at, now() - interval '1 day')
-         FROM (
-             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions
-             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost
-             ORDER BY id FOR UPDATE
-         ) found
-         WHERE found.id = s.id",
-    )
-    .bind(host)
-    .bind(because)
     .execute(change)
     .await?;
     Ok(())
@@ -201,41 +229,48 @@ pub async fn stop_in_sandboxes(
     sandboxes: &[Uuid],
     because: Because,
 ) -> sqlx::Result<()> {
-    sqlx::query(
+    let ended = note_commands("$2");
+    let stop = format!(
         "UPDATE sessions s SET working = false, helping = false, stopping = true,
              stopped_because = CASE WHEN unfinished THEN coalesce(stopped_because, $2)
-                 ELSE stopped_because END
+                 ELSE stopped_because END,
+             {ended}
          FROM (
-             SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions
+             SELECT id, id IN (SELECT id FROM unfinished_sessions) AS unfinished FROM sessions
              WHERE sandbox_id = ANY($1) AND NOT stopping AND NOT lost AND agent_id IS NOT NULL
-                 AND id IN (SELECT id FROM open_sessions UNION SELECT id FROM working_sessions)
+                 AND id IN (SELECT id FROM open_sessions UNION SELECT id FROM unfinished_sessions)
              ORDER BY id FOR UPDATE
          ) found
-         WHERE found.id = s.id",
-    )
-    .bind(sandboxes)
-    .bind(because)
-    .execute(change)
-    .await?;
+         WHERE found.id = s.id"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(stop))
+        .bind(sandboxes)
+        .bind(because)
+        .execute(change)
+        .await?;
     Ok(())
 }
 
-/// Notes why an agent stops, if it has something to do. Its session is locked, and [`stop_one`]
-/// stops it.
+/// Notes why an agent stops, if it has something to do, and which commands end with it. Its session
+/// is locked, and [`stop_one`] stops it.
 pub async fn note_reason(
     change: &mut PgConnection,
     session: Uuid,
     because: Because,
 ) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE sessions s SET stopped_because = coalesce(stopped_because, $2)
-         WHERE id = $1 AND (working OR helping
-             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
-    )
-    .bind(session)
-    .bind(because)
-    .execute(change)
-    .await?;
+    let ended = note_commands("$2");
+    let note = format!(
+        "UPDATE sessions s SET {ended},
+             stopped_because = CASE WHEN id IN (SELECT id FROM unfinished_sessions)
+                     OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
+                 THEN coalesce(stopped_because, $2) ELSE stopped_because END
+         WHERE id = $1"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(note))
+        .bind(session)
+        .bind(because)
+        .execute(change)
+        .await?;
     Ok(())
 }
 
@@ -249,7 +284,7 @@ pub async fn note_who(
     sqlx::query(
         "UPDATE sessions s SET stopped_by = CASE WHEN stopped_by = 'owner' THEN 'owner' ELSE $2 END
          WHERE id = $1 AND (stopped_by IS NOT NULL OR waits_since IS NOT NULL OR clone = 'waiting'
-             OR id IN (SELECT id FROM working_sessions)
+             OR id IN (SELECT id FROM unfinished_sessions)
              OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
              OR EXISTS (SELECT 1 FROM session_questions q
                  WHERE q.session_id = s.id AND answer IS NULL))",

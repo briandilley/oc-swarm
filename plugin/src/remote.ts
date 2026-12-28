@@ -222,7 +222,7 @@ export function stateOf(session: Session): string {
   if (state === "idle" && stoppedBecause) return `It stopped. ${stoppedBecause}${background}`
   if (state === "idle" && stoppedNote) return STOPPED + background
   if (sleeps(session)) return `It is done. Its sandbox is asleep, and the next prompt wakes it up. ${session.endedPrograms ?? ""}`.trim()
-  if (state === "idle") return `It is done and waits for a prompt.${background}`
+  if (state === "idle") return `It is done and waits for a prompt.${session.endedPrograms ? ` ${session.endedPrograms}` : ""}${background}`
   return state === "cloning" ? "It clones its repository." : state === "starting" ? "It is starting." : `It is working.${background}`
 }
 

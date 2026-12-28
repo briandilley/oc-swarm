@@ -572,7 +572,6 @@ export class Sessions {
             tell({ session, type: "asking", ids: questions.map(({ id }) => id) })
             tell({ session, ...this.writing.of(session) })
             this.tellHelping(sessionID(session))
-            tell({ session, ...this.background.of(session) })
           }
         }),
         () => Effect.sync(() => this.follower === follower && (this.follower = undefined)),
@@ -587,7 +586,9 @@ export class Sessions {
             if (event.type === "session.execution.started") unsummed = undefined
             if (event.type === "session.compaction.failed") unsummed = event.data.error
             if (event.type === "log.synced")
-              return send({ session: id, type: "synced" }).pipe(
+              // Only then can the server know whether the agent went on after a command.
+              return Effect.suspend(() => send({ session: id, ...this.background.of(id) })).pipe(
+                Effect.andThen(send({ session: id, type: "synced" })),
                 // After the prompt that was interrupted, which would say that all is well.
                 Effect.andThen(Effect.suspend(() => (this.interrupted.hasEnded(id) ? send({ session: id, type: "restarted", outOfMemory: memory.endedLast }) : Effect.void))),
               )

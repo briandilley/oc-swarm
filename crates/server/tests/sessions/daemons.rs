@@ -102,6 +102,10 @@ async fn a_daemon_without_memory_says_so_in_its_sessions() {
     let place = Place::new().await;
     let quiet = place.start("say: One").await;
     turn(&place, &quiet, 0).await;
+    let waiting = place.start("slow: sleep 4246\nsay: Waiting").await;
+    allowed_turn(&place, &waiting, 0).await;
+    let waits = |shown: &Value| shown["background"].is_string();
+    place.home.riley.wait_for(&waiting, waits).await;
     place.asked.hold(true);
     let sessions = [
         place.start("say: Two|!").await,
@@ -123,6 +127,9 @@ async fn a_daemon_without_memory_says_so_in_its_sessions() {
         assert!(reason.contains("ran out of memory together"), "{reason}");
         assert!(reason.contains("Send a prompt"), "{reason}");
     }
+    let reason = stopped_because(&place, &waiting).await;
+    let expected = "ran out of memory together. A command in the background was ended: sleep 4246.";
+    assert!(reason.contains(expected), "{reason}");
     let shown = place.home.riley.json(&quiet).await;
     assert_eq!(shown["stoppedBecause"], Value::Null);
     place.asked.hold(false);

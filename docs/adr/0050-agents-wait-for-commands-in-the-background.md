@@ -29,6 +29,24 @@ differ.
 - People see the beginning of a command. The daemon removes keys before it cuts the rest off,
   because nobody recognizes half a key.
 
+## Owners hear which command was ended
+
+An agent that only waits for a command isn't at work. So if its daemon or its host restarts, its memory runs
+out, or its plan ends, nothing would say why it never goes on. Its session says so like for an agent at
+work, and names the command.
+
+If only a command on purpose ended, such as a development server, the agent was done. So nothing stopped it, and
+others may go on with it. The session still says what ended and why, in the same place as for a sandbox that
+fell asleep, until the next prompt. That is also so if the daemon stopped because nobody used it.
+
+A shorter list of commands doesn't say whether one ended by itself or along with its daemon. So each daemon
+sends an ID of its own with the list. If the list comes from another daemon than a command did, the command
+ended with the old one.
+
+While the server is away, a command may end by itself and its agent go on before anything stops them. So a
+daemon that connects sends the list only after all that happened before. If the agent began another turn
+there, the session names no command, because that would be wrong more often than right.
+
 ## Agents hear how each command ended
 
 An agent that believes that a command still runs waits for it, or doesn't start it again. OpenCode

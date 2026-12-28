@@ -133,6 +133,8 @@ pub async fn store(
         sqlx::query(
             "UPDATE sessions SET clone = CASE WHEN clone IS NOT NULL THEN 'done' END,
                  stopped_because = CASE WHEN stopping THEN stopped_because END,
+                 ended_commands = CASE WHEN stopping THEN ended_commands END,
+                 ended_by = CASE WHEN stopping THEN ended_by END,
                  working = working OR NOT stopping AND NOT $2,
                  waits_since = CASE WHEN waits THEN waits_since END,
                  waits_for = CASE WHEN waits THEN waits_for END

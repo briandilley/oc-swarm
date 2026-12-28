@@ -343,6 +343,23 @@ async fn a_plan_only_has_what_its_owner_may_use() {
 }
 
 #[tokio::test]
+async fn a_plan_that_ends_says_which_command_an_agent_waited_for() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let task = place.task("Long", "slow: sleep 4246\nsay: Waiting");
+    let plan = place.propose(&laptop, json!([task])).await;
+    place.approve(&plan).await;
+    let session = &place.started(&plan, 1).await[0];
+    allowed_turn(&place, session, 0).await;
+    let waits = |shown: &Value| shown["background"].is_string();
+    place.home.riley.wait_for(session, waits).await;
+    place.end(&plan).await;
+    let expected = "The agent stopped because the plan ended that it was part of. A command in \
+                    the background was ended: sleep 4246. Send a prompt to continue.";
+    assert_eq!(stopped_because(&place, session).await, expected);
+}
+
+#[tokio::test]
 async fn a_plan_that_ends_stops_its_agents_and_starts_no_more() {
     let mut place = Place::new().await;
     let mut second = Second::new(&place).await;

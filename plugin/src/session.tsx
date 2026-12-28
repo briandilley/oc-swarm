@@ -414,8 +414,8 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
               </Notice>
             )}
           </Show>
-          <Show when={current.value?.state === "idle" && background()}>
-            <text fg={context.theme.text.muted}>{background()}</text>
+          <Show when={current.value?.state === "idle" && [current.value.endedPrograms, background()].filter(Boolean).join(" ")}>
+            {(note) => <text fg={context.theme.text.muted}>{note()}</text>}
           </Show>
         </scrollbox>
         <Show when={stopped() ?? current.value?.stoppedNote}>

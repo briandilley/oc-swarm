@@ -148,7 +148,7 @@ export type Session = {
   sandboxState?: "falling-asleep" | "asleep" | "waking" | null
   /** The same in words, unless something else says more. */
   sandboxNote?: string | null
-  /** What ran in its sandbox before that fell asleep, in words. */
+  /** What ended with its sandbox or its agent's daemon since the last prompt, in words. */
   endedPrograms?: string | null
   /** Which commands still run in the background, in words. Older servers don't say. */
   background?: string | null

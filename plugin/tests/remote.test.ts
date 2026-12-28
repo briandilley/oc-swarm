@@ -381,6 +381,9 @@ test("a local agent starts a session once Alex allowed it, continues it and read
   read = await used(local, "remote_read", { session: id, wait: 1 })
   assert.match(read, /It is working\. Waits for a command to end: npm test/)
   swarm.database(`DELETE FROM session_commands WHERE session_id = '${id}'`)
+  swarm.database(`UPDATE sessions SET ended_commands = '{npm run dev}', ended_by = 'restart' WHERE id = '${id}'`)
+  read = await used(local, "remote_read", { session: id, wait: 1 })
+  assert.match(read, /It is done and waits for a prompt\. These ended when the agent had to be started again: npm run dev\./)
 
   assert.match(await used(local, "remote_stop", { session: id }), /is stopping/)
   // The token never reached the AI.
@@ -1867,6 +1870,9 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.capture("native-awaits-command")
   swarm.database(`DELETE FROM session_commands WHERE session_id = '${remote}'`)
   await terminal.hides("Waits for a command to end")
+  swarm.database(`UPDATE sessions SET ended_commands = '{npm run dev}', ended_by = 'outage' WHERE id = '${remote}'`)
+  await terminal.shows("These ended when the machine lost contact with the server or restarted: npm run dev.")
+  swarm.database(`UPDATE sessions SET ended_commands = NULL WHERE id = '${remote}'`)
   await fallsAsleep(remote)
   await terminal.shows("Your sandbox is asleep. Its files are safe. Your next prompt wakes it up.")
   await terminal.capture("native-asleep")

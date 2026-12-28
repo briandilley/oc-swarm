@@ -125,6 +125,8 @@ struct Followed {
     synced: Mutex<HashSet<Uuid>>,
     /// The AI connections whose keys it has. Nothing while that isn't certain.
     held: Mutex<Option<HashSet<Uuid>>>,
+    /// The sessions whose agents began a turn that the server only heard of while it caught up.
+    went_on: Mutex<HashSet<Uuid>>,
     /// The sessions that it stopped, and the last entry of each. The stop is over once the
     /// server has that too.
     stopped: Mutex<HashMap<Uuid, i64>>,
@@ -1023,6 +1025,9 @@ impl Inner {
                 let added = history::store(&self.pool, session, number, entry).await?;
                 match &*kind {
                     "prompt" => followed.may_start(session),
+                    "started" if !followed.is_synced(session) => {
+                        lock(&followed.went_on).insert(session);
+                    }
                     // A prompt that came right at the end gets a turn of its own.
                     "ended" if followed.is_starting(session) => followed.may_start(session),
                     "ended" => self.wake_for_model(followed, session).await?,
@@ -1052,7 +1057,9 @@ impl Inner {
                 Vec::new()
             }
             (None, "commands") => {
-                background::save(&self.pool, session, entry).await?;
+                // The daemon says this right after everything that happened before.
+                let went_on = lock(&followed.went_on).remove(&session);
+                background::save(&self.pool, session, entry, went_on).await?;
                 Vec::new()
             }
             (None, "asks" | "settled" | "asking") => {
