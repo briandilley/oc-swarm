@@ -3,6 +3,7 @@ mod agents;
 mod ai;
 mod audit;
 mod certificate;
+mod chatgpt;
 mod claude;
 mod commands;
 mod database;

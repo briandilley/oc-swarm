@@ -23,16 +23,21 @@ DROP INDEX ai_connections_name;
 CREATE UNIQUE INDEX ai_connections_name ON ai_connections (owner_id, lower(name))
     WHERE provider <> 'claude-plan';
 
--- As before, but also says of which service each plan is, and its name.
+-- A ChatGPT plan reached a limit and hasn't answered since. OpenAI doesn't say until when, so only
+-- the next answer shows that it is over. This never keeps anyone from asking.
+ALTER TABLE plans ADD COLUMN limited boolean NOT NULL DEFAULT false;
+
+-- As before, but also says of which service each plan is, and its name. Only Claude's needs a
+-- program.
 CREATE OR REPLACE VIEW usable_plans AS
 SELECT p.id, c.owner_id, agent_id, host_id, c.created_at, signed_in, signing_out, login,
     p.problem AS plan_problem,
     CASE WHEN limited_until > now() THEN limited_until END AS limited_until,
     NOT signing_out AND coalesce(signing_in_until > now(), false) AS signing_in,
     signing_in_until,
-    claude_ready AND a.reported IS NOT DISTINCT FROM 'running' AND login IS NOT NULL AS prepared,
+    (claude_ready OR provider <> 'claude-plan') AND a.reported IS NOT DISTINCT FROM 'running' AND login IS NOT NULL AS prepared,
     CASE WHEN claude_ready THEN 100 ELSE claude_percent END AS percent,
     claude_problem, CASE WHEN a.reported = 'failed' THEN a.problem ELSE '' END AS agent_problem,
-    provider, c.name
+    provider, c.name AS plan_name, limited
 FROM plans p JOIN ai_connections c ON c.id = p.id JOIN agents a ON a.id = agent_id
     JOIN hosts h ON h.id = host_id;

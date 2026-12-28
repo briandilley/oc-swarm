@@ -725,6 +725,7 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
         .database
         .run(
             "DROP VIEW usable_plans;
+             ALTER TABLE plans DROP COLUMN limited;
              ALTER TABLE plans RENAME TO claude_plans;
              ALTER INDEX plans_pkey RENAME TO claude_plans_pkey;
              DROP INDEX ai_connections_agent, ai_connections_claude, ai_connections_name;
@@ -765,29 +766,48 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
 
 #[tokio::test]
 async fn plans_of_another_service_stay_out_of_it() {
-    let (place, plan) = Place::signed_in().await;
+    let place = Place::new().await;
     let Home {
         riley, database, ..
     } = &place.home;
-    database
-        .run(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-                 SELECT gen_random_uuid(), owner_id, other, 'chatgpt-plan', agent_id
-                 FROM ai_connections, unnest(ARRAY['Private', 'Work']) AS other
-                 WHERE provider = 'claude-plan';
-             INSERT INTO plans (id, signed_in, login, problem)
-                 SELECT id, true, true, name FROM ai_connections
-                 WHERE provider = 'chatgpt-plan'",
-        )
-        .await;
-    let others = "SELECT coalesce(json_agg(p ORDER BY p.problem), '[]')::text
+    // They are there first, in the same daemon.
+    for name in ["Private", "Work"] {
+        let new = json!({ "machineId": id(&place.home.machine), "name": name });
+        done(riley.post("/chatgpt-plans", new).await).await;
+    }
+    let ready = |all: &Value| {
+        let mut all = all.as_array().unwrap().iter();
+        all.all(|plan| plan["canSignIn"] == true)
+    };
+    riley.wait_within(PATIENCE, "/chatgpt-plans", ready).await;
+    // As if Riley had signed in. The daemon says something again only if that changes.
+    let change = "UPDATE plans SET signed_in = true, login = true, signing_in_until = NULL";
+    database.run(change).await;
+    let plan = place.sign_in("login").await;
+    let others = "SELECT coalesce(json_agg(p ORDER BY p.id), '[]')::text
          FROM plans p JOIN ai_connections c USING (id) JOIN agents a ON a.id = agent_id
          WHERE provider = 'chatgpt-plan'";
     let before = database.text(others).await;
     assert_eq!(before.matches("signing_out").count(), 2, "{before}");
 
+    // What Claude used counts for the Claude plan, whichever the server finds first.
+    let session = place.start(&plan, "Hello").await;
+    place.said(&session, 1).await;
+    let counted = "SELECT coalesce(string_agg(DISTINCT provider || ' ' || connection_id, ', '), '')
+         FROM usage WHERE input > 0";
+    let expected = format!("claude-plan {plan}");
+    let mut found = String::new();
+    let is_counted = async {
+        while found.is_empty() {
+            sleep(Duration::from_millis(200)).await;
+            found = database.text(counted).await;
+        }
+    };
+    let _ = timeout(Duration::from_secs(20), is_counted).await;
+    assert_eq!(found, expected);
+
     // What the daemon says about Claude only changes the Claude plan.
-    let session = place.start(&plan, "claude: LIMIT 3600").await;
+    place.prompt(&session, "claude: LIMIT 3600").await;
     place.plan(|plan| plan["limitedUntil"].is_string()).await;
     let shown = riley.json("/claude-plans").await;
     assert_eq!(shown.as_array().unwrap().len(), 1);

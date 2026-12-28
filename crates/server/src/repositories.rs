@@ -41,7 +41,7 @@ const NOT_EMPTY: i32 = 91;
 pub const STOPPED: &str = "You stopped this before the repository was cloned.";
 pub const DISCONNECTED: &str = "The AI connection was disconnected before the repository was \
      cloned.";
-pub const SIGNED_OUT: &str = "You signed out of Claude on this machine before the repository was \
+pub const SIGNED_OUT: &str = "You signed out of the plan that this session uses before the repository was \
      cloned.";
 
 /// Where to clone from. Safe to give to Git, and has no secrets.

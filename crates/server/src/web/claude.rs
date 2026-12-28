@@ -14,7 +14,11 @@ use super::{
     App, Problem,
     request::{Body, Ids},
 };
-use crate::{claude::Plan, identity::SignedIn, plans::Plans};
+use crate::{
+    claude::Plan,
+    identity::SignedIn,
+    plans::{CLAUDE, Plans},
+};
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -53,7 +57,7 @@ async fn sign_out(
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
     // Goes on if the browser leaves.
-    let ending = tokio::spawn(async move { plans.sign_out(&by, id).await });
+    let ending = tokio::spawn(async move { plans.sign_out(&by, CLAUDE, id).await });
     if ending.await.map_err(anyhow::Error::from)?? {
         Ok(StatusCode::NO_CONTENT)
     } else {

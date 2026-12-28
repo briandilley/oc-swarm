@@ -4,6 +4,7 @@
 mod account;
 mod ai;
 mod app;
+mod chatgpt;
 mod claude;
 mod devices;
 mod files;
@@ -137,6 +138,7 @@ pub fn router(
     let api = Router::new()
         .merge(account::router())
         .merge(ai::router())
+        .merge(chatgpt::router())
         .merge(claude::router())
         .merge(devices::router())
         .nest("/device", devices::device_router())

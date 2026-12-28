@@ -124,15 +124,23 @@ const asked = () => openai.requests.filter(({ path }) => path === "/v1/responses
 
 test("requests have only what a plan takes", async () => {
   const session = await start(HOME_PLAN)
-  const { said, problem } = await ask(session, "read: penguins.txt")
+  const { said, problem } = await ask(session, `tool: read ${JSON.stringify({ path: "penguins.txt" })}`)
   assert.equal(problem, undefined)
   // The tool ran, and what it found went back.
-  assert.match(said, /^riley-at-home heard: read: penguins\.txt .*They swim/)
+  assert.match(said, /^riley-at-home heard: tool: read .*They swim/)
   // Also the title, with a model that this account has.
   await until(() => asked().length >= 3)
   for (const { body } of asked()) assert.match(JSON.parse(body).model, /^gpt-6\.(2-sol|3-astra)$/)
   assert.ok(asked().every(({ headers }) => headers["user-agent"] === "opencode-swarm"))
   assert.ok(asked().some(({ body }) => JSON.parse(body).input[0].type === "additional_tools"))
+})
+
+test("agents change files with the tool that OpenCode gives these models", async () => {
+  const patch = "*** Begin Patch\n*** Add File: fish.txt\n+They swim too\n*** End Patch"
+  const { said, problem } = await ask(await start(HOME_PLAN), `tool: patch ${patch}`)
+  assert.equal(problem, undefined)
+  assert.match(said, /Success\. Updated the following files:.*A fish\.txt/)
+  assert.equal(readFileSync(join(project, "fish.txt"), "utf8"), "They swim too\n")
 })
 
 test("long requests arrive too", async () => {

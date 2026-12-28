@@ -220,11 +220,17 @@ async fn ai_connections(
     State(plans): State<Plans>,
     by: SignedIn,
 ) -> Result<Json<Vec<Choice>>, Problem> {
-    let plans = plans.claude(&by).await?.into_iter();
-    let plans = plans.filter(|plan| plan.usable).map(|plan| Choice {
+    let claude = plans.claude(&by).await?.into_iter();
+    let claude = claude.filter(|plan| plan.usable).map(|plan| Choice {
         id: plan.id,
         name: claude::NAME.into(),
         machines: Some(plan.machine_ids()),
+    });
+    let chatgpt = plans.chatgpt(&by).await?.into_iter();
+    let chatgpt = chatgpt.filter(|plan| plan.usable).map(|plan| Choice {
+        id: plan.id,
+        name: plan.name,
+        machines: Some(plan.machines.iter().map(|machine| machine.id).collect()),
     });
     let all = connections.list(&by).await?.into_iter();
     let choices = all.map(|one| Choice {
@@ -232,7 +238,7 @@ async fn ai_connections(
         name: one.name,
         machines: None,
     });
-    Ok(Json(choices.chain(plans).collect()))
+    Ok(Json(choices.chain(claude).chain(chatgpt).collect()))
 }
 
 #[derive(Deserialize)]

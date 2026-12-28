@@ -112,6 +112,7 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
             WHERE e.session_id = s.id AND source IS NOT NULL) AS begun,
         u.id AS plan_id, coalesce(signed_in, false) AS signed_in,
         coalesce(signing_out, false) AS signing_out, limited_until,
+        coalesce(limited, false) AS limited, u.provider, plan_name,
         coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem
@@ -141,7 +142,7 @@ impl Row {
         }
     }
 
-    /// Why its Claude plan can't be used right now, if it has one.
+    /// Why its plan can't be used right now, or won't answer, if it has one.
     fn plan_problem(&self) -> Option<String> {
         self.plan_id?;
         let limit = || match self.working || self.helping || self.waiting {
@@ -151,8 +152,12 @@ impl Row {
         self.plan.problem().or_else(limit)
     }
 
-    /// Its Claude plan, if that can't be used right now.
+    /// Its plan, if its owner can choose another AI connection instead. At a limit of a ChatGPT
+    /// plan, nothing offers that, see ADR 0033. The session waits for the next prompt.
     pub fn unusable_plan(&self) -> Option<Uuid> {
+        if self.plan.limited && self.plan.problem().is_none() {
+            return None;
+        }
         self.plan_problem().and(self.plan_id)
     }
 
@@ -225,7 +230,7 @@ impl Row {
         };
         let behind = row.is_behind(online, agents);
         let plan_problem = row.plan_problem();
-        let needs_connection = row.ai_connection_id.is_none() || plan_problem.is_some();
+        let needs_connection = row.ai_connection_id.is_none() || row.unusable_plan().is_some();
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
             _ if ended_because.is_some() || !row.usable => State::Idle,

@@ -522,7 +522,7 @@ impl Sessions {
     }
 
     /// Has a session go on with another of the person's own AI connections, after the last
-    /// one was disconnected or if it is a Claude plan that can't be used. The agent keeps
+    /// one was disconnected or if it is a plan that can't be used. The agent keeps
     /// its conversation and its sandbox, and waits for a prompt.
     pub async fn choose_connection(
         &self,

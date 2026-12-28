@@ -54,7 +54,7 @@ impl AiConnections {
         })
     }
 
-    /// Those with a key. Claude plans are in [`crate::claude`].
+    /// Those with a key. Plans are in [`crate::plans`].
     pub async fn list(&self, of: &SignedIn) -> sqlx::Result<Vec<AiConnection>> {
         sqlx::query_as(
             "SELECT id, name, provider, address, device, created_at FROM ai_connections
@@ -147,10 +147,11 @@ impl AiConnections {
         Ok(name_taken(added)?)
     }
 
+    /// Also ChatGPT plans. People don't name their Claude plan.
     pub async fn rename(&self, by: &SignedIn, id: Uuid, name: &Name) -> sqlx::Result<Saved> {
         let renamed = sqlx::query(
             "UPDATE ai_connections SET name = $3
-                 WHERE id = $1 AND owner_id = $2 AND agent_id IS NULL",
+                 WHERE id = $1 AND owner_id = $2 AND provider <> 'claude-plan'",
         )
         .bind(id)
         .bind(by.user_id)

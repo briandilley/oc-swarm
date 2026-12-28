@@ -1,0 +1,694 @@
+//! People's own ChatGPT plans: the real server, worker, agent daemon and Docker. Only OpenAI is
+//! ours, see `agent/tests/openai.mjs`. Nothing here ever connects to the real one. What the
+//! daemon does by itself is in `agent/tests`.
+
+mod support;
+
+use std::process::Stdio;
+
+use reqwest::{Client, StatusCode};
+use serde_json::{Value, json};
+use support::{
+    browser::{Browser, done, person, refused, set_access},
+    commands::Running,
+    home::{Home, docker, id},
+};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::{Child, Command},
+    time::{Duration, sleep, timeout},
+};
+
+/// In all codes, logins and clients of the stand-in.
+const SECRET: &str = "stand-in-secret";
+/// In all addresses of the accounts, also in the hints.
+const ACCOUNT: &str = "@example.com";
+const MODEL: &str = "gpt-6.2-sol";
+/// OpenCode and the slow start of a daemon on a busy computer.
+const PATIENCE: u64 = 90;
+
+/// OpenAI, and what people do there.
+struct OpenAi {
+    service: String,
+    certificate: String,
+    control: String,
+    _process: Child,
+}
+
+impl OpenAi {
+    async fn start() -> Self {
+        let program = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../agent/tests/stand-in.mjs"
+        );
+        let mut process = Command::new("node")
+            .arg(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        let line = lines.next_line().await.unwrap().expect("it didn't start");
+        let started: Value = serde_json::from_str(&line).unwrap();
+        let text = |name: &str| started[name].as_str().unwrap().to_owned();
+        Self {
+            service: text("service"),
+            certificate: text("certificate"),
+            control: text("control"),
+            _process: process,
+        }
+    }
+
+    async fn ask(&self, what: &str, body: Value) -> Value {
+        let url = format!("http://{}/{what}", self.control);
+        let answer = Client::new().post(url).json(&body).send().await.unwrap();
+        let status = answer.status();
+        let text = answer.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn seen(&self) -> Value {
+        self.ask("seen", json!({})).await
+    }
+
+    async fn wait_for(&self, what: &str, expected: Value) {
+        let mut last = Value::Null;
+        let seen = async {
+            loop {
+                last = self.seen().await[what].take();
+                if last == expected {
+                    return;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let seen = timeout(Duration::from_secs(PATIENCE), seen).await;
+        assert!(seen.is_ok(), "{what} is {last} instead of {expected}");
+    }
+
+    async fn limit(&self, sub: &str, how: Value) {
+        self.ask("limit", json!({ "sub": sub, "how": how })).await;
+    }
+}
+
+struct Place {
+    home: Home,
+    openai: OpenAi,
+}
+
+impl Place {
+    /// Alex and Riley may both use the machine.
+    async fn new() -> Self {
+        let openai = OpenAi::start().await;
+        let names = ["api.openai.com", "auth.openai.com"];
+        let names = names.map(|name| format!("{name}={}", openai.service));
+        let settings = [
+            ("SWARM_TEST_SERVICE", names.join(",")),
+            ("SWARM_TEST_CERTIFICATE", openai.certificate.clone()),
+        ];
+        let settings = settings
+            .each_ref()
+            .map(|(name, value)| (*name, value.as_str()));
+        let home = Home::with(&settings).await;
+        home.use_image("alpine:3.20").await;
+        let alex = person(&home.alex, "alex").await;
+        set_access(&home.alex, &home.settings, &alex, true).await;
+        Self { home, openai }
+    }
+
+    /// Adds an account and waits until its owner can sign in to it.
+    async fn add(&self, person: &Browser, name: &str) -> String {
+        let new = json!({ "machineId": id(&self.home.machine), "name": name });
+        let added = done(person.post("/chatgpt-plans", new).await).await;
+        let plan = added["id"].as_str().unwrap().to_owned();
+        self.plan(person, &plan, |plan| plan["canSignIn"] == true)
+            .await;
+        plan
+    }
+
+    async fn link(&self, person: &Browser, plan: &str) -> String {
+        let path = format!("/chatgpt-plans/{plan}/link");
+        let answer = done(person.post(&path, json!({ "port": 51234 })).await).await;
+        answer["address"].as_str().unwrap().into()
+    }
+
+    /// What the person does on OpenAI's page. Returns where that sends their browser.
+    async fn agree(&self, link: &str, sub: &str, how: Value) -> String {
+        let account = json!({ "sub": sub, "email": format!("{sub}{ACCOUNT}") });
+        let page = json!({ "address": link, "account": account, "how": how });
+        let sent = self.openai.ask("sign-in", page).await;
+        sent["address"].as_str().unwrap().into()
+    }
+
+    async fn finish(&self, person: &Browser, plan: &str, address: &str) -> reqwest::Response {
+        let path = format!("/chatgpt-plans/{plan}/finish");
+        person.post(&path, json!({ "address": address })).await
+    }
+
+    /// Returns the ID of the plan, and what the person sees once after signing in.
+    async fn sign_in(&self, person: &Browser, name: &str, sub: &str) -> (String, Value) {
+        let plan = self.add(person, name).await;
+        let link = self.link(person, &plan).await;
+        let address = self.agree(&link, sub, json!({})).await;
+        let finished = done(self.finish(person, &plan, &address).await).await;
+        if finished["same"].is_null() {
+            self.plan(person, &plan, |plan| plan["usable"] == true)
+                .await;
+        }
+        (plan, finished)
+    }
+
+    /// Waits until a plan looks as expected.
+    async fn plan(&self, person: &Browser, plan: &str, expected: impl Fn(&Value) -> bool) -> Value {
+        let find = |all: &Value| {
+            let found = all.as_array()?.iter().find(|one| one["id"] == plan)?;
+            Some(found.clone())
+        };
+        let expected = |all: &Value| find(all).is_some_and(|plan| expected(&plan));
+        let all = person.wait_within(PATIENCE, "/chatgpt-plans", expected);
+        find(&all.await).unwrap()
+    }
+
+    async fn names(&self, person: &Browser, expected: &[&str]) {
+        let names = |all: &Value| {
+            let all = all.as_array().unwrap().iter();
+            all.map(|one| one["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                == expected
+        };
+        person.wait_within(PATIENCE, "/chatgpt-plans", names).await;
+    }
+
+    fn new_session(&self, plan: &str, text: &str) -> Value {
+        json!({
+            "machineId": id(&self.home.machine), "aiConnectionId": plan, "model": MODEL, "text": text
+        })
+    }
+
+    async fn start(&self, person: &Browser, plan: &str, text: &str) -> String {
+        let new = self.new_session(plan, text);
+        let added = done(person.post("/sessions", new).await).await;
+        format!("/sessions/{}", added["id"].as_str().unwrap())
+    }
+
+    async fn prompt(&self, person: &Browser, session: &str, text: &str) {
+        let path = format!("{session}/prompts");
+        done(person.post(&path, json!({ "text": text })).await).await;
+    }
+
+    /// Waits until the agent says something with this in it, and returns all entries until then.
+    async fn hears(&self, person: &Browser, session: &str, expected: &str) -> Vec<Value> {
+        let mut answer = person.get(&format!("{session}/entries")).await;
+        let mut text = Vec::new();
+        let read = async {
+            loop {
+                text.extend(answer.chunk().await.unwrap().expect("it ended early"));
+                let lines = String::from_utf8_lossy(&text).into_owned();
+                let whole = lines.rsplit_once('\n').map_or("", |(whole, _)| whole);
+                let entries = whole.lines().map(serde_json::from_str);
+                let entries: Vec<Value> = entries.map(Result::unwrap).collect();
+                let said = |entry: &Value| {
+                    entry["type"] == "text" && entry["text"].as_str().unwrap().contains(expected)
+                };
+                if entries.iter().any(said) {
+                    return entries;
+                }
+            }
+        };
+        let read = timeout(Duration::from_secs(PATIENCE), read).await;
+        match read {
+            Ok(entries) => entries,
+            Err(_) => panic!(
+                "nobody said {expected}: {}\n{}",
+                person.json(session).await,
+                String::from_utf8_lossy(&text)
+            ),
+        }
+    }
+
+    /// What a session shows once its agent can't go on.
+    async fn stopped(&self, person: &Browser, session: &str) -> Value {
+        let stopped = |session: &Value| {
+            session["state"] == "idle"
+                && session["stopping"] == false
+                && session["stoppedBecause"].is_string()
+        };
+        person.wait_within(PATIENCE, session, stopped).await
+    }
+
+    /// Runs a script in everyone's agent daemon, and returns what each prints.
+    async fn in_daemons(&self, script: &str) -> Vec<String> {
+        let host = format!("label=swarm.host={}", id(&self.home.host));
+        let image = "ancestor=node:24-alpine";
+        let found = docker(&["ps", "-q", "--filter", &host, "--filter", image]).await;
+        let mut said = Vec::new();
+        for daemon in found.lines() {
+            said.push(docker(&["exec", daemon, "sh", "-c", script]).await);
+        }
+        said
+    }
+
+    async fn sandbox(&self, person: &Browser, session: &str) -> String {
+        let shown = person.json(session).await;
+        docker(&[
+            "ps",
+            "-q",
+            "--filter",
+            &format!(
+                "label=swarm.sandbox={}",
+                shown["sandboxId"].as_str().unwrap()
+            ),
+        ])
+        .await
+    }
+
+    /// Everything that the server and the worker keep or print.
+    async fn everywhere(&self) -> Vec<(&'static str, String)> {
+        let dump = "SELECT string_agg(query_to_xml(format('SELECT * FROM %I', tablename), true, true, '')::text, '')
+            FROM pg_tables WHERE schemaname = 'public'";
+        vec![
+            ("the database", self.home.database.text(dump).await),
+            ("the server's log", self.home.server.log()),
+            // With what its daemons print.
+            ("the worker's log", self.home.worker_files.log.text()),
+        ]
+    }
+}
+
+/// Prints what the proxy says about a destination.
+fn reach(host: &str) -> String {
+    format!(
+        "(printf 'CONNECT {host}:443 HTTP/1.1\\r\\n\\r\\n'; sleep 1) | nc 127.0.0.1 3128 \
+         | head -n 1 | cut -d ' ' -f 2"
+    )
+}
+
+#[tokio::test]
+async fn two_people_use_their_own_accounts_on_the_same_host() {
+    let place = Place::new().await;
+    let Home { alex, riley, .. } = &place.home;
+    let openai = &place.openai;
+    let ((alex_plan, hint_for_alex), (riley_plan, hint_for_riley)) = tokio::join!(
+        place.sign_in(alex, "Alex's account", "alex"),
+        place.sign_in(riley, "Riley's account", "riley")
+    );
+    assert_eq!(hint_for_alex["hint"], "a…@example.com");
+    assert_eq!(hint_for_riley["hint"], "r…@example.com");
+
+    // Both agents work in their own sandboxes.
+    let write = |who: &str| {
+        format!("tool: patch *** Begin Patch\n*** Add File: who.txt\n+{who}\n*** End Patch")
+    };
+    let (from_alex, from_riley) = (write("From Alex"), write("From Riley"));
+    let (alex_session, riley_session) = tokio::join!(
+        place.start(alex, &alex_plan, &from_alex),
+        place.start(riley, &riley_plan, &from_riley)
+    );
+    // The answer has what the tool said.
+    let (alex_did, riley_did) = tokio::join!(
+        place.hears(alex, &alex_session, "alex heard: tool: patch"),
+        place.hears(riley, &riley_session, "riley heard: tool: patch")
+    );
+    let alex_sandbox = place.sandbox(alex, &alex_session).await;
+    let riley_sandbox = place.sandbox(riley, &riley_session).await;
+    for (person, session, did, text) in [
+        (alex, &alex_session, alex_did, "From Alex"),
+        (riley, &riley_session, riley_did, "From Riley"),
+    ] {
+        let shown = person.json(session).await;
+        let sandbox = format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap());
+        let found = Running::start(person, &sandbox, "cat who.txt").await;
+        assert_eq!(found.output().await.trim(), text, "{did:?}");
+    }
+    // At the same moment.
+    place.prompt(alex, &alex_session, "wait, From Alex").await;
+    place
+        .prompt(riley, &riley_session, "wait, From Riley")
+        .await;
+    openai.wait_for("waiting", json!(["alex", "riley"])).await;
+
+    // Neither learns of the other's plan, also not Alex as an administrator, or if they know its
+    // ID.
+    for (person, own, other, session) in [
+        (alex, &alex_plan, &riley_plan, &alex_session),
+        (riley, &riley_plan, &alex_plan, &riley_session),
+    ] {
+        let all = person.json("/chatgpt-plans").await;
+        assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+        assert_eq!(all[0]["id"], **own);
+        assert_eq!(person.json("/ai-connections").await, json!([]));
+        let plan = format!("/chatgpt-plans/{other}");
+        let machine = json!({ "machineId": id(&place.home.machine) });
+        let chosen = json!({ "aiConnectionId": other, "model": MODEL });
+        for answer in [
+            person.get(&format!("/ai-connections/{other}/models")).await,
+            person
+                .patch(&format!("/ai-connections/{other}"), json!({ "name": "x" }))
+                .await,
+            person.delete(&format!("/ai-connections/{other}")).await,
+            person.delete(&plan).await,
+            person.post(&format!("{plan}/start"), machine).await,
+            person.post(&format!("{plan}/link"), json!({})).await,
+            place.finish(person, other, "http://127.0.0.1:51234/").await,
+            person
+                .post("/sessions", place.new_session(other, "Hello"))
+                .await,
+            person
+                .post(&format!("{session}/ai-connection"), chosen)
+                .await,
+        ] {
+            refused(answer, StatusCode::NOT_FOUND).await;
+        }
+    }
+
+    // Riley reaches a limit while Alex's agent still works.
+    openai.ask("release", json!({ "sub": "riley" })).await;
+    place
+        .hears(riley, &riley_session, "riley heard: wait, From Riley")
+        .await;
+    openai.limit("riley", "now".into()).await;
+    place.prompt(riley, &riley_session, "More for Riley").await;
+    let shown = place.stopped(riley, &riley_session).await;
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    // Nothing in it leads around that.
+    let expected = "Your ChatGPT account \"Riley's account\" has reached a limit of its plan. OpenAI \
+                    doesn't say until when. You can look at https://chatgpt.com/settings/usage. Send \
+                    your prompt again later.";
+    assert_eq!(why, expected);
+    assert_eq!(shown["needsConnection"], false);
+    let limited = place
+        .plan(riley, &riley_plan, |plan| plan["limited"] == true)
+        .await;
+    assert_eq!(limited["usable"], true);
+    let other = json!({ "aiConnectionId": riley_plan, "model": MODEL });
+    let path = format!("{riley_session}/ai-connection");
+    refused(riley.post(&path, other).await, StatusCode::CONFLICT).await;
+    let of_alex = place.plan(alex, &alex_plan, |_| true).await;
+    assert_eq!(of_alex["limited"], false);
+    assert_eq!(openai.seen().await["waiting"], json!(["alex"]));
+    // Riley can still ask, and only that shows that it is over.
+    place
+        .prompt(riley, &riley_session, "Is it over, Riley")
+        .await;
+    place.stopped(riley, &riley_session).await;
+    openai.limit("riley", Value::Null).await;
+    place.prompt(riley, &riley_session, "Back to Riley").await;
+    place
+        .hears(riley, &riley_session, "riley heard: Back to Riley")
+        .await;
+    place
+        .plan(riley, &riley_plan, |plan| plan["limited"] == false)
+        .await;
+    let shown = riley.json(&riley_session).await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+
+    // Each login is only in its owner's daemon, and nothing knows whose accounts these are.
+    let logins = format!("grep -rl {SECRET} /home /tmp /root /etc /run /var 2>/dev/null; true");
+    let logins = place.in_daemons(&logins).await;
+    let folder = "/home/agent/.swarm-daemon/chatgpt";
+    let mut expected = [&alex_plan, &riley_plan].map(|plan| format!("{folder}/{plan}.json"));
+    expected.sort();
+    let mut found = logins.clone();
+    found.sort();
+    assert_eq!(found, expected);
+    let modes = format!("stat -c %a {folder} {folder}/*.json");
+    assert_eq!(place.in_daemons(&modes).await, ["700\n600", "700\n600"]);
+    for sandbox in [&alex_sandbox, &riley_sandbox] {
+        let search = format!(
+            "grep -rl -e {SECRET} -e {ACCOUNT} /root /tmp /home /etc /workspace /proc/[0-9]*/environ 2>/dev/null; ls -a / /root /home | grep -c swarm-daemon; true"
+        );
+        let found = docker(&["exec", sandbox, "sh", "-c", &search]).await;
+        assert_eq!(found, "0");
+    }
+    for account in place
+        .in_daemons(&format!("grep -rl {ACCOUNT} /home/agent; true"))
+        .await
+    {
+        assert_eq!(account, "");
+    }
+
+    // Riley signs out, which ends only that. Alex's agent works all the time.
+    let path = format!("/chatgpt-plans/{riley_plan}");
+    done(riley.delete(&path).await).await;
+    place.names(riley, &[]).await;
+    openai.wait_for("open", json!(["alex"])).await;
+    let shown = place.stopped(riley, &riley_session).await;
+    assert_eq!(shown["needsConnection"], true);
+    assert_eq!(openai.seen().await["waiting"], json!(["alex"]));
+    openai.ask("release", json!({ "sub": "alex" })).await;
+    place
+        .hears(alex, &alex_session, "alex heard: wait, From Alex")
+        .await;
+    let shown = alex.json(&alex_session).await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+
+    // Each request had the login of the owner of its session.
+    let seen = openai.seen().await;
+    let asked = seen["requests"].as_array().unwrap().iter();
+    let mut counts = [0, 0];
+    for request in asked.filter(|one| one["path"] == "/v1/responses") {
+        let body = request["body"].as_str().unwrap();
+        let (count, own, other) = match request["sub"].as_str().unwrap() {
+            "alex" => (0, "Alex", "Riley"),
+            _ => (1, "Riley", "Alex"),
+        };
+        assert!(body.contains(own) && !body.contains(other), "{body}");
+        counts[count] += 1;
+    }
+    assert!(counts[0] >= 3 && counts[1] >= 6, "{counts:?}");
+    for (what, text) in place.everywhere().await {
+        for secret in [SECRET, ACCOUNT] {
+            assert!(!text.contains(secret), "{secret} is in {what}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_person_has_several_accounts_on_a_host() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let openai = &place.openai;
+    let (private, _) = place.sign_in(riley, "Private", "riley-private").await;
+    let (work, finished) = place.sign_in(riley, "Work", "riley-work").await;
+    assert_eq!(finished["alike"], json!([]));
+    let new = json!({ "machineId": id(&place.home.machine), "name": "work" });
+    let taken = riley.post("/chatgpt-plans", new).await;
+    let reason = refused(taken, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("already"), "{reason}");
+    let models = json!([
+        { "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol" },
+        { "id": "gpt-6.3-astra", "name": "GPT-6.3 Astra" }
+    ]);
+    let path = format!("/ai-connections/{work}/models");
+    assert_eq!(riley.json(&path).await, models);
+
+    // Each session has the account that Riley chose for it, at the same time in one daemon.
+    let (one, two) = tokio::join!(
+        place.start(riley, &private, "wait, on private things"),
+        place.start(riley, &work, "wait, on office things")
+    );
+    let both = json!(["riley-private", "riley-work"]);
+    openai.wait_for("waiting", both).await;
+    assert_eq!(place.in_daemons("true").await.len(), 1);
+    for sub in ["riley-private", "riley-work"] {
+        openai.ask("release", json!({ "sub": sub })).await;
+    }
+    place
+        .hears(riley, &one, "riley-private heard: wait, on private things")
+        .await;
+    place
+        .hears(riley, &two, "riley-work heard: wait, on office things")
+        .await;
+    for request in openai.seen().await["requests"].as_array().unwrap() {
+        let (body, sub) = (request["body"].as_str().unwrap(), &request["sub"]);
+        assert!(!body.contains("private things") || sub == "riley-private");
+        assert!(!body.contains("office things") || sub == "riley-work");
+    }
+    // At a limit, not even Riley's own other account can take over.
+    openai.limit("riley-private", "late".into()).await;
+    place.prompt(riley, &one, "More").await;
+    let shown = place.stopped(riley, &one).await;
+    assert_eq!(shown["needsConnection"], false);
+    let chosen = json!({ "aiConnectionId": work, "model": MODEL });
+    let choose = format!("{one}/ai-connection");
+    let answer = riley.post(&choose, chosen.clone()).await;
+    refused(answer, StatusCode::CONFLICT).await;
+    let of_work = place.plan(riley, &work, |_| true).await;
+    assert_eq!(of_work["limited"], false);
+    openai.limit("riley-private", Value::Null).await;
+
+    // Nobody pays for these by use.
+    let counted = format!(
+        "SELECT (count(DISTINCT connection_id) = 2 AND bool_and(cost IS NULL AND NOT unpriced
+             AND provider = 'chatgpt-plan' AND connection_id IN ('{private}', '{work}')))::text
+         FROM usage WHERE input > 0"
+    );
+    let is_counted = async {
+        while place.home.database.text(&counted).await != "true" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    if timeout(Duration::from_secs(20), is_counted).await.is_err() {
+        let all = "SELECT json_agg(u)::text FROM usage u";
+        panic!("{}", place.home.database.text(all).await);
+    }
+
+    // The same account again. OpenAI may say so with the client that it issues.
+    let (_, finished) = place.sign_in(riley, "Copy", "riley-work").await;
+    assert_eq!(finished["alike"], json!(["Work"]));
+    openai.ask("set", json!({ "knowsClients": true })).await;
+    let (_, finished) = place.sign_in(riley, "Again", "riley-private").await;
+    assert_eq!(finished["same"], "Private");
+    assert_eq!(finished["id"], private);
+    place.names(riley, &["Copy", "Private", "Work"]).await;
+    let renamed = json!({ "name": "Home" });
+    let path = format!("/ai-connections/{private}");
+    done(riley.patch(&path, renamed).await).await;
+    place.names(riley, &["Copy", "Home", "Work"]).await;
+    place.prompt(riley, &one, "With the new login").await;
+    place
+        .hears(riley, &one, "riley-private heard: With the new login")
+        .await;
+
+    // Signing out of one leaves the others, also while both agents work.
+    let sign_out = async |plan: &str| {
+        let path = format!("/chatgpt-plans/{plan}");
+        done(riley.delete(&path).await).await;
+    };
+    let running = place
+        .in_daemons("hostname; cat /proc/1/stat | cut -d ' ' -f 22")
+        .await;
+    place.prompt(riley, &one, "wait, private again").await;
+    place.prompt(riley, &two, "wait, office again").await;
+    let both = json!(["riley-private", "riley-work"]);
+    openai.wait_for("waiting", both).await;
+    sign_out(&private).await;
+    place.names(riley, &["Copy", "Work"]).await;
+    let shown = place.stopped(riley, &one).await;
+    assert_eq!(shown["needsConnection"], true);
+    let shown = riley.json(&two).await;
+    assert_eq!(shown["state"], "working", "{shown}");
+    openai.ask("release", json!({ "sub": "riley-work" })).await;
+    place
+        .hears(riley, &two, "riley-work heard: wait, office again")
+        .await;
+    let shown = riley.json(&two).await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+    // The daemon with the other logins is still the same one.
+    let now = place
+        .in_daemons("hostname; cat /proc/1/stat | cut -d ' ' -f 22")
+        .await;
+    assert_eq!(now, running);
+    // That is Riley's own decision, and has nothing to do with a limit.
+    done(riley.post(&choose, chosen).await).await;
+    place.prompt(riley, &one, "Go on").await;
+    place.hears(riley, &one, "riley-work heard: Go on").await;
+
+    // The daemon reaches OpenAI only while there is a login.
+    let hosts = ["api.openai.com", "auth.openai.com"];
+    for host in hosts {
+        assert_eq!(place.in_daemons(&reach(host)).await, ["200"]);
+    }
+    for host in ["chatgpt.com", "github.com"] {
+        assert_eq!(place.in_daemons(&reach(host)).await, ["403"]);
+    }
+    let copy = riley.json("/chatgpt-plans").await[0]["id"].clone();
+    sign_out(copy.as_str().unwrap()).await;
+    sign_out(&work).await;
+    place.names(riley, &[]).await;
+    let left = openai.seen().await["open"].take();
+    // One was replaced by the newer login for the same account, see `Login.take`.
+    assert_eq!(left, json!(["riley-private"]));
+    let closed = async {
+        // The daemon may be gone, too.
+        while place
+            .in_daemons(&reach(hosts[0]))
+            .await
+            .iter()
+            .any(|status| status != "403")
+        {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(PATIENCE), closed)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn signing_in_can_fail_and_start_again() {
+    let place = Place::new().await;
+    let Home { alex, riley, .. } = &place.home;
+    let plan = place.add(riley, "Mine").await;
+    let path = format!("/chatgpt-plans/{plan}");
+    let low = json!({ "port": 80 });
+    let answer = riley.post(&format!("{path}/link"), low).await;
+    refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let shown = place.plan(riley, &plan, |_| true).await;
+    // That Riley isn't signed in yet is no problem.
+    assert_eq!(shown["problem"], Value::Null);
+    assert_eq!(shown["usable"], false);
+    let early = riley
+        .post("/sessions", place.new_session(&plan, "Hello"))
+        .await;
+    let reason = refused(early, StatusCode::CONFLICT).await;
+    assert!(reason.contains("aren't signed in"), "{reason}");
+
+    let fails = async |address: &str, expected: &str| {
+        let answer = place.finish(riley, &plan, address).await;
+        let reason = refused(answer, StatusCode::CONFLICT).await;
+        assert!(reason.contains(expected), "{reason}");
+    };
+    let link = place.link(riley, &plan).await;
+    fails(&link, "isn't the address").await;
+    let declined = place.agree(&link, "riley", json!({ "declines": true }));
+    fails(&declined.await, "didn't allow this").await;
+    // Only the last try of the same daemon counts, once, and in time.
+    let link = place.link(riley, &plan).await;
+    let address = place.agree(&link, "riley", json!({})).await;
+    for daemon in docker(&[
+        "ps",
+        "-q",
+        "--filter",
+        &format!("label=swarm.host={}", id(&place.home.host)),
+    ])
+    .await
+    .lines()
+    {
+        docker(&["kill", daemon]).await;
+    }
+    fails(&address, "tart signing in again").await;
+    let late = "UPDATE plans SET signing_in_until = now() - interval '1 second'";
+    place.home.database.run(late).await;
+    let answer = riley.post(&format!("{path}/link"), json!({})).await;
+    let reason = refused(answer, StatusCode::CONFLICT).await;
+    assert!(reason.contains("isn't open any more"), "{reason}");
+    let shown = place.plan(riley, &plan, |_| true).await;
+    assert_eq!(shown["canSignIn"], false);
+
+    let machine = json!({ "machineId": id(&place.home.machine) });
+    done(riley.post(&format!("{path}/start"), machine).await).await;
+    place
+        .plan(riley, &plan, |plan| plan["canSignIn"] == true)
+        .await;
+    let link = place.link(riley, &plan).await;
+    let address = place.agree(&link, "riley", json!({})).await;
+    done(place.finish(riley, &plan, &address).await).await;
+    place
+        .plan(riley, &plan, |plan| plan["usable"] == true)
+        .await;
+    fails(&address, "already signed in").await;
+    let session = place.start(riley, &plan, "Hello").await;
+    place.hears(riley, &session, "riley heard: Hello").await;
+
+    // Whoever loses their last machine on a host is signed out there.
+    let person = person(alex, "riley").await;
+    set_access(alex, &place.home.settings, &person, false).await;
+    place.names(riley, &[]).await;
+    place.openai.wait_for("open", json!([])).await;
+    let new = json!({ "machineId": id(&place.home.machine), "name": "Mine" });
+    let answer = riley.post("/chatgpt-plans", new).await;
+    refused(answer, StatusCode::NOT_FOUND).await;
+}

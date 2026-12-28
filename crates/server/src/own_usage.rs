@@ -108,7 +108,7 @@ pub struct SessionUsage {
     #[serde(flatten)]
     #[sqlx(flatten)]
     used: Used,
-    /// Whether a Claude plan is part of it, which has no cost.
+    /// Whether a plan is part of it, which has no cost.
     plan: bool,
 }
 
@@ -268,7 +268,7 @@ pub async fn read(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<OwnUsa
 /// For the owner of the session, and nobody else.
 pub async fn of_session(pool: &PgPool, session: Uuid) -> sqlx::Result<SessionUsage> {
     let sql = format!(
-        "SELECT {USED}, coalesce(bool_or(provider = 'claude-plan'), false) AS plan
+        "SELECT {USED}, coalesce(bool_or(provider IN ('claude-plan', 'chatgpt-plan')), false) AS plan
          FROM usage WHERE session_id = $1"
     );
     sqlx::query_as(AssertSqlSafe(sql))

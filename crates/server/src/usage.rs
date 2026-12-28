@@ -9,7 +9,11 @@ use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::{history::lock_session, people::lock_owner};
+use crate::{
+    history::lock_session,
+    people::lock_owner,
+    plans::{CLAUDE, is_plan},
+};
 
 /// The number of the last event that is counted of each log.
 pub type Counted = HashMap<String, i64>;
@@ -32,7 +36,6 @@ const MOST_COST: f64 = 10_000.0;
 const LARGEST: i64 = (1 << 53) - 1;
 /// Agents say something more often than that.
 const LONGEST_WORK: Duration = Duration::days(2);
-const PLAN: &str = "claude-plan";
 
 /// What a daemon says that the server hasn't counted yet.
 #[derive(Deserialize)]
@@ -50,6 +53,7 @@ pub struct Portion {
 struct Used {
     at: i64,
     connection: Option<Uuid>,
+    /// Whether it was the Claude plan.
     plan: bool,
     model: Option<String>,
     input: i64,
@@ -350,7 +354,9 @@ async fn add_used(
     )
     .fetch_all(&mut *change)
     .await?;
-    let plan = known.iter().find(|(_, _, on)| *on == Some(agent));
+    // The daemon doesn't know the ID of the Claude plan, but there is only one.
+    let mut plans = known.iter();
+    let plan = plans.find(|(_, provider, on)| *on == Some(agent) && provider == CLAUDE);
     let plan = plan.map(|(id, ..)| *id);
     let providers: HashMap<Uuid, String> = known
         .into_iter()
@@ -392,7 +398,7 @@ async fn add_used(
     let mut tokens: [Vec<i64>; 5] = Default::default();
     for one in &used {
         let (connection, provider) = if one.plan {
-            (plan, Some(PLAN))
+            (plan, Some(CLAUDE))
         } else {
             let known = one.connection.and_then(|id| providers.get_key_value(&id));
             known.map_or((None, None), |(id, provider)| {
@@ -404,11 +410,11 @@ async fn add_used(
         services.push(provider);
         names.push(model(&one.model));
         // OpenCode has 0 for models without a price. Plans aren't billed like that.
-        let is_plan = provider == Some(PLAN);
-        let cost = (one.cost > 0.0 && !is_plan).then_some(one.cost);
+        let is_free = provider.is_some_and(is_plan);
+        let cost = (one.cost > 0.0 && !is_free).then_some(one.cost);
         let has_tokens = one.tokens().iter().any(|count| *count > 0);
         costs.push(cost);
-        unpriced.push(has_tokens && cost.is_none() && !is_plan);
+        unpriced.push(has_tokens && cost.is_none() && !is_free);
         unfinished.push(one.unfinished);
         for (column, count) in tokens.iter_mut().zip(one.tokens()) {
             column.push(count);

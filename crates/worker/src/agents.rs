@@ -1,7 +1,7 @@
 //! Runs agent daemons. Each has a container like a sandbox, but its program is ours and
 //! it can also reach the sandboxes of the same person.
 
-use std::{path::PathBuf, pin::pin, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, pin::pin, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use swarm_protocol::{
@@ -35,6 +35,9 @@ const CLAUDE_PACKAGE: &str = "/home/agent/.swarm-claude/sdk.mjs";
 const CLAUDE_PROGRAM: &str = "/home/agent/.swarm-claude/claude";
 /// Everything that a daemon starts belongs to this, so that nothing outlives it.
 const GROUP: &str = "daemon";
+/// Where a daemon finds the certificate of what stands in for AI services in tests.
+#[cfg(debug_assertions)]
+const STAND_IN: &str = "/home/agent/.stand-in.pem";
 const PART: usize = 256 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Includes the time a daemon takes to start.
@@ -88,15 +91,24 @@ async fn run(links: &Arc<Links>, id: &str, program: &Program) -> anyhow::Result<
 }
 
 async fn run_daemon(links: &Arc<Links>, id: &str) -> anyhow::Result<i32> {
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(unused_mut, reason = "only tests add to it")
+    )]
+    let mut environment = HashMap::from([
+        ("PORT".into(), AGENT_PORT.to_string()),
+        // Makes Node use the proxy variables that are already there.
+        ("NODE_USE_ENV_PROXY".into(), "1".into()),
+    ]);
+    #[cfg(debug_assertions)]
+    if let Ok(certificate) = std::env::var("SWARM_TEST_CERTIFICATE") {
+        write(links, id, STAND_IN, File::open(certificate).await?).await?;
+        environment.insert("NODE_EXTRA_CA_CERTS".into(), STAND_IN.into());
+    }
     let run = Run {
         command: ["node", PLACE].map(String::from).into(),
         folder: "/home/agent".into(),
-        environment: [
-            ("PORT".into(), AGENT_PORT.to_string()),
-            // Makes Node use the proxy variables that are already there.
-            ("NODE_USE_ENV_PROXY".into(), "1".into()),
-        ]
-        .into(),
+        environment,
         input: false,
         group: GROUP.into(),
     };

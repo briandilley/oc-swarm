@@ -1,0 +1,339 @@
+//! People's own ChatGPT plans, one for each account that they signed in to. See also
+//! [`crate::plans`].
+//!
+//! Only the agent daemon has the login, and the secret that turns OpenAI's answer into one. What
+//! passes through here is the link to OpenAI's page and that answer, which works once and only
+//! for the daemon. Neither they nor the hint at the account are saved or logged.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::types::Json;
+use uuid::Uuid;
+
+use crate::{
+    identity::SignedIn,
+    name::{Name, name_taken},
+    plans::{self, LONGEST_PROBLEM, PlanMachine, Plans, SIGN_IN_MINUTES, Usable, shorten},
+    sandboxes::Denied,
+};
+
+/// What the daemon connects to, for answers and for signing in and out.
+pub const DESTINATIONS: [&str; 2] = ["api.openai.com", "auth.openai.com"];
+
+const LONGEST_HINT: usize = 100;
+const LONGEST_LINK: usize = 4000;
+
+const OFFLINE: &str = "This machine is offline. Sign in once it is back.";
+const NOT_OPEN: &str = "This sign-in isn't open any more. Start signing in again.";
+const NO_ANSWER: &str =
+    "Your agent on this machine isn't answering. Wait a moment, then start signing in again.";
+const LEAVING: &str =
+    "You are still being signed out of this account on this machine. Try again shortly.";
+
+/// A person's plan, as they see it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub id: Uuid,
+    /// The person chose it, to tell their accounts apart.
+    pub name: String,
+    /// The person's machines where it works.
+    pub machines: Vec<PlanMachine>,
+    signed_in: bool,
+    signing_out: bool,
+    /// Whether the agent daemon starts, while the person waits to sign in.
+    preparing: bool,
+    /// Whether they can get a link to sign in now.
+    can_sign_in: bool,
+    /// Whether sessions can start with it.
+    pub usable: bool,
+    /// It reached a limit and hasn't answered since. It still can be asked, and only that shows
+    /// when the limit is over.
+    limited: bool,
+    /// Why it can't be used right now, and what to do.
+    problem: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PlanRow {
+    id: Uuid,
+    #[sqlx(rename = "plan_name")]
+    name: String,
+    host_id: Uuid,
+    machines: Json<Vec<PlanMachine>>,
+    #[sqlx(flatten)]
+    usable: Usable,
+    signing_in: bool,
+    /// Whether the daemon runs and has heard of this plan.
+    prepared: bool,
+    agent_problem: String,
+}
+
+impl PlanRow {
+    fn describe(self, online: bool) -> Plan {
+        let Usable {
+            signed_in,
+            signing_out,
+            limited,
+            ..
+        } = self.usable;
+        let signing_in = self.signing_in && !signed_in;
+        let can_sign_in = signing_in && self.prepared && online;
+        let obstacle = if !signing_in || can_sign_in {
+            None
+        } else if !online {
+            Some(OFFLINE.into())
+        } else {
+            Some(self.agent_problem).filter(|problem| !problem.is_empty())
+        };
+        let preparing = signing_in && !can_sign_in && obstacle.is_none();
+        let problem = if signing_in {
+            // That they aren't signed in yet is no news.
+            let ended = Some(&self.usable.plan_problem).filter(|problem| !problem.is_empty());
+            obstacle.or_else(|| ended.cloned())
+        } else {
+            self.usable.problem()
+        };
+        Plan {
+            id: self.id,
+            name: self.name,
+            machines: self.machines.0,
+            signed_in,
+            signing_out,
+            preparing,
+            can_sign_in,
+            usable: self.usable.refusal().is_none(),
+            limited,
+            problem,
+        }
+    }
+}
+
+/// How signing in ended.
+#[derive(Serialize)]
+pub struct Finished {
+    /// The plan that has the login now, which can be one that the person already had.
+    id: Uuid,
+    /// A hint at the account, to show once.
+    hint: Option<String>,
+    /// The name of the one that they already had.
+    same: Option<String>,
+    /// The names of others for the same person at OpenAI, maybe in another workspace.
+    alike: Vec<String>,
+}
+
+/// What a daemon says about that.
+#[derive(Deserialize)]
+struct Told {
+    problem: Option<String>,
+    hint: Option<String>,
+    same: Option<Uuid>,
+    #[serde(default)]
+    alike: Vec<Uuid>,
+}
+
+impl Plans {
+    /// The person's own.
+    pub async fn chatgpt(&self, of: &SignedIn) -> sqlx::Result<Vec<Plan>> {
+        let rows: Vec<PlanRow> = sqlx::query_as(
+            "SELECT p.*, coalesce((
+                 SELECT jsonb_agg(jsonb_build_object('id', m.id, 'name', m.name)
+                     ORDER BY lower(m.name))
+                 FROM machines m JOIN runners r ON r.machine_id = m.id
+                 WHERE m.host_id = p.host_id AND r.user_id = p.owner_id), '[]') AS machines
+             FROM usable_plans p WHERE owner_id = $1 AND provider = 'chatgpt-plan'
+             ORDER BY lower(plan_name)",
+        )
+        .bind(of.user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let describe = |row: PlanRow| {
+            let online = self.hosts.is_online(row.host_id);
+            row.describe(online)
+        };
+        Ok(rows.into_iter().map(describe).collect())
+    }
+
+    /// Adds another account on a machine's host, and gets the person's agent daemon there ready
+    /// for them to sign in. Returns the ID of the plan, or nothing if they already use the name.
+    pub async fn add_chatgpt(
+        &self,
+        by: &SignedIn,
+        machine: Uuid,
+        name: &Name,
+    ) -> sqlx::Result<Result<Option<Uuid>, Denied>> {
+        let mut change = self.pool.begin().await?;
+        let (host, agent) = match self.prepare(&mut change, by, machine).await? {
+            Ok(ready) => ready,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let id = Uuid::new_v4();
+        let added = sqlx::query(
+            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
+             VALUES ($1, $2, $3, 'chatgpt-plan', $4)",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .bind(name.as_str())
+        .bind(agent)
+        .execute(&mut *change)
+        .await;
+        if name_taken(added)? {
+            return Ok(Ok(None));
+        }
+        sqlx::query(
+            "INSERT INTO plans (id, signing_in_until)
+             VALUES ($1, now() + make_interval(mins => $2))",
+        )
+        .bind(id)
+        .bind(SIGN_IN_MINUTES)
+        .execute(&mut *change)
+        .await?;
+        change.commit().await?;
+        self.hosts.sync(host);
+        self.agents.look(host).await?;
+        Ok(Ok(Some(id)))
+    }
+
+    /// Gets ready for signing in to one of the person's own plans again, or gives them more
+    /// time. It stays on the host where it is, of which they choose one of their machines.
+    pub async fn start_chatgpt(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        machine: Uuid,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let mut change = self.pool.begin().await?;
+        let (host, agent) = match self.prepare(&mut change, by, machine).await? {
+            Ok(ready) => ready,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let leaving: Option<bool> = sqlx::query_scalar(
+            "UPDATE plans p SET signing_in_until = CASE WHEN signing_out THEN signing_in_until
+                 ELSE now() + make_interval(mins => $4) END
+             FROM ai_connections c WHERE c.id = p.id AND p.id = $1 AND owner_id = $2
+                 AND agent_id = $3 AND provider = 'chatgpt-plan' RETURNING signing_out",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .bind(agent)
+        .bind(SIGN_IN_MINUTES)
+        .fetch_optional(&mut *change)
+        .await?;
+        match leaving {
+            None => return Ok(Err(Denied::Missing)),
+            Some(true) => return Ok(Denied::unavailable(LEAVING)),
+            Some(false) => change.commit().await?,
+        }
+        self.hosts.sync(host);
+        self.agents.look(host).await?;
+        Ok(Ok(()))
+    }
+
+    /// Returns the link to OpenAI's page, which then sends the person's browser to this port of
+    /// their own computer. Without a port, the daemon chooses one, and the person copies the
+    /// address from there. The daemon makes the link, and whoever opens it has to check it,
+    /// because nobody in between should be able to change where it leads.
+    pub async fn chatgpt_link(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        port: Option<u16>,
+    ) -> anyhow::Result<Result<String, Denied>> {
+        // The daemon gives them that long from now on.
+        let agent: Option<Option<Uuid>> = sqlx::query_scalar(
+            "WITH open AS (
+                 UPDATE plans SET signing_in_until = now() + make_interval(mins => $3)
+                 WHERE id IN (SELECT id FROM usable_plans WHERE id = $1 AND owner_id = $2
+                     AND provider = 'chatgpt-plan' AND signing_in)
+                 RETURNING id)
+             SELECT CASE WHEN id IN (SELECT id FROM open) THEN agent_id END FROM ai_connections
+             WHERE id = $1 AND owner_id = $2 AND provider = 'chatgpt-plan'",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .bind(SIGN_IN_MINUTES)
+        .fetch_optional(&self.pool)
+        .await?;
+        let agent = match agent {
+            None => return Ok(Err(Denied::Missing)),
+            Some(None) => return Ok(Denied::unavailable(NOT_OPEN)),
+            Some(Some(agent)) => agent,
+        };
+        let body = json!({ "port": port });
+        let told = match self.ask_chatgpt(agent, id, "begin", &body).await {
+            Ok(told) => told,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        if let Some(problem) = told["problem"].as_str() {
+            return Ok(Err(Denied::Unavailable(shorten(problem, LONGEST_PROBLEM))));
+        }
+        let link = told["address"].as_str().unwrap_or_default();
+        Ok(if link.is_empty() || link.len() > LONGEST_LINK {
+            Denied::unavailable(NO_ANSWER)
+        } else {
+            Ok(link.into())
+        })
+    }
+
+    /// Passes on the address where OpenAI sent the person's browser, which only the daemon can
+    /// use. If they already had this account, that one gets the new login instead.
+    pub async fn finish_chatgpt(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        address: &str,
+    ) -> anyhow::Result<Result<Finished, Denied>> {
+        let own: Vec<(Uuid, String, Uuid, bool)> = sqlx::query_as(
+            "SELECT id, plan_name, agent_id, signing_out FROM usable_plans
+             WHERE owner_id = $1 AND provider = 'chatgpt-plan'",
+        )
+        .bind(by.user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let agent = match own.iter().find(|(one, ..)| *one == id) {
+            None => return Ok(Err(Denied::Missing)),
+            Some((.., true)) => return Ok(Denied::unavailable(LEAVING)),
+            Some((_, _, agent, false)) => *agent,
+        };
+        let body = json!({ "address": address });
+        let told: Told = match self.ask_chatgpt(agent, id, "finish", &body).await {
+            Ok(told) => serde_json::from_value(told)?,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        if let Some(problem) = told.problem {
+            return Ok(Err(Denied::Unavailable(shorten(&problem, LONGEST_PROBLEM))));
+        }
+        // The daemon can only speak for the plans in it.
+        let name = |other: &Uuid| {
+            let mut own = own.iter();
+            let found = own.find(|(one, _, on, _)| one == other && *on == agent && *one != id);
+            found.map(|(_, name, ..)| name.clone())
+        };
+        let same = told.same.and_then(|other| Some((other, name(&other)?)));
+        if same.is_some() {
+            plans::forget(&self.pool, agent, id).await?;
+        }
+        Ok(Ok(Finished {
+            id: same.as_ref().map_or(id, |(other, _)| *other),
+            hint: told.hint.map(|hint| shorten(&hint, LONGEST_HINT)),
+            same: same.map(|(_, name)| name),
+            alike: told.alike.iter().filter_map(name).collect(),
+        }))
+    }
+
+    async fn ask_chatgpt(
+        &self,
+        agent: Uuid,
+        id: Uuid,
+        what: &str,
+        body: &Value,
+    ) -> Result<Value, Denied> {
+        let path = format!("chatgpt/{id}/{what}");
+        self.agents.sign_in(agent, &path, body).await.map_err(|error| {
+            // Not what it was asked, which nobody else may see.
+            tracing::warn!(%agent, error = format!("{error:#}"), "can't sign someone in to ChatGPT");
+            Denied::Unavailable(NO_ANSWER.into())
+        })
+    }
+}

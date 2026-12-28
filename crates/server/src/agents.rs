@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use axum::body::Bytes;
 use futures_util::future::join_all;
 use http_body_util::{BodyExt, Full, Limited};
@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::{
     ai::AiConnections,
-    claude,
+    chatgpt, claude,
     folders::Folders,
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
@@ -47,6 +47,8 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
 const DELIVER_EVERY: Duration = Duration::from_secs(2);
 /// How long someone waits to hear that their key is gone everywhere.
 const FORGET_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long signing someone in may take, which asks their AI service several things.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(90);
 /// Why a prompt with files didn't start.
 const NO_FILES_YET: &str = "The host of this machine can't give files to agents yet. Ask its \
     administrator to update the worker there, or send your prompt without files.";
@@ -206,8 +208,8 @@ type Needed = Vec<(Uuid, Vec<String>)>;
 #[derive(PartialEq)]
 struct Given {
     needed: Needed,
-    /// Whether it may use its owner's Claude plan.
-    plan: bool,
+    /// The plans of its owner that it may use, each with its AI service.
+    plans: Vec<(Uuid, String)>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -340,6 +342,26 @@ impl Agents {
             bail!("it answered with {status}");
         }
         Ok(Ok(serde_json::from_slice(&body)?))
+    }
+
+    /// Asks a daemon something about signing its owner in to a plan. Nothing of that is logged
+    /// here.
+    pub async fn sign_in(&self, agent: Uuid, path: &str, body: &Value) -> anyhow::Result<Value> {
+        let agent: Agent = sqlx::query_as("SELECT id, host_id, owner_id FROM agents WHERE id = $1")
+            .bind(agent)
+            .fetch_one(&self.0.pool)
+            .await?;
+        let ask = async {
+            let answer = self.0.send(&agent, path, body).await?;
+            let status = answer.status();
+            if status != StatusCode::OK {
+                bail!("it answered with {status}");
+            }
+            read(answer, LONGEST_LINE).await
+        };
+        let answer = timeout(SIGN_IN_TIMEOUT, ask).await;
+        let answer = answer.context("it took too long")??;
+        serde_json::from_slice(&answer).map_err(|_| anyhow!("it sent something damaged"))
     }
 
     /// While a host is connected, deletes its daemons that only have deleted sessions, but can't
@@ -1010,11 +1032,11 @@ impl Inner {
             // It may have run only for this.
             self.hosts.sync(agent.host_id);
         }
-        self.sign_out_of_claude(agent).await?;
+        self.sign_out(agent).await?;
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
-                 c.agent_id IS NOT NULL AS plan,
+                 c.provider = 'claude-plan' AS plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
                  EXISTS (SELECT 1 FROM prompt_files f
@@ -1132,14 +1154,27 @@ impl Inner {
         Ok(())
     }
 
-    /// Has a daemon delete its owner's Claude login, if it has to.
-    async fn sign_out_of_claude(&self, agent: &Agent) -> anyhow::Result<()> {
-        let Some(plan) = plans::to_sign_out(&self.pool, agent.id).await? else {
-            return Ok(());
+    /// Has a daemon delete those of its owner's logins that it has to.
+    async fn sign_out(&self, agent: &Agent) -> anyhow::Result<()> {
+        let mut failed = Ok(());
+        for (plan, provider) in plans::to_sign_out(&self.pool, agent.id).await? {
+            // The others don't wait for one that fails.
+            if let Err(error) = self.sign_out_of(agent, plan, &provider).await {
+                failed = Err(error);
+            }
+        }
+        failed
+    }
+
+    async fn sign_out_of(&self, agent: &Agent, plan: Uuid, provider: &str) -> anyhow::Result<()> {
+        let path = if provider == plans::CLAUDE {
+            "plan/sign-out".into()
+        } else {
+            format!("chatgpt/{plan}/sign-out")
         };
-        let status = self.ask(agent, "plan/sign-out", &()).await?.status();
+        let status = self.ask(agent, &path, &()).await?.status();
         if status == StatusCode::TOO_EARLY {
-            // Claude Code tells Anthropic first, which nothing else should wait for.
+            // It tells the AI service first, which nothing else should wait for.
             return Ok(());
         }
         if !status.is_success() {
@@ -1161,8 +1196,9 @@ impl Inner {
         *lock(&followed.held) = None;
         let had = sent.iter().flat_map(|given| &given.needed);
         let has: Vec<Uuid> = had.map(|(id, _)| *id).collect();
-        let had_plan = sent.as_ref().is_some_and(|given| given.plan);
-        let plan = plans::is_wanted(&self.pool, agent.id, had_plan).await?;
+        let had = sent.iter().flat_map(|given| &given.plans);
+        let had: Vec<Uuid> = had.map(|(id, _)| *id).collect();
+        let plans = plans::wanted(&self.pool, agent.id, &had).await?;
         let needed: Needed = sqlx::query_as(
             "SELECT a.ai_connection_id, array_agg(DISTINCT a.model ORDER BY a.model)
              FROM active_sessions a JOIN sessions s ON s.id = a.id
@@ -1176,7 +1212,7 @@ impl Inner {
         .await?;
         let ids: Vec<Uuid> = needed.iter().map(|(id, _)| *id).collect();
         let held = Some(ids.iter().copied().collect());
-        let given = Given { needed, plan };
+        let given = Given { needed, plans };
         if sent.as_ref() == Some(&given) {
             *lock(&followed.held) = held;
             return Ok(());
@@ -1195,7 +1231,13 @@ impl Inner {
                 })
             })
             .collect();
-        let body = json!({ "services": services, "plan": plan });
+        let of = |service: &'static str| {
+            let plans = given.plans.iter();
+            plans.filter(move |(_, provider)| provider == service)
+        };
+        let chatgpt: Vec<Uuid> = of(plans::CHATGPT).map(|(id, _)| *id).collect();
+        let claude = of(plans::CLAUDE).next().is_some();
+        let body = json!({ "services": services, "plan": claude, "chatgpt": chatgpt });
         let answer = self.ask(agent, "connections", &body).await?;
         if !answer.status().is_success() {
             bail!("it refused the AI connections");
@@ -1338,20 +1380,29 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
         all.push(service.destination()?);
     }
     // Signing in and out needs them too. To sign out, what is there already is enough.
-    let plans: Vec<(Uuid, bool, i64)> = sqlx::query_as(
-        "SELECT agent_id, NOT signing_out, CASE WHEN signing_in
+    let plans: Vec<(Uuid, String, bool, i64)> = sqlx::query_as(
+        "SELECT agent_id, provider, NOT signing_out, CASE WHEN signing_in
              THEN (extract(epoch FROM signing_in_until) * 1000)::bigint ELSE 0 END
-         FROM usable_plans WHERE host_id = $1 AND provider = 'claude-plan'
-             AND (login OR signing_in OR signing_out)",
+         FROM usable_plans WHERE host_id = $1 AND (login OR signing_in OR signing_out)",
     )
     .bind(host)
     .fetch_all(pool)
     .await?;
     let mut claude = HashMap::new();
-    for (agent, needs_program, asked) in &plans {
-        claude.insert(*agent, (*needs_program, *asked));
+    for (agent, provider, needs_program, asked) in &plans {
+        let needed: &[&str] = if provider == plans::CLAUDE {
+            claude.insert(*agent, (*needs_program, *asked));
+            &claude::DESTINATIONS
+        } else {
+            &chatgpt::DESTINATIONS
+        };
         let all = destinations.entry(*agent).or_default();
-        all.extend(claude::DESTINATIONS.map(String::from));
+        for one in needed.iter().map(|one| String::from(*one)) {
+            // Several plans need the same ones.
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
     }
     let claude = |agent: Uuid| claude.get(&agent).copied().unwrap_or_default();
     let describe = |row: Row| v1::Sandbox {

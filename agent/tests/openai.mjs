@@ -61,6 +61,8 @@ export class OpenAI {
   repeats = false
   /** Accounts that have reached a limit, by `sub`. "late" says so after beginning to answer. */
   limits = new Map()
+  /** Goes on with each prompt that starts with "wait", by whose it is. */
+  waiting = new Map()
   /** Codes to refuse the next requests to a plan with, as `[status, code]`. */
   refusals = []
   /** What requests had that a plan doesn't take. OpenCode doesn't show that for titles. */
@@ -184,7 +186,7 @@ export class OpenAI {
     const path = request.url
     const isForm = request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")
     const form = isForm ? Object.fromEntries(new URLSearchParams(body)) : undefined
-    this.requests.push({ path, form, body, headers: request.headers })
+    this.requests.push({ path, form, body, headers: request.headers, sub: this.whose(request)?.account.sub })
     const trouble = this.trouble[path]
     if (typeof trouble === "number") return json(response, trouble, { detail: "Try again later" })
     if (trouble === "away") return request.socket.destroy()
@@ -201,8 +203,8 @@ export class OpenAI {
     json(response, 404, { error: { message: `${host} has no ${path}` } })
   }
 
-  /** Answers with whose plan it is and what it heard. "read:" in a prompt asks for that tool first. */
-  respond(request, text, length, response) {
+  /** Answers with whose plan it is and what it heard. "tool:" in a prompt asks for one first. */
+  async respond(request, text, length, response) {
     const session = this.whose(request)
     if (!session) return json(response, 401, { detail: "Unauthorized" })
     const refuse = (status, code, more) => json(response, status, { error: { code, message: `Refused: ${code}`, ...more } })
@@ -234,14 +236,26 @@ export class OpenAI {
     send({ type: "response.created", response: { id } })
     const said = body.input.filter(({ role }) => role === "user").map(({ content }) => content.at(-1).text)
     const tools = body.input.filter(({ type }) => type === "additional_tools").flatMap(({ tools }) => tools)
-    const results = body.input.filter(({ type }) => type === "function_call_output")
-    const file = /^read: (.*)/.exec(said.at(-1) ?? "")?.[1]
-    if (file && !results.length && tools.some(({ name }) => name === "read")) {
-      const call = { id: "call", type: "function_call", call_id: "one", name: "read", arguments: JSON.stringify({ path: file }) }
+    const since = body.input.slice(body.input.findLastIndex(({ role }) => role === "user"))
+    const results = since.filter(({ type }) => ["function_call_output", "custom_tool_call_output"].includes(type))
+    const [, tool, input] = /^tool: (\w+) (.*)/s.exec(said.at(-1) ?? "") ?? []
+    const known = tools.find(({ name }) => name === tool)
+    if (known?.type === "custom" && !results.length) {
+      // Its input is any text, not JSON.
+      const call = { id: "call", type: "custom_tool_call", call_id: id, name: tool, input }
+      send({ type: "response.output_item.added", output_index: 0, item: { ...call, input: "" } })
+      send({ type: "response.custom_tool_call_input.delta", item_id: "call", output_index: 0, delta: input })
+      return finish({ ...call, status: "completed" })
+    }
+    if (known && !results.length) {
+      const call = { id: "call", type: "function_call", call_id: id, name: tool, arguments: input }
       send({ type: "response.output_item.added", output_index: 0, item: { ...call, arguments: "" } })
       send({ type: "response.function_call_arguments.done", item_id: "call", output_index: 0, arguments: call.arguments })
       return finish({ ...call, status: "completed" })
     }
+    // Requests for titles have no tools.
+    if (said.at(-1)?.startsWith("wait") && tools.length)
+      await new Promise((resolve) => this.waiting.set(session.account.sub, resolve))
     const answer = `${session.account.sub} heard: ${said.at(-1)} ${results.map(({ output }) => JSON.stringify(output))}`
     const message = { id: "message", type: "message", role: "assistant" }
     send({ type: "response.output_item.added", output_index: 0, item: { ...message, content: [] } })
