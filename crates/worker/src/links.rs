@@ -73,6 +73,8 @@ pub struct Running {
     pub author: Option<Author>,
     /// What it really has, which can still be another one than it should have.
     pub network: NetworkKind,
+    /// Whether it is a daemon that saves its logins right now, and stops after that.
+    pub ending: bool,
 }
 
 /// Whether a sandbox that runs with one network has to stop, because another one was chosen.
@@ -433,6 +435,7 @@ mod tests {
             agent,
             author: None,
             network: kind,
+            ending: false,
         };
         let (_running, watch) = watch::channel(HashMap::from([("one".to_owned(), running)]));
         let links = Arc::new(Links::new(network, watch));

@@ -146,8 +146,15 @@ impl Keeper {
         if let Some(claude_sign_in::Body::Start(_)) = asked.body {
             // The daemon may only just start, for example after someone canceled and tries again.
             // It first ends whatever ran before it, so nothing can start until it answers.
-            let deadline = Instant::now() + LONGEST_START;
-            while self.check(id, owner, true).is_err() && Instant::now() < deadline {
+            // One that is about to stop would take it along.
+            let mut deadline = Instant::now() + LONGEST_START;
+            loop {
+                let is_ending = self.links.running(id).is_some_and(|one| one.ending);
+                if is_ending {
+                    deadline = Instant::now() + LONGEST_START;
+                } else if self.check(id, owner, true).is_ok() || Instant::now() > deadline {
+                    break;
+                }
                 sleep(LOOK_AGAIN_AFTER).await;
             }
             self.open_agent(id, owner).await?;
@@ -335,12 +342,9 @@ impl Work {
                 continue;
             }
             stopping = false;
-            let Some(mut wanted) = list.borrow_and_update().clone() else {
+            let Some(wanted) = valid(&mut list) else {
                 continue;
             };
-            wanted
-                .sandboxes
-                .retain(|sandbox| Uuid::parse_str(&sandbox.id).is_ok());
             self.forget_unwanted(&wanted);
             // Locking doesn't wait for a backend that is stuck.
             let lists = tokio::select! {
@@ -354,6 +358,11 @@ impl Work {
                 }
                 lists = self.lists() => lists,
             };
+            // That took a while. What was only unwanted for a moment has to go on.
+            let Some(wanted) = valid(&mut list) else {
+                continue;
+            };
+            self.forget_unwanted(&wanted);
             self.look(wanted, lists);
             self.connect_running();
             reports.send_replace(self.report());
@@ -637,6 +646,7 @@ impl Work {
                     agent: sandbox.agent.is_some(),
                     author: sandbox.author.clone(),
                     network: has,
+                    ending: false,
                 };
                 running.insert(sandbox.id.clone(), found);
             }
@@ -669,7 +679,11 @@ impl Work {
                 }
             }
         }
-        running.extend(before.into_iter().filter(|(id, _)| self.is_ending(id)));
+        let ending = before.into_iter().filter(|(id, _)| self.is_ending(id));
+        running.extend(ending.map(|(id, one)| {
+            let ending = true;
+            (id, Running { ending, ..one })
+        }));
         self.running.send_replace(running);
     }
 
@@ -860,6 +874,14 @@ impl Work {
             kept: self.kept.clone(),
         }
     }
+}
+
+/// What the server wants now, without what can't be a sandbox.
+fn valid(list: &mut watch::Receiver<Option<Sandboxes>>) -> Option<Sandboxes> {
+    let mut wanted = list.borrow_and_update().clone()?;
+    let sandboxes = &mut wanted.sandboxes;
+    sandboxes.retain(|sandbox| Uuid::parse_str(&sandbox.id).is_ok());
+    Some(wanted)
 }
 
 /// Fails if the backend doesn't answer, which says nothing about what it has.

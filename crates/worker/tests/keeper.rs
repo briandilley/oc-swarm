@@ -210,6 +210,8 @@ struct Stuck {
     silent: AtomicBool,
     /// Then it never answers that question.
     hangs: AtomicBool,
+    /// Then it takes a second to.
+    is_slow: AtomicBool,
     /// How often it was asked to.
     stops: AtomicUsize,
 }
@@ -257,6 +259,9 @@ impl Backend for Stuck {
     async fn list(&self) -> Result<Vec<Found>, Failure> {
         if self.hangs.load(Ordering::Relaxed) {
             std::future::pending::<()>().await;
+        }
+        if self.is_slow.load(Ordering::Relaxed) {
+            sleep(Duration::from_secs(1)).await;
         }
         if self.silent.load(Ordering::Relaxed) {
             return Err(Failure::Explained("It isn't answering.".into()));
@@ -309,6 +314,33 @@ async fn an_unwanted_sandbox_is_not_finished() {
         keeper.want(list("stuck", &[(&sandbox, wanted)]));
         wait_for(&keeper, &sandbox.id, status).await;
     }
+}
+
+/// Such as when someone stops signing in to Claude and starts again.
+#[tokio::test]
+async fn a_sandbox_that_is_only_unwanted_for_a_moment_goes_on() {
+    let sandbox = spec("any");
+    let stuck = Stuck::running(&sandbox);
+    let backends: Backends = HashMap::from([("stuck", stuck.clone() as _)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, no_agents());
+    let want = |wanted| keeper.want(list("stuck", &[(&sandbox, wanted)]));
+    want(Wanted::Running);
+    wait_for(&keeper, &sandbox.id, Status::Running).await;
+    stuck.is_slow.store(true, Ordering::Relaxed);
+    want(Wanted::Stopped);
+    sleep(Duration::from_millis(300)).await;
+    want(Wanted::Running);
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(stuck.stops.load(Ordering::Relaxed), 0);
+    // It still stops if that is what they want.
+    want(Wanted::Stopped);
+    let stops = async {
+        while stuck.stops.load(Ordering::Relaxed) == 0 {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), stops).await.unwrap();
 }
 
 /// Whatever else is wrong, nothing new starts in there, and nobody hears that it is closed.

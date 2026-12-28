@@ -195,6 +195,11 @@ const SAVES: &str = r#"
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import http from "node:http"
 const file = "/home/agent/saved"
+if (process.argv[2] === "claude") {
+  console.log("Paste code here")
+  process.stdin.resume()
+  await new Promise(() => {})
+}
 let crashes = false
 http.createServer((request, response) => {
   if (request.url === "/end") {
@@ -290,6 +295,21 @@ async fn an_agent_daemon_saves_its_logins_before_it_stops() {
     };
     timeout(Duration::from_secs(60), both).await.unwrap();
 
+    // Nor can signing in to Claude start next to the one that ends, because it would end too.
+    want(Wanted::Stopped);
+    sleep(Duration::from_secs(1)).await;
+    want(Wanted::Running);
+    let mut started = sign_in(&keeper, &id, start(ClaudeAccount::Plan)).await;
+    let answer = reply(&mut started).await.unwrap();
+    assert!(matches!(answer, Body::Done(_)), "{answer:?}");
+    assert_eq!(get("").await, "saved saved saved ");
+    let show = Asked::Show(ShowTerminal {
+        id: "plan".into(),
+        ..Default::default()
+    });
+    let mut shown = sign_in(&keeper, &id, show).await;
+    shows(&mut shown, "Paste code here").await;
+
     // One that can't save anything still stops.
     get("crash-later").await;
     want(Wanted::Stopped);
@@ -297,9 +317,9 @@ async fn an_agent_daemon_saves_its_logins_before_it_stops() {
 
     // The worker is about to end, and the daemon with it.
     want(Wanted::Running);
-    assert_eq!(get("").await, "saved saved ");
-    keeper.end_agents().await;
     assert_eq!(get("").await, "saved saved saved ");
+    keeper.end_agents().await;
+    assert_eq!(get("").await, "saved saved saved saved ");
 }
 
 #[tokio::test]
