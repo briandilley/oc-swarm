@@ -148,6 +148,7 @@ struct Row {
     cpu_millis: i32,
     memory_mb: i32,
     wanted: String,
+    wanted_number: i64,
     reported: Option<String>,
     problem: String,
     has_run: bool,
@@ -828,6 +829,7 @@ impl Sandboxes {
             memory_mb: row.memory_mb.unsigned_abs(),
             agent: None,
             replaces: row.replaces,
+            wanted_number: Some(row.wanted_number),
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -1021,7 +1023,9 @@ impl Sandboxes {
         Ok(Ok(()))
     }
 
-    /// Records what a host found. It can only speak for its own machines.
+    /// Records what a host found. It can only speak for its own machines. What it found before it
+    /// heard of the last change doesn't count: a sandbox that still ran then may be about to stop,
+    /// and an agent would start to work in it. It looks again as soon as it hears of the change.
     pub async fn report(&self, host: Uuid, reports: &SandboxReports) -> sqlx::Result<()> {
         let mut reports: Vec<_> = reports.reports.iter().collect();
         // Everyone locks sandboxes in this order.
@@ -1073,6 +1077,7 @@ impl Sandboxes {
                      FROM machines m JOIN hosts h ON h.id = host_id WHERE host_id = $2
                  ) m, sandboxes before
                  WHERE s.id = $1 AND before.id = s.id AND m.id = s.machine_id
+                     AND ($7::bigint IS NULL OR s.wanted_number = $7)
                      AND ((s.reported, s.problem) IS DISTINCT FROM ($3, $4)
                          OR known AND (s.network IS DISTINCT FROM $5 OR s.network_unknown))
                  RETURNING before.reported",
@@ -1083,6 +1088,7 @@ impl Sandboxes {
             .bind(&problem)
             .bind(network)
             .bind(report.network_unknown)
+            .bind(report.wanted_number)
             .fetch_optional(&mut *change)
             .await?;
             // Otherwise it may still run, while its host is too busy to say so.

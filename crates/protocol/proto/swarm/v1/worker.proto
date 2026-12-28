@@ -230,6 +230,8 @@ message Sandbox {
   Author author = 11;
   // It takes the slot and the storage of one that its owner reset, so it needs none of its own.
   bool replaces = 12;
+  // Another number each time `wanted` changes, for the report about it. Agent daemons have none.
+  optional int64 wanted_number = 13;
 }
 
 message Author {
@@ -300,6 +302,9 @@ message SandboxReport {
   bool network_unknown = 7;
   // It failed because there is no place for it, so it surely doesn't run. Older workers don't say.
   bool no_place = 8;
+  // The `wanted_number` that the worker knew when it looked. If that is an old one, this may say
+  // that it runs just before it stops. Older workers don't say.
+  optional int64 wanted_number = 9;
 }
 
 // A connection that wasn't allowed.

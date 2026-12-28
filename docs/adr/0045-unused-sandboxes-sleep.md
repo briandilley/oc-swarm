@@ -72,6 +72,11 @@ Falling asleep is one change. It holds the host, the sandbox and its sessions, a
 anyone uses it. Whatever came first counts. If that is a prompt, the sandbox stays awake. If it is
 the sleep, the prompt wakes the sandbox as soon as its files are saved, and is answered once.
 
+Its host may still say that the sandbox runs, because it looked before it heard of the sleep. An agent
+would then start in a sandbox that is about to stop. So the server numbers each change, the host
+repeats the number that it knows, and what it says with an older one doesn't count. Workers that are
+too old to repeat it are believed, as before.
+
 ## What sleep ends
 
 Everything that runs in the sandbox ends, such as a development server. Files stay, also those that a

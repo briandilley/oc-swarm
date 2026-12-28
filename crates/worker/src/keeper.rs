@@ -211,6 +211,8 @@ struct Work {
     next_job: u64,
     running: watch::Sender<HashMap<String, Running>>,
     states: BTreeMap<String, State>,
+    /// Which wish of the server each state is about.
+    wanted_numbers: HashMap<String, i64>,
     /// Those that the server didn't name.
     kept: Vec<Kept>,
     problems: Problems,
@@ -291,6 +293,7 @@ impl Work {
             next_job: 0,
             running,
             states: BTreeMap::new(),
+            wanted_numbers: HashMap::new(),
             kept: Vec::new(),
             problems: Problems::default(),
         }
@@ -564,6 +567,9 @@ impl Work {
             .iter()
             .map(|sandbox| sandbox.id.clone())
             .collect();
+        let numbers = wanted.sandboxes.iter();
+        let numbers = numbers.filter_map(|one| Some((one.id.clone(), one.wanted_number?)));
+        self.wanted_numbers = numbers.collect();
         let found = lists.values().filter_map(|(list, _)| list.as_ref().ok());
         let found: HashMap<_, _> = found
             .flatten()
@@ -841,6 +847,7 @@ impl Work {
                 network: state.network.unwrap_or_default().into(),
                 network_unknown: state.network.is_none(),
                 no_place: state.no_place,
+                wanted_number: self.wanted_numbers.get(id).copied(),
             }
         };
         SandboxReports {

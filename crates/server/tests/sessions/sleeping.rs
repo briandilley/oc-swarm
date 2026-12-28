@@ -61,6 +61,32 @@ impl Place {
         self.home.database.run(hold).await;
     }
 
+    /// Writes down each change of what sandboxes should do and what their hosts say, because some
+    /// pass too quickly to see.
+    async fn write_down_states(&self) {
+        for step in [
+            "CREATE TABLE seen (number serial, state text)",
+            "CREATE FUNCTION see() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 INSERT INTO seen (state) VALUES (concat_ws(' ', NEW.wanted,
+                     coalesce(NEW.reported, 'unknown'),
+                     CASE WHEN NEW.asleep_since IS NOT NULL THEN 'asleep' END));
+                 RETURN NULL;
+             END $$",
+            "CREATE TRIGGER see AFTER UPDATE ON sandboxes FOR EACH ROW
+                 WHEN ((OLD.wanted, OLD.reported, OLD.asleep_since)
+                     IS DISTINCT FROM (NEW.wanted, NEW.reported, NEW.asleep_since))
+                 EXECUTE FUNCTION see()",
+        ] {
+            self.home.database.run(step).await;
+        }
+    }
+
+    /// What was written down, in order.
+    async fn states(&self) -> String {
+        let all = "SELECT coalesce(string_agg(state, ', ' ORDER BY number), '') FROM seen";
+        self.home.database.text(all).await
+    }
+
     /// Whether Riley's sandbox runs.
     async fn run_it(&self, sandbox: &str, running: bool) {
         let change = json!({ "running": running });
@@ -361,10 +387,16 @@ async fn a_prompt_can_come_just_when_a_sandbox_falls_asleep() {
         soon().await;
         place.prompt(&session, "say: Three").await;
     };
-    let wakes = place.home.wait_until(&sandbox, "waking");
-    tokio::join!(place.hold_host(), sleeps, wakes);
+    place.write_down_states().await;
+    tokio::join!(place.hold_host(), sleeps);
     let entries = turn(&place, &session, after).await;
     assert_eq!(said(&entries), ["Three"]);
+    // Whatever its host said before it heard of that doesn't count.
+    let states = place.states().await;
+    let woke = "stopped unknown asleep, running unknown asleep";
+    let rest = states.strip_prefix(woke).expect(&states);
+    assert_eq!(rest.matches("running running").count(), 1, "{states}");
+    assert!(rest.ends_with(", running running"), "{states}");
     let shown = place.home.riley.json(&session).await;
     assert!(shown["stoppedBecause"].is_null(), "{shown}");
 }

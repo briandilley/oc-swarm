@@ -1323,6 +1323,63 @@ async fn a_strange_report_does_not_hold_up_the_others() {
     }
 }
 
+/// A host may say that a sandbox runs just when the server had it stop and start again.
+#[tokio::test]
+async fn what_a_host_said_before_the_last_change_doesnt_count() {
+    let (database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Tower").await;
+    let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let code = create_code(&alex, &host).await;
+    let sandboxes = [1, 2].map(|number| format!("00000000-0000-4000-8000-00000000000{number}"));
+    for sandbox in &sandboxes {
+        let add = format!(
+            "INSERT INTO sandboxes (id, machine_id, owner_id, name, backend, image, cpu_millis,
+                 memory_mb)
+             SELECT '{sandbox}', '{}', id, 'Tests', 'docker', '{IMAGE}', 500, 128 FROM users",
+            id(&settings)
+        );
+        database.run(&add).await;
+    }
+    let [changed, other] = &sandboxes;
+    for wanted in ["stopped", "running"] {
+        let change = format!("UPDATE sandboxes SET wanted = '{wanted}' WHERE id = '{changed}'");
+        database.run(&change).await;
+    }
+    let mut worker = FakeWorker::connect(&server).await;
+    let hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    assert_eq!(worker.introduce(hello).await, Ok(()));
+    let mut says = async |status: Status, number: Option<i64>, problem: &str| {
+        let report = |id: &str, problem: &str, wanted_number| SandboxReport {
+            id: id.into(),
+            status: status.into(),
+            problem: problem.into(),
+            wanted_number,
+            ..Default::default()
+        };
+        // The second one shows that the server has read this.
+        let reports = vec![report(changed, "", number), report(other, problem, None)];
+        let reports = SandboxReports {
+            reports,
+            ..Default::default()
+        };
+        worker
+            .send(worker_message::Body::SandboxReports(reports))
+            .await;
+        alex.wait_for(&format!("/sandboxes/{other}"), |one| {
+            one["problem"] == problem
+        })
+        .await;
+        alex.json(&format!("/sandboxes/{changed}")).await["state"].clone()
+    };
+    assert_eq!(says(Status::Running, Some(1), "First").await, "starting");
+    assert_eq!(says(Status::Failed, Some(2), "Second").await, "starting");
+    assert_eq!(says(Status::Running, Some(3), "Third").await, "running");
+    // Older workers don't say, and count as before.
+    assert_eq!(says(Status::Failed, None, "Fourth").await, "failed");
+    assert_eq!(says(Status::Running, None, "Fifth").await, "running");
+}
+
 #[tokio::test]
 async fn sandboxes_stop_when_access_ends() {
     let home = Home::new().await;
