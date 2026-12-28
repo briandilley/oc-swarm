@@ -368,7 +368,8 @@ export class Swarm {
   async begin({ machine, sandbox, connection, model, repository }: Draft, text: string) {
     const place = { machineId: machine.id, sandboxId: sandbox }
     const files = await this.sendFiles("")
-    const asked: Omit<NewSession, "promptId"> = { ...place, aiConnectionId: connection.id, model, text, files }
+    const asked: Omit<NewSession, "promptId"> = { ...place, aiConnectionId: connection.id, model, text }
+    if (files.length) asked.files = files
     if (repository) Object.assign(asked, { repository: repository.address, branch: repository.branch })
     // Sending it twice must not start two agents.
     const promptId = this.idFor("", JSON.stringify(asked))

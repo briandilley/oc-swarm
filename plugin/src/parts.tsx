@@ -269,14 +269,12 @@ export function Composer(props: {
       const pasted = field.plainText
       const isCurrent = () => !field.isDestroyed && field.plainText === pasted
       try {
-        if (!(await files.paste(new TextDecoder().decode(bytes), isCurrent))) return
+        if (!(await files.paste(new TextDecoder().decode(bytes), { isCurrent, focus }))) return
         setProblem()
         field.replaceText(text)
         field.cursorOffset = cursor
       } catch (error) {
         setProblem(reasonOf(error))
-      } finally {
-        focus()
       }
     })
   }
@@ -286,7 +284,6 @@ export function Composer(props: {
       ?.picture()
       .then((reason) => void (reason && !quiet && setProblem(reason)))
       .catch((error) => setProblem(reasonOf(error)))
-      .finally(focus)
   }
   const takeBack = () => {
     const { files } = props
@@ -297,35 +294,43 @@ export function Composer(props: {
     const pasted = files.takeBack()
     if (pasted && input) input.insertText(pasted)
   }
+  const addFile = () => void props.files?.ask().catch((error) => setProblem(reasonOf(error))).finally(focus)
   context.keymap.layer(() => ({
     enabled: () => props.files !== undefined,
     priority: 1,
     commands: [
+      { bind: "ctrl+l", title: "Add a file", run: addFile },
+      { bind: "ctrl+v", title: "Add the picture from the clipboard", run: () => addPicture() },
+      {
+        bind: "ctrl+t",
+        title: "Take back the file that was added last",
+        enabled: (props.files?.all().length ?? 0) > 0,
+        run: takeBack,
+      },
+    ],
+  }))
+  // The same by name. Only commands of this mode can be found, and keys would work in dialogs too.
+  context.keymap.layer(() => ({
+    mode: "global",
+    enabled: () => props.files !== undefined,
+    commands: [
       {
         id: "oc-swarm.add-file",
-        bind: "ctrl+l",
+        bind: false,
         title: "Add a file to the prompt",
         description: "Have the remote agent read a file from this computer",
         group: "Swarm",
         palette: true,
-        run: () => void props.files?.ask().catch((error) => setProblem(reasonOf(error))).finally(focus),
+        run: addFile,
       },
       {
         id: "oc-swarm.add-picture",
-        bind: "ctrl+v",
+        bind: false,
         title: "Add the picture from the clipboard to the prompt",
         description: "Such as a screenshot that you copied",
         group: "Swarm",
         palette: true,
         run: () => addPicture(),
-      },
-      {
-        id: "oc-swarm.take-back",
-        bind: "ctrl+t",
-        title: "Take back the file that was added last",
-        group: "Swarm",
-        enabled: (props.files?.all().length ?? 0) > 0,
-        run: takeBack,
       },
     ],
   }))

@@ -108,7 +108,7 @@ export type NewSession = {
   /** Chosen here, so that sending it again starts nothing else. */
   promptId: string
   /** The IDs of those that the server got already. */
-  files: string[]
+  files?: string[]
   repository?: string
   branch?: string
 }
@@ -202,7 +202,7 @@ export const session = (access: Access, id: string) => ask<OpenSession>(access, 
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })
 /** The server takes each ID only once, however often it arrives. */
 export const prompt = (access: Access, session: string, id: string, text: string, files: string[]) =>
-  ask<void>(access, "POST", `${at(session)}/prompts`, { body: { id, text, files } })
+  ask<void>(access, "POST", `${at(session)}/prompts`, { body: { id, text, ...(files.length ? { files } : {}) } })
 /** Sends a file before the prompt that names it. Sending it again replaces it. */
 export const sendFile = (access: Access, file: NewFile, signal: AbortSignal) =>
   ask<void>(access, "PUT", `/prompt-files/${file.id}?${new URLSearchParams({ name: file.name })}`, {

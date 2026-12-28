@@ -100,7 +100,7 @@ async function look(path: string): Promise<Found | undefined> {
   }
 }
 
-const SECRETS = /^(id_.*|credentials.*|.*\.(pem|key|p12|pfx|kdbx|keystore|jks))$/i
+const SECRETS = /^(id_.*|credentials.*|kubeconfig(\..*)?|.*\.(env|pem|key|ppk|p12|pfx|kdbx|keystore|jks|ovpn|tfvars|tfstate))$/i
 
 /** Whether this looks like it holds secrets, by its name or by where it is. */
 export const looksSecret = ({ path, real }: Found) =>

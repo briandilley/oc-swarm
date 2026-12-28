@@ -82,9 +82,9 @@ test("a file is read as it is, unless it is too large or someone else's", async 
 
 test("names and folders that often hold secrets are noticed, also behind a link", () => {
   const secret = (path: string, real = path) => looksSecret({ path, real })
-  for (const path of ["/h/.env", "/h/.ssh/config", "/h/server.pem", "/h/SERVER.KEY", "/h/id_ed25519", "/h/id_rsa.pub", "/h/a.p12", "/h/a.pfx", "/h/a.kdbx", "/h/a.keystore", "/h/a.jks", "/h/credentials", "/h/Credentials.json", "/h/Library/Keychains/login", "C:\\Work\\.aws\\config"])
+  for (const path of ["/h/.env", "/h/.ssh/config", "/h/server.pem", "/h/SERVER.KEY", "/h/id_ed25519", "/h/id_rsa.pub", "/h/a.p12", "/h/a.pfx", "/h/a.kdbx", "/h/a.keystore", "/h/a.jks", "/h/credentials", "/h/Credentials.json", "/h/Library/Keychains/login", "/h/production.env", "/h/a.ppk", "/h/work.ovpn", "/h/prod.tfvars", "/h/terraform.tfstate", "/h/kubeconfig", "/h/kubeconfig.yaml", "C:\\Work\\.aws\\config"])
     assert.ok(secret(path), path)
-  for (const path of ["/h/a.png", "/h/key.png", "/h/my-credentials.txt", "/h/pem/a.txt", "/h/a.b/c.txt", "/h/valid_.txt"])
+  for (const path of ["/h/a.png", "/h/key.png", "/h/my-credentials.txt", "/h/pem/a.txt", "/h/a.b/c.txt", "/h/valid_.txt", "/h/environment", "/h/a.envelope"])
     assert.ok(!secret(path), path)
   assert.ok(secret("/h/notes.txt", "/h/.ssh/id_rsa"))
   assert.ok(secret("/h/id_rsa", "/h/notes.txt"))

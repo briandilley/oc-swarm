@@ -519,7 +519,8 @@ test("Alex compares a server's fingerprint once, and no other server gets anythi
     assert.equal(JSON.parse(await readFile(laptop.account, "utf8")).fingerprint, fingerprint)
     await terminal.shows("Checking the kernel")
     await terminal.enter()
-    await terminal.shows("Half")
+    // The prompt has that word too.
+    await terminal.shows(/Half \.\.\. of it Half/)
     assert.doesNotMatch(terminal.line(), /Half of it/)
     swarm.finishReply()
     await terminal.shows("Half of it")
@@ -1028,7 +1029,7 @@ test("Alex uses their own Claude plan", async () => {
   await terminal.command("Hello seals")
   await terminal.shows("Claude opus heard: Hello seals")
   await terminal.command("claude: REFUSE")
-  await terminal.shows("Your Claude login on this machine has ended")
+  await terminal.shows(/Your Claude login on this machine has ended.*ctrl\+o choose AI connection/)
   await terminal.control("o")
   await terminal.shows("Which AI connection should it use?")
   assert.doesNotMatch(terminal.line(), /Your Claude plan$/)
@@ -1106,6 +1107,10 @@ async function through(run: (cable: Cable) => Promise<void>) {
   }
 }
 
+/** A path on the screen, which breaks long ones anywhere. */
+const broken = (path: string) =>
+  new RegExp([...path].map((letter) => letter.replace(/[.\\]/, "\\$&")).join(" ?"))
+
 const PIXEL =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
@@ -1139,7 +1144,7 @@ test("Alex gives an agent files by dropping them or by their path", () => throug
   await terminal.capture("files-pasted")
   await terminal.control("t")
   await terminal.hides("This file goes with your prompt")
-  await terminal.shows(/notes\.txt\S*project\/shot\\ one\.png/)
+  await terminal.shows(broken("project/shot\\ one.png"))
   await terminal.type("\x7f".repeat(dropped.length + 1))
   await terminal.shows(/cat \.swarm-files\/\*\/notes\.txt enter start/)
   await terminal.paste(`'${at("shot one.png")}'\n'${at("notes.txt")}'`)
@@ -1148,7 +1153,7 @@ test("Alex gives an agent files by dropping them or by their path", () => throug
   // Anything else stays text.
   await terminal.type("\n")
   await terminal.paste(`I read ${at("a.log")}`)
-  await terminal.shows(/I read \S+a\.log/)
+  await terminal.shows(broken("project/a.log"))
   assert.equal(terminal.count(" bytes"), 2)
 
   // Enter was meant for the prompt, so it doesn't give away a secret.
@@ -1158,10 +1163,12 @@ test("Alex gives an agent files by dropping them or by their path", () => throug
   await terminal.capture("files-secret")
   await terminal.enter()
   await terminal.hides("Does this file hold secrets?")
-  await terminal.shows(/project\/\.env/)
+  await terminal.shows(broken("project/.env"))
   assert.equal(terminal.count(" bytes"), 2)
 
-  await terminal.control("l")
+  // Looking for a file takes no keys away from a dialog that opened meanwhile.
+  await terminal.type("\n")
+  await terminal.type(`\x1b[200~${at("missing")}\x1b[201~\x0c`)
   await terminal.shows("Which file should go with your prompt?")
   await terminal.command(join(laptop.home, "project"))
   await terminal.shows("There is no file with that path. Folders can't be added.")
@@ -1215,13 +1222,18 @@ test("Alex gives an agent files by dropping them or by their path", () => throug
   await terminal.paste("")
   await terminal.shows(/\+ clipboard\.png 70 bytes Press ctrl\+t to remove the last one\./)
   assert.doesNotMatch(terminal.line(), /up to 20 MB/)
-  await terminal.control("v")
+  // Also as a command, after which typing goes on.
+  await terminal.type("\x10")
+  await terminal.shows("Search commands")
+  await terminal.command("Add the picture from")
   await terminal.shows(/clipboard\.png 70 bytes \+ clipboard\.png 70 bytes/)
+  await terminal.type(" again")
+  await terminal.shows("Once more again")
   await terminal.capture("files-clipboard")
   await terminal.control("t")
   await terminal.shows(/70 bytes Press ctrl/)
   await terminal.enter()
-  await terminal.shows(/Once more notes\.txt 15 bytes clipboard\.png 70 bytes/)
+  await terminal.shows(/Once more again notes\.txt 15 bytes clipboard\.png 70 bytes/)
   await terminal.hides("goes with your prompt")
   await terminal.hides("go with your prompt")
 }))

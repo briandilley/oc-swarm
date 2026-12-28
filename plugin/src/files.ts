@@ -30,6 +30,14 @@ export type Added = {
   since?: number
 }
 
+/** Where someone pasted something. */
+type Field = {
+  /** Whether it is still as it was right after that. */
+  isCurrent: () => boolean
+  /** Goes on there after a dialog. */
+  focus: () => void
+}
+
 /** The files for one session, for its prompt box. */
 export type Files = ReturnType<AddedFiles["of"]>
 
@@ -52,7 +60,7 @@ export class AddedFiles {
       all: () => this.all(session),
       sending: () => this.going().has(session),
       stop: () => this.going().get(session)?.abort(),
-      paste: (text: string, isCurrent: () => boolean) => this.paste(session, text, isCurrent),
+      paste: (text: string, from: Field) => this.paste(session, text, from),
       ask: () => this.ask(session),
       picture: () => this.picture(session),
       takeBack: () => this.takeBack(session),
@@ -62,10 +70,10 @@ export class AddedFiles {
   all = (session: string): Added[] => this.added().get(session) ?? []
 
   /** Adds the files if a text is nothing but their paths. Returns whether it did. */
-  private async paste(session: string, text: string, isCurrent: () => boolean) {
+  private async paste(session: string, text: string, from: Field) {
     for (const paths of pathsIn(text)) {
       const found = await find(paths)
-      if (found) return isCurrent() && (await this.add(session, found, { pasted: text, isCurrent }))
+      if (found) return from.isCurrent() && (await this.add(session, found, { ...from, pasted: text }))
     }
     return false
   }
@@ -120,10 +128,10 @@ export class AddedFiles {
     this.change(session, all)
   }
 
-  private async add(session: string, found: Found[], from?: { pasted: string; isCurrent: () => boolean }) {
+  private async add(session: string, found: Found[], from?: Field & { pasted: string }) {
     if (this.all(session).length + found.length > MOST) throw new Problem(TOO_MANY)
     const secret = found.filter(looksSecret)
-    if (secret.length && !(await this.isMeant(secret))) return false
+    if (secret.length && !(await this.isMeant(secret).finally(from?.focus))) return false
     const together = randomUUID()
     const more: Added[] = []
     let room = this.room(session)
