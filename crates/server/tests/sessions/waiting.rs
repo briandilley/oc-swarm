@@ -294,13 +294,14 @@ async fn a_prompt_waits_for_a_day_at_most() {
 
     let late = "UPDATE sessions SET waits_since = now() - interval '25 hours'";
     place.home.database.run(late).await;
-    let shown = place.wait_for_state(&session, "idle").await;
+    // The server looks for prompts first, so this can still be there at the moment when it stops.
+    let is_over = |one: &Value| one["state"] == "idle" && one["waiting"] == json!([]);
+    let shown = riley.wait_for(&session, is_over).await;
     let why = shown["stoppedBecause"].as_str().unwrap();
     assert!(
         why.contains("waited a day") && why.contains("Send it again"),
         "{why}"
     );
-    assert_eq!(shown["waiting"], json!([]));
     assert!(shown["waits"].is_null());
     // Riley can still read it.
     let entries = until(&place, &session, 0, |all| !of(all, "dropped").is_empty()).await;
