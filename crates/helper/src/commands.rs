@@ -17,7 +17,7 @@ use std::{
     },
     path::PathBuf,
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -70,6 +70,22 @@ const COUNTS: [&str; 3] = [
 ];
 const WHOLE_COMPUTER: &str = "/proc/vmstat";
 
+/// The same places. Before them comes this sandbox's own group, if it sees those of the computer.
+fn counts() -> &'static [String] {
+    static ALL: OnceLock<Vec<String>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let groups = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let others = COUNTS.map(String::from);
+        own_count(&groups).into_iter().chain(others).collect()
+    })
+}
+
+/// Nothing for a container, which only sees its own group and takes that for the whole tree.
+fn own_count(groups: &str) -> Option<String> {
+    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    (!group.is_empty()).then(|| format!("/sys/fs/cgroup/{group}/memory.events"))
+}
+
 pub async fn run(
     run: Run,
     from: &mut ReadHalf<Stream>,
@@ -80,7 +96,7 @@ pub async fn run(
     let (stdout, mut output) = pipe().map_err(cant_start)?;
     let (stderr, mut errors) = pipe().map_err(cant_start)?;
     let input = run.input.then(pipe).transpose().map_err(cant_start)?;
-    let killed_before = killed_for_memory(&COUNTS);
+    let killed_before = killed_for_memory(counts());
     let (input, reader) = input.unzip();
     // Its supervisor gets everything through this. It must not look for anything in this
     // process, because that may belong to the next command by then.
@@ -145,7 +161,7 @@ pub async fn run(
                 }
             }
         };
-        let killed = killed_for_memory(&COUNTS);
+        let killed = killed_for_memory(counts());
         // Anything it left running may keep these open, so don't wait for the end.
         send_rest(&output, &mut stdout, Body::Stdout, replies).await?;
         send_rest(&errors, &mut stderr, Body::Stderr, replies).await?;
@@ -237,13 +253,13 @@ pub fn sooner<T>(start: impl FnOnce() -> T) -> T {
 type Killed = (&'static str, u64);
 
 /// Nothing if Linux doesn't say it anywhere.
-fn killed_for_memory(places: &[&'static str]) -> Option<Killed> {
+fn killed_for_memory(places: &'static [String]) -> Option<Killed> {
     places.iter().find_map(|place| {
         let all = fs::read_to_string(place).ok()?;
         let count = all
             .lines()
             .find_map(|line| line.strip_prefix("oom_kill "))?;
-        Some((*place, count.trim().parse().ok()?))
+        Some((place.as_str(), count.trim().parse().ok()?))
     })
 }
 
@@ -584,7 +600,20 @@ mod tests {
     #[test]
     fn a_count_that_cannot_be_read_is_none() {
         // The second one exists, but counts nothing.
-        assert_eq!(killed_for_memory(&["/missing", "/proc/self/stat"]), None);
+        let places = ["/missing", "/proc/self/stat"].map(String::from).into();
+        assert_eq!(killed_for_memory(Vec::leak(places)), None);
+    }
+
+    #[test]
+    fn a_sandbox_that_shares_its_computer_finds_its_own_count() {
+        let shared = "0::/swarm.slice/swarm-sandboxes.slice/swarm-70000.service\n";
+        let own =
+            "/sys/fs/cgroup/swarm.slice/swarm-sandboxes.slice/swarm-70000.service/memory.events";
+        assert_eq!(own_count(shared).as_deref(), Some(own));
+        // The second one is the older version of cgroups.
+        for container in ["0::/\n", "5:memory:/docker/1\n", ""] {
+            assert_eq!(own_count(container), None);
+        }
     }
 
     #[tokio::test]
