@@ -34,7 +34,8 @@ use crate::{
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
     live::Live,
-    next_model, plans,
+    next_model,
+    plans::{self, Login},
     prompt_files::{PromptFiles, Ready},
     providers::Service,
     redact::Keys,
@@ -249,8 +250,8 @@ type Needed = Vec<(Uuid, Vec<String>)>;
 #[derive(PartialEq)]
 struct Given {
     needed: Needed,
-    /// The plans of its owner that it may use, each with its AI service.
-    plans: Vec<(Uuid, String)>,
+    /// The plans of its owner that it may use.
+    plans: Vec<Login>,
     shared: Option<agent_models::Given>,
 }
 
@@ -258,7 +259,7 @@ impl Given {
     /// Whether the daemon can use this AI connection, or this plan, with this model.
     fn has(&self, id: Uuid, model: &str, is_plan: bool) -> bool {
         if is_plan {
-            return self.plans.iter().any(|(plan, _)| *plan == id);
+            return self.plans.iter().any(|plan| plan.id == id);
         }
         let mut needed = self.needed.iter();
         needed.any(|(one, models)| *one == id && models.iter().any(|one| one == model))
@@ -1186,6 +1187,7 @@ impl Inner {
             folder: Option<String>,
             ai_connection_id: Uuid,
             model: String,
+            /// Whether it uses the Claude plan that has no ID in the daemon.
             plan: bool,
             /// Whether it uses a plan of any AI service, instead of a connection with a key.
             uses_plan: bool,
@@ -1217,7 +1219,7 @@ impl Inner {
         self.deliver_answers(agent).await?;
         let waiting: Vec<Waiting> = sqlx::query_as(
             "SELECT p.id, p.session_id, p.text, p.sent, s.sandbox_id, s.folder, s.ai_connection_id, s.model,
-                 c.provider = 'claude-plan' AS plan, u.id IS NOT NULL AS uses_plan,
+                 c.provider = 'claude-plan' AND NOT own_folder AS plan, u.id IS NOT NULL AS uses_plan,
                  NOT EXISTS (SELECT 1 FROM session_entries e
                      WHERE e.session_id = s.id AND source IS NOT NULL) AS first,
                  EXISTS (SELECT 1 FROM prompt_files f
@@ -1428,31 +1430,22 @@ impl Inner {
     /// Has a daemon delete those of its owner's logins that it has to.
     async fn sign_out(&self, agent: &Agent, keys: &Keys) -> anyhow::Result<()> {
         let mut failed = Ok(());
-        for (plan, provider) in plans::to_sign_out(&self.pool, agent.id).await? {
+        for login in plans::to_sign_out(&self.pool, agent.id).await? {
             // The others don't wait for one that fails.
-            if let Err(error) = self.sign_out_of(agent, plan, &provider, keys).await {
+            if let Err(error) = self.sign_out_of(agent, &login, keys).await {
                 failed = Err(error);
             }
         }
         failed
     }
 
-    async fn sign_out_of(
-        &self,
-        agent: &Agent,
-        plan: Uuid,
-        provider: &str,
-        keys: &Keys,
-    ) -> anyhow::Result<()> {
-        let path = if provider == plans::CLAUDE {
-            "plan/sign-out".into()
-        } else {
-            format!("chatgpt/{plan}/sign-out")
-        };
-        if provider == plans::CLAUDE {
+    async fn sign_out_of(&self, agent: &Agent, login: &Login, keys: &Keys) -> anyhow::Result<()> {
+        let plan = login.id;
+        if login.is_claude() {
             // First, or it could still write a login after everything was deleted.
             self.end_claude_sign_in(agent, which(plan)).await?;
         }
+        let path = format!("{}/sign-out", login.path());
         let answer = self.ask(agent, &path, &()).await?;
         let status = answer.status();
         if status == StatusCode::TOO_EARLY {
@@ -1462,7 +1455,7 @@ impl Inner {
         if !status.is_success() {
             bail!("it answered with {status} when it had to sign out");
         }
-        let confirmed = if provider == plans::CLAUDE {
+        let confirmed = if login.is_claude() {
             true
         } else {
             let told = read(answer, LONGEST_LINE).await?;
@@ -1476,7 +1469,7 @@ impl Inner {
         if !confirmed {
             // The daemon remembers that until it is saved here. If it doesn't hear this, only a
             // note without the login stays there, so nothing has to try again.
-            let path = format!("chatgpt/{plan}/settle");
+            let path = format!("{}/settle", login.path());
             if let Err(error) = self.ask(agent, &path, &()).await {
                 tracing::debug!(%plan, "an agent daemon keeps its note about a login: {error:#}");
             }
@@ -1497,7 +1490,7 @@ impl Inner {
         let had = sent.iter().flat_map(|given| &given.needed);
         let has: Vec<Uuid> = had.map(|(id, _)| *id).collect();
         let had = sent.iter().flat_map(|given| &given.plans);
-        let had: Vec<Uuid> = had.map(|(id, _)| *id).collect();
+        let had: Vec<Uuid> = had.map(|plan| plan.id).collect();
         let plans = plans::wanted(&self.pool, agent.id, &had).await?;
         let needed: Needed = sqlx::query_as(
             "SELECT a.ai_connection_id, array_agg(DISTINCT a.model ORDER BY a.model)
@@ -1536,14 +1529,16 @@ impl Inner {
                 })
             })
             .collect();
-        let of = |service: &'static str| {
-            let plans = given.plans.iter();
-            plans.filter(move |(_, provider)| provider == service)
-        };
-        let chatgpt: Vec<Uuid> = of(plans::CHATGPT).map(|(id, _)| *id).collect();
-        let claude = of(plans::CLAUDE).next().is_some();
+        let plans = given.plans.iter();
+        let (claude, chatgpt): (Vec<&Login>, Vec<_>) = plans.partition(|plan| plan.is_claude());
+        let (claude, before): (Vec<_>, Vec<_>) = claude.iter().partition(|plan| plan.own_folder);
+        let ids = |plans: &[&Login]| plans.iter().map(|plan| plan.id).collect::<Vec<_>>();
         let body = json!({
-            "services": services, "plan": claude, "chatgpt": chatgpt, "shared": given.shared,
+            "services": services,
+            "plan": !before.is_empty(),
+            "claude": ids(&claude),
+            "chatgpt": ids(&chatgpt),
+            "shared": given.shared,
         });
         let answer = self.ask(agent, "connections", &body).await?;
         if !answer.status().is_success() {
@@ -1711,7 +1706,9 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     let mut claude = HashMap::new();
     for (agent, provider, needs_program, asked) in &plans {
         let needed: &[&str] = if provider == plans::CLAUDE {
-            claude.insert(*agent, (*needs_program, *asked));
+            // Any of them is enough.
+            let (needed, last) = claude.entry(*agent).or_insert((false, 0));
+            (*needed, *last) = (*needed || *needs_program, (*last).max(*asked));
             &claude::DESTINATIONS
         } else {
             &chatgpt::DESTINATIONS

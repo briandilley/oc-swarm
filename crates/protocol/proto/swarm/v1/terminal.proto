@@ -128,6 +128,9 @@ message StartClaudeSignIn {
   TerminalSize size = 3;
   // The sign-in to the server that this is for.
   string sign_in = 4;
+  // Whether the plan has a folder with its ID. Otherwise it is the one from before people could
+  // have several.
+  bool own_folder = 5;
 }
 
 // The ways that Claude Code offers to sign in.

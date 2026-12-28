@@ -22,13 +22,15 @@ use crate::{
     claude::Plan,
     claude_sign_in::ClaudeSignIns,
     identity::SignedIn,
+    name::Name,
     plans::{CLAUDE, Plans},
 };
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route("/claude-plans", get(list).post(start))
+        .route("/claude-plans", get(list).post(add))
         .route("/claude-plans/{id}", delete(sign_out))
+        .route("/claude-plans/{id}/start", post(start))
         .route(
             "/claude-plans/{id}/sign-in",
             get(is_running).post(sign_in).delete(cancel),
@@ -42,22 +44,42 @@ async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Start {
+struct New {
     machine_id: Uuid,
+    name: String,
 }
 
 #[derive(Serialize)]
-struct Started {
+struct Added {
     id: Uuid,
+}
+
+async fn add(
+    State(plans): State<Plans>,
+    by: SignedIn,
+    Body(new): Body<New>,
+) -> Result<Json<Added>, Problem> {
+    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
+    match plans.add_claude(&by, new.machine_id, &name).await?? {
+        Some(id) => Ok(Json(Added { id })),
+        None => Err(Problem::name_taken("connection", name.as_str())),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Start {
+    machine_id: Uuid,
 }
 
 async fn start(
     State(plans): State<Plans>,
     by: SignedIn,
-    Body(new): Body<Start>,
-) -> Result<Json<Started>, Problem> {
-    let id = plans.start_claude(&by, new.machine_id).await??;
-    Ok(Json(Started { id }))
+    Ids(id): Ids<Uuid>,
+    Body(start): Body<Start>,
+) -> Result<StatusCode, Problem> {
+    plans.start_claude(&by, id, start.machine_id).await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The login itself is gone once its host is connected.

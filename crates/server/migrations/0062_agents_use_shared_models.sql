@@ -14,7 +14,7 @@ ALTER TABLE ai_connections
 -- Someone may have given one of their own the same name.
 DROP INDEX ai_connections_name;
 CREATE UNIQUE INDEX ai_connections_name ON ai_connections (owner_id, lower(name))
-    WHERE provider NOT IN ('claude-plan', 'shared');
+    WHERE provider <> 'shared';
 CREATE UNIQUE INDEX ai_connections_shared ON ai_connections (owner_id) WHERE provider = 'shared';
 
 CREATE FUNCTION connect_shared_models() RETURNS trigger LANGUAGE plpgsql AS $$

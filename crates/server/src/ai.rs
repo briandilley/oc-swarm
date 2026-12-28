@@ -148,11 +148,11 @@ impl AiConnections {
         Ok(name_taken(added)?)
     }
 
-    /// Also ChatGPT plans. People don't name their Claude plan.
+    /// Also plans.
     pub async fn rename(&self, by: &SignedIn, id: Uuid, name: &Name) -> sqlx::Result<Saved> {
         let renamed = sqlx::query(
             "UPDATE ai_connections SET name = $3
-                 WHERE id = $1 AND owner_id = $2 AND provider NOT IN ('claude-plan', 'shared')",
+                 WHERE id = $1 AND owner_id = $2 AND provider <> 'shared'",
         )
         .bind(id)
         .bind(by.user_id)

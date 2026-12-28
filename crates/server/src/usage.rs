@@ -54,7 +54,7 @@ pub struct Portion {
 struct Used {
     at: i64,
     connection: Option<Uuid>,
-    /// Whether it was the Claude plan.
+    /// Whether it was the Claude plan that has no ID in its daemon.
     plan: bool,
     model: Option<String>,
     input: i64,
@@ -341,9 +341,11 @@ async fn add_used(
         return Ok(());
     }
     // Numbers of a connection that is gone still say what it was.
-    let known: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, provider, agent_id FROM ai_connections WHERE owner_id = $1
-         UNION SELECT connection_id, provider, NULL FROM usage
+    let known: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT id, provider, coalesce(agent_id = $3, false) AND provider = 'claude-plan'
+             AND NOT own_folder
+         FROM ai_connections WHERE owner_id = $1
+         UNION SELECT connection_id, provider, false FROM usage
          WHERE user_id = $1 AND connection_id = ANY($2) AND provider IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM ai_connections WHERE id = connection_id)",
     )
@@ -353,11 +355,11 @@ async fn add_used(
             .filter_map(|one| one.connection)
             .collect::<Vec<_>>(),
     )
+    .bind(agent)
     .fetch_all(&mut *change)
     .await?;
-    // The daemon doesn't know the ID of the Claude plan, but there is only one.
-    let mut plans = known.iter();
-    let plan = plans.find(|(_, provider, on)| *on == Some(agent) && provider == CLAUDE);
+    // The daemon doesn't know the ID of this Claude plan, but there is only one like that.
+    let plan = known.iter().find(|(.., without_id)| *without_id);
     let plan = plan.map(|(id, ..)| *id);
     let providers: HashMap<Uuid, String> = known
         .into_iter()

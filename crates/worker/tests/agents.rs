@@ -45,7 +45,7 @@ const PROGRAM: &str = r#"
 import { execFile, spawn } from "node:child_process"
 import { existsSync, statSync } from "node:fs"
 import http from "node:http"
-if (process.argv[2] === "claude") {
+if (process.argv[2]?.startsWith("claude")) {
   console.log(`${process.argv.slice(2).join(" ")}, a terminal: ${process.stdin.isTTY}`)
   process.stdin.resume()
   await new Promise(() => {})
@@ -528,6 +528,23 @@ async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
         end().await;
         assert_eq!(list().await, 0);
     }
+    // A plan with a folder of its own. Only the daemon's program decides which IDs it takes.
+    let id = "plan; touch /tmp/broken-out";
+    let further = StartClaudeSignIn {
+        id: id.into(),
+        own_folder: true,
+        account: ClaudeAccount::Plan.into(),
+        ..Default::default()
+    };
+    sign_in(&keeper, &agent.id, Asked::Start(further)).await;
+    let further = ShowTerminal {
+        id: id.into(),
+        ..Default::default()
+    };
+    let mut further = sign_in(&keeper, &agent.id, Asked::Show(further)).await;
+    let expected = format!("claude-plan {id} auth login, a terminal: true");
+    let shown = shows(&mut further, "\r\n").await;
+    assert!(shown.starts_with(&expected), "{shown}");
     let broken_out = "ls /tmp/broken-out 2>/dev/null | wc -l";
     assert_eq!(docker.inside(&agent.id, broken_out).await.trim(), "0");
 

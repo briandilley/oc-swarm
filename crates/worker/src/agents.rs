@@ -301,19 +301,25 @@ pub async fn sign_in_to_claude(
 }
 
 fn sign_in(start: StartClaudeSignIn) -> Option<StartTerminal> {
-    let mut command = vec!["node", PLACE, "claude", "auth", "login"];
+    let mut command = match start.own_folder {
+        // The daemon's program checks the ID, because that becomes the name of a folder.
+        true => vec!["node", PLACE, "claude-plan", &start.id],
+        false => vec!["node", PLACE, "claude"],
+    };
+    command.extend(["auth", "login"]);
     match start.account() {
         ClaudeAccount::Plan => {}
         ClaudeAccount::Sso => command.push("--sso"),
         ClaudeAccount::Console => command.push("--console"),
         ClaudeAccount::Unspecified => return None,
     }
+    let command = command.into_iter().map(String::from).collect();
     Some(StartTerminal {
         id: start.id,
         folder: "/home/agent".into(),
         size: start.size,
         sign_in: start.sign_in,
-        command: command.into_iter().map(String::from).collect(),
+        command,
         forgotten_after_seconds: SIGN_IN_WAITS,
     })
 }

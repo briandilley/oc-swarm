@@ -17,6 +17,7 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::{
+    claude::SigningIn,
     commands::only_answer,
     hosts::Hosts,
     identity::SignedIn,
@@ -80,8 +81,8 @@ impl ClaudeSignIns {
         account: ClaudeAccount,
         size: TerminalSize,
     ) -> sqlx::Result<Result<(), Denied>> {
-        let daemon = match self.plans.signing_in(by, plan).await? {
-            Ok(daemon) => daemon,
+        let SigningIn { daemon, own_folder } = match self.plans.signing_in(by, plan).await? {
+            Ok(found) => found,
             Err(denied) => return Ok(Err(denied)),
         };
         let start = Asked::Start(StartClaudeSignIn {
@@ -89,6 +90,7 @@ impl ClaudeSignIns {
             account: account.into(),
             size: Some(size),
             sign_in: by.id.to_string(),
+            own_folder,
         });
         let started = self.ask(by, plan, start).await?;
         // They may have signed out or lost access just before it started, and then nobody else
@@ -110,7 +112,7 @@ impl ClaudeSignIns {
         show: ShowTerminal,
     ) -> sqlx::Result<Result<Shown, Denied>> {
         let daemon = match self.plans.signing_in(by, plan).await? {
-            Ok(daemon) => daemon,
+            Ok(found) => found.daemon,
             Err(denied) => return Ok(Err(denied)),
         };
         let open = async {
@@ -168,7 +170,7 @@ impl ClaudeSignIns {
         asked: Asked,
     ) -> sqlx::Result<Result<Body, Denied>> {
         let daemon = match self.plans.signing_in(by, plan).await? {
-            Ok(daemon) => daemon,
+            Ok(found) => found.daemon,
             Err(denied) => return Ok(Err(denied)),
         };
         let answer = self.hosts.ask_claude_sign_in(daemon, asked);

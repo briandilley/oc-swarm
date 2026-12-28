@@ -45,9 +45,13 @@ use tokio::{
 const CLAUDE: &str = include_str!("../../../agent/tests/claude.mjs");
 /// The middle of the stand-in's login, so that this also finds parts of it.
 const LOGIN: &str = "stand-in-login";
-const CONFIG: &str = "/home/agent/.swarm-daemon/claude/config";
 /// OpenCode and the slow start of a daemon on a busy computer.
 const PATIENCE: u64 = 90;
+
+/// Where a daemon has what Claude Code writes about one of its plans.
+fn config(plan: &str) -> String {
+    format!("/home/agent/.swarm-daemon/claude-plans/{plan}/config")
+}
 
 /// Another AI service, which says the same to everyone, or uses a tool or thinks what a prompt
 /// names.
@@ -187,15 +191,35 @@ impl Place {
     }
 
     async fn begin_sign_in_of(&self, person: &Browser) -> reqwest::Response {
-        let machine = json!({ "machineId": id(&self.home.machine) });
-        person.post("/claude-plans", machine).await
+        self.begin_sign_in_to(person, "Your Claude plan").await
+    }
+
+    /// Adds a plan, or signs in again to the one with this name.
+    async fn begin_sign_in_to(&self, person: &Browser, name: &str) -> reqwest::Response {
+        let mut new = json!({ "machineId": id(&self.home.machine) });
+        let plans = person.json("/claude-plans").await;
+        let mut plans = plans.as_array().unwrap().iter();
+        if let Some(plan) = plans.find(|plan| plan["name"] == name) {
+            let again = format!("/claude-plans/{}/start", plan["id"].as_str().unwrap());
+            return person.post(&again, new).await;
+        }
+        new["name"] = json!(name);
+        person.post("/claude-plans", new).await
     }
 
     /// As the page does, up to where Claude Code asks for the code. Returns the way to it.
     async fn open_sign_in(&self, by: &Browser, account: &str) -> (String, Page) {
-        let plan = done(self.begin_sign_in_of(by).await).await;
-        let ready = |all: &Value| all[0]["canSignIn"] == true;
-        by.wait_within(PATIENCE, "/claude-plans", ready).await;
+        self.open_sign_in_to(by, "Your Claude plan", account).await
+    }
+
+    async fn open_sign_in_to(&self, by: &Browser, name: &str, account: &str) -> (String, Page) {
+        done(self.begin_sign_in_to(by, name).await).await;
+        let find = |all: &Value| {
+            let mut all = all.as_array().unwrap().iter();
+            all.find(|plan| plan["name"] == name).cloned()
+        };
+        let ready = |all: &Value| find(all).is_some_and(|plan| plan["canSignIn"] == true);
+        let plan = find(&by.wait_within(PATIENCE, "/claude-plans", ready).await).unwrap();
         let sign_in = format!("/claude-plans/{}/sign-in", plan["id"].as_str().unwrap());
         let new = json!({ "account": account, "size": size() });
         done(by.post(&sign_in, new).await).await;
@@ -206,11 +230,44 @@ impl Place {
 
     /// Without its questions, because that needs a terminal. Returns the ID of the plan.
     async fn sign_in(&self, arguments: &str) -> String {
-        let plan = done(self.begin_sign_in().await).await;
-        self.plan(|plan| plan["canSignIn"] == true).await;
-        let command = format!("node ~/.swarm-daemon.mjs claude auth {arguments}");
+        done(self.begin_sign_in().await).await;
+        let plan = self.plan(|plan| plan["canSignIn"] == true).await;
+        let plan = plan["id"].as_str().unwrap();
+        let command = format!("node ~/.swarm-daemon.mjs claude-plan {plan} auth {arguments}");
         self.daemon_says(&command, "Signed in.").await;
-        plan["id"].as_str().unwrap().into()
+        plan.into()
+    }
+
+    /// Signs in to a plan as the version before folders of their own left it. Returns its ID.
+    async fn sign_in_from_before(&self) -> String {
+        done(self.begin_sign_in().await).await;
+        let change = "UPDATE ai_connections SET own_folder = false";
+        self.home.database.run(change).await;
+        // The daemon hears of it once anyone starts again.
+        self.sign_in_as("Your Claude plan", "alex").await
+    }
+
+    /// Signs in to a plan with the account of this person at Anthropic, as the page does. Returns
+    /// the ID of the plan.
+    async fn sign_in_as(&self, name: &str, account: &str) -> String {
+        let riley = &self.home.riley;
+        let (sign_in, mut page) = self.open_sign_in_to(riley, name, "plan").await;
+        page.type_in(riley, &format!("right-{account}\r")).await;
+        assert_eq!(page.end().await, Some(json!({ "exit": 0 })));
+        let plan = sign_in.split('/').nth(2).unwrap();
+        self.plan_with(plan, |plan| plan["usable"] == true).await;
+        plan.into()
+    }
+
+    /// Waits until one of several plans of Riley's looks as expected.
+    async fn plan_with(&self, id: &str, expected: impl Fn(&Value) -> bool) -> Value {
+        let find = |all: &Value| {
+            let mut all = all.as_array().unwrap().iter();
+            all.find(|plan| plan["id"] == id).cloned()
+        };
+        let riley = &self.home.riley;
+        let expected = |all: &Value| find(all).is_some_and(|plan| expected(&plan));
+        find(&riley.wait_within(PATIENCE, "/claude-plans", expected).await).unwrap()
     }
 
     /// Waits until the only plan of Riley's looks as expected.
@@ -245,8 +302,12 @@ impl Place {
 
     /// Another AI connection of Riley's, with a key.
     async fn connect(&self) -> String {
+        self.connect_as("Work").await
+    }
+
+    async fn connect_as(&self, name: &str) -> String {
         let new = json!({
-            "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": "sk-other-key"
+            "name": name, "provider": "compatible", "address": "https://model.test/v1", "key": "sk-other-key"
         });
         let added = done(self.home.riley.post("/ai-connections", new).await).await;
         let change =
@@ -452,7 +513,7 @@ fn of<'a>(entries: &'a [Value], kind: &str) -> Vec<&'a Value> {
 const RUNNING: &str = "ps -o args | grep -c '[.]swarm-claude/claude.*--session-id\\|[.]swarm-claude/claude.*--resume'; true";
 /// How many copies of conversations Claude Code has.
 const COPIES: &str =
-    "find ~/.swarm-daemon/claude/config/projects -name '*.jsonl' 2>/dev/null | wc -l";
+    "find ~/.swarm-daemon/claude-plans/*/config/projects -name '*.jsonl' 2>/dev/null | wc -l";
 
 #[tokio::test]
 async fn an_agent_uses_its_owners_claude_plan() {
@@ -471,7 +532,6 @@ async fn an_agent_uses_its_owners_claude_plan() {
     let one = format!("/ai-connections/{plan}");
     for answer in [
         riley.delete(&one).await,
-        riley.patch(&one, json!({ "name": "Mine" })).await,
         riley.post(&format!("{one}/check"), json!({})).await,
         // Nobody else can tell that it exists, not even an administrator.
         alex.get(&models).await,
@@ -554,6 +614,7 @@ async fn an_agent_uses_its_owners_claude_plan() {
         assert_eq!(said, format!("{host}: {status}"));
     }
 
+    let config = config(&plan);
     // The login is only where Claude Code put it, and only that daemon's user can read it.
     place.prompt(&session, "claude: REFUSE").await;
     place.stopped_because(&session).await;
@@ -561,8 +622,8 @@ async fn an_agent_uses_its_owners_claude_plan() {
         "grep -rl {LOGIN} /home /tmp /root /etc /run /var 2>/dev/null | grep -v '[.]swarm-claude/claude$'"
     );
     let found = place.in_daemon(&find).await;
-    assert_eq!(found, format!("{CONFIG}/.credentials.json"));
-    let modes = format!("stat -c %a {CONFIG} {CONFIG}/.credentials.json");
+    assert_eq!(found, format!("{config}/.credentials.json"));
+    let modes = format!("stat -c %a {config} {config}/.credentials.json");
     assert_eq!(place.in_daemon(&modes).await, "700\n600");
     let in_sandbox = format!(
         "grep -rl {LOGIN} /root /tmp /home /etc /workspace /proc/[0-9]*/environ 2>/dev/null; ls -a / /root /home | grep -c claude; true"
@@ -615,7 +676,10 @@ async fn a_plan_and_a_key_are_never_mixed() {
         .riley
         .wait_for(&with_key, |one| one["state"] == "idle")
         .await;
-    let find = format!("grep -rl 'Only for the key' {CONFIG}/projects; true");
+    let find = format!(
+        "grep -rl 'Only for the key' {}/projects; true",
+        config(&plan)
+    );
     assert_eq!(place.in_daemon(&find).await, "", "{turn:?}");
 
     let steps = subagent(&format!("ai-{key}/opus"), "Only for the plan");
@@ -765,7 +829,8 @@ async fn agents_work_on_a_machine_without_internet_access() {
 
 #[tokio::test]
 async fn an_update_lets_people_use_their_plans_everywhere() {
-    let (mut place, plan) = Place::signed_in().await;
+    let mut place = Place::new().await;
+    let plan = place.sign_in_from_before().await;
     let session = place.start(&plan, "Hello").await;
     place.said(&session, 1).await;
 
@@ -794,7 +859,8 @@ async fn an_update_lets_people_use_their_plans_everywhere() {
              ALTER TABLE hosts DROP COLUMN claude_percent,
                  ADD COLUMN claude_plans boolean NOT NULL DEFAULT false;
              CREATE VIEW usable_plans AS SELECT * FROM claude_plans;
-             DELETE FROM _sqlx_migrations WHERE version IN (32, 37, 62);
+             ALTER TABLE ai_connections DROP COLUMN own_folder;
+             DELETE FROM _sqlx_migrations WHERE version IN (32, 37, 58, 62);
              INSERT INTO audit_events (action, actor, subject, detail) VALUES
                  ('host.claude_plans_allowed', 'alex', 'Tower', ''),
                  ('host.claude_plans_stopped', 'alex', 'Tower', '')",
@@ -988,6 +1054,7 @@ async fn a_plan_that_cannot_be_used_says_why() {
     let work = place.connect().await;
     // One that pays for each use isn't a plan.
     let plan = place.sign_in("login --console").await;
+    let config = config(&plan);
     let paid = place.plan(|plan| plan["problem"].is_string()).await;
     let paid = paid["problem"].as_str().unwrap().to_owned();
     if !paid.contains("pays for each use") {
@@ -1005,7 +1072,7 @@ async fn a_plan_that_cannot_be_used_says_why() {
 
     // At its limit, nothing else is used instead. A title that was asked for before is no sign
     // that the limit is over.
-    place.in_daemon(&format!("touch {CONFIG}/late-title")).await;
+    place.in_daemon(&format!("touch {config}/late-title")).await;
     let session = place.start(&plan, "claude: LIMIT 3600").await;
     let entries = place
         .until(&session, |all| of(all, "ended").len() == 1)
@@ -1081,14 +1148,14 @@ async fn a_plan_that_cannot_be_used_says_why() {
     );
 
     // A slow Claude Code holds up nobody else.
-    place.in_daemon(&format!("touch {CONFIG}/slow")).await;
+    place.in_daemon(&format!("touch {config}/slow")).await;
     docker(&["kill", &place.daemon().await]).await;
     let other = place.start(&work, "Hello").await;
     let waiting = place.start(&plan, "Later").await;
     assert_eq!(place.said(&other, 1).await, "Not Claude");
     let shown = riley.json(&waiting).await;
     assert_eq!(shown["waiting"][0]["text"], "Later");
-    place.in_daemon(&format!("rm {CONFIG}/slow")).await;
+    place.in_daemon(&format!("rm {config}/slow")).await;
     assert_eq!(place.said(&waiting, 1).await, "Claude opus heard: Later");
 
     // Signing out ends work with it, but nothing else.
@@ -1116,6 +1183,7 @@ async fn a_plan_that_cannot_be_used_says_why() {
 #[tokio::test]
 async fn a_login_stays_while_claude_code_is_broken() {
     let (place, plan) = Place::signed_in().await;
+    let config = config(&plan);
     let riley = &place.home.riley;
     let work = place.connect().await;
     let first = place.start(&plan, "Hello").await;
@@ -1123,7 +1191,7 @@ async fn a_login_stays_while_claude_code_is_broken() {
     place.stop_signing_in().await;
 
     // A new daemon can't find out whether Riley is signed in.
-    place.in_daemon(&format!("touch {CONFIG}/broken")).await;
+    place.in_daemon(&format!("touch {config}/broken")).await;
     docker(&["kill", &place.daemon().await]).await;
     place.prompt(&first, "Later").await;
     let broken = |shown: &Value| {
@@ -1136,7 +1204,7 @@ async fn a_login_stays_while_claude_code_is_broken() {
     place.delete_last(&first).await;
     assert!(place.files().await.contains("/.credentials.json"));
     let second = place.start(&plan, "Hello").await;
-    let repair = format!("rm -f {CONFIG}/broken {CONFIG}/slow && echo done");
+    let repair = format!("rm -f {config}/broken {config}/slow && echo done");
     place.daemon_says(&repair, "done").await;
     assert_eq!(place.said(&second, 1).await, "Claude opus heard: Hello");
 
@@ -1148,7 +1216,7 @@ async fn a_login_stays_while_claude_code_is_broken() {
     };
     place.plan(paid).await;
     place.stop_signing_in().await;
-    place.in_daemon(&format!("touch {CONFIG}/slow")).await;
+    place.in_daemon(&format!("touch {config}/slow")).await;
     docker(&["kill", &place.daemon().await]).await;
     place.delete_last(&second).await;
     assert!(place.files().await.contains("/.claude.json"));
@@ -1159,8 +1227,8 @@ async fn a_login_stays_while_claude_code_is_broken() {
     let third = format!("/sessions/{}", third["id"].as_str().unwrap());
     assert_eq!(place.said(&third, 1).await, "Not Claude");
     place.daemon_says(&repair, "done").await;
-    let sign_out = "node ~/.swarm-daemon.mjs claude auth logout";
-    place.daemon_says(sign_out, "Signed out.").await;
+    let sign_out = format!("node ~/.swarm-daemon.mjs claude-plan {plan} auth logout");
+    place.daemon_says(&sign_out, "Signed out.").await;
     let signed_out = |plan: &Value| {
         let problem = plan["problem"].as_str();
         problem.is_some_and(|problem| problem.contains("aren't signed in"))
@@ -1217,7 +1285,7 @@ async fn signing_in_and_out_wait_for_room() {
     let gone = |all: &Value| *all == json!([]);
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
     let left = place.files().await;
-    assert!(!left.contains("/claude/"), "{left}");
+    assert!(!left.contains(&plan), "{left}");
 }
 
 #[tokio::test]
@@ -1238,7 +1306,10 @@ async fn copies_and_logins_are_deleted() {
     place.home.start_server_again().await;
     place.home.start_worker_again().await;
     // It was the last session, but the login stays.
-    let login = format!("test -f {CONFIG}/.credentials.json && echo there || echo gone");
+    let login = format!(
+        "test -f {}/.credentials.json && echo there || echo gone",
+        config(&plan)
+    );
     let third = place.start(&plan, "Three").await;
     place.said(&third, 1).await;
     // Only the new one has a copy.
@@ -1246,12 +1317,8 @@ async fn copies_and_logins_are_deleted() {
     assert_eq!(place.in_daemon(&login).await, "there");
 
     // Signing out ends work with it, and leaves nothing.
-    assert!(
-        place
-            .files()
-            .await
-            .contains("/claude/config/.credentials.json")
-    );
+    let login = format!("/{plan}/config/.credentials.json");
+    assert!(place.files().await.contains(&login));
     let path = format!("/claude-plans/{plan}");
     delete(&place.home.riley, &path).await;
     let reason = place.stopped_because(&third).await;
@@ -1263,7 +1330,7 @@ async fn copies_and_logins_are_deleted() {
     let riley = &place.home.riley;
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
     let left = place.files().await;
-    assert!(!left.contains("/claude/"), "{left}");
+    assert!(!left.contains(&plan), "{left}");
     let reason = place.stopped_because(&third).await;
     assert!(reason.contains("Choose another"), "{reason}");
 
@@ -1275,26 +1342,41 @@ async fn copies_and_logins_are_deleted() {
     riley.wait_within(PATIENCE, "/claude-plans", gone).await;
 }
 
-/// It is newer than the backup, so nobody could sign out of it any more.
+/// They are newer than the backup, so nobody could sign out of them any more.
 #[tokio::test]
-async fn a_restore_ends_a_login_without_an_account() {
+async fn a_restore_ends_logins_without_an_account() {
     let mut place = Place::new().await;
     place.home.server.process.kill().await.unwrap();
     let backup = place.home.database.back_up().await;
     place.home.start_server_again().await;
     let (alex, host) = (&place.home.alex, &place.home.host);
     alex.wait_until_online(host, true).await;
-    place.sign_in("login").await;
-    place.plan(|plan| plan["signedIn"] == true).await;
-    let login = "/claude/config/.credentials.json";
-    assert!(place.files().await.contains(login));
+    place.sign_in_from_before().await;
+    let plans = [
+        place.sign_in_as("Home", "home").await,
+        place.sign_in_as("Work", "work").await,
+    ];
+    let folders = ["claude", &plans[0], &plans[1]];
+    let files = place.files().await;
+    for folder in folders {
+        let login = format!("/{folder}/config/.credentials.json");
+        assert!(files.contains(&login), "{files}");
+    }
 
     place.home.server.process.kill().await.unwrap();
     place.home.database.restore(backup).await;
     place.home.start_server_again().await;
     place.home.open().await;
     let gone = async {
-        while place.files().await.contains("/claude/") {
+        loop {
+            let files = place.files().await;
+            if !folders
+                .map(|one| format!("/{one}/"))
+                .iter()
+                .any(|one| files.contains(one))
+            {
+                return;
+            }
             sleep(Duration::from_millis(200)).await;
         }
     };
@@ -1306,6 +1388,284 @@ async fn a_restore_ends_a_login_without_an_account() {
     // Riley can sign in again right away.
     place.sign_in("login").await;
     place.plan(|plan| plan["signedIn"] == true).await;
+}
+
+/// Each session keeps the plan that Riley chose for it, whatever happens to the other one.
+#[tokio::test]
+async fn one_person_has_several_claude_plans_on_a_host() {
+    let place = Place::new().await;
+    let Home {
+        riley, database, ..
+    } = &place.home;
+    let home = place.sign_in_as("Home", "home").await;
+    let work = place.sign_in_as("Work", "work").await;
+    let key = place.connect_as("Key").await;
+    let new = json!({ "machineId": id(&place.home.machine), "name": "work" });
+    let taken = riley.post("/claude-plans", new).await;
+    let reason = refused(taken, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(reason.contains("already"), "{reason}");
+
+    let who = "claude: WHO";
+    let (one, two) = tokio::join!(
+        place.start_with(&home, "Private things"),
+        place.start_with(&work, "Office things")
+    );
+    let both = async |session: &str, person: &str, first: &str| {
+        place.said(session, 1).await;
+        place.prompt(session, who).await;
+        let said = place.said(session, 2).await;
+        assert_eq!(said, format!("{person} heard: {first} | {who}"));
+    };
+    tokio::join!(
+        both(&one, "home", "Private things"),
+        both(&two, "work", "Office things")
+    );
+    let find = |text: &str| {
+        format!("grep -rl '{text}' ~/.swarm-daemon/claude-plans | cut -d/ -f6 | sort -u")
+    };
+    assert_eq!(place.in_daemon(&find("Private things")).await, home);
+    assert_eq!(place.in_daemon(&find("Office things")).await, work);
+    assert_eq!(
+        place
+            .in_daemon("ls ~/.swarm-daemon | grep -cx claude; true")
+            .await,
+        "0"
+    );
+
+    // A limit is only one of this plan, and never leads to the other one.
+    place.prompt(&two, "claude: LIMIT 3600").await;
+    let reason = place.stopped_because(&two).await;
+    assert!(
+        reason.starts_with("Your Claude plan \"Work\" has reached its limit until")
+            && reason.ends_with("or choose an API key or a ChatGPT plan to continue sooner."),
+        "{reason}"
+    );
+    let other = place.plan_with(&home, |_| true).await;
+    assert_eq!(other["limitedUntil"], Value::Null);
+    let refusal = refused(place.choose(&two, &home).await, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("to another Claude plan"), "{refusal}");
+    let choose = format!("{two}/ai-connection");
+    let by_device = |connection: &str, seen: i32| {
+        let chosen = json!({ "aiConnectionId": connection, "model": "opus", "choices": seen });
+        riley.by_device(&choose, chosen)
+    };
+    let refusal = refused(by_device(&home, 0).await, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("to another Claude plan"), "{refusal}");
+    assert_eq!(riley.json(&two).await["next"], Value::Null);
+    // The plan itself can still be asked, and says when the limit is over.
+    place.prompt(&two, who).await;
+    assert!(place.hears(&two, "work heard").await.ends_with(who));
+    place
+        .plan_with(&work, |plan| plan["limitedUntil"].is_null())
+        .await;
+    // Without a limit, Riley can change it.
+    done(by_device(&home, 0).await).await;
+    place.prompt(&two, who).await;
+    place.hears(&two, "home heard").await;
+    // It knows what they talked about before.
+    let mut both = [home.as_str(), work.as_str()];
+    both.sort_unstable();
+    assert_eq!(
+        place.in_daemon(&find("Office things")).await,
+        both.join("\n")
+    );
+    // At a limit, something else than a Claude plan is fine.
+    let limited = place.start_with(&work, "claude: LIMIT 3600").await;
+    place.stopped_because(&limited).await;
+    done(place.choose(&limited, &key).await).await;
+    place.prompt(&limited, "Hello").await;
+    place.hears(&limited, "Not Claude").await;
+
+    // Nobody pays for these by use.
+    let counted = format!(
+        "SELECT (count(DISTINCT connection_id) = 2 AND bool_and(cost IS NULL AND NOT unpriced
+             AND connection_id IN ('{home}', '{work}')))::text
+         FROM usage WHERE input > 0 AND provider = 'claude-plan'"
+    );
+    let is_counted = async {
+        while database.text(&counted).await != "true" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    if timeout(Duration::from_secs(20), is_counted).await.is_err() {
+        let all = "SELECT json_agg(u)::text FROM usage u";
+        panic!("{}", database.text(all).await);
+    }
+
+    // Riley signs out of one while an agent works with the other.
+    let three = place.start_with(&work, "Office things").await;
+    place.said(&three, 1).await;
+    place.prompt(&one, "claude: UNTIL /tmp/go-on").await;
+    place.until(&one, |all| of(all, "started").len() == 3).await;
+    done(riley.delete(&format!("/claude-plans/{work}")).await).await;
+    let gone = |all: &Value| all.as_array().unwrap().len() == 1;
+    riley.wait_within(PATIENCE, "/claude-plans", gone).await;
+    let files = place.files().await;
+    assert!(!files.contains(&work), "{files}");
+    assert!(files.contains(&format!("/{home}/config/.credentials.json")));
+    let reason = place.stopped_because(&three).await;
+    assert!(reason.contains("Choose another"), "{reason}");
+    place.in_daemon("touch /tmp/go-on").await;
+    assert_eq!(place.said(&one, 3).await, "It is there");
+
+    // People can call a plan something else, and sign in to it again.
+    let rename = json!({ "name": "Private" });
+    done(
+        riley
+            .patch(&format!("/ai-connections/{home}"), rename)
+            .await,
+    )
+    .await;
+    assert_eq!(place.sign_in_as("Private", "again").await, home);
+    place.prompt(&one, who).await;
+    place.hears(&one, "again heard").await;
+}
+
+/// Only the folder of one login goes. What Anthropic does with the other one isn't tested here.
+#[tokio::test]
+async fn the_same_account_can_be_signed_in_twice() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let first = place.sign_in_as("First", "riley").await;
+    let one = place.start_with(&first, "Penguins").await;
+    place.said(&one, 1).await;
+    let second = place.sign_in_as("Second", "riley").await;
+    assert_ne!(first, second);
+    let who = "claude: WHO";
+    place.prompt(&one, who).await;
+    let said = format!("riley heard: Penguins | {who}");
+    assert_eq!(place.said(&one, 2).await, said);
+    let two = place.start_with(&second, "Seals").await;
+    place.said(&two, 1).await;
+
+    done(riley.delete(&format!("/claude-plans/{second}")).await).await;
+    let gone = |all: &Value| all.as_array().unwrap().len() == 1;
+    riley.wait_within(PATIENCE, "/claude-plans", gone).await;
+    let files = place.files().await;
+    assert!(!files.contains(&second), "{files}");
+    assert!(files.contains(&format!("/{first}/config/.credentials.json")));
+    let plan = place.plan_with(&first, |plan| plan["usable"] == true).await;
+    assert_eq!(plan["signedIn"], true);
+    place.prompt(&one, who).await;
+    assert_eq!(place.said(&one, 3).await, format!("{said} | {who}"));
+}
+
+/// Its owner notices nothing of the update, and can add another one next to it.
+#[tokio::test]
+async fn a_plan_from_before_stays_as_it_was() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let before = place.sign_in_from_before().await;
+    let who = "claude: WHO";
+    let one = place.start_with(&before, "Penguins").await;
+    place.said(&one, 1).await;
+    assert!(
+        place
+            .files()
+            .await
+            .contains("/claude/config/.credentials.json")
+    );
+    let work = place.sign_in_as("Work", "work").await;
+    let two = place.start_with(&work, "Seals").await;
+    place.said(&two, 1).await;
+    // A daemon that starts again finds both.
+    docker(&["kill", &place.daemon().await]).await;
+    for (session, said) in [(&one, "alex heard: Penguins"), (&two, "work heard: Seals")] {
+        place.prompt(session, who).await;
+        assert_eq!(place.said(session, 2).await, format!("{said} | {who}"));
+    }
+    let refuse = |plan: &Value| plan["signedIn"] == false;
+    place.prompt(&one, "claude: REFUSE").await;
+    let reason = place.stopped_because(&one).await;
+    assert!(
+        reason.contains("login on this machine has ended"),
+        "{reason}"
+    );
+    place.plan_with(&before, refuse).await;
+    place.plan_with(&work, |plan| plan["usable"] == true).await;
+    // Riley signs in to it again, where it is.
+    assert_eq!(place.sign_in_as("Your Claude plan", "back").await, before);
+    place.prompt(&one, who).await;
+    place.hears(&one, "back heard").await;
+    let counted = "SELECT count(DISTINCT connection_id)::text FROM usage
+        WHERE input > 0 AND provider = 'claude-plan'";
+    let is_counted = async {
+        while place.home.database.text(counted).await != "2" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), is_counted).await.unwrap();
+
+    // Once Riley signs out, the next one has a folder like all others.
+    done(riley.delete(&format!("/claude-plans/{before}")).await).await;
+    let gone = |all: &Value| all.as_array().unwrap().len() == 1;
+    riley.wait_within(PATIENCE, "/claude-plans", gone).await;
+    assert!(!place.files().await.contains("/claude/"));
+    place.prompt(&two, who).await;
+    place.hears(&two, "work heard: Seals").await;
+    let after = place.sign_in_as("Your Claude plan", "alex").await;
+    assert_ne!(after, before);
+    let files = place.files().await;
+    assert!(
+        !files.contains("/claude/") && files.contains(&after),
+        "{files}"
+    );
+}
+
+/// All plans had the same name, and nothing kept a connection from having it too.
+#[tokio::test]
+async fn an_update_gives_every_claude_plan_a_name_of_its_own() {
+    let mut place = Place::new().await;
+    place.home.server.process.kill().await.unwrap();
+    let database = &place.home.database;
+    let before = include_str!("../migrations/0037_plans.sql");
+    let (_, view) = before.split_once("CREATE OR REPLACE VIEW").unwrap();
+    database
+        .run(
+            "DROP VIEW usable_plans;
+             DROP INDEX ai_connections_name, ai_connections_claude;
+             ALTER TABLE ai_connections DROP COLUMN own_folder;
+             CREATE UNIQUE INDEX ai_connections_name ON ai_connections (owner_id, lower(name))
+                 WHERE provider <> 'claude-plan';
+             CREATE UNIQUE INDEX ai_connections_claude ON ai_connections (agent_id)
+                 WHERE provider = 'claude-plan';
+             DELETE FROM _sqlx_migrations WHERE version = 58;
+             INSERT INTO hosts (name) VALUES ('Attic'), ('Cellar'), (repeat('Long name ', 6) || 'A'),
+                 (repeat('Long name ', 6) || 'B');
+             INSERT INTO users (username, administrator) VALUES ('casey', false);
+             INSERT INTO agents (host_id, owner_id, backend, cpu_millis, memory_mb)
+                 SELECT h.id, u.id, 'docker', 500, 512 FROM hosts h, users u
+                 WHERE h.name IN ('Attic', 'Cellar') AND username = 'riley'
+                     OR h.name LIKE 'Long name%' AND username = 'riley'
+                     OR h.name = 'Attic' AND username IN ('alex', 'casey');
+             INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
+                 SELECT gen_random_uuid(), owner_id, 'Your Claude plan', 'claude-plan', id FROM agents;
+             INSERT INTO plans (id) SELECT id FROM ai_connections WHERE provider = 'claude-plan';
+             INSERT INTO ai_connections (id, owner_id, name, provider, api_key)
+                 SELECT gen_random_uuid(), id, taken, 'openai', 'key' FROM users,
+                     (VALUES ('alex', 'your claude plan'), ('alex', 'Your Claude plan 2'),
+                         ('riley', 'YOUR CLAUDE PLAN (ATTIC)'), ('riley', 'Your Claude plan'))
+                         AS names (who, taken)
+                 WHERE username = who",
+        )
+        .await;
+    database.run(&format!("CREATE VIEW {view}")).await;
+    place.home.start_server_again().await;
+    let names =
+        "SELECT string_agg(username || ': ' || name, E'\\n' ORDER BY username, name COLLATE \"C\")
+        FROM ai_connections c JOIN users u ON u.id = owner_id
+        WHERE provider = 'claude-plan' AND NOT own_folder";
+    let names = place.home.database.text(names).await;
+    let long = "Your Claude plan (Long name Long name Long name Long name L";
+    let expected = [
+        "alex: Your Claude plan 3".into(),
+        "casey: Your Claude plan".into(),
+        "riley: Your Claude plan (Attic) 2".into(),
+        "riley: Your Claude plan (Cellar)".into(),
+        format!("riley: {} 2", &long[..56]),
+        format!("riley: {long})"),
+    ];
+    assert_eq!(names.lines().collect::<Vec<_>>(), expected);
 }
 
 #[tokio::test]
@@ -1348,7 +1708,7 @@ async fn a_picture_that_anthropic_refuses_ends_no_session() {
     let plan = place.sign_in("login").await;
     place.plan(|plan| plan["signedIn"] == true).await;
     place
-        .in_daemon("touch ~/.swarm-daemon/claude/config/blind")
+        .in_daemon(&format!("touch {}/blind", config(&plan)))
         .await;
     let picture = BASE64_STANDARD
         .decode("R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=")
@@ -1416,7 +1776,7 @@ async fn claude_code_gets_no_result_while_the_sandbox_is_gone() {
 
     // It never comes back, so nobody tells the agent to stop either.
     let results =
-        "cat ~/.swarm-daemon/claude/config/projects/*/*.jsonl | grep -c tool_result; true";
+        "cat ~/.swarm-daemon/claude-plans/*/config/projects/*/*.jsonl | grep -c tool_result; true";
     let before = place.in_daemon(results).await;
     let container = place.home.container(&sandbox).await;
     docker(&["rm", "-fv", &container]).await;
@@ -1474,8 +1834,10 @@ async fn riley_signs_in_to_claude_and_nobody_else_can() {
         assert!(riley.post(&sign_in, odd).await.status().is_client_error());
     }
 
+    // Without digits, because the times and IDs in a log can have any few of them by chance.
+    let code = "typedByRiley";
     // A wrong code. Riley sees what Claude Code says about it, and starts again.
-    page.type_in(riley, "wrong-4711\r").await;
+    page.type_in(riley, &format!("wrong-{code}\r")).await;
     page.until(riley, "That code isn't valid.").await;
     assert_eq!(page.end().await, Some(json!({ "exit": 1 })));
     assert_eq!(riley.json(&sign_in).await, json!({ "running": false }));
@@ -1513,7 +1875,7 @@ async fn riley_signs_in_to_claude_and_nobody_else_can() {
         }
     };
     timeout(Duration::from_secs(10), extended).await.unwrap();
-    other.type_in(&phone, "right-4711\r").await;
+    other.type_in(&phone, &format!("right-{code}\r")).await;
     assert_eq!(other.end().await, Some(json!({ "exit": 0 })));
     let plan = place.plan(|plan| plan["signedIn"] == true).await;
     assert_eq!(plan["login"], true);
@@ -1529,14 +1891,27 @@ async fn riley_signs_in_to_claude_and_nobody_else_can() {
         place.home.server.log(),
         place.home.worker_files.log.text(),
     ];
+    // Also the way the page sends it.
+    let encoded = BASE64_STANDARD.encode(code);
+    assert!(
+        BASE64_STANDARD
+            .encode(format!("right-{code}\r"))
+            .contains(&encoded)
+    );
     for marker in [
-        "4711",
+        code,
+        &encoded,
         LOGIN,
         "0123456789abcdef0123456789abcdef",
         "authorize",
     ] {
         for log in &logs {
-            assert!(!log.contains(marker), "{marker} was kept");
+            let found: Vec<_> = log
+                .match_indices(marker)
+                .map(|(at, _)| log[..at].chars().rev().take(80).collect::<String>())
+                .map(|before| before.chars().rev().collect::<String>())
+                .collect();
+            assert!(found.is_empty(), "{marker} was kept after {found:?}");
         }
     }
 
@@ -1615,7 +1990,8 @@ async fn nobody_is_signed_in_after_they_had_to_stop() {
         if ["cancel", "access", "sign out of Claude", "machine"].contains(&stop) {
             let riley = if stop == "machine" { &phone } else { riley };
             riley.wait_within(PATIENCE, "/claude-plans", gone).await;
-            assert!(!place.files().await.contains("/claude/"), "{stop}");
+            let plan = sign_in.split('/').nth(2).unwrap();
+            assert!(!place.files().await.contains(plan), "{stop}");
         }
         if stop == "access" {
             set_access(alex, settings, &account, true).await;
@@ -1656,7 +2032,7 @@ async fn a_conversation_goes_on_from_and_to_a_claude_plan() {
         done(riley.by_device(&path, chosen).await).await;
     };
     let dot = "R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=";
-    let copies = format!("cat {CONFIG}/projects/*/*.jsonl");
+    let copies = format!("cat {}/projects/*/*.jsonl", config(&plan));
     let asked = || {
         let all = place.download.asked.lock().unwrap();
         all.last().unwrap()["messages"].to_string()

@@ -431,7 +431,7 @@ async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
     let mut said = BufReader::new(daemon.stderr.take().unwrap()).lines();
     assert_eq!(said.next_line().await.unwrap().unwrap(), "ready");
 
-    let (_database, server, alex) = set_up().await;
+    let (database, server, alex) = set_up().await;
     let host = add_host(&alex, "Old laptop").await;
     let code = create_code(&alex, &host).await;
     let (signs_in, mut asked) = mpsc::unbounded_channel();
@@ -461,9 +461,13 @@ async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
     done(alex.patch(&settings, change).await).await;
     set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
     let machine = settings.rsplit('/').next().unwrap();
-    let claude = json!({ "machineId": machine });
+    let claude = json!({ "machineId": machine, "name": "Home" });
+    let another = json!({ "machineId": machine, "name": "Work" });
     let plan = done(alex.post("/claude-plans", claude.clone()).await).await;
     let plan = format!("/claude-plans/{}", plan["id"].as_str().unwrap());
+    // Such a daemon only ever had the one from before.
+    let before = "UPDATE ai_connections SET own_folder = false";
+    database.run(before).await;
     let sandboxes = format!("/machines/{machine}/sandboxes");
     let sandbox = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
     let sandbox = format!("/sandboxes/{}", sandbox.rsplit('/').next().unwrap());
@@ -480,7 +484,8 @@ async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
     let account = json!({ "account": "plan", "size": size() });
     let tool = json!({ "size": size() });
     for refusal in [
-        alex.post("/claude-plans", claude).await,
+        alex.post("/claude-plans", another).await,
+        alex.post(&format!("{plan}/start"), claude.clone()).await,
         alex.get(&sign_in).await,
         alex.post(&sign_in, account).await,
         alex.post(&format!("{sandbox}/logins/npm"), tool.clone())
@@ -508,6 +513,73 @@ async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
     };
     let understood = timeout(Duration::from_secs(10), understood).await;
     understood.expect("nobody signed out");
+}
+
+/// Its daemon would sign in over the login that is there, because it knows only one folder.
+#[tokio::test]
+async fn a_second_claude_plan_needs_a_newer_worker() {
+    let (database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Old laptop").await;
+    let code = create_code(&alex, &host).await;
+    let connect = async |version: u32| {
+        let mut worker = FakeWorker::connect(&server).await;
+        let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+        hello.protocol_version = version;
+        hello.backends = vec![Backend {
+            name: "docker".into(),
+            label: "Docker".into(),
+            systems: vec!["linux".into()],
+            containers: true,
+            least_memory_mb: 64,
+            ..Default::default()
+        }];
+        worker.introduce(hello).await.unwrap();
+        worker
+    };
+    let run = |worker: FakeWorker| tokio::spawn(worker.serve(|_| async {}));
+    let old = run(connect(38).await);
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+    done(alex.patch(&settings, json!({ "sandboxes": limits })).await).await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let plan = |name: &str| json!({ "machineId": settings.rsplit('/').next(), "name": name });
+    let first = done(alex.post("/claude-plans", plan("Home")).await).await;
+    let first = format!("/claude-plans/{}", first["id"].as_str().unwrap());
+    let refusal = alex.post("/claude-plans", plan("Work")).await;
+    let reason = refused(refusal, StatusCode::CONFLICT).await;
+    assert_eq!(
+        reason,
+        "This host is too old for a second Claude plan. Ask an administrator to update it."
+    );
+    // The first one still works there.
+    done(alex.post(&format!("{first}/start"), plan("")).await).await;
+    done(alex.delete(&first).await).await;
+    let refusal = alex.post("/claude-plans", plan("Work")).await;
+    let reason = refused(refusal, StatusCode::CONFLICT).await;
+    assert!(reason.contains("still being signed out"), "{reason}");
+    let folders = "SELECT string_agg(own_folder::text, ' ') FROM ai_connections";
+    assert_eq!(database.text(folders).await, "false");
+
+    old.abort();
+    alex.wait_until_online(&host, false).await;
+    let new = run(connect(PROTOCOL_VERSION).await);
+    alex.wait_until_online(&host, true).await;
+    let work = done(alex.post("/claude-plans", plan("Work")).await).await;
+    let work = format!("/claude-plans/{}", work["id"].as_str().unwrap());
+    // Somebody goes back to the version from before.
+    new.abort();
+    alex.wait_until_online(&host, false).await;
+    let _old = run(connect(38).await);
+    alex.wait_until_online(&host, true).await;
+    let start = json!({ "account": "plan", "size": size() });
+    for refusal in [
+        alex.post(&format!("{work}/start"), plan("")).await,
+        alex.get(&format!("{work}/sign-in")).await,
+        alex.post(&format!("{work}/sign-in"), start).await,
+    ] {
+        let reason = refused(refusal, StatusCode::CONFLICT).await;
+        assert!(reason.contains("too old for this Claude plan"), "{reason}");
+    }
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 //! host has. This knows whether it is there, but never sees it. What is different for each
 //! service is in a module of its own, such as [`crate::claude`].
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,6 +44,31 @@ pub fn is_plan(provider: &str) -> bool {
     [CLAUDE, CHATGPT].contains(&provider)
 }
 
+/// A plan as its agent daemon knows it.
+#[derive(Clone, PartialEq, sqlx::FromRow)]
+pub struct Login {
+    pub id: Uuid,
+    provider: String,
+    /// Only for Claude plans. The one from before people could have several has no ID there.
+    pub own_folder: bool,
+}
+
+impl Login {
+    pub fn is_claude(&self) -> bool {
+        self.provider == CLAUDE
+    }
+
+    /// Where the daemon takes requests about it.
+    pub fn path(&self) -> String {
+        let id = self.id;
+        match (self.is_claude(), self.own_folder) {
+            (true, false) => "plan".into(),
+            (true, true) => format!("claude/{id}"),
+            (false, _) => format!("chatgpt/{id}"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Plans {
     pub pool: PgPool,
@@ -80,16 +105,16 @@ impl Usable {
             return None;
         }
         let reported = self.reported().filter(|_| !self.signing_out);
-        Some(reported.unwrap_or_else(|| {
-            match self.chatgpt() {
-                Some(account) => format!(
-                    "You aren't signed in to your {account} on this machine. Sign in there again, \
+        Some(reported.unwrap_or_else(|| match self.chatgpt() {
+            Some(account) => format!(
+                "You aren't signed in to your {account} on this machine. Sign in there again, \
                  then send your prompt again."
+            ),
+            None => format!(
+                    "You aren't signed in to {} on this machine. Sign in there again, or choose \
+                     another AI connection to continue.",
+                    self.claude().map_or("Claude".into(), |plan| format!("your {plan}"))
                 ),
-                None => "You aren't signed in to Claude on this machine. Sign in there again, or \
-                     choose another AI connection to continue."
-                    .into(),
-            }
         }))
     }
 
@@ -109,9 +134,11 @@ impl Usable {
         let until = self.limited_until?;
         let format = format_description!("[year]-[month]-[day] [hour]:[minute] UTC");
         let until = until.format(format).ok()?;
+        // Another Claude plan is never the way around a limit. See ADR 0049.
         Some(format!(
-            "Your Claude plan has reached its limit until {until}. Send a prompt then, or choose \
-             another AI connection to continue sooner."
+            "Your {} has reached its limit until {until}. Send a prompt then, or choose an API \
+             key or a ChatGPT plan to continue sooner.",
+            self.claude().unwrap_or("Claude plan".into())
         ))
     }
 
@@ -122,9 +149,15 @@ impl Usable {
                 "You are signed in to your {account} on another computer. Choose a machine \
                  there, or sign in to it on this machine too."
             ),
-            None => "Your Claude login is on another machine. Choose one where you are signed in \
-                     to Claude, or another AI connection."
-                .into(),
+            None => match self.claude() {
+                Some(plan) => format!(
+                    "You are signed in to your {plan} on another machine. Choose one there, or \
+                     another AI connection."
+                ),
+                None => "Your Claude login is on another machine. Choose one where you are signed \
+                         in to Claude, or another AI connection."
+                    .into(),
+            },
         }
     }
 
@@ -133,8 +166,8 @@ impl Usable {
         if problem.is_empty() {
             return None;
         }
-        Some(match self.chatgpt() {
-            Some(account) => format!("{account}: {problem}"),
+        Some(match self.chatgpt().or_else(|| self.claude()) {
+            Some(plan) => format!("{plan}: {problem}"),
             None => problem.clone(),
         })
     }
@@ -144,6 +177,12 @@ impl Usable {
         let name = self.plan_name.as_deref().unwrap_or_default();
         let is_chatgpt = self.provider.as_deref() == Some(CHATGPT);
         is_chatgpt.then(|| format!("ChatGPT account \"{name}\""))
+    }
+
+    /// The same for a Claude plan, unless it has the name that it gets by itself.
+    fn claude(&self) -> Option<String> {
+        let name = self.plan_name.as_deref().unwrap_or(claude::NAME);
+        (name != claude::NAME).then(|| format!("Claude plan \"{name}\""))
     }
 }
 
@@ -319,7 +358,7 @@ pub async fn sign_out_without_access(change: &mut PgConnection) -> sqlx::Result<
 
 /// Saves what an agent daemon says about one of its plans. It can only speak for its own. While
 /// Claude Code doesn't answer, it can't tell whether there is a login, and then this keeps
-/// what it said before. The Claude plan has no ID there, because there is only one.
+/// what it said before. The Claude plan without a folder of its own has no ID there.
 pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()> {
     let text = |value: &Value| shorten(value.as_str().unwrap_or_default(), LONGEST_TEXT);
     let models = told["models"].as_array().into_iter().flatten();
@@ -342,8 +381,8 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
              -- Kept to choose from while it is signed out.
              models = CASE WHEN $2 THEN $5 ELSE models END
          WHERE id = (SELECT id FROM ai_connections
-             WHERE agent_id = $1 AND CASE WHEN $8 IS NULL THEN provider = 'claude-plan'
-                 ELSE id = $8 AND provider = 'chatgpt-plan' END)",
+             WHERE agent_id = $1 AND CASE WHEN provider = 'claude-plan' AND NOT own_folder
+                 THEN $8 IS NULL ELSE id = $8 END)",
     )
     .bind(agent)
     .bind(told["signedIn"].as_bool())
@@ -361,11 +400,11 @@ pub async fn heard(pool: &PgPool, agent: Uuid, told: &Value) -> sqlx::Result<()>
     Ok(())
 }
 
-/// The plans that an agent daemon may use now, each with its AI service. It keeps those that it
-/// `has` a little longer if it has to stop work with them first, because that then ends in order.
-pub async fn wanted(pool: &PgPool, agent: Uuid, has: &[Uuid]) -> sqlx::Result<Vec<(Uuid, String)>> {
+/// The plans that an agent daemon may use now. It keeps those that it `has` a little longer if it
+/// has to stop work with them first, because that then ends in order.
+pub async fn wanted(pool: &PgPool, agent: Uuid, has: &[Uuid]) -> sqlx::Result<Vec<Login>> {
     sqlx::query_as(
-        "SELECT id, provider FROM usable_plans p
+        "SELECT id, provider, own_folder FROM usable_plans p
          WHERE agent_id = $1 AND (NOT signing_out
              OR id = ANY($2) AND EXISTS (SELECT 1 FROM sessions
                  WHERE ai_connection_id = p.id AND stopping AND NOT lost))
@@ -378,9 +417,9 @@ pub async fn wanted(pool: &PgPool, agent: Uuid, has: &[Uuid]) -> sqlx::Result<Ve
 }
 
 /// The plans whose logins an agent daemon has to delete now, after the work with them ended.
-pub async fn to_sign_out(pool: &PgPool, agent: Uuid) -> sqlx::Result<Vec<(Uuid, String)>> {
+pub async fn to_sign_out(pool: &PgPool, agent: Uuid) -> sqlx::Result<Vec<Login>> {
     sqlx::query_as(
-        "SELECT id, provider FROM usable_plans p
+        "SELECT id, provider, own_folder FROM usable_plans p
          WHERE agent_id = $1 AND signing_out AND NOT EXISTS (
              SELECT 1 FROM sessions WHERE ai_connection_id = p.id AND stopping AND NOT lost)",
     )
@@ -449,9 +488,13 @@ pub async fn forget(
 
 /// What an agent daemon has saved, whether or not that still works.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Logins {
+    /// The Claude plan without a folder of its own.
     claude: bool,
-    /// The IDs of their plans here.
+    /// The IDs of their plans here. Daemons before protocol 39 have no such Claude plans.
+    #[serde(default)]
+    claude_plans: Vec<Uuid>,
     chatgpt: Vec<Uuid>,
 }
 
@@ -478,29 +521,52 @@ pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Resu
     .fetch_one(&mut *change)
     .await?;
     let room = MOST_LOGINS.saturating_sub(usize::try_from(ending).unwrap_or(MOST_LOGINS));
+    let claude = has.claude_plans.iter().map(|id| (*id, CLAUDE));
+    let chatgpt = has.chatgpt.iter().map(|id| (*id, CHATGPT));
+    let mut unknown: HashMap<Uuid, &str> = claude.chain(chatgpt).collect();
     let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM ai_connections WHERE id = ANY($1)")
-        .bind(&has.chatgpt)
+        .bind(unknown.keys().copied().collect::<Vec<_>>())
         .fetch_all(&mut *change)
         .await?;
-    let known: HashSet<Uuid> = known.into_iter().collect();
-    let unknown: HashSet<Uuid> = has.chatgpt.iter().copied().collect();
-    let unknown: Vec<Uuid> = unknown.difference(&known).copied().collect();
-    let mut names = (1..=1000).map(|number| match number {
-        1 => GIVEN_BACK.to_owned(),
-        _ => format!("{GIVEN_BACK} {number}"),
-    });
+    for id in known {
+        unknown.remove(&id);
+    }
+    let all = unknown.len() <= room;
+    let mut unknown: Vec<(Uuid, &str, bool)> = unknown
+        .into_iter()
+        .take(room)
+        .map(|(id, provider)| (id, provider, provider == CLAUDE))
+        .collect();
+    if has.claude {
+        let is_known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ai_connections
+                 WHERE agent_id = $1 AND provider = 'claude-plan' AND NOT own_folder)",
+        )
+        .bind(agent)
+        .fetch_one(&mut *change)
+        .await?;
+        if !is_known {
+            unknown.push((Uuid::new_v4(), CLAUDE, false));
+        }
+    }
     let mut plans = Vec::new();
-    for &id in unknown.iter().take(room) {
+    for (id, provider, own_folder) in unknown {
         // Nobody knows what they were called, and names can't be the same.
-        for name in names.by_ref() {
+        for number in 1.. {
+            let name = match number {
+                1 => GIVEN_BACK.to_owned(),
+                _ => format!("{GIVEN_BACK} {number}"),
+            };
             let added = sqlx::query(
-                "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-                 VALUES ($1, $2, $3, 'chatgpt-plan', $4) ON CONFLICT DO NOTHING",
+                "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id, own_folder)
+                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (owner_id, lower(name)) DO NOTHING",
             )
             .bind(id)
             .bind(owner)
             .bind(name)
+            .bind(provider)
             .bind(agent)
+            .bind(own_folder)
             .execute(&mut *change)
             .await?;
             if added.rows_affected() > 0 {
@@ -508,20 +574,6 @@ pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Resu
                 break;
             }
         }
-    }
-    let all = plans.len() == unknown.len();
-    if has.claude {
-        let added: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-             VALUES ($1, $2, $3, 'claude-plan', $4) ON CONFLICT DO NOTHING RETURNING id",
-        )
-        .bind(Uuid::new_v4())
-        .bind(owner)
-        .bind(claude::NAME)
-        .bind(agent)
-        .fetch_optional(&mut *change)
-        .await?;
-        plans.extend(added);
     }
     sqlx::query("INSERT INTO plans (id, login, signing_out) SELECT unnest($1::uuid[]), true, true")
         .bind(plans)
@@ -602,20 +654,45 @@ mod tests {
     }
 
     #[test]
-    fn claude_says_the_same_as_before() {
+    fn problems_name_the_claude_plan() {
         let signed_out = plan(CLAUDE, |plan| plan.signed_in = false);
+        let expected = "You aren't signed in to your Claude plan \"Work\" on this machine. Sign in \
+                        there again, or choose another AI connection to continue.";
+        assert_eq!(signed_out.refusal().unwrap(), expected);
+        let expected = "You are signed in to your Claude plan \"Work\" on another machine. Choose \
+                        one there, or another AI connection.";
+        assert_eq!(signed_out.elsewhere(), expected);
+        let until = datetime!(2027-01-02 03:04 UTC);
+        let at_limit = plan(CLAUDE, |plan| plan.limited_until = Some(until));
+        let expected = "Your Claude plan \"Work\" has reached its limit until 2027-01-02 03:04 UTC. \
+                        Send a prompt then, or choose an API key or a ChatGPT plan to continue \
+                        sooner.";
+        assert_eq!(at_limit.limit().unwrap(), expected);
+        let away = plan(CLAUDE, |plan| plan.plan_problem = "It is away.".into());
+        assert_eq!(away.problem().unwrap(), "Claude plan \"Work\": It is away.");
+    }
+
+    #[test]
+    fn claude_says_the_same_as_before() {
+        let plan = |change: fn(&mut Usable)| {
+            let mut plan = plan(CLAUDE, change);
+            plan.plan_name = Some(claude::NAME.into());
+            plan
+        };
+        let signed_out = plan(|plan| plan.signed_in = false);
         let expected = "You aren't signed in to Claude on this machine. Sign in there again, or \
                         choose another AI connection to continue.";
         assert_eq!(signed_out.refusal().unwrap(), expected);
         let expected = "Your Claude login is on another machine. Choose one where you are signed \
                         in to Claude, or another AI connection.";
         assert_eq!(signed_out.elsewhere(), expected);
-        let until = datetime!(2027-01-02 03:04 UTC);
-        let at_limit = plan(CLAUDE, |plan| plan.limited_until = Some(until));
+        let at_limit = plan(|plan| {
+            plan.limited_until = Some(datetime!(2027-01-02 03:04 UTC));
+        });
         let expected = "Your Claude plan has reached its limit until 2027-01-02 03:04 UTC. Send a \
-                        prompt then, or choose another AI connection to continue sooner.";
+                        prompt then, or choose an API key or a ChatGPT plan to continue sooner.";
         assert_eq!(at_limit.limit().unwrap(), expected);
-        let away = plan(CLAUDE, |plan| plan.plan_problem = "It is away.".into());
+        let away = plan(|plan| plan.plan_problem = "It is away.".into());
         assert_eq!(away.problem().unwrap(), "It is away.");
     }
 }

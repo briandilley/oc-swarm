@@ -38,7 +38,7 @@ struct Session {
     /// Missing if it doesn't share its sandbox.
     folder: Option<String>,
     connection: Option<Uuid>,
-    /// Whether it used its owner's Claude plan.
+    /// Whether it used the Claude plan that has no ID in its daemon.
     plan: bool,
     model: Option<String>,
     /// Both in milliseconds since 1970.
@@ -278,7 +278,8 @@ async fn add(
                      WHERE o.sandbox_id = b.id AND (o.folder IS NULL OR new.folder IS NULL))
                  AND (new.folder IS NOT NULL OR NOT b.personal)
              LEFT JOIN ai_connections c ON c.owner_id = $2
-                 AND CASE WHEN new.plan THEN c.provider = 'claude-plan' ELSE c.id = new.connection END
+                 AND CASE WHEN new.plan THEN c.provider = 'claude-plan' AND NOT own_folder
+                     ELSE c.id = new.connection END
                  AND (c.agent_id IS NULL OR c.agent_id = $1)
                  AND NOT EXISTS (SELECT 1 FROM plans p WHERE p.id = c.id AND signing_out)
                  -- One that was shared after the backup isn't here any more.

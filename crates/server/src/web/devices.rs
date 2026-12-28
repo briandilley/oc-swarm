@@ -22,7 +22,6 @@ use crate::{
     access::Access,
     agent_models::{self, Outdated},
     ai::{Added, AiConnections},
-    claude,
     devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
     hosts::Hosts,
     identity::{Identity, SignedIn},
@@ -254,9 +253,9 @@ async fn ai_connections(
     let claude = claude.filter(|plan| plan.usable || wanted.with_sign_ins && plan.needs_sign_in());
     let claude = claude.map(|plan| Choice {
         id: plan.id,
-        name: claude::NAME.into(),
         machines: Some(plan.machine_ids()),
         sign_in_at: (!plan.usable).then(|| format!("/ai/claude/{}", plan.id)),
+        name: plan.name,
         outdated: Vec::new(),
     });
     let chatgpt = plans.chatgpt(&by).await?.into_iter();

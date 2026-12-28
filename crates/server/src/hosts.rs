@@ -278,6 +278,10 @@ const SESSIONS_SINCE: u32 = 35;
 /// The first one whose agents can use shared models.
 const AGENT_MODELS_SINCE: u32 = 38;
 
+/// The first one whose agent daemons can have more than one Claude plan. An older one would sign in
+/// over the login that is there.
+const CLAUDE_PLANS_SINCE: u32 = 39;
+
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
 const TOO_OLD_TO_SIGN_IN: &str = "This host needs an update first. Its worker is too old to sign \
@@ -1296,6 +1300,13 @@ impl Hosts {
     pub fn refuses_sign_ins(&self, host: Uuid) -> Option<String> {
         let version = self.connected.lock().get(&host)?.protocol_version;
         (version < SIGN_INS_SINCE).then(|| TOO_OLD_TO_SIGN_IN.into())
+    }
+
+    /// Whether the agent daemons of a connected host know only one Claude plan, without its ID.
+    pub fn is_too_old_for_claude_plans(&self, host: Uuid) -> bool {
+        let connected = self.connected.lock();
+        let connection = connected.get(&host);
+        connection.is_some_and(|connection| connection.protocol_version < CLAUDE_PLANS_SINCE)
     }
 
     /// Whether the worker of a connected host is too old for ports of sandboxes. Then nobody asks

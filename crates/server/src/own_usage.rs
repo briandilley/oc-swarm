@@ -145,6 +145,7 @@ enum Fact {
     },
     /// A Claude plan can't be used until then.
     Limit {
+        plan: String,
         host: String,
         #[serde(with = "time::serde::rfc3339")]
         until: OffsetDateTime,
@@ -238,19 +239,19 @@ pub async fn read(pool: &PgPool, person: Uuid, days: i32) -> sqlx::Result<OwnUsa
     let mut days_read = day.read(&mut change, person, days).await?;
     days_read.sort_by(|one, other| other.name.cmp(&one.name));
     let sessions = session.read(&mut change, person, days).await?;
-    let limits: Vec<(String, OffsetDateTime)> = sqlx::query_as(
-        "SELECT h.name, limited_until FROM usable_plans p JOIN hosts h ON h.id = host_id
+    let limits: Vec<(String, String, OffsetDateTime)> = sqlx::query_as(
+        "SELECT plan_name, h.name, limited_until FROM usable_plans p JOIN hosts h ON h.id = host_id
          WHERE owner_id = $1 AND limited_until IS NOT NULL ORDER BY limited_until DESC LIMIT 1",
     )
     .bind(person)
     .fetch_all(&mut *change)
     .await?;
     let mut stands_out = facts(&total, &days_read, &sessions);
-    stands_out.extend(
-        limits
-            .into_iter()
-            .map(|(host, until)| Fact::Limit { host, until }),
-    );
+    stands_out.extend(limits.into_iter().map(|(plan, host, until)| Fact::Limit {
+        plan,
+        host,
+        until,
+    }));
     Ok(OwnUsage {
         from,
         to,

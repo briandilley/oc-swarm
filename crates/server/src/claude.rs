@@ -2,7 +2,7 @@
 //! [`crate::plans`].
 
 use serde::Serialize;
-use sqlx::types::Json;
+use sqlx::{PgConnection, types::Json};
 use swarm_protocol::v1;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::{
     claude_sign_in::Daemon,
     identity::SignedIn,
+    name::{Name, name_taken},
     plans::{LONGEST_PROBLEM, PlanMachine, Plans, SIGN_IN_MINUTES, Usable, shorten},
     sandboxes::Denied,
 };
@@ -17,18 +18,26 @@ use crate::{
 /// What Claude Code connects to, for answers and for signing in.
 pub const DESTINATIONS: [&str; 3] = ["api.anthropic.com", "platform.claude.com", "claude.ai"];
 
+/// What a plan is called unless its owner says something else.
 pub const NAME: &str = "Your Claude plan";
 /// Including the time that the download of Claude Code may take before that.
 const DOWNLOAD_MINUTES: i32 = 60;
 
 const OFFLINE: &str =
     "This machine is offline. It goes on getting Claude Code ready once it is back.";
+const LEAVING: &str = "Claude is still being signed out on this machine. Try again shortly.";
+const TOO_OLD_FOR_ANOTHER: &str =
+    "This host is too old for a second Claude plan. Ask an administrator to update it.";
+const TOO_OLD_FOR_THIS: &str =
+    "This host is too old for this Claude plan. Ask an administrator to update it.";
 
 /// A person's plan, as they see it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub id: Uuid,
+    /// The person chose it, to tell their plans apart.
+    pub name: String,
     /// The person's machines where it works.
     machines: Vec<PlanMachine>,
     signed_in: bool,
@@ -58,9 +67,18 @@ impl Plan {
     }
 }
 
+/// Where someone signs in right now.
+pub struct SigningIn {
+    pub daemon: Daemon,
+    /// Whether the daemon has a folder for this plan, with its ID.
+    pub own_folder: bool,
+}
+
 #[derive(sqlx::FromRow)]
 struct PlanRow {
     id: Uuid,
+    #[sqlx(rename = "plan_name")]
+    name: String,
     host_id: Uuid,
     machines: Json<Vec<PlanMachine>>,
     #[sqlx(flatten)]
@@ -91,6 +109,7 @@ impl PlanRow {
         };
         Plan {
             id: self.id,
+            name: self.name,
             machines: self.machines.0,
             signed_in,
             login: self.login == Some(true),
@@ -138,7 +157,7 @@ impl Plans {
                  FROM machines m JOIN runners r ON r.machine_id = m.id
                  WHERE m.host_id = p.host_id AND r.user_id = p.owner_id), '[]') AS machines
              FROM usable_plans p WHERE owner_id = $1 AND provider = 'claude-plan'
-             ORDER BY created_at",
+             ORDER BY lower(plan_name)",
         )
         .bind(of.user_id)
         .fetch_all(&self.pool)
@@ -150,68 +169,119 @@ impl Plans {
         Ok(rows.into_iter().map(describe).collect())
     }
 
-    /// Gets the person's agent daemon on a machine's host ready for them to sign in, and
-    /// keeps it running for a while. The host downloads Claude Code if it doesn't have it yet.
-    /// Doing this again tries again, or gives them more time. Returns the ID of the plan.
+    /// Adds another plan on a machine's host, and gets the person's agent daemon there ready for
+    /// them to sign in. The host downloads Claude Code if it doesn't have it yet. Returns the ID of
+    /// the plan, or nothing if they already use the name.
     ///
     /// Signing in itself is for [`crate::claude_sign_in`]. The daemon notices when that is
     /// done, and [`crate::plans::heard`] then learns of it.
-    pub async fn start_claude(
+    pub async fn add_claude(
         &self,
         by: &SignedIn,
         machine: Uuid,
-    ) -> sqlx::Result<Result<Uuid, Denied>> {
+        name: &Name,
+    ) -> sqlx::Result<Result<Option<Uuid>, Denied>> {
         let mut change = self.pool.begin().await?;
-        let (host, agent) = match self.prepare(&mut change, by, machine).await? {
+        let (host, agent) = match self.prepare_claude(&mut change, by, machine).await? {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
-        // Before it downloads Claude Code for nothing.
-        if let Some(reason) = self.hosts.refuses_sign_ins(host) {
-            return Ok(Err(Denied::Unavailable(reason)));
+        let own_folder = !self.hosts.is_too_old_for_claude_plans(host);
+        if !own_folder {
+            let leaving: Option<bool> = sqlx::query_scalar(
+                "SELECT signing_out FROM usable_plans
+                 WHERE agent_id = $1 AND provider = 'claude-plan' AND NOT own_folder",
+            )
+            .bind(agent)
+            .fetch_optional(&mut *change)
+            .await?;
+            if let Some(leaving) = leaving {
+                return Ok(Denied::unavailable(match leaving {
+                    true => LEAVING,
+                    false => TOO_OLD_FOR_ANOTHER,
+                }));
+            }
         }
-        let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-             VALUES ($1, $2, $3, 'claude-plan', $4)
-             ON CONFLICT (agent_id) WHERE provider = 'claude-plan'
-                 DO UPDATE SET name = excluded.name RETURNING id",
-        )
-        .bind(Uuid::new_v4())
-        .bind(by.user_id)
-        .bind(NAME)
-        .bind(agent)
-        .fetch_one(&mut *change)
-        .await?;
-        // What went wrong before doesn't count for this try.
-        let ready: bool = sqlx::query_scalar(
-            "UPDATE hosts SET claude_problem = '' WHERE id = $1 RETURNING claude_ready",
-        )
-        .bind(host)
-        .fetch_one(&mut *change)
-        .await?;
-        let started = sqlx::query(
-            "INSERT INTO plans (id, signing_in_until)
-             VALUES ($1, now() + make_interval(mins => $2))
-             ON CONFLICT (id) DO UPDATE SET signing_in_until = excluded.signing_in_until
-                 WHERE NOT plans.signing_out",
+        let id = Uuid::new_v4();
+        let added = sqlx::query(
+            "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id, own_folder)
+             VALUES ($1, $2, $3, 'claude-plan', $4, $5)",
         )
         .bind(id)
-        .bind(if ready {
-            SIGN_IN_MINUTES
-        } else {
-            DOWNLOAD_MINUTES
-        })
+        .bind(by.user_id)
+        .bind(name.as_str())
+        .bind(agent)
+        .bind(own_folder)
         .execute(&mut *change)
-        .await?;
-        if started.rows_affected() == 0 {
-            return Ok(Denied::unavailable(
-                "Claude is still being signed out on this machine. Try again shortly.",
-            ));
+        .await;
+        if name_taken(added)? {
+            return Ok(Ok(None));
         }
+        sqlx::query("INSERT INTO plans (id) VALUES ($1)")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
+        let_sign_in(&mut change, id, host).await?;
         change.commit().await?;
         self.hosts.sync(host);
         self.agents.look(host).await?;
-        Ok(Ok(id))
+        Ok(Ok(Some(id)))
+    }
+
+    /// Gets ready for signing in to one of the person's own plans again, tries again after a
+    /// problem, or gives them more time. It stays on the host where it is, of which they choose
+    /// one of their machines.
+    pub async fn start_claude(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        machine: Uuid,
+    ) -> sqlx::Result<Result<(), Denied>> {
+        let mut change = self.pool.begin().await?;
+        let (host, agent) = match self.prepare_claude(&mut change, by, machine).await? {
+            Ok(ready) => ready,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let found: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT signing_out, own_folder FROM ai_connections c JOIN plans p USING (id)
+             WHERE id = $1 AND owner_id = $2 AND agent_id = $3 AND provider = 'claude-plan'
+             FOR UPDATE OF p",
+        )
+        .bind(id)
+        .bind(by.user_id)
+        .bind(agent)
+        .fetch_optional(&mut *change)
+        .await?;
+        match found {
+            None => return Ok(Err(Denied::Missing)),
+            Some((true, _)) => return Ok(Denied::unavailable(LEAVING)),
+            Some((_, true)) if self.hosts.is_too_old_for_claude_plans(host) => {
+                return Ok(Denied::unavailable(TOO_OLD_FOR_THIS));
+            }
+            Some(_) => {}
+        }
+        let_sign_in(&mut change, id, host).await?;
+        change.commit().await?;
+        self.hosts.sync(host);
+        self.agents.look(host).await?;
+        Ok(Ok(()))
+    }
+
+    /// As for any plan, but not where nobody can sign in to Claude, before that host downloads
+    /// Claude Code for nothing.
+    async fn prepare_claude(
+        &self,
+        change: &mut PgConnection,
+        by: &SignedIn,
+        machine: Uuid,
+    ) -> sqlx::Result<Result<(Uuid, Uuid), Denied>> {
+        let ready = self.prepare(change, by, machine).await?;
+        Ok(
+            ready.and_then(|(host, agent)| match self.hosts.refuses_sign_ins(host) {
+                Some(reason) => Err(Denied::Unavailable(reason)),
+                None => Ok((host, agent)),
+            }),
+        )
     }
 
     /// The daemon where the person may sign in to one of their own plans right now.
@@ -219,17 +289,18 @@ impl Plans {
         &self,
         by: &SignedIn,
         id: Uuid,
-    ) -> sqlx::Result<Result<Daemon, Denied>> {
+    ) -> sqlx::Result<Result<SigningIn, Denied>> {
         #[derive(sqlx::FromRow)]
         struct Row {
             #[sqlx(flatten)]
             daemon: Daemon,
+            own_folder: bool,
             signing_out: bool,
             signing_in: bool,
             has_access: bool,
         }
         let row: Option<Row> = sqlx::query_as(
-            "SELECT host_id, agent_id, owner_id, signing_out, signing_in, EXISTS (
+            "SELECT host_id, agent_id, owner_id, own_folder, signing_out, signing_in, EXISTS (
                  SELECT 1 FROM machines m JOIN runners r ON r.machine_id = m.id
                  WHERE m.host_id = p.host_id AND r.user_id = p.owner_id) AS has_access
              FROM usable_plans p
@@ -250,7 +321,16 @@ impl Plans {
             Some(row) if !row.signing_in => {
                 Denied::unavailable("This sign-in is over. Start again.")
             }
-            Some(row) => Ok(row.daemon),
+            // It would sign in over the login of another one.
+            Some(row)
+                if row.own_folder && self.hosts.is_too_old_for_claude_plans(row.daemon.host_id) =>
+            {
+                Denied::unavailable(TOO_OLD_FOR_THIS)
+            }
+            Some(row) => Ok(SigningIn {
+                daemon: row.daemon,
+                own_folder: row.own_folder,
+            }),
         })
     }
 
@@ -291,7 +371,7 @@ impl Plans {
     /// Where a person has a Claude plan, or is signing in to one.
     pub async fn claude_daemons_of(&self, owner: Uuid) -> sqlx::Result<Vec<Daemon>> {
         sqlx::query_as(
-            "SELECT host_id, agent_id, owner_id FROM usable_plans
+            "SELECT DISTINCT host_id, agent_id, owner_id FROM usable_plans
              WHERE owner_id = $1 AND provider = 'claude-plan'",
         )
         .bind(owner)
@@ -337,4 +417,27 @@ impl Plans {
         }
         Ok(())
     }
+}
+
+/// Gives someone time to sign in, also for what comes first. What went wrong before doesn't
+/// count for this try.
+async fn let_sign_in(change: &mut PgConnection, id: Uuid, host: Uuid) -> sqlx::Result<()> {
+    let ready: bool = sqlx::query_scalar(
+        "UPDATE hosts SET claude_problem = '' WHERE id = $1 RETURNING claude_ready",
+    )
+    .bind(host)
+    .fetch_one(&mut *change)
+    .await?;
+    sqlx::query(
+        "UPDATE plans SET signing_in_until = now() + make_interval(mins => $2) WHERE id = $1",
+    )
+    .bind(id)
+    .bind(if ready {
+        SIGN_IN_MINUTES
+    } else {
+        DOWNLOAD_MINUTES
+    })
+    .execute(change)
+    .await?;
+    Ok(())
 }

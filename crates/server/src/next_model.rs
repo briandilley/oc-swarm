@@ -26,6 +26,9 @@ const AT_LIMIT: &str = "This session's ChatGPT plan has reached a limit, so its 
     changed right now. Send your prompt again later.";
 const IN_PLAN: &str = "This session belongs to a plan for agents that still runs, with the model \
     that you approved. End the plan first to change it.";
+const AT_CLAUDE_LIMIT: &str = "This session's Claude plan has reached its limit, so it can't change \
+    to another Claude plan right now. Wait until the limit ends, or choose an API key or a ChatGPT \
+    plan.";
 const DISCONNECTED: &str = "The AI connection that you chose for this was disconnected, so the \
     agent never read it.";
 
@@ -124,6 +127,9 @@ pub async fn choose(
     if latest == Some(chosen) {
         return Ok(Ok(Vec::new()));
     }
+    if leaves_a_claude_limit(change, &now, chosen.connection).await? {
+        return Ok(Denied::unavailable(AT_CLAUDE_LIMIT));
+    }
     sqlx::query("UPDATE sessions SET choices = choices + 1 WHERE id = $1")
         .bind(session.id)
         .execute(&mut *change)
@@ -151,6 +157,27 @@ pub async fn choose(
         return Ok(Ok(change_now(change, session.id).await?));
     }
     Ok(Ok(Vec::new()))
+}
+
+/// Whether a session would get around the limit of its Claude plan with another one. That counts
+/// for the plan that it has and for the one that it was about to get. See ADR 0049.
+async fn leaves_a_claude_limit(
+    change: &mut PgConnection,
+    now: &Now,
+    chosen: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM usable_plans
+                 WHERE id IN ($1, $2) AND id <> $3 AND provider = 'claude-plan'
+                     AND limited_until IS NOT NULL)
+             AND EXISTS (SELECT 1 FROM ai_connections
+                 WHERE id = $3 AND provider = 'claude-plan')",
+    )
+    .bind(now.ai_connection_id)
+    .bind(now.next_connection_id)
+    .bind(chosen)
+    .fetch_one(change)
+    .await
 }
 
 /// The sessions in an agent daemon that wait to go on with another model, and can do so now.
