@@ -30,6 +30,8 @@ about access.
   minute, and not before the server has heard what its agents did.
 - A page in a preview may load by itself, so what goes through opened ports counts only for as long as
   people can keep a sandbox running, after the last other use.
+- A prompt whose session has no AI connection any more doesn't count, because no agent can begin with
+  it. It stays while the sandbox sleeps, and goes on once its owner chooses another connection.
 - A title that comes after its turn belongs to that turn.
 
 A question counts for a day only. A forgotten one would hold a place for ever otherwise, and by

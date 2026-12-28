@@ -22,7 +22,11 @@ SELECT b.id,
                 OR active_at > now() - interval '1 day'
                     AND (behind OR clone = 'waiting'
                         OR (working OR helping
-                                OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))
+                                OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id
+                                    -- No agent can begin with it before its owner did something.
+                                    AND (sent OR ai_connection_id IS NOT NULL
+                                        OR EXISTS (SELECT 1 FROM next_models n
+                                            WHERE n.session_id = s.id))))
                             AND NOT EXISTS (
                                 SELECT 1 FROM session_questions q WHERE q.session_id = s.id)))) AS in_use
 FROM sandboxes b;

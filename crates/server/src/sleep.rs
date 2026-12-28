@@ -37,11 +37,13 @@ const UNUSED: &str = "FROM sandboxes b JOIN sandbox_uses u ON u.id = b.id
             < now() - make_interval(mins => h.idle_minutes)";
 
 /// Why one of them still has to stay awake, or null. Also a prompt that its agent never got,
-/// because that would wait for the next one.
+/// because that would wait for the next one. Without an AI connection, it can't use the sandbox.
 const KEPT: &str = "CASE
         WHEN b.awake_until > now() THEN 'its owner keeps it running'
         WHEN EXISTS (SELECT 1 FROM session_prompts p JOIN sessions s ON s.id = p.session_id
-            WHERE s.sandbox_id = b.id AND NOT p.sent) THEN 'a prompt waits for its agent'
+            WHERE s.sandbox_id = b.id AND NOT p.sent AND (s.ai_connection_id IS NOT NULL
+                OR EXISTS (SELECT 1 FROM next_models n WHERE n.session_id = s.id)))
+            THEN 'a prompt waits for its agent'
         WHEN u.in_use THEN 'an agent works there or waits for an answer'
     END";
 
@@ -277,6 +279,17 @@ impl Sandboxes {
         if asleep.rows_affected() == 0 {
             return Ok(false);
         }
+        // Prompts that are still here have no AI connection. Once their owner chose another one, the
+        // line wakes the sandbox for them. The day that they may wait has begun already.
+        sqlx::query(
+            "UPDATE sessions s SET waits_since = coalesce(waits_since, active_at),
+                 waits_for = coalesce(waits_for, 'room')
+             WHERE sandbox_id = $1 AND NOT lost AND clone IS DISTINCT FROM 'failed'
+                 AND EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND NOT sent)",
+        )
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
         // Only an agent that is silent for too long, or whose question is too old, can still be at
         // work.
         stop_in_sandboxes(&mut change, &[id], Because::Silent).await?;

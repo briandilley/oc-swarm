@@ -401,6 +401,40 @@ async fn a_prompt_can_come_just_when_a_sandbox_falls_asleep() {
     assert!(shown["stoppedBecause"].is_null(), "{shown}");
 }
 
+/// Its agent can't begin with it, so it would only hold the place.
+#[tokio::test]
+async fn a_prompt_without_an_ai_connection_keeps_no_sandbox_awake() {
+    let place = Place::sleepy().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    // Like the server does it when it gets a new encryption key, just before the agent gets the
+    // prompt.
+    let lose = format!(
+        "WITH lost AS (DELETE FROM ai_connections)
+         INSERT INTO session_prompts (id, session_id, text)
+         VALUES ('msg_2bb68f8e80003dd08a547e4046', '{}', 'say: Two')",
+        id(&session)
+    );
+    place.home.database.run(&lose).await;
+    place.falls_asleep(&sandbox).await;
+    place.stays(&sandbox, "asleep").await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["waiting"][0]["text"], "say: Two", "{shown}");
+    for nothing in ["waits", "problem"] {
+        assert!(shown[nothing].is_null(), "{shown}");
+    }
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    assert!(why.contains("Choose another one"), "{why}");
+
+    let chosen = json!({ "aiConnectionId": place.connect("Second").await, "model": "test-model" });
+    let path = format!("{session}/ai-connection");
+    done(riley.post(&path, chosen).await).await;
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(said(&entries), ["Two"]);
+}
+
 #[tokio::test]
 async fn an_old_question_is_taken_back() {
     let place = Place::sleepy().await;
