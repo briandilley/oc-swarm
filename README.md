@@ -430,8 +430,8 @@ a server with all data.
 Update your hosts afterward, in the same way as you installed them. Update OpenCode's plugin too.
 
 The server comes with a version of OpenCode for agents. Hosts fetch it by themselves and try it out,
-and **Hosts > OpenCode** says how far each one is. Agents don't run it yet. They run the one that came
-with their host's worker, until you update that.
+and **Hosts > OpenCode** says how far each one is. Agents run it once you choose **Update all hosts**
+there. They finish what they do first, and conversations stay. New prompts can wait for up to 10 minutes.
 
 Whoever takes over your server could give your hosts a program of their own this way, and with it
 read people's logins to Claude and ChatGPT there. If you don't want that on a host, start its worker
