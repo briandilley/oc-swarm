@@ -677,3 +677,85 @@ async fn a_new_model_waits_for_a_sandbox_that_is_gone() {
         [pair(NEW_KEY, "third-model")]
     );
 }
+
+/// The daemon lost the connection of a session that did nothing for a while, and never had the
+/// new one. The prompt comes right after the server looked which ones it needs.
+#[tokio::test]
+async fn a_prompt_waits_until_its_agent_has_the_new_connection() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: One").await;
+    let first = until(&place, &session, 0, |all| {
+        !of(all, "ended").is_empty() && !of(all, "title").is_empty()
+    });
+    let after = last_number(&first.await);
+    let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+    place.home.database.run(idle).await;
+    // This one keeps the daemon, with another connection.
+    let mut other = place.new_session("say: Two");
+    other["aiConnectionId"] = place.connect("Second").await.into();
+    let other = done(place.home.riley.post("/sessions", other).await).await;
+    let other = format!("/sessions/{}", other["id"].as_str().unwrap());
+    turn(&place, &other, 0).await;
+    let third = place.connect("Third").await;
+    done(choose(&laptop, &session, &third, "other-model", 0).await).await;
+    let asked = place.asked.by_agents().len();
+
+    let hold = "DO $$ BEGIN
+        LOCK TABLE prompt_files IN ACCESS EXCLUSIVE MODE;
+        FOR i IN 1..300 LOOP
+            EXIT WHEN EXISTS (SELECT 1 FROM session_prompts);
+            PERFORM pg_sleep(0.1);
+        END LOOP;
+    END $$";
+    let prompt = async {
+        let looks = "SELECT count(*)::text FROM pg_locks WHERE relation = 'prompt_files'::regclass
+            AND mode = 'AccessShareLock' AND NOT granted";
+        let waits = async {
+            while place.home.database.text(looks).await == "0" {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), waits).await.unwrap();
+        place.prompt(&session, "say: Three").await;
+    };
+    tokio::join!(place.home.database.run(hold), prompt);
+    let all = turn(&place, &session, after).await;
+    assert_eq!(of(&all, "model").len(), 1);
+    assert!(
+        place_of(&all, "model") < place_of(&all, "prompt"),
+        "{all:?}"
+    );
+    assert_eq!(of(&all, "text")[0]["text"], "Three", "{all:?}");
+    assert_eq!(
+        place.asked.by_agents()[asked..],
+        [pair(NEW_KEY, "other-model")]
+    );
+}
+
+#[tokio::test]
+async fn a_session_says_that_the_key_of_its_new_connection_cant_be_read() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: One").await;
+    let before = last_number(&turn(&place, &session, 0).await);
+    let second = place.connect("Second").await;
+    let damage = format!("UPDATE ai_connections SET api_key = '\\x00' WHERE id = '{second}'");
+    place.home.database.run(&damage).await;
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    place.prompt(&session, "say: Only for the second").await;
+    let entries = until(&place, &session, before, |all| {
+        !of(all, "dropped").is_empty()
+    })
+    .await;
+    let problem = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(problem.contains("can't read the key"), "{problem}");
+
+    // The one from before still works, but only once Riley chooses it again.
+    done(choose(&laptop, &session, &place.connection, "test-model", 1).await).await;
+    place.prompt(&session, "say: Back").await;
+    let all = turn(&place, &session, last_number(&entries)).await;
+    assert_eq!(of(&all, "text")[0]["text"], "Back", "{all:?}");
+    let everything = format!("{:?}", place.asked.all());
+    assert!(!everything.contains("Only for the second"));
+}
