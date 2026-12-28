@@ -404,8 +404,10 @@ pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid, confirmed: bool) -> 
     }
     if !confirmed {
         sqlx::query(
+            // After a restore, its owner may have been told already.
             "INSERT INTO unconfirmed_sign_outs (id, owner_id, name)
-             SELECT id, owner_id, name FROM ai_connections WHERE id = $1",
+             SELECT id, owner_id, name FROM ai_connections WHERE id = $1
+             ON CONFLICT DO NOTHING",
         )
         .bind(plan)
         .execute(&mut *change)

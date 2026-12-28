@@ -926,28 +926,43 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
 
     // Its owner also hears of one that OpenAI doesn't end, although nobody knows its name.
     let (lost, _) = place.sign_in(riley, "Lost", "riley-lost").await;
+    // Riley was told about this one before the backup, but its daemon still has it.
+    let (told, _) = place.sign_in(riley, "Told", "riley-told").await;
     let trouble = json!({ "trouble": { "/api/accounts/oauth/revoke": 503 } });
     place.openai.ask("set", trouble).await;
     place.home.server.process.kill().await.unwrap();
     let forget = format!(
-        "DELETE FROM ai_connections WHERE id = '{lost}'; UPDATE agents SET logins_unchecked = true"
+        "INSERT INTO unconfirmed_sign_outs (id, owner_id, name)
+             SELECT id, owner_id, name FROM ai_connections WHERE id = '{told}';
+         DELETE FROM ai_connections WHERE id IN ('{lost}', '{told}');
+         UPDATE agents SET logins_unchecked = true"
     );
     place.home.database.run(&forget).await;
     place.home.start_server_again().await;
     let riley = &place.home.riley;
-    let told = |all: &Value| all.as_array().is_some_and(|all| !all.is_empty());
-    let told = riley
-        .wait_within(PATIENCE, "/chatgpt-sign-outs", told)
+    let both = |all: &Value| all.as_array().is_some_and(|all| all.len() == 2);
+    let shown = riley
+        .wait_within(PATIENCE, "/chatgpt-sign-outs", both)
         .await;
+    let shown = [0, 1].map(|one| [&shown[one]["id"], &shown[one]["name"]]);
     assert_eq!(
-        [&told[0]["id"], &told[0]["name"]],
-        [&*lost, "From before the restore"]
+        shown,
+        [[&*told, "Told"], [&*lost, "From before the restore"]]
     );
-    let files = place
-        .in_daemons("ls /home/agent/.swarm-daemon/chatgpt")
-        .await;
-    assert!(
-        files.iter().all(|files| !files.contains(&lost)),
-        "{files:?}"
-    );
+    // The daemon only forgets them after that is saved.
+    let gone = async {
+        loop {
+            let files = place
+                .in_daemons("ls /home/agent/.swarm-daemon/chatgpt")
+                .await;
+            let left = |files: &String| files.contains(&lost) || files.contains(&told);
+            if !files.iter().any(left) {
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let gone = timeout(Duration::from_secs(PATIENCE), gone).await;
+    assert!(gone.is_ok(), "the daemon still has them");
+    place.names(riley, &["Kept", "Left"]).await;
 }
