@@ -226,7 +226,8 @@ async fn riley_opens_a_preview_and_the_program_sees_a_local_browser() {
         // Never belongs here, but would open the swarm.
         (
             "cookie",
-            "c=3; __Host-sign-in=proxy.test; __HOST-passkey=proxy.test".into(),
+            "c=3; __Host-sign-in=proxy.test; __HOST-passkey=proxy.test; __Host-provider=proxy.test"
+                .into(),
         ),
     ];
     let own: Vec<_> = own.iter().map(|(name, value)| (*name, &**value)).collect();

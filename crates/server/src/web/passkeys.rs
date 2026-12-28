@@ -7,7 +7,7 @@ use axum::{
     routing::{get, patch, post, put},
 };
 use axum_extra::extract::cookie::CookieJar;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use swarm_protocol::v1::end_terminals::Which;
 use uuid::Uuid;
@@ -26,6 +26,7 @@ use crate::{
     },
     name::Name,
     password::Password,
+    sign_in_provider::{SignInProvider, accounts::OwnAccount},
     terminals::Terminals,
 };
 
@@ -85,8 +86,23 @@ impl<T> Change<T> {
     }
 }
 
-async fn ways(State(identity): State<Identity>, by: SignedIn) -> Result<Json<Ways>, Problem> {
-    Ok(Json(identity.ways(&by).await?))
+#[derive(Serialize)]
+struct AllWays {
+    #[serde(flatten)]
+    own: Ways,
+    /// Missing without a sign-in provider.
+    account: Option<OwnAccount>,
+}
+
+async fn ways(
+    State(identity): State<Identity>,
+    State(provider): State<SignInProvider>,
+    by: SignedIn,
+) -> Result<Json<AllWays>, Problem> {
+    Ok(Json(AllWays {
+        own: identity.ways(&by).await?,
+        account: provider.own_account(&by).await?,
+    }))
 }
 
 #[derive(Deserialize)]

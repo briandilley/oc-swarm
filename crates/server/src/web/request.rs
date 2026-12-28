@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use super::{App, Problem, passkeys::EXPIRED};
 use crate::{
     identity::{SignedIn, passkeys::ANSWER_WITHIN_MINUTES},
+    sign_in_provider::accounts,
     token::Token,
 };
 
@@ -21,7 +22,7 @@ pub struct Cookies {
 
 impl Cookies {
     /// The names of all of them with HTTPS.
-    pub const SECURE: [&str; 2] = ["__Host-sign-in", "__Host-passkey"];
+    pub const SECURE: [&str; 3] = ["__Host-sign-in", "__Host-passkey", "__Host-provider"];
 
     /// The prefix makes browsers refuse a cookie set by another subdomain.
     fn name(self) -> &'static str {
@@ -65,6 +66,26 @@ impl Cookies {
         }
     }
 
+    /// For the browser that was sent to the sign-in provider. It has to arrive when that sends
+    /// the browser back, so it can't be as strict. It is worth nothing without the provider's
+    /// answer.
+    pub fn sent(self, token: &Token) -> CookieJar {
+        let mut cookie = self.cookie(token.reveal().to_owned());
+        cookie.set_name(self.sent_name());
+        // Until the person has also said that it's the right account.
+        let minutes = i64::from(2 * accounts::ANSWER_WITHIN_MINUTES);
+        cookie.set_max_age(time::Duration::minutes(minutes));
+        CookieJar::new().add(cookie)
+    }
+
+    fn sent_name(self) -> &'static str {
+        if self.secure {
+            Self::SECURE[2]
+        } else {
+            "provider"
+        }
+    }
+
     pub fn signed_out(self) -> CookieJar {
         let mut cookie = self.cookie(String::new());
         cookie.make_removal();
@@ -105,6 +126,19 @@ impl FromRequestParts<App> for Asked {
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Problem> {
         let jar = CookieJar::from_headers(&parts.headers);
         let cookie = jar.get(app.cookies.asked_name()).ok_or(EXPIRED)?;
+        Ok(Self(Token::received(cookie.value())))
+    }
+}
+
+/// Proves that this is the browser that was sent to the sign-in provider.
+pub struct Sent(pub Token);
+
+impl FromRequestParts<App> for Sent {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Problem> {
+        let jar = CookieJar::from_headers(&parts.headers);
+        let cookie = jar.get(app.cookies.sent_name()).ok_or(EXPIRED)?;
         Ok(Self(Token::received(cookie.value())))
     }
 }

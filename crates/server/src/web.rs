@@ -246,6 +246,7 @@ pub fn router(
     let swarm = Router::new()
         .nest("/api", api)
         .merge(git::returning())
+        .merge(sign_in_provider::returning())
         .route(WORKER_PATH, get(worker::connect))
         .fallback(app::serve)
         .layer(DefaultBodyLimit::max(LONGEST_BODY))

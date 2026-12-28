@@ -20,6 +20,11 @@ impl Token {
         &self.0
     }
 
+    /// What proves later that whoever has this token asked, as PKCE does it (RFC 7636).
+    pub fn challenge(&self) -> String {
+        BASE64_URL_SAFE_NO_PAD.encode(self.hash())
+    }
+
     /// A fast hash is enough, because the token is too random to guess.
     pub fn hash(&self) -> Vec<u8> {
         Sha256::digest(&self.0).to_vec()

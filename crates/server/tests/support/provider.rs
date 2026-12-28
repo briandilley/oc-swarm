@@ -1,21 +1,34 @@
 //! A stand-in for a sign-in provider such as Authentik. It behaves well, until a test has it do
 //! something else.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     Router,
     body::Body,
     extract::State,
-    http::{Method, StatusCode, Uri, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use axum_server::tls_rustls::RustlsConfig;
+use base64::{
+    Engine,
+    prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
+};
 use futures_util::stream;
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256,
+    PublicKeyData,
+};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use tokio::{net::TcpListener, task::JoinSet};
+use url::{Url, form_urlencoded};
 
 pub const CLIENT_ID: &str = "swarm-client";
 pub const CLIENT_SECRET: &str = "provider-SECRET-0123456789";
@@ -43,6 +56,22 @@ pub enum Does {
     Prints,
 }
 
+/// How it signs who someone is.
+#[derive(Clone, Copy, Debug)]
+pub enum Signs {
+    Well,
+    /// With another key that has the same ID, and that comes with it.
+    WithAnotherKey,
+    /// With what the swarm knows too.
+    WithTheSecret,
+    /// Like the last one, but with the key that everyone can see.
+    WithThePublicKey,
+    Not,
+}
+
+/// What it says about itself in its errors. That could be anyone's words.
+pub const ITS_WORDS: &str = "Call 555-0100 for help";
+
 pub struct Provider {
     /// Exactly as it calls itself.
     pub address: String,
@@ -57,6 +86,12 @@ struct Shared {
     description: Arc<Mutex<Value>>,
     keys: Arc<Mutex<Value>>,
     does: Arc<Mutex<Does>>,
+    signs: Arc<Mutex<Signs>>,
+    /// What it says differently about people.
+    claims: Arc<Mutex<Value>>,
+    /// What someone who signed in was sent there with.
+    codes: Arc<Mutex<HashMap<String, Value>>>,
+    key: Arc<KeyPair>,
     asked: Arc<Mutex<Vec<String>>>,
 }
 
@@ -71,11 +106,14 @@ impl Provider {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         let address = format!("https://{at}/application/o/swarm/");
+        let key = signing_key();
         let shared = Shared {
             description: Arc::new(Mutex::new(describe(&address))),
-            keys: Arc::new(Mutex::new(json!({ "keys": [
-                { "kty": "EC", "crv": "P-256", "kid": "one", "alg": "ES256", "use": "sig" },
-            ]}))),
+            keys: Arc::new(Mutex::new(json!({ "keys": [as_listed(&key)] }))),
+            signs: Arc::new(Mutex::new(Signs::Well)),
+            claims: Arc::new(Mutex::new(json!({}))),
+            codes: Arc::default(),
+            key: Arc::new(key),
             does: Arc::new(Mutex::new(Does::Well)),
             asked: Arc::default(),
         };
@@ -109,6 +147,34 @@ impl Provider {
 
     pub fn has_keys(&self, keys: Value) {
         *self.shared.keys.lock().unwrap() = json!({ "keys": keys });
+    }
+
+    pub fn signs(&self, how: Signs) {
+        *self.shared.signs.lock().unwrap() = how;
+    }
+
+    /// Has it say this about everyone from now on, or leave out what is `null`.
+    pub fn claims(&self, claims: Value) {
+        *self.shared.claims.lock().unwrap() = claims;
+    }
+
+    /// Someone follows the swarm's address and signs in with this account. Returns where that
+    /// leads them.
+    pub fn sign_in(&self, address: &str, subject: &str) -> String {
+        assert!(address.starts_with(&format!("{}authorize?", self.address)));
+        let address = Url::parse(address).unwrap();
+        let sent: HashMap<_, _> = address.query_pairs().into_owned().collect();
+        assert_eq!(sent["response_type"], "code");
+        assert_eq!(sent["client_id"], CLIENT_ID);
+        assert_eq!(sent["code_challenge_method"], "S256");
+        assert_eq!((&*sent["prompt"], &*sent["max_age"]), ("login", "0"));
+        let to = Url::parse(&sent["redirect_uri"]).unwrap();
+        let mut codes = self.shared.codes.lock().unwrap();
+        let code = format!("code-{}", codes.len());
+        let mut kept = json!(sent);
+        kept["subject"] = subject.into();
+        codes.insert(code.clone(), kept);
+        format!("{}?code={code}&state={}", to.path(), sent["state"])
     }
 
     /// What it was asked since the last time.
@@ -158,7 +224,111 @@ fn make(kind: Certificate) -> (String, String, String) {
     (shown.clone(), key.serialize_pem(), shown)
 }
 
-async fn answer(State(shared): State<Shared>, method: Method, uri: Uri) -> Response {
+fn signing_key() -> KeyPair {
+    KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap()
+}
+
+/// How it lists its key.
+fn as_listed(key: &KeyPair) -> Value {
+    let point = key.der_bytes();
+    let part = |bytes: &[u8]| BASE64_URL_SAFE_NO_PAD.encode(bytes);
+    json!({
+        "kty": "EC", "crv": "P-256", "kid": "one", "alg": "ES256", "use": "sig",
+        "x": part(&point[1..33]), "y": part(&point[33..]),
+    })
+}
+
+/// Answers a code, once and only for whoever began.
+fn exchange(shared: &Shared, headers: &HeaderMap, body: &str) -> Response {
+    let refuse = |error: &str| {
+        let words = json!({ "error": error, "error_description": ITS_WORDS }).to_string();
+        (StatusCode::BAD_REQUEST, words).into_response()
+    };
+    let form: HashMap<_, _> = form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect();
+    let field = |name: &str| form.get(name).map(String::as_str);
+    let both = BASE64_STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"));
+    let in_header = headers
+        .get(header::AUTHORIZATION)
+        .is_some_and(|sent| sent.to_str().unwrap() == format!("Basic {both}"));
+    let in_form =
+        field("client_id") == Some(CLIENT_ID) && field("client_secret") == Some(CLIENT_SECRET);
+    // Never both.
+    if in_header == in_form {
+        return refuse("invalid_client");
+    }
+    let code = field("code").unwrap_or_default();
+    let mut codes = shared.codes.lock().unwrap();
+    // Stays in the list, because the next one gets its number.
+    let kept = codes.insert(code.to_owned(), Value::Null);
+    let Some(kept @ Value::Object(_)) = kept else {
+        return refuse("invalid_grant");
+    };
+    let verifier = field("code_verifier").unwrap_or_default();
+    let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
+    if field("grant_type") != Some("authorization_code")
+        || kept["redirect_uri"] != form["redirect_uri"]
+        || kept["code_challenge"] != challenge
+    {
+        return refuse("invalid_grant");
+    }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let mut claims = json!({
+        "iss": shared.description.lock().unwrap()["issuer"], "aud": CLIENT_ID,
+        "sub": kept["subject"], "nonce": kept["nonce"], "iat": now, "exp": now + 300,
+        "preferred_username": kept["subject"],
+    });
+    for (name, value) in shared.claims.lock().unwrap().as_object().unwrap() {
+        claims[name] = value.clone();
+    }
+    claims
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
+    let signed = sign(shared, &claims);
+    json!({ "access_token": "unused", "token_type": "Bearer", "id_token": signed })
+        .to_string()
+        .into_response()
+}
+
+fn sign(shared: &Shared, claims: &Value) -> String {
+    let with = |header: Header, key: &EncodingKey| {
+        let kid = Some("one".to_owned());
+        encode(&Header { kid, ..header }, claims, key).unwrap()
+    };
+    let own = |key: &KeyPair| EncodingKey::from_ec_der(&key.serialize_der());
+    match *shared.signs.lock().unwrap() {
+        Signs::Well => with(Header::new(Algorithm::ES256), &own(&shared.key)),
+        Signs::WithAnotherKey => {
+            let key = signing_key();
+            let mut header = Header::new(Algorithm::ES256);
+            header.jwk = Some(serde_json::from_value(as_listed(&key)).unwrap());
+            with(header, &own(&key))
+        }
+        Signs::WithTheSecret => {
+            let key = EncodingKey::from_secret(CLIENT_SECRET.as_bytes()).unwrap();
+            with(Header::new(Algorithm::HS256), &key)
+        }
+        Signs::WithThePublicKey => {
+            let key = EncodingKey::from_secret(shared.key.der_bytes()).unwrap();
+            with(Header::new(Algorithm::HS256), &key)
+        }
+        Signs::Not => {
+            let part = |part: Value| BASE64_URL_SAFE_NO_PAD.encode(part.to_string());
+            let header = json!({ "alg": "none", "typ": "JWT", "kid": "one" });
+            format!("{}.{}.", part(header), part(claims.clone()))
+        }
+    }
+}
+
+async fn answer(
+    State(shared): State<Shared>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
     let asked = format!("{method} {}", uri.path());
     shared.asked.lock().unwrap().push(asked.clone());
     let does = *shared.does.lock().unwrap();
@@ -179,6 +349,7 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri) -> Respo
     let answer = match asked.as_str() {
         "GET /application/o/swarm/.well-known/openid-configuration" => &shared.description,
         "GET /application/o/swarm/jwks" => &shared.keys,
+        "POST /application/o/swarm/token" => return exchange(&shared, &headers, &body),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let answer = answer.lock().unwrap().to_string();

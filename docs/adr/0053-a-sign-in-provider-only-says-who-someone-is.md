@@ -92,6 +92,41 @@ log. An administrator who comes through the provider can still manage everyone e
 - Removing the provider and removing a password take turns. So the page can't miss someone who gives up
   their password at that moment.
 
+## Linking an account
+
+Riley links their own account while they are signed in, shortly after they confirmed who they are. An
+email address never links anything, because at many providers people can enter any. Accounts match
+only by the provider's address and the ID that it calls `sub`, which stays when someone changes their
+name.
+
+1. The server makes four random secrets and sends Riley's browser to the provider. A cookie has one,
+   and the others are the `state`, the `nonce` and the proof for the code (PKCE). The database has only
+   hashes, and the last one encrypted.
+2. The provider sends the browser back with a code. That counts once, for 10 minutes, in this browser
+   and this sign-in, and only for linking. An answer with another `state` doesn't use up the question.
+3. The server exchanges the code and checks what the provider signed.
+4. The page shows the account's name, and Riley says that it's theirs. Someone else may still have been
+   signed in at the provider. The server asks it for a new sign-in, but not every provider obeys.
+
+An account belongs to one person, and a person has one. Unlinking ends their other browsers that came
+through the provider, and is refused if it is their only way in.
+
+## What counts as signed
+
+The library `jsonwebtoken` checks the signature. The server is stricter than it in some places:
+
+- Only signatures where the provider alone has the key. Never `none` or `HS256`, whatever the provider's
+  description says.
+- The key comes from the provider's own list, and exactly one has to fit. A key in the token itself
+  never counts. The server gets the list each time, so a key that the provider took back is gone at once.
+- The issuer, our client ID, the ID, the end, the start and the `nonce` have to be there. If it is for
+  several applications, it has to say that ours asked. The clocks may differ by two minutes.
+
+**The provider's own words are never shown or logged.** Anyone can write an address that leads back to
+the server with any `error_description`. The server knows some error codes and has its own text for
+each, and administrators see the last one on the provider's page. The account's name is shown, without
+invisible characters and at most 60 long, because someone chose it.
+
 ## Consequences
 
 - If the provider doesn't answer, nobody can change its settings, not even its name. They can still

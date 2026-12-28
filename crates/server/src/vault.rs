@@ -149,6 +149,7 @@ impl Vault {
             "DELETE FROM ended_git_connections",
             "UPDATE model_servers SET api_key = NULL",
             "UPDATE sign_in_provider SET client_secret = NULL",
+            "DELETE FROM provider_questions",
         ] {
             sqlx::query(query).execute(&mut *change).await?;
         }

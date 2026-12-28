@@ -77,6 +77,8 @@ actions! {
     SignInProviderConnected "sign_in_provider.connected" "Connected a sign-in provider"
     SignInProviderChanged "sign_in_provider.changed" "Changed the sign-in provider"
     SignInProviderRemoved "sign_in_provider.removed" "Removed the sign-in provider"
+    AccountLinked "account.linked" "Linked their account at the sign-in provider"
+    AccountUnlinked "account.unlinked" "Unlinked their account at the sign-in provider"
     AdministratorGiven "administrator.given" "Made someone an administrator"
     AdministratorTaken "administrator.taken" "Removed an administrator role"
     GroupAdded "group.added" "Added a group"

@@ -1,7 +1,9 @@
 //! The service where people can sign in instead of here, if an administrator connects one. It only
 //! ever says who someone is.
 
+pub mod accounts;
 mod certificates;
+mod id_token;
 mod requests;
 
 use std::{collections::HashSet, sync::Arc};
@@ -50,6 +52,10 @@ pub struct Connected {
     certificate_ends: Option<OffsetDateTime>,
     /// What the provider was told to send people back to, if that isn't right any more.
     returned_to: Option<String>,
+    /// Why someone couldn't come through it last.
+    last_problem: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_problem_at: Option<OffsetDateTime>,
     /// Who couldn't sign in without it.
     only_way_for: Vec<Member>,
 }
@@ -82,10 +88,12 @@ struct Row {
     has_secret: bool,
     certificates: Vec<Vec<u8>>,
     returns_to: String,
+    last_problem: Option<String>,
+    last_problem_at: Option<OffsetDateTime>,
 }
 
 const ROW: &str = "SELECT id, name, issuer, client_id, client_secret IS NOT NULL AS has_secret,
-    certificates, returns_to FROM sign_in_provider";
+    certificates, returns_to, last_problem, last_problem_at FROM sign_in_provider";
 
 impl SignInProvider {
     pub fn new(pool: PgPool, vault: Arc<Vault>, identity: Identity, server: &Url) -> Self {
@@ -112,6 +120,8 @@ impl SignInProvider {
             has_secret: row.has_secret,
             certificate_ends: Certificates::saved(row.certificates).end(),
             returned_to: Some(row.returns_to).filter(|before| *before != self.returns_to),
+            last_problem: row.last_problem,
+            last_problem_at: row.last_problem_at,
             only_way_for,
         }))
     }
@@ -122,7 +132,7 @@ impl SignInProvider {
         };
         let certificates = new.certificates.clone().unwrap_or_default();
         let issuer = match self.requests.look_at(&new.address, &certificates).await? {
-            Ok(issuer) => issuer,
+            Ok(places) => places.issuer,
             Err(problem) => return Ok(Saved::Refused(problem)),
         };
         let id = Uuid::new_v4();
@@ -172,7 +182,7 @@ impl SignInProvider {
         let own = Certificates::saved(saved.certificates);
         let certificates = new.certificates.as_ref().unwrap_or(&own);
         let issuer = match self.requests.look_at(&new.address, certificates).await? {
-            Ok(issuer) => issuer,
+            Ok(places) => places.issuer,
             Err(problem) => return Ok(Saved::Refused(problem)),
         };
         if issuer != saved.issuer {
@@ -198,7 +208,8 @@ impl SignInProvider {
         sqlx::query(
             "UPDATE sign_in_provider SET name = $2, client_id = $3, returns_to = $6,
                  client_secret = coalesce($4, client_secret),
-                 certificates = coalesce($5, certificates)
+                 certificates = coalesce($5, certificates),
+                 last_problem = NULL, last_problem_at = NULL
              WHERE id = $1",
         )
         .bind(before.id)

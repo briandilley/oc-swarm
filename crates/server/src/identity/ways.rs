@@ -66,6 +66,23 @@ pub enum Change<T = ()> {
     Taken,
 }
 
+impl<T> Change<T> {
+    pub fn map<U>(self, with: impl FnOnce(T) -> U) -> Change<U> {
+        match self {
+            Self::Done(done) => Change::Done(with(done)),
+            Self::Missing => Change::Missing,
+            Self::NotConfirmed => Change::NotConfirmed,
+            Self::LastWay => Change::LastWay,
+            Self::LastAdministrator => Change::LastAdministrator,
+            Self::TooMany => Change::TooMany,
+            Self::NoPasskeys => Change::NoPasskeys,
+            Self::Wrong => Change::Wrong,
+            Self::Expired => Change::Expired,
+            Self::Taken => Change::Taken,
+        }
+    }
+}
+
 /// Someone who proved with a passkey who they are, in a change that holds their row.
 struct Proven {
     change: Transaction<'static, Postgres>,
@@ -416,7 +433,7 @@ impl Identity {
 
     /// Begins a change of someone's own ways in, and holds their row until it ends. Returns
     /// nothing if they didn't prove lately who they are, or their sign-in has ended meanwhile.
-    async fn begin_own(
+    pub async fn begin_own(
         &self,
         by: &SignedIn,
         within_minutes: u32,
@@ -428,7 +445,7 @@ impl Identity {
 
     /// The same for a change that takes one away. Also returns whether an administrator can sign
     /// in without the sign-in provider until then.
-    async fn begin_removing(
+    pub async fn begin_removing(
         &self,
         by: &SignedIn,
     ) -> sqlx::Result<Option<(Transaction<'static, Postgres>, bool)>> {
@@ -486,7 +503,7 @@ async fn has_too_many(change: &mut Transaction<'_, Postgres>, by: &SignedIn) -> 
 
 /// Takes the removal back if nothing is left that works at the server's address, or if nobody
 /// could manage the server without the sign-in provider any more.
-async fn finish_removing(
+pub async fn finish_removing(
     mut change: Transaction<'_, Postgres>,
     by: &SignedIn,
     managed: bool,
