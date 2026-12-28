@@ -51,6 +51,8 @@ as strict as the specification, also where OpenCode isn't:
 - These addresses are only looked up while Alex signs in. So nothing that an agent does leads to a new one.
 - They need `https`. An MCP server on the internet can't name one in Alex's own network. A company with
   its sign-in only in its own network can name it as `auth_server_metadata_url` in the settings.
+- A name can lead to another place between that check and the connection. A device in Alex's network can't use that, because it has
+  no valid certificate for the name. The connection then ends before anything of the sign-in is sent.
 - They get none of the headers from the settings, no redirect is followed, and an answer has 10 seconds and 1 MB.
 - What a sign-in server says in its own words is never shown, only its short error codes.
 
@@ -73,6 +75,10 @@ and Alex hear that, and `/swarm-share` offers to sign in again.
 It ends when Alex stops sharing, chooses the MCP server again or signs the device out of the swarm. The file is deleted
 first. Then the plugin asks the service once to end it. It leaves that out if another shared MCP server uses the same client from
 the settings, because some services would end both.
+
+At its start, OpenCode ends sign-ins that surely belong to another sign-in to the swarm. It leaves all others alone, also if it
+doesn't share them itself. Another version of OpenCode has choices of its own, and OpenCode's storage doesn't say if it couldn't be
+read. A sign-in that nobody shares or uses for 30 days is ended.
 
 ## No call happens twice
 

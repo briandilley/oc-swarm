@@ -43,11 +43,14 @@ export async function allow(question: string, folder = usual) {
     await opened.close()
   }
   if (size <= LARGEST) return
+  const last = (await lines(folder)).slice(-MOST)
+  // It can't be read right now, so it can wait.
+  if (!last.length) return
   const unfinished = `${fileIn(folder)}.${randomUUID()}`
   try {
     const next = await open(unfinished, "wx", 0o600)
     try {
-      await next.writeFile(`${(await lines(folder)).slice(-MOST).join("\n")}\n`)
+      await next.writeFile(`${last.join("\n")}\n`)
     } finally {
       await next.close()
     }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -91,6 +91,7 @@ async function place(context: TestContext, limits = {}, web?: Web, version = VER
     link,
     // Read from a file each time.
     load: async () => ({ ...account }),
+    isSignedOut: async () => false,
     configured: async () => configured,
     request: (account, ask) => ask(account),
     tell: (title) => void told.push(title),
@@ -369,6 +370,43 @@ test("agents use what Alex signed in to, hear when that ends, and never see it",
   await until(() => login.signIns.at(-1)!.isOver)
   await until(() => there.sessions.size === 0)
   assert.deepEqual(login.mistakes, [])
+})
+
+test("another OpenCode that doesn't know a sign-in leaves it alone, until Alex signs out", async (context) => {
+  const [there, login] = [await Elsewhere.start(), await Login.start()]
+  context.after(() => (there.stop(), login.stop()))
+  there.login = login
+  const here = await place(context, {}, { url: there.url, headers: {} }, VERSION, true)
+  const folder = join(here.folder, "sign-ins")
+  const [name] = await here.signIns()
+  const before = new Date(Date.now() - 2 * 3_600_000)
+  await utimes(join(folder, name!), before, before)
+
+  // It has no choices, also if OpenCode only couldn't read them. Then the account can't be read either.
+  let account: Account | undefined = { ...here.account }
+  let isSignedOut = false
+  const left = new AbortController()
+  context.after(() => left.abort())
+  const other = new Sharing({
+    keep: [{ choices: [], allowed: [] }, async () => {}],
+    link: new Link(() => {}),
+    load: async () => account,
+    isSignedOut: async () => isSignedOut,
+    configured: async () => here.configured,
+    request: (account, ask) => ask(account),
+    tell: () => {},
+    folder,
+  })
+  void other.run(left.signal)
+  await sleep(2_500)
+  account = undefined
+  await sleep(2_500)
+  assert.deepEqual(await here.signIns(), [name])
+  assert.deepEqual(login.revoked, [])
+  assert.equal((await here.use("echo")).failed, false)
+  isSignedOut = true
+  await until(async () => (await here.signIns()).length === 0)
+  await until(() => login.revoked.length === 1)
 })
 
 test("a sign-in ends when Alex stops sharing, also with a call that runs", async (context) => {

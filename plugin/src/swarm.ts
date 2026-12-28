@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { createSignal } from "solid-js"
 
 import { openAccounts } from "./accounts.ts"
-import { type Account, forget, load, prepare, save } from "./account.ts"
+import { type Account, forget, isMissing, load, prepare, save } from "./account.ts"
 import { allow } from "./allowed.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
@@ -57,7 +57,7 @@ import {
 } from "./server.ts"
 import { stateOf } from "./state.ts"
 import { chooseShared } from "./share.ts"
-import { type Kept, Sharing } from "./sharing.ts"
+import { accountOf, type Kept, Sharing } from "./sharing.ts"
 import { inFours, plain, titleOf } from "./text.ts"
 
 export const ID = "oc-swarm"
@@ -219,6 +219,7 @@ export class Swarm {
       keep: this.context.storage.store<Kept>("sharing", { initial: { choices: [], allowed: [] } }),
       link: this.link,
       load,
+      isSignedOut: isMissing,
       configured: () => configured(this.context.client, this.folder()),
       request: (account, ask) => this.request(account, ask),
       tell: (title, message) => this.context.ui.toast.show({ title, message: `${message} Run /swarm-share to see it.`, variant: "warning" }),
@@ -969,7 +970,7 @@ export class Swarm {
       }
       await forget(account)
       this.leave()
-      this.forgetAll()
+      this.forgetAll(account)
       if (!left) return this.context.ui.toast.show({ message: "Signed out of the swarm.", variant: "success" })
       await this.tell(
         "Signed out here only",
@@ -1188,7 +1189,7 @@ export class Swarm {
   private async signedOut(account: Account) {
     if (!(await forget(account))) return
     this.leave()
-    this.forgetAll()
+    this.forgetAll(account)
     const again = await this.context.ui.dialog.confirm(
       needsApproval(account.server, account.version)
         ? {
@@ -1209,9 +1210,9 @@ export class Swarm {
   }
 
   /** Someone else may sign in next. */
-  private forgetAll() {
+  private forgetAll(account: Account) {
     this.ports.closeAll()
-    void this.sharing?.signIns.endOthers().catch(() => {})
+    void this.sharing?.signIns.endOf(accountOf(account)).catch(() => {})
     this.known = []
     this.latest = ""
     this.setDraft(undefined)

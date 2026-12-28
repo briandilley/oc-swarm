@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises"
 import { createServer as createWebServer, type RequestListener } from "node:http"
 import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, connect, createServer, type Socket } from "node:net"
@@ -2941,7 +2941,7 @@ test("Alex signs in to an MCP server to share it, in a browser or by pasting an 
   const kept = async () => (await readdir(folder)).filter((name) => name.startsWith("mcp-"))
   const noBrowser = join(laptop.home, "no-browser")
   try {
-    const terminal = await laptop.opencode()
+    let terminal = await laptop.opencode()
     await signIn(terminal)
     await terminal.escape()
     await laptop.opened()
@@ -2994,6 +2994,19 @@ test("Alex signs in to an MCP server to share it, in a browser or by pasting an 
     const results = async () => (await entriesOf(session)).filter(({ type }) => type === "result").map(({ text }) => text)
     const [echo, tell] = await results()
     assert.ok(echo!.includes("You said hello") && tell!.includes("Bearer [secret]"), tell)
+
+    // Alex comes back after two hours, and nothing has to be done again.
+    await terminal.close()
+    const before = new Date(Date.now() - 2 * 3_600_000)
+    await utimes(join(folder, file!), before, before)
+    terminal = await laptop.opencode()
+    await terminal.shows("ctrl+p commands")
+    await untilShared("tracker")
+    assert.deepEqual(await kept(), [file])
+    await alex("POST", `/sessions/${session}/prompts`, { id: randomUUID(), text: 'shared_tracker_echo: {"text":"later"}\nDone.' })
+    await until(session, ({ state }) => state === "idle")
+    assert.match((await results()).at(-1)!, /You said later/)
+    assert.equal(login.signIns.length, 1)
 
     // The service ended it. Agents and Alex hear that, and Alex signs in again over SSH.
     for (const one of login.signIns) one.isOver = true

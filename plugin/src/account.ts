@@ -38,6 +38,13 @@ export async function load(): Promise<Account | undefined> {
   }
 }
 
+/** Whether there surely is none. A file that can't be read right now says nothing about that. */
+export const isMissing = () =>
+  lstat(file).then(
+    () => false,
+    (error) => error.code === "ENOENT",
+  )
+
 export async function save(account: Account) {
   await prepare()
   const unfinished = `${file}.${randomUUID()}`

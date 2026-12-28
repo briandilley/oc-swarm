@@ -96,6 +96,8 @@ type Outside = {
   keep: Keep
   link: Link
   load: () => Promise<Account | undefined>
+  /** Whether there surely is no account, and not only none that can be read right now. */
+  isSignedOut: () => Promise<boolean>
   /** What OpenCode's settings have here. */
   configured: () => Promise<Configured[]>
   request: <T>(account: Account, ask: (access: Access) => Promise<T>) => Promise<T>
@@ -122,7 +124,8 @@ export class Sharing {
   private readonly told = new Set<string>()
   /** The person's sign-ins to what they share. */
   readonly signIns: SignIns
-  private hasLooked = false
+  /** For which account the sign-ins of others were ended. Empty while the device is signed out. */
+  private endedFor: string | undefined
   private heardAt = 0
   private settings: { at: number; choices: string; found: Choice[] } = { at: 0, choices: "", found: [] }
 
@@ -197,11 +200,12 @@ export class Sharing {
       const other = account?.token !== this.account?.token
       this.endCopies((one) => other || !choices.some(({ id }) => id === one.choice.id))
       if (other) this.now = []
-      if (other || !this.hasLooked) {
+      const now = account ? accountOf(account) : (await this.outside.isSignedOut()) ? "" : undefined
+      if (now !== undefined && now !== this.endedFor) {
         // Also what stayed when OpenCode closed too early, or was closed while the device was signed out.
-        this.hasLooked = true
-        const shared = this.outside.keep[0].choices.map(({ id }) => id)
-        await this.signIns.endOthers(account && accountOf(account), shared).catch(() => {})
+        this.endedFor = now
+        const shared = account ? this.choices(account).map(({ id }) => id) : []
+        await this.signIns.endOthers(now, shared).catch(() => {})
       }
       this.account = account
       // Most people share nothing, and the server doesn't have to hear that.

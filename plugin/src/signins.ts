@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
-import { open, readdir, rename, rm, stat } from "node:fs/promises"
+import { lutimes, open, readdir, rename, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
@@ -18,8 +18,9 @@ const EARLY = 60_000
 /** Longer than anyone needs to renew one. Whoever made a lock before that is gone. */
 const LONGEST_LOCK = 60_000
 const LOOK = 50
-/** Between signing in and sharing. */
-const LONGEST_CHOICE = 60 * 60_000
+/** After this long without anyone who shares it, one is only left over. OpenCode can't be asked, because another one
+ * of its versions has choices of its own, and it doesn't say if it couldn't read them. */
+const LONGEST_REST = 30 * 24 * 60 * 60_000
 /** What sign-in servers say when only the person can help. */
 const OVER = ["invalid_grant", "invalid_client", "unauthorized_client"]
 
@@ -70,6 +71,7 @@ export class SignIns {
   /** What a connection to the MCP server uses, as long as it is still at this address. */
   credentials(id: string, address: string): Credentials {
     const token = async (refused?: string) => {
+      await this.touch(id)
       const now = await this.load(id)
       return this.usable(now, address, refused) ?? this.locked(id, () => this.renewed(id, address, refused))
     }
@@ -92,9 +94,15 @@ export class SignIns {
     void revoke(signIn.server, signIn.client, signIn.tokens).catch(() => {})
   }
 
-  /** Ends those of earlier sign-ins to the swarm, or all if there is none now. `shared` are the
-   * ones that the person still shares. */
-  async endOthers(account?: string, shared: string[] = []) {
+  /** Ends those that belong to this sign-in to the swarm. */
+  async endOf(account: string) {
+    for (const { id } of await this.files()) if ((await this.load(id))?.account === account) await this.end(id)
+  }
+
+  /** Ends those that surely belong to another sign-in to the swarm. Without one, `account` is empty. `shared` are
+   * those that the person shares from this OpenCode. */
+  async endOthers(account: string, shared: string[]) {
+    for (const id of shared) await this.touch(id)
     for (const { id, name, isWhole } of await this.files(true)) {
       const path = join(this.folder, name)
       const { mtimeMs } = await stat(path).catch(() => ({ mtimeMs: Date.now() }))
@@ -104,10 +112,16 @@ export class SignIns {
         if (age > LONGEST_LOCK) await rm(path, { force: true })
         continue
       }
-      // Another OpenCode may be about to share a new one.
-      const isLeft = !shared.includes(id) && age > LONGEST_CHOICE
-      if (!account || isLeft || (await this.load(id))?.account !== account) await this.end(id)
+      const signIn = await this.load(id)
+      // One that can't be read right now may be fine later.
+      if (age > LONGEST_REST || (signIn && signIn.account !== account)) await this.end(id)
     }
+  }
+
+  /** Shows other OpenCodes that somebody needs it. */
+  private async touch(id: string) {
+    const now = new Date()
+    await lutimes(this.file(id), now, now).catch(() => {})
   }
 
   private async files(also = false) {

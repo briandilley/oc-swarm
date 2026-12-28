@@ -245,22 +245,43 @@ test("ending a sign-in deletes it here and ends it there", async (context) => {
   assert.equal(login.revoked.length, 1)
   // Another sign-in to the swarm, and one that nobody shares any more.
   await writeFile(join(folder, `mcp-${two}.json.lock`), "")
-  const old = new Date(Date.now() - 2 * 3_600_000)
+  const [old, ancient] = [2 / 24, 31].map((days) => new Date(Date.now() - days * 24 * 3_600_000)) as [Date, Date]
   await signIns.endOthers("alex", [])
   assert.deepEqual((await readdir(folder)).sort(), [`mcp-${two}.json`, `mcp-${two}.json.lock`])
   await utimes(join(folder, `mcp-${two}.json.lock`), old, old)
   await utimes(join(folder, `mcp-${two}.json`), old, old)
-  await signIns.endOthers("alex", [two])
+  // Another OpenCode may share this one.
+  await signIns.endOthers("alex", [])
   assert.deepEqual(await readdir(folder), [`mcp-${two}.json`])
+  // Whoever shares or uses it keeps it for longer.
+  const age = async () => Date.now() - (await stat(join(folder, `mcp-${two}.json`))).mtimeMs
+  for (const keeps of [() => signIns.endOthers("alex", [two]), () => signIns.credentials(two, web.url).token()]) {
+    await utimes(join(folder, `mcp-${two}.json`), ancient, ancient)
+    await keeps()
+    assert.ok((await age()) < 60_000)
+  }
+  // One that can't be read right now says nothing about whose it is.
+  const kept = await readFile(join(folder, `mcp-${two}.json`))
+  await writeFile(join(folder, `mcp-${two}.json`), "{")
+  await signIns.endOthers("riley", [])
+  assert.deepEqual(await readdir(folder), [`mcp-${two}.json`])
+  await writeFile(join(folder, `mcp-${two}.json`), kept)
+  await utimes(join(folder, `mcp-${two}.json`), ancient, ancient)
   await signIns.endOthers("alex", [])
   assert.deepEqual(await readdir(folder), [])
+
+  // Signing out ends only what belongs to that sign-in.
+  const [first, second] = [await keep(), await keep(undefined, "riley")]
+  await signIns.endOf("alex")
+  assert.deepEqual([await signIns.isOver(first), await signIns.isOver(second)], [true, false])
   const last = await keep()
   // The sign-in server is away, which nobody has to wait for.
   login.instead.set("/revoke", () => {})
-  await signIns.endOthers()
+  await signIns.endOthers("", [])
   assert.deepEqual(await readdir(folder), [])
   assert.equal(await signIns.isOver(last), true)
   assert.ok(three)
+  await until(() => login.asked("/revoke").length === 6)
 
   // Some end everything that a client has there, and this one is for more than one sign-in.
   login.clients.set("alex-app", { method: "none", backs: [BACK] })
