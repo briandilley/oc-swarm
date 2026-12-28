@@ -25,6 +25,7 @@ use swarm_protocol::{ACCOUNTS, address, fingerprint, v1};
 use swarm_worker::{
     accounts::{self, Accounts},
     agents::Program,
+    awake,
     backend::{Backend, Programs, Readiness},
     claude::{Claude, Source},
     docker::Docker,
@@ -324,6 +325,10 @@ async fn run(
     let (sender, offers) = watch::channel(offered(&backends).await);
     let mut offering = JoinSet::new();
     offering.spawn(keep_offering(backends.clone(), sender));
+    if cfg!(target_os = "macos") {
+        let reports = keeper.reports();
+        offering.spawn(async { awake::stay(reports, Path::new(awake::CAFFEINATE)).await });
+    }
     let stay = async {
         let mut removed = false;
         let mut wait = FIRST_RETRY;

@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod agents;
+pub mod awake;
 pub mod backend;
 mod budget;
 pub mod claude;
