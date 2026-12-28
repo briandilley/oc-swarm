@@ -39,6 +39,11 @@ mod next_model;
 mod opened;
 mod own_cookies;
 mod own_usage;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Only the next slices of #79 use it.")
+)]
+mod packages;
 mod password;
 mod people;
 mod phones;
