@@ -91,7 +91,7 @@ struct Offered {
     code: String,
     /// Where the app finds the server. It refuses an address with a path.
     urls: Vec<String>,
-    /// What the app calls this server then.
+    /// What the app calls this server from then on, also once someone else uses it on that phone.
     name: String,
     expires_in_seconds: u64,
 }
@@ -110,13 +110,21 @@ async fn offer(
         id,
         code: code.reveal().to_owned(),
         urls: vec![origin(&app.address.url)],
-        name: name_for(&by),
+        name: name_at(&app.address.url),
         expires_in_seconds: CODE_WORKS_FOR.as_secs(),
     }))
 }
 
 fn origin(url: &Url) -> String {
     url.origin().ascii_serialization()
+}
+
+/// The app keeps the first name that it gets for an address. So this has nobody's name in it.
+fn name_at(url: &Url) -> String {
+    match url.domain() {
+        Some(domain) if domain != "localhost" => domain.to_owned(),
+        _ => "Swarm".to_owned(),
+    }
 }
 
 fn name_for(by: &SignedIn) -> String {
@@ -479,4 +487,21 @@ fn until(ended: impl Future<Output = ()> + Send + Unpin + 'static, body: Content
         }
     });
     Contents::from_stream(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_calls_the_swarm_by_its_domain_if_it_has_one() {
+        for (url, name) in [
+            ("https://swarm.example:8443", "swarm.example"),
+            ("https://192.0.2.7", "Swarm"),
+            ("https://[2001:db8::7]", "Swarm"),
+            ("http://localhost:8080", "Swarm"),
+        ] {
+            assert_eq!(name_at(&url.parse().unwrap()), name);
+        }
+    }
 }

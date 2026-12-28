@@ -41,7 +41,7 @@ export function AddPhone({ status }: { status: Status }) {
         </Alert>
       )}
       {code ? (
-        <Added key={code.id} code={code} again={() => setCode(undefined)} />
+        <Added key={code.id} code={code} username={status.user!.username} again={() => setCode(undefined)} />
       ) : (
         <Section title="Connect OpenCode Mobile" about="Install the app on the phone first.">
           <Stack>
@@ -84,7 +84,8 @@ export const PhoneLink = () => (
 )
 
 /** One code, until a phone got in with it or nobody can any more. */
-function Added({ code, again }: { code: PhoneCode & { onThisPhone: boolean }; again: () => void }) {
+function Added(props: { code: PhoneCode & { onThisPhone: boolean }; username: string; again: () => void }) {
+  const { code, username, again } = props
   const [name, setName] = useState("")
   const [said, setSaid] = useState<boolean>()
   const shown = useApi<ShownPhoneCode | null>("/phones/code", said === undefined ? 1 : 60)
@@ -126,7 +127,7 @@ function Added({ code, again }: { code: PhoneCode & { onThisPhone: boolean }; ag
             </Alert>
           )}
           <Text size="sm" role="status">
-            Answer now, because the phone only waits for a few seconds. If you didn't just scan the code yourself, refuse.
+            It gets the sessions of {username}. Answer now, because the phone only waits for a few seconds. If you didn't just scan the code yourself, refuse.
           </Text>
           <Group>
             <Button loading={answer.isPending && answer.variables} onClick={() => answer.mutate(true)}>
@@ -145,7 +146,7 @@ function Added({ code, again }: { code: PhoneCode & { onThisPhone: boolean }; ag
   const link = `opencode-ios://pair?${parts.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&")}`
   if (code.onThisPhone)
     return (
-      <Section title="Open the app" about="This works once, for five minutes.">
+      <Section title="Open the app" about={`The phone gets the sessions of ${username}. This works once, for five minutes.`}>
         <Button component="a" href={link}>
           Open OpenCode Mobile
         </Button>

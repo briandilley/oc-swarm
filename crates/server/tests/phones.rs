@@ -94,7 +94,8 @@ async fn a_phone_gets_in_with_a_code_once_its_person_agrees() {
     let (alex, server) = (&swarm.alex, &swarm.server);
     assert!(alex.json("/phones/code").await.is_null());
     let made = code(alex, false).await;
-    assert_eq!(made["name"], "Swarm (alex)");
+    // The app would still call it that once Riley uses it on the same phone.
+    assert_eq!(made["name"], "Swarm");
     // The app refuses an address with a path.
     assert_eq!(made["urls"], json!(["http://localhost:8080"]));
     assert_eq!(alex.json("/phones/code").await["state"], "unused");
