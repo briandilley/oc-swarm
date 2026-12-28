@@ -144,7 +144,18 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
   const [state, setState] = useState<State>("open")
   const [selected, setSelected] = useState(false)
   const [asking, setAsking] = useState<Asking>()
+  const asked = useRef<Element>(null)
+  const ask = (asking: Asking) => {
+    asked.current = document.activeElement
+    setAsking(asking)
+  }
+  // People go on where they were. As soon as the dialog is gone, or what they type next is lost.
+  useEffect(() => {
+    if (!asking && asked.current instanceof HTMLElement) asked.current.focus()
+  }, [asking])
   const touch = useMediaQuery("(pointer: coarse)")
+  const [boxOpened, setBoxOpened] = useState(false)
+  const withBox = touch || boxOpened
 
   useEffect(() => {
     let leave = () => {}
@@ -156,8 +167,8 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
       const screen = new TerminalScreen(box.current!, {
         typed: (text) => connection.type(text),
         typedBytes: (text) => connection.typeBytes(text),
-        asks: (paste) => setAsking({ paste }),
-        link: (link) => setAsking({ link }),
+        asks: (paste) => ask({ paste }),
+        link: (link) => ask({ link }),
         selected: setSelected,
         touched: (active) => connection.touch(active),
       })
@@ -194,9 +205,22 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
           >
             Copy
           </Button>
-          <Button size="compact-sm" variant="default" onClick={() => screen && setAsking({ text: screen.text() })}>
+          <Button size="compact-sm" variant="default" onClick={() => screen && ask({ text: screen.text() })}>
             Show as text
           </Button>
+          {!touch && (
+            <Button
+              size="compact-sm"
+              variant="default"
+              aria-expanded={boxOpened}
+              onClick={() => {
+                setBoxOpened(!boxOpened)
+                if (boxOpened) screen?.focus()
+              }}
+            >
+              Text box
+            </Button>
+          )}
           {close}
         </Group>
       </Group>
@@ -205,12 +229,16 @@ function Shown({ path, close }: { path: string; close: ReactNode }) {
         ref={box}
         role="region"
         aria-label="Terminal"
-        h={touch ? "max(240px, calc(100dvh - 460px))" : "max(280px, calc(100dvh - 320px))"}
+        h={touch ? "max(240px, calc(100dvh - 472px))" : `max(280px, calc(100dvh - ${boxOpened ? 422 : 332}px))`}
         p={6}
         bg="#1a1b1e"
-        style={{ borderRadius: "var(--mantine-radius-md)", overflow: "hidden" }}
+        // xterm.js fills all of the height with lines, which must not include the padding.
+        style={{ borderRadius: "var(--mantine-radius-md)", overflow: "hidden", boxSizing: "content-box" }}
       />
       {touch && screen && connection && <Keys screen={screen} type={(text) => connection.type(text)} />}
+      {withBox && screen && connection && (
+        <TextBox screen={screen} type={(text) => connection.type(text)} autoFocus={!touch} />
+      )}
       <Asked asking={asking} type={(text) => connection?.type(text)} done={() => setAsking(undefined)} />
     </Stack>
   )
@@ -280,27 +308,35 @@ function Find({ screen }: { screen: TerminalScreen | undefined }) {
 /** Phones would change commands and remember passwords otherwise. */
 const PLAIN = { spellCheck: false, autoCorrect: "off", autoCapitalize: "none", autoComplete: "off" } as const
 
-/** What a phone's keyboard lacks, and a line to write before it is sent. */
-function Keys({ screen, type }: { screen: TerminalScreen; type: (text: string) => void }) {
-  const [text, setText] = useState("")
-  const [hidden, setHidden] = useState(false)
+type Types = { screen: TerminalScreen; type: (text: string) => void }
+
+/** What a phone's keyboard lacks. */
+function Keys({ screen, type }: Types) {
   const key = (label: string, press: () => void, name = label) => (
     <Button size="compact-md" variant="default" aria-label={name} onClick={press}>
       {label}
     </Button>
   )
   return (
+    <Group gap={6}>
+      {key("Esc", () => type("\x1b"))}
+      {key("Tab", () => type("\t"))}
+      {key("Ctrl+C", () => type("\x03"))}
+      {key("Enter", () => type("\r"))}
+      {key("←", () => screen.arrow("D"), "Left")}
+      {key("↑", () => screen.arrow("A"), "Up")}
+      {key("↓", () => screen.arrow("B"), "Down")}
+      {key("→", () => screen.arrow("C"), "Right")}
+    </Group>
+  )
+}
+
+/** A line to write or paste before it is sent. */
+function TextBox({ screen, type, autoFocus }: Types & { autoFocus: boolean }) {
+  const [text, setText] = useState("")
+  const [hidden, setHidden] = useState(false)
+  return (
     <Stack gap="xs">
-      <Group gap={6}>
-        {key("Esc", () => type("\x1b"))}
-        {key("Tab", () => type("\t"))}
-        {key("Ctrl+C", () => type("\x03"))}
-        {key("Enter", () => type("\r"))}
-        {key("←", () => screen.arrow("D"), "Left")}
-        {key("↑", () => screen.arrow("A"), "Up")}
-        {key("↓", () => screen.arrow("B"), "Down")}
-        {key("→", () => screen.arrow("C"), "Right")}
-      </Group>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -314,6 +350,7 @@ function Keys({ screen, type }: { screen: TerminalScreen; type: (text: string) =
             size="md"
             aria-label="Text to type"
             placeholder="Text to type"
+            autoFocus={autoFocus}
             value={text}
             onChange={(event) => setText(event.currentTarget.value)}
             onPaste={(event) => {
