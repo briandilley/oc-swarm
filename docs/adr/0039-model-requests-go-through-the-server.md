@@ -65,6 +65,11 @@ administrators change something, and sessions would lose their connection each t
 An agent never changes to another model by itself, because that one may cost money or belong to
 someone who shouldn't see the conversation. It needs a model that can use tools, so others aren't offered.
 
+A session has a shared model's ID, and pages show its name. The server keeps that name for each person
+who chose the model. Whoever loses a model sees it as it was called then, and not what it is called
+later. For anyone else, the ID says no more than one that doesn't exist. After a restore, that is also so
+for someone who only got the model after the backup.
+
 ## Who can add a model server
 
 Administrators, and people whom an administrator allows to. This is a real power: whoever has it

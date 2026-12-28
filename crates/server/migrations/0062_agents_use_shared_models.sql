@@ -28,25 +28,55 @@ CREATE TRIGGER connect_shared_models AFTER INSERT ON users
 INSERT INTO ai_connections (id, owner_id, name, provider)
 SELECT gen_random_uuid(), id, 'Shared local models', 'shared' FROM users;
 
--- What people called each model last. Sessions and numbers still say it after the model is gone.
-CREATE TABLE shared_model_names (
-    -- As sessions have it.
-    model text PRIMARY KEY,
-    name text NOT NULL
+-- What each person knows a shared model by that they chose. Once they can't use it any more, their
+-- sessions and numbers still say this, and nothing of what it is called later.
+CREATE TABLE known_models (
+    user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+    -- It may be gone.
+    model_id uuid NOT NULL,
+    name text NOT NULL,
+    PRIMARY KEY (user_id, model_id)
 );
-CREATE FUNCTION keep_model_name() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION know_model(person uuid, chosen text) RETURNS void LANGUAGE sql AS $$
+    INSERT INTO known_models AS known (user_id, model_id, name)
+    SELECT person, id, name FROM shared_models WHERE id::text = chosen
+        AND EXISTS (SELECT 1 FROM model_users WHERE model_id = id AND user_id = person)
+    ON CONFLICT (user_id, model_id) DO UPDATE SET name = excluded.name
+        WHERE known.name <> excluded.name
+$$;
+CREATE FUNCTION know_model_of_session() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO shared_model_names (model, name) VALUES (NEW.id::text, NEW.name)
-    ON CONFLICT (model) DO UPDATE SET name = excluded.name;
+    PERFORM know_model(NEW.owner_id, NEW.model);
     RETURN NULL;
 END $$;
-CREATE TRIGGER keep_model_name AFTER INSERT OR UPDATE OF name ON shared_models
-    FOR EACH ROW EXECUTE FUNCTION keep_model_name();
-INSERT INTO shared_model_names (model, name) SELECT id::text, name FROM shared_models;
+CREATE TRIGGER know_model AFTER INSERT OR UPDATE OF model ON sessions
+    FOR EACH ROW EXECUTE FUNCTION know_model_of_session();
+CREATE FUNCTION know_next_model() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM know_model(owner_id, NEW.model) FROM sessions WHERE id = NEW.session_id;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER know_model AFTER INSERT OR UPDATE OF model ON next_models
+    FOR EACH ROW EXECUTE FUNCTION know_next_model();
+CREATE FUNCTION rename_known_model() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE known_models k SET name = NEW.name WHERE model_id = NEW.id
+        AND EXISTS (SELECT 1 FROM model_users u WHERE u.model_id = NEW.id AND u.user_id = k.user_id);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER rename_known_model AFTER UPDATE OF name ON shared_models
+    FOR EACH ROW EXECUTE FUNCTION rename_known_model();
 
--- What to call the model of a session.
-CREATE FUNCTION shown_model(chosen text) RETURNS text LANGUAGE sql STABLE AS $$
-    SELECT coalesce((SELECT name FROM shared_model_names WHERE model = chosen), chosen)
+-- What to call a model that someone chose. Anyone can use any text as the name of a model, so the
+-- ID of one that they never had stays as it is, like one that doesn't exist.
+CREATE FUNCTION shown_model(person uuid, chosen text) RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT coalesce((
+        -- It may have another name since they lost it, and then they may have got it back.
+        SELECT CASE WHEN s.name <> k.name AND EXISTS (
+                SELECT 1 FROM model_users u WHERE u.model_id = k.model_id AND u.user_id = person)
+            THEN s.name ELSE k.name END
+        FROM known_models k LEFT JOIN shared_models s ON s.id = k.model_id
+        WHERE k.user_id = person AND k.model_id::text = chosen), chosen)
 $$;
 
 -- Which shared models someone's agents may use right now. Without tools, they could do nothing.

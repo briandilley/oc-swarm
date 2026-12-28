@@ -260,7 +260,8 @@ async fn add(
              c.id,
              -- Without its name, a shared model has nothing that says which one it was.
              CASE WHEN c.id IS NULL AND new.model ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-                     AND NOT EXISTS (SELECT 1 FROM shared_model_names k WHERE k.model = new.model)
+                     AND NOT EXISTS (SELECT 1 FROM known_models k
+                         WHERE k.user_id = $2 AND k.model_id::text = new.model)
                  THEN $14 ELSE new.model END, greatest(new.created, u.created_at),
              -- Older than what counts as active, so that its agent gets no key for this.
              least(new.updated, now() - interval '15 minutes'), true, $13

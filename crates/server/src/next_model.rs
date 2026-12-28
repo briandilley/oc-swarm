@@ -36,16 +36,17 @@ pub struct Choice<'a> {
     pub model: &'a str,
 }
 
-/// Why no session on this host can go on with it, if that is known.
+/// Why no session on this machine can go on with it, if that is known.
 pub async fn why_not(
     change: &mut PgConnection,
     of: Choice<'_>,
+    machine: Uuid,
     host: Uuid,
 ) -> sqlx::Result<Option<String>> {
     if let Some(reason) = plans::why_not(change, of.connection, host).await? {
         return Ok(Some(reason));
     }
-    agent_models::why_not(change, of.connection, of.model, host).await
+    agent_models::why_not(change, of.connection, of.model, machine).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -225,7 +226,7 @@ async fn change_now(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Ve
          UPDATE sessions s SET ai_connection_id = c.id, model = next.model
          FROM next JOIN ai_connections c ON c.id = next.ai_connection_id
          WHERE s.id = $1
-         RETURNING shown_model(s.model), c.name, EXISTS (SELECT 1 FROM session_entries e
+         RETURNING shown_model(s.owner_id, s.model), c.name, EXISTS (SELECT 1 FROM session_entries e
              WHERE e.session_id = s.id AND source IS NOT NULL)",
     )
     .bind(session)

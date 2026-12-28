@@ -154,7 +154,7 @@ async fn sessions_since_the_backup_come_back_to_their_owner() {
 }
 
 /// Everything that an idle session has.
-async fn so_far(place: &Place, session: &str) -> Vec<Value> {
+pub async fn so_far(place: &Place, session: &str) -> Vec<Value> {
     let count = place.history(session).await.len();
     until(place, session, 0, |entries| {
         let saved = entries.iter().filter(|entry| entry["number"].is_i64());
@@ -595,7 +595,7 @@ async fn a_lost_call_waits_until_its_session_is_known() {
     let laptop = shared::Laptop::new(&place, &place.home.riley, "Laptop").await;
     laptop.share().await;
     let session = place.start("shared_browser_open: {}\nsay: Never").await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     allow(&place, &session, &question).await;
     laptop.call().await;
     let asked = place.asked.by_agents().len();
@@ -699,10 +699,11 @@ async fn sessions_with_shared_models_come_back_with_what_their_owner_may_use() {
     place.all_is_back().await;
     assert_eq!(place.asked.all().len(), asked);
     let shared = place.shared().await;
-    // Nobody here knows the last one any more. Its owner chooses another one.
+    // The last one isn't here any more. Its owner chooses another one.
     let expected = [
         (json!(shared), "Coder", false),
-        (Value::Null, "Private", true),
+        // Riley only got this one after the backup, so nobody here knows that they had it.
+        (Value::Null, "unknown", true),
         (Value::Null, "unknown", true),
     ];
     for (session, (connection, name, needs)) in sessions.iter().zip(expected) {

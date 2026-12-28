@@ -87,7 +87,7 @@ export type Choice = {
   /** Set if the person has to sign in first, on the page of that plan. */
   signInAt?: string
   /** Machines where it doesn't work before their host has an update. */
-  outdated?: { machine: string; host: string; why: string }[]
+  outdated?: { machine: string; why: string }[]
 }
 /** One of the person's own ChatGPT accounts, on one host. */
 export type ChatgptPlan = {

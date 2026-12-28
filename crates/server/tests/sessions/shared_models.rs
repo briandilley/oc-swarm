@@ -3,7 +3,7 @@
 
 use ed25519_dalek::SigningKey;
 
-use super::{models::choose, shared::Laptop, *};
+use super::{comeback::so_far, models::choose, shared::Laptop, *};
 use support::{
     browser::add,
     worker::{FakeWorker, add_host},
@@ -46,6 +46,27 @@ impl Place {
         });
         let path = add(&self.home.alex, &format!("{server}/models"), new).await;
         Model { path }
+    }
+
+    /// What Riley used, as they see it themselves and as an administrator does.
+    async fn totals(&self) -> [(&str, String); 2] {
+        let Home { alex, riley, .. } = &self.home;
+        let theirs = format!("{}/usage?days=30", person(alex, "riley").await);
+        [
+            (
+                "riley",
+                riley.json("/usage/shown?days=30").await.to_string(),
+            ),
+            ("alex", alex.json(&theirs).await.to_string()),
+        ]
+    }
+
+    async fn rename(&self, model: &Model, name: &str) {
+        let change = json!({
+            "name": name, "protocol": "chat-completions", "context": 65536, "longestAnswer": 8192,
+            "tools": true, "pictures": false, "mostRequests": null,
+        });
+        done(self.home.alex.patch(&model.path, change).await).await;
     }
 
     pub async fn let_riley_use(&self, model: &Model, may: bool) {
@@ -373,6 +394,89 @@ async fn a_new_daemon_goes_on_with_a_shared_model() {
     assert_eq!(of(&entries, "text")[0]["text"], "Two");
 }
 
+/// Anyone can call a model of their own service like the ID of someone else's shared model.
+#[tokio::test]
+async fn nobody_reads_the_name_of_a_model_that_they_never_had() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let tower = place.model_server(&place.service).await;
+    let secret = place.publish(&tower, "Secret", false).await;
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let mut sessions = Vec::new();
+    for model in [secret.id(), &unknown] {
+        let mut new = place.new_session("say: Hello");
+        new["model"] = model.into();
+        let added = done(riley.post("/sessions", new).await).await;
+        let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+        turn(&place, &session, 0).await;
+        assert_eq!(riley.json(&session).await["modelName"], model);
+        let is_counted = |usage: &Value| usage.to_string().contains(model);
+        let usage = riley.wait_for("/usage?days=30", is_counted).await;
+        assert!(!usage.to_string().contains("Secret"), "{usage}");
+        sessions.push((session, model));
+    }
+
+    // Totals never name models of such services, but those of others.
+    let earlier = "UPDATE usage SET day = day - 3, provider = 'openai'";
+    place.home.database.run(earlier).await;
+    for (by, totals) in place.totals().await {
+        let has = |text| totals.contains(text);
+        assert!(
+            has(secret.id()) && has(&unknown) && !has("Secret"),
+            "{by}: {totals}"
+        );
+    }
+
+    // Nor does choosing it for later say it, or losing the connection.
+    let other = place.connect("Other").await;
+    let (session, model) = &sessions[0];
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    done(choose(&laptop, session, &other, model, 0).await).await;
+    let before = personal::latest_in(&place, session).await;
+    place.prompt(session, "say: Again").await;
+    turn(&place, session, before).await;
+    let entries = format!("{:?}", so_far(&place, session).await);
+    assert!(!entries.contains("Secret"), "{entries}");
+    place.disconnect(&other).await;
+    place.disconnect(&place.connection).await;
+    for (session, model) in &sessions {
+        let shown = riley.json(session).await;
+        assert_eq!(shown["modelName"], *model, "{shown}");
+        assert_eq!(shown["needsConnection"], true, "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_lost_model_keeps_the_name_from_back_then() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", false).await;
+    place.let_riley_use(&coder, true).await;
+    let session = place.start_on(&coder, "say: Hello").await;
+    turn(&place, &session, 0).await;
+    let name = async || riley.json(&session).await["modelName"].clone();
+    place.rename(&coder, "Better coder").await;
+    assert_eq!(name().await, "Better coder");
+
+    place.let_riley_use(&coder, false).await;
+    place.rename(&coder, "Plans").await;
+    assert_eq!(name().await, "Better coder");
+    let usage = riley.json("/usage?days=30").await.to_string();
+    assert!(!usage.contains("Plans"), "{usage}");
+    place
+        .home
+        .database
+        .run("UPDATE usage SET day = day - 3")
+        .await;
+    for (by, totals) in place.totals().await {
+        let has = |text| totals.contains(text);
+        assert!(has("Better coder") && !has("Plans"), "{by}: {totals}");
+    }
+    place.let_riley_use(&coder, true).await;
+    assert_eq!(name().await, "Plans");
+}
+
 #[tokio::test]
 async fn an_older_host_needs_an_update_for_shared_models() {
     let place = Place::new().await;
@@ -382,11 +486,16 @@ async fn an_older_host_needs_an_update_for_shared_models() {
     place.home.database.run(older).await;
     let offered = place.home.riley.json("/agent-models").await;
     assert_eq!(offered["machines"], json!([]));
-    // People read it before they choose anything.
+    // People read it before they choose anything. They don't hear which host a machine is on.
+    assert!(!offered.to_string().contains("Tower"), "{offered}");
     let outdated = &offered["outdated"][0];
     assert_eq!(outdated["machine"], id(&place.home.machine));
     let why = outdated["why"].as_str().unwrap();
-    assert!(why.contains("the host \"Tower\" needs an update"), "{why}");
+    assert_eq!(
+        why,
+        "Shared local models don't work on \"Linux containers\" yet. An administrator has to \
+         update its host."
+    );
     let refusal = place.try_to_use(coder.id(), "say: Hello").await;
     assert_eq!(refused(refusal, StatusCode::CONFLICT).await, why);
     place

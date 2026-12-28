@@ -282,7 +282,7 @@ impl Sessions {
             connection: new.ai_connection,
             model: &new.model,
         };
-        if let Some(reason) = next_model::why_not(&mut change, chosen, host).await? {
+        if let Some(reason) = next_model::why_not(&mut change, chosen, new.machine, host).await? {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let agent = needs_agent(&mut change, host, by.user_id).await?;
@@ -462,7 +462,9 @@ impl Sessions {
             Some((Some(connection), model)) => {
                 let model = &*model;
                 let chosen = Choice { connection, model };
-                if let Some(reason) = next_model::why_not(&mut change, chosen, host).await? {
+                if let Some(reason) =
+                    next_model::why_not(&mut change, chosen, machine, host).await?
+                {
                     return Ok(Err(Denied::Unavailable(reason)));
                 }
             }
@@ -608,8 +610,8 @@ impl Sessions {
         if theirs.is_none() {
             return Ok(Err(Denied::Missing));
         }
-        if let Some(host) = row.host_id
-            && let Some(reason) = next_model::why_not(&mut change, chosen, host).await?
+        if let Some((machine, host)) = row.machine_id.zip(row.host_id)
+            && let Some(reason) = next_model::why_not(&mut change, chosen, machine, host).await?
         {
             return Ok(Err(Denied::Unavailable(reason)));
         }

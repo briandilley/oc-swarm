@@ -17,11 +17,9 @@ pub const NAME: &str = "Shared local models";
 
 pub const GONE: &str = "You can't use this shared model any more. Choose another model.";
 
-fn needs_update(host: &str) -> String {
-    format!(
-        "Shared models don't work here yet, because the host \"{host}\" needs an update. Ask an \
-         administrator to update it, or choose something else."
-    )
+/// Names the machine, because people don't hear which host it is on.
+fn needs_update(machine: &str) -> String {
+    format!("{NAME} don't work on \"{machine}\" yet. An administrator has to update its host.")
 }
 
 /// Someone's AI connection to shared models.
@@ -38,8 +36,7 @@ pub struct Offered {
 #[derive(serde::Serialize)]
 pub struct Outdated {
     machine: Uuid,
-    host: String,
-    /// The same for people, with what to do.
+    /// For people, with what has to happen.
     why: String,
 }
 
@@ -66,7 +63,7 @@ impl Models {
             return Ok(None);
         };
         let all: Vec<(Uuid, String, bool)> = sqlx::query_as(
-            "SELECT m.id, h.name, agents_use_models IS TRUE
+            "SELECT m.id, m.name, agents_use_models IS TRUE
              FROM machines m JOIN hosts h ON h.id = host_id JOIN runners r ON r.machine_id = m.id
              WHERE r.user_id = $1 ORDER BY m.id",
         )
@@ -78,12 +75,12 @@ impl Models {
             machines: Vec::new(),
             outdated: Vec::new(),
         };
-        for (machine, host, works) in all {
+        for (machine, name, works) in all {
             if works {
                 offered.machines.push(machine);
             } else {
-                let why = needs_update(&host);
-                offered.outdated.push(Outdated { machine, host, why });
+                let why = needs_update(&name);
+                offered.outdated.push(Outdated { machine, why });
             }
         }
         Ok(Some(offered))
@@ -178,27 +175,28 @@ pub async fn given(
     Ok(Some(Given { id: *id, models }))
 }
 
-/// Why no session on this host can go on with this model, if it is a shared one.
+/// Why no session on this machine can go on with this model, if it is a shared one.
 pub async fn why_not(
     change: &mut PgConnection,
     connection: Uuid,
     model: &str,
-    host: Uuid,
+    machine: Uuid,
 ) -> sqlx::Result<Option<String>> {
     let found: Option<(String, bool, bool)> = sqlx::query_as(
-        "SELECT h.name, agents_use_models IS TRUE, EXISTS (SELECT 1 FROM agent_models a
+        "SELECT m.name, agents_use_models IS TRUE, EXISTS (SELECT 1 FROM agent_models a
              WHERE user_id = c.owner_id AND a.model = $2)
-         FROM ai_connections c, hosts h WHERE c.id = $1 AND provider = $3 AND h.id = $4",
+         FROM ai_connections c, machines m JOIN hosts h ON h.id = host_id
+         WHERE c.id = $1 AND provider = $3 AND m.id = $4",
     )
     .bind(connection)
     .bind(model)
     .bind(PROVIDER)
-    .bind(host)
+    .bind(machine)
     .fetch_optional(change)
     .await?;
     Ok(match found {
         Some((_, _, false)) => Some(GONE.into()),
-        Some((host, false, _)) => Some(needs_update(&host)),
+        Some((name, false, _)) => Some(needs_update(&name)),
         _ => None,
     })
 }

@@ -91,6 +91,16 @@ impl Laptop {
         timeout(Duration::from_secs(60), call).await.unwrap()
     }
 
+    /// Waits for a question, and keeps in touch meanwhile like OpenCode does. The server takes
+    /// the device for gone otherwise, if a sandbox needs long to start.
+    pub async fn asks(&self, place: &Place, session: &str, after: i64) -> Value {
+        let stays = async { while self.next(&[]).await["calls"] == json!([]) {} };
+        tokio::select! {
+            question = asks(place, session, after) => question,
+            () = stays => panic!("a call that nobody allowed"),
+        }
+    }
+
     /// Waits until the server takes this call back.
     async fn canceled(&self, call: &Value, within: Duration) {
         let canceled = async {
@@ -153,7 +163,7 @@ async fn agents_use_tools_that_their_person_shares() {
     let prompt = "shared_browser_open: {\"url\": \"https://example.com\"}\n\
                   shared_browser_shot: {}\nsay: Seen\n";
     let session = place.start(prompt).await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     assert_eq!(question["kind"], "shared", "{question}");
     let about = ["device", "server", "does", "input"].map(|field| question[field].clone());
     let input = json!({ "url": "https://example.com" });
@@ -227,7 +237,7 @@ async fn agents_use_tools_that_their_person_shares() {
     let helped = turn(&place, &session, after).await;
     assert!(of(&helped, "asks").is_empty(), "{helped:?}");
     let other = place.start("shared_browser_open: {}\nsay: Then not").await;
-    let question = asks(&place, &other, 0).await;
+    let question = laptop.asks(&place, &other, 0).await;
     done(laptop.answer(&other, &question, "once").await).await;
     let fourth = laptop.call().await;
     assert_eq!(
@@ -338,7 +348,7 @@ async fn a_refused_picture_of_a_shared_tool_has_no_file() {
     place.asked.3.lock().unwrap().push(refused);
 
     let session = place.start("shared_browser_shot: {}\nsay: Went on").await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     allow(&place, &session, &question).await;
     let call = laptop.call().await;
     done(laptop.give(&call, picture(&bad)).await).await;
@@ -366,11 +376,14 @@ async fn large_pictures_of_shared_tools_take_turns_too() {
     let after = last_number(&turn(&place, &prompted, 0).await);
 
     let mut sessions = Vec::new();
+    let mut questions = Vec::new();
     for _ in 0..2 {
         let session = place.start("shared_browser_shot: {}\nsay: Done").await;
-        let question = asks(&place, &session, 0).await;
-        allow(&place, &session, &question).await;
+        questions.push(laptop.asks(&place, &session, 0).await);
         sessions.push((session, 0));
+    }
+    for ((session, _), question) in sessions.iter().zip(&questions) {
+        allow(&place, session, question).await;
     }
     let mut calls: Vec<Value> = Vec::new();
     while calls.len() < 2 {
@@ -422,7 +435,7 @@ async fn shared_tools_stop_at_once() {
     laptop.share().await;
     let open = "shared_browser_open: {}\nsay: Never said";
     let begin = async |session: &str, after: i64| {
-        let question = asks(&place, session, after).await;
+        let question = laptop.asks(&place, session, after).await;
         allow(&place, session, &question).await;
         laptop.call().await
     };
@@ -435,7 +448,7 @@ async fn shared_tools_stop_at_once() {
     let stopped = turn(&place, &session, 0).await;
     place.prompt(&session, open).await;
     let after = last_number(&stopped);
-    let question = asks(&place, &session, after).await;
+    let question = laptop.asks(&place, &session, after).await;
     done(riley.post(&format!("{session}/stop"), json!({})).await).await;
     let settled = until(&place, &session, after, |all| {
         !of(all, "settled").is_empty()
@@ -490,7 +503,7 @@ async fn shared_tools_stop_at_once() {
     let laptop = Laptop::new(&place, riley, "Laptop").await;
     laptop.share().await;
     let session = place.start(open).await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     allow(&place, &session, &question).await;
     let call = laptop.call().await;
     let theirs = person(&place.home.alex, "riley").await;
@@ -505,7 +518,7 @@ async fn no_shared_call_happens_twice() {
     laptop.share().await;
     let prompt = "shared_browser_open: {}\nshared_browser_open: {}\nsay: Done";
     let session = place.start(prompt).await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     let answer = json!({ "answer": "session" });
     done(
         place
@@ -553,7 +566,7 @@ async fn no_shared_call_happens_twice() {
     place
         .prompt(&session, "shared_browser_open: {}\nsay: Done")
         .await;
-    let question = asks(&place, &session, last_number(&second)).await;
+    let question = laptop.asks(&place, &session, last_number(&second)).await;
     let refusal = json!({ "answer": "refuse", "reason": "Not that one." });
     let riley = &place.home.riley;
     done(riley.post(&path(&session, &question), refusal).await).await;
@@ -575,7 +588,7 @@ async fn a_restore_forgets_what_was_allowed_and_calls_no_device() {
     let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
     laptop.share().await;
     let session = place.start("shared_browser_open: {}\nsay: Never").await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     let (riley, answer) = (&place.home.riley, json!({ "answer": "session" }));
     done(riley.post(&path(&session, &question), answer).await).await;
     let call = laptop.call().await;
@@ -607,7 +620,7 @@ async fn a_restore_forgets_what_was_allowed_and_calls_no_device() {
     let before = latest_in(&place, &session).await;
     let prompt = "shared_browser_open: {}\nsay: Done";
     place.prompt(&session, prompt).await;
-    let question = asks(&place, &session, before).await;
+    let question = again.asks(&place, &session, before).await;
     done(again.answer(&session, &question, "once").await).await;
     let call = again.call().await;
     done(again.give(&call, text("Opened")).await).await;
@@ -627,7 +640,7 @@ async fn results_that_stand_still_are_in_nobodys_way() {
     let laptop = Laptop::new(&place, riley, "Laptop").await;
     laptop.share().await;
     let session = place.start(open).await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     allow(&place, &session, &question).await;
     let call = laptop.call().await;
 
@@ -734,7 +747,7 @@ async fn an_agent_that_has_to_stop_hears_nothing_of_its_calls() {
     let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
     let work = "shared_browser_open: {}\nsay: Never";
     let session = place.start(work).await;
-    let question = asks(&place, &session, 0).await;
+    let question = laptop.asks(&place, &session, 0).await;
     let answer = json!({ "answer": "session" });
     done(
         place

@@ -182,7 +182,8 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         EXISTS (SELECT 1 FROM session_entries e
             WHERE e.session_id = s.id AND source IS NOT NULL) AS begun,
         n.ai_connection_id AS next_connection_id, n.model AS next_model,
-        shown_model(s.model) AS model_name, shown_model(n.model) AS next_model_name,
+        shown_model(s.owner_id, s.model) AS model_name,
+        shown_model(s.owner_id, n.model) AS next_model_name,
         EXISTS (SELECT 1 FROM ai_connections c
             WHERE c.id = coalesce(n.ai_connection_id, s.ai_connection_id) AND c.provider = 'shared'
                 AND NOT EXISTS (SELECT 1 FROM agent_models g WHERE g.user_id = s.owner_id

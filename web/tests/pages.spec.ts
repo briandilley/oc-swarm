@@ -1324,7 +1324,7 @@ test("Riley's agent works with a shared model", async () => {
   const useModels = (may: boolean) => swarm.database(`UPDATE hosts SET agents_use_models = ${may}`)
   useModels(false)
   await riley.goto("/sessions/new")
-  await expect(riley.getByText(/the host "[^"]+" needs an update/)).toBeVisible()
+  await expect(riley.getByText('Shared local models don\'t work on "Linux containers" yet. An administrator has to update its host.')).toBeVisible()
   await riley.getByRole("combobox", { name: "AI connection" }).click()
   await expect(riley.getByRole("option", { name: "Shared local models" })).toHaveCount(0)
   await riley.keyboard.press("Escape")

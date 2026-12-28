@@ -1089,7 +1089,7 @@ export class Swarm {
     const outdated = everywhere.flatMap((connection) =>
       (connection.outdated ?? [])
         .filter((one) => one.machine === machine)
-        .map(({ host, why }) => ({ title: connection.name, value: { ...connection, why }, footer: `Host "${host}" needs an update` })),
+        .map(({ why }) => ({ title: connection.name, value: { ...connection, why }, footer: "Its host needs an update" })),
     )
     const here = everywhere.filter(
       ({ machines }) => !machines || (machine && machines.includes(machine)),
@@ -1120,7 +1120,7 @@ export class Swarm {
     })
     if (chosen === NEW_KEY) return this.copyKey()
     if (chosen?.why) {
-      await this.tell("This host needs an update", chosen.why)
+      await this.tell("The host needs an update", chosen.why)
       return this.chooseConnection(earlier, machine, { preferred, except })
     }
     if (!chosen?.signInAt) return chosen

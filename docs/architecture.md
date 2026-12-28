@@ -484,7 +484,7 @@ answers only while a session that works there has exactly that model. The daemon
 to the model of their own session. What agents ask counts as their owner's when people take turns. If a model is gone or doesn't answer, the
 turn ends with the reason. The next prompt goes on from there, and only the person changes the model.
 A daemon that just started takes such a prompt once it knows that connection. On a host that is too old,
-nobody can choose it, and the server names the host that needs an update.
+nobody can choose it. The server then names the machine, because people don't hear which host it is on.
 
 In OpenCode, `plugin/src/shared-models.ts` adds the provider `swarm-models` with the models that the
 person may use, for every folder that isn't a machine's. OpenCode only knows an address that doesn't exist, and

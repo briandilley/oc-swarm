@@ -2295,9 +2295,9 @@ test("someone without any machine set up learns what to do, also without a brows
   }
 })
 
-test("shared models say which host needs an update before anyone chooses one", async () => {
-  const why = 'Shared models don\'t work here yet, because the host "Tower" needs an update.'
-  const outdated = [{ machine: "m", host: "Tower", why }]
+test("shared models say where they need an update before anyone chooses one", async () => {
+  const why = 'Shared local models don\'t work on "Somewhere" yet. An administrator has to update its host.'
+  const outdated = [{ machine: "m", why }]
   const answers: Record<string, unknown> = {
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
     "/ai-connections?withSignIns=true": [{ id: "s", name: "Shared local models", machines: [], outdated }],
@@ -2316,10 +2316,10 @@ test("shared models say which host needs an update before anyone chooses one", a
     await terminal.command("/swarm-new")
     await terminal.shows("Somewhere")
     await terminal.enter()
-    await terminal.shows(/Shared local models.*Host "Tower" needs an update/)
+    await terminal.shows(/Shared local models.*Its host needs an update/)
     await terminal.capture("shared-models-old-host")
     await terminal.enter()
-    await terminal.shows("This host needs an update")
+    await terminal.shows(/Shared local models don't work on "Somewhere"/)
     await terminal.enter()
     await terminal.shows("Which AI connection should it use?")
     assert.ok(!asked.some((path) => path.endsWith("/models")))

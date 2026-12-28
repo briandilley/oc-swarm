@@ -604,7 +604,7 @@ If others use the model too, the agent waits for its turn. Its subagents use the
 
 If the model can't be reached, or nobody shares it with you any more, the session says so and keeps its
 work. Send a prompt to try again, or choose another model. The agent never does that for you. If a
-machine's host is too old for shared models, the page and OpenCode name the host that needs an update.
+machine's host is too old for shared models, the page and OpenCode say that an administrator has to update it.
 
 You can use your own Claude plan, such as Pro or Max, instead of an API key, on every machine
 that you may use. Nobody has to allow that. Open **AI connections**, then **Sign in to Claude**.

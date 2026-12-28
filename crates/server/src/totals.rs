@@ -138,7 +138,7 @@ async fn read(pool: &PgPool, person: Option<Uuid>, days: i32) -> sqlx::Result<Ve
                      ELSE coalesce(provider, 'unknown') END AS service,
                  -- Not of a service that is unknown, because it may have been such an address.
                  CASE WHEN provider <> 'compatible' AND model ~ '^[!-~]{1,100}$'
-                     THEN shown_model(model) END AS model
+                     THEN shown_model(user_id, model) END AS model
              FROM usage
              WHERE day BETWEEN (now() AT TIME ZONE 'Etc/GMT+12')::date - $2
                      AND (now() AT TIME ZONE 'Etc/GMT+12')::date - 1
