@@ -8,7 +8,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use futures_util::future::join_all;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
@@ -22,6 +22,10 @@ use crate::{
 /// Also how long nothing falls asleep after a host connects. Until then, the server hears what
 /// happened there in the meantime.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
+
+/// How long someone waits for a sandbox that wakes up. Proxies often give up after a minute.
+const LONGEST_WAKE: Duration = Duration::from_secs(45);
+const CHECK_EVERY: Duration = Duration::from_millis(300);
 
 /// What can go to sleep, as `b`. Not one with a prompt that its agent never got, because that
 /// would wait for the next one.
@@ -78,6 +82,46 @@ impl Sandboxes {
         .execute(&self.pool)
         .await?;
         self.host_of_running(by, id).await
+    }
+
+    /// Like [`Self::enter`], but first wakes the sandbox up if it sleeps, and waits until it runs.
+    /// Only for what someone asks for themselves, or a forgotten page would wake it again and again.
+    pub async fn wake(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Result<Uuid, Denied>> {
+        let mut changes = self.hosts.changes();
+        let late = Instant::now() + LONGEST_WAKE;
+        loop {
+            changes.borrow_and_update();
+            let entered = self.enter(by, id).await?;
+            if entered.is_ok() {
+                return Ok(entered);
+            }
+            // One that can't start says why on its page.
+            let runs: Option<bool> = sqlx::query_scalar(
+                "SELECT wanted = 'running' FROM sandboxes WHERE id = $1 AND owner_id = $2
+                     AND asleep_since IS NOT NULL AND reported IS DISTINCT FROM 'failed'",
+            )
+            .bind(id)
+            .bind(by.user_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            match runs {
+                // It runs by now, or it was stopped and has to be started.
+                None => return self.enter(by, id).await,
+                Some(true) => {}
+                Some(false) => {
+                    if let Err(denied) = self.set_running(by, id, true).await? {
+                        return Ok(Err(denied));
+                    }
+                }
+            }
+            if Instant::now() > late {
+                return Ok(Denied::unavailable(
+                    "Your sandbox is still waking up. Try again in a moment.",
+                ));
+            }
+            // What its host says isn't announced.
+            let _ = timeout(CHECK_EVERY, changes.changed()).await;
+        }
     }
 
     /// Keeps one of the person's own sandboxes from falling asleep for so many hours, or ends

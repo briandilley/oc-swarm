@@ -779,6 +779,17 @@ impl Sessions {
         let (Some(machine), Some(sandbox)) = (row.machine_id, row.sandbox_id) else {
             return Ok(Err(Denied::Missing));
         };
+        let row = if row.asleep {
+            if let Err(denied) = self.sandboxes.wake(by, sandbox).await? {
+                return Ok(Err(denied));
+            }
+            match self.find_open(by, id).await? {
+                Ok(row) => row,
+                Err(denied) => return Ok(Err(denied)),
+            }
+        } else {
+            row
+        };
         let mut change = self.pool.begin().await?;
         let Some(host) = lock_host_of_machine(&mut change, machine).await? else {
             return Ok(Err(Denied::Missing));

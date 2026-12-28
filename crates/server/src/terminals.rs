@@ -107,7 +107,7 @@ impl Terminals {
         folder: String,
         size: TerminalSize,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
-        if let Err(denied) = self.sandboxes.enter(by, sandbox).await? {
+        if let Err(denied) = self.sandboxes.wake(by, sandbox).await? {
             return Ok(Err(denied));
         }
         let id = Uuid::new_v4();
@@ -130,7 +130,7 @@ impl Terminals {
         tool: Tool,
         size: TerminalSize,
     ) -> sqlx::Result<Result<(), Denied>> {
-        match self.sandboxes.host_of_running(by, sandbox).await? {
+        match self.sandboxes.wake(by, sandbox).await? {
             Ok(host) => {
                 if let Some(reason) = self.sandboxes.hosts.refuses_sign_ins(host) {
                     return Ok(Err(Denied::Unavailable(reason)));

@@ -63,7 +63,7 @@ impl Sandboxes {
         id: Uuid,
         command: &str,
     ) -> sqlx::Result<Result<Command, Denied>> {
-        let host = match self.enter(by, id).await? {
+        let host = match self.wake(by, id).await? {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -95,6 +95,12 @@ impl Sandboxes {
         let Some(machine) = machine else {
             return Ok(Denied::unavailable("You can't use this machine any more."));
         };
+        if sandbox.is_asleep() {
+            return Ok(Denied::unavailable(
+                "This sandbox went to sleep, because nobody used it for a while. That ended what \
+                 ran in it.",
+            ));
+        }
         if !sandbox.is_running() {
             return Ok(Denied::unavailable("This sandbox isn't running."));
         }

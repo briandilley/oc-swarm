@@ -90,6 +90,10 @@ impl Sandbox {
         matches!(self.state, State::Running)
     }
 
+    pub fn is_asleep(&self) -> bool {
+        matches!(self.state, State::FallingAsleep | State::Asleep)
+    }
+
     /// Why nothing in it can be used any more, if so.
     pub fn why_gone(&self) -> Option<&'static str> {
         let deleted = matches!(self.state, State::Deleting);

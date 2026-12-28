@@ -498,3 +498,79 @@ async fn nothing_falls_asleep_right_after_an_outage() {
     assert_eq!(place.home.database.text(behind).await, "0");
     place.home.wait_until(&sandbox, "asleep").await;
 }
+
+#[tokio::test]
+async fn whatever_people_do_wakes_their_sandbox() {
+    let place = Place::sleepy().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    turn(&place, &session, 0).await;
+    let (terminal, page) = Page::new(riley, &sandbox).await;
+    drop(page);
+    support::terminals::end(riley, &terminal, false).await;
+    let files = format!("{sandbox}/files?path=");
+    let terminals = format!("{sandbox}/terminals");
+
+    // What pages ask for by themselves doesn't, and neither does anyone else.
+    place.falls_asleep(&sandbox).await;
+    let refusal = refused(riley.get(&terminals).await, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("went to sleep"), "{refusal}");
+    let show = support::terminals::show("page");
+    let shown = riley.post(&format!("{terminal}/show"), show).await;
+    let refusal = refused(shown, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("went to sleep"), "{refusal}");
+    refused(alex.get(&files).await, StatusCode::NOT_FOUND).await;
+    place.stays(&sandbox, "asleep").await;
+
+    let command = Running::start(riley, &sandbox, "echo awake").await;
+    let (output, _, code) = command.ended().await;
+    assert_eq!((output.trim(), code), ("awake", 0));
+    assert_eq!(riley.json(&sandbox).await["state"], "running");
+
+    place.falls_asleep(&sandbox).await;
+    let (list, again, terminal) = tokio::join!(
+        riley.get(&files),
+        riley.get(&files),
+        start(riley, &sandbox, "")
+    );
+    assert_eq!(
+        (list.status(), again.status()),
+        (StatusCode::OK, StatusCode::OK)
+    );
+    support::terminals::end(riley, &terminal, false).await;
+
+    place.falls_asleep(&sandbox).await;
+    let changes = riley.post(&format!("{session}/changes"), Value::Null).await;
+    assert_eq!(changes.status(), StatusCode::OK);
+
+    // Someone comes back just when it falls asleep.
+    let comes_back = async {
+        sleep(Duration::from_secs(1)).await;
+        place.an_hour_passes().await;
+        sleep(Duration::from_secs(2)).await;
+        start(riley, &sandbox, "").await
+    };
+    let ((), terminal) = tokio::join!(place.hold_host(), comes_back);
+    let listed = riley.json(&terminals).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    support::terminals::end(riley, &terminal, false).await;
+
+    // Whoever stopped it has to start it.
+    place.run_it(&sandbox, false).await;
+    place.home.wait_until(&sandbox, "stopped").await;
+    let refusal = refused(riley.get(&files).await, StatusCode::CONFLICT).await;
+    assert_eq!(refusal, "This sandbox isn't running.");
+    place.stays(&sandbox, "stopped").await;
+
+    // Nobody waits in line for this, because they are there to try again.
+    place.run_it(&sandbox, true).await;
+    place.home.wait_until(&sandbox, "running").await;
+    place.falls_asleep(&sandbox).await;
+    let shares = json!({ "shares": support::home::shares(3, 1) });
+    done(alex.patch(&place.home.settings, shares).await).await;
+    place.home.create("Own").await;
+    let refusal = refused(riley.get(&files).await, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("as many sandboxes"), "{refusal}");
+    assert_eq!(riley.json(&sandbox).await["state"], "asleep");
+}

@@ -312,7 +312,7 @@ impl Files {
     }
 
     async fn ask(&self, by: &SignedIn, sandbox: Uuid, body: Request) -> Result<Asked> {
-        let host = match self.sandboxes.enter(by, sandbox).await? {
+        let host = match self.sandboxes.wake(by, sandbox).await? {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };

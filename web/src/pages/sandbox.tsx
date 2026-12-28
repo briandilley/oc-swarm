@@ -25,7 +25,7 @@ import { GH_NEEDS, mayReach, NETWORKS } from "../network"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { Ports } from "./ports"
-import { askToDelete, ResetButton, RunButton, SandboxState } from "./sandboxes"
+import { askToDelete, ResetButton, RunButton, SandboxState, sleeps } from "./sandboxes"
 import { terminalsPath } from "./terminals"
 
 export function SandboxPage() {
@@ -45,6 +45,8 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   const remove = useChange(() => request("DELETE", path), { done: away })
   const { usage } = sandbox
   const running = sandbox.state === "running" && machine?.state !== "offline"
+  // Commands and terminals wake it up.
+  const wakes = sleeps(sandbox) && machine?.state !== "offline"
   return (
     <Page
       title={sandbox.name}
@@ -58,7 +60,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
             <Button size="xs" variant="default" component={Link} to={filesPage(sandbox.id)}>
               Files
             </Button>
-            {running && (
+            {(running || wakes) && (
               <Button size="xs" variant="default" component={Link} to={terminalsPath(sandbox.id)}>
                 Open a terminal
               </Button>
@@ -91,7 +93,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
           ["Created", <When at={sandbox.createdAt} />],
         ]}
       />
-      <Terminal sandbox={sandbox} running={running} />
+      <Terminal sandbox={sandbox} running={running || wakes} />
       {running && <Ports sandbox={sandbox} />}
       <Refused sandbox={sandbox} />
       {running && usage && (

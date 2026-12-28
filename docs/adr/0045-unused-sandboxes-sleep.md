@@ -1,8 +1,8 @@
 # Unused personal sandboxes sleep
 
 People may run only as many sandboxes as their share says, and most of the time nobody uses them. So
-a personal sandbox that nobody used for a while goes to sleep: the server stops it, its files
-stay, and its place is free. The next prompt wakes it up.
+a personal sandbox that nobody used for a while goes to sleep: the server stops it, its files stay,
+and its place is free. The next prompt wakes it up, and so does whatever else its owner does there.
 
 ## The server decides
 
@@ -43,6 +43,16 @@ and older ones work too. Only the server remembers that it sleeps, until it runs
 - Waking up needs a place, like any start. On a full host, a prompt waits as
   [ADR 0036](0036-give-each-person-a-share-of-a-machine.md) says. Nobody is put to sleep sooner because
   others wait.
+
+## People wake it too
+
+Looking at files, running a command, comparing changes and starting a terminal wake a sleeping
+sandbox and wait until it runs. Otherwise the page about its files would be a dead end. Only what
+someone asks for does that: the list of terminals and a terminal page that connects again don't, and
+the page about files asks for nothing by itself. On a full host, these say why it can't start
+instead of waiting in line, because someone is there to try again.
+
+A sandbox that its owner stopped stays stopped until they start it or send a prompt.
 
 ## Something can happen right then
 

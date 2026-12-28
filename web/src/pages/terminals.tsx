@@ -24,6 +24,7 @@ import { useParams, useSearchParams } from "react-router"
 import { request, type Sandbox, useApi, useChange } from "../api"
 import { confirm, Loaded, Page } from "../parts"
 import type { TerminalScreen } from "../screen"
+import { sleeps } from "./sandboxes"
 import { asKeys, Connection, type State, withoutControls } from "../terminal"
 
 type Terminal = { id: string; number: number; folder: string; idleSeconds: number; login: string | null }
@@ -59,9 +60,12 @@ function Terminals({ sandbox }: { sandbox: Sandbox }) {
   )
   // Opens the one that was used last, or a first one. Only once, so that closing all is possible.
   const opened = useRef(chosen !== null)
+  // None is left in one that sleeps, and a new one wakes it up.
+  const [asleep] = useState(sleeps(sandbox))
   useEffect(() => {
-    if (!all.data || opened.current) return
+    if (opened.current || (!all.data && !asleep)) return
     opened.current = true
+    if (!all.data) return start.mutate()
     const fitting = all.data.filter((one) => !one.login && (!folder || one.folder.endsWith(`/${folder}`)))
     const last = fitting.sort((a, b) => a.idleSeconds - b.idleSeconds)[0]
     if (last) choose(last.id)
@@ -99,7 +103,13 @@ function Terminals({ sandbox }: { sandbox: Sandbox }) {
       action={add}
       about="The server passes this terminal on, so whoever runs it could read along. So could programs in this sandbox, including agents. Nothing is recorded."
     >
-      {all.error && !chosen && <Alert color="yellow">{all.error.message}</Alert>}
+      {start.isPending && sleeps(sandbox) && (
+        <Group gap="xs" role="status">
+          <Loader size="xs" />
+          <Text size="sm">Your sandbox is waking up. That takes a moment.</Text>
+        </Group>
+      )}
+      {all.error && !chosen && !start.isPending && <Alert color="yellow">{all.error.message}</Alert>}
       <Tabs value={chosen} onChange={choose}>
         <Tabs.List aria-label="Terminals">
           {all.data?.map(({ id, number, folder, login }) => (

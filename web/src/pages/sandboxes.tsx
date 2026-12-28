@@ -45,6 +45,9 @@ export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: 
   )
 }
 
+/** Whether it sleeps, or will run soon because someone needs it. Using it wakes it up. */
+export const sleeps = ({ state }: Sandbox) => state === "falling-asleep" || state === "asleep" || state === "waking"
+
 /** CPU and memory are shares of what the sandbox may use. */
 function UsageCells({ sandbox }: { sandbox: Sandbox }) {
   const { usage, state } = sandbox
@@ -497,6 +500,7 @@ async function signOutOf(plans: ClaudePlan[]) {
 function whyUnknown(sandbox: Sandbox, machine: Machine | undefined) {
   if (machine?.state === "offline") return "This machine is offline, so nobody can tell at the moment what isn't saved."
   if (sandbox.state === "running") return "Git couldn't tell for every session. The sandbox may not have it."
+  if (canStart(sandbox, machine) && sleeps(sandbox)) return "This sandbox is asleep. Wake it up first to see what isn't saved."
   if (canStart(sandbox, machine)) return "This sandbox isn't running. Start it first to see what isn't saved."
   return "This sandbox isn't running and can't be started now, so nobody can tell what isn't saved."
 }

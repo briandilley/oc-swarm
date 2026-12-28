@@ -42,7 +42,7 @@ import {
 } from "../files"
 import { Loaded, NotDownloaded, Page, size, When } from "../parts"
 import { DownloadFolder } from "./files-download"
-import { RunButton } from "./sandboxes"
+import { RunButton, sleeps } from "./sandboxes"
 
 const LINES_AT_ONCE = 1_000
 /** The browser takes long to break longer ones into lines. */
@@ -67,7 +67,8 @@ function Files({ sandbox }: { sandbox: Sandbox }) {
   const path = wanted.startsWith("/") ? wanted : `${WORKSPACE}/${wanted}`
   const session = asked.get("session")
   const place = { sandbox, path, session, sessions }
-  const running = sandbox.state === "running" && machine.data?.state !== "offline"
+  // Looking at something wakes it up. A page that nobody touches doesn't, because it asks for nothing.
+  const usable = (sandbox.state === "running" || sleeps(sandbox)) && machine.data?.state !== "offline"
   return (
     <Page
       title="Files"
@@ -83,8 +84,15 @@ function Files({ sandbox }: { sandbox: Sandbox }) {
             ]
       }
     >
-      {machine.isPending ? null : running ? (
+      {machine.isPending ? null : usable ? (
         <>
+          {sleeps(sandbox) && (
+            <Text size="sm" c="dimmed" role="status">
+              {sandbox.state === "waking"
+                ? "This sandbox is waking up. That takes a moment."
+                : "This sandbox is asleep. It wakes up once you open something here."}
+            </Text>
+          )}
           <Path place={place} />
           <Uploads place={place} uploads={uploads} />
           <Shown key={path} place={place} upload={(files) => uploads.add(files, path)} />
@@ -102,22 +110,17 @@ function NotRunning({ sandbox, machine }: { sandbox: Sandbox; machine: Machine |
   if (machine.state === "offline")
     return <Text>This machine is offline. You can see the files again once it is back.</Text>
   if (state === "deleting") return <Text>This sandbox is being deleted, with all its files.</Text>
-  if (state === "starting" || state === "stopping" || state === "waking" || state === "falling-asleep")
+  if (state === "starting" || state === "stopping")
     return (
       <Group gap="xs">
         <Loader size="xs" />
-        <Text>This sandbox is {state === "waking" ? "waking up" : state === "falling-asleep" ? "falling asleep" : state}.</Text>
+        <Text>This sandbox is {state}.</Text>
       </Group>
     )
   return (
     <Stack align="flex-start">
       <Text>
-        {state === "failed"
-          ? "This sandbox has failed. Start it"
-          : state === "asleep"
-            ? "This sandbox is asleep. Wake it up"
-            : "This sandbox is stopped. Start it"}{" "}
-        to see its files.
+        {state === "failed" ? "This sandbox has failed." : "This sandbox is stopped."} Start it to see its files.
       </Text>
       {(sandbox.problem || sandbox.stoppedBecause) && <Text c="dimmed">{sandbox.problem || sandbox.stoppedBecause}</Text>}
       <RunButton sandbox={sandbox} machine={machine} />
@@ -188,6 +191,7 @@ function Shown({ place, upload }: { place: Place; upload: (files: File[]) => voi
     placeholderData: keepPreviousData,
     // Someone may be reading.
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
   const pages = listing.data?.pages ?? []
   const [first] = pages
@@ -359,6 +363,7 @@ function FileView(props: {
     queryFn: () => request<View>("GET", filesApi(sandbox.id, "/view", { path })),
     enabled: isFile,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
   const download = useDownload(filesApi(sandbox.id, "/download", { path }))
   const refresh = () => {

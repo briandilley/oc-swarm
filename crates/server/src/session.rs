@@ -137,7 +137,7 @@ pub struct Row {
     agent_problem: Option<String>,
     pub sandbox_wanted: Option<String>,
     pub sandbox_reported: Option<String>,
-    asleep: bool,
+    pub asleep: bool,
     sandbox_problem: Option<String>,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
