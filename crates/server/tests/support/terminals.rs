@@ -141,6 +141,15 @@ impl Page {
         self.until(by, "$ ").await.replace("\r\n", "\n")
     }
 
+    /// Shows what still comes after that, such as the end of a prompt. A page that leaves something
+    /// out for a while counts as gone.
+    pub async fn rest(&mut self, by: &Browser) {
+        while let Ok(next) = timeout(Duration::from_millis(500), self.next()).await {
+            assert!(next.is_some(), "the answer was cut off");
+        }
+        self.send(by, self.at, "").await;
+    }
+
     /// What comes after all output, or nothing if the answer was cut off.
     pub async fn end(&mut self) -> Option<Value> {
         loop {

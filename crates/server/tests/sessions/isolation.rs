@@ -286,6 +286,7 @@ impl Work {
         done(by.put(&format!("{git}{sandbox}")).await).await;
         let (terminal, mut page) = Page::new(by, &sandbox).await;
         page.run(by, &format!("echo {word}")).await;
+        page.rest(by).await;
         ids.insert("terminal", id(&terminal).into());
         ids.insert("view", id(&page.input).into());
         let folder = json!({ "path": "folder", "hidden": true });
@@ -424,6 +425,7 @@ impl Work {
     async fn opens_terminal(&mut self) {
         let terminal = format!("{}/terminals/{}", self.sandbox, self.ids["terminal"]);
         self.terminal = Page::open(&self.browser, &terminal, terminals::show("page")).await;
+        self.terminal.rest(&self.browser).await;
         self.ids.insert("view", id(&self.terminal.input).into());
     }
 
@@ -554,14 +556,8 @@ async fn try_all(
             });
             let expected = tried(by, route, body, &nobodys).await;
             let (status, headers, text) = tried(by, route, body, &theirs).await;
-            // Whatever this did, both people's pages go on.
-            for one in [other, by] {
-                if alive.contains(one.word) && !one.shows_terminal().await {
-                    alive = alive.replace(one.word, "");
-                    let who = one.word;
-                    wrong.push(format!("{route} with {foreign:?} ended a page of {who}"));
-                }
-            }
+            let what = format!("{route} with {foreign:?}");
+            wrong.extend(ended_pages([other, by], &mut alive, &what).await);
             let sent = format!(
                 "{} {}",
                 fill(route, |n| theirs[n].clone()),
@@ -586,6 +582,21 @@ async fn try_all(
         }
     }
     wrong
+}
+
+/// Whatever this did, the terminals on both people's pages go on. Asking also says that
+/// they showed everything, or they would end after a while.
+async fn ended_pages(of: [&Work; 2], alive: &mut String, what: &str) -> Vec<String> {
+    let mut ended = Vec::new();
+    for one in of {
+        if alive.contains(one.word) && !one.shows_terminal().await {
+            *alive = alive.replace(one.word, "");
+            ended.push(format!("{what} ended a page of {}", one.word));
+            // What comes next needs that page, so it may not get to the list of all of them.
+            eprintln!("{}", ended.last().unwrap());
+        }
+    }
+    ended
 }
 
 /// The same while a call waits for its result, which only the laptop of `other` can give.
@@ -624,6 +635,7 @@ async fn kept(place: &Place, of: &Work) -> Vec<String> {
 async fn still_works(work: &mut Work) {
     let (by, word) = (&work.browser, work.word);
     let said = work.terminal.run(by, "echo still; cat words").await;
+    work.terminal.rest(by).await;
     assert!(said.contains("still") && said.contains(word), "{said}");
     let look = "ls; ls folder; cat folder/*; pgrep -f 'while slee[p]'";
     let (said, errors, code) = Running::start(by, &work.sandbox, look).await.ended().await;
@@ -662,11 +674,13 @@ async fn still_works(work: &mut Work) {
 /// mustn't notice, and changes nothing of theirs.
 async fn choose_the_same(by: &Work, other: &Work) -> Vec<String> {
     let mut wrong = Vec::new();
-    let mut compare = |what: &str, got: (StatusCode, HeaderMap, String), expected| {
+    let mut alive = format!("{} {}", by.word, other.word);
+    let mut compare = async |what: &str, got: (StatusCode, HeaderMap, String), expected| {
         eprintln!("{what}: {}", got.0);
         if got != expected || !got.0.is_success() {
             wrong.push(format!("{what}: {got:?}, but {expected:?} for no one's"));
         }
+        wrong.extend(ended_pages([other, by], &mut alive, what).await);
     };
     let mut keys = 0;
     for (chosen, route, body) in CHOSEN {
@@ -682,7 +696,7 @@ async fn choose_the_same(by: &Work, other: &Work) -> Vec<String> {
             answers.push(told(by.ask(route, &body, &ids).await).await);
         }
         let expected = answers.pop().unwrap();
-        compare(route, answers.pop().unwrap(), expected);
+        compare(route, answers.pop().unwrap(), expected).await;
     }
     let prompt = async |id: String| {
         let body = json!({ "text": "say: Mine", "id": id }).to_string();
@@ -693,7 +707,7 @@ async fn choose_the_same(by: &Work, other: &Work) -> Vec<String> {
         .await
     };
     let theirs = prompt(other.ids["prompt"].clone()).await;
-    compare("a prompt", theirs, prompt(Uuid::new_v4().to_string()).await);
+    compare("a prompt", theirs, prompt(Uuid::new_v4().to_string()).await).await;
     // Refused, so it would say something else than the one before.
     let route = "GET /api/sandboxes/{sandbox}/files/download?path=nowhere&attempt=";
     let route = format!("{route}{}", other.ids["attempt"]);
