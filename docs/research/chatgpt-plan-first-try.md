@@ -1,10 +1,14 @@
 # First try with a real ChatGPT plan
 
 All tests use a stand-in for OpenAI, written from
-[its documentation](https://developers.openai.com/siwc/token-sharing-open-source). Nobody has
-signed in with a real account yet. Whoever does it first should go through this list and
-write down what happened. Read OpenAI's rules first, which `/swarm-chatgpt` shows, and
+[its documentation](https://developers.openai.com/siwc/token-sharing-open-source). Read OpenAI's
+rules first, which `/swarm-chatgpt` shows, and
 [ADR 0033](../adr/0033-chatgpt-plans-are-each-persons-own-decision.md).
+
+On 2026-12-27, somebody used a real plan for the first time, with OpenCode 2.6.7 on macOS and the
+server at `7eb9e7b`. Signing in worked, the account's models appeared, and an agent answered several
+times and used tools, there those of a shared browser. The other lines haven't been tried with a
+real plan. Whoever tries one should write down what happened.
 
 Never copy a link, an address from the browser or a login into an issue. The agent daemon's
 messages have none of them.
