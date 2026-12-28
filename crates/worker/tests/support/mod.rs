@@ -1,13 +1,13 @@
 //! What the tests of backends and of the helper have in common.
 #![allow(dead_code, reason = "each test program uses only a part")]
 
+pub mod left;
 pub mod tools;
 
 use std::{
     collections::HashMap,
     fs::{self, File},
     path::PathBuf,
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -89,19 +89,7 @@ impl TestDocker {
 
 impl Drop for TestDocker {
     fn drop(&mut self) {
-        let list = format!("docker ps -aq --filter label=swarm.host={}", self.host);
-        std::process::Command::new("sh")
-            .args([
-                "-c",
-                &format!(
-                    "{list} | xargs docker rm -f; docker network rm swarm-{}",
-                    self.host
-                ),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
+        left::remove_all(&self.host);
     }
 }
 

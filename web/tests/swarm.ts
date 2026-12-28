@@ -7,6 +7,7 @@ import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 
 const programs = new URL("../../target/debug/", import.meta.url).pathname
 /** Has the images of virtual machines, which all tests share. Sandboxes have links to
@@ -394,17 +395,44 @@ export class Swarm {
     this.gitHub?.close()
     for (const child of this.running) child.kill()
     // A failed test may leave sandboxes behind.
-    const list = ["ps", "-aq", "--filter", `label=swarm.host=${this.host}`]
-    const left = this.host ? execFileSync("docker", list, { encoding: "utf8" }).split("\n").filter(Boolean) : []
-    try {
-      if (left.length) execFileSync("docker", ["rm", "-f", ...left])
-    } catch (error) {
-      // The host was just removing one, and Docker still removes the others.
-      if (!String(error).includes("is already in progress")) throw error
-    }
-    if (this.host) spawnSync("docker", ["network", "rm", `swarm-${this.host}`])
+    await this.removeAll()
     await rm(this.folder, { recursive: true, force: true })
   }
+
+  /** Ends once nothing of this host is left, no matter who removed it. Its worker may still be
+   * removing the same containers. */
+  private async removeAll() {
+    // Without a name, the filter could fit more than what this test made.
+    if (!this.host) return
+    const network = `swarm-${this.host}`
+    const end = Date.now() + 60_000
+    for (;;) {
+      const containers = ["ps", "-a", "--filter", `label=swarm.host=${this.host}`, "--format", "{{.ID}} {{.Names}} ({{.Status}})"]
+      let left = docker(containers)
+      if (left.length) {
+        const ids = left.map((one) => one.slice(0, one.indexOf(" ")))
+        docker(["rm", "-f", ...ids], ["is already in progress", "No such container"])
+      } else {
+        // Most tests never make one.
+        docker(["network", "rm", network], ["not found", "has active endpoints"])
+        left = docker(["network", "ls", "--filter", `name=^${network}$`, "--format", "network {{.Name}}"])
+        if (!left.length) return
+      }
+      if (Date.now() > end) throw new Error(`still there after a minute: ${left.join(", ")}`)
+      await sleep(100)
+    }
+  }
+}
+
+/** The lines that Docker prints. Fails with any problem that isn't one of the `normal` ones. */
+function docker(args: string[], normal: string[] = []) {
+  const { error, status, stdout, stderr } = spawnSync("docker", args, { encoding: "utf8" })
+  if (error) throw error
+  // Some versions add a line that only repeats that something went wrong.
+  const problems = stderr.split("\n").filter((line) => /error/i.test(line))
+  const known = problems.length > 0 && problems.every((line) => normal.some((one) => line.includes(one)))
+  if (status !== 0 && !known) throw new Error(`docker ${args.join(" ")}: ${stderr}`)
+  return stdout.split("\n").filter(Boolean)
 }
 
 /** The name of an image for virtual machines with the same files as one for containers. */

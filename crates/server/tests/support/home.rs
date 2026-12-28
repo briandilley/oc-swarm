@@ -14,6 +14,7 @@ use super::{
     backend::{on_qemu, sandboxes, virtual_machines, watchers},
     browser::{Browser, PASSWORD, add_machine, done, invite, set_access, set_up_with},
     commands::Running,
+    left,
     worker::{TestHost, running_host},
 };
 
@@ -417,17 +418,9 @@ impl Drop for Home {
                 resume(&watcher);
             }
         }
-        let host = id(&self.host);
-        let list = format!("docker ps -aq --filter label=swarm.host={host}");
-        std::process::Command::new("sh")
-            .args([
-                "-c",
-                &format!("sleep 0.2; {list} | xargs docker rm -f; docker network rm swarm-{host}"),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
+        // Docker may still be making one that the worker asked for.
+        std::thread::sleep(Duration::from_millis(200));
+        left::remove_all(id(&self.host));
     }
 }
 
