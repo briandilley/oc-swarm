@@ -20,7 +20,19 @@ use super::{
 
 /// How many sandboxes each person may have on a machine, and run at once.
 pub fn shares(sandboxes: u32, running: u32) -> Value {
-    json!({ "personSandboxes": sandboxes, "personRunning": running })
+    json!({
+        "maxSandboxes": null, "personSandboxes": sandboxes, "personRunning": running,
+        "sandboxAgents": null
+    })
+}
+
+/// These limits and no others. Without the rest, those would stay as they are.
+pub fn only(limits: Value) -> Value {
+    let names = ["maxRunning", "maxCpuMillis", "maxMemoryMb", "maxStorageMb"];
+    names
+        .into_iter()
+        .map(|name| (name.to_owned(), limits[name].clone()))
+        .collect()
 }
 
 /// Alex's host with a machine that Riley may use.

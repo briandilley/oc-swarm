@@ -331,8 +331,7 @@ fn list(wanted: Wanted, network: NetworkKind, all: &[(&Spec, Option<Agent>)]) ->
         cpu_millis: spec.cpu_millis,
         memory_mb: spec.memory_mb,
         agent: agent.clone(),
-        author: None,
-        has_run: false,
+        ..Default::default()
     };
     Sandboxes {
         sandboxes: all.iter().map(describe).collect(),

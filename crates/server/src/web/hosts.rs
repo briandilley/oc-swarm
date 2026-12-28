@@ -18,7 +18,7 @@ use super::{
 use crate::{
     access::{Access, Grant, Holder, PersonOn},
     hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
-    limits::{AgentSize, Limits, NEGATIVE, OwnShare, Share, Shares, TakenView},
+    limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
 };
@@ -158,15 +158,15 @@ async fn add(
     }
 }
 
-/// Changes only what is present.
+/// Changes only what is present, also inside of `limits` and `agents`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HostChange {
     name: Option<String>,
     draining: Option<bool>,
     outage_limit_seconds: Option<i32>,
-    limits: Option<Limits>,
-    agents: Option<AgentSize>,
+    limits: Option<LimitsChange>,
+    agents: Option<AgentSizeChange>,
 }
 
 async fn change(
@@ -184,7 +184,7 @@ async fn change(
     if change.limits.is_some_and(|limits| !limits.is_valid()) {
         return Err(Problem::mistake(NEGATIVE));
     }
-    if let Some(problem) = change.agents.as_ref().and_then(AgentSize::problem) {
+    if let Some(problem) = change.agents.as_ref().and_then(AgentSizeChange::problem) {
         return Err(Problem::mistake(problem));
     }
     if let Some(text) = change.name {
@@ -328,15 +328,16 @@ async fn show_machine(
     }))
 }
 
-/// Changes only what is present. The name and system go together.
+/// Changes only what is present, also inside of `limits` and `shares`. The name and system go
+/// together.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MachineChange {
     description: Option<NewMachine>,
     sandboxes: Option<SandboxSettings>,
     network: Option<NetworkChange>,
-    limits: Option<Limits>,
-    shares: Option<Shares>,
+    limits: Option<LimitsChange>,
+    shares: Option<SharesChange>,
     draining: Option<bool>,
 }
 
@@ -359,7 +360,7 @@ async fn change_machine(
     if change.limits.is_some_and(|limits| !limits.is_valid()) {
         return Err(Problem::mistake(NEGATIVE));
     }
-    if let Some(problem) = change.shares.as_ref().and_then(Shares::problem) {
+    if let Some(problem) = change.shares.as_ref().and_then(SharesChange::problem) {
         return Err(Problem::mistake(problem));
     }
     if let Some((name, system)) = description {

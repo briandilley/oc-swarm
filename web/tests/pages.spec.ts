@@ -1289,12 +1289,17 @@ test("Riley sets up a machine, works there and resets it", async () => {
     const headers = { "sec-fetch-site": "same-origin" }
     expect((await alex.request.patch(settings, { data: { shares }, headers })).ok()).toBe(true)
   }
-  await share({ ...swarm.shares, personRunning: 3 })
-  // The form sends all numbers, so it has to know that one.
-  await alex.reload()
-  await expect(alex.getByText("100 sandboxes, 3 running at once")).toBeVisible()
+  // Two administrators have the form open at the same time, and both changes stay.
+  const other = await alex.context().newPage()
+  await other.goto(alex.url())
+  await press(other, "Change limits")
   await press(alex, "Change limits")
+  await fill(other, "Each person's running ones", "3", "Save")
+  await expect(dialog(other)).toHaveCount(0)
   await fill(alex, "Running sandboxes", "6", "Save")
+  await expect(alex.getByText("100 sandboxes, 3 running at once")).toBeVisible()
+  await expect(alex.getByText(/ of 6, \d free/)).toBeVisible()
+  await other.close()
   await expect(waits).toContainText("You already run as many sandboxes on this machine as you may.", { timeout: 20_000 })
   await expect(waits.getByRole("button", { name: "Stop Personal sandbox" })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-waits.png", fullPage: true })

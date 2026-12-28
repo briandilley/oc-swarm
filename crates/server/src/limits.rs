@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Deserializer};
 use sqlx::{PgConnection, PgExecutor};
 use swarm_protocol::{
     capacity::{Need, Taken, Whose},
@@ -15,8 +16,8 @@ use crate::{
 };
 
 /// Nothing means no limit.
-#[derive(Clone, Copy, Default, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Copy, Default, PartialEq, sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Limits {
     pub max_running: Option<i32>,
     pub max_cpu_millis: Option<i32>,
@@ -24,7 +25,29 @@ pub struct Limits {
     pub max_storage_mb: Option<i32>,
 }
 
-impl Limits {
+/// A limit that someone changes, also to none. Without this, that would be the same as one that
+/// they leave alone.
+type NewLimit = Option<Option<i32>>;
+
+fn given<'a, D: Deserializer<'a>>(from: D) -> Result<NewLimit, D::Error> {
+    Option::deserialize(from).map(Some)
+}
+
+/// Only what someone changes, so that others can change the rest at the same time.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LimitsChange {
+    #[serde(default, deserialize_with = "given")]
+    max_running: NewLimit,
+    #[serde(default, deserialize_with = "given")]
+    max_cpu_millis: NewLimit,
+    #[serde(default, deserialize_with = "given")]
+    max_memory_mb: NewLimit,
+    #[serde(default, deserialize_with = "given")]
+    max_storage_mb: NewLimit,
+}
+
+impl LimitsChange {
     pub fn is_valid(&self) -> bool {
         let all = [
             self.max_running,
@@ -32,9 +55,20 @@ impl Limits {
             self.max_memory_mb,
             self.max_storage_mb,
         ];
-        all.into_iter().flatten().all(|limit| limit >= 0)
+        all.into_iter().flatten().flatten().all(|limit| limit >= 0)
     }
 
+    pub fn onto(self, old: Limits) -> Limits {
+        Limits {
+            max_running: self.max_running.unwrap_or(old.max_running),
+            max_cpu_millis: self.max_cpu_millis.unwrap_or(old.max_cpu_millis),
+            max_memory_mb: self.max_memory_mb.unwrap_or(old.max_memory_mb),
+            max_storage_mb: self.max_storage_mb.unwrap_or(old.max_storage_mb),
+        }
+    }
+}
+
+impl Limits {
     pub fn describe(&self) -> String {
         let cpu = |millis: i32| (f64::from(millis) / 1000.0).to_string();
         let parts = [
@@ -66,15 +100,46 @@ impl From<Limits> for v1::Limits {
 }
 
 /// What the agent daemon of each person on a host may use.
-#[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentSize {
     pub agent_cpu_millis: i32,
     pub agent_memory_mb: i32,
 }
 
+/// Only what someone changes.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentSizeChange {
+    agent_cpu_millis: Option<i32>,
+    agent_memory_mb: Option<i32>,
+}
+
 /// With less, it ends before the first agent has done anything.
 const LEAST_AGENT_MEMORY_MB: i32 = 512;
+
+impl AgentSizeChange {
+    /// Says what is wrong with it, if anything.
+    pub fn problem(&self) -> Option<String> {
+        let least = LEAST_AGENT_MEMORY_MB;
+        if self.agent_memory_mb.is_some_and(|memory| memory < least) {
+            Some(format!(
+                "An agent daemon needs at least {least} MB of memory."
+            ))
+        } else if self.agent_cpu_millis.is_some_and(|cpu| cpu < 100) {
+            Some("An agent daemon needs at least 0.1 CPU.".into())
+        } else {
+            None
+        }
+    }
+
+    pub fn onto(self, old: AgentSize) -> AgentSize {
+        AgentSize {
+            agent_cpu_millis: self.agent_cpu_millis.unwrap_or(old.agent_cpu_millis),
+            agent_memory_mb: self.agent_memory_mb.unwrap_or(old.agent_memory_mb),
+        }
+    }
+}
 
 impl AgentSize {
     pub async fn on(from: impl PgExecutor<'_>, host: Uuid) -> sqlx::Result<Self> {
@@ -82,20 +147,6 @@ impl AgentSize {
             .bind(host)
             .fetch_one(from)
             .await
-    }
-
-    /// Says what is wrong with it, if anything.
-    pub fn problem(&self) -> Option<String> {
-        if self.agent_memory_mb < LEAST_AGENT_MEMORY_MB {
-            let least = LEAST_AGENT_MEMORY_MB;
-            Some(format!(
-                "An agent daemon needs at least {least} MB of memory."
-            ))
-        } else if self.agent_cpu_millis < 100 {
-            Some("An agent daemon needs at least 0.1 CPU.".into())
-        } else {
-            None
-        }
     }
 
     pub fn need(&self) -> Need {
@@ -114,8 +165,8 @@ impl AgentSize {
 }
 
 /// How many sandboxes may exist on a machine, and how it is shared.
-#[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Shares {
     /// For everybody together, running or not. Nothing means no limit.
     pub max_sandboxes: Option<i32>,
@@ -126,23 +177,51 @@ pub struct Shares {
     pub sandbox_agents: Option<i32>,
 }
 
+/// Only what someone changes.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharesChange {
+    #[serde(default, deserialize_with = "given")]
+    max_sandboxes: NewLimit,
+    person_sandboxes: Option<i32>,
+    person_running: Option<i32>,
+    #[serde(default, deserialize_with = "given")]
+    sandbox_agents: NewLimit,
+}
+
+impl SharesChange {
+    /// Says what is wrong with it by itself, if anything. The result has to fit together too.
+    pub fn problem(&self) -> Option<&'static str> {
+        let sandboxes = [
+            self.max_sandboxes.flatten(),
+            self.person_sandboxes,
+            self.person_running,
+        ];
+        if sandboxes.into_iter().flatten().any(|most| most < 0) {
+            Some(NEGATIVE)
+        } else if self.sandbox_agents.flatten().is_some_and(|most| most < 1) {
+            Some("At least one agent has to be able to work in a sandbox.")
+        } else {
+            None
+        }
+    }
+
+    pub fn onto(self, old: Shares) -> Shares {
+        Shares {
+            max_sandboxes: self.max_sandboxes.unwrap_or(old.max_sandboxes),
+            person_sandboxes: self.person_sandboxes.unwrap_or(old.person_sandboxes),
+            person_running: self.person_running.unwrap_or(old.person_running),
+            sandbox_agents: self.sandbox_agents.unwrap_or(old.sandbox_agents),
+        }
+    }
+}
+
 impl Shares {
     /// What everyone gets who has no exception.
     pub fn person(&self) -> Share {
         Share {
             sandboxes: self.person_sandboxes,
             running: self.person_running,
-        }
-    }
-
-    /// Says what is wrong with them, if anything.
-    pub fn problem(&self) -> Option<&'static str> {
-        if self.max_sandboxes.is_some_and(|most| most < 0) {
-            Some(NEGATIVE)
-        } else if self.sandbox_agents.is_some_and(|most| most < 1) {
-            Some("At least one agent has to be able to work in a sandbox.")
-        } else {
-            self.person().problem()
         }
     }
 

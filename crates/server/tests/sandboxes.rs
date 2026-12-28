@@ -15,7 +15,7 @@ use support::{
     backend::{on_qemu, sandboxes},
     browser::{Browser, add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
-    home::{BEFORE_NETWORKS, Home, docker, id, shares},
+    home::{BEFORE_NETWORKS, Home, docker, id, only, shares},
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
 use swarm_protocol::v1::{
@@ -627,7 +627,8 @@ async fn sandboxes_stay_within_limits() {
     home.use_image(IMAGE).await;
     let list = format!("{}/sandboxes", home.machine);
     let limit = async |of: &str, limits: Value| {
-        done(home.alex.patch(of, json!({ "limits": limits })).await).await;
+        let change = json!({ "limits": only(limits) });
+        done(home.alex.patch(of, change).await).await;
     };
     let negative = json!({ "limits": { "maxRunning": -1 } });
     let response = home.alex.patch(&home.host, negative).await;
@@ -878,6 +879,90 @@ async fn each_person_has_a_share_of_a_machine() {
     most["maxSandboxes"] = 1.into();
     let change = json!({ "shares": most });
     refused(alex.patch(&home.settings, change).await, wrong).await;
+
+    // Whatever someone leaves out stays, so two administrators only collide on the same number.
+    // The result still has to fit together.
+    let numbers = async |of: &str, names: &[&str]| {
+        let shown = alex.json(of).await;
+        json!(names.iter().map(|name| &shown[name]).collect::<Vec<_>>())
+    };
+    let names = [
+        "maxSandboxes",
+        "maxRunning",
+        "maxStorageMb",
+        "personSandboxes",
+        "personRunning",
+        "sandboxAgents",
+    ];
+    for (change, expected) in [
+        (
+            json!({ "shares": { "sandboxAgents": 3 } }),
+            json!([2, 2, null, 1, 1, 3]),
+        ),
+        (
+            json!({ "limits": { "maxStorageMb": 900 } }),
+            json!([2, 2, 900, 1, 1, 3]),
+        ),
+        (
+            json!({ "shares": { "personSandboxes": 4 } }),
+            json!([2, 2, 900, 4, 1, 3]),
+        ),
+        (
+            json!({ "shares": { "personRunning": 3 } }),
+            json!([2, 2, 900, 4, 3, 3]),
+        ),
+        (
+            json!({ "limits": { "maxRunning": null } }),
+            json!([2, null, 900, 4, 3, 3]),
+        ),
+        (
+            json!({ "shares": { "maxSandboxes": null }, "limits": {} }),
+            json!([null, null, 900, 4, 3, 3]),
+        ),
+        (
+            json!({ "limits": { "maxRunning": 7 } }),
+            json!([null, 7, 900, 4, 3, 3]),
+        ),
+    ] {
+        done(alex.patch(&home.settings, change).await).await;
+        assert_eq!(numbers(&home.settings, &names).await, expected);
+    }
+    for change in [
+        json!({ "shares": { "personSandboxes": 2 } }),
+        json!({ "shares": { "personRunning": 5 } }),
+        json!({ "shares": { "maxSandboxes": 6 } }),
+    ] {
+        refused(alex.patch(&home.settings, change).await, wrong).await;
+    }
+    let expected = json!([null, 7, 900, 4, 3, 3]);
+    assert_eq!(numbers(&home.settings, &names).await, expected);
+    let names = [
+        "maxCpuMillis",
+        "maxMemoryMb",
+        "agentCpuMillis",
+        "agentMemoryMb",
+    ];
+    for (change, expected) in [
+        (
+            json!({ "limits": { "maxCpuMillis": 9000 } }),
+            json!([9000, null, 1000, 1024]),
+        ),
+        (
+            json!({ "limits": { "maxMemoryMb": 8000 } }),
+            json!([9000, 8000, 1000, 1024]),
+        ),
+        (
+            json!({ "agents": { "agentCpuMillis": 1500 } }),
+            json!([9000, 8000, 1500, 1024]),
+        ),
+        (
+            json!({ "agents": { "agentMemoryMb": 1536 } }),
+            json!([9000, 8000, 1500, 1536]),
+        ),
+    ] {
+        done(alex.patch(&home.host, change).await).await;
+        assert_eq!(numbers(&home.host, &names).await, expected);
+    }
 
     // Administrators see who has how much, in both directions.
     let on_machine = alex.json(&home.settings).await["people"].clone();

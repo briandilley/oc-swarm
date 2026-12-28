@@ -23,7 +23,7 @@ use crate::{
     audit::{Action, Entry, listed, sentences},
     backup,
     identity::SignedIn,
-    limits::{AgentSize, Limits, Share, Shares},
+    limits::{AgentSize, AgentSizeChange, Limits, LimitsChange, Share, Shares, SharesChange},
     name::{Name, name_taken},
     stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
@@ -929,15 +929,19 @@ impl Hosts {
         &self,
         by: &SignedIn,
         id: Uuid,
-        limits: Option<Limits>,
-        shares: Option<Shares>,
+        limits: Option<LimitsChange>,
+        shares: Option<SharesChange>,
     ) -> sqlx::Result<Saved> {
         let mut change = self.pool.begin().await?;
         let Some(machine) = lock_machine(&mut change, id).await? else {
             return Ok(Saved::Missing);
         };
-        let limits = limits.unwrap_or(machine.limits);
-        let shares = shares.unwrap_or(machine.shares);
+        // Someone else may have changed the other numbers since the page showed them.
+        let limits = limits.map_or(machine.limits, |new| new.onto(machine.limits));
+        let shares = shares.map_or(machine.shares, |new| new.onto(machine.shares));
+        if let Some(problem) = shares.person().problem() {
+            return Ok(Saved::Refused(problem.into()));
+        }
         if let (Some(running), Some(all)) = (limits.max_running, shares.max_sandboxes)
             && running > all
         {
@@ -1050,7 +1054,7 @@ impl Hosts {
         &self,
         by: &SignedIn,
         id: Uuid,
-        limits: Limits,
+        limits: LimitsChange,
     ) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
         let Some(name) = lock_host(&mut change, id).await? else {
@@ -1060,6 +1064,7 @@ impl Hosts {
             .bind(id)
             .fetch_one(&mut *change)
             .await?;
+        let limits = limits.onto(old);
         if old == limits {
             return Ok(());
         }
@@ -1081,13 +1086,14 @@ impl Hosts {
         &self,
         by: &SignedIn,
         id: Uuid,
-        size: AgentSize,
+        size: AgentSizeChange,
     ) -> sqlx::Result<()> {
         let mut change = self.pool.begin().await?;
         let Some(name) = lock_host(&mut change, id).await? else {
             return Ok(());
         };
         let old = AgentSize::on(&mut *change, id).await?;
+        let size = size.onto(old);
         if old == size {
             return Ok(());
         }

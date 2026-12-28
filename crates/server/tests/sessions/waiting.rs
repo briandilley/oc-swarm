@@ -3,7 +3,7 @@
 use futures_util::future::join_all;
 
 use super::*;
-use crate::support::backend::sandboxes;
+use crate::support::{backend::sandboxes, home::only};
 
 impl Place {
     /// How many sandboxes each person may have on the machine, and run at once.
@@ -14,7 +14,7 @@ impl Place {
     }
 
     async fn limit(&self, of: &str, limits: Value) {
-        let change = json!({ "limits": limits });
+        let change = json!({ "limits": only(limits) });
         done(self.home.alex.patch(of, change).await).await;
     }
 

@@ -9,6 +9,10 @@ import { bytes, Empty, Gauge, List, Loaded, openForm, Section } from "../parts"
 const MB = 1024 ** 2
 const cpu = (millis: number) => String(Math.round(millis / 100) / 10)
 
+/** Only what the administrator changed, so that another one can change the rest at the same time. */
+const changed = <T extends object>(now: T, before: T) =>
+  Object.fromEntries(Object.entries(now).filter(([name, value]) => value !== before[name as keyof T])) as Partial<T>
+
 /** What sandboxes take together, and how much is free. Only machines are shared out. */
 export function Capacity(props: { limits: Limits; shares?: MachineShares; taken: Taken; path: string; about: string }) {
   const { limits, shares, taken } = props
@@ -92,7 +96,7 @@ function SizeForm({ size, path }: { size: AgentSize; path: string }) {
   const save = useChange(
     () =>
       request("PATCH", path, {
-        agents: { agentCpuMillis: Math.round(Number(processors) * 1000), agentMemoryMb: megabytes } satisfies AgentSize,
+        agents: changed<AgentSize>({ agentCpuMillis: Math.round(Number(processors) * 1000), agentMemoryMb: megabytes }, size),
       }),
     { quiet: true, done: () => modals.closeAll() },
   )
@@ -153,19 +157,25 @@ function LimitsForm({ limits, shares, path }: { limits: Limits; shares: MachineS
   const save = useChange(
     () =>
       request("PATCH", path, {
-        limits: {
-          maxRunning: end(running, 1),
-          maxCpuMillis: end(processors, 1000),
-          maxMemoryMb: end(memory, 1024),
-          maxStorageMb: end(storage, 1024),
-        } satisfies Limits,
+        limits: changed<Limits>(
+          {
+            maxRunning: end(running, 1),
+            maxCpuMillis: end(processors, 1000),
+            maxMemoryMb: end(memory, 1024),
+            maxStorageMb: end(storage, 1024),
+          },
+          limits,
+        ),
         ...(shares && {
-          shares: {
-            maxSandboxes: end(sandboxes, 1),
-            personSandboxes: Number(each),
-            personRunning: Number(eachRunning),
-            sandboxAgents: end(agents, 1),
-          } satisfies MachineShares,
+          shares: changed<MachineShares>(
+            {
+              maxSandboxes: end(sandboxes, 1),
+              personSandboxes: Number(each),
+              personRunning: Number(eachRunning),
+              sandboxAgents: end(agents, 1),
+            },
+            shares,
+          ),
         }),
       }),
     { quiet: true, done: () => modals.closeAll() },
