@@ -1056,7 +1056,28 @@ test("Alex shares models of their own server", async () => {
   await alex.getByRole("option", { name: "Family" }).click()
   await press(alex, "Give access")
   await expect(alex.getByRole("button", { name: "Remove Family" })).toBeVisible()
+
+  // Nobody has a limit at first.
+  const limits = alex.getByRole("region", { name: "Limits for people" })
+  await expect(limits).toContainText("Nobody has a limit.")
+  await press(alex, "Add limit")
+  await form.getByRole("combobox", { name: "Person" }).click()
+  await alex.getByRole("option", { name: "riley" }).click()
+  await choose(form, "Save")
+  await expect(form.getByRole("alert")).toHaveText("Enter at least one of the two numbers.")
+  await form.getByLabel("Requests at once").fill("2")
+  await alex.screenshot({ path: "test-results/model-limit.png" })
+  await choose(form, "Save")
+  await expect(form).toBeHidden()
+  await expect(limits.getByRole("row", { name: "riley" })).toContainText("2No limit")
+  await press(alex, "Change the limit of riley")
+  await form.getByLabel("Requests per minute").fill("30")
+  await choose(form, "Save")
+  await expect(limits.getByRole("row", { name: "riley" })).toContainText("230")
+  await expect(form).toBeHidden()
   await alex.screenshot({ path: "test-results/model.png", fullPage: true })
+  await press(alex, "Remove the limit of riley")
+  await expect(limits).toContainText("Nobody has a limit.")
 
   // Also when it is changed later. Only these two protocols of Ollama do that.
   await press(alex, "Change")

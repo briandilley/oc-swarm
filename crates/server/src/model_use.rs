@@ -23,7 +23,7 @@ use crate::{
     model_request::{self, Refusal},
     model_server::{At, Protocol},
     models::Models,
-    turns::{Asker, Most, Place, Spot},
+    turns::{Asker, Limits, Most, Place, Spot},
 };
 
 /// How often someone who waits hears that. Proxies end connections that stay quiet.
@@ -229,6 +229,8 @@ struct Chosen {
     context: i32,
     of_server: i32,
     of_model: Option<i32>,
+    at_once: Option<i32>,
+    per_minute: Option<i32>,
 }
 
 impl Chosen {
@@ -237,15 +239,20 @@ impl Chosen {
         Most {
             server: count(self.of_server),
             model: self.of_model.map(count),
+            person: Limits {
+                at_once: self.at_once.map(count),
+                per_minute: self.per_minute.map(count),
+            },
         }
     }
 }
 
 const CHOSEN: &str =
     "SELECT m.id, server_id, model, protocol, context, s.most_requests AS of_server,
-         m.most_requests AS of_model
+         m.most_requests AS of_model, at_once, per_minute
      FROM shared_models m JOIN model_users u ON u.model_id = m.id
          JOIN model_servers s ON s.id = server_id
+         LEFT JOIN model_limits l ON l.model_id = m.id AND l.user_id = u.user_id
      WHERE u.user_id = $1";
 
 impl Models {
@@ -409,7 +416,8 @@ impl Models {
             let Some(found) = found else {
                 return Ok(Some(()));
             };
-            self.turns.set_most(found.server_id, model, found.most());
+            let most = found.most();
+            self.turns.set_most(found.server_id, person, model, most);
             Ok(None)
         });
         match lost.await {

@@ -69,6 +69,17 @@ struct SharedModel {
     published: bool,
     most_requests: Option<i32>,
     access: Vec<ModelGrant>,
+    limits: Vec<PersonLimits>,
+}
+
+/// How much one person may ask a model. Nobody has any at first.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonLimits {
+    holder: Holder,
+    name: String,
+    at_once: Option<i32>,
+    per_minute: Option<i32>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -236,7 +247,12 @@ impl Models {
                              p.username, lower(groups.name))
                          FROM model_grants g LEFT JOIN users p ON p.id = g.user_id
                              LEFT JOIN groups ON groups.id = g.group_id
-                         WHERE g.model_id = m.id), '[]')) ORDER BY lower(m.name))
+                         WHERE g.model_id = m.id), '[]'),
+                     'limits', coalesce((SELECT json_agg(json_build_object(
+                         'holder', 'person-' || l.user_id, 'name', p.username,
+                         'atOnce', at_once, 'perMinute', per_minute) ORDER BY p.username)
+                         FROM model_limits l JOIN users p ON p.id = l.user_id
+                         WHERE l.model_id = m.id), '[]')) ORDER BY lower(m.name))
                      FROM shared_models m WHERE m.server_id = s.id), '[]') AS models
              FROM model_servers s LEFT JOIN users u ON u.id = s.owner_id
                  LEFT JOIN hosts h ON h.id = host_id
@@ -756,6 +772,59 @@ impl Models {
                 .by(&by.username)
                 .about(&holder)
                 .detail(&format!("Model {name}"))
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        self.hosts.say_changed();
+        Ok(Saved::Done)
+    }
+
+    /// Limits how much someone may ask a model, or no longer if both are missing.
+    pub async fn set_limits(
+        &self,
+        by: &SignedIn,
+        server: Uuid,
+        model: Uuid,
+        person: Uuid,
+        [at_once, per_minute]: [Option<i32>; 2],
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        // First, as for access.
+        let person_name: Option<String> =
+            sqlx::query_scalar("SELECT username FROM users WHERE id = $1 FOR SHARE")
+                .bind(person)
+                .fetch_optional(&mut *change)
+                .await?;
+        let name = lock_model(&mut change, by, server, model).await?;
+        let (Some(person_name), Some(name)) = (person_name, name) else {
+            return Ok(Saved::Missing);
+        };
+        let what = [(at_once, "at once"), (per_minute, "per minute")];
+        let what = what.into_iter();
+        let what = what.filter_map(|(most, when)| Some(format!("{} {when}", most?)));
+        let what = what.collect::<Vec<_>>().join(", ");
+        let query = if what.is_empty() {
+            sqlx::query("DELETE FROM model_limits WHERE model_id = $1 AND user_id = $2")
+                .bind(model)
+                .bind(person)
+        } else {
+            sqlx::query(
+                "INSERT INTO model_limits AS l VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (model_id, user_id) DO UPDATE SET at_once = $3, per_minute = $4
+                     WHERE (l.at_once, l.per_minute) IS DISTINCT FROM ($3, $4)",
+            )
+            .bind(model)
+            .bind(person)
+            .bind(at_once)
+            .bind(per_minute)
+        };
+        if query.execute(&mut *change).await?.rows_affected() == 1 {
+            let what = if what.is_empty() { "none" } else { &what };
+            Entry::new(Action::ModelLimited)
+                .by(&by.username)
+                .about(&person_name)
+                .detail(&format!("Model {name}: {what}"))
                 .record(&mut *change)
                 .await?;
         }

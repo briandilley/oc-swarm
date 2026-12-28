@@ -101,6 +101,7 @@ actions! {
     ModelRemoved "model.removed" "Removed a shared model"
     ModelGiven "model.given" "Gave access to a model"
     ModelTaken "model.taken" "Removed access to a model"
+    ModelLimited "model.limited" "Changed someone's limits for a model"
 }
 
 /// What nobody can do any more, but older entries are about.

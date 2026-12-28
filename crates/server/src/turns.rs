@@ -22,6 +22,7 @@ const TITLE_WAITS_FOR: Duration = Duration::from_secs(2);
 /// How long a title may keep others waiting, if it didn't cost a turn.
 const LONGEST_TITLE: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
 pub struct Turns(Arc<Mutex<Lines>>);
@@ -39,8 +40,12 @@ struct Line {
     most: usize,
     /// For the models that have a lower number of their own.
     most_of: HashMap<Uuid, usize>,
+    /// For the people and models that have any.
+    limits: HashMap<(Uuid, Uuid), Limits>,
     waiting: Vec<Waiting>,
     running: Vec<Running>,
+    /// When requests of people with a limit per minute began, for as long as that counts.
+    began: Vec<(Instant, Uuid, Uuid)>,
     /// Higher for a later turn.
     last_turns: HashMap<Uuid, u64>,
 }
@@ -57,6 +62,10 @@ pub struct Asker {
 }
 
 impl Asker {
+    fn is_same(&self, person: Uuid, model: Uuid) -> bool {
+        (self.person, self.model) == (person, model)
+    }
+
     /// Whether this is about the title of the session that the other one works for.
     fn is_title_of(&self, other: &Self) -> bool {
         self.title
@@ -71,6 +80,15 @@ impl Asker {
 pub struct Most {
     pub server: usize,
     pub model: Option<usize>,
+    /// For the person who asks, with this model.
+    pub person: Limits,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Limits {
+    pub at_once: Option<usize>,
+    /// How many may begin. A title that goes along with a prompt doesn't count.
+    pub per_minute: Option<usize>,
 }
 
 struct Waiting {
@@ -124,7 +142,7 @@ impl Turns {
         }
         let (says, spot) = watch::channel(Spot::Waiting(line.waiting.len() + 1));
         let title = asker.title;
-        line.set_most(asker.model, most);
+        line.set_most(asker.person, asker.model, most);
         line.waiting.push(Waiting {
             id,
             asker,
@@ -144,8 +162,8 @@ impl Turns {
     }
 
     /// Someone may have chosen other numbers in the meantime.
-    pub fn set_most(&self, server: Uuid, model: Uuid, most: Most) {
-        self.change(server, |line| line.set_most(model, most));
+    pub fn set_most(&self, server: Uuid, person: Uuid, model: Uuid, most: Most) {
+        self.change(server, |line| line.set_most(person, model, most));
     }
 
     fn lock(&self) -> MutexGuard<'_, Lines> {
@@ -158,7 +176,12 @@ impl Turns {
         let done = change(line);
         line.settle();
         if line.waiting.is_empty() && line.running.is_empty() {
-            all.lines.remove(&server);
+            // Otherwise, a limit per minute would only count while something runs.
+            if line.began.is_empty() {
+                all.lines.remove(&server);
+            } else {
+                line.last_turns.clear();
+            }
         }
         Some(done)
     }
@@ -172,6 +195,7 @@ impl Place {
     /// Returns when the spot is another one than at the last time.
     pub async fn changed(&mut self) {
         loop {
+            let again = self.look_again();
             tokio::select! {
                 changed = self.spot.changed() => {
                     // Nobody says anything any more once it is gone.
@@ -180,12 +204,23 @@ impl Place {
                     }
                     return;
                 }
-                // Nothing else says when a title has waited long enough for its prompt.
-                () = sleep(LOOK_AGAIN), if self.title && self.spot() != Spot::Turn => {
+                () = sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     self.turns.change(self.server, |_| ());
                 }
             }
         }
+    }
+
+    /// When only time may have changed something, which nobody else says: a title waited long enough
+    /// for its prompt, or a limit per minute lets the next one begin.
+    fn look_again(&self) -> Option<Instant> {
+        if self.spot() == Spot::Turn {
+            return None;
+        }
+        if self.title {
+            return Some(Instant::now() + LOOK_AGAIN);
+        }
+        self.turns.lock().lines.get(&self.server)?.opens_at(self.id)
     }
 
     /// Returns when a title has had its time, and others wait. Nobody should gain by calling
@@ -212,8 +247,13 @@ impl Drop for Place {
 }
 
 impl Line {
-    fn set_most(&mut self, model: Uuid, most: Most) {
+    fn set_most(&mut self, person: Uuid, model: Uuid, most: Most) {
         self.most = most.server;
+        if most.person == Limits::default() {
+            self.limits.remove(&(person, model));
+        } else {
+            self.limits.insert((person, model), most.person);
+        }
         match most.model {
             Some(most) => self.most_of.insert(model, most),
             None => self.most_of.remove(&model),
@@ -243,17 +283,23 @@ impl Line {
 
     /// Fills the free places, and tells everyone else where they are now.
     fn settle(&mut self) {
+        self.began.retain(|(at, ..)| at.elapsed() < MINUTE);
         while self.running.len() < self.most
             && let Some(index) = self.next()
         {
             let next = self.waiting.remove(index);
+            let Asker { person, model, .. } = next.asker;
             let mut running = self.running.iter_mut();
             let prompt = running.find(|one| !one.had_title && next.asker.is_title_of(&one.asker));
             if let Some(prompt) = prompt {
                 prompt.had_title = true;
             } else if !next.free {
                 let last = self.last_turns.values().max().copied().unwrap_or(0);
-                self.last_turns.insert(next.asker.person, last + 1);
+                self.last_turns.insert(person, last + 1);
+                let limits = self.limits.get(&(person, model));
+                if limits.is_some_and(|limits| limits.per_minute.is_some()) {
+                    self.began.push((Instant::now(), person, model));
+                }
             }
             self.running.push(Running {
                 id: next.id,
@@ -282,12 +328,38 @@ impl Line {
                 .most_of
                 .get(&model)
                 .is_none_or(|most| running.count() < *most);
-            has_room && !self.waits_for_prompt(one.1)
+            has_room && !self.is_held(one.1) && !self.waits_for_prompt(one.1)
         };
         let waiting: Vec<_> = self.waiting.iter().enumerate().collect();
         let next = waiting.iter().filter(may_run);
         let next = next.min_by_key(|(_, one)| self.rank(one, &self.last_turns));
         next.map(|(index, _)| *index)
+    }
+
+    /// Whether its owner's own limits don't let it begin yet.
+    fn is_held(&self, one: &Waiting) -> bool {
+        let Asker { person, model, .. } = one.asker;
+        let Some(limits) = self.limits.get(&(person, model)) else {
+            return false;
+        };
+        let running = self.running.iter();
+        let running = running.filter(|one| one.asker.is_same(person, model));
+        limits.at_once.is_some_and(|most| running.count() >= most)
+            || !self.is_free(one) && self.opens_at(one.id).is_some()
+    }
+
+    /// When the limit per minute lets a request begin that it holds back now.
+    fn opens_at(&self, id: u64) -> Option<Instant> {
+        let one = self.waiting.iter().find(|one| one.id == id)?;
+        let Asker { person, model, .. } = one.asker;
+        let most = self.limits.get(&(person, model))?.per_minute?;
+        // The oldest comes first.
+        let began = self.began.iter();
+        let began = began
+            .filter(|(at, who, what)| (*who, *what) == (person, model) && at.elapsed() < MINUTE);
+        let began: Vec<_> = began.map(|(at, ..)| *at).collect();
+        let last = began.len().checked_sub(most)?;
+        Some(began[last] + MINUTE)
     }
 
     /// The lowest comes next: titles that cost no turn, then whoever had none yet or whose last one
@@ -310,17 +382,18 @@ impl Line {
                 || (one.asker.session.is_some() && one.since.elapsed() < TITLE_WAITS_FOR))
     }
 
-    /// Who comes after whom, if one place after the other gets free and nobody else comes.
+    /// Who comes after whom, if one place after the other gets free and nobody else comes. Whoever
+    /// is held back by their own limits doesn't keep others waiting.
     fn order(&self) -> Vec<usize> {
         let mut last_turns = self.last_turns.clone();
         let mut last = last_turns.values().max().copied().unwrap_or(0);
+        let held: Vec<_> = self.waiting.iter().map(|one| self.is_held(one)).collect();
         let mut left: Vec<_> = (0..self.waiting.len()).collect();
         let mut order = Vec::with_capacity(left.len());
-        while let Some((at, _)) = left
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, index)| self.rank(&self.waiting[**index], &last_turns))
-        {
+        while let Some((at, _)) = left.iter().enumerate().min_by_key(|(_, index)| {
+            let one = &self.waiting[**index];
+            (held[**index], self.rank(one, &last_turns))
+        }) {
             let index = left.swap_remove(at);
             last += 1;
             last_turns.insert(self.waiting[index].asker.person, last);
@@ -349,6 +422,7 @@ mod tests {
             let most = Most {
                 server,
                 model: None,
+                person: Limits::default(),
             };
             let turns = Turns::default();
             Self { turns, most }
@@ -414,19 +488,22 @@ mod tests {
         let [a, b, c, d] = &places;
         assert_eq!(spots([a, b, c, d]), [Turn, Turn, Turn, In(1)]);
         // Running ones finish when there is less room.
+        let none = Limits::default();
         let most = Most {
             server: 1,
             model: None,
+            person: none,
         };
-        test.turns.set_most(SERVER, MODEL, most);
+        test.turns.set_most(SERVER, ALEX, MODEL, most);
         let [a, b, c, d] = places;
         drop((a, b));
         assert_eq!(spots([&c, &d]), [Turn, In(1)]);
         let most = Most {
             server: 5,
             model: Some(1),
+            person: none,
         };
-        test.turns.set_most(SERVER, MODEL, most);
+        test.turns.set_most(SERVER, ALEX, MODEL, most);
         assert_eq!(d.spot(), In(1));
         // Another model of the same server isn't held up by that.
         let other = Asker {
@@ -446,6 +523,64 @@ mod tests {
         assert_eq!(other.unwrap().spot(), Turn);
         drop(c);
         assert_eq!(d.spot(), Turn);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_limit_for_one_person_holds_up_nobody_else() {
+        let mut test = Test::new(3);
+        test.most.person.at_once = Some(1);
+        let [a, b] = [test.ask(ALEX), test.ask(ALEX)];
+        test.most.person = Limits::default();
+        let [c, d, e] = [test.ask(RILEY), test.ask(RILEY), test.ask(RILEY)];
+        // Alex waits although Riley came later, and says so.
+        assert_eq!(
+            spots([&a, &b, &c, &d, &e]),
+            [Turn, In(2), Turn, Turn, In(1)]
+        );
+        drop(c);
+        assert_eq!(spots([&b, &e]), [In(1), Turn]);
+        drop(d);
+        assert_eq!(b.spot(), In(1));
+        // Without it, everything is as usual.
+        test.turns.set_most(SERVER, ALEX, MODEL, test.most);
+        assert_eq!(b.spot(), Turn);
+        test.most.person.at_once = Some(1);
+        test.turns.set_most(SERVER, ALEX, MODEL, test.most);
+        let next = test.ask(ALEX);
+        drop(a);
+        assert_eq!(next.spot(), In(1));
+        drop(b);
+        assert_eq!(next.spot(), Turn);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_limit_per_minute_counts_what_began() {
+        let mut test = Test::new(9);
+        test.most.person.per_minute = Some(2);
+        let start = Instant::now();
+        drop(test.ask_for(ALEX, "one", false));
+        sleep(Duration::from_secs(20)).await;
+        // The title goes along with its prompt.
+        let prompt = test.ask_for(ALEX, "one", false);
+        let title = test.ask_for(ALEX, "one", true);
+        assert_eq!(spots([&prompt, &title]), [Turn, Turn]);
+        drop((prompt, title));
+        // It counts too if nothing runs any more.
+        let [mut third, mut fourth] = [test.ask(ALEX), test.ask(ALEX)];
+        assert_eq!(spots([&third, &fourth]), [In(1), In(2)]);
+        third.changed().await;
+        assert_eq!((third.spot(), start.elapsed()), (Turn, MINUTE));
+        drop(third);
+        while fourth.spot() != Turn {
+            fourth.changed().await;
+        }
+        assert_eq!(start.elapsed(), MINUTE + Duration::from_secs(20));
+        drop(fourth);
+        // Another person has their own.
+        test.most.person = Limits::default();
+        sleep(MINUTE).await;
+        drop(test.ask(RILEY));
+        assert!(test.turns.lock().lines.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

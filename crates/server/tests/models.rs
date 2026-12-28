@@ -3,7 +3,7 @@
 mod support;
 
 use ed25519_dalek::SigningKey;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
     browser::{Browser, add, audit, done, invite, person, refused, set_up, set_up_with},
@@ -242,6 +242,50 @@ async fn people_only_see_models_that_are_shared_with_them() {
     .await;
     assert_eq!(usable(&riley).await, ["Chat"]);
 
+    // Limits are for people, also for those who can't use it right now.
+    let limits = format!("{coder}/limits/{}", holder(&riley_path));
+    let set = |at_once: Value, per_minute: Value| {
+        alex.send(
+            Method::PUT,
+            &limits,
+            json!({ "atOnce": at_once, "perMinute": per_minute }),
+        )
+    };
+    for (at_once, per_minute, reason) in [
+        (Value::Null, Value::Null, "at least one"),
+        (json!(0), Value::Null, "requests at once"),
+        (Value::Null, json!(1001), "requests per minute"),
+    ] {
+        let text = refused(
+            set(at_once, per_minute).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+        assert!(text.contains(reason), "{text}");
+    }
+    done(set(json!(2), json!(30)).await).await;
+    done(set(json!(2), Value::Null).await).await;
+    done(set(json!(2), Value::Null).await).await;
+    let shown = || async { alex.json(&tower).await["models"][1]["limits"].clone() };
+    let riley_limited = json!([{
+        "holder": holder(&riley_path), "name": "riley", "atOnce": 2, "perMinute": null
+    }]);
+    assert_eq!(shown().await, riley_limited);
+    let of_group = format!("{coder}/limits/{}", holder(&family));
+    let one = json!({ "atOnce": 1, "perMinute": null });
+    let refusal = alex.send(Method::PUT, &of_group, one.clone()).await;
+    refused(refusal, StatusCode::NOT_FOUND).await;
+    // Riley manages nothing here.
+    assert!(
+        !riley
+            .send(Method::PUT, &limits, one)
+            .await
+            .status()
+            .is_success()
+    );
+    done(alex.delete(&limits).await).await;
+    assert_eq!(shown().await, json!([]));
+
     // Hiding a model keeps the rest of it.
     done(alex.delete(&format!("{chat}/published")).await).await;
     assert!(usable(&riley).await.is_empty());
@@ -297,6 +341,9 @@ async fn people_only_see_models_that_are_shared_with_them() {
             "Gave access to a model: Group Family. Model Coder",
             "Removed access to a model: riley. Model Coder",
             "Removed someone from a group: riley. Group Family",
+            "Changed someone's limits for a model: riley. Model Coder: 2 at once, 30 per minute",
+            "Changed someone's limits for a model: riley. Model Coder: 2 at once",
+            "Changed someone's limits for a model: riley. Model Coder: none",
             "Stopped sharing a model: Chat. ",
             "Published a model: Chat. ",
             "Removed access to a model: Everyone. Model Chat",

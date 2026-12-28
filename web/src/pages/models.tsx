@@ -19,7 +19,7 @@ import { modals } from "@mantine/modals"
 import { type ReactNode, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
-import { type FoundModels, type ModelHost, type ModelServer, type Protocol, request, type SharedModel, useApi, useChange } from "../api"
+import { type FoundModels, type ModelHost, type ModelServer, type PersonLimits, type Protocol, request, type SharedModel, useApi, useChange } from "../api"
 import { confirm, Empty, Facts, List, Loaded, openForm, Page, Section, Setting, When, withoutSlash } from "../parts"
 import { type Grant, WhoCanUse } from "./access"
 
@@ -523,6 +523,100 @@ const Gone = ({ server }: { server: ModelServer }) => (
   </Page>
 )
 
+function PersonLimitsList({ path, limits, people }: { path: string; limits: PersonLimits[]; people: Grant[] }) {
+  const remove = useChange((holder: string) => request("DELETE", `${path}/limits/${holder}`))
+  const others = people.filter(({ holder }) => !limits.some((one) => one.holder === holder))
+  return (
+    <Section
+      title="Limits for people"
+      about="People take turns at a busy model without this. A limit also holds someone back while there are free places."
+      action={
+        <Button size="xs" variant="default" onClick={() => openForm("Limit someone", <PersonLimitsForm path={path} people={others} />)}>
+          Add limit
+        </Button>
+      }
+    >
+      {limits.length === 0 ? (
+        <Empty>Nobody has a limit.</Empty>
+      ) : (
+        <List head={["Name", "At once", "Per minute", ""]}>
+          {limits.map((one) => (
+            <Table.Tr key={one.holder}>
+              <Table.Td>{one.name}</Table.Td>
+              <Table.Td>{one.atOnce ?? "No limit"}</Table.Td>
+              <Table.Td>{one.perMinute ?? "No limit"}</Table.Td>
+              <Table.Td>
+                <Group justify="flex-end" gap="xs">
+                  <Button
+                    size="xs"
+                    variant="default"
+                    aria-label={`Change the limit of ${one.name}`}
+                    onClick={() => openForm(`Limit ${one.name}`, <PersonLimitsForm path={path} saved={one} />)}
+                  >
+                    Change
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    aria-label={`Remove the limit of ${one.name}`}
+                    onClick={() => remove.mutate(one.holder)}
+                  >
+                    Remove
+                  </Button>
+                </Group>
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </List>
+      )}
+    </Section>
+  )
+}
+
+/** For someone who has none yet, or whose limits are there already. */
+function PersonLimitsForm({ path, people, saved }: { path: string; people?: Grant[]; saved?: PersonLimits }) {
+  const [holder, setHolder] = useState<string | null>(saved?.holder ?? null)
+  const [atOnce, setAtOnce] = useState<number | string>(saved?.atOnce ?? "")
+  const [perMinute, setPerMinute] = useState<number | string>(saved?.perMinute ?? "")
+  const number = (entered: number | string) => (entered === "" ? null : Number(entered))
+  return (
+    <Form
+      button="Save"
+      save={() => request("PUT", `${path}/limits/${holder}`, { atOnce: number(atOnce), perMinute: number(perMinute) })}
+    >
+      {people && (
+        <Select
+          label="Person"
+          data={people.map(({ holder, name }) => ({ value: holder, label: name }))}
+          value={holder}
+          onChange={setHolder}
+          searchable
+          nothingFoundMessage="Nobody else to add"
+          required
+        />
+      )}
+      <NumberInput
+        label="Requests at once"
+        description="Leave this empty for no limit."
+        value={atOnce}
+        onChange={setAtOnce}
+        min={1}
+        max={1000}
+        allowDecimal={false}
+      />
+      <NumberInput
+        label="Requests per minute"
+        description="Leave this empty for no limit. An agent asks again after each step, so it often needs several a minute."
+        value={perMinute}
+        onChange={setPerMinute}
+        min={1}
+        max={1000}
+        allowDecimal={false}
+      />
+    </Form>
+  )
+}
+
 function SharedModelDetails({ server, model }: { server: ModelServer; model: SharedModel }) {
   const path = `/model-servers/${server.id}/models/${model.id}`
   const navigate = useNavigate()
@@ -555,6 +649,7 @@ function SharedModelDetails({ server, model }: { server: ModelServer; model: Sha
         access={model.access}
         choices={[EVERYONE, ...(audiences.data ?? [])]}
       />
+      <PersonLimitsList path={path} limits={model.limits} people={(audiences.data ?? []).filter(({ holder }) => holder.startsWith("person-"))} />
       <Section title="Settings">
         <Setting title="Model" about="Its name, protocol and context, and what it can do.">
           <Button

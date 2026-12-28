@@ -373,7 +373,10 @@ export type SharedModel = {
   /** Fewer at once than its server handles, if set. */
   mostRequests: number | null
   access: { holder: string; name: string }[]
+  limits: PersonLimits[]
 }
+/** How much one person may ask a model. Only one of the numbers may be missing. */
+export type PersonLimits = { holder: string; name: string; atOnce: number | null; perMinute: number | null }
 /** A self-hosted service that runs AI models. The server never sends its key back. */
 export type ModelServer = {
   id: string

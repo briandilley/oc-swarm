@@ -14,6 +14,7 @@ use super::{
     request::{Administrator, Body, Ids, ModelAdder},
 };
 use crate::{
+    access::Holder,
     hosts::Saved,
     identity::SignedIn,
     model_server::{Listing, Protocol, is_model_name, parse_address, parse_host_address},
@@ -61,6 +62,10 @@ pub fn router() -> Router<App> {
         .route(
             "/model-servers/{id}/models/{model}/access/{holder}",
             put(give_access).delete(take_access),
+        )
+        .route(
+            "/model-servers/{id}/models/{model}/limits/{person}",
+            put(set_limits).delete(remove_limits),
         )
 }
 
@@ -136,11 +141,15 @@ impl EnteredServer {
 }
 
 fn at_once(requests: i32) -> Result<i32, Problem> {
+    in_range(requests, "at once")
+}
+
+fn in_range(requests: i32, when: &str) -> Result<i32, Problem> {
     if (1..=MOST_REQUESTS).contains(&requests) {
         Ok(requests)
     } else {
         Err(Problem::mistake(format!(
-            "Choose between 1 and {MOST_REQUESTS} requests at once."
+            "Choose between 1 and {MOST_REQUESTS} requests {when}."
         )))
     }
 }
@@ -348,4 +357,51 @@ async fn take_access(
     Ids((server, id, audience)): Ids<(Uuid, Uuid, Audience)>,
 ) -> Result<StatusCode, Problem> {
     without_name(models.set_grant(&by, server, id, audience, false).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnteredLimits {
+    at_once: Option<i32>,
+    per_minute: Option<i32>,
+}
+
+async fn set_limits(
+    State(models): State<Models>,
+    ModelAdder(by): ModelAdder,
+    Ids((server, id, holder)): Ids<(Uuid, Uuid, Holder)>,
+    Body(entered): Body<EnteredLimits>,
+) -> Result<StatusCode, Problem> {
+    let limits = [
+        entered.at_once.map(at_once).transpose()?,
+        entered
+            .per_minute
+            .map(|most| in_range(most, "per minute"))
+            .transpose()?,
+    ];
+    if limits == [None, None] {
+        return Err(Problem::mistake("Enter at least one of the two numbers."));
+    }
+    without_name(change_limits(&models, &by, (server, id, holder), limits).await?)
+}
+
+async fn remove_limits(
+    State(models): State<Models>,
+    ModelAdder(by): ModelAdder,
+    Ids(at): Ids<(Uuid, Uuid, Holder)>,
+) -> Result<StatusCode, Problem> {
+    without_name(change_limits(&models, &by, at, [None, None]).await?)
+}
+
+/// Only people have them. For a group, it wouldn't be clear whether its members share one.
+async fn change_limits(
+    models: &Models,
+    by: &SignedIn,
+    (server, id, holder): (Uuid, Uuid, Holder),
+    limits: [Option<i32>; 2],
+) -> sqlx::Result<Saved> {
+    match holder {
+        Holder::Person(person) => models.set_limits(by, server, id, person, limits).await,
+        Holder::Group(_) => Ok(Saved::Missing),
+    }
 }

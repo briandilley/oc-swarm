@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
@@ -599,6 +599,41 @@ async fn people_take_turns_at_the_model_server() {
     drop((second, third));
     shared.running(0).await;
     assert!(shared.models.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_limit_holds_one_person_back_and_nobody_else() {
+    let shared = Shared::new(9).await;
+    let limits = format!("{}/limits/{}", shared.coder, shared.person);
+    let limit = |at_once: Value, per_minute: Value| {
+        let entered = json!({ "atOnce": at_once, "perMinute": per_minute });
+        shared.alex.send(Method::PUT, &limits, entered)
+    };
+    done(limit(json!(1), Value::Null).await).await;
+    let mut first = shared.laptop.ask("go on").await;
+    assert_eq!(first.start().await.0, 200);
+    let mut second = shared.laptop.ask("go on").await;
+    assert_eq!(second.line().await, json!({ "waiting": 1 }));
+    // There is room, and Alex has no limit.
+    let alex = Device::new(&shared.alex, "tower").await;
+    let mut third = alex.ask("go on").await;
+    assert_eq!(third.start().await.0, 200);
+    shared.running(2).await;
+    // A new number counts at once for those who wait, and for what runs already.
+    done(limit(json!(2), Value::Null).await).await;
+    assert_eq!(second.start().await.0, 200);
+    done(limit(Value::Null, json!(1)).await).await;
+    drop((first, second, third));
+    shared.running(0).await;
+
+    // One begins, and the next one has to wait although nothing runs.
+    let mut one = shared.laptop.ask("answer").await;
+    assert_eq!(one.start().await.0, 200);
+    one.rest().await;
+    let mut next = shared.laptop.ask("answer").await;
+    assert_eq!(next.line().await, json!({ "waiting": 1 }));
+    done(shared.alex.delete(&limits).await).await;
+    assert_eq!(next.start().await.0, 200);
 }
 
 /// One that would never end by itself, on a device of its own.
