@@ -490,17 +490,26 @@ test("Riley looks through, downloads and uploads files", async () => {
   await expect(contents).toContainText("short")
   await folder.getByRole("link", { name: "photos" }).click()
   await upload({ name: "slow.bin", text: Buffer.alloc(3_000_000) })
-  await open("doomed.txt")
   const running = one("slow.bin").getByText(/^\d\d?% of 3 MB/)
   await expect(running).toBeVisible({ timeout: 20_000 })
-  const link = riley.getByRole("link", { name: "Download", exact: true })
-  // The page hears about the first one only after the next click, as over a slow connection.
-  const answers = "**/api/download-attempts/*"
   const moment = () => {
     let comes = () => {}
     const is = new Promise<void>((resolve) => (comes = resolve))
     return { is, comes }
   }
+  // The page shows what it knows of the file and looks again. Next to an upload that can take
+  // long, and here it takes until the file is gone.
+  const looks = /\/files(\/view)?\?path=%2Fworkspace%2Fphotos%2Fdoomed\.txt/
+  const gone = moment()
+  await riley.route(looks, async (route) => {
+    await gone.is
+    await route.continue()
+  })
+  await open("doomed.txt")
+  await expect(contents).toContainText("short")
+  const link = riley.getByRole("link", { name: "Download", exact: true })
+  // The page hears about the first one only after the next click, as over a slow connection.
+  const answers = "**/api/download-attempts/*"
   const [saving, answered, clicked] = [moment(), moment(), moment()]
   await riley.route(answers, async (route) => {
     await saving.is
@@ -515,12 +524,19 @@ test("Riley looks through, downloads and uploads files", async () => {
   saving.comes()
   await answered.is
   await inside("rm photos/doomed.txt")
+  // What someone is reading stays, with its download, although it's gone.
+  gone.comes()
+  const alert = riley.getByRole("alert")
+  await expect(alert).toHaveText("This is how it was before/workspace/photos/doomed.txt doesn't exist.")
+  await expect(contents).toContainText("short")
   const address = riley.url()
   await link.click()
   clicked.comes()
-  await expect(riley.getByRole("alert")).toContainText("Nothing was downloaded")
-  await expect(riley.getByRole("alert")).toContainText("doomed.txt")
+  // Only one message, because both are about the same.
+  await expect(alert).toHaveText("Nothing was downloaded/workspace/photos/doomed.txt doesn't exist.")
+  await expect(contents).toContainText("short")
   await riley.unroute(answers)
+  await riley.unroute(looks)
   expect(riley.url()).toBe(address)
   await expect(running).toBeVisible()
   await riley.screenshot({ path: "test-results/files-refused.png", fullPage: true })

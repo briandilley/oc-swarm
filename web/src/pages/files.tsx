@@ -25,7 +25,7 @@ import { type ReactNode, useMemo, useState } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
 
 import { visible } from "../../../plugin/src/text"
-import { type Machine, request, type Sandbox, type Session, useApi } from "../api"
+import { type Machine, Problem, request, type Sandbox, type Session, useApi } from "../api"
 import { type Colored, colorOf, useColors } from "../colors"
 import {
   type Entry,
@@ -150,6 +150,16 @@ function Path({ place }: { place: Place }) {
   )
 }
 
+/** Only a sandbox that is there and belongs to the person says 409, such as for a missing file. */
+const lostAccess = (error: Error) => error instanceof Problem && error.status >= 400 && error.status < 500 && error.status !== 409
+
+/** Someone may be reading, so what they see stays when looking again fails. */
+const FromBefore = ({ problem, title = "This is how it was before" }: { problem: string; title?: string }) => (
+  <Alert color="yellow" role="alert" title={title}>
+    {problem}
+  </Alert>
+)
+
 /** A folder, or whatever else is there. */
 function Shown({ place, upload }: { place: Place; upload: (files: File[]) => void }) {
   const { sandbox, path } = place
@@ -176,11 +186,12 @@ function Shown({ place, upload }: { place: Place; upload: (files: File[]) => voi
   })
   const pages = listing.data?.pages ?? []
   const [first] = pages
-  if (listing.error)
+  const { error } = listing
+  if (error && (!first || lostAccess(error)))
     return (
       <Alert color="yellow" role="alert">
         <Stack gap="sm" align="flex-start">
-          {listing.error.message}
+          {error.message}
           <Button size="xs" variant="default" onClick={() => listing.refetch()} loading={listing.isFetching}>
             Try again
           </Button>
@@ -193,7 +204,8 @@ function Shown({ place, upload }: { place: Place; upload: (files: File[]) => voi
         <Loader aria-label="Loading" />
       </Center>
     )
-  if ("file" in first) return <FileView place={place} entry={first.file} />
+  if ("file" in first)
+    return <FileView place={place} entry={first.file} problem={error?.message} lookAgain={listing.refetch} />
   const entries = (pages as Folder[]).flatMap(({ entries }) => entries)
   const { total } = first
   return (
@@ -222,6 +234,7 @@ function Shown({ place, upload }: { place: Place; upload: (files: File[]) => voi
       <Text size="sm" c="dimmed">
         Uploads go into this folder. A file can have up to 1 GB.
       </Text>
+      {error && <FromBefore problem={error.message} title={listing.isFetchNextPageError ? "No more could be loaded" : undefined} />}
       {(hidden || first.hidden > 0) && (
         <Group gap="xs">
           <Text size="sm">
@@ -326,7 +339,14 @@ function LeadsTo({ entry }: { entry: Entry }) {
   )
 }
 
-function FileView({ place, entry }: { place: Place; entry: Entry }) {
+function FileView(props: {
+  place: Place
+  entry: Entry
+  /** Why the page couldn't look again at what is there. */
+  problem: string | undefined
+  lookAgain: () => void
+}) {
+  const { place, entry } = props
   const { sandbox, path } = place
   const isFile = (entry.targetKind ?? entry.kind) === "file"
   const view = useQuery({
@@ -336,6 +356,12 @@ function FileView({ place, entry }: { place: Place; entry: Entry }) {
     refetchOnWindowFocus: false,
   })
   const download = useDownload(filesApi(sandbox.id, "/download", { path }))
+  const refresh = () => {
+    props.lookAgain()
+    view.refetch()
+  }
+  const failed = view.error && (!view.data || lostAccess(view.error)) ? view.error.message : undefined
+  const before = props.problem ?? (failed ? undefined : view.error?.message)
   // It may be another one than when the page opened.
   const file = view.data?.file ?? entry
   if (entry.targetKind === "missing")
@@ -360,7 +386,7 @@ function FileView({ place, entry }: { place: Place; entry: Entry }) {
         </div>
         {isFile && (
           <Group gap="xs">
-            <Button size="xs" variant="default" onClick={() => view.refetch()} loading={view.isRefetching}>
+            <Button size="xs" variant="default" onClick={refresh} loading={view.isRefetching}>
               Refresh
             </Button>
             <Button size="xs" component="a" {...download.link}>
@@ -370,11 +396,13 @@ function FileView({ place, entry }: { place: Place; entry: Entry }) {
         )}
       </Group>
       <NotDownloaded problem={download.problem} />
+      {/* Says each thing only once. */}
+      {before && before !== download.problem && before !== failed && <FromBefore problem={before} />}
       {!isFile ? (
         <Text>This is neither a file nor a folder, so there is nothing to show or download.</Text>
-      ) : view.error ? (
+      ) : failed ? (
         <Alert color="yellow" role="alert">
-          {view.error.message}
+          {failed}
         </Alert>
       ) : view.data ? (
         <Contents sandbox={sandbox.id} path={path} view={view.data} />
