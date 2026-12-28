@@ -8,7 +8,7 @@ mod budget;
 pub mod claude;
 pub mod docker;
 pub mod keeper;
-mod links;
+pub mod links;
 mod meter;
 pub mod models;
 pub mod network;

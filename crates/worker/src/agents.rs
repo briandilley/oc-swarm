@@ -1,6 +1,8 @@
 //! Runs agent daemons. Each has a container like a sandbox, but its program is ours and
 //! it can also reach the sandboxes of the same person.
 
+pub mod copy;
+
 use std::{collections::HashMap, path::PathBuf, pin::pin, sync::Arc, time::Duration};
 
 use anyhow::Context;

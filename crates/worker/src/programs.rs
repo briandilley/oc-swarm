@@ -4,6 +4,7 @@
 //! what it is. A host can refuse them all, see ADR 0055.
 
 mod record;
+mod said;
 
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
@@ -36,6 +37,7 @@ use crate::{
     links::Links,
 };
 use record::Record;
+pub use said::Said;
 
 /// Ours is about 15 MB.
 const LARGEST: u64 = 64 << 20;
@@ -60,7 +62,7 @@ const CUT_OFF: &str = "The connection to the server ended before all of it arriv
 const DAMAGED: &str = "It was damaged on its way here.";
 const CHANGED: &str = "The file changed on this host, so it is fetched again.";
 const NOT_SAVED: &str = "This host couldn't save it. The worker's log says why.";
-const SILENT: &str = "Its check ended without saying why.";
+pub const SILENT: &str = "Its check ended without saying why.";
 pub const NO_ROOM: &str = "There is no room on this host to check it right now.";
 
 /// The SHA-256 of a program, which is also its name.

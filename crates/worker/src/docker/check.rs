@@ -20,8 +20,9 @@ use tokio::time::timeout;
 use super::{DAEMON, DAEMON_USERS, Docker, HOST, add, confined, explain, network::CHECK};
 use crate::{
     agents::IMAGE,
-    backend::{Failure, HOME, Tried, clean},
+    backend::{Failure, HOME, Tried},
     budget,
+    programs::Said,
 };
 
 /// The check itself ends after ten minutes, and then says in which part.
@@ -32,10 +33,6 @@ const LAST_WORDS: Duration = Duration::from_secs(10);
 const PLACE: &str = "/.swarm/agent-daemon.mjs";
 /// The check needs an empty folder, and refuses the home folder.
 const EMPTY: &str = "/home/agent/check";
-/// How much of the end of what it says is kept, in bytes.
-const KEPT: usize = 4 * 1024;
-/// How many lines of its problems go to the log.
-const LOGGED: usize = 50;
 
 impl Docker {
     pub(super) async fn check(&self, program: &[u8]) -> Result<Tried, Failure> {
@@ -85,7 +82,7 @@ impl Docker {
                 }
             };
             let mut said = Said::default();
-            let mut listening = Box::pin(said.listen(output));
+            let mut listening = Box::pin(listen(&mut said, output));
             let mut ended = pin!(ended);
             let code = tokio::select! {
                 code = &mut ended => {
@@ -143,38 +140,12 @@ fn files(program: &[u8]) -> std::io::Result<Vec<u8>> {
     files.into_inner()
 }
 
-/// It can say as much as it wants, so only the end is kept.
-#[derive(Default)]
-struct Said {
-    end: Vec<u8>,
-    logged: usize,
-}
-
-impl Said {
-    async fn listen(&mut self, mut output: impl Stream<Item = Result<LogOutput, Error>> + Unpin) {
-        while let Ok(Some(part)) = output.try_next().await {
-            match part {
-                LogOutput::StdOut { message } => {
-                    self.end.extend(message);
-                    let more = self.end.len().saturating_sub(KEPT);
-                    self.end.drain(..more);
-                }
-                LogOutput::StdErr { message } => {
-                    for line in String::from_utf8_lossy(&message).lines() {
-                        if self.logged < LOGGED {
-                            self.logged += 1;
-                            tracing::info!(line = clean(line), "from the check of a program");
-                        }
-                    }
-                }
-                _ => {}
-            }
+async fn listen(said: &mut Said, mut output: impl Stream<Item = Result<LogOutput, Error>> + Unpin) {
+    while let Ok(Some(part)) = output.try_next().await {
+        match part {
+            LogOutput::StdOut { message } => said.output(&message),
+            LogOutput::StdErr { message } => said.problems(&message),
+            _ => {}
         }
-    }
-
-    fn last_line(&self) -> String {
-        let end = String::from_utf8_lossy(&self.end);
-        let last = end.lines().rfind(|line| !line.trim().is_empty());
-        last.unwrap_or_default().into()
     }
 }
