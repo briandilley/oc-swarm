@@ -441,9 +441,9 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             ..Default::default()
         });
         let normal = state.normal_network;
-        let mut networks = vec![v1::NetworkKind::Proxy.into()];
-        if normal.problem.is_none() {
-            networks.push(v1::NetworkKind::Normal.into());
+        let mut networks = about.networks.to_vec();
+        if normal.problem.is_some() {
+            networks.retain(|one| *one != v1::NetworkKind::Normal);
         }
         all.push(v1::Backend {
             name: (*name).into(),
@@ -454,7 +454,7 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             images: state.images,
             containers: about.containers,
             least_memory_mb: about.least_memory_mb,
-            networks,
+            networks: networks.into_iter().map(Into::into).collect(),
             normal_network_problem: normal.problem.unwrap_or_default(),
             normal_network_warning: normal.warning.unwrap_or_default(),
             proxy_only_images: state.proxy_only_images,

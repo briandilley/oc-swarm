@@ -249,6 +249,7 @@ impl Backend for Stuck {
             systems: &["linux"],
             containers: false,
             least_memory_mb: 0,
+            networks: &[NetworkKind::Proxy, NetworkKind::Normal],
         }
     }
 
@@ -517,6 +518,7 @@ impl Backend for StuckOnResize {
             systems: &["linux"],
             containers: true,
             least_memory_mb: 0,
+            networks: &[NetworkKind::Proxy, NetworkKind::Normal],
         }
     }
 

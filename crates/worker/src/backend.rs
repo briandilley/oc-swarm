@@ -91,6 +91,8 @@ pub struct About {
     pub containers: bool,
     /// The least that a sandbox works with.
     pub least_memory_mb: u32,
+    /// What it can give a sandbox, unless something on this host prevents that.
+    pub networks: &'static [NetworkKind],
 }
 
 /// What administrators should know while they choose.

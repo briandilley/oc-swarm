@@ -507,6 +507,7 @@ impl Backend for Docker {
             systems: &["linux"],
             containers: true,
             least_memory_mb: 64,
+            networks: &[NetworkKind::Proxy, NetworkKind::Normal],
         }
     }
 
