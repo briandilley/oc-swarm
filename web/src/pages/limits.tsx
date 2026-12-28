@@ -59,7 +59,7 @@ export function Capacity(props: { limits: Limits; shares?: MachineShares; taken:
 /** Measured with short conversations, and rounded up: the daemon itself, and each Claude Code at work. */
 const DAEMON_MB = 200
 const CLAUDE_MB = 130
-const LEAST_MB = 512
+const LEAST_MB = 1024
 const claudes = (memory: number) => Math.max(1, Math.floor((memory - DAEMON_MB) / CLAUDE_MB))
 const room = (memory: number) => {
   const count = claudes(memory)

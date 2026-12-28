@@ -67,7 +67,7 @@ async fn daemons_get_another_size_without_losing_work() {
     let more = alex.json(&place.home.host).await["taken"]["memoryMb"].clone();
     assert_eq!(more.as_i64().unwrap(), taken.as_i64().unwrap() + 512);
     // Less memory could end what it does, so that waits.
-    place.size(500, 768).await;
+    place.size(500, 1024).await;
     place.has_size(500, 1536).await;
     assert_eq!(place.started_at().await, started);
     assert_eq!(alex.json(&place.home.host).await["taken"]["memoryMb"], more);
@@ -78,14 +78,14 @@ async fn daemons_get_another_size_without_losing_work() {
     place.puts_daemon_to_sleep().await;
     place.prompt(&session, "say: Two").await;
     turn(&place, &session, after).await;
-    place.has_size(500, 768).await;
+    place.has_size(500, 1024).await;
     // The same one, with everything in it.
     assert_eq!(place.daemon().await, daemon);
 
     let wrong = StatusCode::UNPROCESSABLE_ENTITY;
-    let small = json!({ "agents": { "agentCpuMillis": 1000, "agentMemoryMb": 128 } });
+    let small = json!({ "agents": { "agentCpuMillis": 1000, "agentMemoryMb": 1023 } });
     let reason = refused(alex.patch(&place.home.host, small.clone()).await, wrong).await;
-    assert!(reason.contains("at least 512 MB"), "{reason}");
+    assert!(reason.contains("at least 1 GB"), "{reason}");
     let answer = riley.patch(&place.home.host, small).await;
     assert!(answer.status().is_client_error());
     let events = audit(alex).await;
@@ -93,14 +93,13 @@ async fn daemons_get_another_size_without_losing_work() {
     let last = events.iter().rfind(|event| event[1] == label).unwrap();
     assert_eq!(
         last[3],
-        "0.5 CPU, 768 MB memory. Was 1.5 CPU, 1536 MB memory"
+        "0.5 CPU, 1024 MB memory. Was 1.5 CPU, 1536 MB memory"
     );
 }
 
 #[tokio::test]
 async fn a_daemon_without_memory_says_so_in_its_sessions() {
     let place = Place::new().await;
-    place.size(1000, 512).await;
     let quiet = place.start("say: One").await;
     turn(&place, &quiet, 0).await;
     place.asked.hold(true);

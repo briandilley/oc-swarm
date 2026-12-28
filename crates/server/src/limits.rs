@@ -115,19 +115,17 @@ pub struct AgentSizeChange {
     agent_memory_mb: Option<i32>,
 }
 
-/// With less, it ends before the first agent has done anything.
-const LEAST_AGENT_MEMORY_MB: i32 = 512;
+/// A single large picture takes the daemon about 450 MB.
+const LEAST_AGENT_MEMORY_MB: i32 = 1024;
 
 impl AgentSizeChange {
     /// Says what is wrong with it, if anything.
-    pub fn problem(&self) -> Option<String> {
-        let least = LEAST_AGENT_MEMORY_MB;
-        if self.agent_memory_mb.is_some_and(|memory| memory < least) {
-            Some(format!(
-                "An agent daemon needs at least {least} MB of memory."
-            ))
+    pub fn problem(&self) -> Option<&'static str> {
+        let small = |memory: i32| memory < LEAST_AGENT_MEMORY_MB;
+        if self.agent_memory_mb.is_some_and(small) {
+            Some("An agent daemon needs at least 1 GB of memory.")
         } else if self.agent_cpu_millis.is_some_and(|cpu| cpu < 100) {
-            Some("An agent daemon needs at least 0.1 CPU.".into())
+            Some("An agent daemon needs at least 0.1 CPU.")
         } else {
             None
         }
