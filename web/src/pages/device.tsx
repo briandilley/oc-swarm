@@ -153,7 +153,10 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             <List.Item>
               Add an AI connection with a key from this device. It stays when you sign the device out
             </List.Item>
-            <List.Item>Sign in to your own AI plans on a machine's host, and sign out of them</List.Item>
+            <List.Item>
+              Sign in to your own AI plans on a machine's host, and sign out of them. They stay when you sign the
+              device out
+            </List.Item>
           </List>
         </div>
         <div>

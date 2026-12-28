@@ -1555,7 +1555,7 @@ test("Riley connects a device", async () => {
   await expect(question.getByText("Allow what those agents ask before they do it")).toBeVisible()
   await expect(question.getByText("Put files from this device in your sessions' sandboxes")).toBeVisible()
   await expect(question.getByText("Add an AI connection with a key from this device. It stays")).toBeVisible()
-  await expect(question.getByText("Sign in to your own AI plans on a machine's host")).toBeVisible()
+  await expect(question.getByText(/own AI plans on a machine's host.* They stay when you sign the device out/)).toBeVisible()
   await expect(question.getByText("Share MCP servers that you choose on this device, such as a browser")).toBeVisible()
   await expect(question.getByText("which can then act outside their sandbox")).toBeVisible()
   await expect(question.getByText("See your AI keys, or rename or disconnect the connections")).toBeVisible()
