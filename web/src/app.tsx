@@ -50,6 +50,7 @@ import { MachinePage, Machines } from "./pages/machines"
 import { ModelServerPage, ModelServers, SharedModelPage } from "./pages/models"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { AgentPlanPage, AgentPlans } from "./pages/plans"
+import { AddPhone } from "./pages/phones"
 import { SignInProviderPage } from "./pages/provider"
 import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
@@ -108,8 +109,9 @@ export function App() {
         <Route path="/ai/claude/:id" element={<ClaudeSignInPage />} />
         <Route path="/git" element={<GitConnections />} />
         <Route path="/shared-tools" element={<SharedTools />} />
+        <Route path="/phones/add" element={<AddPhone status={status.data} />} />
         <Route path="/ways-to-sign-in" element={<WaysToSignIn username={user.username} status={status.data} />} />
-        <Route path="/sign-ins" element={<SignIns />} />
+        <Route path="/sign-ins" element={<SignIns status={status.data} />} />
         <Route path="/device" element={<ConnectDevice />} />
         {user.mayAddModels && (
           <>

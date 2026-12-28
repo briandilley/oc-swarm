@@ -405,7 +405,7 @@ export const AccountName = ({ name }: { name: string | null }) => (
   </Group>
 )
 
-export function SignIns() {
+export function SignIns({ status }: { status: Status }) {
   const signIns = useApi<SignIn[]>("/sign-ins")
   const end = useChange((id: string) => request("DELETE", `/sign-ins/${id}`))
   return (
@@ -413,9 +413,16 @@ export function SignIns() {
       title="Where you're signed in"
       about="Sign out any browser or device you don't recognize."
       action={
-        <Button component={Link} to="/device" variant="default">
-          Connect a device
-        </Button>
+        <Group gap="xs">
+          {status.phones && (
+            <Button component={Link} to="/phones/add" variant="default">
+              Add a phone
+            </Button>
+          )}
+          <Button component={Link} to="/device" variant="default">
+            Connect a device
+          </Button>
+        </Group>
       }
     >
       <Loaded query={signIns}>
@@ -432,7 +439,7 @@ export function SignIns() {
                         {one.device}
                       </Text>
                       <Text size="sm" c="dimmed">
-                        OpenCode
+                        {one.phone ? "OpenCode Mobile" : "OpenCode"}
                       </Text>
                     </>
                   )}

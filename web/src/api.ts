@@ -25,6 +25,8 @@ export type Status = {
   passkeysAt: string | null
   /** Where people can also sign in, and the only address here from where that works. */
   signInProvider: { name: string; at: string } | null
+  /** Whether people can add phones. Missing without the container for them. */
+  phones?: true
   /** Only administrators can sign in, because the server was restored from a backup. */
   closed: boolean
   /** Only administrators hear when that backup was made. */
@@ -252,10 +254,16 @@ export type SignIn = {
   current: boolean
   /** What a device calls itself. Missing for browsers. */
   device: string | null
+  /** Whether that is OpenCode Mobile. */
+  phone: boolean
   userAgent: string
   createdAt: string
   lastUsedAt: string
 }
+/** Lets one phone in as whoever made it. */
+export type PhoneCode = { id: string; code: string; urls: string[]; name: string }
+/** What became of the last code of this browser. */
+export type ShownPhoneCode = { id: string; state: "unused" | "asking" | "used" | "expired" }
 /** How someone can sign in. */
 export type Ways = {
   password: boolean
