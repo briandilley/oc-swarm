@@ -6,13 +6,15 @@ use std::{
     convert::Infallible,
     env::{join_paths, split_paths, var, var_os},
     ffi::{OsStr, OsString},
+    fs::{self, Permissions},
     io,
-    os::unix::process::CommandExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
 
+use rustix::process::geteuid;
 use swarm_protocol::{
     LOGINS, PROXY_PORT,
     streams::{read, write},
@@ -24,13 +26,17 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::programs;
+use crate::{Around, around, programs};
 
 pub const GIT: &str = "git-login";
 pub const GH: &str = "gh";
 
 /// Only visible in this sandbox, and not a file.
 const SOCKET: &str = "\0swarm-logins";
+/// Everyone on a computer sees names like the one above. So a sandbox that shares it with others has
+/// a socket in a private folder of its home instead, and this tells programs where.
+const OWN_SOCKET: &str = "SWARM_LOGINS";
+const OWN_FOLDER: &str = ".swarm-logins";
 const GITHUB: &str = "github.com";
 /// What `gh` needs for nearly everything, unlike `git`.
 const GITHUB_API: &str = "api.github.com";
@@ -81,7 +87,14 @@ pub fn environment() -> Vec<(OsString, OsString)> {
             all.push(("PATH".into(), path));
         }
     }
+    if around() == Around::Others {
+        all.push((OWN_SOCKET.into(), own_folder().join("socket").into()));
+    }
     all
+}
+
+fn own_folder() -> PathBuf {
+    Path::new(&var_os("HOME").unwrap_or_default()).join(OWN_FOLDER)
 }
 
 /// Our programs with the names of others.
@@ -99,7 +112,33 @@ fn find_gh(path: &OsStr) -> Option<PathBuf> {
 
 /// Where programs in the sandbox ask.
 pub fn listen() -> io::Result<UnixListener> {
-    UnixListener::bind(SOCKET)
+    if around() != Around::Others {
+        return UnixListener::bind(SOCKET);
+    }
+    let folder = own_folder();
+    let made = fs::create_dir(&folder);
+    made.or_else(|error| unless(error, io::ErrorKind::AlreadyExists))?;
+    fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
+    // The last helper leaves it there.
+    let socket = folder.join("socket");
+    let removed = fs::remove_file(&socket);
+    removed.or_else(|error| unless(error, io::ErrorKind::NotFound))?;
+    UnixListener::bind(socket)
+}
+
+fn unless(error: io::Error, fine: io::ErrorKind) -> io::Result<()> {
+    if error.kind() == fine {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Whether the other end has our user number. Only matters if others share the computer, and the
+/// folder of the socket keeps them out as well.
+pub fn is_ours(stream: &UnixStream) -> bool {
+    let other = stream.peer_cred();
+    other.is_ok_and(|other| other.uid() == geteuid().as_raw())
 }
 
 /// Answers `git`, in the way that `git help credential` describes.
@@ -267,13 +306,20 @@ async fn open(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), to: &str) -> i
 }
 
 async fn connect() -> io::Result<UnixStream> {
-    for _ in 1..TRIES {
-        if let Ok(stream) = UnixStream::connect(SOCKET).await {
-            return Ok(stream);
+    let own = var_os(OWN_SOCKET);
+    let socket = own.as_deref().unwrap_or(OsStr::new(SOCKET));
+    let mut tries = 1;
+    let stream = loop {
+        match UnixStream::connect(socket).await {
+            Err(_) if tries < TRIES => sleep(PAUSE).await,
+            done => break done?,
         }
-        sleep(PAUSE).await;
+        tries += 1;
+    };
+    if own.is_some() && !is_ours(&stream) {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    UnixStream::connect(SOCKET).await
+    Ok(stream)
 }
 
 #[cfg(test)]

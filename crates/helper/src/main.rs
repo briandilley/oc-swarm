@@ -258,7 +258,9 @@ async fn logins(opener: Opener) {
             continue;
         };
         while let Ok((program, _)) = listener.accept().await {
-            tokio::spawn(connect_to_worker(program, opener.clone()));
+            if around() != Around::Others || logins::is_ours(&program) {
+                tokio::spawn(connect_to_worker(program, opener.clone()));
+            }
         }
         sleep(Duration::from_millis(100)).await;
     }

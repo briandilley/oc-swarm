@@ -30,7 +30,12 @@ use swarm_worker::{
     outside::Outside,
     qemu::{Layers, Qemu, image},
 };
-use tokio::{process::Command, task::JoinSet, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    process::Command,
+    task::JoinSet,
+    time::timeout,
+};
 use uuid::Uuid;
 
 pub const IMAGE: &str = "alpine:3.20";
@@ -345,9 +350,19 @@ pub struct Helper(Opener, JoinSet<()>);
 
 impl Helper {
     pub async fn connect(backend: &dyn Backend, id: &str) -> Self {
-        let io = backend.connect(id).await.unwrap();
+        Self::over(backend.connect(id).await.unwrap(), streams::refuse)
+    }
+
+    /// `answer` gets what the sandbox asks the worker.
+    pub fn over<F>(
+        io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        answer: impl Fn(Stream) -> F + Send + 'static,
+    ) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let end = End::Near(SANDBOX_REQUESTS, SANDBOX_CONNECTIONS);
-        let (opener, work) = streams::connect(io, end, streams::refuse);
+        let (opener, work) = streams::connect(io, end, answer);
         let mut tasks = JoinSet::new();
         tasks.spawn(work);
         Self(opener, tasks)
