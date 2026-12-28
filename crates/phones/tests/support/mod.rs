@@ -264,6 +264,29 @@ impl Phones {
         docker(&["top", &self.name, "-eo", "uid,pid,args"]).await
     }
 
+    /// How many threads this user has in the container.
+    pub async fn threads(&self, user: &str) -> usize {
+        let all = docker(&["top", &self.name, "-eo", "uid,pid,nlwp"]).await;
+        let all = all.lines().map(|line| line.split_whitespace().collect());
+        all.filter(|line: &Vec<_>| line[0] == user)
+            .map(|line| line[2].parse::<usize>().unwrap())
+            .sum()
+    }
+
+    /// Whoever comes from now on gets a Linux user that hardly any other test has at the same time.
+    pub async fn use_other_numbers(&self) {
+        let folder = tempfile::tempdir().unwrap();
+        let taken = 100 + Uuid::new_v4().as_u128() % 800;
+        for number in 20_001..20_001 + taken {
+            let one = folder.path().join(number.to_string());
+            fs::create_dir(&one).unwrap();
+            fs::write(one.join("person"), Uuid::new_v4().to_string()).unwrap();
+        }
+        let from = format!("{}/.", folder.path().display());
+        docker(&["cp", "-q", &from, &format!("{}:/people", self.name)]).await;
+        self.restart().await;
+    }
+
     pub async fn restart(&self) {
         docker(&["restart", "-t", "1", &self.name]).await;
         self.ready().await;

@@ -272,15 +272,37 @@ async fn whoever_takes_the_port_of_someone_else_hears_nothing() {
 #[tokio::test]
 async fn one_who_takes_all_they_can_takes_nothing_from_others() {
     let phones = Phones::start_probed(&[]).await;
+    // Linux counts the threads of a user in all containers together, so other tests would have none left.
+    phones.use_other_numbers().await;
     let (alex, riley) = (phones.person("Fix the login"), phones.person("Paint it"));
     let before = phones.open(alex).await.unwrap().password;
     phones.titles(riley).await;
-    // Connections to the server that say nothing, and as many programs as Linux lets them have.
-    let take = "const { spawn } = require('node:child_process'), net = require('node:net'); globalThis.all = []; \
+    // As many threads as Linux lets them have, which count like processes. Processes would each count with
+    // all of OpenCode's memory, and it would end because of that.
+    let threads = "const { dlopen, ptr } = require('bun:ffi'), one = new BigUint64Array(1); \
+        const { symbols: linux } = dlopen('libc.so.6', { dlsym: { args: ['ptr', 'ptr'], returns: 'ptr' }, \
+            pthread_create: { args: ['ptr', 'ptr', 'ptr', 'ptr'], returns: 'int' } }); \
+        const pause = linux.dlsym(null, ptr(Buffer.from('pause\\0'))); \
+        let started = 0; while (started < 300 && linux.pthread_create(ptr(one), null, pause, null) === 0) started++; \
+        return String(started)";
+    let started: usize = phones.runs(riley, threads).await.parse().unwrap();
+    assert!(
+        (100..256).contains(&started),
+        "{started} threads could start"
+    );
+    let machines = phones.open(riley).await.unwrap().machines;
+    let folder = machines.split("/home").next().unwrap();
+    let user = folder.rsplit('/').next().unwrap();
+    let there = phones.threads(user).await;
+    assert!(there > started, "only {there} of {started} still run");
+    // And connections to the server that say nothing.
+    let connections = "const net = require('node:net'); globalThis.all = []; \
         for (let n = 0; n < 1000; n++) all.push(net.connect(process.env.SWARM_PHONES_SOCKET).on('error', () => {})); \
-        let failed = 0; for (let n = 0; n < 60; n++) spawn('/bin/opencode', ['serve', '--port', '0'], { stdio: 'ignore' }).on('error', () => failed++); \
         return 'done'";
-    let _ = timeout(Duration::from_secs(20), phones.runs(riley, take)).await;
+    let _ = timeout(Duration::from_secs(20), phones.runs(riley, connections)).await;
+    // Someone else can still begin.
+    let sam = phones.person("Sort the pictures");
+    assert_eq!(phones.titles(sam).await.len(), 1);
     phones.add_session(alex, "second", "Started meanwhile");
     eventually("Alex's goes on", async || {
         phones.titles(alex).await.len() == 2
@@ -289,7 +311,12 @@ async fn one_who_takes_all_they_can_takes_nothing_from_others() {
     assert_eq!(phones.open(alex).await.unwrap().password, before);
     let forget = Ask::Forget { person: riley };
     assert_eq!(phones.ask(&forget).await, Some(Answer::Done));
-    assert_eq!(phones.running().await, [alex]);
+    let mut running = phones.running().await;
+    running.sort();
+    let mut expected = [alex, sam];
+    expected.sort();
+    assert_eq!(running, expected);
+    assert_eq!(phones.threads(user).await, 0);
 }
 
 #[tokio::test]

@@ -98,6 +98,8 @@ follows it as on a computer ([ADR 0042](0042-remote-sessions-are-normal-sessions
 - Landlock needs Linux 5.13. Without it, all of the above still holds, except that people can see that
   others use a phone at the same time, and can start programs of their own. The log says so.
 - Two OpenCodes that both want to can talk to each other. Neither can make the other do it.
+- Linux counts someone's threads by the number of their user, on the whole host. If the host has a user of its own with
+  a number from 20001 to 21000, what that one runs counts towards the limit of 256 too.
 - Processor time isn't divided. One busy OpenCode makes the others slower.
 - **Disk space isn't limited.** One file can have 512 MB, but there can be any number of them, so one person's
   OpenCode can fill the disk that `phones-people` is on, for everything on the host that uses it. The
