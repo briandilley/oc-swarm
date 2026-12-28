@@ -937,3 +937,37 @@ async fn the_database_and_log_never_hold_codes_or_tokens() {
         assert!(!saved.contains(secret.as_str()) && !server.output().contains(secret.as_str()));
     }
 }
+
+/// Their owners may have disconnected them since the backup.
+#[tokio::test]
+async fn devices_connect_again_after_a_restore() {
+    let (database, mut server, alex) = set_up().await;
+    let laptop = Device::signed_in(&server, &alex, "Laptop").await;
+    let mut tablet = Device::start(&server, "Tablet").await;
+    assert!(laptop.works().await);
+    server.process.kill().await.unwrap();
+    database.finish_restore().await;
+    server.start_again(&database, &[]).await;
+    assert!(!laptop.works().await);
+    let ask = json!({ "secret": tablet.secret });
+    let refusal = tablet.device.post("/token", ask).await;
+    refused(refusal, StatusCode::CONFLICT).await;
+
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    refused(
+        answer(&alex, &tablet.code, true).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    done(alex.post("/open", Value::Null).await).await;
+    assert!(!laptop.works().await);
+    assert_ne!(tablet.ask().await["state"], "waiting");
+    let laptop = Device::signed_in(&server, &alex, "Laptop").await;
+    assert!(laptop.works().await);
+
+    // Alex is an administrator, but devices never are.
+    let close = "UPDATE installation SET closed_for_backup = now()";
+    database.run(close).await;
+    assert!(alex.is_signed_in().await);
+    refused(laptop.machines().await, StatusCode::UNAUTHORIZED).await;
+}

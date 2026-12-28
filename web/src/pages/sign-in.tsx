@@ -38,7 +38,7 @@ export const NotSetUp = () => (
   />
 )
 
-export function SignInPage() {
+export function SignInPage({ closed }: { closed: boolean }) {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const form = useForm({ initialValues: { username: "", password: "" } })
@@ -47,7 +47,13 @@ export function SignInPage() {
     done: () => pathname === "/sign-in" && navigate("/", { replace: true }),
   })
   return (
-    <Card title="Sign in">
+    <Card
+      title="Sign in"
+      about={
+        closed &&
+        "This server was restored from a backup. Until an administrator has opened it, only administrators can sign in."
+      }
+    >
       <form onSubmit={form.onSubmit((values) => signIn.mutate(values))}>
         <Stack mt="lg">
           {signIn.error && (

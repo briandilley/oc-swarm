@@ -33,10 +33,11 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, agents::Agents, ai::AiConnections, database::Database, devices::Devices,
-    files::Files, git::GitConnections, hosts::Hosts, identity::Identity, lasting::Lasting,
-    people::People, plans::Plans, prompt_files::PromptFiles, repositories::Clones,
-    sandboxes::Sandboxes, sessions::Sessions, sharing::Sharing, terminals::Terminals, worker,
+    access::Access, agents::Agents, ai::AiConnections, backup, database::Database,
+    devices::Devices, files::Files, git::GitConnections, hosts::Hosts, identity::Identity,
+    lasting::Lasting, people::People, plans::Plans, prompt_files::PromptFiles,
+    repositories::Clones, sandboxes::Sandboxes, sessions::Sessions, sharing::Sharing,
+    terminals::Terminals, worker,
 };
 use problem::Problem;
 use request::Cookies;
@@ -153,6 +154,7 @@ pub fn router(
         .merge(sharing::router())
         .merge(terminals::router())
         .merge(usage::router())
+        .layer(middleware::from_fn_with_state(app.clone(), while_closed))
         .fallback(async || Problem::NOT_FOUND)
         .method_not_allowed_fallback(async || Problem::NOT_FOUND);
     Router::new()
@@ -172,6 +174,34 @@ async fn ready(State(database): State<Database>) -> (StatusCode, &'static str) {
         (StatusCode::OK, "ready\n")
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "database unavailable\n")
+    }
+}
+
+/// Refuses nearly all changes while the server is closed after a restore.
+async fn while_closed(State(database): State<Database>, request: Request, next: Next) -> Response {
+    let reads = [Method::GET, Method::HEAD].contains(request.method());
+    if !reads && !works_while_closed(request.method(), request.uri().path()) {
+        match backup::closed_for(&database.pool).await {
+            Ok(None) => {}
+            Ok(Some(_)) => return Problem::conflict(backup::CLOSED).into_response(),
+            Err(error) => return Problem::from(error).into_response(),
+        }
+    }
+    next.run(request).await
+}
+
+/// What administrators need to correct what a backup brought back, and to have newer hosts join
+/// again. Nothing here starts work or deletes anything on a host, because another backup may
+/// still know it.
+fn works_while_closed(method: &Method, path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match parts[..] {
+        ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
+        | ["setup" | "sign-ins" | "people" | "groups", ..]
+        | ["hosts", _, "code" | "revoke" | "machines"]
+        | ["hosts", _, "machines", _, "access", _] => true,
+        ["hosts", _] | ["hosts", _, "machines", _] => method != Method::DELETE,
+        _ => false,
     }
 }
 
@@ -252,4 +282,36 @@ fn from_our_page(request: &Request) -> bool {
     // Older browsers.
     let origin = text("origin").and_then(|origin| origin.split_once("://"));
     origin.is_some_and(|(_, host)| Some(host) == self::host(request))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_server_only_lets_administrators_correct_things() {
+        for (method, path, works) in [
+            (Method::POST, "/open", true),
+            (Method::DELETE, "/people/1", true),
+            (Method::PUT, "/groups/1/members/2", true),
+            (Method::POST, "/hosts/1/code", true),
+            (Method::PATCH, "/hosts/1/machines/2", true),
+            (Method::DELETE, "/hosts/1/machines/2/access/person-3", true),
+            // Final on the host.
+            (Method::DELETE, "/hosts/1", false),
+            (Method::DELETE, "/hosts/1/", false),
+            (Method::DELETE, "/hosts/1/machines/2", false),
+            (Method::POST, "/hosts/1/delete-unowned", false),
+            (Method::DELETE, "/claude-plans/1", false),
+            (Method::DELETE, "/sessions/1", false),
+            // Work.
+            (Method::POST, "/sessions", false),
+            (Method::PATCH, "/sandboxes/1", false),
+            (Method::POST, "/device/sessions", false),
+            // Whatever comes later has to be allowed first.
+            (Method::POST, "/something-new", false),
+        ] {
+            assert_eq!(works_while_closed(&method, path), works, "{method} {path}");
+        }
+    }
 }

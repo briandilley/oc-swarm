@@ -19,7 +19,9 @@ async fn setup_link_works_once_and_only_on_a_new_server() {
     let browser = Browser::new(&server, "");
     assert_eq!(
         browser.json("/status").await,
-        json!({ "setUp": false, "fingerprint": null, "user": null })
+        json!({
+            "setUp": false, "fingerprint": null, "closed": false, "backupMadeAt": null, "user": null
+        })
     );
     assert_eq!(browser.json(&path).await["username"], Value::Null);
 

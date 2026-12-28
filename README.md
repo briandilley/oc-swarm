@@ -127,8 +127,15 @@ first.
    sudo ./target/release/swarm-worker move https://the-new-address:8080
    ```
 
-Everyone signs in again, and connects OpenCode again. What was removed after the backup is back,
-such as people, hosts and access, and so are passwords that changed. Look through them first.
+4. Sign in as an administrator. What was removed after the backup is back, such as people,
+   administrators, hosts, access and AI keys, and so are passwords that changed. Look through "People"
+   first, and remove whoever shouldn't be there or be an administrator any more.
+5. Press "Open the server".
+
+The server is closed until then. Only administrators can sign in, nothing runs, and hosts delete
+nothing. So if it was the wrong backup, you can still restore another one with `--replace`. Once the
+server is open, everyone signs in again, and connects OpenCode again. Stopped sandboxes and agents wait
+until someone starts them.
 
 Sandboxes that are newer than the backup stay on their hosts. Once a host is connected, people find
 theirs again, stopped and with the name "From before the restore". The page of the host says if it

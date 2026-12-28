@@ -378,6 +378,9 @@ impl Agents {
     }
 
     async fn give_up(&self, host: Uuid) -> sqlx::Result<()> {
+        if self.0.hosts.are_closed().await? {
+            return Ok(());
+        }
         let late = "SELECT DISTINCT agent_id FROM deleted_sessions JOIN agents a ON a.id = agent_id
              WHERE host_id = $1 AND uncounted AND waits_since < now() - make_interval(mins => $2)";
         let late = sqlx::query_scalar(late).bind(host).bind(MINUTES_TO_DELETE);

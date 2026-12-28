@@ -1804,13 +1804,56 @@ test("Riley sees exactly what administrators see about their usage", async () =>
   await alex.getByRole("link", { name: "Linux containers" }).click()
 })
 
-test("Alex deletes sandboxes without an owner", async () => {
+test("Alex opens the server after a restore", async () => {
   await go(alex, "Hosts")
   await alex.getByRole("link", { name: "Home server" }).click()
   const unowned = alex.getByRole("region", { name: "Sandboxes without an owner" })
   await expect(alex.getByRole("region", { name: "Settings" })).toBeVisible()
   await expect(unowned).toBeHidden()
+  await expect(alex.getByRole("region", { name: "This server is closed" })).toBeHidden()
   swarm.addUnownedSandbox()
+  const host = new URL(alex.url()).pathname
+  await swarm.restore()
+
+  const signIn = async (page: Page, username: string) => {
+    await page.getByLabel("Username").fill(username)
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD)
+    await press(page, "Sign in")
+  }
+  await riley.goto("/")
+  await expect(riley.getByText("only administrators can sign in")).toBeVisible()
+  await riley.screenshot({ path: "test-results/closed-sign-in.png" })
+  await signIn(riley, "riley")
+  await expect(riley.getByRole("alert")).toContainText("closed until an administrator opens it")
+
+  await alex.goto(host)
+  await signIn(alex, "alex")
+  const closed = alex.getByRole("region", { name: "This server is closed" })
+  await expect(closed).toContainText(/restored from a backup of .*2026/)
+  await expect(unowned.getByText("You can delete them once the server is open.")).toBeVisible({ timeout: 20_000 })
+  await expect(unowned.getByRole("button", { name: "Delete" })).toBeDisabled()
+  await alex.screenshot({ path: "test-results/closed.png", fullPage: true })
+  await closed.getByRole("link", { name: "People" }).click()
+  await heading(alex, "People")
+  await alex.setViewportSize({ width: 375, height: 700 })
+  await expect(alex.getByRole("navigation").getByRole("link", { name: "Hosts" })).not.toBeInViewport()
+  await alex.screenshot({ path: "test-results/closed-phone.png", fullPage: true })
+  expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await alex.setViewportSize({ width: 1280, height: 720 })
+  await closed.getByRole("link", { name: "Hosts" }).click()
+  await heading(alex, "Hosts")
+  await press(alex, "Open the server")
+  await expect(dialog(alex)).toContainText("Everyone can sign in again")
+  await alex.screenshot({ path: "test-results/closed-open.png" })
+  await dialog(alex).getByRole("button", { name: "Open the server" }).click()
+  await expect(closed).toBeHidden()
+  await signIn(riley, "riley")
+  await heading(riley, "Your machines")
+})
+
+test("Alex deletes sandboxes without an owner", async () => {
+  await alex.getByRole("link", { name: "Home server" }).click()
+  const unowned = alex.getByRole("region", { name: "Sandboxes without an owner" })
   await expect(unowned.getByText("1 sandbox", { exact: true })).toBeVisible({ timeout: 20_000 })
   await expect(unowned.getByText(/on this host$/)).toBeVisible({ timeout: 20_000 })
   await alex.screenshot({ path: "test-results/unowned.png", fullPage: true })

@@ -69,8 +69,9 @@ sandboxes and the daemons count toward the same limits of their host.
 
 The server sends each host the whole list of what should be there. A worker stops anything else that
 it made, keeps it and reports it. It deletes that only if the server says that it was removed. So a
-server that was restored from a backup doesn't lose what is newer. See
-[ADR 0030](adr/0030-back-up-restore-and-upgrade.md).
+server that was restored from a backup doesn't lose what is newer. Such a server is also closed
+until an administrator opens it. Until then, only administrators can sign in, and hosts stop
+everything and delete nothing. See [ADR 0030](adr/0030-back-up-restore-and-upgrade.md).
 
 ## How others reach the server
 

@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     audit::{Action, Entry},
+    backup,
     lasting::lost,
     password::Password,
     token::Token,
@@ -80,6 +81,8 @@ pub enum SetUp {
 pub enum Attempt {
     Done(Token),
     Wrong,
+    /// Only administrators can sign in until one of them opens the server.
+    Closed,
     TooManyAttempts,
 }
 
@@ -235,12 +238,16 @@ impl Identity {
             self.record_failure(username, true).await?;
             return Ok(Attempt::TooManyAttempts);
         }
-        let user: Option<(Uuid, Option<String>)> =
-            sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
-                .bind(username)
-                .fetch_optional(&self.pool)
-                .await?;
-        let (user_id, password_hash) = user.unzip();
+        let user: Option<(Uuid, Option<String>, bool)> = sqlx::query_as(
+            "SELECT id, password_hash, administrator FROM users WHERE username = $1",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await?;
+        let administrator = user
+            .as_ref()
+            .is_some_and(|(_, _, administrator)| *administrator);
+        let (user_id, password_hash) = user.map(|(id, hash, _)| (id, hash)).unzip();
         let password_hash = password_hash.flatten();
         let matches = password.matches(password_hash.clone()).await?;
 
@@ -248,6 +255,9 @@ impl Identity {
             self.record_failure(username, false).await?;
             return Ok(Attempt::Wrong);
         };
+        if !administrator && backup::closed_for(&self.pool).await?.is_some() {
+            return Ok(Attempt::Closed);
+        }
         let mut change = self.pool.begin().await?;
         // A new password ends all sign-ins, so the old one can't start another.
         let current: Option<Option<String>> =
@@ -314,12 +324,15 @@ impl Identity {
     }
 
     /// Finds who sent a request. A browser's token doesn't work for a device, or the
-    /// other way around.
+    /// other way around. While the server is closed after a restore, only the browsers of
+    /// administrators get in.
     pub async fn signed_in(&self, token: &Token, device: bool) -> sqlx::Result<Option<SignedIn>> {
         let signed_in: Option<SignedIn> = sqlx::query_as(
             "SELECT s.id, s.user_id, u.username, u.administrator AND device IS NULL AS administrator
              FROM current_sign_ins s JOIN users u ON u.id = s.user_id
-             WHERE s.token_hash = $1 AND (device IS NOT NULL) = $2",
+             WHERE s.token_hash = $1 AND (device IS NOT NULL) = $2
+                 AND (u.administrator AND device IS NULL
+                     OR (SELECT closed_for_backup IS NULL FROM installation))",
         )
         .bind(token.hash())
         .bind(device)

@@ -1,15 +1,23 @@
 //! What `deploy/backup`, `deploy/upgrade` and `deploy/restore` ask the server, because only it
 //! knows its key and its database. Those scripts do the rest with PostgreSQL's own programs.
 
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, path::Path, sync::Arc};
 
 use anyhow::{Context, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
 
 use crate::{
+    ai::AiConnections,
     audit::{Action, Entry},
     database::{Database, newest_schema},
+    hosts::Hosts,
+    identity::SignedIn,
+    redact::Keys,
+    sessions::stop_in,
+    stops::{Because, stop_all_on},
     vault::{Secret, Vault, from_hex},
 };
 
@@ -152,10 +160,45 @@ pub fn check(
     )?))
 }
 
+/// What people read when something has to wait for [`open`].
+pub const CLOSED: &str = "This server was restored from a backup, and is closed until an \
+    administrator opens it.";
+const NOT_CLONED: &str = "The server was restored from a backup before the repository was copied.";
+
 /// Ends whatever could let someone in who was signed out after the backup was made. Browsers and
 /// devices sign in again. Hosts have keys of their own, and stay.
-pub async fn finish(pool: &PgPool, made: &str) -> sqlx::Result<()> {
+///
+/// Also stops everything, and closes the server until an administrator opens it. What was removed
+/// since the backup is back, so someone has to look through it first.
+pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Result<()> {
+    let waiting: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, owner_id FROM sessions s WHERE clone = 'waiting'
+             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)",
+    )
+    .fetch_all(pool)
+    .await?;
+    let ai = AiConnections::new(pool.clone(), vault)?;
+    let mut secrets = HashMap::new();
+    for (_, owner) in &waiting {
+        let mut keys = Keys::default();
+        keys.add(ai.keys(*owner).await?);
+        secrets.insert(*owner, keys);
+    }
     let mut change = pool.begin().await?;
+    let hosts: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM hosts")
+        .fetch_all(&mut *change)
+        .await?;
+    for host in hosts {
+        stop_all_on(&mut change, host, Because::Restored).await?;
+    }
+    for (session, owner) in waiting {
+        stop_in(&mut change, session, NOT_CLONED, &secrets[&owner]).await?;
+        sqlx::query("UPDATE sessions SET stopped_because = $2 WHERE id = $1")
+            .bind(session)
+            .bind(Because::Restored)
+            .execute(&mut *change)
+            .await?;
+    }
     for query in [
         "DELETE FROM device_requests",
         "DELETE FROM sign_ins",
@@ -165,10 +208,50 @@ pub async fn finish(pool: &PgPool, made: &str) -> sqlx::Result<()> {
     ] {
         sqlx::query(query).execute(&mut *change).await?;
     }
+    sqlx::query(
+        "UPDATE installation SET closed_for_backup =
+             to_timestamp($1, 'YYYYMMDD-HH24MISS')::timestamp AT TIME ZONE 'UTC'",
+    )
+    .bind(made)
+    .execute(&mut *change)
+    .await?;
     let detail = format!("Made at {made} UTC. Everyone was signed out");
     Entry::new(Action::Restored)
         .detail(&detail)
         .record(&mut *change)
         .await?;
-    change.commit().await
+    change.commit().await?;
+    Ok(())
+}
+
+/// When the backup was made, if the server was restored and nobody has opened it yet.
+pub async fn closed_for(from: impl PgExecutor<'_>) -> sqlx::Result<Option<OffsetDateTime>> {
+    sqlx::query_scalar("SELECT closed_for_backup FROM installation")
+        .fetch_one(from)
+        .await
+}
+
+/// Lets everyone in again, and has hosts delete what is gone here. Nothing starts by itself. Does
+/// nothing if the server is open.
+pub async fn open(pool: &PgPool, hosts: &Hosts, by: &SignedIn) -> sqlx::Result<()> {
+    let mut change = pool.begin().await?;
+    let opened = sqlx::query(
+        "UPDATE installation SET closed_for_backup = NULL WHERE closed_for_backup IS NOT NULL",
+    )
+    .execute(&mut *change)
+    .await?;
+    if opened.rows_affected() == 0 {
+        return Ok(());
+    }
+    // Their daemons couldn't say anything about them until now.
+    sqlx::query("UPDATE deleted_sessions SET waits_since = now()")
+        .execute(&mut *change)
+        .await?;
+    Entry::new(Action::Opened)
+        .by(&by.username)
+        .record(&mut *change)
+        .await?;
+    change.commit().await?;
+    hosts.sync_all();
+    Ok(())
 }

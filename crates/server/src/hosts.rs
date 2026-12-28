@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::{
     access,
     audit::{Action, Entry, listed, sentences},
+    backup,
     identity::SignedIn,
     limits::Limits,
     name::{Name, name_taken},
@@ -947,6 +948,11 @@ impl Hosts {
         why_unknown(&mut connection, public_key).await
     }
 
+    /// Whether they get no work and must keep everything, because the server was restored.
+    pub async fn are_closed(&self) -> sqlx::Result<bool> {
+        Ok(backup::closed_for(&self.pool).await?.is_some())
+    }
+
     /// Which of these hosts an administrator removed. Leaves out those that the
     /// server knows nothing about, which may belong to another one.
     pub async fn removed_among(&self, ids: &[String]) -> sqlx::Result<Vec<String>> {
@@ -1275,6 +1281,7 @@ async fn register(
 }
 
 async fn why_unknown(change: &mut PgConnection, public_key: &[u8]) -> sqlx::Result<Reason> {
+    let closed = backup::closed_for(&mut *change).await?.is_some();
     let removed: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM removed_hosts WHERE id = host_id)
          FROM retired_keys WHERE public_key = $1",
@@ -1283,6 +1290,8 @@ async fn why_unknown(change: &mut PgConnection, public_key: &[u8]) -> sqlx::Resu
     .fetch_optional(change)
     .await?;
     Ok(match removed {
+        // It would delete everything, but an older backup may still know this host.
+        Some(true) if closed => Reason::UnknownHost,
         Some(true) => Reason::Removed,
         Some(false) => Reason::KeyRetired,
         None => Reason::UnknownHost,

@@ -2961,3 +2961,51 @@ async fn a_daemon_from_before_a_restore_outlives_what_it_cant_count() {
     let wanted = "SELECT count(*)::text FROM active_agents";
     assert_eq!(place.home.database.text(wanted).await, "0");
 }
+
+#[tokio::test]
+async fn a_restore_ends_all_work_and_takes_back_what_no_agent_read() {
+    let mut place = Place::new().await;
+    let waiting = place.start("say: First").await;
+    turn(&place, &waiting, 0).await;
+    place.asked.hold(true);
+    let working = place.start("say: Half |an answer").await;
+    being_written(&place, &working, "Half ").await;
+    // The daemon doesn't take this one any more.
+    let daemon = place.daemon().await;
+    docker(&["pause", &daemon]).await;
+    place.prompt(&waiting, "say: Never read").await;
+    place.home.server.process.kill().await.unwrap();
+    docker(&["kill", &daemon]).await;
+    place.home.database.finish_restore().await;
+    place.asked.hold(false);
+    let asked = place.asked.all().len();
+    place.home.start_server_again().await;
+    let alex = &place.home.alex;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    alex.wait_until_online(&place.home.host, true).await;
+    // It still has to say what it did, but not before the server is open.
+    sleep(Duration::from_secs(5)).await;
+    let runs = docker(&["ps", "-q", "--filter", &format!("id={daemon}")]).await;
+    assert_eq!(runs, "");
+    place.home.open().await;
+
+    for session in [&waiting, &working] {
+        let reason = stopped_because(&place, session).await;
+        assert!(reason.contains("restored from a backup"), "{reason}");
+    }
+    let entries = until(&place, &waiting, 0, |entries| {
+        !of(entries, "dropped").is_empty()
+    });
+    assert_eq!(of(&entries.await, "text").len(), 1);
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(place.asked.all().len(), asked);
+    for session in [&waiting, &working] {
+        let after = personal::latest_in(&place, session).await;
+        place.prompt(session, "say: Straight on").await;
+        let is_said = |entries: &[Value]| !of(entries, "text").is_empty();
+        let entries = until(&place, session, after, is_said).await;
+        assert_eq!(of(&entries, "text").last().unwrap()["text"], "Straight on");
+        let shown = place.wait_for_state(session, "idle").await;
+        assert_eq!(shown["stoppedBecause"], Value::Null);
+    }
+}

@@ -12,8 +12,7 @@ use tokio::{
 use super::{
     Server, TestDatabase,
     backend::{on_qemu, sandboxes, virtual_machines, watchers},
-    browser::{Browser, add_machine, done, invite, set_access, set_up_with},
-    command,
+    browser::{Browser, PASSWORD, add_machine, done, invite, set_access, set_up_with},
     commands::Running,
     worker::{TestHost, running_host},
 };
@@ -75,7 +74,6 @@ impl Home {
         }
     }
 
-    /// At the same address, so that everyone finds it again.
     pub async fn restart_server(&mut self) {
         self.server.process.kill().await.unwrap();
         self.start_server_again().await;
@@ -83,12 +81,16 @@ impl Home {
     }
 
     pub async fn start_server_again(&mut self) {
-        let address = self.server.url.replace("http://", "");
-        let mut command = command(&self.database.url());
-        command.env("SWARM_LISTEN", address);
-        command.envs(self.server_settings.clone());
-        self.server = Server::run(command).await;
-        self.server.wait_for_ready(200).await;
+        let settings = &self.server_settings;
+        self.server.start_again(&self.database, settings).await;
+    }
+
+    /// Has everyone back on the server, which was restored and is closed.
+    pub async fn open(&self) {
+        done(self.alex.sign_in("alex", PASSWORD).await).await;
+        done(self.alex.post("/open", Value::Null).await).await;
+        done(self.riley.sign_in("riley", PASSWORD).await).await;
+        self.alex.wait_until_online(&self.host, true).await;
     }
 
     pub async fn kill_worker(&mut self) {

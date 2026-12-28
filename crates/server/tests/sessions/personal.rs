@@ -697,7 +697,7 @@ async fn a_personal_sandbox_follows_the_access_to_its_machine() {
 }
 
 /// The number of the last entry in one session. Others count for themselves.
-async fn latest_in(place: &Place, session: &str) -> i64 {
+pub async fn latest_in(place: &Place, session: &str) -> i64 {
     let all = until(place, session, 0, |all| !of(all, "ready").is_empty());
     last_number(&all.await)
 }

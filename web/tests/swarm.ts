@@ -74,13 +74,23 @@ export class Swarm {
   }
 
   /** Starts the server again with other settings. */
-  async restart(more: Record<string, string>) {
+  async restart(more: Record<string, string>, meanwhile = async () => {}) {
     const { child, env } = this.server!
     const ended = new Promise((done) => child.on("exit", done))
     child.kill()
     await ended
+    await meanwhile()
     this.server = { child: this.run("swarm-server", [], { ...env, ...more }), env }
     await printed(this.server.child, /database is ready/)
+  }
+
+  /** As if everything on the server came from a backup. */
+  async restore() {
+    await this.restart({}, async () => {
+      const finishing = this.run("swarm-server", ["finish-restore", "--made", "20260102-030405"], this.server!.env)
+      const status = await new Promise((done) => finishing.on("exit", done))
+      if (status !== 0) throw new Error(`finish-restore failed with ${status}`)
+    })
   }
 
   private run(program: string, args: string[], env: Record<string, string>) {

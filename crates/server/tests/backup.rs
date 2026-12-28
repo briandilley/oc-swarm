@@ -7,7 +7,7 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use support::{
-    browser::{Browser, add},
+    browser::{Browser, add, done},
     installation::Installation,
     worker::add_host,
 };
@@ -416,7 +416,10 @@ async fn a_backup_restores_on_an_empty_computer() {
     let restored = new.run("restore", &[&backup]).await;
     assert!(restored.worked, "{}", restored.text);
     assert!(!restored.text.contains(&key));
+    let who = "These people are administrators now: alex\n";
+    assert!(restored.text.contains(who), "{}", restored.text);
     let alex = new.sign_in("alex").await;
+    assert_eq!(alex.json("/status").await["closed"], true);
     assert_eq!(new.names_of_hosts(&alex).await, ["Tower"]);
     let list = alex.json("/ai-connections").await;
     assert_eq!(list[0]["name"], "Work");
@@ -530,6 +533,7 @@ async fn without_the_key_everything_but_ai_keys_comes_back() {
     let restored = new.run("restore", &["--without-key", &backup]).await;
     assert!(restored.worked, "{}", restored.text);
     let alex = new.sign_in("alex").await;
+    done(alex.post("/open", json!({})).await).await;
     assert_eq!(new.names_of_hosts(&alex).await, ["Tower"]);
     assert_eq!(alex.json("/ai-connections").await, json!([]));
     let again = json!({ "name": "Work", "provider": "anthropic", "address": "", "key": KEY });

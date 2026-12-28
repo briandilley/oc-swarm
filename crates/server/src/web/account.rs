@@ -10,6 +10,7 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
 use swarm_protocol::v1::end_terminals::Which;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -18,7 +19,9 @@ use super::{
 };
 use crate::{
     audit::{self, Event},
+    backup::{self, CLOSED},
     database::Database,
+    hosts::Hosts,
     identity::{Attempt, Identity, Invited, SetUp, SignInSummary, SignedIn, parse_username},
     password::Password,
     sharing::Sharing,
@@ -37,6 +40,7 @@ const LINK_INVALID: Problem = Problem::new(
 pub fn router() -> Router<App> {
     Router::new()
         .route("/status", get(status))
+        .route("/open", post(open))
         .route("/setup/{link}", get(invited).post(set_up))
         .route("/sign-in", post(sign_in))
         .route("/sign-out", post(sign_out))
@@ -52,6 +56,11 @@ struct Status {
     set_up: bool,
     /// What to recognize this server by, if browsers don't know its certificate.
     fingerprint: Option<String>,
+    /// Whether only administrators can sign in, because the server was restored.
+    closed: bool,
+    /// When that backup was made. Only administrators need to know.
+    #[serde(with = "time::serde::rfc3339::option")]
+    backup_made_at: Option<OffsetDateTime>,
     user: Option<User>,
 }
 
@@ -64,9 +73,14 @@ struct User {
 async fn status(
     State(identity): State<Identity>,
     State(address): State<Address>,
+    State(database): State<Database>,
     signed_in: Result<SignedIn, Problem>,
 ) -> Result<Json<Status>, Problem> {
+    let closed_for = backup::closed_for(&database.pool).await?;
+    let administrator = signed_in.as_ref().is_ok_and(|by| by.administrator);
     Ok(Json(Status {
+        closed: closed_for.is_some(),
+        backup_made_at: closed_for.filter(|_| administrator),
         set_up: identity.is_set_up().await?,
         fingerprint: address.fingerprint,
         user: signed_in.ok().map(|signed_in| User {
@@ -74,6 +88,15 @@ async fn status(
             administrator: signed_in.administrator,
         }),
     }))
+}
+
+async fn open(
+    State(database): State<Database>,
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+) -> Result<StatusCode, Problem> {
+    backup::open(&database.pool, &hosts, &by).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]
@@ -176,6 +199,7 @@ async fn sign_in(
             StatusCode::UNAUTHORIZED,
             "That username and password don't match.",
         )),
+        Attempt::Closed => Err(Problem::new(StatusCode::FORBIDDEN, CLOSED)),
         Attempt::TooManyAttempts => Err(Problem::new(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many attempts. Wait a minute, then try again.",

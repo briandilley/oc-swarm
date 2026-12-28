@@ -217,7 +217,7 @@ async fn run(
     task: &Task,
     settings: &Settings,
     database: &Database,
-    vault: &Vault,
+    vault: &Arc<Vault>,
 ) -> anyhow::Result<()> {
     match task {
         Task::Migrate => bring_up_to_date(database, vault).await?,
@@ -246,7 +246,7 @@ async fn run(
                 vault.start_over(&database.pool).await?;
             }
             bring_up_to_date(database, vault).await?;
-            backup::finish(&database.pool, made).await?;
+            backup::finish(&database.pool, vault.clone(), made).await?;
         }
     }
     Ok(())

@@ -1,4 +1,19 @@
-import { Anchor, AppShell, Box, Burger, Center, Group, Loader, Menu, NavLink, Text, UnstyledButton } from "@mantine/core"
+import {
+  Alert,
+  Anchor,
+  AppShell,
+  Box,
+  Burger,
+  Button,
+  Center,
+  Group,
+  Loader,
+  Menu,
+  NavLink,
+  Stack,
+  Text,
+  UnstyledButton,
+} from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import {
   IconChartBar,
@@ -19,7 +34,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 
 import { PRIVACY } from "../../plugin/src/chatgpt"
 import { client, request, type Status, useApi, useChange } from "./api"
-import { NotFound, Trouble } from "./parts"
+import { confirm, NotFound, Trouble, When } from "./parts"
 import { AiConnections } from "./pages/ai"
 import { AuditLog } from "./pages/audit"
 import { ConnectDevice } from "./pages/device"
@@ -56,11 +71,12 @@ export function App() {
       </Box>
     )
   if (!status.data.setUp) return <NotSetUp />
-  if (!status.data.user) return <SignInPage />
+  if (!status.data.user) return <SignInPage closed={status.data.closed} />
 
-  const { user } = status.data
+  const { user, closed, backupMadeAt } = status.data
   return (
     <Shell user={user}>
+      {closed && <Closed backupMadeAt={backupMadeAt} />}
       <Routes>
         <Route path="/" element={<Machines administrator={user.administrator} />} />
         <Route path="/machines/:id" element={<MachinePage />} />
@@ -104,6 +120,50 @@ const LINKS = [
   { to: "/people", label: "People", icon: IconUsers, administrator: true },
   { to: "/audit", label: "Audit log", icon: IconHistory, administrator: true },
 ]
+
+/** Until an administrator has looked through what a restored backup brought back. */
+function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
+  const open = useChange(() => request("POST", "/open"))
+  return (
+    <Alert role="region" color="yellow" title="This server is closed" mb="lg" maw={960}>
+      <Stack gap="xs" align="flex-start">
+        <Text size="sm">
+          It was restored from a backup
+          {backupMadeAt && (
+            <>
+              {" "}
+              of <When at={backupMadeAt} />
+            </>
+          )}
+          . Only administrators can sign in, and no work runs until you open it.
+        </Text>
+        <Text size="sm">
+          What was removed or changed since the backup is back, such as people, access, old passwords and disconnected AI
+          keys. First look through <Anchor component={Link} to="/people" size="sm">People</Anchor>, and remove whoever
+          shouldn't be there or be an administrator any more.
+        </Text>
+        <Text size="sm">
+          Hosts that joined after the backup are refused until they join again as new hosts. Add them under{" "}
+          <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor>.
+        </Text>
+        <Button
+          size="xs"
+          loading={open.isPending}
+          onClick={() =>
+            confirm({
+              title: "Open the server?",
+              text: "Everyone can sign in again, and hosts delete what was removed here. After that, don't restore another backup, because it could miss something. Nothing that was stopped starts by itself.",
+              action: "Open the server",
+              run: open.mutate,
+            })
+          }
+        >
+          Open the server
+        </Button>
+      </Stack>
+    </Alert>
+  )
+}
 
 function Shell({ user, children }: { user: NonNullable<Status["user"]>; children: ReactNode }) {
   const [open, menu] = useDisclosure()

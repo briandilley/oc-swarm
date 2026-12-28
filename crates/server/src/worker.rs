@@ -107,7 +107,12 @@ async fn serve(
         move |stream| git.clone().answer(id, stream),
     );
     let (presence, mut changed) = hosts.connect(id, opener);
-    let removed_host_ids = hosts.removed_among(&hello.earlier_host_ids).await?;
+    // After `connect`, so that opening the server either counts here already or is heard below.
+    let removed = hosts.removed_among(&hello.earlier_host_ids).await?;
+    let closed = hosts.are_closed().await?;
+    // It would delete their sandboxes. Once the server is open, it connects again to hear that.
+    let removed_later = closed && !removed.is_empty();
+    let removed_host_ids = if closed { Vec::new() } else { removed };
     let welcome = Welcome {
         host_name: host.clone(),
         host_id: id.to_string(),
@@ -137,6 +142,7 @@ async fn serve(
             send(&mut sink, body).await?;
         }
     };
+    let closed_now = async || hosts.are_closed().await.map_err(anyhow::Error::from);
     let listing = async {
         // Repeated in case the host itself changed something.
         let mut sync = interval(SYNC_EVERY);
@@ -150,6 +156,9 @@ async fn serve(
                 },
                 _ = sync.tick() => {}
                 () = sleep(TRY_AGAIN_AFTER), if missed => {}
+            }
+            if removed_later && unless_away(closed_now().await)? == Some(false) {
+                return Ok(Ending::Closed);
             }
             let wanted = unless_away(sandboxes.wanted_on(id).await)?;
             missed = wanted.is_none();
@@ -182,12 +191,17 @@ async fn serve(
                 },
                 News::Reports(reports) => sandboxes.report(id, reports).await.map_err(Into::into),
                 News::Kept => sandboxes.give_back(id).await.map_err(Into::into),
-                News::Look => async {
-                    clones.look(id).await?;
-                    agents.look(id).await
+                News::Look => {
+                    async {
+                        // Its agent daemons may still run, but have to wait until the server is open.
+                        if !hosts.are_closed().await? {
+                            clones.look(id).await?;
+                            agents.look(id).await?;
+                        }
+                        Ok(())
+                    }
+                    .await
                 }
-                .await
-                .map_err(Into::into),
                 News::Backends(all) => hosts.offer(id, &all.backends).await.map_err(Into::into),
                 News::Claude(told) => plans.report_claude(id, told).await.map_err(Into::into),
             };

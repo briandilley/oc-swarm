@@ -17,7 +17,7 @@ use crate::{
     access::{Access, usable_machine},
     agents,
     audit::{Action, Entry},
-    git,
+    backup, git,
     hosts::{
         Hosts, Kept, MACHINE, MOST_KEPT, Machine, Refused, Reported, SandboxUsage, lock_host,
         lock_host_of_machine,
@@ -144,6 +144,7 @@ impl Row {
             Because::Outage | Because::Restart => {
                 "It was stopped because its machine lost contact with the server or restarted."
             }
+            Because::Restored => "It was stopped because the server was restored from a backup.",
         });
         let reported = hosts.reported(row.host_id);
         let reported = reported.and_then(|mut all| all.remove(&row.id));
@@ -476,9 +477,12 @@ impl Sandboxes {
 
     /// Whether each of these machines can take a new sandbox.
     pub async fn openings(&self, machines: &[Machine]) -> sqlx::Result<Vec<Opening>> {
+        let restored = self.hosts.are_closed().await?;
         let capacity = self.capacity(machines).await?;
         let opening = |machine: &Machine| {
-            let closed = self.why_closed(machine).map(String::from);
+            let closed = restored.then_some(backup::CLOSED);
+            let closed = closed.or_else(|| self.why_closed(machine));
+            let closed = closed.map(String::from);
             let full = || capacity.refusal(machine, &machine.sandboxes.need());
             let unavailable = closed.or_else(full);
             Opening {
@@ -560,6 +564,8 @@ impl Sandboxes {
 
     /// Everything that the server knows on a host, and what is gone of the rest.
     pub async fn wanted_on(&self, host: Uuid) -> anyhow::Result<v1::Sandboxes> {
+        // First, because opening the server has every host get another list.
+        let closed = self.hosts.are_closed().await?;
         let mut change = self.pool.begin().await?;
         stop_without_access(&mut change).await?;
         change.commit().await?;
@@ -611,12 +617,20 @@ impl Sandboxes {
                 .bind(kept)
                 .fetch_all(&self.pool)
                 .await?;
-        Ok(v1::Sandboxes {
+        let mut wanted = v1::Sandboxes {
             removed_ids,
             sandboxes: rows.into_iter().map(describe).chain(agents).collect(),
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
-        })
+        };
+        if closed {
+            // It may be the wrong backup, and another one could still know what this one doesn't.
+            wanted.removed_ids.clear();
+            for sandbox in &mut wanted.sandboxes {
+                sandbox.set_wanted(Wanted::Stopped);
+            }
+        }
+        Ok(wanted)
     }
 
     /// Gives people what a host kept for them, for example because it is newer than the backup

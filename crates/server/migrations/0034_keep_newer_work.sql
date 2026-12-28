@@ -19,3 +19,11 @@ CREATE TRIGGER agent_removed AFTER DELETE ON agents
 -- It is older than a restored backup, so it may have sessions that nobody here knows. It then
 -- stays without any that we do know, until its host or its owner is removed.
 ALTER TABLE agents ADD COLUMN outlived_restore boolean NOT NULL DEFAULT false;
+
+-- When the backup was made that this server was restored from, until an administrator opens it.
+ALTER TABLE installation ADD COLUMN closed_for_backup timestamptz;
+
+ALTER TABLE sandboxes DROP CONSTRAINT sandboxes_stopped_because_check,
+    ADD CHECK (stopped_because IN ('access', 'revoked', 'outage', 'restored'));
+ALTER TABLE sessions DROP CONSTRAINT sessions_stopped_because_check,
+    ADD CHECK (stopped_because IN ('access', 'revoked', 'outage', 'restart', 'restored'));

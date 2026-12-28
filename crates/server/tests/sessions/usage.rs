@@ -677,3 +677,32 @@ async fn counting_never_holds_up_a_deletion() {
     assert!(!log.contains(lost), "{log}");
     place.nothing_points_to(&kept).await;
 }
+
+/// The daemon still has what is newer than the backup.
+#[tokio::test]
+async fn a_restore_counts_nothing_twice() {
+    let mut place = Place::new().await;
+    let session = place.start("subagent: say: Helped\nsay: Before").await;
+    let before = turn(&place, &session, 0).await;
+    place.all_is_counted().await;
+    place.home.server.process.kill().await.unwrap();
+    let backup = place.home.database.back_up().await;
+    place.home.start_server_again().await;
+    let (alex, host) = (&place.home.alex, &place.home.host);
+    alex.wait_until_online(host, true).await;
+    place.prompt(&session, "say: Since the backup").await;
+    turn(&place, &session, last_number(&before)).await;
+    place.all_is_counted().await;
+
+    place.home.server.process.kill().await.unwrap();
+    place.home.database.restore(backup).await;
+    place.home.start_server_again().await;
+    place.home.open().await;
+    place.prompt(&session, "say: After the restore").await;
+    let both = turns(&place, &session, last_number(&before), 2).await;
+    let texts = of(&both, "text");
+    assert_eq!(texts[0]["text"], "Since the backup");
+    assert_eq!(texts[1]["text"], "After the restore");
+    place.all_is_counted().await;
+    assert_eq!(place.unfinished().await, "0");
+}

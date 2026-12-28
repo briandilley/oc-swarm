@@ -83,6 +83,32 @@ ticket of its own.
 
 Older workers would still delete what isn't on the list, so `OLDEST_WORKER` starts with this.
 
+## Closed until an administrator opens it
+
+A backup also brings back what was taken away since: people who left, administrators who aren't any
+more, access, old passwords and disconnected AI keys. Only a person can tell what of that is wrong.
+So a restored server is closed. It remembers that in its database, with the date of the backup,
+until an administrator opens it on the page.
+
+Until then:
+
+- Only administrators can sign in, and only in a browser. Everything that let someone in ended with
+  the restore: sign-ins, devices, personal links and codes for hosts.
+- Nothing works. All sandboxes and agents were stopped, and prompts that no agent had read were taken
+  back. Administrators can't start anything either.
+- Hosts connect and report, but delete nothing. It may be the wrong backup, and the next one could
+  know what this one doesn't. A host that was removed before the backup hears only that the server
+  doesn't know it, because after "removed" it would delete everything.
+- Administrators can change people, groups, access and machines, and have hosts join again. Everything
+  else is refused. A new kind of request is refused too, until someone allows it in `web.rs`.
+
+Someone who was an administrator at the time of the backup can sign in and open the server too. We
+can't prevent that, because the server knows no more than the backup. So `deploy/restore` names all
+administrators at the end, before anyone else hears that the server is back.
+
+Opening it lets everyone in, and hosts then delete what was removed here. Nothing starts by itself.
+Another backup shouldn't be restored after that, because what hosts deleted could be missing.
+
 ## Workers that are older than the server
 
 The server accepts workers from `OLDEST_WORKER` to `PROTOCOL_VERSION`, so hosts can be updated

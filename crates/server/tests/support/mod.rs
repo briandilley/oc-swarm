@@ -36,6 +36,15 @@ pub fn postgres() -> String {
     std::env::var("TEST_POSTGRES").expect("run the tests with ./check, which starts PostgreSQL")
 }
 
+/// When the backup was made that [`TestDatabase::restore`] restores.
+pub const MADE: &str = "2026-01-02T03:04:05Z";
+
+fn admin() -> TestDatabase {
+    TestDatabase {
+        name: "postgres".into(),
+    }
+}
+
 /// An empty database of the test's own.
 pub struct TestDatabase {
     pub name: String,
@@ -49,10 +58,7 @@ impl TestDatabase {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let admin = Self {
-            name: "postgres".into(),
-        };
-        admin.run(&format!("CREATE DATABASE {name}")).await;
+        admin().run(&format!("CREATE DATABASE {name}")).await;
         Self { name }
     }
 
@@ -71,6 +77,32 @@ impl TestDatabase {
             .execute(sqlx::AssertSqlSafe(sql.to_owned()))
             .await
             .unwrap();
+    }
+
+    /// A copy of what is there now, for [`Self::restore`]. The server has to be stopped.
+    pub async fn back_up(&self) -> Self {
+        let name = format!("{}_backup", self.name);
+        let copy = format!("CREATE DATABASE {name} TEMPLATE {}", self.name);
+        admin().run(&copy).await;
+        Self { name }
+    }
+
+    /// Does what `deploy/restore` does with the database.
+    pub async fn restore(&self, backup: Self) {
+        let drop = format!("DROP DATABASE {} WITH (FORCE)", self.name);
+        admin().run(&drop).await;
+        let rename = format!("ALTER DATABASE {} RENAME TO {}", backup.name, self.name);
+        admin().run(&rename).await;
+        self.finish_restore().await;
+    }
+
+    /// As if everything here came from a backup.
+    pub async fn finish_restore(&self) {
+        let made = MADE.replace(['-', ':', 'Z'], "").replace('T', "-");
+        let mut finish = command(&self.url());
+        finish.args(["finish-restore", "--made", &made]);
+        let ended = finish.output().await.unwrap();
+        assert!(ended.status.success(), "{ended:?}");
     }
 
     /// Runs this in a change that only ends once the connection is closed.
@@ -188,6 +220,17 @@ impl Server {
         let (_, port) = line.trim().rsplit_once(':').unwrap();
         server.url = format!("http://127.0.0.1:{port}");
         server
+    }
+
+    /// At the same address, so that everyone finds it again.
+    pub async fn start_again(&mut self, database: &TestDatabase, settings: &[(String, String)]) {
+        let address = self.url.replace("http://", "");
+        let mut command = command(&database.url());
+        command
+            .env("SWARM_LISTEN", address)
+            .envs(settings.iter().cloned());
+        *self = Self::run(command).await;
+        self.wait_for_ready(200).await;
     }
 
     /// Everything the server has printed so far.

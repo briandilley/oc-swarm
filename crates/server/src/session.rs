@@ -193,6 +193,10 @@ impl Row {
                  on by itself.",
                 "Send a prompt to continue.",
             ),
+            Because::Restored => (
+                "The agent stopped because the server was restored from a backup.",
+                "Send a prompt to continue.",
+            ),
             Because::Outage => (
                 "The agent stopped because its machine lost contact with the server or restarted.",
                 "Send a prompt to continue.",

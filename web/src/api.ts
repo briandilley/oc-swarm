@@ -21,6 +21,10 @@ export type Status = {
   setUp: boolean
   /** What to recognize the server by. Missing if browsers know its certificate. */
   fingerprint: string | null
+  /** Only administrators can sign in, because the server was restored from a backup. */
+  closed: boolean
+  /** Only administrators hear when that backup was made. */
+  backupMadeAt: string | null
   user: { username: string; administrator: boolean } | null
 }
 export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; noAgents: string | null; room: number | null; personal: Personal[] } & NetworkSettings

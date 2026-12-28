@@ -28,6 +28,8 @@ pub enum Because {
     Outage,
     /// The agent daemon started again. Doesn't happen to sandboxes.
     Restart,
+    /// The server was restored from a backup.
+    Restored,
 }
 
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
@@ -77,7 +79,7 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     sign_out_without_access(change).await
 }
 
-/// For a host that has stopped everything itself, or is about to.
+/// For a host that has stopped everything itself, or has to.
 pub async fn stop_all_on(
     change: &mut PgConnection,
     host: Uuid,

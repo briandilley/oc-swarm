@@ -24,6 +24,7 @@ import {
   type Host,
   type HostDetails as HostWithDetails,
   type HostWithMachines,
+  type Status,
   type MachineSettings,
   type MachineUsage,
   type Person,
@@ -266,19 +267,21 @@ function MachineForm(props: {
 
 /** Without anything about whose they were. */
 function Unowned({ host }: { host: HostWithDetails }) {
+  const status = useApi<Status>("/status", 60)
   const { count, diskBytes, mark } = host.unowned
   const remove = useChange((seen: { mark: string }) => request("POST", `/hosts/${host.id}/delete-unowned`, seen))
   const what = count === 1 ? "1 sandbox" : `${count} sandboxes`
   return (
     <Section
       title="Sandboxes without an owner"
-      about="This host has them, but the server doesn't know whose they are. That can happen after you restore a backup. They are stopped, and nobody can use them."
+      about={`This host has them, but the server doesn't know whose they are. That can happen after you restore a backup. They are stopped, and nobody can use them.${status.data?.closed ? " You can delete them once the server is open." : ""}`}
     >
       <Setting title={what} about={diskBytes ? `${bytes(diskBytes)} on this host` : "Not measured yet"}>
         <Button
           size="xs"
           color="red"
           variant="light"
+          disabled={status.data?.closed}
           onClick={() =>
             confirm({
               title: `Delete ${what} without an owner?`,
