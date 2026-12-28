@@ -65,6 +65,8 @@ const NEVER_FULL = 1_000_000_000
 /** How often to look for what other devices did, and whether an agent can still work, in milliseconds. */
 const OFTEN = 3_000
 const SOON = 2_000
+/** How long an agent may wait before its answer says why, in milliseconds. */
+const A_WHILE = 20_000
 /** How often to look whether there are other models to choose from. */
 const SOMETIMES = 5 * 60_000
 /** How long to wait at most before asking a server again that didn't answer. */
@@ -1162,11 +1164,14 @@ class Native {
         yield some
       }
     }
-    void this.notice(bound.remote, AbortSignal.any([over.signal, signal]), async (found) => {
+    const end = async (found?: Error) => {
       problem = found
       if (!found) await finish(Math.max(seen, last))
       over.abort()
-    }).catch(() => {})
+    }
+    // This is no answer of the agent.
+    const wait = (why: string) => say(out, why, "waits")
+    void this.notice(bound.remote, AbortSignal.any([over.signal, signal]), end, wait).catch(() => {})
     await follow(
       async (after, stopped) => each(await entries(account, bound.remote, after, stopped)),
       new Link(() => {}),
@@ -1180,20 +1185,36 @@ class Native {
     return shown
   }
 
-  /** Says when the agent can't go on, which isn't part of the conversation, or without a problem that it is done. */
-  private async notice(remote: string, left: AbortSignal, tell: (problem?: Error) => Promise<void>) {
+  /**
+   * Looks for what isn't part of the conversation. `end` hears that the agent can't go on until somebody does
+   * something, or without a problem that it is done. `wait` hears once what it waits for, if that takes a while. It
+   * goes on by itself then. OpenCode's terminal says so at once, above the prompt, but other apps can't.
+   */
+  private async notice(
+    remote: string,
+    left: AbortSignal,
+    end: (problem?: Error) => Promise<void>,
+    wait: (why: string) => void,
+  ) {
     let rested = false
+    let since = 0
+    let told = false
     while (!left.aborted) {
       await sleep(OFTEN, undefined, { signal: left })
       const now = await look(remote).catch(() => undefined)
-      const why =
-        now?.endedBecause ??
-        now?.problem ??
-        (now?.state === "idle" && now.waiting.length === 0 ? now.stoppedBecause : null)
-      if (why && !left.aborted) await tell(new Error(why))
+      if (!now || left.aborted) continue
+      const isStuck = now.state === "notCloned" || now.needsConnection
+      const isDone = now.state === "idle" && now.waiting.length === 0
+      const why = now.endedBecause ?? (isStuck ? now.problem : null) ?? (isStuck || isDone ? now.stoppedBecause : null)
+      if (why) return end(new Error(why))
+      since = now.problem ? since || Date.now() : 0
+      if (now.problem && !told && Date.now() - since > A_WHILE) {
+        told = true
+        wait(now.problem)
+      }
       // The conversation says so first. Only what came after the end of a turn has no end of its own.
-      const rests = now?.state === "idle" && !now.waiting.length && !now.stopping && !now.behind
-      if (rests && rested && !left.aborted) await tell()
+      const rests = isDone && !now.stopping && !now.behind
+      if (rests && rested) return end()
       rested = rests
     }
   }

@@ -6,8 +6,11 @@ import { session } from "./server.ts"
 import type { Swarm } from "./swarm.ts"
 import { inLine } from "./text.ts"
 
+/** How the server ends what it says about a prompt that waits. */
+const TAKE_BACK = / To take it back, stop the session\.$/
+
 /** Says above the prompt of a session on a machine that its sandbox is asleep, or which commands its agent left in the
- * background. While its agent works, the answer says that the sandbox wakes up. */
+ * background. While its agent has a prompt, says what that waits for. The answer says that the sandbox wakes up. */
 export function Asleep(props: { swarm: Swarm }) {
   return (
     <Show when={props.swarm.native()?.remote} keyed>
@@ -22,7 +25,9 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
   const works = createMemo(() => context.data.session.status(local) === "running")
   createEffect(on(works, () => void refresh(), { defer: true }))
   const note = () => {
-    const { sandboxNote, endedPrograms, background, stoppedBecause } = current.value ?? {}
+    const { sandboxNote, endedPrograms, background, stoppedBecause, problem, waiting = [] } = current.value ?? {}
+    // It goes on by itself, or else the answer ends and says why.
+    if (works() && problem) return `${problem.replace(TAKE_BACK, "")} ${waiting.length ? "Esc twice takes your prompt back." : "Esc twice stops the agent."}`
     if (works() || stoppedBecause) return ""
     return [sandboxNote, sandboxNote && endedPrograms, background].filter(Boolean).join(" ")
   }

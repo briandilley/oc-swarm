@@ -75,6 +75,11 @@ begin one:
 
 Both have an ID that comes from what they stand for, so each is there once, also after a restart of OpenCode.
 
+An answer stays open as long as its agent goes on by itself, such as while it waits for a place, or its machine is
+offline. OpenCode can only stop a session with an open answer, so this also lets Alex take back a prompt that waits. Our
+part of the terminal says above the prompt what it waits for. Other apps can't, so the answer says it once after 20
+seconds. It ends with a problem only if somebody has to do something first.
+
 A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
 takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
 there is one that it hasn't taken yet, it sends nothing.

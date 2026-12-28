@@ -228,6 +228,12 @@ const startOf = (person: typeof alex, text: string, aiConnectionId = connection,
 /** How many prompts of devices a session got. */
 const promptsIn = (id: string) => Number(swarm.database(`SELECT count(*) FROM prompt_ids WHERE session_id = '${id}'`))
 
+/** How many agents may work in one sandbox. The others wait. */
+async function agentsAtOnce(sandboxAgents: number | null) {
+  const [{ id: host }] = await alex("GET", "/hosts")
+  await alex("PATCH", `/hosts/${host}/machines/${machine}`, { shares: { ...swarm.shares, sandboxAgents } })
+}
+
 /** Adds what an agent did to its session, as if the host had said so. */
 const adds = (id: string, entries: object[]) =>
   swarm.database(
@@ -910,10 +916,7 @@ test("an answer that waits for a place still comes, and a session shows a prompt
   const { sandboxId } = await alex("GET", `/sessions/${remote}`)
   const elsewhere = await startOf(alex, "In the browser", connection, { sandboxId })
   await becomes(elsewhere, "idle")
-  const [{ id: host }] = await alex("GET", "/hosts")
-  const agents = (sandboxAgents: number | null) =>
-    alex("PATCH", `/hosts/${host}/machines/${machine}`, { shares: { ...swarm.shares, sandboxAgents } })
-  await agents(1)
+  await agentsAtOnce(1)
   try {
     await startOf(alex, "First ... last", connection, { sandboxId })
     const finish = await half()
@@ -924,17 +927,65 @@ test("an answer that waits for a place still comes, and a session shows a prompt
     const opened = await onMachine({ metadata: { swarm: { remote: elsewhere, machine } } })
     assert.equal((await api("POST", `/rpc/oc-swarm/follow${inFolder()}`, { input: { session: opened.id } })).status, 200)
     await until("the prompt", async () => (await opened.story()).includes("Alex: Not read yet"))
-    // Long enough that whoever gives up on it does.
-    await sleep(10_000)
+    // The terminal says at once what it waits for, and the answer only if that takes long.
+    const why = "As many agents as possible already work in this sandbox."
+    const terminal = await laptop.opencode("project", "--session", session.id)
+    await terminal.shows(/already work in this sandbox\. Your prompt starts .* Esc twice takes your prompt back\./)
+    assert.ok(!(await session.story()).join().includes(why))
+    await terminal.capture("native-waits")
+    await until("the reason", async () => (await session.story()).at(-1)!.startsWith(`Agent: ${why}`))
     finish()
-    const [mine, other] = [await session.ends("Agent: After the wait"), await opened.ends("Agent: Not read yet")]
+    const [mine, other] = [await session.ends(/^Agent: .*After the wait$/s), await opened.ends(/^Agent: .*Not read yet$/s)]
+    await terminal.hides("Esc twice")
+    await terminal.close()
+    assert.ok(![...mine, ...other].some((line) => line.startsWith("Problem")), [...mine, ...other].join("\n"))
     assert.equal(mine.filter((line) => line === "Alex: After the wait").length, 1)
     for (const text of ["In the browser", "Not read yet"])
       assert.equal(other.filter((line) => line === `Alex: ${text}`).length, 1, other.join("\n"))
     assert.equal(promptsIn(remote), 2)
   } finally {
-    await agents(null)
+    await agentsAtOnce(null)
   }
+})
+
+test("Esc takes back a prompt that waits, and the agent never reads it", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const now = () => alex("GET", `/sessions/${remote}`)
+  const { sandboxId } = await now()
+  await agentsAtOnce(1)
+  try {
+    await startOf(alex, "First ... last", connection, { sandboxId })
+    const finish = await half()
+    await session.send("Taken back")
+    await until("the wait", async () => (await now()).waits)
+    // Long enough that whoever gives up on it does, and then nothing could be stopped any more.
+    await sleep(8_000)
+    await api("POST", `${session.at}/interrupt`, {})
+    await until("nothing waits", async () => (await now()).waiting.length === 0)
+    finish()
+  } finally {
+    await agentsAtOnce(null)
+  }
+  await session.send("Going on")
+  const lines = await session.ends("Agent: Going on")
+  assert.doesNotMatch(lines.filter((line) => line.startsWith("Agent")).join(), /Taken back/)
+})
+
+test("an answer goes on after its machine had a problem for a moment", async () => {
+  const session = await onMachine()
+  await session.send("Before ... after")
+  const finish = await half()
+  await until("before", async () => (await session.story()).at(-1) === "Agent: Before")
+  const { sandboxId } = await alex("GET", `/sessions/${await session.remote()}`)
+  // As if Docker didn't answer.
+  swarm.database(`UPDATE sandboxes SET reported = 'failed', problem = 'Docker isn''t answering.' WHERE id = '${sandboxId}'`)
+  await sleep(8_000)
+  swarm.database(`UPDATE sandboxes SET reported = 'running', problem = '' WHERE id = '${sandboxId}'`)
+  finish()
+  assert.deepEqual(await session.ends("Agent: Before after"), ["Alex: Before ... after", "Agent: Before after"])
 })
 
 test("Esc stops the remote agent, and closing OpenCode doesn't", async () => {
