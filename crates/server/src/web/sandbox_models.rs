@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post},
@@ -39,6 +39,8 @@ const PATHS: &str = "There are only shared models at this address, with requests
     /v1/chat/completions, /v1/messages, /v1/responses and /api/chat. The lists are at /v1/models \
     and /api/tags.";
 const OTHER_SITE: &str = "This request came from a web page of another site.";
+const OTHER_NAME: &str =
+    "Shared models have no other name in here than localhost, 127.0.0.1 or [::1].";
 
 #[derive(Clone)]
 struct From {
@@ -81,14 +83,30 @@ async fn guard(request: Request, next: Next) -> Response {
     if request.headers().contains_key(MARK) {
         return Problem::IS_THE_SWARM.into_response();
     }
-    let from_here = |origin: &header::HeaderValue| {
-        let origin = Url::parse(origin.to_str().ok()?).ok()?;
-        Some(["localhost", "127.0.0.1", "[::1]"].contains(&origin.host_str()?))
-    };
-    match request.headers().get(header::ORIGIN).map(from_here) {
-        None | Some(Some(true)) => next.run(request).await,
-        _ => refusal(&Refusal::new(403, OTHER_SITE), Protocol::Messages),
+    match from_elsewhere(request.headers()) {
+        Some(why) => refusal(&Refusal::new(403, why), Protocol::Messages),
+        None => next.run(request).await,
     }
+}
+
+/// Why this comes from a web page, if so.
+fn from_elsewhere(headers: &HeaderMap) -> Option<&'static str> {
+    let is_here = |host: &str| {
+        let names = ["localhost", "127.0.0.1", "[::1]"];
+        names.iter().any(|name| name.eq_ignore_ascii_case(host))
+    };
+    let from_here = |origin: &str| Some(is_here(Url::parse(origin).ok()?.host_str()?));
+    let to_here = |host: &str| Some(is_here(host.parse::<Authority>().ok()?.host()));
+    let all = |name, is: &dyn Fn(&str) -> Option<bool>| {
+        let mut all = headers.get_all(name).iter();
+        all.all(|value| value.to_str().ok().and_then(is) == Some(true))
+    };
+    if !all(header::ORIGIN, &from_here) {
+        return Some(OTHER_SITE);
+    }
+    // A site can also give its own name this address. For the browser, its page then asks its own
+    // site, and only this header still has the name.
+    (!all(header::HOST, &to_here)).then_some(OTHER_NAME)
 }
 
 fn asks(protocol: Protocol) -> MethodRouter<From> {

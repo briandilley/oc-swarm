@@ -84,7 +84,12 @@ fn request(list: &str, text: &str) -> String {
 /// has sent everything, or never.
 fn asks(first_line: &str, headers: &str, body: &str) -> String {
     let length = body.len();
-    let head = format!("{first_line}\r\nHost: 127.0.0.1\r\nContent-Length: {length}\r\n");
+    let host = if headers.starts_with("Host: ") {
+        ""
+    } else {
+        "Host: 127.0.0.1:3129\r\n"
+    };
+    let head = format!("{first_line}\r\n{host}Content-Length: {length}\r\n");
     sends(&format!("{head}{headers}\r\n{body}"), 0)
 }
 
@@ -165,6 +170,9 @@ async fn programs_use_the_models_of_their_owner() {
 
     // Nothing else gets through, however it is asked.
     let web_page = "Origin: https://evil.test\r\n";
+    // A page whose site has the sandbox's own address. Browsers name no origin then.
+    let renamed = "Host: evil.test:3129\r\n";
+    let twice = "Host: localhost\r\nHost: evil.test\r\n";
     let marked = "x-swarm-to-model-server: 1\r\n";
     let good = request("input", "answer");
     for (first_line, headers, status) in [
@@ -175,6 +183,11 @@ async fn programs_use_the_models_of_their_owner() {
         ("POST http://169.254.169.254/ HTTP/1.0", "", "404"),
         ("POST /v1/responses HTTP/1.0", web_page, "403"),
         ("POST /v1/responses HTTP/1.0", "Origin: null\r\n", "403"),
+        ("GET /v1/models HTTP/1.0", renamed, "403"),
+        ("GET /api/tags HTTP/1.0", twice, "403"),
+        ("POST /v1/responses HTTP/1.0", renamed, "403"),
+        ("GET /v1/models HTTP/1.0", "Host: LocalHost:3129\r\n", "200"),
+        ("GET /v1/models HTTP/1.0", "Host: [::1]\r\n", "200"),
         ("POST /v1/responses HTTP/1.0", marked, "508"),
     ] {
         let said = hears(&home.riley, &sandbox, &asks(first_line, headers, &good)).await;

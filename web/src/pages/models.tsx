@@ -325,8 +325,10 @@ function ModelForm(props: { server: ModelServer; found?: Found; protocol: Protoc
   const [who, setWho] = useState("me")
   // Leaves most of it for what the model reads.
   const usual = Math.max(1, Math.min(32_000, Math.floor(Number(context) / 4)))
-  const isOllama = props.protocol === "ollama"
   const path = `/model-servers/${server.id}/models`
+  // Still there from the server's page, or asked for now. Unknown while the server is away.
+  const listed = useApi<FoundModels>(`/model-servers/${server.id}/found`, 3600)
+  const isOllama = (listed.data?.protocol ?? props.protocol) === "ollama"
   return (
     <Form
       button={saved ? "Save" : "Publish"}
@@ -380,9 +382,9 @@ function ModelForm(props: { server: ModelServer; found?: Found; protocol: Protoc
         onChange={(value) => value && setProtocol(value as Protocol)}
         allowDeselect={false}
       />
-      {isOllama && protocol !== "ollama" && (
-        <Text size="sm">
-          Ollama cuts off long prompts without saying so, unless you choose its own API. An agent would forget its task.
+      {isOllama && (protocol === "chat-completions" || protocol === "messages") && (
+        <Text size="sm" role="status">
+          Ollama cuts off long prompts here without saying so, and an agent would forget its task. Its own API is better for OpenCode.
         </Text>
       )}
       <NumberInput
@@ -399,8 +401,8 @@ function ModelForm(props: { server: ModelServer; found?: Found; protocol: Protoc
       />
       {isOllama && (
         <Text size="sm">
-          Set OLLAMA_CONTEXT_LENGTH to the same number where Ollama runs. Otherwise it may load the model again each time another
-          program uses it.
+          Set OLLAMA_CONTEXT_LENGTH to at least this number where Ollama runs. The same number is best, because otherwise it may load
+          the model again each time another program uses it.
         </Text>
       )}
       {Number(context) > 0 && Number(context) < ENOUGH_FOR_CODING && (

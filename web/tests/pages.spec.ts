@@ -839,6 +839,21 @@ test("Alex shares models of their own server", async () => {
   await press(alex, "Give access")
   await expect(alex.getByRole("button", { name: "Remove Family" })).toBeVisible()
   await alex.screenshot({ path: "test-results/model.png", fullPage: true })
+
+  // Also when it is changed later. Only these two protocols of Ollama do that.
+  await press(alex, "Change")
+  const cuts = form.getByText("Ollama cuts off long prompts here without saying so")
+  for (const [protocol, times] of [["Anthropic Messages", 1], ["OpenAI Responses", 0], ["OpenAI Chat Completions", 1]] as const) {
+    await form.getByRole("combobox", { name: "Protocol" }).click()
+    await alex.getByRole("option", { name: protocol }).click()
+    await expect(cuts).toHaveCount(times)
+  }
+  await expect(form.getByText("Set OLLAMA_CONTEXT_LENGTH to at least this number")).toBeVisible()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/model-ollama.png" })
+  await alex.keyboard.press("Escape")
+  await expect(form).toBeHidden()
+
   const usable = () => riley.evaluate(async () => (await fetch("/api/shared-models")).text())
   expect(await usable()).toContain("Coder")
   await press(alex, "Hide")

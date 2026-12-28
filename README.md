@@ -427,9 +427,13 @@ curl $SWARM_MODELS_URL/v1/models
 ```
 
 Most programs want `$SWARM_MODELS_URL/v1` as the address of an OpenAI-compatible service, and any
-text as its key. Claude Code wants the address
-in `ANTHROPIC_BASE_URL`, any text in `ANTHROPIC_API_KEY`, and the name of the model in both
-`ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL`.
+text as its key. Claude Code wants the address in `ANTHROPIC_BASE_URL`, any text in
+`ANTHROPIC_API_KEY`, and the name of the model in both `ANTHROPIC_MODEL` and
+`ANTHROPIC_DEFAULT_HAIKU_MODEL`.
+
+If the model runs in Ollama, set `OLLAMA_CONTEXT_LENGTH` there to at least the context that you enter
+when you publish it. With Anthropic Messages, which Claude Code needs, and with OpenAI Chat
+Completions, Ollama cuts off longer prompts without saying so. For OpenCode, choose Ollama's own API.
 
 Each model only works with the one protocol that whoever shared it chose. `/v1/models` lists those
 that speak a protocol of OpenAI or Anthropic, and `/api/tags` those with Ollama's own API. If a request
