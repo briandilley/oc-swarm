@@ -1469,6 +1469,8 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   await choose(dialog(riley), "Stop")
   await riley.getByRole("button", { name: /^Start / }).click()
   await expect(riley.getByRole("cell", { name: "Normal network" })).toBeVisible({ timeout: 30_000 })
+  // The host first checks its network, for which it takes up to a minute.
+  await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 90_000 })
   await expect(here).toBeChecked()
   await expect(note).toHaveCount(0)
   await changeMachine({ network: { network: "proxy", publicInternet: false, destinations: ["git.test", "api.github.com"] } })
