@@ -33,7 +33,17 @@ pub fn open_parent(path: &Path, make: bool) -> Result<OwnedFd, String> {
     while let Some(next) = names.next() {
         let mut opened = open(Some(&folder), next);
         if make && names.peek().is_none() && matches!(opened, Err(Errno::ENOENT)) {
-            opened = make_folder(&folder, next.to_str().unwrap_or_default(), 0, 0, 0o711);
+            // With its rights from the start, so that it's never there without them. A request for
+            // another sandbox may have made it just now.
+            match mkdirat(&folder, next, Mode::from_bits_truncate(0o711)) {
+                Ok(()) | Err(Errno::EEXIST) => {}
+                Err(error) => return Err(problem(error)),
+            }
+            opened = open(Some(&folder), next).and_then(|new| {
+                fsync(&new)?;
+                fsync(&folder)?;
+                Ok(new)
+            });
         }
         folder = opened.map_err(problem)?;
         let about = fstat(&folder).map_err(problem)?;

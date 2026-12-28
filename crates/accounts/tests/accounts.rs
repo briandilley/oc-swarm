@@ -254,6 +254,24 @@ fn makes_and_deletes_an_account() {
     assert_eq!(computer.root("ls /var/lib/swarm-sandboxes"), "70002\n");
 }
 
+/// Each is held right before it makes a folder, so both have seen that the one for all is missing.
+#[test]
+fn the_first_two_sandboxes_can_come_at_once() {
+    let computer = Computer::new(&[]);
+    assert_eq!(computer.ask("1 list"), "1 ok\nend\n");
+    let calls = "?mkdir,?mkdirat";
+    let hold = format!("strace -qq -o /dev/null -e trace={calls} -e inject={calls}:delay_enter=2s");
+    computer.write("/program", &format!("{hold} /accounts"));
+    let both = format!(
+        "perl /ask '1 make {}' & perl /ask '1 make {}' & wait",
+        sandbox(1),
+        sandbox(2)
+    );
+    assert_eq!(computer.run(WORKER, &both), "1 ok\n1 ok\n");
+    let rights = "stat -c '%a %u %g' /var/lib/swarm-sandboxes; ls /var/lib/swarm-sandboxes";
+    assert_eq!(computer.root(rights), "711 0 0\n70000\n70001\n");
+}
+
 #[test]
 fn what_it_didnt_make_stays() {
     let computer = Computer::new(&[]);
