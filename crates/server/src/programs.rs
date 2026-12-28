@@ -165,7 +165,8 @@ pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<Opti
         sqlx::query(
             "INSERT INTO agent_programs (sha256, label, packed, size, own)
              VALUES ($1, $2, $3, $4, true)
-             ON CONFLICT (sha256) DO UPDATE SET own = true, own_since =
+             ON CONFLICT (sha256) DO UPDATE SET own = true, tested = true, failing_plans = '{}',
+                 own_since =
                  CASE WHEN agent_programs.own THEN agent_programs.own_since ELSE now() END",
         )
         .bind(own.sha256.to_vec())
@@ -175,18 +176,27 @@ pub async fn save_own(pool: &PgPool, file: Option<&Path>) -> anyhow::Result<Opti
         .execute(&mut *change)
         .await?;
     }
+    forget_unused(&mut change).await?;
+    change.commit().await?;
+    Ok(label)
+}
+
+/// Deletes programs that nobody needs any more. What stays are those that hosts have, the one that
+/// came with the server before this one, and the last one that was tried here.
+pub async fn forget_unused(change: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
         "DELETE FROM agent_programs p WHERE NOT own
              AND NOT EXISTS (SELECT 1 FROM agents WHERE p.sha256 IN (program, wanted_program))
              AND NOT EXISTS (SELECT 1 FROM hosts
                  WHERE p.sha256 IN (wanted_program, program_before))
-             AND sha256 <> (SELECT sha256 FROM agent_programs WHERE NOT own
-                 ORDER BY own_since DESC LIMIT 1)",
+             AND sha256 IS DISTINCT FROM (SELECT sha256 FROM agent_programs WHERE NOT own AND tested
+                 ORDER BY own_since DESC LIMIT 1)
+             AND sha256 IS DISTINCT FROM (SELECT program FROM tried_versions
+                 WHERE program IS NOT NULL ORDER BY started_at DESC LIMIT 1)",
     )
-    .execute(&mut *change)
+    .execute(change)
     .await?;
-    change.commit().await?;
-    Ok(label)
+    Ok(())
 }
 
 /// Whether a person's agent daemon on a host has everything since this version of the protocol. A
@@ -634,7 +644,8 @@ impl Programs {
             Err(denied) => return Ok(Err(denied)),
         };
         let found: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT sha256 FROM agent_programs WHERE encode(sha256, 'hex') = $1 FOR SHARE",
+            "SELECT sha256 FROM agent_programs WHERE encode(sha256, 'hex') = $1 AND tested
+             FOR SHARE",
         )
         .bind(program)
         .fetch_optional(&mut *change)

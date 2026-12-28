@@ -11,3 +11,30 @@ ALTER TABLE installation
     ADD COLUMN newest_version text,
     ADD COLUMN newest_published_at timestamptz,
     ADD COLUMN newest_fits_claude boolean;
+
+ALTER TABLE agent_programs
+    -- Whether it came with a version of the swarm. All others were built here, for a version of
+    -- OpenCode that nobody has tested with it.
+    ADD COLUMN tested boolean NOT NULL DEFAULT true,
+    -- The plans that don't work with it. An administrator has to accept that before a host gets it.
+    ADD COLUMN failing_plans text[] NOT NULL DEFAULT '{}'
+        CHECK (failing_plans <@ ARRAY['claude', 'chatgpt'] AND (NOT tested OR failing_plans = '{}'));
+
+-- Each try of a version, also of those that no host may ever get. Only the others have a program.
+CREATE TABLE tried_versions (
+    -- As the builder calls it.
+    id uuid PRIMARY KEY,
+    version text NOT NULL,
+    state text NOT NULL DEFAULT 'running'
+        CHECK (state IN ('running', 'passed', 'refused', 'unfinished', 'stopped')),
+    -- How each part of the check went. Empty while it runs.
+    parts jsonb NOT NULL DEFAULT '[]',
+    -- Why it was refused or didn't end, in words for people.
+    problem text NOT NULL DEFAULT '',
+    asked_by text NOT NULL,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    ended_at timestamptz,
+    program bytea REFERENCES agent_programs ON DELETE SET NULL,
+    CHECK ((state = 'running') = (ended_at IS NULL)),
+    CHECK (program IS NULL OR state = 'passed')
+);

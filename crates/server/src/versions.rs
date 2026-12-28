@@ -2,6 +2,10 @@
 //!
 //! The server asks npm's registry only if an administrator wants that: once, or once a day.
 
+mod tries;
+
+pub use tries::{Refusal, Tries, end_left};
+
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use serde::Serialize;

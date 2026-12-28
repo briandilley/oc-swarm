@@ -159,6 +159,8 @@ pub const ADMINISTRATORS: &[&str] = &[
     "POST /api/programs/back",
     "POST /api/programs/look",
     "PUT /api/programs/looking",
+    "POST /api/programs/try",
+    "DELETE /api/programs/try/{build}",
     "POST /api/programs/use",
     "POST /api/hosts/{host}/program/retry",
     "GET /api/sign-in-provider",

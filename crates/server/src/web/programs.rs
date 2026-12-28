@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -16,7 +16,7 @@ use super::{
 use crate::{
     hosts::Hosts,
     programs::{Overview, Programs},
-    versions::{Newer, Versions},
+    versions::{Newer, Refusal, Tries, Versions},
 };
 
 pub fn router() -> Router<App> {
@@ -25,6 +25,8 @@ pub fn router() -> Router<App> {
         .route("/programs/use", post(choose))
         .route("/programs/back", post(go_back))
         .route("/programs/look", post(look))
+        .route("/programs/try", post(try_version))
+        .route("/programs/try/{id}", delete(stop_trying))
         .route("/programs/looking", put(set_looking))
         .route("/hosts/{id}/program/retry", post(try_again))
 }
@@ -34,6 +36,7 @@ struct Shown {
     #[serde(flatten)]
     overview: Overview,
     newer: Newer,
+    tries: Tries,
 }
 
 async fn show(
@@ -43,8 +46,12 @@ async fn show(
     State(hosts): State<Hosts>,
 ) -> Result<Json<Shown>, Problem> {
     let overview = programs.overview(|host| hosts.is_online(host)).await?;
-    let newer = versions.newer().await?;
-    Ok(Json(Shown { overview, newer }))
+    let (newer, tries) = (versions.newer().await?, versions.tries().await?);
+    Ok(Json(Shown {
+        overview,
+        newer,
+        tries,
+    }))
 }
 
 /// Asks for new versions now. The page then shows what came out, also if there was no answer.
@@ -68,6 +75,36 @@ async fn set_looking(
     Body(looking): Body<Looking>,
 ) -> Result<StatusCode, Problem> {
     versions.set_looking(&by, looking.looks).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Try {
+    version: String,
+}
+
+async fn try_version(
+    Administrator(by): Administrator,
+    State(versions): State<Versions>,
+    Body(wanted): Body<Try>,
+) -> Result<StatusCode, Problem> {
+    match versions.try_version(&by, &wanted.version).await? {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(Refusal::Mistake(why)) => Err(Problem::mistake(why)),
+        Err(Refusal::Conflict(why)) => Err(Problem::conflict(why)),
+        Err(Refusal::Unreachable(why)) => Err(Problem::unreachable(why)),
+    }
+}
+
+async fn stop_trying(
+    Administrator(by): Administrator,
+    State(versions): State<Versions>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Problem> {
+    if !versions.stop_trying(&by, id).await? {
+        return Err(Problem::conflict("It has ended already."));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

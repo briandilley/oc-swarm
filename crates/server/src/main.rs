@@ -5,10 +5,6 @@ mod ai;
 mod audit;
 mod background;
 mod backup;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Only the page of #79 uses the rest.")
-)]
 mod builder;
 mod certificate;
 mod chatgpt;
@@ -530,6 +526,7 @@ async fn prepare(
             }
             usage::set_time_zone(&database.pool, &time_zone).await?;
             shared_calls::close_all(&database.pool).await?;
+            versions::end_left(&database.pool).await?;
             let own = programs::save_own(&database.pool, agent_program.as_deref()).await?;
             identity.remember_name().await?;
             print_setup_link(&identity, &url).await?;
