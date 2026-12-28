@@ -155,7 +155,7 @@ impl From<io::Error> for Stop {
 
 const REFUSED: &str = "Your browser uses this address for the swarm too. It would give your sign-in \
     to the program in the sandbox, so nothing more was passed on. Open the address that OpenCode \
-    shows, which starts with 127.0.0.1, or use another browser.\n";
+    shows, or use another browser.\n";
 
 /// Passes everything on until both sides are done or one is gone, but never what signs a browser in
 /// to the swarm.

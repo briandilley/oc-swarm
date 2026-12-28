@@ -28,7 +28,9 @@ enum At {
         ours: bool,
     },
     /// The next line goes on with the cookies if it starts with a space. Browsers never do that.
-    NextLine,
+    NextLine {
+        ours: bool,
+    },
 }
 
 /// These bytes have a browser's sign-in to the swarm, so they may not go to a program.
@@ -49,8 +51,9 @@ impl OwnCookies {
     /// the same host has to stay away.
     pub fn remove(&mut self, bytes: &mut [u8]) -> Result<(), SignIn> {
         for byte in bytes {
-            if matches!(self.at, At::NextLine) {
+            if let At::NextLine { ours } = self.at {
                 self.at = match byte {
+                    b' ' | b'\t' if ours => At::Value { ours },
                     b' ' | b'\t' => self.next_cookie(),
                     _ => At::Start(0),
                 };
@@ -67,7 +70,8 @@ impl OwnCookies {
                         At::OtherLine
                     };
                 }
-                (At::Name | At::Value { .. }, b'\n') => self.at = At::NextLine,
+                (At::Value { ours: true }, b'\n') => self.at = At::NextLine { ours: true },
+                (At::Name | At::Value { .. }, b'\n') => self.at = At::NextLine { ours: false },
                 (At::Name | At::Value { .. }, b';') => self.at = self.next_cookie(),
                 (At::Name | At::Value { .. }, b'\r') | (At::Name, b' ' | b'\t') => {}
                 (At::Name, b'=') => match &self.name[..self.length] {
@@ -84,7 +88,7 @@ impl OwnCookies {
                     }
                 }
                 (At::Value { ours: true }, _) => *byte = b'x',
-                (At::Value { ours: false } | At::NextLine, _) => {}
+                (At::Value { ours: false } | At::NextLine { .. }, _) => {}
             }
         }
         Ok(())
@@ -154,6 +158,7 @@ mod tests {
         for piece in sent.as_bytes().chunks(pieces) {
             let mut piece = piece.to_vec();
             let ended = cookies.remove(&mut piece);
+            assert_eq!(piece.len(), sent.len().min(got.len() + pieces) - got.len());
             if ended.is_err() {
                 return (String::from_utf8(got).unwrap(), true);
             }
@@ -194,6 +199,8 @@ mod tests {
             assert_eq!(got, sent.replace("SECRET", "xxxxxx"));
             assert!(!ended);
         }
+        let (got, _) = pass_on("Cookie: preview=SECRET\r\n\tSECRET; a=1\r\nb: 2\r\n", 5);
+        assert_eq!(got, "Cookie: preview=xxxxxx\r\nxxxxxxx; a=1\r\nb: 2\r\n");
     }
 
     #[test]

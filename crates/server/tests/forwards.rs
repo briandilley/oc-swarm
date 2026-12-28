@@ -217,7 +217,10 @@ async fn a_browsers_sign_in_never_reaches_the_program() {
     let request = b"GET /3 HTTP/1.1\r\nCookie: sign-in=7777\r\n\r\n";
     stream.write_all(request).await.unwrap();
     let answer = String::from_utf8(all(stream).await).unwrap();
-    assert!(answer.contains("starts with 127.0.0.1"), "{answer}");
+    assert!(
+        answer.contains("the address that OpenCode shows"),
+        "{answer}"
+    );
 
     let got = home.inside(&sandbox, "cat /tmp/got").await;
     assert!(got.contains("GET /2") && !got.contains("77"), "{got}");
