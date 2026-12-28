@@ -27,7 +27,7 @@ use crate::{
     prompt_files::{self, LISTED, Listed},
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
-    sandboxes::{Denied, Sandboxes, delete_in},
+    sandboxes::{Denied, New, Sandboxes, delete_in},
     session::{NO_CONNECTION, Row, SESSION, Session},
     shared_calls,
     stops::stop_one,
@@ -273,7 +273,7 @@ impl Sessions {
             None => {
                 let name = Name::fixed("Session sandbox");
                 self.sandboxes
-                    .create_in(&mut change, by, new.machine, &name, false, agent)
+                    .create_in(&mut change, by, new.machine, &name, New::Separate, agent)
                     .await?
             }
         };

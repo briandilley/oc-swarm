@@ -86,6 +86,9 @@ for the daemon and 130 MB for each of them.
 - A lower number never stops or deletes anything. It only blocks new sandboxes, and starting
   more than the number. Whoever has more slots than their share can still stop and start what
   they have.
+- A reset always works, also for someone above their share, on a machine with too many sandboxes
+  or with full storage, where a reset may be just what helps. The new sandbox takes the slot and
+  the storage of the one before it, and only waits for a place to run. The worker knows that too.
 - People see their own share. When a machine is full, they only learn that it is.
 - An exception belongs to a person and a machine, not to how they got access. It stays when
   they lose access or change groups.

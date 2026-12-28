@@ -125,6 +125,7 @@ struct Row {
     reported: Option<String>,
     problem: String,
     has_run: bool,
+    replaces: bool,
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
     machine_network: Option<NetworkKind>,
@@ -202,6 +203,17 @@ pub struct Personal {
     pub unavailable: Option<String>,
     /// Why one would have to wait there, if so.
     pub full: Option<Full>,
+}
+
+/// What a new sandbox is for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum New {
+    /// One session, or whatever its owner does by hand.
+    Separate,
+    /// The person's sessions can work together there.
+    Personal,
+    /// The same, after a reset. It takes the slot and the storage of the one before it.
+    Again,
 }
 
 /// Why someone can't do something with a sandbox or a machine.
@@ -334,12 +346,17 @@ impl Sandboxes {
         name: &Name,
         personal: bool,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
+        let new = if personal {
+            New::Personal
+        } else {
+            New::Separate
+        };
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
         // So that nobody else can take the same place or change the machine.
         lock_host_of_machine(&mut change, machine).await?;
         let created = self
-            .create_in(&mut change, by, machine, name, personal, None)
+            .create_in(&mut change, by, machine, name, new, None)
             .await?;
         let (id, machine, _) = match created {
             Ok(created) => created,
@@ -376,7 +393,7 @@ impl Sandboxes {
         }
         let name = Name::fixed(PERSONAL);
         let created = self
-            .create_in(&mut change, by, machine, &name, true, None)
+            .create_in(&mut change, by, machine, &name, New::Personal, None)
             .await?;
         let (id, machine, _) = match created {
             Ok(created) => created,
@@ -472,7 +489,7 @@ impl Sandboxes {
         by: &SignedIn,
         machine: Uuid,
         name: &Name,
-        personal: bool,
+        new: New,
         agent: Option<Need>,
     ) -> sqlx::Result<Result<Created, Denied>> {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
@@ -481,6 +498,7 @@ impl Sandboxes {
         if let Some(reason) = self.why_closed(&machine) {
             return Ok(Denied::unavailable(reason));
         }
+        let personal = new != New::Separate;
         if personal {
             // Nobody can add another one meanwhile, because the host is locked.
             let same = sqlx::query(
@@ -499,7 +517,10 @@ impl Sandboxes {
             }
         }
         let mut line = Line::on(change, &self.hosts, machine.host_id).await?;
-        if let Some(reason) = line.why_no_more(&machine, by.user_id) {
+        // Whoever has too much already must still be able to reset what they have.
+        if new != New::Again
+            && let Some(reason) = line.why_no_more(&machine, by.user_id)
+        {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let need = need(machine.sandboxes.cpu_millis, machine.sandboxes.memory_mb);
@@ -512,10 +533,10 @@ impl Sandboxes {
         let full = line.join(&machine, &start).err();
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO sandboxes (machine_id, owner_id, name, personal, backend, image, cpu_millis,
-                 memory_mb, wanted, reported)
+                 memory_mb, wanted, reported, replaces)
              SELECT id, $2, $3, $4, backend, image, cpu_millis, memory_mb, $5,
                  -- Its host has nothing to stop.
-                 CASE WHEN $5 = 'stopped' THEN $5 END
+                 CASE WHEN $5 = 'stopped' THEN $5 END, $6
              FROM machines
              WHERE id = $1 AND backend IS NOT NULL
              RETURNING id",
@@ -525,6 +546,7 @@ impl Sandboxes {
         .bind(name.as_str())
         .bind(personal)
         .bind(if full.is_none() { "running" } else { "stopped" })
+        .bind(new == New::Again)
         .fetch_optional(&mut *change)
         .await?;
         let Some(id) = id else {
@@ -731,6 +753,7 @@ impl Sandboxes {
             cpu_millis: row.cpu_millis.unsigned_abs(),
             memory_mb: row.memory_mb.unsigned_abs(),
             agent: None,
+            replaces: row.replaces,
         };
         let query = format!("{MACHINE} WHERE host_id = $1");
         let machines: Vec<Machine> = sqlx::query_as(sqlx::AssertSqlSafe(query))

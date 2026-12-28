@@ -87,7 +87,7 @@ async fn an_agent_daemon_reaches_its_services_and_its_owners_sandboxes() {
             cpu_millis: 500,
             memory_mb: 256,
             agent,
-            author: None,
+            ..Default::default()
         }
     };
     let service = Agent {

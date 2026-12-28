@@ -402,7 +402,7 @@ async fn deleting_a_session_deletes_only_its_folder() {
     // Administrators learn about the sandbox, and nothing about sessions.
     let log = format!("{:?}", audit(&place.home.alex).await).to_lowercase();
     assert!(!log.contains("session"), "{log}");
-    assert_eq!(log.matches("sandbox\"").count(), 1, "{log}");
+    assert_eq!(log.matches("a sandbox\"").count(), 1, "{log}");
 }
 
 #[tokio::test]
@@ -601,7 +601,9 @@ async fn resetting_says_what_is_lost_and_keeps_the_conversations() {
     assert_eq!(place.home.inside(&new, empty).await, "");
     assert_eq!(sleeping(&place, &new).await, "0");
     let known = riley.json(&place.home.machine).await["personal"].clone();
-    assert_eq!(known, json!([{ "id": id(&new), "unavailable": null }]));
+    let name = "Personal sandbox";
+    let only = json!({ "id": id(&new), "name": name, "unavailable": null, "full": null });
+    assert_eq!(known, json!([only]));
 
     // Nothing waits or works any more, and all of it can still be read.
     for session in [&edited, &clean, &plain, &working, &asking] {

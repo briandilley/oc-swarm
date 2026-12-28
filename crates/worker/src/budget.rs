@@ -115,6 +115,8 @@ impl Budget {
 
     /// Takes a place for a sandbox that is about to start.
     pub fn take(&mut self, sandbox: &Sandbox, new: bool) -> Place {
+        // Its slot and storage are those of the one before it, which may still be there.
+        let new = new && !sandbox.replaces;
         let need = need(sandbox, new);
         let person = self.people.get(&owner(sandbox));
         let machine = self.machines.get(&sandbox.machine_id);
@@ -270,6 +272,42 @@ mod tests {
             place([stopped, stops], "riley", false),
             Place::Wait
         ));
+        // One that takes the place of another only has to wait until that has stopped.
+        let again = |has: [(Wanted, Condition); 2]| {
+            let has: Vec<_> = ["one", "two"].into_iter().zip(has).collect();
+            let known = has.iter();
+            let known = known.map(|(id, (wanted, _))| sandbox(id, "riley", *wanted));
+            let next = Sandbox {
+                replaces: true,
+                ..sandbox("next", "riley", Wanted::Running)
+            };
+            let full = Limits {
+                sandboxes: Some(1),
+                running: Some(1),
+                storage_mb: Some(0),
+                ..Default::default()
+            };
+            let list = Sandboxes {
+                sandboxes: known.chain([next.clone()]).collect(),
+                machines: vec![Machine {
+                    id: "linux".into(),
+                    limits: Some(full),
+                    shares: vec![swarm_protocol::v1::Share {
+                        owner_id: "riley".into(),
+                        limits: Some(full),
+                    }],
+                    ..Default::default()
+                }],
+                limits: Some(full),
+                ..Default::default()
+            };
+            let found = has.iter().map(|(id, (_, condition))| (*id, *condition));
+            Budget::new(&list, &found.collect(), |_| false, &Meter::default()).take(&next, true)
+        };
+        let goes = (Wanted::Deleted, Condition::Running);
+        assert!(matches!(again([stopped, goes]), Place::Wait));
+        assert!(matches!(again([stopped, stopped]), Place::Taken));
+        refused(again([stopped, running]), "your running sandbox limit");
         for free in [
             place([stopped, stopped], "riley", false),
             place([running, running], "alex", true),

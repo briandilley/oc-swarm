@@ -13,7 +13,7 @@ use crate::{
     identity::SignedIn,
     name::Name,
     people::lock_owner,
-    sandboxes::{Denied, delete_in},
+    sandboxes::{Denied, New, delete_in},
     sessions::{Sessions, stop_in},
 };
 
@@ -201,7 +201,14 @@ impl Sessions {
         let new = match then {
             Then::Renew => match self
                 .sandboxes
-                .create_in(&mut change, by, machine, &Name::again(name), true, None)
+                .create_in(
+                    &mut change,
+                    by,
+                    machine,
+                    &Name::again(name),
+                    New::Again,
+                    None,
+                )
                 .await?
             {
                 Ok((new, ..)) => Some(new),

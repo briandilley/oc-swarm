@@ -44,6 +44,9 @@ DROP INDEX sandboxes_personal;
 CREATE UNIQUE INDEX sandboxes_personal ON sandboxes (machine_id, owner_id, lower(name))
     WHERE personal AND wanted <> 'deleted';
 
+-- Made by a reset, so it takes the slot and the storage of the one before it.
+ALTER TABLE sandboxes ADD COLUMN replaces boolean NOT NULL DEFAULT false;
+
 -- Since when a session waits for a place on its machine, and for what. Its prompts are saved, and
 -- it goes on by itself.
 ALTER TABLE sessions

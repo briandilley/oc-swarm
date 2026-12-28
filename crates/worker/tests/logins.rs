@@ -119,8 +119,8 @@ impl Home {
             image: IMAGE.into(),
             cpu_millis: self.sandbox.cpu_millis,
             memory_mb: self.sandbox.memory_mb,
-            agent: None,
             author,
+            ..Default::default()
         };
         self.keeper.want(Sandboxes {
             sandboxes: vec![sandbox],

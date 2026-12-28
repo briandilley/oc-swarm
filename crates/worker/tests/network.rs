@@ -76,8 +76,7 @@ impl Home {
             image: self.sandbox.image.clone(),
             cpu_millis: self.sandbox.cpu_millis,
             memory_mb: self.sandbox.memory_mb,
-            agent: None,
-            author: None,
+            ..Default::default()
         };
         let policy = Policy {
             public,

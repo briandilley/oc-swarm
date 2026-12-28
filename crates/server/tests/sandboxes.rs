@@ -995,6 +995,7 @@ async fn the_worker_keeps_everyone_to_their_share() {
 
 /// Undoes the migration that added shares, for a server that wasn't updated yet.
 const BEFORE_SHARES: &str = "
+    ALTER TABLE sandboxes DROP COLUMN replaces;
     ALTER TABLE hosts DROP COLUMN agent_cpu_millis, DROP COLUMN agent_memory_mb;
     DROP INDEX sandboxes_personal;
     CREATE UNIQUE INDEX sandboxes_personal ON sandboxes (machine_id, owner_id)
@@ -1609,6 +1610,74 @@ async fn riley_keeps_files_that_take_long_to_save() {
     home.start_worker_again().await;
     assert_eq!(home.inside(&sandbox, check).await, "2");
     assert_eq!(home.wait_until(&sandbox, "running").await["problem"], "");
+}
+
+#[tokio::test]
+async fn a_reset_needs_no_room_of_its_own() {
+    let home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let (alex, riley) = (&home.alex, &home.riley);
+    let change = async |change: Value| done(alex.patch(&home.settings, change).await).await;
+    let run = async |sandbox: &str, running: bool| {
+        done(riley.patch(sandbox, json!({ "running": running })).await).await
+    };
+    let reset = async |old: &str| {
+        let shown = json!({ "sessions": [] });
+        let made = done(riley.post(&format!("{old}/reset"), shown).await).await;
+        home.wait_until_removed(old).await;
+        format!("/sandboxes/{}", made["id"].as_str().unwrap())
+    };
+    let refusal = async || {
+        let list = format!("{}/sandboxes", home.machine);
+        let new = riley.post(&list, json!({ "name": "One more" })).await;
+        refused(new, StatusCode::CONFLICT).await
+    };
+    let set_up = format!("{}/set-up", home.machine);
+    let made = done(riley.post(&set_up, Value::Null).await).await;
+    let mut personal = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    let others = [home.create("Second").await, home.create("Third").await];
+    for sandbox in others.iter().chain([&personal]) {
+        home.wait_until(sandbox, "running").await;
+    }
+    for other in &others {
+        run(other, false).await;
+        home.wait_until(other, "stopped").await;
+    }
+
+    // Riley has three, which is more than their share, than the machine allows, and too large.
+    let mut most = shares(9, 1);
+    most["maxSandboxes"] = 2.into();
+    for (limit, reason) in [
+        (json!({ "shares": shares(2, 1) }), "your sandbox limit"),
+        (json!({ "shares": most }), "machine has reached its sandbox"),
+        (
+            json!({ "shares": shares(9, 1), "limits": { "maxStorageMb": 0 } }),
+            "storage limit",
+        ),
+    ] {
+        change(limit).await;
+        let refused = refusal().await;
+        assert!(refused.contains(reason), "{refused}");
+        personal = reset(&personal).await;
+        home.wait_until(&personal, "running").await;
+        assert_eq!(home.inside(&personal, "echo new").await, "new");
+        let refused = refusal().await;
+        assert!(refused.contains(reason), "{refused}");
+    }
+
+    // It only waits for a place to run, and gets it although it never ran.
+    change(json!({ "shares": shares(2, 1) })).await;
+    run(&personal, false).await;
+    run(&others[0], true).await;
+    home.wait_until(&others[0], "running").await;
+    personal = reset(&personal).await;
+    home.wait_until(&personal, "stopped").await;
+    let start = riley.patch(&personal, json!({ "running": true })).await;
+    let reason = refused(start, StatusCode::CONFLICT).await;
+    assert!(reason.contains("your running sandbox limit"), "{reason}");
+    run(&others[0], false).await;
+    run(&personal, true).await;
+    home.wait_until(&personal, "running").await;
 }
 
 #[tokio::test]

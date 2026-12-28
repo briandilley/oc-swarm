@@ -228,6 +228,8 @@ message Sandbox {
   Agent agent = 10;
   // For commits there, unless its owner chose something else in it.
   Author author = 11;
+  // It takes the slot and the storage of one that its owner reset, so it needs none of its own.
+  bool replaces = 12;
 }
 
 message Author {
