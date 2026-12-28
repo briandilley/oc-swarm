@@ -88,8 +88,12 @@ impl Building {
     /// Hands in a program with this version from now on. Returns its checksum.
     pub fn hands_in(&self, version: &str, goes_back_to: &str) -> String {
         let source = Sha256::digest(format!("{version} {goes_back_to}"));
-        let label = label(version, &[goes_back_to], &hex(&source));
-        write_program(&self.folder.path().join("program.gz"), &label)
+        self.hands_in_with(&label(version, &[goes_back_to], &hex(&source)))
+    }
+
+    /// The same with any label.
+    pub fn hands_in_with(&self, label: &str) -> String {
+        write_program(&self.folder.path().join("program.gz"), label)
     }
 }
 

@@ -415,3 +415,23 @@ async fn a_try_that_doesnt_end_says_nothing_about_the_version() {
     assert_eq!(last["problem"], "The server was restarted meanwhile.");
     assert_eq!(place.database.text(PROGRAMS).await, "");
 }
+
+#[tokio::test]
+async fn what_the_database_refuses_ends_the_try() {
+    let place = Place::new().await;
+    place.registry.publish("latest", NEXT);
+    // The server doesn't need this part of a label, and PostgreSQL can't store it.
+    let mut label: Value =
+        serde_json::from_str(&label(NEXT, &[&tested()], &"d".repeat(64))).unwrap();
+    label["more"] = json!("\0");
+    place.builder.hands_in_with(&label.to_string());
+    done(place.tries(NEXT).await).await;
+    let last = place.ended(NEXT).await;
+    assert_eq!(last["state"], "unfinished", "{last}");
+    assert_eq!(
+        last["problem"],
+        "The server couldn't save what came out. Its log says more."
+    );
+    assert_eq!(last["program"], Value::Null);
+    assert_eq!(place.database.text(PROGRAMS).await, "");
+}

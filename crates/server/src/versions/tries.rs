@@ -22,6 +22,9 @@ use crate::{
 /// How long the builder may need after a try until it is there again.
 const RESTARTS_WITHIN: Duration = Duration::from_secs(60);
 const SAVE_AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// How often the database may refuse what came out. More of the same doesn't help.
+const MOST_REFUSALS: u32 = 2;
+const NOT_SAVED: &str = "The server couldn't save what came out. Its log says more.";
 
 /// Why a version can't be tried, in words for people.
 pub enum Refusal {
@@ -176,10 +179,17 @@ impl Versions {
         let (pool, by) = (self.pool.clone(), by.username.clone());
         tokio::spawn(async move {
             let id = build.id;
-            let ended = build.ended().await;
+            let mut ended = build.ended().await;
+            let mut refusals = 0;
             // It took minutes, so a short problem with the database shouldn't lose it.
             while let Err(error) = save(&pool, id, &by, &ended).await {
                 tracing::warn!(%error, "can't save how trying a version of OpenCode ended");
+                refusals += u32::from(is_refusal(&error));
+                // Nothing in this comes from the builder.
+                if refusals >= MOST_REFUSALS {
+                    let reason = NOT_SAVED.into();
+                    ended.outcome = Outcome::Unfinished { reason };
+                }
                 sleep(SAVE_AGAIN_AFTER).await;
             }
         });
@@ -243,6 +253,12 @@ pub async fn end_left(pool: &PgPool) -> sqlx::Result<()> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Whether the database is there, but doesn't take this: for its contents, a constraint or its size.
+fn is_refusal(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|error| error.code());
+    code.is_some_and(|code| ["22", "23", "54"].iter().any(|kind| code.starts_with(kind)))
 }
 
 async fn save(pool: &PgPool, id: Uuid, by: &str, ended: &Ended) -> sqlx::Result<()> {
