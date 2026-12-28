@@ -1697,6 +1697,8 @@ test("two devices and a browser show the same session, and any of them can conti
       assert.equal(terminal.count("From the browser"), 2)
     }
     const conversation = (terminal: Terminal) => terminal.line().replace(/^.*● Ready/, "")
+    // Each asks for the used tokens by itself, every two seconds.
+    for (let tries = 0; tries < 50 && conversation(here) !== conversation(there); tries += 1) await sleep(100)
     assert.equal(conversation(here), conversation(there))
     await here.capture("two-devices-laptop")
     await there.capture("two-devices-desktop")
