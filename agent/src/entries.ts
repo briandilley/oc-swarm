@@ -49,6 +49,18 @@ export const textID = (type: "text" | "thinking", data: { assistantMessageID: st
 /** Services may use the same ID again in another reply. */
 export const toolID = (data: { assistantMessageID: string; id: string }) => `${data.assistantMessageID}-${data.id}`
 
+/** How services say that a conversation is too long. Each has words of its own. */
+const TOO_LONG = /context[_ ](?:length|window|limit)|prompt (?:is )?too long|input is too long|too many tokens|token limit/i
+
+/** OpenCode shortens a conversation that is too long by itself. This is for when even that fails. */
+function inPlainWords({ type, message }: { type: string; message: string }) {
+  if (type !== "compaction.failed" && !TOO_LONG.test(message)) return message
+  return (
+    "This conversation is too long for this model, and OpenCode couldn't shorten it enough. " +
+    `Choose another model that takes more, or start a new session. It said: ${message}`
+  )
+}
+
 type Contents = readonly ({ type: "text"; text: string } | { type: "file"; name?: string | undefined })[]
 
 const plain = (contents: Contents = []) =>
@@ -76,7 +88,7 @@ export function toEntry(event: ExperimentalSessionLogOutput, redact: (text: stri
     case "session.execution.succeeded":
       return { type: "ended" }
     case "session.execution.failed":
-      return { type: "ended", problem: cut(event.data.error.message) }
+      return { type: "ended", problem: cut(inPlainWords(event.data.error)) }
     case "session.execution.interrupted":
       return event.data.reason === "user"
         ? { type: "ended", stopped: true }
