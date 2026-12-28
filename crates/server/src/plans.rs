@@ -559,7 +559,8 @@ pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Resu
             };
             let added = sqlx::query(
                 "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id, own_folder)
-                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (owner_id, lower(name)) DO NOTHING",
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (owner_id, lower(name)) WHERE provider <> 'shared' DO NOTHING",
             )
             .bind(id)
             .bind(owner)
