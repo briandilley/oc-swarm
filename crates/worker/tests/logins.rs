@@ -97,6 +97,15 @@ impl Home {
     }
 
     fn want(&self, author: Option<Author>) {
+        self.want_with(author, &[]);
+    }
+
+    /// Lets it connect to these.
+    fn allow(&self, destinations: &[&str]) {
+        self.want_with(None, destinations);
+    }
+
+    fn want_with(&self, author: Option<Author>, destinations: &[&str]) {
         let sandbox = Sandbox {
             id: self.sandbox.id.clone(),
             owner_id: self.sandbox.owner.clone(),
@@ -112,9 +121,12 @@ impl Home {
         };
         self.keeper.want(Sandboxes {
             sandboxes: vec![sandbox],
-            // Nothing is allowed on its network, which makes no difference here.
             machines: vec![Machine {
                 id: self.sandbox.machine.clone(),
+                network: Some(swarm_protocol::v1::Network {
+                    public: false,
+                    destinations: destinations.iter().map(|&one| one.into()).collect(),
+                }),
                 ..Default::default()
             }],
             ..Default::default()
@@ -250,10 +262,34 @@ async fn gh_gets_the_login_unless_it_has_its_own() {
     home.want(None);
     home.give("ghu_first");
 
-    // Scripts can still tell that it isn't installed.
-    assert_eq!(home.run("command -v gh || echo missing").await, "missing\n");
+    // Ours says how to get it, and ends like a shell that can't find it.
+    let seen = home.run("gh pr create; echo $?").await;
+    assert!(
+        seen.contains("gh isn't installed in this sandbox"),
+        "{seen}"
+    );
+    assert!(seen.contains("127\n"), "{seen}");
+    assert_eq!(home.asked(), []);
     home.install_gh().await;
     assert_eq!(home.run("command -v gh").await, "/.swarm/bin/gh\n");
+
+    // The machine doesn't allow it to talk to GitHub.
+    let seen = home.run("gh pr create").await;
+    assert!(seen.contains("may not connect to api.github.com"), "{seen}");
+    assert!(seen.contains("Ask an administrator"), "{seen}");
+    for (elsewhere, why) in [
+        ("gh --version", "it needs nothing"),
+        ("GH_HOST=github.example gh pr create", "it goes elsewhere"),
+        (
+            "HTTPS_PROXY= https_proxy= gh pr create",
+            "it doesn't use our proxy",
+        ),
+    ] {
+        let seen = home.run(elsewhere).await;
+        assert!(!seen.contains("administrator"), "{why}: {seen}");
+    }
+    home.allow(&["*.github.com"]);
+    home.asked();
     let seen = home.run("gh pr create --title 'two words'").await;
     assert_eq!(seen, "gh pr create --title two words with ghu_first\n");
 

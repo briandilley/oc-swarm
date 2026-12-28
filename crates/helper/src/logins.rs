@@ -14,13 +14,13 @@ use std::{
 };
 
 use swarm_protocol::{
-    LOGINS,
+    LOGINS, PROXY_PORT,
     streams::{read, write},
     v1::{Login, LoginRequest},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, stdin},
-    net::{UnixListener, UnixStream},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, stdin},
+    net::{TcpStream, UnixListener, UnixStream},
     time::{sleep, timeout},
 };
 
@@ -32,15 +32,25 @@ const PROGRAMS: &str = "/.swarm/bin";
 /// Only visible in this sandbox, and not a file.
 const SOCKET: &str = "\0swarm-logins";
 const GITHUB: &str = "github.com";
+/// What `gh` needs for nearly everything, unlike `git`.
+const GITHUB_API: &str = "api.github.com";
 /// The server may first have to get a new login from the Git host.
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 /// The helper is away for a moment after its worker was updated.
 const TRIES: u32 = 20;
 const PAUSE: Duration = Duration::from_millis(250);
+/// It only explains why something won't work, so nobody waits long for that.
+const LOOK_TIME_LIMIT: Duration = Duration::from_secs(5);
 const LONGEST_HEAD: usize = 4096;
 
 const NO_HELPER: &str =
     "This sandbox isn't connected to OpenCode Swarm right now. Try again shortly.";
+const NO_GH: &str = "gh isn't installed in this sandbox. Ask an administrator to use an image \
+    that has it for this machine, such as the one in the README of OpenCode Swarm. New sandboxes \
+    then have it, and yours has it after a reset.";
+const NO_API: &str = "gh can't reach GitHub, because sandboxes on this machine may not connect to \
+    api.github.com. Ask an administrator to add api.github.com to the approved destinations, \
+    under \"Internet access\" in the machine's settings.";
 
 /// What every command gets, so that `git` and `gh` find us.
 pub fn environment() -> Vec<(OsString, OsString)> {
@@ -60,9 +70,9 @@ pub fn environment() -> Vec<(OsString, OsString)> {
         ),
         ("GIT_CONFIG_SYSTEM".into(), "/.swarm/gitconfig".into()),
     ];
-    // Only if there is one, or scripts would think that it is installed.
+    // Also if there is no other `gh`, because ours says how to get it.
     let path = var_os("PATH").unwrap_or_default();
-    if find_gh(&path).is_some() {
+    if !path.is_empty() {
         let folders = [PathBuf::from(PROGRAMS)]
             .into_iter()
             .chain(split_paths(&path));
@@ -123,11 +133,16 @@ pub async fn git(action: Option<OsString>) -> io::Result<()> {
 pub async fn gh(arguments: Vec<OsString>) -> io::Result<Infallible> {
     let path = var_os("PATH").unwrap_or_default();
     let Some(real) = find_gh(&path) else {
-        eprintln!("gh: not found");
+        eprintln!("OpenCode Swarm: {NO_GH}");
+        // What a shell says about a program that it can't find.
         std::process::exit(127);
     };
     let mut command = Command::new(&real);
     command.args(&arguments);
+    if needs_github(&arguments) && is_api_refused().await {
+        // It still runs, because it may do something else there.
+        eprintln!("OpenCode Swarm: {NO_API}");
+    }
     if needs_login(&arguments) && !has_own(&real) {
         match ask(GITHUB).await {
             Ok(login) if !login.password.is_empty() => {
@@ -141,18 +156,42 @@ pub async fn gh(arguments: Vec<OsString>) -> io::Result<Infallible> {
     Err(command.exec())
 }
 
+fn needs_github(arguments: &[OsString]) -> bool {
+    let first = arguments.first().map(|one| one.to_string_lossy());
+    let alone = [
+        "help",
+        "--help",
+        "version",
+        "--version",
+        "completion",
+        "config",
+        "alias",
+    ];
+    first.is_some_and(|first| !alone.contains(&&*first))
+}
+
 fn needs_login(arguments: &[OsString]) -> bool {
     let words: Vec<_> = arguments.iter().filter_map(|one| one.to_str()).collect();
     match words.as_slice() {
-        []
-        | [
-            "help" | "--help" | "version" | "--version" | "completion",
-            ..,
-        ] => false,
         // These are for logins that `gh` keeps itself. It refuses them while it gets one.
         ["auth", action, ..] => ["status", "token", "git-credential"].contains(action),
-        _ => true,
+        _ => needs_github(arguments),
     }
+}
+
+/// Asks our proxy, if `gh` will use that. Only the worker knows what the machine allows.
+async fn is_api_refused() -> bool {
+    let is = |name: &str, value: &str| var(name).is_ok_and(|one| one == value);
+    let ours = format!("http://127.0.0.1:{PROXY_PORT}");
+    let elsewhere = var_os("GH_HOST").is_some_and(|host| host != GITHUB);
+    if elsewhere || !(is("HTTPS_PROXY", &ours) || is("https_proxy", &ours)) {
+        return false;
+    }
+    let answer = timeout(LOOK_TIME_LIMIT, async {
+        let mut stream = TcpStream::connect(("127.0.0.1", PROXY_PORT)).await?;
+        open(&mut stream, &format!("{GITHUB_API}:443")).await
+    });
+    matches!(answer.await, Ok(Ok(head)) if head.starts_with("HTTP/1.1 403 "))
 }
 
 /// Whether someone gave this `gh` a login, which then counts.
@@ -171,16 +210,7 @@ fn has_own(gh: &Path) -> bool {
 async fn ask(host: &str) -> io::Result<Login> {
     let answer = timeout(TIME_LIMIT, async {
         let mut stream = connect().await?;
-        let head = format!("CONNECT {LOGINS}:80 HTTP/1.1\r\n\r\n");
-        stream.write_all(head.as_bytes()).await?;
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            if head.len() > LONGEST_HEAD {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            head.push(stream.read_u8().await?);
-        }
-        let head = String::from_utf8_lossy(&head);
+        let head = open(&mut stream, &format!("{LOGINS}:80")).await?;
         if !head.starts_with("HTTP/1.1 200 ") {
             let mut lines = head.lines();
             let problem = lines.find_map(|line| line.strip_prefix("X-Swarm-Problem: "));
@@ -206,6 +236,20 @@ async fn ask(host: &str) -> io::Result<Login> {
     }
 }
 
+/// Asks the worker for a connection, and returns the head of its answer.
+async fn open(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), to: &str) -> io::Result<String> {
+    let head = format!("CONNECT {to} HTTP/1.1\r\n\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > LONGEST_HEAD {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        head.push(stream.read_u8().await?);
+    }
+    Ok(String::from_utf8_lossy(&head).into_owned())
+}
+
 async fn connect() -> io::Result<UnixStream> {
     for _ in 1..TRIES {
         if let Ok(stream) = UnixStream::connect(SOCKET).await {
@@ -222,21 +266,23 @@ mod tests {
 
     #[test]
     fn gh_only_asks_when_it_may_need_a_login() {
-        for (line, needs) in [
-            ("pr create", true),
-            ("api user", true),
-            ("auth status", true),
-            ("auth token", true),
-            ("auth login", false),
-            ("auth login --with-token", false),
-            ("auth setup-git", false),
-            ("auth", true),
-            ("--version", false),
-            ("help pr", false),
-            ("", false),
+        for (line, github, login) in [
+            ("pr create", true, true),
+            ("api user", true, true),
+            ("auth status", true, true),
+            ("auth token", true, true),
+            ("auth login", true, false),
+            ("auth login --with-token", true, false),
+            ("auth setup-git", true, false),
+            ("auth", true, true),
+            ("--version", false, false),
+            ("help pr", false, false),
+            ("config set editor vi", false, false),
+            ("", false, false),
         ] {
             let words: Vec<_> = line.split_whitespace().map(OsString::from).collect();
-            assert_eq!(needs_login(&words), needs, "{line}");
+            assert_eq!(needs_github(&words), github, "{line}");
+            assert_eq!(needs_login(&words), login, "{line}");
         }
     }
 }

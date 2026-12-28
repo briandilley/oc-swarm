@@ -29,7 +29,11 @@ trick a person into confirming a code, and it doesn't tie the login to their bro
 4. `git` in a sandbox asks our helper each time it needs a login for `github.com`, and a small
    `gh` in front of the real one does the same. The question goes through the worker to the
    server, on a connection that only this sandbox has. The server decides, and answers with a
-   login that works for at least 30 minutes. Nothing writes it to a file.
+   login that works for at least 30 minutes. Nothing writes it to a file. We don't ship or
+   download the real `gh`, because the image decides which tools a sandbox has. Ours is always
+   there, so that it can say when the real one is missing, or when the machine doesn't allow
+   `api.github.com`. A script that only looks for a program called `gh` therefore finds one. Without
+   the real one, it ends with 127, like a shell that can't find a program.
 5. The server renews a login once it has less time left, and after 30 days without use, because
    GitHub would end the connection after half a year. This needs no device of the person.
 

@@ -60,10 +60,7 @@ impl GitHost {
     }
 
     async fn named(name: &str, accepts: Option<Accepts>) -> Self {
-        make_image().await;
-        let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
-        let (certificate, key) = (made.cert.pem(), made.signing_key.serialize_pem());
-        let tls = RustlsConfig::from_pem(certificate.into(), key.into());
+        make_image("git", IMAGE).await;
         let shared = Shared {
             folder: Arc::new(tempfile::tempdir().unwrap()),
             asked: Arc::default(),
@@ -73,12 +70,8 @@ impl GitHost {
             held_inside: watch::Sender::default(),
         };
         let app = Router::new().fallback(answer).with_state(shared.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let listener = listener.into_std().unwrap();
-        let server = axum_server::from_tcp_rustls(listener, tls.await.unwrap()).unwrap();
         let mut service = JoinSet::new();
-        service.spawn(async { server.serve(app.into_make_service()).await.unwrap() });
+        let (address, _) = serve(name, app, &mut service).await;
         Self {
             address,
             shared,
@@ -133,6 +126,19 @@ impl GitHost {
         let folder = self.shared.folder.path().join(repository);
         String::from_utf8(git(&folder, args, b"").await).unwrap()
     }
+}
+
+/// Answers under a name over HTTPS. Returns where, and the certificate.
+pub async fn serve(name: &str, app: Router, service: &mut JoinSet<()>) -> (String, String) {
+    let made = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
+    let (certificate, key) = (made.cert.pem(), made.signing_key.serialize_pem());
+    let tls = RustlsConfig::from_pem(certificate.clone().into(), key.into());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let listener = listener.into_std().unwrap();
+    let server = axum_server::from_tcp_rustls(listener, tls.await.unwrap()).unwrap();
+    service.spawn(async { server.serve(app.into_make_service()).await.unwrap() });
+    (address, certificate)
 }
 
 fn password(headers: &HeaderMap) -> Option<String> {
@@ -230,10 +236,11 @@ async fn git(folder: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     output.stdout
 }
 
-async fn make_image() {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/git.Dockerfile");
+pub async fn make_image(from: &str, name: &str) {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support");
+    let file = format!("{folder}/{from}.Dockerfile");
     let built = Command::new("docker")
-        .args(["build", "-q", "-t", IMAGE, "-"])
+        .args(["build", "-q", "-t", name, "-"])
         .stdin(std::fs::File::open(file).unwrap())
         .output()
         .await

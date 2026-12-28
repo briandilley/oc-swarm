@@ -7,7 +7,7 @@ use std::{
 };
 
 use axum::{
-    Router,
+    Json, Router,
     body::Bytes,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -25,11 +25,15 @@ use url::Url;
 
 use super::{
     browser::{Browser, done},
-    git::GitHost,
+    git::{self, GitHost},
 };
 
 /// What sandboxes call it.
 pub const NAME: &str = "github.com";
+/// What `gh` in them calls.
+pub const API: &str = "api.github.com";
+/// Like the one from `git`, with the real `gh`.
+pub const GH_IMAGE: &str = "swarm-test-gh";
 const HOURS_8: i64 = 8 * 60 * 60;
 
 pub struct GitHub {
@@ -37,6 +41,10 @@ pub struct GitHub {
     pub address: String,
     /// What sandboxes clone from. It accepts the same logins.
     pub git: GitHost,
+    /// What the worker needs to find both.
+    pub names: String,
+    /// `gh` has to trust this one. `git` is told to trust any.
+    pub certificate: String,
     shared: Shared,
     _service: JoinSet<()>,
 }
@@ -54,6 +62,8 @@ struct Known {
     allowed: HashMap<String, Allowed>,
     logins: Vec<Login>,
     repositories: Vec<String>,
+    /// From which branch, and with which title.
+    pull_requests: Vec<(String, String)>,
     down: bool,
     lose_next: bool,
     /// Whether new apps have to wait.
@@ -153,8 +163,15 @@ impl GitHub {
         let address = format!("http://{}/", listener.local_addr().unwrap());
         let mut service = JoinSet::new();
         service.spawn(async { axum::serve(listener, app).await.unwrap() });
+        let api = Router::new()
+            .route("/user", get(user_for_gh))
+            .route("/graphql", post(graphql))
+            .with_state(shared.clone());
+        let (api, certificate) = git::serve(API, api, &mut service).await;
         Self {
             address,
+            names: format!("{NAME}={},{API}={api}", git.address),
+            certificate,
             git,
             shared,
             _service: service,
@@ -219,6 +236,10 @@ impl GitHub {
         let known = self.shared.lock();
         let mut apps = known.apps.values();
         apps.next_back().unwrap().manifest["default_permissions"].clone()
+    }
+
+    pub fn pull_requests(&self) -> Vec<(String, String)> {
+        self.shared.lock().pull_requests.clone()
     }
 
     pub fn accepts(&self, login: &str) -> bool {
@@ -440,6 +461,65 @@ fn may_ask(known: &Known, headers: &HeaderMap) -> Result<(), StatusCode> {
 async fn user(State(shared): State<Shared>, headers: HeaderMap) -> Result<String, StatusCode> {
     may_ask(&shared.lock(), &headers)?;
     Ok(json!({ "id": 583, "login": "riley-example", "name": "Riley Example" }).to_string())
+}
+
+type Refused = (StatusCode, Json<Value>);
+
+/// `gh` sends its login in another way than our server, and shows why it is refused.
+fn may_use_gh(known: &Known, headers: &HeaderMap) -> Result<(), Refused> {
+    let refused = Json(json!({ "message": "Bad credentials" }));
+    let given = headers.get("authorization");
+    let given = given.and_then(|one| one.to_str().ok()?.strip_prefix("token "));
+    let mut logins = known.logins.iter();
+    let fits = |one: &Login| one.works && one.only.is_none() && Some(&*one.access) == given;
+    logins
+        .any(fits)
+        .then_some(())
+        .ok_or((StatusCode::UNAUTHORIZED, refused))
+}
+
+async fn user_for_gh(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Refused> {
+    may_use_gh(&shared.lock(), &headers)?;
+    Ok(Json(json!({ "id": 583, "login": "riley-example" })))
+}
+
+/// The three questions of `gh pr create`.
+async fn graphql(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    Json(ask): Json<Value>,
+) -> Result<Json<Value>, Refused> {
+    let mut known = shared.lock();
+    may_use_gh(&known, &headers)?;
+    let (query, given) = (ask["query"].as_str().unwrap(), &ask["variables"]);
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let main = json!({ "name": "main" });
+    let data = if query.contains("query RepositoryInfo") {
+        let (owner, name) = (text(&given["owner"]), text(&given["name"]));
+        let id = format!("{owner}/{name}");
+        assert!(known.repositories.contains(&id), "{id}");
+        json!({ "repository": {
+            "id": id, "name": name, "owner": { "login": owner }, "viewerPermission": "WRITE",
+            "defaultBranchRef": main, "parent": null
+        } })
+    } else if query.contains("query PullRequestForBranch") {
+        json!({ "repository": { "pullRequests": { "nodes": [] }, "defaultBranchRef": main } })
+    } else {
+        assert!(query.contains("mutation PullRequestCreate"), "{query}");
+        let input = &given["input"];
+        let one = (text(&input["headRefName"]), text(&input["title"]));
+        known.pull_requests.push(one);
+        let number = known.pull_requests.len();
+        let url = format!(
+            "https://{NAME}/{}/pull/{number}",
+            text(&input["repositoryId"])
+        );
+        json!({ "createPullRequest": { "pullRequest": { "id": "PR_1", "url": url } } })
+    };
+    Ok(Json(json!({ "data": data })))
 }
 
 async fn installations(

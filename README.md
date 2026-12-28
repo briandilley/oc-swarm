@@ -103,8 +103,26 @@ says how to recognize the server, and the host never connects to another one. `r
 host connected and opens no ports. If you use a certificate from your own authority, add
 `--ca-file` to `join` instead.
 
-The host also needs Docker for running sandboxes. Add a machine to the host, choose
-who can use it, and set up its sandboxes with an image such as `debian:stable`.
+The host also needs Docker for running sandboxes, and an image with the tools that agents
+use. This makes one on the host with Git and GitHub's `gh`. Add what your projects need:
+
+```sh
+docker build --pull -t swarm-tools - <<'END'
+FROM buildpack-deps:stable-scm
+ADD --chmod=644 https://cli.github.com/packages/githubcli-archive-keyring.gpg /etc/apt/keyrings/github.gpg
+RUN echo "deb [signed-by=/etc/apt/keyrings/github.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github.list && apt-get update && apt-get install -y gh
+END
+```
+
+`gh` comes from GitHub's own packages, because the one in Debian stable is too old for GitHub.
+Run this again to update the tools. Sandboxes keep the image they started with until someone
+resets them.
+
+Add a machine to the host, choose who can use it, and set up its sandboxes with the image
+`swarm-tools`. Any other image works too, such as `debian:stable`, but sessions can only start
+from a repository if it has Git and `ca-certificates`.
+
 People can then set up a sandbox of their own on it. Each one has none of the host's files and
 can only connect to approved sites, which start with common Git hosts and package
 registries. Change them on the machine's settings page.
@@ -139,11 +157,11 @@ the host needs Linux 5.13 or newer with Landlock, or has to allow user namespace
 If yours has neither, the machine's settings page says so.
 
 Alpine has few tools, and no Git, which agents need to start from a repository. To use
-your own, make an image from a container. This one has Git. Settings from its Dockerfile,
-such as `ENV`, aren't included:
+your own, make an image from a container. This one has the tools from
+[Add a host](#add-a-host). Settings from its Dockerfile, such as `ENV`, aren't included:
 
 ```sh
-docker create --name tools buildpack-deps:stable-scm
+docker create --name tools swarm-tools
 docker export tools | gzip > tools.tar.gz
 docker rm tools
 sudo ./target/release/swarm-worker prepare-image --name tools --files tools.tar.gz
@@ -191,10 +209,10 @@ care where you keep such a download.
 
 To work on existing code, enter the address of a Git repository, and a branch if
 you don't want its usual one. The sandbox clones it before the agent starts, so the
-machine's image needs Git and `ca-certificates`. `buildpack-deps:stable-scm` has both, and
-`debian:stable` has neither. The Git host also has to be among the sites that the machine's
-sandboxes can connect to. If cloning fails, the session's page says why and lets you try
-again.
+machine's image needs Git and `ca-certificates`. The one from [Add a host](#add-a-host) has
+both, and `debian:stable` has neither. The Git host also has to be among the sites that the
+machine's sandboxes can connect to. If cloning fails, the session's page says why and lets you
+try again.
 
 The clone has the last 50 commits. An agent that needs more can run
 `git fetch --unshallow`. Submodules and files in Git LFS aren't downloaded.
@@ -264,14 +282,20 @@ reach the AI services you chose. It holds your key in memory while you use it, a
 ### Private repositories at GitHub
 
 Open **Git connections** in the menu under your name and connect GitHub once. `git` and `gh`
-then work in all your personal sandboxes, also in later ones. GitHub leads you through three
-pages, where you create an app that belongs only to you, allow it to act for you, and choose the
-repositories that it may use. This also works if GitHub can't reach your server.
+then work in all your personal sandboxes, also in later ones, if the machine's image has them.
+The one from [Add a host](#add-a-host) does. GitHub leads you through three pages, where you
+create an app that belongs only to you, allow it to act for you, and choose the repositories
+that it may use. This also works if GitHub can't reach your server.
 
 **Any code in a sandbox that has the connection can read and change all of these
-repositories.** You can turn it off for each sandbox, and a new sandbox for a single session only
-gets it if you say so. A session can still start from a private repository there. The sandbox can
-then read that repository while it copies it, and nothing else.
+repositories, and open, approve and merge pull requests there.** You can turn it off for each
+sandbox, and a new sandbox for a single session only gets it if you say so. A session can still
+start from a private repository there. The sandbox can then read that repository while it copies
+it, and nothing else.
+
+`gh` also needs `api.github.com` among the sites that the machine's sandboxes can connect to.
+New machines have it, and so do older ones whose list nobody changed. If yours doesn't, `gh`
+and the sandbox's page say so.
 
 Pull requests in other people's projects don't work with the connection. Run `gh auth login` in
 the sandbox for those. When you disconnect, the login ends at GitHub too, and the page shows where

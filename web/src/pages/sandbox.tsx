@@ -82,7 +82,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
           ["Image", sandbox.image],
           ...(machine ? [["Internet", <Internet settings={machine} />] satisfies [string, ReactNode]] : []),
           ...connections.map(
-            (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} />] satisfies [string, ReactNode],
+            (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode],
           ),
           ["Created", <When at={sandbox.createdAt} />],
         ]}
@@ -116,21 +116,42 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   )
 }
 
-function Git({ connection, sandbox }: { connection: GitConnection; sandbox: Sandbox }) {
+function Git(props: { connection: GitConnection; sandbox: Sandbox; machine?: Machine }) {
+  const { connection, sandbox, machine } = props
   const allowed = connection.sandboxes.some(({ id, allowed }) => id === sandbox.id && allowed)
   return (
-    <Group gap="sm" wrap="nowrap">
-      <GitSwitch
-        connection={connection.id}
-        sandbox={sandbox.id}
-        allowed={allowed}
-        label={`Let this sandbox use ${connection.name}`}
-      />
-      <Text size="sm">
-        {allowed ? `Any code in here can use your repositories at ${connection.name}.` : "Off"}
-      </Text>
-    </Group>
+    <Stack gap={4}>
+      <Group gap="sm" wrap="nowrap">
+        <GitSwitch
+          connection={connection.id}
+          sandbox={sandbox.id}
+          allowed={allowed}
+          label={`Let this sandbox use ${connection.name}`}
+        />
+        <Text size="sm">
+          {allowed ? `Any code in here can use your repositories at ${connection.name}.` : "Off"}
+        </Text>
+      </Group>
+      {allowed && machine && !mayReach(machine, GH_NEEDS) && (
+        <Text size="sm" role="note">
+          <b>gh</b> doesn't work here, because sandboxes on this machine may not connect to {GH_NEEDS}. Ask an administrator to add
+          it to the machine's approved destinations.
+        </Text>
+      )}
+    </Stack>
   )
+}
+
+/** What `gh` needs for nearly everything, unlike `git`. */
+const GH_NEEDS = "api.github.com"
+
+/** Whether sandboxes may connect to a site over HTTPS. The host decides that in the same way. */
+function mayReach({ publicInternet, destinations }: NetworkSettings, site: string) {
+  const fits = (destination: string) => {
+    const [name = "", port = "443"] = destination.split(":")
+    return port === "443" && (name.startsWith("*.") ? site.endsWith(name.slice(1)) : site === name)
+  }
+  return publicInternet || destinations.some(fits)
 }
 
 function Internet({ settings }: { settings: NetworkSettings }) {

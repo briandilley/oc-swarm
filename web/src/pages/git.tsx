@@ -94,7 +94,7 @@ function Connect() {
         </Points>
         <Checkbox
           label="All my personal sandboxes may use it, also later ones"
-          description="Any code in there can then read and change every repository that you choose."
+          description="Any code in there can then read and change every repository that you choose, and open, approve and merge pull requests there."
           checked={personal}
           onChange={(event) => setPersonal(event.currentTarget.checked)}
         />
@@ -274,7 +274,7 @@ function Sandboxes({ connection }: { connection: GitConnection }) {
   return (
     <Section
       title="Sandboxes that may use it"
-      about="Any code in these can read and change every repository that the connection reaches. Turning one off counts at once, also while it runs."
+      about="Any code in these can read and change every repository that the connection reaches, and open, approve and merge pull requests there. Turning one off counts at once, also while it runs."
     >
       <Setting title="All my personal sandboxes" about="Also later ones, unless you turn one off below.">
         <Switch

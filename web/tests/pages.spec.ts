@@ -44,6 +44,19 @@ async function fill(page: Page, label: string, value: string, button: string, ro
   await dialog(page).getByRole("button", { name: button }).click()
 }
 
+/** Alex changes the settings of "Linux containers" without the pages. */
+async function changeMachine(change: object) {
+  const changed = await alex.evaluate(async (change) => {
+    const [host] = await (await fetch("/api/hosts")).json()
+    const { machines } = await (await fetch(`/api/hosts/${host.id}`)).json()
+    const machine = machines.find(({ name }: { name: string }) => name === "Linux containers")
+    const headers = { "content-type": "application/json" }
+    const path = `/api/hosts/${host.id}/machines/${machine.id}`
+    return (await fetch(path, { method: "PATCH", headers, body: JSON.stringify(change) })).status
+  }, change)
+  expect(changed).toBe(204)
+}
+
 async function choosePassword(page: Page, button: string) {
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD)
   await page.getByLabel("Repeat password").fill(PASSWORD)
@@ -717,19 +730,10 @@ test("Riley works with an agent", async () => {
 
 test("Riley starts from a Git repository", async () => {
   // Its machine gets an image with Git, and may reach the Git host.
-  const changed = await alex.evaluate(async () => {
-    const [host] = await (await fetch("/api/hosts")).json()
-    const { machines } = await (await fetch(`/api/hosts/${host.id}`)).json()
-    const machine = machines.find(({ name }: { name: string }) => name === "Linux containers")
-    const change = {
-      sandboxes: { backend: "docker", image: "swarm-test-git-hosts", cpuMillis: 1000, memoryMb: 256 },
-      network: { publicInternet: false, destinations: ["git.test"] },
-    }
-    const headers = { "content-type": "application/json" }
-    const path = `/api/hosts/${host.id}/machines/${machine.id}`
-    return (await fetch(path, { method: "PATCH", headers, body: JSON.stringify(change) })).status
+  await changeMachine({
+    sandboxes: { backend: "docker", image: "swarm-test-git-hosts", cpuMillis: 1000, memoryMb: 256 },
+    network: { publicInternet: false, destinations: ["git.test"] },
   })
-  expect(changed).toBe(204)
 
   await go(riley, "Sessions")
   await riley.getByRole("link", { name: "Start session" }).click()
@@ -970,7 +974,26 @@ test("Riley connects GitHub once for all sandboxes", async () => {
   await expect(here).not.toBeChecked()
   await here.press("Space")
   await expect(riley.getByText("Any code in here can use your repositories at GitHub.")).toBeVisible()
+  // An earlier test took nearly all sites off the list.
+  const note = riley.getByRole("note")
+  await expect(note).toContainText("gh doesn't work here, because sandboxes on this machine may not connect to api.github.com.")
   await riley.screenshot({ path: "test-results/git-sandbox.png" })
+  await riley.setViewportSize({ width: 375, height: 700 })
+  await riley.waitForTimeout(300)
+  expect(await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await riley.screenshot({ path: "test-results/git-sandbox-phone.png" })
+  await riley.setViewportSize({ width: 1280, height: 720 })
+  await here.press("Space")
+  await expect(here).not.toBeChecked()
+  await expect(note).toHaveCount(0)
+  await here.press("Space")
+  await expect(note).toBeVisible()
+  for (const [site, count] of [["*.github.com", 0], ["api.github.com:8443", 1], ["api.github.com", 0]] as const) {
+    await changeMachine({ network: { publicInternet: false, destinations: ["git.test", site] } })
+    await riley.reload()
+    await expect(here).toBeChecked()
+    await expect(note).toHaveCount(count)
+  }
 
   // A new session can start from one of the repositories.
   await riley.goto("/sessions/new")

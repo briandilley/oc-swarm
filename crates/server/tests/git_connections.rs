@@ -10,7 +10,7 @@ use support::{
     browser::{Browser, PASSWORD, add_machine, audit, done, person, refused, set_access},
     command,
     commands::Running,
-    git::IMAGE,
+    git::{self, IMAGE},
     github::{self, GitHub},
     home::{Home, id},
 };
@@ -29,17 +29,21 @@ struct Place {
 
 impl Place {
     async fn new() -> Self {
+        let place = Self::unprepared().await;
+        place.prepare(&place.home.settings).await;
+        place
+    }
+
+    /// With a machine as Alex adds it, before anyone changes a setting.
+    async fn unprepared() -> Self {
         let github = GitHub::new().await;
-        let service = format!("{}={}", github::NAME, github.git.address);
         let home = Home::with_both(
-            &[("SWARM_TEST_SERVICE", &service)],
+            &[("SWARM_TEST_SERVICE", &github.names)],
             &[("SWARM_TEST_GITHUB", &github.address)],
         )
         .await;
         github.add(HIDDEN, &[("fish.txt", "blue\n")]).await;
-        let place = Self { home, github };
-        place.prepare(&place.home.settings).await;
-        place
+        Self { home, github }
     }
 
     /// Lets the sandboxes of a machine reach GitHub.
@@ -214,6 +218,154 @@ async fn one_connection_serves_all_personal_sandboxes() {
     .await;
     let said = Running::start(alex, &other, FILL).await.output().await;
     assert!(!said.contains("password="), "{said}");
+}
+
+/// What someone does who follows the README. The sites are those of every new machine, and
+/// these are the real `git` and `gh`.
+#[tokio::test]
+async fn git_and_gh_work_on_a_new_machine() {
+    let place = Place::unprepared().await;
+    let Home { alex, riley, .. } = &place.home;
+    place.home.use_image(IMAGE).await;
+    let sandbox = place.personal(&place.home.machine).await;
+    let connection = place.github.connect(riley, true).await;
+
+    // `git` works with any image that has it, and `gh` says what is missing.
+    let push = format!(
+        "git clone -q https://github.com/{HIDDEN} try 2>&1 && cd try && git switch -qc paint &&
+         echo red > fish.txt && git commit -qam 'Paint it red' && git push -q origin paint 2>&1"
+    );
+    place.home.inside(&sandbox, &push).await;
+    let create = "cd try && export SSL_CERT_FILE=/home/agent/api.pem &&
+        gh pr create --fill 2>&1; echo \"ended with $?\"";
+    let said = place.home.inside(&sandbox, create).await;
+    assert!(said.contains("gh isn't installed"), "{said}");
+    assert!(said.contains("README"), "{said}");
+    assert!(said.contains("ended with 127"), "{said}");
+
+    // Alex uses an image that has it, and Riley resets the sandbox.
+    git::make_image("gh", github::GH_IMAGE).await;
+    place.home.use_image(github::GH_IMAGE).await;
+    let reset = json!({ "sessions": [] });
+    let made = done(riley.post(&format!("{sandbox}/reset"), reset).await).await;
+    let sandbox = format!("/sandboxes/{}", made["id"].as_str().unwrap());
+    place.home.wait_until(&sandbox, "running").await;
+    let trust = format!(
+        "cat > /home/agent/api.pem <<'END'\n{}END",
+        place.github.certificate
+    );
+    place.home.inside(&sandbox, &trust).await;
+    let steps = format!(
+        "git clone https://github.com/{HIDDEN} try 2>&1 && cd try && git switch -c swarm-test 2>&1 &&
+         date > swarm-test.txt && git add swarm-test.txt && git commit -m \"Try OpenCode Swarm\" &&
+         git push -u origin swarm-test 2>&1"
+    );
+    place.home.inside(&sandbox, &steps).await;
+    let said = place.home.inside(&sandbox, create).await;
+    let address = format!("https://github.com/{HIDDEN}/pull/1");
+    assert!(said.contains(&address), "{said}");
+    assert!(said.contains("ended with 0"), "{said}");
+    let expected = ("swarm-test".to_owned(), "Try OpenCode Swarm".to_owned());
+    assert_eq!(place.github.pull_requests(), [expected]);
+    let who = create.replace("pr create --fill", "api user --jq .login");
+    let said = place.home.inside(&sandbox, &who).await;
+    assert_eq!(said, "riley-example\nended with 0");
+    place.check_secrets(&[&sandbox]).await;
+
+    // Riley turns it off for a moment.
+    let look = format!("git ls-remote https://github.com/{HIDDEN} 2>&1 || true");
+    let switch = format!("{connection}/sandboxes/{}", id(&sandbox));
+    done(riley.delete(&switch).await).await;
+    let said = place.home.inside(&sandbox, &look).await;
+    assert!(said.contains("could not read Username"), "{said}");
+    done(riley.put(&switch).await).await;
+    let said = place.home.inside(&sandbox, &look).await;
+    assert!(said.contains("refs/heads/swarm-test"), "{said}");
+
+    // Without the site, it says what Alex has to do.
+    let machine = alex.json(&place.home.settings).await;
+    let mut sites = machine["destinations"].as_array().unwrap().clone();
+    sites.retain(|one| one != github::API);
+    let network = json!({ "publicInternet": false, "destinations": sites });
+    let change = json!({ "network": network });
+    done(alex.patch(&place.home.settings, change).await).await;
+    let explained = async || {
+        let said = place.home.inside(&sandbox, &who).await;
+        assert!(!said.contains("ended with 127"), "{said}");
+        said.contains("add api.github.com to the approved destinations")
+    };
+    // The change takes a moment to arrive, maybe just before `gh` itself connects.
+    let arrives = async { while !explained().await {} };
+    timeout(Duration::from_secs(20), arrives).await.unwrap();
+    for _ in 0..5 {
+        assert!(explained().await);
+    }
+    // That isn't about `git`.
+    place
+        .home
+        .inside(
+            &sandbox,
+            &push.replace("paint", "more").replace(" try", " more"),
+        )
+        .await;
+}
+
+/// Only what an administrator chose stays as it was.
+#[tokio::test]
+async fn machines_from_before_let_gh_reach_github() {
+    let (database, server, alex) = support::browser::set_up().await;
+    let host = support::worker::add_host(&alex, "Tower").await;
+    let mut machines = Vec::new();
+    for name in ["Untouched", "Saved", "More", "Fewer", "Open"] {
+        machines.push(add_machine(&alex, &host, name, "linux").await);
+    }
+    let sites = alex.json(&machines[0]).await["destinations"].clone();
+    let old: Vec<_> = sites.as_array().unwrap().clone();
+    let old: Vec<_> = old.into_iter().filter(|one| one != github::API).collect();
+    assert_eq!(old.len() + 1, sites.as_array().unwrap().len());
+    let quoted: Vec<_> = old.iter().map(|one| one.as_str().unwrap()).collect();
+    let set = format!(
+        "UPDATE machines SET destinations = '{{{}}}'",
+        quoted.join(",")
+    );
+    database.run(&set).await;
+    let save = async |machine: &str, open: bool, sites: &[Value]| {
+        let network = json!({ "publicInternet": open, "destinations": sites });
+        done(alex.patch(machine, json!({ "network": network })).await).await;
+    };
+    // Saving sorts them.
+    save(&machines[1], true, &old).await;
+    save(&machines[1], false, &old).await;
+    save(
+        &machines[2],
+        false,
+        &[&old[..], &[json!("example.com")]].concat(),
+    )
+    .await;
+    save(&machines[3], false, &old[1..]).await;
+    save(&machines[4], true, &[]).await;
+    let mut before = Vec::new();
+    for machine in &machines {
+        before.push(alex.json(machine).await["destinations"].clone());
+    }
+    assert_ne!(before[0], before[1]);
+    server.stop().await;
+
+    // As if the server had been older until now.
+    database
+        .run("DELETE FROM _sqlx_migrations WHERE version = 42")
+        .await;
+    let server = Server::start(&database.url()).await;
+    server.wait_for_ready(200).await;
+    let alex = Browser {
+        url: server.url.clone(),
+        ..alex
+    };
+    for (index, machine) in machines.iter().enumerate() {
+        let now = alex.json(machine).await["destinations"].clone();
+        let expected = if index < 2 { &sites } else { &before[index] };
+        assert_eq!(&now, expected, "{index}");
+    }
 }
 
 #[tokio::test]

@@ -311,6 +311,7 @@ flowchart LR
 1. Riley connects GitHub once on the web page, and chooses which sandboxes get it.
 2. When `git` or `gh` needs a login for `github.com`, the helper asks the worker, which adds the
    sandbox's ID. The server checks that this host has the sandbox and that Riley chose it.
+   `gh` talks to `api.github.com`, which the machine has to allow besides `github.com`.
 3. The answer is a login that ends by itself. No program of ours writes it to a file.
 4. If Riley takes it away, the server gets a new login for the others. That ends the old one,
    also where someone copied it.
