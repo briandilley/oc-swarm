@@ -458,6 +458,13 @@ async fn only_the_owner_opens_previews() {
     })
     .await
     .unwrap();
+    // A new password signs out all browsers but the one that chose it.
+    done(phone.sign_in("riley", PASSWORD).await).await;
+    let on_phone = Preview::open(&phone, &sandbox, 3000).await;
+    let busy = on_phone.busy().await;
+    done(home.riley.choose_password(PASSWORD).await).await;
+    cut(busy).await;
+    on_phone.is_closed().await;
     assert_eq!(preview.get("/", &[]).await.status(), StatusCode::OK);
 }
 
