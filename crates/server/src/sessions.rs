@@ -41,6 +41,8 @@ const MOST_LISTED: i64 = 200;
 /// What an agent hears that writes to such a session, so that it can tell the person.
 const ONLY_OWNER: &str = "This agent was stopped. Only the person you work for can continue it, by \
     writing to it in its session, on the web page or in OpenCode.";
+const STOPPED_BEFORE: &str =
+    "Not sent, because it was stopped before it arrived. Send it again if you still want that.";
 const PLAN_OVER: &str = "The plan of this agent has ended. Only the person you work for can continue \
     it, by writing to it in its session, or by approving a new plan.";
 const UNREAD: &str = "That agent has unread messages already. Write again once it has read them.";
@@ -257,11 +259,7 @@ impl Sessions {
         let Some(prompt) = prompt else {
             return Ok(None);
         };
-        sqlx::query_scalar("SELECT session_id FROM prompt_ids WHERE id = $1 AND owner_id = $2")
-            .bind(prompt)
-            .bind(of.user_id)
-            .fetch_optional(&self.pool)
-            .await
+        Ok(self.arrived(of, prompt).await?.map(|(session, _)| session))
     }
 
     /// The session of a prompt that arrived, and its entry there.
@@ -271,7 +269,8 @@ impl Sessions {
         prompt: Uuid,
     ) -> sqlx::Result<Option<(Uuid, Option<String>)>> {
         sqlx::query_as(
-            "SELECT session_id, entry_id FROM prompt_ids WHERE id = $1 AND owner_id = $2",
+            "SELECT session_id, entry_id FROM prompt_ids
+             WHERE id = $1 AND owner_id = $2 AND session_id IS NOT NULL",
         )
         .bind(prompt)
         .bind(of.user_id)
@@ -389,6 +388,7 @@ impl Sessions {
                 let first = self.with_prompt(by, new.prompt.id).await?;
                 return Ok(first.ok_or(Denied::Missing));
             }
+            Added::Stopped => return Ok(Denied::unavailable(STOPPED_BEFORE)),
             Added::WithoutFiles(denied) => return Ok(Err(denied)),
         }
         if let Some(task) = new.task
@@ -566,6 +566,7 @@ impl Sessions {
                         .map(drop)
                         .ok_or(Denied::Missing));
                 }
+                Added::Stopped => return Ok(Denied::unavailable(STOPPED_BEFORE)),
                 Added::WithoutFiles(denied) => return Ok(Err(denied)),
             }
         } else if again.rows_affected() == 0 {
@@ -632,12 +633,14 @@ impl Sessions {
 
     /// Ends what the agent does in one of the person's own sessions, and takes back the
     /// prompts it hasn't read. The session can go on with a new one of whoever may continue it.
-    /// Returns the commands in the background that end with it.
+    /// Returns the commands in the background that end with it. `last` is the prompt that the
+    /// device sent last. If it is still on its way, it starts nothing any more.
     pub async fn stop(
         &self,
         by: &SignedIn,
         id: Uuid,
         who: StoppedBy,
+        last: Option<Uuid>,
     ) -> anyhow::Result<Result<Option<String>, Denied>> {
         let row = match self.find_open(by, id).await? {
             Ok(row) => row,
@@ -646,6 +649,9 @@ impl Sessions {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
+        if let Some(last) = last {
+            refuse_prompt(&mut change, by, last).await?;
+        }
         note_who(&mut change, id, who).await?;
         let ends = background::ends_with(&mut change, id).await?;
         let dropped = stop_in(&mut change, id, STOPPED, &keys).await?;
@@ -655,6 +661,23 @@ impl Sessions {
         self.agents.live().tell(id, dropped);
         self.look(&row).await?;
         Ok(Ok(ends))
+    }
+
+    /// Stops what a prompt began that should start a session, also if it only arrives later.
+    pub async fn stop_first(
+        &self,
+        by: &SignedIn,
+        prompt: Uuid,
+    ) -> anyhow::Result<Result<(), Denied>> {
+        let mut change = self.pool.begin().await?;
+        // If the session is just being created, this waits for that.
+        refuse_prompt(&mut change, by, prompt).await?;
+        change.commit().await?;
+        let Some(session) = self.with_prompt(by, Some(prompt)).await? else {
+            return Ok(Ok(()));
+        };
+        let stopped = self.stop(by, session, StoppedBy::Owner, None).await?;
+        Ok(stopped.map(drop))
     }
 
     /// Has a session go on with another of the person's own AI connections, or with another
@@ -1143,7 +1166,23 @@ enum Added {
     New,
     /// One with this ID arrived before.
     Before,
+    /// It was stopped before it arrived.
+    Stopped,
     WithoutFiles(Denied),
+}
+
+/// Has a prompt start nothing if it arrives later. Changes nothing if it did already.
+async fn refuse_prompt(
+    change: &mut sqlx::PgConnection,
+    by: &SignedIn,
+    prompt: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO prompt_ids (id, owner_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+        .bind(prompt)
+        .bind(by.user_id)
+        .execute(change)
+        .await?;
+    Ok(())
 }
 
 async fn add_prompt(
@@ -1165,7 +1204,19 @@ async fn add_prompt(
         .execute(&mut *change)
         .await?;
         if added.rows_affected() == 0 {
-            return Ok(Added::Before);
+            // It is gone if its session was deleted just now.
+            let is_stopped: Option<bool> = sqlx::query_scalar(
+                "SELECT session_id IS NULL FROM prompt_ids WHERE id = $1 AND owner_id = $2",
+            )
+            .bind(id)
+            .bind(by.user_id)
+            .fetch_optional(&mut *change)
+            .await?;
+            return Ok(if is_stopped == Some(true) {
+                Added::Stopped
+            } else {
+                Added::Before
+            });
         }
     }
     sqlx::query(

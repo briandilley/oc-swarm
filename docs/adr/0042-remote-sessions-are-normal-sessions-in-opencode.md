@@ -108,6 +108,12 @@ What wasn't sent stays unsent until Alex sends it again. The reason is part of t
 One refusal also changes the session's model, and after that nothing would be wrong with the prompt any more. So the
 list says first that it was refused, and if that can't be written, the model stays as it is.
 
+A stop also counts for a prompt that is still on its way, such as over a slow connection. The plugin says with the stop
+which prompt it sent last. If the server doesn't have that yet, it notes the ID and refuses the prompt once it arrives.
+Only the server can tell which of the two came first, so the plugin doesn't try to. Esc also works while the first prompt
+is just creating the remote session, whose ID nobody here knows yet. The plugin then names only the prompt, and repeats
+that after a lost connection, until Alex sends something else.
+
 An answer stays open as long as its agent goes on by itself, such as while it waits for a place, or its machine is
 offline. OpenCode can only stop a session with an open answer, so this also lets Alex take back a prompt that waits. Our
 part of the terminal says above the prompt what it waits for. Other apps can't, so the answer says it once after 20

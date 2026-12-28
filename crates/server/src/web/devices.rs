@@ -90,6 +90,7 @@ pub fn device_router() -> Router<App> {
         .route("/sessions/{id}", get(sessions::show))
         .route("/sessions/{id}/prompts", post(sessions::prompt))
         .route("/prompts/{id}", get(sessions::arrived))
+        .route("/prompts/{id}/stop", post(sessions::stop_first))
         .route("/sessions/{id}/entries", get(sessions::follow))
         .route("/questions", get(sessions::asking))
         .route(

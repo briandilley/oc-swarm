@@ -750,7 +750,7 @@ async fn still_works(work: &mut Work) {
 
 /// People's own browsers and devices choose these. Whoever chooses the same as someone else
 /// mustn't notice, and changes nothing of theirs.
-async fn choose_the_same(by: &Work, other: &Work) -> Vec<String> {
+async fn choose_the_same(place: &Place, by: &Work, other: &Work) -> Vec<String> {
     let mut wrong = Vec::new();
     let mut alive = format!("{} {}", by.word, other.word);
     let mut compare = async |what: &str, got: (StatusCode, HeaderMap, String), expected| {
@@ -776,6 +776,9 @@ async fn choose_the_same(by: &Work, other: &Work) -> Vec<String> {
         let expected = answers.pop().unwrap();
         compare(route, answers.pop().unwrap(), expected).await;
     }
+    // They stopped a prompt with that ID above, which would refuse this one.
+    let forget = "DELETE FROM prompt_ids WHERE session_id IS NULL";
+    place.home.database.run(forget).await;
     let prompt = async |id: String| {
         let body = json!({ "text": "say: Mine", "id": id }).to_string();
         told(
@@ -985,7 +988,7 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
     .await;
     let after = kept(place, &two.alex).await;
     wrong.extend(changes(&before[0], &after));
-    wrong.extend(choose_the_same(&two.riley, &two.alex).await);
+    wrong.extend(choose_the_same(place, &two.riley, &two.alex).await);
     let mut last = kept(place, &two.alex).await;
     last.retain(|row| !has_the_same_id(row, &two.riley, &two.alex));
     wrong.extend(changes(&after, &last));
@@ -999,7 +1002,7 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
     wrong.extend(try_all(place, &two.alex, &two.riley, others).await);
     let after = kept(place, &two.riley).await;
     wrong.extend(changes(&before, &after));
-    wrong.extend(choose_the_same(&two.alex, &two.riley).await);
+    wrong.extend(choose_the_same(place, &two.alex, &two.riley).await);
     let mut last = kept(place, &two.riley).await;
     last.retain(|row| !has_the_same_id(row, &two.alex, &two.riley));
     wrong.extend(changes(&after, &last));

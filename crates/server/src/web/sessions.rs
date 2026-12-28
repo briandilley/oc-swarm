@@ -294,19 +294,40 @@ pub struct Who {
     pub by_agent: bool,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Stop {
+    /// As in [`Who`].
+    by_agent: bool,
+    /// The ID of the prompt that the device sent last, which may still be on its way. Older
+    /// plugins don't say.
+    last_prompt: Option<Uuid>,
+}
+
 pub async fn stop(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
-    who: Option<Body<Who>>,
+    stop: Option<Body<Stop>>,
 ) -> Result<Json<Value>, Problem> {
-    let who = match who {
-        Some(Body(Who { by_agent: true })) => StoppedBy::Agent,
-        _ => StoppedBy::Owner,
+    let stop = stop.map(|Body(stop)| stop).unwrap_or_default();
+    let who = match stop.by_agent {
+        true => StoppedBy::Agent,
+        false => StoppedBy::Owner,
     };
     // Commands in the background, also those that nobody waits for.
-    let ends = sessions.stop(&by, id, who).await??;
+    let ends = sessions.stop(&by, id, who, stop.last_prompt).await??;
     Ok(Json(json!({ "ends": ends })))
+}
+
+/// Stops a session that a device is just creating, and doesn't have the ID of yet.
+pub async fn stop_first(
+    State(sessions): State<Sessions>,
+    by: SignedIn,
+    Ids(prompt): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    sessions.stop_first(&by, prompt).await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete(

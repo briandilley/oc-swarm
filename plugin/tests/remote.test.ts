@@ -1746,6 +1746,68 @@ test("Esc stops the remote agent, and closing OpenCode doesn't", async () => {
   await session.ends("Agent: Going on")
 })
 
+test("a stop also counts for a prompt that is still on its way", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const stops: [text: string, stop: () => Promise<unknown>][] = [
+    ["Late", () => api("POST", `${session.at}/command`, { name: "swarm-stop", text: "" })],
+    ["Later", () => api("POST", `${session.at}/interrupt`, {})],
+  ]
+  for (const [text, stop] of stops) {
+    const leaves = cable.hold(`POST /api/device/sessions/${remote}/prompts`)
+    await session.send(text)
+    const letGo = await leaves
+    await stop()
+    // Alex's stop arrives first.
+    await until("the stop", async () => swarm.database("SELECT count(*) FROM prompt_ids WHERE session_id IS NULL").trim() !== "0")
+    letGo()
+    await sleep(LOOKED)
+    assert.deepEqual([promptsIn(remote), await state(remote)], [1, "idle"], text)
+    swarm.database("DELETE FROM prompt_ids WHERE session_id IS NULL")
+  }
+  await session.send("Going on")
+  const lines = (await session.ends("Agent: Going on")).join("\n")
+  assert.match(lines, /^Agent: You stopped the agent\. .* Your last prompt wasn't sent\.$/m)
+  assert.deepEqual(readBy(remote), ["One", "Going on"])
+})
+
+test("Esc stops a session that is just being created, also if the connection is lost then", async () => {
+  const had = (await sessions()).map(({ id }) => id)
+  const more = async () => (await sessions()).filter(({ id }) => !had.includes(id))
+  const session = await onMachine()
+  const leaves = cable.hold("POST /api/device/sessions HTTP")
+  await session.send("First")
+  const letGo = await leaves
+  await api("POST", `${session.at}/interrupt`, {})
+  await sleep(2_000)
+  letGo()
+  await sleep(LOOKED)
+  assert.deepEqual(await more(), [])
+  await session.send("Second")
+  await session.ends("Agent: Second")
+  const remote = await session.remote()
+  assert.deepEqual(readBy(remote), ["Second"])
+
+  // The server has it, and nobody here hears of that. It would never end by itself.
+  had.push(remote)
+  const other = await onMachine()
+  const leavesToo = cable.hold("POST /api/device/sessions HTTP")
+  await other.send("Half ... rest")
+  const arrives = await leavesToo
+  cable.loseAnswers()
+  arrives()
+  const [begun] = await until("the session", async () => (await more()).length === 1 && (await more()))
+  await half()
+  await api("POST", `${other.at}/interrupt`, {})
+  await sleep(1_000)
+  cable.change()
+  await becomes(begun!.id, "idle")
+  await other.send("Going on")
+  await other.ends("Agent: Going on")
+})
+
 test("what another agent of a plan wrote doesn't look like Alex's in a normal session", async () => {
   const session = await onMachine()
   await session.send("One")

@@ -44,8 +44,8 @@ import {
   YOU_STOPPED,
 } from "./native-session.ts"
 import { beginningOf, whileRead } from "./reading.ts"
-import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
-import { answer, arrived, entries, entryOf, modelOf, models, Problem, questions, type Session, session as sessionOf, stop } from "./server.ts"
+import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
+import { answer, arrived, entries, entryOf, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
 import { onlyWebLinks } from "./web-links.ts"
@@ -291,6 +291,8 @@ class Native {
   private readonly attached = new AttachedFiles()
   /** The prompts of each session that are on their way or arrived, until their turn is over or the person stops it. */
   private readonly lines = new Map<string, Line>()
+  /** The ID of the prompt that each session sent last. A stop names it, because it may still be on its way. */
+  private readonly leaving = new Map<string, string>()
 
   constructor(context: Context, left: AbortSignal, name: string) {
     this.context = context
@@ -695,16 +697,20 @@ class Native {
         for (const key of [sentIn(local), toldIn(local)]) await this.context.storage.remove(key).catch(() => {})
         this.models.delete(local)
         this.chosen.delete(local)
+        this.leaving.delete(local)
         continue
       }
       const bound = await this.bound(local)
+      const first = this.leaving.get(local)
+      if (!bound && first && event.type === "session.execution.interrupted" && event.data.reason === "user") {
+        void this.haltFirst(local, first).catch(() => {})
+        continue
+      }
       const here = bound && (await this.here(local))
       if (!here) continue
       // OpenCode also interrupts when it restarts. The remote agent goes on then.
-      if (event.type === "session.execution.interrupted" && event.data.reason === "user") {
-        this.stopLine(local)
+      if (event.type === "session.execution.interrupted" && event.data.reason === "user")
         void this.halt(local, bound).catch(() => {})
-      }
       const { item, inboxID } = event.data
       // One that a phone began doesn't name its agent, and then the machine's answers.
       const isOurs = (here.agent ?? this.name) === this.name
@@ -740,6 +746,8 @@ class Native {
       if (refused) throw refusal(refused)
       await this.settleModel(local, remote, id, over)
       const files = await this.uploaded(local, id, prompt, over)
+      over.throwIfAborted()
+      this.leaving.set(local, id)
       if (files) await send(remote, id, prompt.text, files, over)
       this.attached.forget(local, prompt.id, true)
     })()
@@ -783,6 +791,7 @@ class Native {
 
   /** Stops the remote agent. What it still says until then isn't shown, as with a local one. */
   private async halt(local: string, bound: Bound) {
+    this.stopLine(local)
     this.halting.add(local)
     try {
       return await this.halted(local, bound)
@@ -791,8 +800,24 @@ class Native {
     }
   }
 
+  /** The same while the first prompt just begins the remote session, so that nobody here knows that one yet. */
+  private async haltFirst(local: string, prompt: string) {
+    const isLast = () => this.leaving.get(local) === prompt
+    this.halting.add(local)
+    try {
+      // Again after a lost connection, but not once the person wrote something else.
+      const lost = "The agent may not have stopped."
+      await untilHeard(async (access) => isLast() && stopFirst(access, prompt), lost, this.left)
+      while (this.answering.has(local) && isLast()) await sleep(100)
+      const bound = await this.bound(local)
+      if (bound && isLast()) await this.halted(local, bound)
+    } finally {
+      this.halting.delete(local)
+    }
+  }
+
   private async halted(local: string, { remote }: Bound) {
-    const stopped = await ask((access) => stop(access, remote))
+    const stopped = await ask((access) => stop(access, remote, { lastPrompt: this.leaving.get(local) }))
     for (let now = await look(remote); now.state !== "idle" && !this.left.aborted; now = await look(remote))
       await sleep(500)
     const last = (await this.after(remote, 0)).findLast(({ number }) => number !== undefined)
@@ -1146,6 +1171,8 @@ class Native {
         ...(begins.address && { repository: begins.address, branch: begins.branch }),
       }
       const files = await this.uploaded(local, promptId, last, signal)
+      signal.throwIfAborted()
+      this.leaving.set(local, promptId)
       const remote = files
         ? await begin({ ...what, promptId, ...(files.length && { files }) }, signal)
         : (await reach((access) => arrived(access, promptId)))!

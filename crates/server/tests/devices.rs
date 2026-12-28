@@ -801,6 +801,100 @@ async fn a_prompt_that_is_sent_again_counts_once() {
     }
 }
 
+/// Someone stops an agent while their device is still sending a prompt.
+#[tokio::test]
+async fn a_stopped_prompt_starts_nothing_when_it_arrives() {
+    let home = Home::new().await;
+    home.use_image("alpine:3.20").await;
+    let connection = connect_ai(&home.riley, "Work").await;
+    let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
+    let other = Device::signed_in(&home.server, &home.alex, "Alex's laptop").await;
+    let new = |prompt: Uuid| {
+        json!({
+            "machineId": id(&home.machine), "aiConnectionId": connection,
+            "model": "test-model", "text": "Look around", "promptId": prompt
+        })
+    };
+    let first = Uuid::new_v4();
+    let session = done(laptop.post("/sessions", new(first)).await).await;
+    let path = format!("/sessions/{}", session["id"].as_str().unwrap());
+    let send = async |prompt: Uuid| {
+        let body = json!({ "text": "And there", "id": prompt });
+        laptop.post(&format!("{path}/prompts"), body).await
+    };
+    let stop = async |body: Value| done(laptop.post(&format!("{path}/stop"), body).await).await;
+    let idle = async || {
+        let shown = done(laptop.get(&path).await).await;
+        (shown["state"] == "idle", shown["waiting"].clone())
+    };
+    let arrived = async |prompt: Uuid| laptop.get(&format!("/prompts/{prompt}")).await.status();
+
+    let late = Uuid::new_v4();
+    stop(json!({ "lastPrompt": late })).await;
+    // OpenCode sends it again after a restart.
+    for _ in 0..2 {
+        let reason = refused(send(late).await, StatusCode::CONFLICT).await;
+        assert!(reason.contains("stopped before it arrived"), "{reason}");
+    }
+    assert_eq!(arrived(late).await, StatusCode::NOT_FOUND);
+    assert_eq!(idle().await, (true, json!([])));
+
+    // One that arrived is taken back as always, and still counts as sent.
+    let known = Uuid::new_v4();
+    done(send(known).await).await;
+    assert_ne!(idle().await, (true, json!([])));
+    // Nobody stops anything with the ID of someone else's prompt.
+    done(
+        other
+            .post(&format!("/prompts/{known}/stop"), json!({}))
+            .await,
+    )
+    .await;
+    assert_ne!(idle().await, (true, json!([])));
+    stop(json!({ "lastPrompt": known })).await;
+    assert_eq!(idle().await, (true, json!([])));
+    assert_eq!(arrived(known).await, StatusCode::OK);
+
+    // Older plugins don't say what they sent.
+    stop(json!({})).await;
+    done(send(Uuid::new_v4()).await).await;
+    stop(json!({})).await;
+
+    // The first prompt of a session, before and after it arrived.
+    let begun = async || {
+        done(laptop.get("/sessions").await)
+            .await
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let stop_first = async |prompt: Uuid| {
+        done(
+            laptop
+                .post(&format!("/prompts/{prompt}/stop"), Value::Null)
+                .await,
+        )
+        .await;
+    };
+    let never = Uuid::new_v4();
+    stop_first(never).await;
+    refused(
+        laptop.post("/sessions", new(never)).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(begun().await, 1);
+    let at_once = Uuid::new_v4();
+    let created = done(laptop.post("/sessions", new(at_once)).await).await;
+    stop_first(at_once).await;
+    let created = format!("/sessions/{}", created["id"].as_str().unwrap());
+    let shown = done(laptop.get(&created).await).await;
+    assert_eq!(
+        (&shown["state"], &shown["waiting"]),
+        (&json!("idle"), &json!([]))
+    );
+}
+
 async fn sandbox_of(by: &Browser, session: &str) -> String {
     let shown = by.json(session).await;
     format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap())

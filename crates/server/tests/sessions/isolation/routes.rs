@@ -422,6 +422,7 @@ pub const CHOSEN: &[(&str, &str, &str)] = &[
         "PUT /api/device/prompt-files/{file}?name=mine",
         "mine",
     ),
+    ("prompt", "POST /api/device/prompts/{prompt}/stop", ""),
     (
         "version",
         "POST /api/device/delegations",
@@ -539,6 +540,8 @@ const IDS: &[&str] = &[
     "sessions NewConnection.ai_connection_id",
     "sessions Prompt.files",
     "sessions Prompt.id",
+    // This stops a session of their own, so `devices.rs` tries it.
+    "sessions Stop.last_prompt",
     "sharing Announcement.window",
     "sharing Asking.running",
     "sharing Asking.window",

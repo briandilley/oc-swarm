@@ -73,6 +73,7 @@ use tokio::{
     task::JoinSet,
     time::{Duration, Instant, sleep, timeout},
 };
+use uuid::Uuid;
 
 const IMAGE: &str = "alpine:3.20";
 /// Nothing answers there.
@@ -3311,6 +3312,44 @@ async fn stops_and_prompts_at_the_same_moment_all_work() {
         let stop = || send(round, &stop, json!({}));
         tokio::join!(prompt(), stop(), prompt(), stop());
     }
+}
+
+/// Whichever comes first, nothing of the prompt goes on.
+#[tokio::test]
+async fn a_stop_that_names_a_prompt_always_stops_it() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let session = place.start("say: Begun").await;
+    turn(&place, &session, 0).await;
+    let (prompts, stop) = (format!("{session}/prompts"), format!("{session}/stop"));
+    // Or an agent that goes on could be done before this looks.
+    place.asked.hold(true);
+    let mut refused = 0;
+    let mut head_start = Duration::ZERO;
+    for round in 0..60 {
+        let id = Uuid::new_v4();
+        let prompt = riley.post(&prompts, json!({ "text": "say: Again", "id": id }));
+        let stop = async {
+            sleep(head_start).await;
+            riley.post(&stop, json!({ "lastPrompt": id })).await
+        };
+        let (sent, stopped) = tokio::join!(prompt, stop);
+        done(stopped).await;
+        let sent = sent.status();
+        // This stays where both arrive at the same moment, however slow the computer is.
+        let step = Duration::from_millis(5);
+        if sent == StatusCode::CONFLICT {
+            refused += 1;
+            head_start += step;
+        } else {
+            assert!(sent.is_success(), "{round}: {sent}");
+            head_start = head_start.saturating_sub(step);
+        }
+        let shown = riley.json(&session).await;
+        assert_eq!(shown["state"], "idle", "{round}: {sent} {shown}");
+        assert_eq!(shown["waiting"], json!([]), "{round}: {sent}");
+    }
+    assert!((1..60).contains(&refused), "{refused} were refused");
 }
 
 /// Someone loses their sandbox, and their agent only hears later that it has to stop.
