@@ -805,18 +805,22 @@ function Reconnect({ session }: { session: Session }) {
 function Composer({ session, busy }: { session: Session; busy: boolean }) {
   const [text, setText] = useState("")
   const files = usePromptFiles()
-  const prompt = useChange((files: string[]) => request("POST", `/sessions/${session.id}/prompts`, { text, files }), {
-    quiet: true,
-    done: () => {
-      setText("")
-      files.clear()
+  const prompt = useChange(
+    (prompt: { text: string; files: string[] }) => request("POST", `/sessions/${session.id}/prompts`, prompt),
+    {
+      quiet: true,
+      // They may have written something else or added files meanwhile.
+      done: (_, sent) => {
+        setText((text) => (text === sent.text ? "" : text))
+        files.arrived(sent.files)
+      },
     },
-  })
+  )
   const stop = useChange(() => request("POST", `/sessions/${session.id}/stop`))
   const send = () => {
     if (!text.trim() || !files.ready || prompt.isPending) return
     const chosen = files.take()
-    if (chosen) prompt.mutate(chosen)
+    if (chosen) prompt.mutate({ text, files: chosen })
   }
   return (
     <Paper

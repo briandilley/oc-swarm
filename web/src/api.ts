@@ -340,12 +340,12 @@ export const useApi = <T>(path: string | undefined, refreshSeconds = 5) =>
 /** Makes a change, then refreshes everything on the page. */
 export function useChange<Input = void, Output = void>(
   change: (input: Input) => Promise<Output>,
-  options: { done?: (output: Output) => void; quiet?: boolean } = {},
+  options: { done?: (output: Output, input: Input) => void; quiet?: boolean } = {},
 ) {
   return useMutation<Output, Error, Input>({
     mutationFn: change,
-    onSuccess: async (output) => {
-      options.done?.(output)
+    onSuccess: async (output, input) => {
+      options.done?.(output, input)
       await client.invalidateQueries()
     },
     onError: (error) => {

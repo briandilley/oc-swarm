@@ -67,10 +67,8 @@ export function usePromptFiles() {
       setFiles((all) => all.filter((one) => one.id !== id))
     },
     retry: (id: string) => change(id, { state: "waiting" }),
-    clear: () => {
-      setProblem("")
-      setFiles([])
-    },
+    /** Their prompt did, so only others stay. */
+    arrived: (ids: string[]) => setFiles((all) => all.filter(({ id }) => !ids.includes(id))),
     /** Whether the prompt can go now. */
     ready: files.every(({ state }) => state === "done"),
     /** What the prompt names. Nothing if some have to be sent again first. */

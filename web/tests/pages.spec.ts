@@ -818,7 +818,24 @@ test("Riley adds files to prompts", async () => {
 
   // The conversation keeps saying that the AI didn't see it.
   swarm.refusesPictures = true
+  // What someone adds or writes while a prompt is on its way is for the next one.
+  let arrive = () => {}
+  const held = new Promise<void>((done) => (arrive = done))
+  await riley.route("**/api/sessions/*/prompts", async (route) => {
+    await held
+    await route.continue()
+  })
   await send.click()
+  await add("Any files", [file("later.txt", "later")])
+  await expect(added).toHaveCount(2)
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("Later")
+  arrive()
+  await expect(added).toHaveCount(1)
+  await expect(added).toContainText("later.txt")
+  await expect(riley.getByRole("textbox", { name: "Prompt" })).toHaveValue("Later")
+  await riley.unroute("**/api/sessions/*/prompts")
+  await choose(added, "Remove later.txt")
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("")
   await expect(replies).toHaveCount(2, { timeout: 20_000 })
   swarm.refusesPictures = false
   await expect(added).toHaveCount(0)
