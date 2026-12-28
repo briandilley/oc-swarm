@@ -1030,7 +1030,10 @@ impl Sandboxes {
             .fetch_optional(&mut *change)
             .await?;
             // Otherwise it may still run, while its host is too busy to say so.
-            if reported == "failed" && before.flatten().as_deref() == Some("preparing") {
+            if let Some(before) = before
+                && reported == "failed"
+                && (report.no_place || before.as_deref() == Some("preparing"))
+            {
                 failed.push(id);
             }
             sqlx::query(
@@ -1182,7 +1185,8 @@ pub async fn delete_in(
     Ok(Some(found.host_id))
 }
 
-/// Nothing that waited to run there starts it again, once someone has stopped it.
+/// Nothing that waited to run there starts it again, once someone has stopped it. Locks all its
+/// sessions for that, because whoever stops it changes the others next.
 pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = ''
@@ -1194,9 +1198,9 @@ pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Re
     .await?;
     if wanted != "running" {
         sqlx::query(
-            "UPDATE sessions SET waits_since = NULL, waits_for = NULL WHERE id IN (
-                 SELECT id FROM sessions WHERE sandbox_id = $1 AND waits_since IS NOT NULL
-                 ORDER BY id FOR UPDATE)",
+            "UPDATE sessions SET waits_since = NULL, waits_for = NULL
+             WHERE waits_since IS NOT NULL AND id IN (
+                 SELECT id FROM sessions WHERE sandbox_id = $1 ORDER BY id FOR UPDATE)",
         )
         .bind(id)
         .execute(change)

@@ -298,6 +298,8 @@ message SandboxReport {
   NetworkKind network = 6;
   // The host can't tell right now, so what it said last still counts.
   bool network_unknown = 7;
+  // It failed because there is no place for it, so it surely doesn't run. Older workers don't say.
+  bool no_place = 8;
 }
 
 // A connection that wasn't allowed.

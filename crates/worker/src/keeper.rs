@@ -212,6 +212,8 @@ struct State {
     problem: String,
     /// What it was wanted to be when it failed, and when to try that again.
     retry: Option<(Goal, Instant)>,
+    /// It failed because nothing more may run here.
+    no_place: bool,
     /// What it has, or may have any moment because it is just starting. Missing if its
     /// backend hasn't said yet.
     network: Option<NetworkKind>,
@@ -446,6 +448,7 @@ impl Work {
             status: Status::Failed,
             problem,
             retry: Some((goal, Instant::now() + RETRY_AFTER)),
+            no_place: false,
             network: self.network_now(id),
         };
         self.states.insert(id.into(), state);
@@ -456,6 +459,7 @@ impl Work {
             status,
             problem: problem.into(),
             retry: None,
+            no_place: false,
             network: self.network_now(id),
         };
         self.states.insert(id.into(), state);
@@ -707,6 +711,7 @@ impl Work {
                     // It starts as soon as there is room.
                     if let Some(state) = self.states.get_mut(&id) {
                         state.retry = None;
+                        state.no_place = true;
                     }
                     return;
                 }
@@ -771,6 +776,7 @@ impl Work {
                 refused: fits.map(|_| refused).unwrap_or_default(),
                 network: state.network.unwrap_or_default().into(),
                 network_unknown: state.network.is_none(),
+                no_place: state.no_place,
             }
         };
         SandboxReports {

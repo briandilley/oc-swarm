@@ -1156,7 +1156,7 @@ async fn an_update_leaves_everyone_what_they_have() {
 }
 
 /// Existing servers have newer migrations already when they get this one, such as 0044, which
-/// changes the same check.
+/// changes the same check and has these reasons.
 #[tokio::test]
 async fn shares_fit_into_a_database_with_newer_migrations() {
     let (database, server, _alex) = set_up().await;
@@ -1177,9 +1177,6 @@ async fn shares_fit_into_a_database_with_newer_migrations() {
     database.run(BEFORE_SHARES).await;
     assert_ne!(database.text(everything).await, new);
     let stopped = "
-        ALTER TABLE sessions DROP CONSTRAINT sessions_stopped_because_check,
-            ADD CONSTRAINT sessions_stopped_because_check CHECK (
-                stopped_because IN ('access', 'revoked', 'outage', 'restart', 'owner', 'sandbox'));
         INSERT INTO sessions (owner_id, machine_name, model, stopped_because)
             SELECT id, 'Linux', 'gpt', because
             FROM users, unnest(ARRAY['owner', 'sandbox']) because";

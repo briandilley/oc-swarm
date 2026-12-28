@@ -223,7 +223,8 @@ async fn nothing_goes_on_that_was_stopped() {
     place.stays_stopped(&personal).await;
     let shown = riley.json(&session).await;
     assert!(shown["waits"].is_null(), "{shown}");
-    assert_eq!(shown["problem"], "The sandbox of this session was stopped.");
+    let why = shown["problem"].as_str().unwrap();
+    assert!(why.contains("was stopped, so your prompt waits"), "{why}");
     place.prompt(&session, "say: Four").await;
     let entries = until(&place, &session, after, |all| texts(all).len() == 2).await;
     assert_eq!(texts(&entries), ["Three", "Four"]);
@@ -244,10 +245,24 @@ async fn nothing_goes_on_that_was_stopped() {
     timeout(Duration::from_secs(40), sleeps).await.unwrap();
     place.prompt(&session, "say: Five").await;
     place.has_to_wait(&session).await;
+    // Why the agent stopped before says nothing about this prompt.
+    let says_one_thing = async |what: &str| {
+        for because in ["owner", "sandbox"] {
+            let set = format!("UPDATE sessions SET stopped_because = '{because}'");
+            place.home.database.run(&set).await;
+            let shown = riley.json(&session).await;
+            let why = shown["problem"].as_str().unwrap();
+            assert!(why.contains(what), "{why}");
+            assert!(shown["stoppedBecause"].is_null(), "{shown}");
+        }
+    };
+    says_one_thing("Your prompt starts by itself").await;
     place.run(&personal, false).await;
     place.home.wait_until(&personal, "stopped").await;
     room(true).await;
     place.stays_stopped(&personal).await;
+    assert!(riley.json(&session).await["waits"].is_null());
+    says_one_thing("so your prompt waits").await;
 
     // Neither does anything after Alex disconnects the host.
     room(false).await;
@@ -406,4 +421,41 @@ async fn only_some_agents_work_in_a_sandbox_at_once() {
     allowed_turn(&place, &asks, 0).await;
     place.asked.hold(false);
     turn(&place, &fourth, 0).await;
+}
+
+/// Its worker refuses to start it again, so the agent would wait for nothing.
+#[tokio::test]
+async fn an_agent_stops_if_there_is_no_place_for_its_sandbox_any_more() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    place.share(3, 2).await;
+    let other = place.sandbox(&place.start("say: Other").await).await;
+    place.home.wait_until(&other, "running").await;
+    let session = place.start("shell: sleep 4252\nsay: Never said").await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let sandbox = place.sandbox(&session).await;
+    wait_for_sleeping(&place, &sandbox, "1").await;
+    let asked = place.asked.all().len();
+
+    // Both go on with a smaller share, until one of them ends by itself.
+    place.share(3, 1).await;
+    place.home.kill_sandbox(&sandbox).await;
+    let reason = timeout(Duration::from_secs(60), stopped_because(&place, &session));
+    let reason = reason.await.expect("the agent waits for its sandbox");
+    assert!(reason.contains("your running sandbox limit"), "{reason}");
+    let entries = turn(&place, &session, 0).await;
+    assert!(of(&entries, "text").is_empty(), "{entries:?}");
+    assert_eq!(place.asked.all().len(), asked);
+
+    // The next prompt waits for the same, and goes on once there is a place.
+    place.prompt(&session, "say: Back").await;
+    let shown = place.wait_for_state(&session, "starting").await;
+    let why = shown["problem"].as_str().unwrap();
+    assert!(why.contains("your running sandbox limit"), "{why}");
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+    place.run(&other, false).await;
+    let entries = turn(&place, &session, last_number(&entries)).await;
+    assert_eq!(texts(&entries), ["Back"]);
+    assert!(riley.json(&session).await["stoppedBecause"].is_null());
 }

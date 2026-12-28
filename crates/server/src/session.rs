@@ -190,6 +190,16 @@ impl Row {
         {
             return Some(problem);
         }
+        // Such a prompt goes on without another one, and `problem` says what it waits for.
+        let goes_on = self.waiting && !(self.stopping && self.sent);
+        if goes_on
+            && matches!(
+                self.stopped_because,
+                Some(Because::Owner | Because::Sandbox)
+            )
+        {
+            return None;
+        }
         let (why, next) = match self.stopped_because? {
             Because::Access => (
                 "The agent stopped because you lost access to its machine.",
@@ -292,9 +302,15 @@ impl Row {
                 Some("This machine is offline. The session continues once it is back.".into())
             }
             _ if let Some(waits) = row.waits_for => Some(waits.explain()),
-            _ if row.sandbox_wanted.as_deref() == Some("stopped") => {
-                Some("The sandbox of this session was stopped.".into())
-            }
+            _ if row.sandbox_wanted.as_deref() == Some("stopped") => Some(
+                if row.waiting {
+                    "The sandbox of this session was stopped, so your prompt waits. It goes on \
+                     once you start the sandbox or send another prompt."
+                } else {
+                    "The sandbox of this session was stopped."
+                }
+                .into(),
+            ),
             _ if failed(&row.sandbox_reported) => row.sandbox_problem,
             _ if failed(&row.agent_reported) => row.agent_problem,
             State::Working | State::Asking

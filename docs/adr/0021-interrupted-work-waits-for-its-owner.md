@@ -35,8 +35,9 @@ worker refuses that from the moment it stops one, before anything in there ends.
 - After a crash, the agent waits while the worker starts its sandbox again, and the session says
   so. If that fails, the server stops the agent. If the sandbox isn't back after two minutes,
   the daemon ends the turn. A worker that doesn't answer counts as a sandbox that is gone.
-- The server only takes it as failed if the sandbox was just starting. Workers also report a
-  failure while their host is too busy to say what runs, and those sandboxes may go on.
+- The server only takes it as failed if the sandbox was just starting, or if the worker says that
+  there is no place for it any more. Workers also report a failure while their host is too busy to
+  say what runs, and those sandboxes may go on.
 - When its owner stops an agent without its sandbox, no command ends early. A step can still begin
   in the moment before the daemon hears of it.
 - A restart of the daemon ends long work that OpenCode could have continued.
