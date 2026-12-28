@@ -184,14 +184,16 @@ impl Keeper {
         stream
     }
 
-    /// Sends one request like that plugin, and returns the status and the answer.
+    /// Sends one request like that plugin, and returns the status and the answer. The status is 0 if
+    /// the server ended the connection instead.
     pub async fn ask_server(&self, person: Uuid, method: &str, path: &str) -> (u16, String) {
         let mut stream = self.plugin(person).await;
         let request = format!(
             "{method} /api/device{path} HTTP/1.1\r\nhost: swarm\r\nconnection: close\r\n\
              content-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}"
         );
-        stream.write_all(request.as_bytes()).await.unwrap();
+        // The server may have ended this already.
+        let _ = stream.write_all(request.as_bytes()).await;
         let mut answer = String::new();
         let _ = timeout(PATIENCE, stream.read_to_string(&mut answer)).await;
         let status = answer

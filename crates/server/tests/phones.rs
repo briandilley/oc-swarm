@@ -593,7 +593,11 @@ async fn signing_out_a_phone_ends_all_of_it_at_once() {
     let closed = timeout(PATIENCE, plugin.read(&mut byte)).await.unwrap();
     assert!(matches!(closed, Ok(0) | Err(_)));
     let (status, _) = swarm.keeper.ask_server(id, "GET", "/sessions").await;
-    assert_eq!(status, 0, "nobody has a phone, so nobody answers");
+    // The connection ends, and the request is refused by itself too. Either can be first.
+    assert!(
+        [0, 401].contains(&status),
+        "{status}, but nobody has a phone"
+    );
 }
 
 /// The plugin there needs no token, so this is all that it can do.

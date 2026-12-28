@@ -150,6 +150,8 @@ impl Two {
             ("SWARM_TEST_GITHUB", github.address.as_str()),
             ("SWARM_TEST_MODEL_SERVERS", &models.at),
             ("SWARM_PREVIEW_PORTS", "0,0"),
+            // Nothing is there, but people can make codes for their phones.
+            ("SWARM_PHONES", "/nowhere/keeper.sock"),
         ];
         let place = Place::with_both(&format!(",{}", github.names), &[], &settings).await;
         let home = &place.home;
@@ -341,6 +343,9 @@ impl Work {
         let of_phone = sign_ins.as_array().unwrap().iter();
         let mut of_phone = of_phone.filter(|one| one.to_string().contains(" phone"));
         ids.insert("sign_in", text(&of_phone.next().unwrap()["id"]));
+        let code = json!({ "onThisPhone": false });
+        let code = done(by.post("/phones/code", code).await).await;
+        ids.insert("code", text(&code["id"]));
 
         // These need a real service or a browser with a passkey, and only the rows matter here.
         let owner = format!("'{owner_id}'");
