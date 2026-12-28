@@ -16,7 +16,7 @@ import {
   TextInput,
 } from "@mantine/core"
 import { modals } from "@mantine/modals"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
 import { type FoundModels, type ModelHost, type ModelServer, type PersonLimits, type Protocol, request, type SharedModel, useApi, useChange } from "../api"
@@ -47,9 +47,12 @@ const Published = ({ model }: { model: SharedModel }) =>
     </Badge>
   )
 
-/** The usual way of a form in a dialog: says what the server objects to, and closes when done. */
-function Form({ button, save, children }: { button: string; save: () => Promise<unknown>; children: ReactNode }) {
+/** The usual way of a form in a dialog: says what the server objects to, and closes when done. If it
+ * knows what was `entered`, an objection goes away once that changes. */
+function Form({ button, save, entered, children }: { button: string; save: () => Promise<unknown>; entered?: string; children: ReactNode }) {
   const saving = useChange(save, { quiet: true, done: () => modals.closeAll() })
+  const { reset } = saving
+  useEffect(() => reset(), [entered, reset])
   return (
     <form
       onSubmit={(event) => {
@@ -582,6 +585,7 @@ function PersonLimitsForm({ path, people, saved }: { path: string; people?: Gran
   return (
     <Form
       button="Save"
+      entered={`${holder} ${atOnce} ${perMinute}`}
       save={() => request("PUT", `${path}/limits/${holder}`, { atOnce: number(atOnce), perMinute: number(perMinute) })}
     >
       {people && (

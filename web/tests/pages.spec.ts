@@ -1066,6 +1066,7 @@ test("Alex shares models of their own server", async () => {
   await choose(form, "Save")
   await expect(form.getByRole("alert")).toHaveText("Enter at least one of the two numbers.")
   await form.getByLabel("Requests at once").fill("2")
+  await expect(form.getByRole("alert")).toHaveCount(0)
   await alex.screenshot({ path: "test-results/model-limit.png" })
   await choose(form, "Save")
   await expect(form).toBeHidden()
