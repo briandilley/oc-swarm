@@ -702,8 +702,7 @@ test("a question is noticed during local work, and leads to the agent's own sess
   const { answered, state } = await look(session)
   assert.deepEqual([answered, state], [[], "asking"])
   // Once, however often the plugin asks.
-  assert.equal(terminal.notifications().length, 1)
-  assert.match(terminal.notifications()[0]!, /needs your answer$/)
+  assert.equal(terminal.notifications().filter((one) => one.endsWith("needs your answer")).length, 1)
 
   await terminal.control("y")
   await terminal.shows(/Linux Containers · test-model/i)

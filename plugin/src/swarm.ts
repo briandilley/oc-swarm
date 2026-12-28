@@ -18,7 +18,7 @@ import { type Dropped, keepWhole, onDrop } from "./drop.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
-import { agentOf, folderOf, prepareFolder, PROVIDER, type Start, State } from "./native-session.ts"
+import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State } from "./native-session.ts"
 import { aboutStart } from "./new-session.ts"
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
@@ -90,6 +90,8 @@ const STARTS_WITHIN = 30_000
 /** How often to ask whether an agent waits for the person, in milliseconds, and how often at
  * most while the server doesn't answer. */
 const OFTEN = 5_000
+/** How long a question may take until it opens in OpenCode. */
+const OPENS_WITHIN = 8_000
 const SELDOM = 60_000
 /** The same while the person waits for something. */
 const LONGEST_WAIT = 15_000
@@ -187,6 +189,8 @@ export class Swarm {
   readonly setShown: (session: string) => void
   /** The questions that the person was told about. */
   private readonly told = new Set<string>()
+  /** Those that opened in a session of OpenCode, which tells the person by itself. */
+  private readonly opened = new Set<string>()
   /** The answers on their way, so that no second one can overtake the first. */
   private readonly sending = new Set<string>()
   /** Grows when questions were settled here. A list from before that is out of date. */
@@ -253,6 +257,11 @@ export class Swarm {
       renderer.off("focus", hurry)
     })
     this.link.watchClock(this.stopped.signal)
+    const forget = this.context.data.on("form.created", ({ data }) => {
+      const { asks } = (data.form.metadata?.swarm ?? {}) as { asks?: Asks }
+      if (asks) this.opened.add(`${asks.remote}/${asks.question}`)
+    })
+    this.stopped.signal.addEventListener("abort", forget)
     void this.tellProblem()
     this.seen = seenIn(this.context)
     this.sharing = new Sharing({
@@ -480,12 +489,17 @@ export class Swarm {
     return this.problemHere(folderOf(machine))
   }
 
+  /** The session of OpenCode that shows a remote one, if there is one here. */
+  private async localOf(remote: string, machine: string) {
+    const { data } = await this.context.client.session.list({ directory: folderOf(machine), limit: 200 } as never)
+    return (data as SessionInfo[]).find(({ metadata }) => (metadata?.swarm as Start | undefined)?.remote === remote)
+  }
+
   /** Opens a remote session here, with everything that it has already. */
   private async openNative(remote: Session) {
     const missing = await this.patiently(this.prepare(remote.machineName))
     if (missing) return this.openOnWeb(`/sessions/${encodeURIComponent(remote.id)}`, missing)
-    const { data } = await this.context.client.session.list({ directory: folderOf(remote.machineName), limit: 200 } as never)
-    const known = (data as SessionInfo[]).find(({ metadata }) => (metadata?.swarm as Start | undefined)?.remote === remote.id)
+    const known = await this.localOf(remote.id, remote.machineName)
     const model = modelOf(remote) ?? `none/${remote.model}`
     if (known) {
       // They may have chosen a local agent or model there meanwhile.
@@ -1080,10 +1094,24 @@ export class Swarm {
   /** Once for each question, in the way the person chose for OpenCode's own. */
   private tellAbout(asking: Asking[]) {
     this.setAsking(asking)
-    const fresh = asking.filter(({ id, sessionId }) => !this.told.has(`${sessionId}/${id}`))
+    const fresh = asking.filter((one) => !this.told.has(keyOf(one)))
+    for (const one of fresh) this.told.add(keyOf(one))
+    void this.tellFresh(fresh).catch(() => {})
+  }
+
+  private async tellFresh(all: Asking[]) {
+    const isHere = await Promise.all(all.map((one) => this.localOf(one.sessionId, one.machineName).then(Boolean, () => false)))
+    this.notify(all.filter((_, at) => !isHere[at]))
+    if (!isHere.includes(true)) return
+    // These open in OpenCode at any moment, unless it doesn't look after the folder of the session now.
+    await sleep(OPENS_WITHIN, undefined, { signal: this.stopped.signal })
+    const waiting = new Set(this.asking().map(keyOf))
+    this.notify(all.filter((one, at) => isHere[at] && waiting.has(keyOf(one)) && !this.opened.has(keyOf(one))))
+  }
+
+  private notify(fresh: Asking[]) {
     const [first] = fresh
     if (!first) return
-    for (const { id, sessionId } of fresh) this.told.add(`${sessionId}/${id}`)
     const seen = fresh.every(({ sessionId }) => sessionId === this.shown())
     void this.context.attention.notify({
       title: "OpenCode Swarm",
@@ -1435,6 +1463,7 @@ export class Swarm {
     this.toldUpdate = false
     this.setAsking([])
     this.told.clear()
+    this.opened.clear()
   }
 
   private signedInFirst(run: () => Promise<void>) {
@@ -1608,3 +1637,6 @@ const footerOf = ({ machine: { state }, unavailable, full }: Omit<Machine["perso
 export const placeOf = ({ address, branch }: Repository) => (branch ? `${address}, branch ${branch}` : address)
 
 const isSignedOut = (error: unknown) => error instanceof Problem && error.status === 401
+
+/** Names a question among those of all sessions. */
+const keyOf = ({ id, sessionId }: Asking) => `${sessionId}/${id}`

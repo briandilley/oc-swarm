@@ -16,6 +16,9 @@ export const PROVIDER = "swarm"
 /** What `/btw` says, also if OpenCode's own command runs because it still starts the plugin. */
 export const NO_ASIDE = "A side question can't reach the remote agent yet. Ask it here instead."
 
+/** What a form says about the question that it asks for a remote agent. */
+export type Asks = { question: string; remote: string }
+
 /** What `/swarm` notes in a session: the remote one that it goes on with, or how to start one. */
 export type Start = { remote?: string; machine?: string; sandbox?: string; address?: string; branch?: string }
 

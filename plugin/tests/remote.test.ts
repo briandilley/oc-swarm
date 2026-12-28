@@ -967,6 +967,35 @@ test("a question of a remote agent only opens in the terminal once Alex stops ty
   await terminal.close()
 })
 
+test("OpenCode says once that a remote agent asks, whichever part of it does", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const about = (terminal: Terminal) => terminal.notifications().filter((one) => one.includes("needs"))
+  // The question opens in a session of OpenCode, on the screen or not, and OpenCode always tells about that.
+  for (const where of [["project", "--session", session.id], ["project"]]) {
+    const terminal = await laptop.opencode(...where)
+    await terminal.leave()
+    await alex("POST", `/sessions/${remote}/prompts`, { text: "$ echo asked" })
+    await session.form()
+    await sleep(16_000)
+    assert.deepEqual(about(terminal), ["Input needs response"])
+    await allow(session)
+    await session.ends(/^Agent: \[shell/)
+    await terminal.close()
+  }
+  // OpenCode knows this one too, but has nothing to show in it.
+  const unseen = await startOf(alex, "$ echo unseen")
+  await onMachine({ metadata: { swarm: { remote: unseen } } })
+  const terminal = await laptop.opencode()
+  await terminal.leave()
+  await until("the notice", async () => about(terminal).length > 0)
+  await sleep(6_000)
+  assert.deepEqual(about(terminal), ["Checking the kernel needs your answer"])
+  await terminal.close()
+})
+
 test("an Enter for one question of a remote agent never answers the next one", async () => {
   const session = await onMachine()
   const terminal = await laptop.opencode("project", "--session", session.id)

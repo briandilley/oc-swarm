@@ -1713,13 +1713,14 @@ async function answerIn(context: Context, local: string, remote: string, questio
     },
   ]
   let isLost = false
+  const asks = { question: question.id, remote }
   try {
     for (;;) {
       const title = "The remote agent asks"
       const text = isLost ? `${LOST_ANSWER}\n\n${all}` : all
-      let given = await filledIn(context, local, `${title} (esc refuses)`, fields(text, tooLong(text)), over)
+      let given = await filledIn(context, local, `${title} (esc refuses)`, fields(text, tooLong(text)), over, { asks })
       if (given?.answer === "read") {
-        const about = { whole: { question: question.id, remote } }
+        const about = { asks, whole: asks }
         given = await whileRead(question.id, over, (over) =>
           filledIn(context, local, title, fields(text, false), over, about),
         )
