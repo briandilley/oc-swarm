@@ -6,6 +6,7 @@ mod support;
 
 use std::{
     convert::Infallible,
+    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -33,8 +34,9 @@ use support::{
     terminals::{Page, show, size},
 };
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    process::Command,
+    process::{Child, Command},
     sync::watch,
     task::JoinSet,
     time::{Duration, sleep, timeout},
@@ -257,6 +259,26 @@ impl Place {
     async fn in_daemon(&self, script: &str) -> String {
         let daemon = self.daemon().await;
         docker(&["exec", &daemon, "sh", "-c", script]).await
+    }
+
+    /// Runs a script in Riley's agent daemon as soon as it gets a line, and not at all without one.
+    async fn ready_in_daemon(&self, script: &str) -> Child {
+        let daemon = self.daemon().await;
+        let script = format!("echo ready; read go && {script}");
+        let mut run = Command::new("docker")
+            .args(["exec", "-i", &daemon, "sh", "-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 6];
+        let said = run.stdout.as_mut().unwrap().read_exact(&mut ready);
+        timeout(Duration::from_secs(PATIENCE), said)
+            .await
+            .unwrap()
+            .unwrap();
+        run
     }
 
     async fn daemon(&self) -> String {
@@ -1547,12 +1569,6 @@ async fn nobody_is_signed_in_after_they_had_to_stop() {
     let account = person(alex, "riley").await;
     let phone = Browser::new(&place.home.server, "phone");
     let has_login = async || place.files().await.contains("/.credentials.json");
-    let approve_late = async |by: &Browser| {
-        let (sign_in, mut page) = place.open_sign_in(by, "plan").await;
-        page.type_in(by, "right-late\r").await;
-        page.until(by, "Checking the code").await;
-        (sign_in, page)
-    };
     let gone = |all: &Value| *all == json!([]);
 
     for stop in [
@@ -1566,7 +1582,13 @@ async fn nobody_is_signed_in_after_they_had_to_stop() {
     ] {
         println!("{stop}");
         done(phone.sign_in("riley", PASSWORD).await).await;
-        let (sign_in, mut page) = approve_late(&phone).await;
+        let (sign_in, mut page) = place.open_sign_in(&phone, "plan").await;
+        // Docker can take longer to start something than the approval takes.
+        let mut end_daemon = place
+            .ready_in_daemon("pkill -f 'swarm-daemon[.]mjs$'")
+            .await;
+        page.type_in(&phone, "right-late\r").await;
+        page.until(&phone, "Checking the code").await;
         match stop {
             "cancel" => drop(done(phone.delete(&sign_in).await).await),
             "sign out of Claude" => {
@@ -1575,7 +1597,10 @@ async fn nobody_is_signed_in_after_they_had_to_stop() {
             }
             "access" => set_access(alex, settings, &account, false).await,
             "machine" => drop(done(alex.delete(settings).await).await),
-            "daemon" => drop(place.in_daemon("pkill -f 'swarm-daemon[.]mjs$'").await),
+            "daemon" => {
+                let go = end_daemon.stdin.as_mut().unwrap();
+                go.write_all(b"\n").await.unwrap();
+            }
             "browser" => drop(done(phone.post("/sign-out", Value::Null).await).await),
             _ => {
                 let link = create_link(alex, &account).await;
