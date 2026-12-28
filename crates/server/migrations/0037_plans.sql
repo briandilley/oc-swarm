@@ -27,6 +27,17 @@ CREATE UNIQUE INDEX ai_connections_name ON ai_connections (owner_id, lower(name)
 -- the next answer shows that it is over. This never keeps anyone from asking.
 ALTER TABLE plans ADD COLUMN limited boolean NOT NULL DEFAULT false;
 
+-- Logins that are deleted here, but of which OpenAI didn't confirm that they ended. Their owner
+-- hears of each until they say that they took care of it.
+CREATE TABLE unconfirmed_sign_outs (
+    -- Of the plan that was there.
+    id uuid PRIMARY KEY,
+    owner_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+    name text NOT NULL,
+    at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX unconfirmed_sign_outs_owner ON unconfirmed_sign_outs (owner_id);
+
 -- As before, but also says of which service each plan is, and its name. Only Claude's needs a
 -- program.
 CREATE OR REPLACE VIEW usable_plans AS

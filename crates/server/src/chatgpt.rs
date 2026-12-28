@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -107,6 +108,16 @@ impl PlanRow {
             problem,
         }
     }
+}
+
+/// An account that someone signed out of, although OpenAI didn't confirm that. Nothing here has
+/// the login any more.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Unconfirmed {
+    id: Uuid,
+    name: String,
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
 }
 
 /// How signing in ended.
@@ -312,7 +323,7 @@ impl Plans {
         };
         let same = told.same.and_then(|other| Some((other, name(&other)?)));
         if same.is_some() {
-            plans::forget(&self.pool, agent, id).await?;
+            plans::forget(&self.pool, agent, id, true).await?;
         }
         Ok(Ok(Finished {
             id: same.as_ref().map_or(id, |(other, _)| *other),
@@ -320,6 +331,27 @@ impl Plans {
             same: same.map(|(_, name)| name),
             alike: told.alike.iter().filter_map(name).collect(),
         }))
+    }
+
+    /// Where the person themselves should make sure at OpenAI that they are signed out.
+    pub async fn unconfirmed(&self, of: &SignedIn) -> sqlx::Result<Vec<Unconfirmed>> {
+        sqlx::query_as(
+            "SELECT id, name, at FROM unconfirmed_sign_outs WHERE owner_id = $1 ORDER BY at, id",
+        )
+        .bind(of.user_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// They did that. Returns whether there was something to do.
+    pub async fn settle(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<bool> {
+        let settled =
+            sqlx::query("DELETE FROM unconfirmed_sign_outs WHERE id = $1 AND owner_id = $2")
+                .bind(id)
+                .bind(by.user_id)
+                .execute(&self.pool)
+                .await?;
+        Ok(settled.rows_affected() > 0)
     }
 
     async fn ask_chatgpt(

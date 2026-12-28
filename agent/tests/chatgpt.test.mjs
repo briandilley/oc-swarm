@@ -322,6 +322,8 @@ test("signing out ends one login, here and at OpenAI", async () => {
   assert.deepEqual(await daemon.signOut(WORK_PLAN), { status: 200, body: { confirmed: false } })
   assert.deepEqual(daemon.files(), ["host"])
   assert.ok(!isRevoked(work.tokens.refresh))
+  // Riley has to hear that, also if the server didn't hear it the first time.
+  assert.deepEqual(await daemon.signOut(WORK_PLAN), { status: 200, body: { confirmed: false } })
 })
 
 test("the same account twice doesn't end the first", async () => {

@@ -381,8 +381,9 @@ pub async fn to_sign_out(pool: &PgPool, agent: Uuid) -> sqlx::Result<Vec<(Uuid, 
     .await
 }
 
-/// Forgets a plan whose login is gone, and its agent daemon if nothing else needs that.
-pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid) -> sqlx::Result<()> {
+/// Forgets a plan whose login is gone, and its agent daemon if nothing else needs that. If the AI
+/// service didn't confirm that the login ended, its owner has to hear that.
+pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid, confirmed: bool) -> sqlx::Result<()> {
     let mut change = pool.begin().await?;
     sqlx::query(
         "SELECT 1 FROM hosts WHERE id = (SELECT host_id FROM agents WHERE id = $1) FOR UPDATE",
@@ -395,6 +396,15 @@ pub async fn forget(pool: &PgPool, agent: Uuid, plan: Uuid) -> sqlx::Result<()> 
         "SELECT 1 FROM sessions WHERE ai_connection_id = $1 ORDER BY id FOR UPDATE",
     ] {
         sqlx::query(query).bind(plan).execute(&mut *change).await?;
+    }
+    if !confirmed {
+        sqlx::query(
+            "INSERT INTO unconfirmed_sign_outs (id, owner_id, name)
+             SELECT id, owner_id, name FROM ai_connections WHERE id = $1",
+        )
+        .bind(plan)
+        .execute(&mut *change)
+        .await?;
     }
     sqlx::query("DELETE FROM ai_connections WHERE id = $1")
         .bind(plan)

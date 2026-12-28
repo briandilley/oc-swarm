@@ -14,7 +14,7 @@ use super::{
     request::{Body, Ids},
 };
 use crate::{
-    chatgpt::{Finished, Plan},
+    chatgpt::{Finished, Plan, Unconfirmed},
     identity::SignedIn,
     name::Name,
     plans::{CHATGPT, Plans},
@@ -27,25 +27,27 @@ pub fn router() -> Router<App> {
         .route("/chatgpt-plans/{id}/start", post(start))
         .route("/chatgpt-plans/{id}/link", post(link))
         .route("/chatgpt-plans/{id}/finish", post(finish))
+        .route("/chatgpt-sign-outs", get(unconfirmed))
+        .route("/chatgpt-sign-outs/{id}", delete(settle))
 }
 
-async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
+pub async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
     Ok(Json(plans.chatgpt(&by).await?))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct New {
+pub struct New {
     machine_id: Uuid,
     name: String,
 }
 
 #[derive(Serialize)]
-struct Added {
+pub struct Added {
     id: Uuid,
 }
 
-async fn add(
+pub async fn add(
     State(plans): State<Plans>,
     by: SignedIn,
     Body(new): Body<New>,
@@ -59,11 +61,11 @@ async fn add(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Start {
+pub struct Start {
     machine_id: Uuid,
 }
 
-async fn start(
+pub async fn start(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -74,17 +76,17 @@ async fn start(
 }
 
 #[derive(Deserialize)]
-struct Port {
+pub struct Port {
     /// Where the person's own computer listens. Missing if nothing does.
     port: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Address {
+pub struct Address {
     address: String,
 }
 
-async fn link(
+pub async fn link(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -98,7 +100,7 @@ async fn link(
     Ok(Json(Address { address }))
 }
 
-async fn finish(
+pub async fn finish(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -111,7 +113,7 @@ async fn finish(
 }
 
 /// The login itself is gone once its host is connected.
-async fn sign_out(
+pub async fn sign_out(
     State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
@@ -119,6 +121,26 @@ async fn sign_out(
     // Goes on if the browser leaves.
     let ending = tokio::spawn(async move { plans.sign_out(&by, CHATGPT, id).await });
     if ending.await.map_err(anyhow::Error::from)?? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Problem::NOT_FOUND)
+    }
+}
+
+/// Those that OpenAI didn't confirm.
+async fn unconfirmed(
+    State(plans): State<Plans>,
+    by: SignedIn,
+) -> Result<Json<Vec<Unconfirmed>>, Problem> {
+    Ok(Json(plans.unconfirmed(&by).await?))
+}
+
+async fn settle(
+    State(plans): State<Plans>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    if plans.settle(&by, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Problem::NOT_FOUND)

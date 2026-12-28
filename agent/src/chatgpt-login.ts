@@ -239,6 +239,9 @@ class Login {
   private renewing: Promise<void> | undefined
   private retryAt = 0
   private isUnsaved = false
+  /** Whether OpenAI may still have a login that isn't here any more. The server asks again if it
+   * didn't hear how signing out ended. */
+  private isUnsure = false
   /** From a sign-in that failed after OpenAI issued it. The next one should use it. */
   private issued: string | undefined
   private readonly secrets = new Set<string>()
@@ -395,6 +398,7 @@ class Login {
   private keep = async (saved: Saved & { tokens: Tokens }) => {
     this.hide(saved.tokens.access, saved.tokens.refresh)
     await this.write(saved)
+    this.isUnsure = false
     this.changed()
   }
 
@@ -490,20 +494,20 @@ class Login {
 
   /**
    * Ends the login at OpenAI and deletes it here. Returns whether OpenAI knows. If not, it is
-   * deleted anyway, and the person should end it in ChatGPT.
+   * deleted anyway, and the person hears that they should end it in ChatGPT.
    */
   signOut = () =>
     this.alone(async () => {
       this.attempts.clear()
       const { client, tokens } = this.saved
-      const confirmed = !tokens || !client || (await this.revoke(tokens, client))
+      if (tokens && client) this.isUnsure = !(await this.revoke(tokens, client))
       for (const path of [this.file, `${this.file}.new`]) await rm(path, { force: true })
       if (tokens) await syncFolder()
       this.saved = {}
       this.issued = undefined
       this.isUnsaved = false
       this.changed()
-      return confirmed
+      return !this.isUnsure
     })
 
   private revoke = async ({ refresh }: Tokens, client: string) => {
@@ -543,6 +547,7 @@ class Login {
     } catch (error) {
       // Not the message of the parser, which repeats what it read.
       const reason = error instanceof SyntaxError ? "it is damaged" : error
+      this.isUnsure = true
       return this.say(`can't read the file of a ChatGPT login: ${reason}`)
     }
     const { tokens } = this.saved

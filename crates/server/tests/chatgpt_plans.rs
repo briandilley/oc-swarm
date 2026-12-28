@@ -596,11 +596,29 @@ async fn one_person_has_several_accounts_on_a_host() {
     }
     let copy = riley.json("/chatgpt-plans").await[0]["id"].clone();
     sign_out(copy.as_str().unwrap()).await;
+    place.names(riley, &["Work"]).await;
+    assert_eq!(riley.json("/chatgpt-sign-outs").await, json!([]));
+    // The last one goes too, although OpenAI doesn't answer. Riley hears that, and nobody else.
+    let trouble = json!({ "trouble": { "/api/accounts/oauth/revoke": 503 } });
+    openai.ask("set", trouble).await;
     sign_out(&work).await;
     place.names(riley, &[]).await;
+    let logins = format!("grep -rl {SECRET} /home/agent; true");
+    for found in place.in_daemons(&logins).await {
+        assert_eq!(found, "");
+    }
     let left = openai.seen().await["open"].take();
-    // One was replaced by the newer login for the same account, see `Login.take`.
-    assert_eq!(left, json!(["riley-private"]));
+    // The first was replaced by the newer login for the same account, see `Login.take`.
+    assert_eq!(left, json!(["riley-private", "riley-work"]));
+    let told = riley.json("/chatgpt-sign-outs").await;
+    assert_eq!(told.as_array().unwrap().len(), 1, "{told}");
+    assert_eq!([&told[0]["id"], &told[0]["name"]], [&*work, "Work"]);
+    let alex = &place.home.alex;
+    assert_eq!(alex.json("/chatgpt-sign-outs").await, json!([]));
+    let path = format!("/chatgpt-sign-outs/{work}");
+    refused(alex.delete(&path).await, StatusCode::NOT_FOUND).await;
+    done(riley.delete(&path).await).await;
+    assert_eq!(riley.json("/chatgpt-sign-outs").await, json!([]));
     let closed = async {
         // The daemon may be gone, too.
         while place

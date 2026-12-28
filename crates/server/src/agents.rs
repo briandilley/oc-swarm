@@ -1172,7 +1172,8 @@ impl Inner {
         } else {
             format!("chatgpt/{plan}/sign-out")
         };
-        let status = self.ask(agent, &path, &()).await?.status();
+        let answer = self.ask(agent, &path, &()).await?;
+        let status = answer.status();
         if status == StatusCode::TOO_EARLY {
             // It tells the AI service first, which nothing else should wait for.
             return Ok(());
@@ -1180,7 +1181,14 @@ impl Inner {
         if !status.is_success() {
             bail!("it answered with {status} when it had to sign out");
         }
-        plans::forget(&self.pool, agent.id, plan).await?;
+        let confirmed = if provider == plans::CLAUDE {
+            true
+        } else {
+            let told = read(answer, LONGEST_LINE).await?;
+            let told: Value = serde_json::from_slice(&told).unwrap_or_default();
+            told["confirmed"] == true
+        };
+        plans::forget(&self.pool, agent.id, plan, confirmed).await?;
         self.hosts.sync(agent.host_id);
         Ok(())
     }
