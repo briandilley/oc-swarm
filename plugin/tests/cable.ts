@@ -10,6 +10,7 @@ export class Cable {
   /** Whether it passes things on to the server, and back. */
   private works = { there: true, back: true }
   private port = 0
+  private held: { start: string; came: (letGo: () => void) => void } | undefined
 
   private constructor(to: URL) {
     this.to = to
@@ -28,7 +29,21 @@ export class Cable {
   private join(client: Socket) {
     const line = { client, server: connect(Number(this.to.port), "127.0.0.1"), dead: false }
     this.lines.add(line)
-    client.on("data", (data) => !line.dead && this.works.there && line.server.write(data))
+    let waits: Buffer[] | undefined
+    client.on("data", (data) => {
+      if (line.dead || !this.works.there) return
+      const { held } = this
+      if (held && !waits && data.toString("latin1").startsWith(held.start)) {
+        this.held = undefined
+        waits = []
+        held.came(() => {
+          for (const one of waits ?? []) line.server.write(one)
+          waits = undefined
+        })
+      }
+      if (waits) waits.push(data)
+      else line.server.write(data)
+    })
     line.server.on("data", (data) => !line.dead && this.works.back && client.write(data))
     client.on("error", () => {}).on("close", () => {
       this.lines.delete(line)
@@ -44,6 +59,9 @@ export class Cable {
     for (const { client } of this.lines) client.destroy()
   }
 
+  /** Keeps back the next request that starts like this. Returns how to let it go on, once it is there. */
+  hold = (start: string) => new Promise<() => void>((came) => void (this.held = { start, came }))
+
   /** Nothing arrives any more, and no connection ends. */
   silence = () => void (this.works = { there: false, back: false })
   /** Requests arrive, but no answers. */
@@ -57,6 +75,7 @@ export class Cable {
 
   /** Works again, whatever a test did to it. */
   async repair() {
+    this.held = undefined
     if (!this.works.there || !this.works.back) this.change()
     if (!this.listener.listening) await this.plugIn()
   }

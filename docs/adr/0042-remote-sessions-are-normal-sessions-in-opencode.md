@@ -75,6 +75,18 @@ begin one:
 
 Both have an ID that comes from what they stand for, so each is there once, also after a restart of OpenCode.
 
+After a restart, OpenCode asks again for each answer that it didn't finish. The plugin then sends the prompt again with
+the ID that comes from the session and the message, and the server takes each ID once. OpenCode also tells its AI to
+continue. That line isn't a prompt of Alex's, so it never leaves.
+
+The plugin keeps a list of the last 20 prompts that it sent from each session, so it never takes one of those for a
+prompt from elsewhere. If that list can't be written, the prompt goes out all the same. After a restart, it could then
+show up here a second time, and still counts once for the agent. The list goes when Alex deletes the session.
+
+What wasn't sent stays unsent until Alex sends it again. The reason is part of the prompt, or the plugin decides again.
+One refusal also changes the session's model, and after that nothing would be wrong with the prompt any more. So the
+list says first that it was refused, and if that can't be written, the model stays as it is.
+
 An answer stays open as long as its agent goes on by itself, such as while it waits for a place, or its machine is
 offline. OpenCode can only stop a session with an open answer, so this also lets Alex take back a prompt that waits. Our
 part of the terminal says above the prompt what it waits for. Other apps can't, so the answer says it once after 20

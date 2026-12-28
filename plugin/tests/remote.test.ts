@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { after, afterEach, before, beforeEach, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
@@ -884,6 +885,125 @@ test("everything arrives once and in order, also from elsewhere and while OpenCo
   assert.equal(promptsIn(remote), 4)
 })
 
+/** What a remote session got from people, each as often as its agent reads it. */
+const readBy = (id: string) =>
+  swarm
+    .database(
+      `SELECT entry->>'text' FROM session_entries WHERE session_id = '${id}' AND entry->>'type' = 'prompt' ORDER BY number`,
+    )
+    .split("\n")
+    .filter(Boolean)
+const RESTARTED = "The server restarted while you were working"
+/** Has OpenCode ask for an answer again, as it does if it ended right before it said why there is none. */
+async function goesOnAfterRestart({ at, story }: ReturnType<typeof native>) {
+  const problems = async () => (await story()).filter((line) => line.startsWith("Problem: Not sent.")).length
+  const before = await problems()
+  const { status } = await api("POST", `${at}/synthetic`, { text: `${RESTARTED}. Continue.`, resume: true })
+  assert.equal(status, 200)
+  await until("refused again", async () => (await problems()) === before + 1)
+}
+const times = (lines: string[], line: string) => lines.filter((one) => one === line).length
+
+test("a prompt from here never comes back as one of another device, however slowly this looks for those", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  // It looks at the session, and hears only later what is new there.
+  const looks = cable.hold(`GET /api/device/sessions/${remote}/entries`)
+  swarm.database(`UPDATE sessions SET active_at = now() WHERE id = '${remote}'`)
+  const letGo = await looks
+  await session.send("Before ... after")
+  let finish = await half()
+  await until("before", async () => (await session.story()).at(-1) === "Agent: Before")
+  letGo()
+  await sleep(1_500)
+  laptop.run("service", "stop")
+  laptop.run("service", "start")
+  finish()
+  const lines = await session.ends("Agent:  after")
+  assert.equal(times(lines, "Alex: Before ... after"), 1, lines.join("\n"))
+  assert.deepEqual(readBy(remote), ["One", "Before ... after"])
+})
+
+test("a remote agent reads each prompt once, whenever OpenCode restarts", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const restart = () => {
+    laptop.run("service", "stop")
+    laptop.run("service", "start")
+  }
+
+  // The prompt arrived, and OpenCode never heard of it.
+  cable.loseAnswers()
+  await session.send("Lost answer ... two")
+  await until("arrived", async () => promptsIn(remote) === 2)
+  laptop.run("service", "stop")
+  cable.change()
+  laptop.run("service", "start")
+  let finish = await half()
+  await until("the first half", async () => (await session.story()).at(-1) === "Agent: Lost answer")
+
+  // In the middle of an answer, while another prompt waits for its end. Twice, because OpenCode goes on each time.
+  await session.send("Meanwhile")
+  await until("sent", async () => promptsIn(remote) === 3)
+  restart()
+  await api("GET", `/agent${inFolder()}`)
+  await sleep(1_500)
+  restart()
+  finish()
+  const lines = await session.ends(/Meanwhile$/)
+  for (const text of ["One", "Lost answer ... two", "Meanwhile"])
+    assert.equal(times(lines, `Alex: ${text}`), 1, `${text}:\n${lines.join("\n")}`)
+  assert.deepEqual(readBy(remote), ["One", "Lost answer ... two", "Meanwhile"])
+
+  // OpenCode told its AI to go on. That is there, and never reached the remote agent or looks like Alex's.
+  const all = (await api("GET", `${session.at}/message`)).body.data as Shown[]
+  assert.ok(all.some(({ type, text }) => type === "synthetic" && text?.startsWith(RESTARTED)))
+  assert.doesNotMatch(lines.join("\n"), new RegExp(RESTARTED))
+  assert.equal(swarm.database(`SELECT count(*) FROM session_entries WHERE entry::text LIKE '%${RESTARTED}%'`), "0")
+})
+
+test("what the plugin keeps of a session goes with it, also if someone deletes it while the plugin is away", async () => {
+  const kept = (id: string) => {
+    const database = new DatabaseSync(join(laptop.home, ".local/share/opencode/opencode.db"), { readOnly: true })
+    try {
+      return database.prepare("SELECT value FROM kv WHERE key LIKE ?").all(`%native-sent/${id}`).length
+    } finally {
+      database.close()
+    }
+  }
+  const [one, other] = [await onMachine(), await onMachine()]
+  for (const session of [one, other]) {
+    await session.send("One")
+    await session.ends("Agent: One")
+    assert.equal(kept(session.id), 1)
+  }
+  await api("DELETE", one.at)
+  await until("gone", async () => kept(one.id) === 0)
+  assert.equal(kept(other.id), 1)
+  laptop.run("service", "stop")
+  laptop.run("service", "start")
+  await api("DELETE", other.at)
+  // Only now does our part start in the machine's folder.
+  await api("GET", `/agent${inFolder()}`)
+  await until("gone too", async () => kept(other.id) === 0)
+})
+
+test("a prompt that wasn't sent stays unsent when OpenCode goes on after a restart", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const notes = join(laptop.home, "project", "gone.txt")
+  await session.send("Look at this", { files: [{ uri: pathToFileURL(notes).href, name: "gone.txt" }] })
+  await session.ends(/^Problem: Not sent\./)
+  await goesOnAfterRestart(session)
+  assert.deepEqual(readBy(remote), ["One"])
+})
+
 test("what an agent does without a new prompt appears by itself, once, and asks no AI", async () => {
   const session = await onMachine()
   await session.send("One")
@@ -1305,6 +1425,12 @@ test("a choice of a model counts once or not at all", async () => {
   await settle(session, "change")
   await session.ends(/^Problem: Not sent\. Another model was chosen for this session in the meantime/)
   assert.equal(await shownModel(session), modelOf("third-model"))
+  assert.equal(promptsIn(remote), 1)
+  // It stays unsent, also when OpenCode ended right before it said so, or when the agent goes on by itself.
+  await goesOnAfterRestart(session)
+  assert.equal(promptsIn(remote), 1)
+  adds(remote, [{ type: "started" }, { type: "text", id: "text_by_itself", text: "By itself" }, { type: "ended" }])
+  await session.ends("Agent: By itself")
   assert.equal(promptsIn(remote), 1)
 
   // It arrives, but nobody hears of it.

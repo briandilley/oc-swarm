@@ -73,8 +73,8 @@ const SOMETIMES = 5 * 60_000
 const LONGEST_REST = 20_000
 
 /** A prompt with the ID that this device gave it, and its entry in the conversation once that is known. It has no text
- * here if it is from before OpenCode started. */
-type Sent = { id: string; text?: string; entry?: string }
+ * here if it is from before OpenCode started. With `refused`, it never left, and this says why. */
+type Sent = { id: string; text?: string; entry?: string; refused?: string }
 /** What the plugin notes at a prompt: why it can't be sent, its entry if it came from elsewhere, or its files. With
  * `goesOn`, it isn't a prompt, and only has this session show what the agent does by itself. */
 type Note = { why?: string; entry?: string; files?: string[]; goesOn?: true }
@@ -229,7 +229,8 @@ class Native {
   private readonly answering = new Set<string>()
   /** Those whose agent the person just stopped. */
   private readonly halting = new Set<string>()
-  /** The prompts that were sent from each local session, to tell them from those of other devices. */
+  /** The prompts that were sent from each local session, to tell them from those of other devices. Kept with the
+   * session too, because one that OpenCode still holds back after a restart isn't in its messages. */
   private readonly sent = new Map<string, Sent[]>()
   private readonly looked = new Map<string, string>()
   /** What the next prompt of each session uses. Kept with the session too, for after a restart. */
@@ -530,12 +531,15 @@ class Native {
       })
   }
 
-  private async everyBound() {
-    const found: [local: string, bound: Bound][] = []
+  private everyBound = () => this.stored(keyOf("")) as Promise<[local: string, bound: Bound][]>
+
+  /** What is stored for each session under names that start like this. */
+  private async stored(prefix: string) {
+    const found: [local: string, value: unknown][] = []
     let after: string | undefined
     do {
-      const page = await this.context.storage.scan({ prefix: keyOf(""), ...(after ? { after } : {}) })
-      for (const { key, value } of page.entries) found.push([key.slice(keyOf("").length), value as Bound])
+      const page = await this.context.storage.scan({ prefix, ...(after ? { after } : {}) })
+      for (const { key, value } of page.entries) found.push([key.slice(prefix.length), value])
       after = page.next
     } while (after && !this.left.aborted)
     return found
@@ -573,6 +577,7 @@ class Native {
         this.stopLine(local)
         this.attached.leave(local)
         this.sent.delete(local)
+        await this.context.storage.remove(sentIn(local)).catch(() => {})
         this.models.delete(local)
         this.chosen.delete(local)
         continue
@@ -611,10 +616,12 @@ class Native {
     if (going) return going
     const over = AbortSignal.any([this.left, stop.signal, ...(signal ? [signal] : [])])
     const before = [...prompts.values()].at(-1)
-    this.remember(local, { id, text: prompt.text })
     const now = (async () => {
       await before
-      await this.settleModel(local, remote, over)
+      // Before it leaves, so that nothing here ever takes it for one from another device.
+      const { refused } = await this.remember(local, { id, text: prompt.text })
+      if (refused) throw refusal(refused)
+      await this.settleModel(local, remote, id, over)
       const files = await this.uploaded(local, id, prompt, over)
       if (files) await send(remote, id, prompt.text, files, over)
       this.attached.forget(local, prompt.id, true)
@@ -696,6 +703,7 @@ class Native {
 
   /** Has everything appear in the local sessions that happens in their remote ones, whatever began it. */
   private async watch() {
+    void this.tidy().catch((error) => this.left.aborted || console.error("swarm: tidy", error))
     while (!this.left.aborted) {
       await sleep(OFTEN, undefined, { signal: this.left })
       const remote = new Map((await all().catch(() => [])).map((one) => [one.id, one]))
@@ -724,15 +732,18 @@ class Native {
     const bound = (await this.bound(local)) ?? before
     const messages = (await this.context.session.context({ sessionID: local as never })) as Message[]
     const found = await this.after(bound.remote, bound.seen)
+    // These messages may be older than what was found, if someone sent a prompt here meanwhile.
+    const isKnown = async (entry: Prompted) =>
+      (await this.isOwn(local, entry)) || (await this.isHere(local, messages, entry))
     for (const entry of found) {
-      if (entry.type === "prompt" && !(await this.isHere(local, messages, entry))) return this.takeUp(local, entry)
+      if (entry.type === "prompt" && !(await isKnown(entry))) return this.takeUp(local, entry)
       if (isShown(entry)) return this.goOn(local, bound, messages, now, found)
     }
     // It asked before, and nothing here shows that any more.
     if (now.state === "asking" && !now.problem) return this.goOn(local, bound, messages, now, found)
     // The agent hasn't read these yet, such as while its repository is cloned.
     for (const prompt of (await look(bound.remote)).waiting)
-      if (!(await this.isHere(local, messages, prompt))) return this.takeUp(local, prompt)
+      if (!(await isKnown(prompt))) return this.takeUp(local, prompt)
   }
 
   /** Has a local session show what the agent does without a new prompt. That asks no AI service for anything. */
@@ -753,21 +764,57 @@ class Native {
     })
   }
 
-  private remember(local: string, prompt: Sent) {
-    const before = this.sent.get(local) ?? []
-    if (!before.some(({ id }) => id === prompt.id)) this.sent.set(local, [...before, prompt].slice(-MOST_SENT))
+  private async sentFrom(local: string) {
+    const known = this.sent.get(local)
+    if (known) return known
+    const stored = ((await this.context.storage.get(sentIn(local))) ?? []) as Sent[]
+    // Someone else may have asked at the same time.
+    const now = this.sent.get(local) ?? stored
+    this.sent.set(local, now)
+    return now
+  }
+
+  private async remember(local: string, { id, text }: Sent) {
+    const before = await this.sentFrom(local)
+    const known = before.find((one) => one.id === id)
+    if (known?.text !== undefined) return known
+    // Only as much as `isEntryOf` compares.
+    const added: Sent = { ...known, id, text: text?.slice(0, 1_000) }
+    this.sent.set(local, [...before.filter((one) => one !== known), added].slice(-MOST_SENT))
+    // The prompt goes on without this. It could then only show up a second time here, after a restart.
+    await this.keepSent(local).catch((error) => console.error("swarm: sent prompts", error))
+    return added
+  }
+
+  private keepSent = async (local: string) =>
+    this.context.storage.set(
+      sentIn(local),
+      (await this.sentFrom(local)).filter(({ text }) => text !== undefined),
+    )
+
+  /** Forgets what was sent from sessions that someone deleted while this didn't run. */
+  private async tidy() {
+    const { session, storage } = this.context
+    for (const [local] of await this.stored(sentIn(""))) {
+      const isGone = await session.get({ sessionID: local as never }).then(
+        () => false,
+        (error) => error?._tag === "SessionNotFoundError",
+      )
+      if (isGone) await storage.remove(sentIn(local))
+    }
   }
 
   /** Whether a prompt in the remote session came from this local one. */
   private async isOwn(local: string, entry: { id: string; text: string }) {
-    for (const one of this.sent.get(local) ?? []) if (await isEntryOf(one, entry)) return true
+    for (const one of (await this.sentFrom(local)).toReversed())
+      if (!one.refused && (await isEntryOf(one, entry))) return true
     return false
   }
 
   /** Whether one of these messages is a prompt of the remote session, wherever it came from. */
   private async isHere(local: string, messages: Message[], entry: { id: string; text: string }) {
     if (messages.some((one) => noteOf(one).entry === entry.id)) return true
-    const known = this.sent.get(local) ?? []
+    const known = await this.sentFrom(local)
     for (const { id } of ownIn(messages).slice(-MOST_SENT).toReversed()) {
       const sent = idFrom(`${local}/${id}`)
       // From before OpenCode started, if this doesn't know it.
@@ -859,11 +906,17 @@ class Native {
     const last = messages.findLast((one) => one.type === "user")
     let bound = await this.bound(local)
     const at = messages.findLastIndex((one) => one.type === "synthetic" && noteOf(one as Prompted).goesOn)
-    if (bound && at > messages.findLastIndex((one) => one === last) && !(await this.isUnsent(local, bound, last))) {
+    const lastAt = messages.findLastIndex((one) => one === last)
+    // One that had its turn was sent then, or the person heard why not. It never goes later, without them.
+    const hadTurn = messages.slice(lastAt + 1, Math.max(at, 0)).some(({ type }) => type === "idle")
+    if (bound && at > lastAt && (hadTurn || !(await this.isUnsent(local, bound, last)))) {
       const earlier = messages.slice(0, at) as Message[]
       return this.showMore(local, bound, messages[at]!.id, earlier, signal, emit)
     }
     if (last?.type !== "user") throw new Error("There is no prompt.")
+    // `context` refuses it too, but only if nothing is below it. After a restart, OpenCode adds a line of its own.
+    const { why } = noteOf(last as Prompted)
+    if (why) throw refusal(why)
     // OpenCode asks again by itself, such as after an answer without any text.
     if (bound?.prompt?.message === last.id && bound.prompt.done) return say(emit, "Nothing new.")
     if (bound?.prompt && !messages.some(({ id }) => id === bound?.prompt?.message)) {
@@ -928,7 +981,7 @@ class Native {
     bound = { ...bound, prompt }
     await this.bind(local, bound)
     this.working.add(local)
-    if (!from) this.remember(local, { id: promptId, text: last.text })
+    if (!from) await this.remember(local, { id: promptId, text: last.text })
     if (!from && isNew) await this.tellWaking(bound.remote, emit)
     const isIt = (entry: Prompted) => isEntryOf({ id: promptId, text: last.text }, entry)
     if (!(await this.stream(local, bound, isIt, signal, emit))) say(emit, "The agent stopped without an answer.")
@@ -970,7 +1023,7 @@ class Native {
    * connection, it just goes along. Otherwise this asks before anything leaves. A prompt from another device
    * never gets here.
    */
-  private async settleModel(local: string, remote: string, over: AbortSignal) {
+  private async settleModel(local: string, remote: string, prompt: string, over: AbortSignal) {
     const chosen = (await this.context.session.get({ sessionID: local as never })).model
     const bound = await this.bound(local)
     if (!bound || chosen?.providerID !== PROVIDER) return
@@ -980,8 +1033,19 @@ class Native {
     const model = modelOf(now)
     if (chosen.id === model) return this.use(local, model)
     const stays = async (why: string, instead = model) => {
-      if (instead) await this.show(local, instead)
-      return refusal(`Not sent. ${why}`)
+      const refused = `Not sent. ${why}`
+      if (instead) {
+        // First, and not without it. With the other model, nothing would be wrong with this prompt any more, and
+        // OpenCode asks for its answer again if it ends before it could say this.
+        const sent = await this.sentFrom(local)
+        this.sent.set(
+          local,
+          sent.map((one) => (one.id === prompt ? { ...one, refused } : one)),
+        )
+        await this.keepSent(local)
+        await this.show(local, instead)
+      }
+      return refusal(refused)
     }
     const meanwhile = (other: string) =>
       stays(
@@ -1224,6 +1288,7 @@ class Native {
 const refusal = (message: string) => Object.assign(new Error(message), { stack: message })
 
 const keyOf = (local: string) => `native/${local}`
+const sentIn = (local: string) => `native-sent/${local}`
 /** Whether an entry is this prompt. Servers from before 0054 don't say, so this compares how both start. */
 async function isEntryOf(sent: Sent, entry: { id: string; text: string }) {
   sent.entry ??= await ask((access) => entryOf(access, sent.id)).catch((error) => {
