@@ -36,7 +36,7 @@ use std::{
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    MODELS_PORT, NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, WORKSPACE, own_port,
+    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, WORKSPACE, own_port,
     streams::{self, End, Opener, Stream},
     v1::{Connect, Done, Folders, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
@@ -115,6 +115,7 @@ async fn main() -> ExitCode {
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
         #[cfg(target_os = "linux")]
         Some(logins::GIT) => logins::git(arguments.next()).await,
+        #[cfg(target_os = "linux")]
         Some(terminals::SUPERVISE) => terminals::supervise(arguments.collect()).await,
         #[cfg(target_os = "linux")]
         Some(terminals::ENTER) => terminals::enter(&arguments.collect::<Vec<_>>()),
@@ -201,7 +202,7 @@ where
 /// Offers the shared models of the sandbox's owner. Works without the proxy too.
 #[cfg(target_os = "linux")]
 async fn models(opener: Opener) {
-    listen(MODELS_PORT, |program| {
+    listen(swarm_protocol::MODELS_PORT, |program| {
         models::pass_on(program, opener.clone())
     })
     .await;
