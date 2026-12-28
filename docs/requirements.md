@@ -323,6 +323,10 @@ using OpenCode on personal computers and a shared pool of machines. See the
   In OpenCode, choose one compatible, allowed connection or model per task.
   Grant the task access only to that choice. Keep credentials out of
   templates and exported settings.
+- Let the owner change the model or the AI connection of a running session from
+  OpenCode. It counts from the next prompt, and the history shows where. Say
+  before the change what the agent won't know afterwards. The web page only
+  shows the model.
 - When a connection reaches its limit, show the status without prompting
   the user to switch to API billing. Let the user initiate a swap to another
   compatible, allowed AI connection or shared local model. Replace the task's

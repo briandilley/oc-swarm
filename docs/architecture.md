@@ -227,6 +227,10 @@ sequenceDiagram
    keeps the sessions, and the next prompt starts it again. It stays while an agent or one
    of its subagents works or waits for an answer.
 
+If the owner chose another model or AI connection meanwhile, the next prompt waits until the agent
+and its subagents are done. Then the server changes the model, says so in the history, and hands
+on the prompt. See [ADR 0041](adr/0041-a-new-model-waits-for-the-next-prompt.md).
+
 Files are sent before their prompt, which then names their IDs. Until they are in the sandbox,
 the server keeps them encrypted. See
 [ADR 0032](adr/0032-files-of-a-prompt-wait-on-the-server.md).
@@ -665,6 +669,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
 - [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)
 - [Passkeys belong to the server's one address](adr/0040-passkeys-belong-to-one-address.md)
+- [A new model waits on the server for the next prompt](adr/0041-a-new-model-waits-for-the-next-prompt.md)
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
