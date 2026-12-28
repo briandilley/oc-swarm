@@ -23,6 +23,10 @@ export const isIn = (folder: string, path: string) => path === folder || path.st
 
 export const directoryOf = ({ folder }: Pick<Place, "folder">) => (folder ? `${WORKSPACE}/${folder}` : WORKSPACE)
 
+/** The other way around. */
+export const folderOf = (directory: string) =>
+  isIn(WORKSPACE, directory) && directory !== WORKSPACE ? directory.slice(WORKSPACE.length + 1) : null
+
 export const sessionID = (id: string) => Session.ID.make(SESSION + id)
 export const idOf = (sessionID: string) => sessionID.slice(SESSION.length)
 

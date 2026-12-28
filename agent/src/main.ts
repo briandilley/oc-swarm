@@ -132,6 +132,8 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   } else if (kind === "chatgpt" && id && more === "settle") {
     await chatgpt.settle(id)
     response.writeHead(204).end()
+  } else if (kind === "sessions" && !id) {
+    send(response, 200, { sessions: await Effect.runPromise(sessions.all()) })
     // The second is for prompts with files. Older daemons don't know it, and would start without them.
   } else if (kind === "sessions" && id && (more === "prompts" || more === "prompts-with-files")) {
     const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))

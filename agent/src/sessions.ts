@@ -2,7 +2,7 @@
 
 import type { OpenCode } from "@opencode/sdk/effect"
 import { AbsolutePath, Location, Model, type Session, SessionMessage } from "@opencode/sdk/effect"
-import { Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
+import { DateTime, Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -10,11 +10,11 @@ import { join } from "node:path"
 import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
 import { type Claude, PROVIDER as CLAUDE } from "./claude"
-import { model } from "./connections"
+import { connectionOf, model } from "./connections"
 import { type Entry, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
-import { directoryOf, idOf, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
+import { directoryOf, folderOf, idOf, isOurs, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
 import type { Interrupted } from "./interrupted"
 import * as memory from "./memory"
 import { Questions, type Reply, rootOf } from "./questions"
@@ -58,6 +58,22 @@ export type Remove = {
   folder: string | null
 }
 
+/** What the server has to know of a session that is newer than its backup. */
+export type Known = {
+  id: string
+  /** Missing if nobody knows any more. */
+  sandbox: string | null
+  folder: string | null
+  connection: string | null
+  /** Whether it used the person's own Claude plan. */
+  plan: boolean
+  model: string | null
+  /** Both in milliseconds since 1970. */
+  created: number
+  updated: number
+  working: boolean
+}
+
 export type Count = {
   counted: Counted
   /** The session is about to be deleted, so its work has to end first. */
@@ -93,6 +109,8 @@ export type Line =
 export type Positions = Record<string, number>
 
 const PROVIDER = "sandbox"
+/** The server reads no more than 4 MB of them. */
+const MOST_KNOWN = 5000
 /** How often stopping looks again for work that started in the meantime. */
 const MOST_STOPS = 5
 const LONGEST_WAIT = "2 seconds"
@@ -348,6 +366,38 @@ export class Sessions {
               await rm(join(LONG_OUTPUTS, name), { force: true })
           }),
         )
+    })
+
+  /** All sessions here, for a server that was restored from an older backup. */
+  all = () =>
+    Effect.gen({ self: this }, function* () {
+      const { sessions } = this.opencode
+      const active = yield* sessions.active()
+      const all: Known[] = []
+      let page = yield* sessions.list({ parentID: null, limit: 200, order: "desc" })
+      while (true) {
+        for (const { id } of page.data) {
+          if (!isOurs(id) || this.removed.has(idOf(id))) continue
+          // The list doesn't say which sandbox it is in.
+          const found = yield* this.find(id)
+          if (!found) continue
+          const { location, model, time } = found
+          all.push({
+            id: idOf(id),
+            sandbox: sandboxOf(location.workspaceID) ?? null,
+            folder: folderOf(location.directory),
+            connection: (model && connectionOf(model.providerID)) ?? null,
+            plan: model?.providerID === CLAUDE,
+            model: model?.id ?? null,
+            created: DateTime.toEpochMillis(time.created),
+            updated: DateTime.toEpochMillis(time.updated),
+            working: id in active || [...this.subagents.values()].includes(id),
+          })
+        }
+        const cursor = page.cursor.next
+        if (!cursor || all.length >= MOST_KNOWN) return all
+        page = yield* sessions.list({ cursor, limit: 200 })
+      }
     })
 
   changes = (id: string, place: Place): Promise<Changes> => this.starts.changes(id, place)
