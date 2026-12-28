@@ -34,7 +34,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const IMAGE: &str = "swarm-phones:test";
+pub const IMAGE: &str = "swarm-phones:test";
 const PROBED: &str = "swarm-phones:probed";
 const SETTINGS: &str = include_str!("../../../../deploy/phones.yaml");
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -88,6 +88,16 @@ impl Phones {
     }
 
     async fn start_from(image: &str, settings: &[&str]) -> Self {
+        let mut phones = Self::start_alone(image, settings).await;
+        for _ in 0..SERVING {
+            let (socket, people) = (phones.socket(), phones.people.clone());
+            phones.serving.push(tokio::spawn(serve(socket, people)));
+        }
+        phones
+    }
+
+    /// Without the stand-in, for tests that have the real server.
+    pub async fn start_alone(image: &str, settings: &[&str]) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let name = format!("swarm-phones-test-{}", Uuid::new_v4().simple());
         let run = folder.path().join("run");
@@ -109,17 +119,13 @@ impl Phones {
         }
         arguments.push(image.into());
         docker(&arguments.iter().map(String::as_str).collect::<Vec<_>>()).await;
-        let mut phones = Self {
+        let phones = Self {
             name,
             folder,
             people: Arc::default(),
             serving: Vec::new(),
         };
         phones.ready().await;
-        for _ in 0..SERVING {
-            let (socket, people) = (phones.socket(), phones.people.clone());
-            phones.serving.push(tokio::spawn(serve(socket, people)));
-        }
         phones
     }
 
@@ -133,7 +139,7 @@ impl Phones {
         }
     }
 
-    fn socket(&self) -> PathBuf {
+    pub fn socket(&self) -> PathBuf {
         self.folder.path().join("run/keeper.sock")
     }
 

@@ -18,6 +18,7 @@ use support::{
         set_up_with, sign_in_device,
     },
     keeper::{Keeper, OpenCode, PASSWORD as INNER, VERSION, about},
+    phone::{Phone, code},
     worker::add_host,
 };
 use swarm_phones::Why;
@@ -75,78 +76,6 @@ impl Swarm {
         }
         open_code
     }
-}
-
-/// The app on one phone.
-#[derive(Clone)]
-struct Phone {
-    client: Client,
-    url: String,
-    token: String,
-}
-
-impl Phone {
-    fn new(server: &Server) -> Self {
-        // As the app on an iPhone calls itself.
-        let agent = "OpenCode/1 CFNetwork/3860 Darwin/25.6.0";
-        Self {
-            client: Client::builder().user_agent(agent).build().unwrap(),
-            url: server.url.clone(),
-            token: String::new(),
-        }
-    }
-
-    /// One that this person has added, with the button on the phone itself.
-    async fn added(server: &Server, by: &Browser) -> Self {
-        let mut phone = Self::new(server);
-        let code = code(by, true).await;
-        let given = done(phone.connect(&code).await).await;
-        phone.token = given["token"].as_str().unwrap().to_owned();
-        phone
-    }
-
-    async fn connect(&self, code: &Value) -> Response {
-        let code = code["code"].as_str().unwrap();
-        let request = self.client.get(format!("{}/auth/connect/{code}", self.url));
-        let request = request.header("accept", "application/json");
-        request.send().await.unwrap()
-    }
-
-    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let request = self.client.request(method, format!("{}{path}", self.url));
-        let request = request.header("accept", "application/json");
-        request.basic_auth("opencode", Some(&self.token))
-    }
-
-    async fn get(&self, path: &str) -> Response {
-        self.request(Method::GET, path).send().await.unwrap()
-    }
-
-    async fn json(&self, path: &str) -> Value {
-        done(self.get(path).await).await
-    }
-
-    async fn send(&self, method: Method, path: &str, body: &Value) -> Response {
-        let request = self.request(method, path).json(body);
-        request.send().await.unwrap()
-    }
-
-    async fn status(&self) -> StatusCode {
-        self.get("/api/session").await.status()
-    }
-
-    async fn titles(&self) -> Vec<String> {
-        let list = "/api/session?parentID=null&archived=false&order=desc&limit=50";
-        let all = self.json(list).await;
-        let all = all["data"].as_array().unwrap().iter();
-        all.map(|one| one["title"].as_str().unwrap().to_owned())
-            .collect()
-    }
-}
-
-async fn code(by: &Browser, on_this_phone: bool) -> Value {
-    let wanted = json!({ "onThisPhone": on_this_phone });
-    done(by.post("/phones/code", wanted).await).await
 }
 
 async fn answer(by: &Browser, code: &Value, yes: bool, name: &str) -> Response {

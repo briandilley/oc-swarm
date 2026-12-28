@@ -6,15 +6,9 @@ use uuid::Uuid;
 
 use super::{support::keeper::Keeper, *};
 
-/// Adds a phone with the button on the phone itself, and returns whose it is.
+/// Adds a phone, and returns whose it is.
 async fn add_phone(place: &Place, by: &Browser, name: &str) -> Uuid {
-    let code = by.post("/phones/code", json!({ "onThisPhone": true }));
-    let code = done(code.await).await;
-    let code = code["code"].as_str().unwrap();
-    let url = format!("{}/auth/connect/{code}", place.home.server.url);
-    let given = reqwest::Client::new().get(url);
-    let given = given.header("accept", "application/json").send().await;
-    done(given.unwrap()).await;
+    Phone::added(&place.home.server, by).await;
     id(&person(&place.home.alex, name).await).parse().unwrap()
 }
 

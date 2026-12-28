@@ -23,6 +23,10 @@ mod oldest;
 mod personal;
 #[path = "sessions/phones.rs"]
 mod phones;
+// Docker elsewhere can't share a socket with the tests.
+#[cfg(target_os = "linux")]
+#[path = "sessions/phones_together.rs"]
+mod phones_together;
 #[path = "sessions/private.rs"]
 mod private;
 #[path = "sessions/programs.rs"]
@@ -60,6 +64,7 @@ use support::{
     git::{self, GitHost},
     home::{Home, docker, id, shares},
     models::SETTING,
+    phone::Phone,
     worker::{create_code, signal},
 };
 use tokio::{
