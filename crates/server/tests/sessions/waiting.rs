@@ -298,6 +298,72 @@ async fn a_prompt_waits_for_a_day_at_most() {
 }
 
 #[tokio::test]
+async fn waiting_prompts_keep_their_place_over_a_restore() {
+    let mut place = Place::new().await;
+    place.share(3, 1).await;
+    let personal = place.home.set_up_machine().await;
+    let first = place.start_in(&personal, "say: One", json!({})).await;
+    turn(&place, &first, 0).await;
+    let riley = &place.home.riley;
+    let old = place.start("say: Too old").await;
+    place.has_to_wait(&old).await;
+    let file = sent_file(riley, "notes.txt", "Read this").await;
+    let mut new = place.new_session("say: At last");
+    new["files"] = json!([file]);
+    let added = done(riley.post("/sessions", new).await).await;
+    let waiting = format!("/sessions/{}", added["id"].as_str().unwrap());
+    place.has_to_wait(&waiting).await;
+    let since = format!(
+        "SELECT waits_since::text FROM sessions WHERE id = '{}'",
+        id(&waiting)
+    );
+    let before = place.home.database.text(&since).await;
+
+    place.home.server.process.kill().await.unwrap();
+    let late = format!(
+        "UPDATE sessions SET waits_since = now() - interval '25 hours' WHERE id = '{}'",
+        id(&old)
+    );
+    place.home.database.run(&late).await;
+    place.home.database.finish_restore().await;
+    let asked = place.asked.all().len();
+    place.home.start_server_again().await;
+    let alex = &place.home.alex;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    alex.wait_until_online(&place.home.host, true).await;
+    // There is room now, but the server is closed.
+    sleep(Duration::from_secs(12)).await;
+    let still = "sessions WHERE waits_since IS NOT NULL";
+    assert_eq!(place.home.database.count(still).await, "2");
+    let starts = "sandboxes WHERE wanted = 'running'";
+    assert_eq!(place.home.database.count(starts).await, "0");
+    assert_eq!(place.asked.all().len(), asked);
+
+    // It counts from when Riley sent it, not from the restore.
+    assert_eq!(place.home.database.text(&since).await, before);
+
+    let riley = &place.home.riley;
+    place.home.open().await;
+    let entries = turn(&place, &waiting, 0).await;
+    assert_eq!(texts(&entries), ["At last"]);
+    assert_eq!(
+        of(&entries, "prompt")[0]["files"],
+        json!([{ "name": "notes.txt", "bytes": 9 }])
+    );
+    let shown = riley.json(&waiting).await;
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+
+    let shown = place.wait_for_state(&old, "idle").await;
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    assert!(why.contains("waited a day"), "{why}");
+    let entries = until(&place, &old, 0, |all| !of(all, "dropped").is_empty()).await;
+    assert_eq!(of(&entries, "prompt")[0]["text"], "say: Too old");
+    place.stays_stopped(&place.sandbox(&old).await).await;
+    // Nothing else goes on.
+    assert_eq!(riley.json(&personal).await["state"], "stopped");
+}
+
+#[tokio::test]
 async fn only_some_agents_work_in_a_sandbox_at_once() {
     let place = Place::new().await;
     let riley = &place.home.riley;

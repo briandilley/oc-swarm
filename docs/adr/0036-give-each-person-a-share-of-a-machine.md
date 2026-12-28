@@ -40,7 +40,8 @@ would have to try again and again, and whoever tries most often would win.
 - A prompt waits for a day at most. Then it is taken back, stays readable, and the session says
   so. An agent that starts days later would spend its owner's money when nobody expects it.
 - Nothing goes on that someone stopped. Stopping the session or its sandbox, losing access and
-  disconnecting the host end the wait. An outage or a draining machine doesn't.
+  disconnecting the host end the wait. An outage, a draining machine or a restore doesn't. After a
+  restore, nothing goes on before an administrator opens the server.
 - A new sandbox gets its slot at once, even if it can't run yet. The button that starts one is
   refused instead of waiting, because someone is there to press it again.
 - The server works out who is next each time, from what runs and who waits. It keeps no list

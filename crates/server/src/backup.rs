@@ -174,11 +174,15 @@ const NOT_CLONED: &str = "The server was restored from a backup before the repos
 /// devices sign in again. Hosts have keys of their own, and stay.
 ///
 /// Also stops everything, and closes the server until an administrator opens it. What was removed
-/// since the backup is back, so someone has to look through it first.
+/// since the backup is back, so someone has to look through it first. Prompts that wait for a
+/// place keep it, because no agent has started on them.
 pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Result<()> {
     let waiting: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT id, owner_id FROM sessions s WHERE clone = 'waiting'
-             OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)",
+        "SELECT id, owner_id FROM sessions s
+         -- Without the key, nobody has an AI connection any more.
+         WHERE (waits_since IS NULL OR ai_connection_id IS NULL)
+             AND (waits_since IS NOT NULL OR clone = 'waiting'
+                 OR EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id))",
     )
     .fetch_all(pool)
     .await?;
@@ -250,8 +254,8 @@ pub async fn closed_for(from: impl PgExecutor<'_>) -> sqlx::Result<Option<Offset
         .await
 }
 
-/// Lets everyone in again, and has hosts delete what is gone here. Nothing starts by itself. Does
-/// nothing if the server is open.
+/// Lets everyone in again, and has hosts delete what is gone here. Only prompts that wait for a
+/// place start by themselves. Does nothing if the server is open.
 pub async fn open(pool: &PgPool, hosts: &Hosts, by: &SignedIn) -> sqlx::Result<()> {
     let mut change = pool.begin().await?;
     let opened = sqlx::query(

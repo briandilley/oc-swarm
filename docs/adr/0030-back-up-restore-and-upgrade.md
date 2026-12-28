@@ -123,6 +123,11 @@ Until then:
 - Nothing works. All sandboxes and agents were stopped, and prompts that no agent had read were taken
   back, together with files that still waited here. The history says so, because people have to send
   them again. Administrators can't start anything either.
+- Prompts that [wait for a place](0036-give-each-person-a-share-of-a-machine.md) are the exception.
+  They stay with their files, and keep their turn. Nobody had started on them, and their owners were
+  told that they go on by themselves. The day that they wait at most goes on too, so an old backup
+  starts nothing. After a restore with `--without-key` they are taken back like the others, because
+  nobody has an AI connection then.
 - No device gets a call for a tool that it shares, and its results are refused. What people had
   allowed for a whole session went with the sign-ins of their devices, because they may have taken
   it back since. So agents ask again.
@@ -143,7 +148,12 @@ Someone who was an administrator at the time of the backup can sign in and open 
 can't prevent that, because the server knows no more than the backup. So `deploy/restore` names all
 administrators at the end, before anyone else hears that the server is back.
 
-Opening it lets everyone in, and hosts then delete what was removed here. Nothing starts by itself.
+Opening it lets everyone in, and hosts then delete what was removed here. Nothing starts by itself,
+except prompts that wait for a place. First those are taken back that have waited for more than a day.
+Some of the others may have run since the backup. The agent daemon knows a prompt by its ID, and
+doesn't start on one again that it has read. Only if its owner deleted the session after the backup
+does it run once more, because the daemon doesn't know that session any more either.
+
 Another backup shouldn't be restored after that, because what hosts deleted could be missing.
 
 ## Workers that are older than the server

@@ -99,7 +99,7 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
 }
 
 /// For a host that has stopped everything itself, or is about to. Prompts that wait for a place
-/// still do after an outage, because nobody has started on them.
+/// still do after an outage or a restore, because nobody has started on them.
 pub async fn stop_all_on(
     change: &mut PgConnection,
     host: Uuid,
@@ -122,8 +122,8 @@ pub async fn stop_all_on(
         "UPDATE sessions s SET working = false, helping = false,
              stopping = stopping OR unfinished,
              stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
-             waits_since = CASE WHEN $2 = 'outage' THEN waits_since END,
-             waits_for = CASE WHEN $2 = 'outage' THEN waits_for END,
+             waits_since = CASE WHEN $2 IN ('outage', 'restored') THEN waits_since END,
+             waits_for = CASE WHEN $2 IN ('outage', 'restored') THEN waits_for END,
              active_at = least(active_at, now() - interval '1 day')
          FROM (
              SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions

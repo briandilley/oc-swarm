@@ -2057,6 +2057,61 @@ async fn a_host_that_is_newer_than_a_restored_backup_keeps_everything() {
 }
 
 #[tokio::test]
+async fn sandboxes_from_before_a_restore_may_be_more_than_a_share() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let known = home.create("Known").await;
+    // These are from after the backup.
+    let newer = [home.create("Second").await, home.create("Third").await];
+    for sandbox in newer.iter().chain([&known]) {
+        home.wait_until(sandbox, "running").await;
+    }
+    done(
+        home.alex
+            .patch(&home.settings, json!({ "shares": shares(1, 1) }))
+            .await,
+    )
+    .await;
+    home.kill_worker().await;
+    for sandbox in &newer {
+        home.forget("sandboxes", &format!("id = '{}'", id(sandbox)))
+            .await;
+    }
+    home.server.process.kill().await.unwrap();
+    home.database.finish_restore().await;
+    home.start_server_again().await;
+    (home.worker, home.worker_files.log) = home.worker_files.run_logged();
+    home.open().await;
+
+    let list = format!("{}/sandboxes", home.machine);
+    let (alex, riley) = (&home.alex, &home.riley);
+    riley
+        .wait_for(&list, |all| all.as_array().unwrap().len() == 3)
+        .await;
+    let settings = alex.json(&home.settings).await;
+    let people = settings["people"].as_array().unwrap();
+    let theirs = people
+        .iter()
+        .find(|one| one["username"] == "riley")
+        .unwrap();
+    assert_eq!(theirs["takenSandboxes"], 3, "{theirs}");
+    assert_eq!(theirs["sandboxes"], 1, "{theirs}");
+    let more = riley.post(&list, json!({ "name": "More" })).await;
+    let reason = refused(more, StatusCode::CONFLICT).await;
+    assert!(reason.contains("your sandbox limit"), "{reason}");
+    // They stay until Riley decides, and can be used and deleted like any other.
+    home.wait_until(&newer[0], "stopped").await;
+    done(riley.patch(&newer[0], json!({ "running": true })).await).await;
+    home.wait_until(&newer[0], "running").await;
+    for sandbox in newer.iter().chain([&known]) {
+        assert!(home.exists(sandbox).await);
+        done(riley.delete(sandbox).await).await;
+        home.wait_until_removed(sandbox).await;
+    }
+    home.create("More").await;
+}
+
+#[tokio::test]
 async fn a_host_gives_nobody_a_sandbox_elsewhere() {
     let home = Home::new().await;
     home.use_image(IMAGE).await;

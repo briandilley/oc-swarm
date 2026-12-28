@@ -324,6 +324,9 @@ impl Sessions {
     }
 
     async fn let_in(&self, host: Uuid) -> anyhow::Result<()> {
+        if self.sandboxes.hosts.are_closed().await? {
+            return Ok(());
+        }
         self.take_old_back(host).await?;
         loop {
             // Without holding anything, because the next change may lock someone else first.
