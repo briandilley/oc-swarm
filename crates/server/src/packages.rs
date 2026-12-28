@@ -17,6 +17,7 @@ pub mod tests;
 
 use std::{
     collections::{BTreeSet, HashMap},
+    fmt,
     io::Read,
     sync::{
         Arc,
@@ -25,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use flate2::read::MultiGzDecoder;
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -120,6 +121,15 @@ pub enum Problem {
     Missing,
     /// It isn't what it should be, so nobody may use it.
     Refused(String),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Unreachable(why) | Self::Refused(why) => why,
+            Self::Missing => "There is no such version of OpenCode.",
+        })
+    }
 }
 
 pub type Told<T> = Result<T, Problem>;
@@ -256,9 +266,17 @@ pub struct Registry {
 
 impl Registry {
     pub fn new() -> anyhow::Result<Self> {
+        if let Some(stand_in) = stand_in() {
+            return Self::from_setting(&stand_in);
+        }
         let keys = KEYS.map(|(id, key, until)| Key::read(id, key, until));
         let keys = keys.into_iter().collect::<anyhow::Result<_>>()?;
         Self::at(Url::parse(&format!("https://{HOST}/"))?, keys)
+    }
+
+    fn from_setting(stand_in: &str) -> anyhow::Result<Self> {
+        let (at, key) = stand_in.split_once(' ').context("SWARM_TEST_REGISTRY")?;
+        Self::at(Url::parse(at)?, [Key::read("test", key, None)?].into())
     }
 
     fn at(at: Url, keys: Arc<[Key]>) -> anyhow::Result<Self> {
@@ -581,6 +599,17 @@ impl Job {
         }
         Ok((body, is_packed))
     }
+}
+
+/// Tests of the whole server have their own registry: its address, a space and its key.
+#[cfg(debug_assertions)]
+fn stand_in() -> Option<String> {
+    std::env::var("SWARM_TEST_REGISTRY").ok()
+}
+
+#[cfg(not(debug_assertions))]
+fn stand_in() -> Option<String> {
+    None
 }
 
 /// What the registry says about one version of a package.

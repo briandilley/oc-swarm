@@ -44,10 +44,6 @@ mod next_model;
 mod opened;
 mod own_cookies;
 mod own_usage;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Only the page of #79 uses the rest.")
-)]
 mod packages;
 mod password;
 mod people;
@@ -81,6 +77,7 @@ mod turns;
 mod updates;
 mod usage;
 mod vault;
+mod versions;
 mod web;
 mod worker;
 mod zip;
@@ -136,6 +133,7 @@ use tracing_subscriber::{
 };
 use url::Url;
 use vault::Vault;
+use versions::Versions;
 
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 /// When to find out whether the other end of a quiet connection is still there.
@@ -281,7 +279,13 @@ async fn main() -> anyhow::Result<()> {
     let for_phones = own_port.as_ref().map(|(_, own)| own.clone());
     let for_phones = for_phones.map(|own| own.prepare(database.pool.clone(), vault.clone()));
     let keep_up = git.clone().keep_up();
-    let app = web::router(database.clone(), identity, hosts, ai, git, vault, address)?;
+    let versions = Versions::new(database.pool.clone(), builder.clone());
+    let outside = web::Outside {
+        ai,
+        git,
+        versions: versions.clone(),
+    };
+    let app = web::router(database.clone(), identity, hosts, outside, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
     let phones = app.phones;
     let prepared = tokio::spawn(async move {
@@ -297,6 +301,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(keep_up);
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
+        tokio::spawn(versions.look_daily());
         phones.map(tokio::spawn);
         for_phones.map(tokio::spawn);
         anyhow::Ok(())

@@ -57,6 +57,8 @@ actions! {
     OutageLimitChanged "host.outage_limit_changed" "Changed a host's outage limit"
     OpenCodeChosen "host.opencode_chosen" "Chose the OpenCode of a host's agents"
     OpenCodeRetried "host.opencode_retried" "Tried OpenCode again on a host"
+    LookingForVersionsOn "opencode.looking_on" "Turned on looking for new versions of OpenCode"
+    LookingForVersionsOff "opencode.looking_off" "Turned off looking for new versions of OpenCode"
     SleepChanged "host.sleep_changed" "Changed when unused sandboxes on a host go to sleep"
     MachineDrained "machine.drained" "Started draining a machine"
     MachineUndrained "machine.undrained" "Stopped draining a machine"

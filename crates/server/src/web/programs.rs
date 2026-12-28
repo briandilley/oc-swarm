@@ -4,9 +4,9 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
@@ -16,6 +16,7 @@ use super::{
 use crate::{
     hosts::Hosts,
     programs::{Overview, Programs},
+    versions::{Newer, Versions},
 };
 
 pub fn router() -> Router<App> {
@@ -23,16 +24,51 @@ pub fn router() -> Router<App> {
         .route("/programs", get(show))
         .route("/programs/use", post(choose))
         .route("/programs/back", post(go_back))
+        .route("/programs/look", post(look))
+        .route("/programs/looking", put(set_looking))
         .route("/hosts/{id}/program/retry", post(try_again))
+}
+
+#[derive(Serialize)]
+struct Shown {
+    #[serde(flatten)]
+    overview: Overview,
+    newer: Newer,
 }
 
 async fn show(
     Administrator(_): Administrator,
     State(programs): State<Programs>,
+    State(versions): State<Versions>,
     State(hosts): State<Hosts>,
-) -> Result<Json<Overview>, Problem> {
+) -> Result<Json<Shown>, Problem> {
     let overview = programs.overview(|host| hosts.is_online(host)).await?;
-    Ok(Json(overview))
+    let newer = versions.newer().await?;
+    Ok(Json(Shown { overview, newer }))
+}
+
+/// Asks for new versions now. The page then shows what came out, also if there was no answer.
+async fn look(
+    Administrator(_): Administrator,
+    State(versions): State<Versions>,
+) -> Result<StatusCode, Problem> {
+    versions.look().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Looking {
+    looks: bool,
+}
+
+async fn set_looking(
+    Administrator(by): Administrator,
+    State(versions): State<Versions>,
+    Body(looking): Body<Looking>,
+) -> Result<StatusCode, Problem> {
+    versions.set_looking(&by, looking.looks).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

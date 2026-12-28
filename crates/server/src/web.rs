@@ -84,6 +84,7 @@ use crate::{
     team,
     terminals::{Terminals, Views},
     vault::Vault,
+    versions::Versions,
     worker,
 };
 use problem::Problem;
@@ -138,6 +139,7 @@ struct App {
     sharing: Sharing,
     sign_in_provider: SignInProvider,
     terminals: Terminals,
+    versions: Versions,
     address: Address,
 }
 
@@ -156,15 +158,22 @@ pub struct Apps {
     pub phones_plain: Option<Router>,
 }
 
+/// What reaches services outside of the swarm.
+pub struct Outside {
+    pub ai: AiConnections,
+    pub git: GitConnections,
+    pub versions: Versions,
+}
+
 pub fn router(
     database: Database,
     identity: Identity,
     hosts: Hosts,
-    ai: AiConnections,
-    git: GitConnections,
+    outside: Outside,
     vault: Arc<Vault>,
     address: Address,
 ) -> anyhow::Result<Apps> {
+    let Outside { ai, git, versions } = outside;
     let prompt_files = PromptFiles::new(database.pool.clone(), vault.clone());
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
@@ -218,6 +227,7 @@ pub fn router(
             views,
         ),
         claude_sign_ins,
+        versions,
         ports: Ports::new(sandboxes.clone(), lasting.clone()),
         lasting,
         programs: sandboxes.programs.clone(),

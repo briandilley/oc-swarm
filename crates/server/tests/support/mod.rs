@@ -19,6 +19,7 @@ pub mod passkey;
 pub mod phone;
 pub mod programs;
 pub mod provider;
+pub mod registry;
 pub mod terminals;
 pub mod worker;
 
