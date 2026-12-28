@@ -346,7 +346,6 @@ async fn nobody_loses_their_only_way_in_unseen() {
         answer
     };
     let go_on = async {
-        until_waiting(&database, 1, || false).await;
         until_waiting(&database, 2, || answered.get()).await;
         held.close().await.unwrap();
     };
