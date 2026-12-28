@@ -128,7 +128,7 @@ fn sandbox(number: u32) -> String {
 #[test]
 fn only_the_worker_may_ask() {
     let computer = Computer::new(&[]);
-    assert_eq!(computer.ask("1 list"), "1 ok\n");
+    assert_eq!(computer.ask("1 list"), "1 ok\nend\n");
     for other in [0, RILEY] {
         let answer = computer.ask_as(other, "1 list");
         assert_eq!(answer, "1 problem Only the worker may ask.\n");
@@ -201,10 +201,11 @@ fn makes_and_deletes_an_account() {
     assert_eq!(computer.ask(&format!("1 make {riley}")), "1 ok\n");
     let all = computer.ask("1 list");
     let mut all: Vec<_> = all.lines().collect();
-    all[1..].sort_unstable();
+    all[1..3].sort_unstable();
+    let line = |id: &str, number| format!("{id} ready folder=/var/lib/swarm-sandboxes/{number}");
     assert_eq!(
         all,
-        ["1 ok", &format!("{alex} ready"), &format!("{riley} ready")]
+        ["1 ok", &line(&alex, 70000), &line(&riley, 70001), "end"]
     );
 
     let home = "/var/lib/swarm-sandboxes/70000/home";
@@ -283,7 +284,10 @@ fn what_it_didnt_make_stays() {
     computer.root("userdel swarm-70005; useradd -u 5001 swarm-70005");
     computer.refuses(&format!("1 delete {alex}"), "has the number 5001 now");
     assert_eq!(computer.root("id -u swarm-70005"), "5001\n");
-    assert_eq!(computer.ask("1 list"), format!("1 ok\n{alex} deleting\n"));
+    assert_eq!(
+        computer.ask("1 list"),
+        format!("1 ok\n{alex} deleting folder=/var/lib/swarm-sandboxes/70005\nend\n")
+    );
     computer.refuses(&format!("1 make {alex}"), "Delete it first");
     computer.root("userdel swarm-70005");
     assert_eq!(computer.ask(&format!("1 delete {alex}")), "1 ok\n");
@@ -311,7 +315,7 @@ fn some_places_are_refused() {
     set("/srv/link/sandboxes");
     computer.refuses(&make, "Can't open");
     // Nothing was recorded or made on the way.
-    assert_eq!(computer.ask("1 list"), "1 ok\n");
+    assert_eq!(computer.ask("1 list"), "1 ok\nend\n");
     let made = "ls /etc | grep sandboxes; ls /srv /srv/riley; getent passwd 70000";
     assert_eq!(computer.root(made), "/srv:\nlink\nriley\n\n/srv/riley:\n");
     set(&long(82));
@@ -326,6 +330,9 @@ fn some_places_are_refused() {
         );
     }
     computer.refuses(&format!("1 make {}", sandbox(6)), "already has 5 sandboxes");
+    let first = format!("{} ready folder={}/70000\n", sandbox(1), long(82));
+    let all = computer.ask("1 list");
+    assert!(all.contains(&first), "{all}");
     computer.root("mv /srv/x* /srv/away");
     let delete = format!("1 delete {}", sandbox(1));
     computer.refuses(&delete, "Can't open");
@@ -401,14 +408,15 @@ fn numbers_of_containers_are_left_out() {
     assert_eq!(computer.root(numbers), "70015\n");
 
     // Whoever gets a range later.
-    let list = |state: &str| format!("1 ok\n{} {state}\n", sandbox(1));
-    assert_eq!(computer.ask("1 list"), list("ready"));
+    let folder = "folder=/var/lib/swarm-sandboxes/70015";
+    let list = |warning: &str| format!("1 ok\n{} ready {folder}{warning}\nend\n", sandbox(1));
+    assert_eq!(computer.ask("1 list"), list(""));
     ranges("", "riley:70015:1");
-    assert_eq!(computer.ask("1 list"), list("ready number-shared"));
+    assert_eq!(computer.ask("1 list"), list(" number-shared"));
     ranges("riley:99999:1", "");
-    assert_eq!(computer.ask("1 list"), list("ready number-shared"));
+    assert_eq!(computer.ask("1 list"), list(" number-shared"));
     ranges("nonsense", "");
-    assert_eq!(computer.ask("1 list"), list("ready number-unchecked"));
+    assert_eq!(computer.ask("1 list"), list(" number-unchecked"));
     assert_eq!(computer.ask(&format!("1 delete {}", sandbox(1))), "1 ok\n");
 }
 
@@ -711,7 +719,7 @@ fn deleting_stops_at_what_is_mounted() {
     let disk = format!("--tmpfs={below}/disk");
     let computer = Computer::new(&[&part, &disk, "--tmpfs=/srv/70050/top"]);
     let alex = sandbox(1);
-    assert_eq!(computer.ask("1 list"), "1 ok\n");
+    assert_eq!(computer.ask("1 list"), "1 ok\nend\n");
     let record = format!("/var/lib/swarm-accounts/{alex}");
     computer.root(&format!(
         "echo 70050 ready /srv > {record}

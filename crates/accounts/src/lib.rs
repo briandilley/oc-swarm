@@ -120,9 +120,12 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
                 Err(_) => " number-unchecked",
             };
             let all = records.all()?.into_iter();
-            let lines = all
-                .map(|(id, record)| format!("{id} {}{}\n", record.stage.name(), warning(&record)));
-            lines.collect()
+            let lines = all.map(|(id, record)| {
+                let (stage, folder) = (record.stage.name(), record.folder());
+                let warning = warning(&record);
+                format!("{id} {stage} folder={}{warning}\n", folder.display())
+            });
+            lines.chain([format!("{END_OF_LIST}\n")]).collect()
         }
         Request::Make(id) => accounts::make(&settings, &records, &id).map(|()| String::new())?,
         Request::Stop(id) => accounts::stop(&records, &id).map(|()| String::new())?,

@@ -12,7 +12,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Request | What happens |
 | --- | --- |
 | `check` | Says whether `make` and `start` could work now, and what all sandboxes may use together. For that, it runs itself for a moment in a unit with these limits |
-| `list` | Says which sandboxes there are, whether they are complete, and whether somebody's containers may use their number by now |
+| `list` | Says which sandboxes there are, where their folders are, whether they are complete, and whether somebody's containers may use their number by now |
 | `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
 | `start`, an ID, three limits, and the helper with two more files | Runs the worker's helper in the account. The connection is then the helper's input and output, and when it ends, so does everything in the sandbox |
 | `stop` and an ID | Ends everything that runs in its account, and keeps its files |
@@ -79,7 +79,7 @@ program at each of its calls that change something.
 
 Rootless Docker and Podman give people ranges of numbers for their containers. Whoever has a range
 with a sandbox's number could open its files. New sandboxes get other numbers. If somebody gets such a
-range later, or one with 99999, `list` says `number-shared` after that sandbox. If it can't read the
+range later, or one with 99999, `list` says `number-shared` for that sandbox. If it can't read the
 ranges, it says `number-unchecked`.
 
 Some computers get these ranges from a directory service instead, with a line for `subid` in

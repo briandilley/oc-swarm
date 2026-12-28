@@ -60,6 +60,11 @@ pub struct Record {
 }
 
 impl Record {
+    /// The sandbox's own one.
+    pub fn folder(&self) -> PathBuf {
+        self.parent.join(self.number.to_string())
+    }
+
     fn parse(text: &str) -> Option<Self> {
         let mut words = text.strip_suffix('\n')?.split(' ');
         let number = words.next()?.parse().ok()?;

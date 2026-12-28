@@ -115,7 +115,7 @@ my ($settings) = read_file('/tests/README.md') =~ /```\n([^`]*\nworker = .*?)```
 write_file('/etc/swarm-accounts.conf', $settings);
 root("cp /tests/swarm-accounts.socket '/tests/swarm-accounts\@.service' $SYSTEMD; systemctl daemon-reload");
 is('the socket starts', root('systemctl enable --now swarm-accounts.socket >/dev/null 2>&1; systemctl is-active swarm-accounts.socket'), 'active');
-is('nobody has sandboxes yet', ask('list'), "1 ok\n");
+is('nobody has sandboxes yet', ask('list'), "1 ok\nend\n");
 is('others can\'t connect', connection($RILEY) ? 'connected' : "$!", 'Permission denied');
 is("make $_", ask('make ' . sandbox($_)), "1 ok\n") for 1..3;
 
@@ -210,7 +210,7 @@ is('no other processes', root("pgrep -P $waits; pgrep -x systemd-run"), '');
 printf "#   it uses %s of memory\n", root("grep VmRSS /proc/$waits/status | cut -f 2");
 
 about 'stop';
-is('it runs', ask('list'), qr/^1 ok\n(\S+ ready\n){3}$/);
+is('it runs', ask('list'), qr/^1 ok\n(\S+ ready folder=\S+\n){3}end\n$/);
 is('answer', ask('stop ' . sandbox(1)), "1 ok\n");
 is('nothing runs right after the answer', count(70000), 0);
 is('the connection ends', hear($one, qr/\0/), '(closed)');
@@ -288,7 +288,7 @@ is('the first runs', $said, "1 ok\n");
 is('the third runs', $said, "1 ok\n");
 is('no fourth', ask('make ' . sandbox(4)), qr/already has 3 sandboxes/);
 my @idle = map { connection() } 1..9;
-is('list', ask('list'), qr/^1 ok\n(\S+ ready\n){3}$/);
+is('list', ask('list'), qr/^1 ok\n(\S+ ready folder=\S+\n){3}end\n$/);
 is('stop', ask('stop ' . sandbox(2)), "1 ok\n");
 is('it ended', count(70001), 0);
 push @idle, map { connection() } 1..4;

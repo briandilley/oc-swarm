@@ -213,7 +213,7 @@ pub fn delete(records: &Records, id: &Id) -> Result<(), String> {
         return Ok(());
     };
     let (number, name) = (record.number, name_of(record.number));
-    let path = record.parent.join(number.to_string());
+    let path = record.folder();
     let folder = path.display();
     let parent = folders::open_parent(&record.parent, record.stage == Stage::Making)?;
     if record.stage == Stage::Ready && !folders::exists(&parent, &number.to_string())? {
