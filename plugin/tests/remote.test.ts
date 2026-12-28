@@ -1989,7 +1989,7 @@ test("every shared model needs an answer, because each can be on another compute
   const server = { name: "Attic", address: swarm.modelServer, key: "model-secret", mostRequests: 4, hostId: null }
   const tower = `/model-servers/${(await alex("POST", "/model-servers", server)).id}`
   for (const [name, model, protocol] of [
-    ["Coder", "org/real-coder", "chat-completions"],
+    ["Writer", "org/real-coder", "chat-completions"],
     ["Thinker", "org/real-thinker", "messages"],
   ]) {
     const numbers = { context: 65_536, longestAnswer: 8_192, mostRequests: null }
@@ -2010,21 +2010,21 @@ test("every shared model needs an answer, because each can be on another compute
   await session.send("One")
   await session.ends("Agent: One")
 
-  const [coder, thinker] = [await called("Coder"), await called("Thinker")]
-  assert.equal(coder.split("/")[0], thinker.split("/")[0])
-  await inTheList(session, coder)
-  await choose(session, coder)
+  const [writer, thinker] = [await called("Writer"), await called("Thinker")]
+  assert.equal(writer.split("/")[0], thinker.split("/")[0])
+  await inTheList(session, writer)
+  await choose(session, writer)
   await session.send("Two")
   const first = await settle(session, "change")
-  assert.match(first, /^Go on with Coder \(Shared local models\)\?/)
+  assert.match(first, /^Go on with Writer \(Shared local models\)\?/)
   assert.doesNotMatch(first, /Claude/)
-  await session.ends("Agent: Now with Coder (Shared local models). | All done")
+  await session.ends("Agent: Now with Writer (Shared local models). | All done")
   await inTheList(session, thinker)
   await choose(session, thinker)
   await session.send("Three")
   assert.match(
     await settle(session, "change"),
-    /^Go on with Thinker \(Shared local models\)\?[^]*\nChange the model,Stay with Coder \(Shared local models\)$/,
+    /^Go on with Thinker \(Shared local models\)\?[^]*\nChange the model,Stay with Writer \(Shared local models\)$/,
   )
   await session.ends("Agent: Now with Thinker (Shared local models). | All done")
   await alex("DELETE", tower)
