@@ -5,10 +5,10 @@ import type { Plugin } from "@opencode/plugin"
 import { createHash, randomUUID } from "node:crypto"
 
 import { careful } from "./careful.ts"
-import { modelFor, named, repositoryOf, words } from "./named.ts"
+import { fromDevice, modelFor, named, repositoryOf, words } from "./named.ts"
 import { PLAN_TOOLS, type PlanTool } from "./plans.ts"
 import { all, about, ask, begin, connectionsFor, excerpt, look, marked, nameOf, places, reach, read, send, settled, stateOf } from "./remote.ts"
-import { aiConnections, arrived, Problem, type Session, stop } from "./server.ts"
+import { aiConnections, arrived, Problem, type Session, sharedTools, stop } from "./server.ts"
 import { inLine, titleOf, visible } from "./text.ts"
 import { FROM_AGENT, personWrote, Updates } from "./updates.ts"
 
@@ -30,7 +30,7 @@ const LONGEST_WAIT = 600
 const DAY = 24 * 60 * 60_000
 const SENT = "sent/"
 const LIST = "list"
-const SEE_NAMES = "See the names of your machines, AI connections and remote sessions"
+const SEE_NAMES = "See the names of your machines, AI connections, shared tools and remote sessions"
 
 /** What the person allowed in one chat. Only in memory, so that it ends with OpenCode at the latest. */
 type Chat = {
@@ -87,7 +87,7 @@ export class Tools {
         } as never)
       add(
         "remote_list",
-        "Lists the person's remote machines, their AI connections, and their remote sessions, where other agents work on those machines.",
+        "Lists the person's remote machines, their AI connections, the tools that they share from their devices, and their remote sessions, where other agents work on those machines.",
         {},
         [],
         (_, context) => this.list(context),
@@ -141,13 +141,20 @@ export class Tools {
 
   private async list(context: ToolContext) {
     await this.allow(context, LIST, SEE_NAMES)
-    const [where, connections, known] = await Promise.all([places(), reach(aiConnections), all()])
+    // Older servers don't know the address, and everything else still works.
+    const none = (error: unknown) => {
+      if (error instanceof Problem && error.status === 404) return []
+      throw error
+    }
+    const [where, connections, known, shared] = await Promise.all([places(), reach(aiConnections), all(), reach(sharedTools).catch(none)])
     const lines = [
       "Machines:",
       ...where.map(({ machine }) => `- ${nameOf(machine.name)}, ${machine.system}`),
       ...(where.length ? [] : ["None can be used now. The person sets one up with /swarm-new or on the swarm's web page."]),
       "AI connections:",
       ...connections.map(({ name }) => `- ${nameOf(name)}`),
+      ...(shared.length ? ["Shared tools, as remote_plan takes them:"] : []),
+      ...shared.map((one) => `- ${fromDevice(one)}${one.away ? ", where OpenCode isn't open now" : ""}`),
       "Remote sessions, the newest first:",
       ...known.slice(0, MOST_LISTED).map((one) => `- ${about(one)}`),
       ...(known.length > MOST_LISTED ? [`and ${known.length - MOST_LISTED} older ones`] : known.length ? [] : ["None yet."]),

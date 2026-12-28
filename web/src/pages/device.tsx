@@ -127,6 +127,7 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
           <List size="sm" mt={4}>
             <List.Item>See the machines you can use, and whether they're online</List.Item>
             <List.Item>Read all your sessions, including what agents did and wrote</List.Item>
+            <List.Item>See which MCP servers all your devices share with your agents</List.Item>
             <List.Item>Start agents on those machines and tell them what to do</List.Item>
             <List.Item>
               Allow what those agents ask before they do it, such as running a command in their sandbox

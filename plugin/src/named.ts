@@ -3,7 +3,7 @@
 
 import { nameOf, reach } from "./remote.ts"
 import { webAddress } from "./repository.ts"
-import { type Choice, models, Problem, type Session } from "./server.ts"
+import { type Choice, models, Problem, type Session, type SharedAt } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine } from "./text.ts"
 
@@ -20,6 +20,23 @@ export function named<T>(all: T[], name: string, nameOfOne: (one: T) => string, 
   if (!all.length) throw new Problem(`There is no ${what} that can be used. The person can add one on the swarm's web page.`)
   throw new Problem(`${more.length && name ? "Several have that name" : `Choose the ${what} by its name`}: ${names}.`)
 }
+
+/** The shared MCP server with this name. If several devices have one, the device has to be named too. */
+export function sharedNamed(all: SharedAt[], name: string, device: string): SharedAt {
+  const same = (one: string, other: string) => one.toLowerCase() === other.toLowerCase()
+  const found = all.filter((one) => same(one.name, name) && (!device || same(one.deviceName, device)))
+  if (name && found.length === 1) return found[0]!
+  const list = (some: SharedAt[]) => some.slice(0, MOST_LISTED).map(fromDevice).join(", ")
+  if (!all.length) throw new Problem("No device of the person shares tools now. Leave shared_tools out, or have them share some with /swarm-share.")
+  if (!name) throw new Problem(`Choose shared tools by their name: ${list(all)}.`)
+  if (!found.length)
+    throw new Problem(`The person doesn't share ${nameOf(name)}${device && ` from ${nameOf(device)}`} now. They share: ${list(all)}.`)
+  if (!device && new Set(found.map((one) => one.deviceName.toLowerCase())).size === found.length)
+    throw new Problem(`Several devices share ${nameOf(name)}, so name the device too: ${list(found)}.`)
+  throw new Problem(`The person shares several with this name, and a plan can't tell them apart: ${list(found)}.`)
+}
+
+export const fromDevice = ({ name, deviceName }: SharedAt) => `${nameOf(name)} from ${nameOf(deviceName)}`
 
 /** The model with this name, or the one that was used last with an AI connection. */
 export async function modelFor(connection: Choice, name: string, known: Session[]) {

@@ -22,7 +22,7 @@ const usual = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = home
 const { save } = await import("../src/account.ts")
 const { inWords, isAtWork, PLAN_TOOLS } = await import("../src/plans.ts")
-const { progress, start, VERSION, VERSION_HEADER } = await import("../src/server.ts")
+const { progress, share, start, stopSharing, VERSION, VERSION_HEADER } = await import("../src/server.ts")
 if (usual === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = usual
 
@@ -372,6 +372,46 @@ test("the local agent sums up once all are done, also if one couldn't finish, bu
   }
 })
 
+/** Another device of Alex's, which shares MCP servers with these names. */
+async function sharing(device: string, ...names: string[]) {
+  const started = await start({ server: swarm.url }, device)
+  await alex("POST", "/device-requests/answer", { code: started.code, approve: true })
+  const answer = await progress({ server: swarm.url }, started.secret)
+  assert.ok(answer.state === "approved")
+  const access = { server: swarm.url, token: answer.token }
+  const window = randomUUID()
+  const tools = [{ name: "open", description: "Opens a page", input: { type: "object", properties: {} } }]
+  await share(access, window, names.map((name) => ({ id: randomUUID(), name, tools })))
+  return () => stopSharing(access, window)
+}
+
+test("a plan names the shared tools of each agent, and which device they are on", async () => {
+  const propose = (...shared_tools: object[]) => use("remote_plan", { tasks: [task("Look", { shared_tools }), task("Write")] })
+  const before = (await plans()).length
+  await assert.rejects(propose({ name: "Browser" }), /^Error: “Look”: No device of the person shares tools now\./)
+  const stops = [await sharing("Laptop", "Browser", "Notes"), await sharing("Desk", "Browser")]
+  for (const [wants, problem] of [
+    [{ name: "Printer" }, /doesn't share “Printer” now\. They share: “Browser” from “Desk”, “Browser” from “Laptop”, “Notes” from “Laptop”\./],
+    [{ name: "Browser" }, /Several devices share “Browser”, so name the device too: “Browser” from “Desk”, “Browser” from “Laptop”\./],
+    [{ name: "Notes", device: "Desk" }, /doesn't share “Notes” from “Desk” now/],
+    [{ device: "Desk" }, /Choose shared tools by their name/],
+  ] as [object, RegExp][])
+    await assert.rejects(propose(wants), problem)
+  assert.equal((await plans()).length, before)
+
+  // The other agent gets none.
+  const id = idIn((await propose({ name: "browser", device: "desk" }, { name: "Notes" })).text)
+  const { tasks } = (await alex("GET", `/delegations/${id}`)) as Plan
+  const names = tasks.map(({ tools }) => tools.map(({ name, device }) => `${name} on ${device}`).sort())
+  assert.deepEqual(names, [["Browser on Desk", "Notes on Laptop"], []])
+  await use("remote_plan_end", { plan: id })
+
+  // Two with the same names all the way.
+  stops.push(await sharing("Desk", "Browser"))
+  await assert.rejects(propose({ name: "Browser", device: "Desk" }), /a plan can't tell them apart/)
+  for (const stop of stops) await stop()
+})
+
 test("a server from before plans says that it needs an update", async () => {
   const { load } = await import("../src/account.ts")
   const account = (await load())!
@@ -389,6 +429,8 @@ test("a server from before plans says that it needs an update", async () => {
   try {
     await save({ ...account, server: `http://127.0.0.1:${(old.address() as AddressInfo).port}` })
     await assert.rejects(use("remote_plan", { tasks: [task("One")] }), /doesn't have plans for several agents yet/)
+    const wants = task("One", { shared_tools: [{ name: "Browser" }] })
+    await assert.rejects(use("remote_plan", { tasks: [wants] }), /can't give shared tools to a plan yet/)
   } finally {
     await save(account)
     old.closeAllConnections()

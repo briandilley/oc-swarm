@@ -897,6 +897,44 @@ async fn the_server_and_devices_say_which_version_they_speak() {
     assert!(!laptop.works().await);
 }
 
+/// Plans name them. Whatever else a device said about them stays on the server.
+#[tokio::test]
+async fn devices_only_see_the_names_of_what_their_own_person_shares() {
+    let (_database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let laptop = Device::signed_in(&server, &alex, "Alex's laptop").await;
+    let desk = Device::signed_in(&server, &alex, "Desk").await;
+    let others = Device::signed_in(&server, &riley, "Riley's laptop").await;
+    let shared = Uuid::new_v4();
+    let tool = json!({ "name": "open_page", "description": "Opens it",
+        "input": { "type": "object", "properties": { "url": { "type": "string" } } } });
+    let browser = json!({ "id": shared, "name": "Browser",
+        "address": "https://mcp.example.com", "tools": [tool] });
+    let body = json!({ "window": Uuid::new_v4(), "servers": [browser] });
+    done(laptop.post("/sharing", body).await).await;
+
+    let names = async |device: &Device| done(device.get("/shared-tools").await).await;
+    let listed = names(&desk).await;
+    // Nothing else is in there, such as its address or its tools.
+    let expected = json!([{ "device": listed[0]["device"], "deviceName": "Alex's laptop",
+        "server": shared, "name": "Browser", "away": listed[0]["away"] }]);
+    assert_eq!(listed, expected);
+    assert!(listed[0]["device"].is_string() && listed[0]["away"].is_boolean());
+    assert_eq!(names(&others).await, json!([]));
+
+    // Those that can't start a session don't get them either.
+    let waiting = Device::start(&server, "Not approved").await.device;
+    done(desk.post("/sign-out", Value::Null).await).await;
+    for device in [&waiting, &desk] {
+        for answer in [
+            device.post("/sessions", json!({})).await,
+            device.get("/shared-tools").await,
+        ] {
+            refused(answer, StatusCode::UNAUTHORIZED).await;
+        }
+    }
+}
+
 /// Devices from before can do more now than their owner agreed to.
 #[tokio::test]
 async fn an_update_asks_to_approve_devices_again() {
@@ -916,7 +954,9 @@ async fn an_update_asks_to_approve_devices_again() {
         url: format!("{}/api/device", server.url),
         ..device
     };
-    assert!(!moved(laptop).works().await);
+    let laptop = moved(laptop);
+    assert!(!laptop.works().await);
+    refused(laptop.get("/shared-tools").await, StatusCode::UNAUTHORIZED).await;
     approved.device = moved(approved.device);
     assert_eq!(approved.ask().await["state"], "gone");
     let alex = Browser {

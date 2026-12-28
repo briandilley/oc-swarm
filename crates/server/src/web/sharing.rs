@@ -24,7 +24,7 @@ use crate::{
     devices::Devices,
     identity::{Identity, SignedIn},
     shared_calls::{self, Past},
-    sharing::{LARGEST_RESULT_KB, Orders, Refused, Returned, SharedServer, Shares, Sharing},
+    sharing::{LARGEST_RESULT_KB, Named, Orders, Refused, Returned, SharedServer, Shares, Sharing},
 };
 
 const LARGEST_ANNOUNCEMENT: usize = 1024 * 1024;
@@ -81,11 +81,19 @@ async fn calls(
 
 pub fn device_router() -> Router<App> {
     Router::new()
+        // Agents that a device starts get all of these with their descriptions, and it reads what
+        // they write. So this tells it nothing that it couldn't find out.
+        .route("/shared-tools", get(named))
         .route("/sharing", post(announce))
         .route("/sharing/next", post(next))
         .route("/sharing/leave", post(leave))
         .route("/sharing/results/{call}", post(returned))
         .layer(DefaultBodyLimit::max(LARGEST_ANNOUNCEMENT))
+}
+
+/// What a plan can give to an agent, from all devices of this person.
+async fn named(State(sharing): State<Sharing>, by: SignedIn) -> Json<Vec<Named>> {
+    Json(sharing.named(by.user_id))
 }
 
 #[derive(Deserialize)]

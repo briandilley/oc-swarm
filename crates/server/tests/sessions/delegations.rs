@@ -756,7 +756,18 @@ async fn agents_of_a_plan_only_use_its_shared_tools() {
     let riley = &place.home.riley;
     let laptop = Laptop::new(&place, riley, "Laptop").await;
     laptop.share().await;
-    let device = riley.json("/shared-tools").await[0]["id"].clone();
+    let others = Laptop::new(&place, &place.home.alex, "Alex's laptop").await;
+    others.share().await;
+    // Another device of Riley's finds it by its name, and hears nothing of Alex's.
+    let desk = Laptop::new(&place, riley, "Desk").await;
+    let listed = desk.json("/shared-tools").await;
+    let device = listed[0]["device"].clone();
+    assert_eq!(
+        listed,
+        json!([{ "device": device, "deviceName": "Laptop", "server": laptop.server,
+            "name": "Browser", "away": listed[0]["away"] }])
+    );
+    assert_eq!(device, riley.json("/shared-tools").await[0]["id"]);
     let brief = "shared_browser_open: {\"url\": \"https://example.com\"}\nsay: Seen";
     let tools = json!({ "tools": [{ "device": device, "server": laptop.server }] });
     let tasks = json!([

@@ -842,7 +842,8 @@ another one test it on Windows". The local agent then proposes a plan, and nothi
 open the link that the agent gives you, for example on your phone. You see what each agent is told, word for word, and where it works. Read
 it to the end, then press `a` to approve it or `r` to refuse it. If the plan changes, read it again. The server starts the agents by
 itself, also if you close the laptop right after. They can write to each other, up to the number of messages in the plan. They
-still ask you before they run commands. All of them stop after the hours in the plan, or once you or the local agent ends it. To
+still ask you before they run commands. If one of them needs something that you share, such as a browser, the plan says which one and
+from which computer. It can't use anything else that you share, and asks you before it uses this one. All of them stop after the hours in the plan, or once you or the local agent ends it. To
 approve other hours or another number of messages, use the web page.
 
 While a plan runs, a line above the prompt of that chat says how its agents are doing. `/swarm-plan` then opens them next to

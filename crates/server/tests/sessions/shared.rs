@@ -59,6 +59,11 @@ impl Laptop {
         request.bearer_auth(&self.token).send().await.unwrap()
     }
 
+    pub async fn json(&self, path: &str) -> Value {
+        let request = self.client.get(format!("{}{path}", self.url));
+        done(request.bearer_auth(&self.token).send().await.unwrap()).await
+    }
+
     fn servers(&self, description: &str) -> Value {
         let tool = |name: &str| json!({ "name": name, "description": description, "input": { "type": "object", "properties": {} } });
         json!([{ "id": self.server, "name": "Browser", "tools": [tool("open"), tool("shot")] }])

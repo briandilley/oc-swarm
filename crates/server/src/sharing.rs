@@ -312,6 +312,18 @@ pub struct Shares {
     servers: Vec<Summary>,
 }
 
+/// A shared MCP server, with what a plan needs to give it to an agent.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Named {
+    device: Uuid,
+    device_name: String,
+    server: Uuid,
+    name: String,
+    /// See [`Shares::away`].
+    away: bool,
+}
+
 /// An MCP server there, without what its tools do.
 #[derive(Serialize)]
 struct Summary {
@@ -657,6 +669,29 @@ impl Sharing {
             })
             .collect();
         all.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+        all
+    }
+
+    /// The same for a device of theirs, which only gets names and what to call them by.
+    pub fn named(&self, owner: Uuid) -> Vec<Named> {
+        let mut devices = self.lock();
+        forget_old(&mut devices);
+        let theirs = devices.iter().filter(|(_, one)| one.owner == owner);
+        let mut all: Vec<_> = theirs
+            .flat_map(|(id, one)| {
+                one.servers.iter().map(|known| Named {
+                    device: *id,
+                    device_name: one.name.clone(),
+                    server: known.is.id,
+                    name: known.is.name.clone(),
+                    away: one.is_away(),
+                })
+            })
+            .collect();
+        all.sort_by(|a, b| {
+            let key = |one: &Named| (one.device_name.clone(), one.device, one.name.clone());
+            key(a).cmp(&key(b))
+        });
         all
     }
 

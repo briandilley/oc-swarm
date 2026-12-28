@@ -4,7 +4,7 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { load } from "./account.ts"
-import { modelFor, named, repositoryOf, words } from "./named.ts"
+import { modelFor, named, repositoryOf, sharedNamed, words } from "./named.ts"
 import { all, ask, marked, nameOf, reach, SIGN_IN, stateOf } from "./remote.ts"
 import { localRepository } from "./repository.ts"
 import {
@@ -21,6 +21,8 @@ import {
   Problem,
   proposePlan,
   type Session,
+  type SharedAt,
+  sharedTools,
   whereIs,
 } from "./server.ts"
 import { inLine, visible } from "./text.ts"
@@ -62,8 +64,7 @@ export const PLAN_TOOLS: PlanTool[] = [
     description:
       "Proposes a plan for several remote agents that work side by side on the person's machines. This starts nothing: the " +
       "person reads the whole plan and approves or refuses it. Then the server starts exactly what it says. Each agent gets " +
-      "only its own prompt, and can't see this chat or local files. Agents of a plan can't use tools that the person shares " +
-      "from their devices yet, so don't promise that. They can write short messages to each other. Use " +
+      "only its own prompt, and can't see this chat or local files. They can write short messages to each other. Use " +
       "this when parts of the work can happen at the same time, and remote_start for one agent.",
     properties: {
       tasks: {
@@ -91,6 +92,21 @@ export const PLAN_TOOLS: PlanTool[] = [
             model: { type: "string", description: "The model. Without it, the one that was used last with this AI connection." },
             repository: { type: "string", description: "The https address of a Git repository to start with. Only what is pushed is there." },
             branch: { type: "string", description: "Its branch. Without it, the usual one." },
+            shared_tools: {
+              type: "array",
+              description:
+                "The MCP servers on the person's own devices that it needs, such as a browser. It can't use any others, and still " +
+                "asks the person first. remote_list has their names.",
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string", description: "The name of the MCP server" },
+                  device: { type: "string", description: "The device that shares it. Can be left out if only one has that name." },
+                },
+                required: ["name"],
+                additionalProperties: false,
+              },
+            },
           },
           required: ["title", "prompt", "machine"],
           additionalProperties: false,
@@ -142,10 +158,16 @@ async function propose(input: Input, { chat, folder, signal, idFor }: Around): P
   const [hours, messages] = [whole(input.hours, "hours"), whole(input.messages, "messages")]
   const changes = words(input.plan)
   if (changes) await ofChat(changes, chat)
-  const [where, connections, known] = await Promise.all([reach(machines), reach(aiConnections), all()])
+  const wantsTools = given.some((one) => toolsIn(one).length)
+  const [where, connections, known, shared] = await Promise.all([
+    reach(machines),
+    reach(aiConnections),
+    all(),
+    wantsTools ? reach(sharedTools).catch(noTools) : [],
+  ])
   const tasks: NewPlan["tasks"] = []
   // One after the other, so that the first mistake is always the same.
-  for (const one of given) tasks.push(await taskOf(one, where, connections, known))
+  for (const one of given) tasks.push(await taskOf(one, where, connections, known, shared))
   const what = {
     ...(changes && { delegationId: changes }),
     chat,
@@ -170,7 +192,13 @@ async function propose(input: Input, { chat, folder, signal, idFor }: Around): P
 }
 
 /** Finds what a task names. The agent hears which one is wrong. */
-async function taskOf(one: Input, where: Machine[], connections: Choice[], known: Session[]): Promise<NewPlan["tasks"][number]> {
+async function taskOf(
+  one: Input,
+  where: Machine[],
+  connections: Choice[],
+  known: Session[],
+  shared: SharedAt[],
+): Promise<NewPlan["tasks"][number]> {
   const [title, brief] = [words(one.title), words(one.prompt)]
   if (!title || !brief) throw new Problem("Give each agent a title and a prompt.")
   try {
@@ -183,6 +211,7 @@ async function taskOf(one: Input, where: Machine[], connections: Choice[], known
     const model = await modelFor(connection, words(one.model), known)
     const repository = repositoryOf(one)
     if (!repository && words(one.branch)) throw new Problem("A branch needs a repository.")
+    const tools = toolsIn(one).map(({ name, device }) => sharedNamed(shared, words(name), words(device)))
     return {
       title,
       brief,
@@ -191,11 +220,21 @@ async function taskOf(one: Input, where: Machine[], connections: Choice[], known
       aiConnectionId: connection.id,
       model,
       ...repository,
+      ...(tools.length && { tools: tools.map(({ device, server }) => ({ device, server })) }),
     }
   } catch (error) {
     if (!(error instanceof Problem)) throw error
     throw new Problem(`${nameOf(title)}: ${error.message}`, error.status)
   }
+}
+
+const toolsIn = ({ shared_tools }: Input) => (Array.isArray(shared_tools) ? (shared_tools as Input[]) : [])
+
+/** Servers from before this don't know the address. */
+function noTools(error: unknown): never {
+  if (error instanceof Problem && error.status === 404)
+    throw new Problem("The swarm's server can't give shared tools to a plan yet. Leave shared_tools out, or have its administrator update it.")
+  throw error
 }
 
 /** What the agents won't see of the repository that the person works in, if they start from it. */

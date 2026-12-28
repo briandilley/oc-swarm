@@ -107,6 +107,8 @@ refused them after the backup.
 - In OpenCode, the local agent proposes, reads and ends the plans of its own chat. No tool of it approves one. The
   person does that on a page of the plugin with `/swarm-plan`, or on the web page. On both, the brief is there in full. In the
   terminal they have to see its end first, and Enter does nothing, so that nobody approves by accident.
+- The local agent names shared tools by the MCP server, and the device if several have one of that name. For this, a device can ask
+  what all devices of its person share. It only gets the names, which agents that it starts could have told it already.
 - The local agent may read, stop and write to the agents of its plan without another question, because the person approved those.
   Once the person wrote to one themselves, reading that session needs their answer, because the plan doesn't cover what they
   talk about there.

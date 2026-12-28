@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url"
 import { Swarm } from "../../web/tests/swarm.ts"
 import { agentOf } from "../src/native-session.ts"
 import { excerpt, marked, stateOf } from "../src/remote.ts"
-import { progress, questions, start, VERSION } from "../src/server.ts"
+import { progress, questions, share, start, stopSharing, VERSION } from "../src/server.ts"
 import { Cable } from "./cable.ts"
 import { Elsewhere } from "./elsewhere.ts"
 import { LocalAi } from "./local-ai.ts"
@@ -418,7 +418,7 @@ test("a refusal starts nothing, and names stay here until Alex agrees", async ()
   assert.match(wrong, /Choose the machine by its exact name/)
   assert.doesNotMatch(wrong, /Linux containers/)
   const { asked, returned } = await allowed(local, "remote_list", {})
-  assert.deepEqual(asked.resources, ["See the names of your machines, AI connections and remote sessions"])
+  assert.deepEqual(asked.resources, ["See the names of your machines, AI connections, shared tools and remote sessions"])
   assert.match(returned, /“Linux containers”, linux/)
   assert.match(returned, /“Work”/)
 })
@@ -658,6 +658,35 @@ test("a plan with a shared model names it, and Alex never has to approve an ID",
   // It was the only one, so its connection goes with it.
   await alex("DELETE", access)
   assert.match(await used(local, "remote_plan", { tasks }), /Choose the AI connection by its name: “Work”\./)
+})
+
+test("Alex sees which shared tools an agent gets before they approve its plan", async () => {
+  const to = { server: swarm.url }
+  const started = await start(to, "Desk")
+  await alex("POST", "/device-requests/answer", { code: started.code, approve: true })
+  const answer = await progress(to, started.secret)
+  assert.ok(answer.state === "approved")
+  const [desk, window] = [{ ...to, token: answer.token }, crypto.randomUUID()]
+  const tools = [{ name: "open_page", description: "Opens it", input: { type: "object", properties: {} } }]
+  await share(desk, window, [{ id: crypto.randomUUID(), name: "Browser", address: "https://mcp.example.com", tools }])
+
+  const local = await chat()
+  const list = (await allowed(local, "remote_list", {})).returned
+  assert.match(list, /Shared tools, as remote_plan takes them:\\n- “Browser” from “Desk”/)
+  assert.doesNotMatch(list, /mcp\.example\.com|open_page/)
+  const task = (title: string, more: object) => ({ machine: MACHINE, connection: "Work", model: "test-model", title, prompt: title, ...more })
+  const tasks = [task("Look at it", { shared_tools: [{ name: "Browser" }] }), task("Write it", {})]
+  const id = idIn(await used(local, "remote_plan", { tasks }))
+  const terminal = await laptop.opencode("project", "--session", local.id)
+  await terminal.shows("Plan for 2 agents waits for you")
+  await terminal.command("/swarm-plan")
+  await terminal.shows(/Look at it .*Shared tools: “Browser” on “Desk”\. It asks you first\./)
+  await terminal.capture("plan-shared-tools")
+  await terminal.end()
+  await terminal.shows(/Write it .*Shared tools: None/)
+  await terminal.close()
+  await alex("POST", `/delegations/${id}/end`)
+  await stopSharing(desk, window)
 })
 
 test("a chat hears once what its plan came to, from two hosts, also after OpenCode started again", async () => {

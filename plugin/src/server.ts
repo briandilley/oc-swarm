@@ -228,7 +228,18 @@ export type NewPlan = {
     model: string
     repository?: string
     branch?: string
+    /** The shared MCP servers that it may use. */
+    tools?: Pick<SharedAt, "device" | "server">[]
   }[]
+}
+/** An MCP server that one of the person's devices shares. */
+export type SharedAt = {
+  device: string
+  deviceName: string
+  server: string
+  name: string
+  /** OpenCode isn't open there, so it doesn't work now. */
+  away: boolean
 }
 /** Something that an agent waits for the person to answer. */
 export type Asking = { id: string; sessionId: string; title: string; machineName: string }
@@ -446,6 +457,8 @@ export const giveBack = (access: Access, call: string, body: Returned, signal: A
   ask<void>(access, "POST", `/sharing/results/${encodeURIComponent(call)}`, { body, signal, patience: PATIENCE_FOR_RESULTS })
 export const stopSharing = (access: Access, window: string) =>
   ask<void>(access, "POST", "/sharing/leave", { body: { window } })
+/** What all devices of the person share. Older servers don't know the address. */
+export const sharedTools = (access: Access) => ask<SharedAt[]>(access, "GET", "/shared-tools")
 
 /** Starts nothing. The person has to approve it first. */
 export const proposePlan = (access: Access, body: NewPlan) =>
