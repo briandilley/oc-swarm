@@ -36,6 +36,7 @@ import {
   instead,
   machineAt,
   messageId,
+  NO_ASIDE,
   prepareFolder,
   PROVIDER,
   repeated,
@@ -642,10 +643,13 @@ class Native {
     })
     // These run for every provider, because another one may be set to make titles.
     await session.hook("title", async (event) => void (event.result = await this.titleOf(event.sessionID)))
-    for (const kind of ["compaction", "generate"] as const)
-      await session.hook(kind, () => {
-        throw refusal("The remote agent looks after its own memory, so there is nothing to do. Just go on.")
-      })
+    await session.hook("compaction", () => {
+      throw refusal("The remote agent looks after its own memory, so there is nothing to do. Just go on.")
+    })
+    // The answer to this says why there is none, because OpenCode wouldn't show the reason of a refusal here.
+    await session.hook("generate", ({ model }) => {
+      if (model.providerID !== PROVIDER) throw refusal(NO_ASIDE)
+    })
   }
 
   private everyBound = () => this.stored(keyOf("")) as Promise<[local: string, bound: Bound][]>
@@ -1058,17 +1062,25 @@ class Native {
       start: async (controller) => {
         const emit: Emit = (part) => void (left.signal.aborted || controller.enqueue(part))
         emit({ type: "stream-start", warnings: [] })
-        const local = headers?.[SESSION] ?? ""
-        try {
-          if (headers?.[KIND] !== "primary" || !local) throw new Error("A remote agent only answers prompts.")
-          this.answering.add(local)
-          await this.turn(local, model, signal, emit)
+        const end = () => {
           emit({
             type: "finish",
             finishReason: { unified: "stop", raw: undefined },
             usage: { inputTokens: NOTHING, outputTokens: { total: undefined, text: undefined, reasoning: undefined } },
           })
           if (!left.signal.aborted) controller.close()
+        }
+        // It doesn't touch what the agent does meanwhile.
+        if (headers?.[KIND] === "generate") {
+          say(emit, NO_ASIDE)
+          return end()
+        }
+        const local = headers?.[SESSION] ?? ""
+        try {
+          if (headers?.[KIND] !== "primary" || !local) throw new Error("A remote agent only answers prompts.")
+          this.answering.add(local)
+          await this.turn(local, model, signal, emit)
+          end()
         } catch (error) {
           const isClosed = this.left.aborted && (error as Error)?.name === "AbortError"
           if (!left.signal.aborted) controller.error(isClosed ? refusal(CLOSED) : error)

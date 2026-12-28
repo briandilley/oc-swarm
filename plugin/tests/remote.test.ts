@@ -3255,6 +3255,22 @@ test("/swarm offers each sandbox, and says what the agent won't get before anyth
   }
 })
 
+test("OpenCode's own /btw says the same in a remote session, and reaches no model", async () => {
+  // It runs while OpenCode starts all plugins again, until ours is there. This is all that it does.
+  const session = await onMachine()
+  await session.send("Half ... rest")
+  const finish = await half()
+  const seen = ai.seen.length
+  const aside = () => api("POST", `${session.at}/generate`, { prompt: "What is this?" })
+  assert.equal((await aside()).body.data.text, "A side question can't reach the remote agent yet. Ask it here instead.")
+  finish()
+  await session.ends("Agent: Half rest")
+  await api("POST", `${session.at}/model`, { model: { providerID: "nobody", id: "test" } })
+  assert.ok((await aside()).status >= 400)
+  assert.equal(ai.seen.slice(seen), "")
+  assert.equal(promptsIn(await session.remote()), 1)
+})
+
 test("in the terminal, /swarm opens a machine in a tab, and /new goes back to this computer", async () => {
   await mkdir(join(laptop.home, "project"), { recursive: true })
   // An MCP server that leaves a mark where it starts.

@@ -9,6 +9,7 @@ import { ChangesPage } from "./changes.tsx"
 import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
 import { onChoice } from "./choosing.ts"
+import { NO_ASIDE } from "./native-session.ts"
 import { PlanPage } from "./plan.tsx"
 import { QuestionPage } from "./question-page.tsx"
 import { NewSessionPage, SessionPage } from "./session.tsx"
@@ -219,7 +220,7 @@ export default Plugin.define({
             anew("session.clear", "Clear session", "clear", () => void context.ui.tabs.close()),
             explain("session.undo", "Undo", "The remote agent can't undo yet. Ask it to take its change back.", "undo"),
             explain("session.compact", "Compact", "The remote agent shortens its own memory when it has to. Just go on.", "compact"),
-            explain("session.aside", "Side question", "A side question can't reach the remote agent yet. Ask it here instead.", "btw", true),
+            explain("session.aside", "Side question", NO_ASIDE, "btw", true),
             explain("session.fork", "Fork", "A remote session can't be copied yet. Run /swarm to start another one.", "fork"),
             explain("session.cd", "Change folder", "This session stays on its machine. Run /new to work on this computer.", "cd", true),
             explain("session.move", "Worktrees", "This session stays on its machine. Run /new to work on this computer.", "worktrees"),

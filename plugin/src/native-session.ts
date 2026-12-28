@@ -13,6 +13,9 @@ import { inLine, visible } from "./text.ts"
 
 export const PROVIDER = "swarm"
 
+/** What `/btw` says, also if OpenCode's own command runs because it still starts the plugin. */
+export const NO_ASIDE = "A side question can't reach the remote agent yet. Ask it here instead."
+
 /** What `/swarm` notes in a session: the remote one that it goes on with, or how to start one. */
 export type Start = { remote?: string; machine?: string; sandbox?: string; address?: string; branch?: string }
 
