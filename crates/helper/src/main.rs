@@ -154,6 +154,7 @@ async fn main() -> ExitCode {
         }
         Some("sum") => files::print_sum(Path::new(&arguments.next().unwrap_or_default())),
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
+        Some(commands::BEGIN) => commands::begin(&arguments.collect::<Vec<_>>()),
         Some(logins::GIT) => logins::git(arguments.next()).await,
         Some(terminals::SUPERVISE) => {
             let is_shell = arguments

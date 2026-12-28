@@ -82,15 +82,18 @@ async fn what_a_command_left_ends_with_its_group() {
 #[tokio::test]
 async fn a_command_ends_with_its_supervisor() {
     let sandbox = Sandbox::new();
-    let numbers = sandbox.home().join("numbers");
-    let end = format!(
-        "echo $$. >> {0}; sleep 600 & echo $!. >> {0}; kill -9 $PPID; sleep 600",
-        numbers.display()
-    );
-    let (_, code) = sandbox.shell(&end).await;
-    assert_eq!(code, 137);
-    let all = numbers_in(&numbers, 2).await;
-    assert!(all.iter().all(|one| !runs(*one)), "{all:?}");
+    // Several times, because it may do that before its supervisor gets to do anything else.
+    for round in 0..20 {
+        let numbers = sandbox.home().join(format!("numbers-{round}"));
+        let end = format!(
+            "echo $$. >> {0}; sleep 600 & echo $!. >> {0}; kill -9 $PPID; sleep 600",
+            numbers.display()
+        );
+        let (_, code) = sandbox.shell(&end).await;
+        assert_eq!(code, 137);
+        let all = numbers_in(&numbers, 2).await;
+        assert!(all.iter().all(|one| !runs(*one)), "{all:?}");
+    }
 }
 
 /// What the helper starts ends with it, also if it can't do anything any more.

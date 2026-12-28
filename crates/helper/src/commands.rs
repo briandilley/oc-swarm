@@ -59,6 +59,8 @@ const MOST_LEFT: usize = 2 * 1024 * 1024;
 /// How much input may wait for a command that doesn't read it.
 const MOST_WAITING: usize = 4 * 1024 * 1024;
 pub const SUPERVISE: &str = "supervise";
+pub const BEGIN: &str = "begin";
+
 pub async fn run(
     run: Run,
     from: &mut ReadHalf<Stream>,
@@ -245,7 +247,10 @@ pub fn receive_file(control: &UnixStream) -> io::Result<Option<OwnedFd>> {
     let mut attached = RecvAncillaryBuffer::new(&mut space);
     let mut byte = [0];
     let mut bytes = [IoSliceMut::new(&mut byte)];
-    recvmsg(control, &mut bytes, &mut attached, RecvFlags::empty())?;
+    if recvmsg(control, &mut bytes, &mut attached, RecvFlags::empty())?.bytes == 0 {
+        // Whoever had to send it is gone.
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
     let file = attached.drain().find_map(|message| match message {
         RecvAncillaryMessage::ScmRights(mut files) => files.next(),
         _ => None,
@@ -266,7 +271,7 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     let mut child_ended = signal(SignalKind::child())?;
     let mut end_all = signal(SignalKind::terminate())?;
     // `end` finds the group in the list of processes.
-    let [_group, program, arguments @ ..] = arguments.as_slice() else {
+    let [_group, command @ ..] = arguments.as_slice() else {
         return Err(ErrorKind::InvalidInput.into());
     };
     let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -275,34 +280,20 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     let mut until_canceled = tokio::net::UnixStream::from_std(control.try_clone()?)?;
     // Never has to wait, because it only says two numbers.
     let say = |number: i32| (&control).write_all(&number.to_ne_bytes());
-    let mut command = std::process::Command::new(program);
-    command
-        .args(arguments)
-        .stdin(input.map_or_else(Stdio::null, Stdio::from))
+    let (begins, its_control) = UnixStream::pair()?;
+    let mut first = std::process::Command::new(processes::own_file()?);
+    first
+        .arg(BEGIN)
+        .args(command)
+        .stdin(OwnedFd::from(its_control))
         .process_group(0);
-    family.mark(&mut command);
-    let started = memory::sooner(|| command.spawn());
-    let main = match started {
-        Ok(child) => {
-            let main = Pid::from_child(&child);
-            // Whoever asked may have left already. Then this still has to end the command.
-            let _ = say(main.as_raw_nonzero().get());
-            main
-        }
-        Err(error) => {
-            let missing = error.kind() == ErrorKind::NotFound;
-            let reason = if missing {
-                "not found".into()
-            } else {
-                error.to_string()
-            };
-            let message = format!("{}: {reason}\n", program.display());
-            let _ = io::stderr().write_all(message.as_bytes());
-            let _ = say(0);
-            // The same codes as a shell.
-            return say(if missing { 127 } else { 126 });
-        }
-    };
+    family.mark(&mut first);
+    let main = Pid::from_child(&memory::sooner(|| first.spawn())?);
+    // Whoever asked may have left already. Then this still has to end the command.
+    let _ = say(main.as_raw_nonzero().get());
+    // The command only begins now, because it may end this process at once. Without its number,
+    // nobody could end it after that. Fails if something has ended it already.
+    let _ = send_file(&begins, input);
     let mut byte = [0];
     let canceled = until_canceled.read(&mut byte);
     tokio::pin!(canceled);
@@ -337,6 +328,29 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     })
     .await;
     Ok(())
+}
+
+/// Becomes a command, once its supervisor sends what it reads as its input. Returns only if there
+/// is no supervisor any more.
+pub fn begin(command: &[OsString]) -> io::Result<()> {
+    let [program, arguments @ ..] = command else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    let input = receive_file(&UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?))?;
+    let error = std::process::Command::new(program)
+        .args(arguments)
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
+        .exec();
+    let missing = error.kind() == ErrorKind::NotFound;
+    let reason = if missing {
+        "not found".into()
+    } else {
+        error.to_string()
+    };
+    let message = format!("{}: {reason}\n", program.display());
+    let _ = io::stderr().write_all(message.as_bytes());
+    // The same codes as a shell.
+    std::process::exit(if missing { 127 } else { 126 })
 }
 
 /// Ends everything that this process has started, and returns once nothing is left. Uses force
