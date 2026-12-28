@@ -332,7 +332,7 @@ function StartForm(props: {
                 label="Your sandbox"
                 description={
                   <>
-                    <Anchor component={Link} to={`/machines/${chosen.id}`} size="xs">
+                    <Anchor component={Link} to={`/set-up?machine=${chosen.id}`} size="xs">
                       Set up this machine
                     </Anchor>{" "}
                     once to have one that stays.

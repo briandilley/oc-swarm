@@ -847,7 +847,9 @@ export class Swarm {
   private async setUp(all: Machine[]) {
     const [machine, ...more] = all
     if (!machine) return
-    const page = more.length ? this.server : `${this.server}/machines/${encodeURIComponent(machine.id)}`
+    const id = encodeURIComponent(machine.id)
+    const [one, several] = machine.setUpPage ? [`/set-up?machine=${id}`, "/set-up"] : [`/machines/${id}`, ""]
+    const page = this.server + (more.length ? several : one)
     const open = await this.context.ui.dialog.confirm({
       title: more.length ? "Set up a machine first" : `Set up ${machine.name} first`,
       message:

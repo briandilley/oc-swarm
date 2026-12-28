@@ -2239,7 +2239,7 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
   await alex.goto("/hosts")
   pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
   await alex.setViewportSize({ width: 375, height: 700 })

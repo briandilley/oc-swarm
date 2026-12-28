@@ -7,7 +7,14 @@ import { confirm, Empty, Loaded, Page } from "../parts"
 import { BeforeSigningIn, machinesOf, SignOutOfClaude } from "./ai"
 import { Shown } from "./terminals"
 
-const UP = [{ to: "/ai", label: "AI connections" }]
+/** Where the person came from, and goes back to. In the address, so that a reload keeps it. */
+function useWayBack() {
+  const [address] = useSearchParams()
+  return address.get("from") === "set-up"
+    ? { to: "/set-up", label: "Set up your machines", also: "?from=set-up" }
+    : { to: "/ai", label: "AI connections", also: "" }
+}
+
 /** The daemon looks at a new login within a second, and then asks Claude Code about it. */
 const LONGEST_CHECK = 15_000
 
@@ -16,7 +23,7 @@ export function NewClaudeSignIn() {
   const machines = useApi<Machine[]>("/machines")
   const plans = useApi<ClaudePlan[]>("/claude-plans")
   return (
-    <Page title="Sign in to Claude" up={UP} about="So that your agents can use your own Claude plan.">
+    <Page title="Sign in to Claude" up={[useWayBack()]} about="So that your agents can use your own Claude plan.">
       <BeforeSigningIn />
       <Loaded query={machines}>
         {(machines) => <Loaded query={plans}>{(plans) => <Choose machines={machines} plans={plans} />}</Loaded>}
@@ -27,6 +34,7 @@ export function NewClaudeSignIn() {
 
 function Choose({ machines, plans }: { machines: Machine[]; plans: ClaudePlan[] }) {
   const navigate = useNavigate()
+  const { also } = useWayBack()
   const signedIn = plans.filter((plan) => plan.signedIn).flatMap((plan) => plan.machines.map(({ id }) => id))
   const left = machines.filter(({ id }) => !signedIn.includes(id))
   const why = ({ state, noAgents }: Machine) =>
@@ -36,7 +44,7 @@ function Choose({ machines, plans }: { machines: Machine[]; plans: ClaudePlan[] 
   const possible = left.filter((machine) => !why(machine))
   const chosen = possible.find(({ id }) => id === picked) ?? (possible.length === 1 ? possible[0] : undefined)
   const start = useChange(() => request<{ id: string }>("POST", "/claude-plans", { machineId: chosen?.id }), {
-    done: ({ id }) => navigate(`/ai/claude/${id}`, { replace: true }),
+    done: ({ id }) => navigate(`/ai/claude/${id}${also}`, { replace: true }),
   })
   if (left.length === 0)
     return (
@@ -65,12 +73,13 @@ function Choose({ machines, plans }: { machines: Machine[]; plans: ClaudePlan[] 
 export function ClaudeSignInPage() {
   const id = useParams().id ?? ""
   const plans = useApi<ClaudePlan[]>("/claude-plans", 2)
+  const back = useWayBack()
   return (
     <Loaded query={plans}>
       {(plans) => {
         const plan = plans.find((one) => one.id === id)
         return (
-          <Page title="Sign in to Claude" up={UP} about={plan && machinesOf(plan) && `On ${machinesOf(plan)}`}>
+          <Page title="Sign in to Claude" up={[back]} about={plan && machinesOf(plan) && `On ${machinesOf(plan)}`}>
             {plan ? <SignIn key={id} plan={plan} /> : <Over />}
           </Page>
         )
@@ -82,7 +91,7 @@ export function ClaudeSignInPage() {
 const Over = () => (
   <Stack align="flex-start">
     This sign-in is over, and nothing of it is left.
-    <Button component={Link} to="/ai/claude">
+    <Button component={Link} to={`/ai/claude${useWayBack().also}`}>
       Start again
     </Button>
   </Stack>
@@ -93,6 +102,7 @@ type Account = "plan" | "sso" | "console"
 function SignIn({ plan }: { plan: ClaudePlan }) {
   const path = `/claude-plans/${plan.id}/sign-in`
   const navigate = useNavigate()
+  const back = useWayBack()
   /** Counts the terminals that were shown here, because all have the same address. */
   const [shown, setShown] = useState(0)
   const found = useApi<{ running: boolean }>(plan.canSignIn && !shown ? path : undefined)
@@ -103,7 +113,7 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
     if (found.data?.running) setShown((count) => count || 1)
   }, [found.data])
   const again = useChange(() => request("POST", "/claude-plans", { machineId: plan.machines[0]?.id }))
-  const cancel = useChange(() => request("DELETE", path), { done: () => navigate("/ai") })
+  const cancel = useChange(() => request("DELETE", path), { done: () => navigate(back.to) })
 
   const stop = (
     <Button variant="default" loading={cancel.isPending} onClick={() => cancel.mutate()}>
@@ -129,8 +139,8 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
         <Alert color="green" role="status" title="Signed in">
           Your agents on {machinesOf(plan)} can use your Claude plan now.
         </Alert>
-        <Button component={Link} to="/ai">
-          Back to AI connections
+        <Button component={Link} to={back.to}>
+          Back to {back.label}
         </Button>
       </Stack>
     )

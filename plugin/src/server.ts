@@ -66,6 +66,8 @@ export type Machine = {
   /** The person's own sandboxes there, which all their sessions share. Empty until they set
    * the machine up. */
   personal: { id: string; name?: string; unavailable: string | null; full?: Full | null }[]
+  /** Whether the server has a page for setting up all machines. Older ones don't. */
+  setUpPage?: boolean
 }
 /** Why its agent would wait for a place. Older servers don't say. */
 type Full = { for: string }

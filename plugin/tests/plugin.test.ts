@@ -2145,7 +2145,7 @@ test("Alex hears of a machine once, sets it up on the web page and works there",
     assert.deepEqual(await laptop.opened(), [])
     await terminal.enter()
     await terminal.hides("Set up Spare first")
-    assert.deepEqual(await laptop.opens(), [`${swarm.url}/machines/${spare}`])
+    assert.deepEqual(await laptop.opens(), [`${swarm.url}/set-up?machine=${spare}`])
 
     const { id: sandboxId } = await alex("POST", `/machines/${spare}/set-up`)
     await terminal.command("/swarm-new")
@@ -2198,6 +2198,13 @@ test("someone without any machine set up learns what to do, also without a brows
     await terminal.enter()
     await terminal.hides("Set up a machine first")
     assert.deepEqual(await laptop.opens(), [`http://127.0.0.1:${port}/`])
+    for (const one of all) Object.assign(one, { setUpPage: true })
+    await terminal.command("/swarm-new")
+    await terminal.shows("Set up a machine first")
+    await terminal.enter()
+    await terminal.hides("Set up a machine first")
+    assert.deepEqual(await laptop.opens(), [`http://127.0.0.1:${port}/set-up`])
+    for (const one of all) Object.assign(one, { setUpPage: false })
 
     // Such as over SSH.
     await writeFile(noBrowser, "")

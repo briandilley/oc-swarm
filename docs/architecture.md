@@ -127,8 +127,12 @@ flowchart TB
   daemon --> own
 ```
 
-- Alex sets up a machine once on its page, which creates the personal sandbox. Two requests at
-  once get the same one, because both wait for the lock on the host.
+- Alex sets up a machine once, which creates the personal sandbox. Two requests at once get the
+  same one, because both wait for the lock on the host. The page `/set-up` sends one request for
+  each machine that Alex picked, so none waits for another. What it shows is what the server knows
+  about sandboxes and logins, and nothing about the page itself is saved.
+- OpenCode opens that page if the server says that it has one. With an older server, it opens the
+  machine's own page.
 - The server saves the sandbox and the folder of each session, and tells the daemon both with
   everything it asks. The daemon finds a session's commands by the session's ID, so it never
   ends those of another.

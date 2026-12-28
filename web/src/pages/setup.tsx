@@ -1,0 +1,202 @@
+import { Alert, Button, Checkbox, Group, Loader, Stack, Text } from "@mantine/core"
+import { type ReactNode, useEffect, useState } from "react"
+import { Link, useSearchParams } from "react-router"
+
+import { type ClaudePlan, client, type Machine, request, type Sandbox, useApi } from "../api"
+import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
+import { PlanState } from "./ai"
+import { GoesAway, RunButton, SandboxState } from "./sandboxes"
+
+/** Where people get their machines ready, once for each. Everything they see here comes from the
+ * server, so they can leave and come back, also on another device. */
+export function SetUpMachines() {
+  const machines = useApi<Machine[]>("/machines", 2)
+  const sandboxes = useApi<Sandbox[]>("/sandboxes", 2)
+  const plans = useApi<ClaudePlan[]>("/claude-plans", 2)
+  return (
+    <Page
+      title="Set up your machines"
+      up={[{ to: "/", label: "Your machines" }]}
+      about="You do this once for each machine. OpenCode then offers the ones that you set up."
+    >
+      <Loaded query={machines}>
+        {(machines) => (
+          <Loaded query={sandboxes}>
+            {(sandboxes) => (
+              <Loaded query={plans}>
+                {(plans) => (
+                  <>
+                    <Pick machines={machines} />
+                    {machines.flatMap((machine) =>
+                      machine.personal.map(({ id }) => (
+                        <Card key={id} machine={machine} machines={machines} sandbox={sandboxes.find((one) => one.id === id)} plans={plans} />
+                      )),
+                    )}
+                  </>
+                )}
+              </Loaded>
+            )}
+          </Loaded>
+        )}
+      </Loaded>
+    </Page>
+  )
+}
+
+const isSetUp = ({ personal }: Machine) => personal.length > 0
+
+const whyNot = ({ state, unavailable }: Machine) =>
+  state === "offline" ? "Offline. You can set it up once it's back." : (unavailable ?? undefined)
+
+/** The machines that aren't set up. Each starts by itself, so none waits for another. */
+function Pick({ machines }: { machines: Machine[] }) {
+  const [address, setAddress] = useSearchParams()
+  const [picked, setPicked] = useState(() => address.getAll("machine"))
+  // So that a reload keeps them. The server only hears of machines that the person sets up.
+  useEffect(() => setAddress({ machine: picked }, { replace: true }), [picked])
+  const [starting, setStarting] = useState<string[]>([])
+  const [problems, setProblems] = useState<Record<string, string>>({})
+  const left = machines.filter((machine) => !isSetUp(machine))
+  const chosen = left.filter((machine) => picked.includes(machine.id) && !whyNot(machine) && !starting.includes(machine.id))
+
+  const start = async ({ id }: Machine) => {
+    setStarting((all) => [...all, id])
+    setProblems(({ [id]: _, ...others }) => others)
+    try {
+      await request("POST", `/machines/${id}/set-up`)
+      setPicked((all) => all.filter((one) => one !== id))
+      await client.invalidateQueries()
+    } catch (error) {
+      setProblems((all) => ({ ...all, [id]: (error as Error).message }))
+    }
+    setStarting((all) => all.filter((one) => one !== id))
+  }
+
+  if (machines.length === 0) return <Empty>You don't have access to any machines yet. Ask an administrator to add you to one.</Empty>
+  if (left.length === 0) return null
+  return (
+    <Section title="Not set up yet" about="You get a sandbox on each, which keeps your files, tools and sign-ins. Nothing starts before you press the button.">
+      <Stack align="flex-start">
+        {left.map((machine) => {
+          const { id, name, noAgents } = machine
+          const problem = problems[id]
+          return (
+            <Stack key={id} gap="xs">
+              <Group gap="sm">
+                <Checkbox
+                  label={name}
+                  description={whyNot(machine) ?? noAgents}
+                  checked={picked.includes(id) && !whyNot(machine)}
+                  disabled={Boolean(whyNot(machine)) || starting.includes(id)}
+                  onChange={(event) => {
+                    const { checked } = event.currentTarget
+                    setPicked((all) => (checked ? [...all, id] : all.filter((one) => one !== id)))
+                  }}
+                />
+                {starting.includes(id) && <Loader size="xs" aria-label={`Setting up ${name}`} />}
+              </Group>
+              {problem && (
+                <Alert color="red" role="alert" title={`${name} isn't set up`}>
+                  <Stack gap="xs" align="flex-start">
+                    {problem}
+                    <Button size="compact-sm" variant="default" aria-label={`Try ${name} again`} onClick={() => void start(machine)}>
+                      Try again
+                    </Button>
+                  </Stack>
+                </Alert>
+              )}
+            </Stack>
+          )
+        })}
+        <Button disabled={chosen.length === 0} onClick={() => chosen.forEach((machine) => void start(machine))}>
+          {chosen.length === 0 ? "Set up" : chosen.length === 1 ? `Set up ${chosen[0]?.name}` : `Set up ${chosen.length} machines`}
+        </Button>
+      </Stack>
+    </Section>
+  )
+}
+
+type CardProps = { machine: Machine; machines: Machine[]; sandbox: Sandbox | undefined; plans: ClaudePlan[] }
+
+/** What is done and what is left on one machine. */
+function Card({ machine, machines, sandbox, plans }: CardProps) {
+  const here = plans.filter((plan) => worksOn(plan, machine))
+  // A login that nothing else here needs would stay on that computer without being noticed.
+  const others = machines.filter((one) => one.id !== machine.id && isSetUp(one))
+  const unneeded = here.filter((plan) => plan.login && !plan.signingOut && !others.some((one) => worksOn(plan, one)))
+  const stopped = sandbox?.state === "stopped" || sandbox?.state === "failed"
+  return (
+    <Section
+      title={machine.name}
+      action={
+        sandbox && (
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            aria-label={`Remove ${machine.name}`}
+            onClick={() =>
+              openForm(
+                `Remove ${machine.name} from your machines?`,
+                <GoesAway sandbox={sandbox} machine={machine} remove={unneeded} />,
+              )
+            }
+          >
+            Remove
+          </Button>
+        )
+      }
+    >
+      <Setting title="Your sandbox" about="All your sessions on this machine can work here.">
+        {sandbox ? (
+          <Group gap="sm">
+            <div>
+              <SandboxState sandbox={sandbox} offline={machine.state === "offline"} />
+            </div>
+            {stopped && <RunButton sandbox={sandbox} machine={machine} />}
+          </Group>
+        ) : (
+          <Loader size="xs" aria-label="Loading" />
+        )}
+      </Setting>
+      {machine.noAgents ? (
+        <Setting title="Claude plan" about={machine.noAgents}>
+          {null}
+        </Setting>
+      ) : here.length === 0 ? (
+        <Claude about="Your own plan, such as Pro or Max. You sign in once for each computer, for all your machines there. You can skip this and do it later.">
+          <Text size="sm">Not signed in</Text>
+          <SignIn to={`/ai/claude?machine=${machine.id}&from=set-up`} machine={machine} />
+        </Claude>
+      ) : (
+        here.map((plan) => (
+          <Claude key={plan.id} about={onceFor(plan, machine)}>
+            <div style={{ maxWidth: 320 }}>
+              <PlanState plan={plan} />
+            </div>
+            {!plan.signedIn && !plan.signingOut && <SignIn to={`/ai/claude/${plan.id}?from=set-up`} machine={machine} />}
+          </Claude>
+        ))
+      )}
+    </Section>
+  )
+}
+
+const worksOn = (plan: ClaudePlan, machine: Machine) => plan.machines.some(({ id }) => id === machine.id)
+
+function onceFor(plan: ClaudePlan, machine: Machine) {
+  const others = plan.machines.filter(({ id }) => id !== machine.id).map(({ name }) => name)
+  return `Once for this computer.${others.length ? ` Also counts for: ${others.join(", ")}.` : ""} The login stays with your agents there, and not in your sandbox.`
+}
+
+const Claude = ({ about, children }: { about: string; children: ReactNode }) => (
+  <Setting title="Claude plan" about={about}>
+    <Group gap="sm">{children}</Group>
+  </Setting>
+)
+
+const SignIn = ({ to, machine }: { to: string; machine: Machine }) => (
+  <Button size="xs" component={Link} to={to} aria-label={`Sign in to Claude on ${machine.name}`}>
+    Sign in
+  </Button>
+)

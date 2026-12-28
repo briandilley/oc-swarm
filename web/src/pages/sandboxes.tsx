@@ -1,10 +1,11 @@
-import { Alert, Anchor, Badge, Button, Code, Group, List as Points, Loader, ScrollArea, Stack, Table, Text } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Checkbox, Code, Group, List as Points, Loader, ScrollArea, Stack, Table, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
+import { notifications } from "@mantine/notifications"
 import { useQuery } from "@tanstack/react-query"
-import type { ReactNode } from "react"
+import { type ReactNode, useState } from "react"
 import { Link } from "react-router"
 
-import { type Affected, client, type Machine, request, type Sandbox, type Session, useApi, useChange } from "../api"
+import { type Affected, type ClaudePlan, client, type Machine, request, type Sandbox, type Session, useApi, useChange } from "../api"
 import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, Trouble, When } from "../parts"
 
 const STATES: Record<Sandbox["state"], { label: string; color: string; changing?: boolean }> = {
@@ -350,13 +351,16 @@ export function ResetButton({ sandbox, machine, done }: { sandbox: Sandbox; mach
 }
 
 /** Shows what goes with a personal sandbox before the person decides. */
-function GoesAway(props: {
+export function GoesAway(props: {
   sandbox: Sandbox
   machine: Machine | undefined
   reset?: boolean
+  /** The person doesn't want the machine any more. These are the logins there that nothing else needs. */
+  remove?: ClaudePlan[]
   done?: ((id: string) => void) | undefined
 }) {
-  const { sandbox, machine, reset, done } = props
+  const { sandbox, machine, reset, remove, done } = props
+  const [signOut, setSignOut] = useState(true)
   const affected = useQuery({
     queryKey: [`/sandboxes/${sandbox.id}/sessions`],
     queryFn: () => request<Affected[]>("GET", `/sandboxes/${sandbox.id}/sessions`),
@@ -369,7 +373,12 @@ function GoesAway(props: {
       const path = `/sandboxes/${sandbox.id}`
       // The server refuses if there are more by now.
       const shown = { sessions: affected.data?.map(({ id }) => id) }
-      if (!reset) return request<undefined>("DELETE", path, shown)
+      if (!reset) {
+        await request("DELETE", path, shown)
+        // The sandbox is gone by now, so this can't hold up the rest.
+        if (remove && signOut) await signOutOf(remove)
+        return
+      }
       return request<{ id: string }>("POST", `${path}/reset`, shown)
     },
     {
@@ -423,6 +432,14 @@ function GoesAway(props: {
         </>
       )}
       {affected.data?.length === 0 && <Text size="sm">No session works in it.</Text>}
+      {remove && remove.length > 0 && (
+        <Checkbox
+          label="Also sign out of Claude there"
+          description="No other machine that you set up uses this login. Agents that still use it there stop."
+          checked={signOut}
+          onChange={(event) => setSignOut(event.currentTarget.checked)}
+        />
+      )}
       {go.error && (
         <Alert color="red" role="alert">
           <Stack gap="xs" align="flex-start">
@@ -450,11 +467,24 @@ function GoesAway(props: {
           loading={go.isPending}
           onClick={() => go.mutate()}
         >
-          {reset ? "Reset" : "Delete"}
+          {reset ? "Reset" : remove ? "Remove" : "Delete"}
         </Button>
       </Group>
     </Stack>
   )
+}
+
+async function signOutOf(plans: ClaudePlan[]) {
+  try {
+    await Promise.all(plans.map(({ id }) => request("DELETE", `/claude-plans/${id}`)))
+  } catch (error) {
+    notifications.show({
+      color: "red",
+      title: "You are still signed in to Claude there",
+      message: `${(error as Error).message} You can sign out under AI connections.`,
+      autoClose: 15_000,
+    })
+  }
 }
 
 /** Why the list can't say what isn't saved, and what helps. */

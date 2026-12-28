@@ -47,6 +47,9 @@ pub struct MachineView {
     share: Option<OwnShare>,
     #[serde(flatten)]
     network: NetworkSettings,
+    /// Tells devices that `/set-up` exists. Older servers don't have that page.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    set_up_page: bool,
 }
 
 #[derive(Serialize)]
@@ -79,6 +82,7 @@ impl MachineView {
             room: opening.room,
             share: opening.share,
             network: machine.network,
+            set_up_page: false,
         }
     }
 
@@ -88,6 +92,7 @@ impl MachineView {
         for unavailable in all.chain([&mut self.unavailable]) {
             *unavailable = unavailable.take().or_else(|| self.no_agents.clone());
         }
+        self.set_up_page = true;
         self
     }
 }

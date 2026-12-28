@@ -24,7 +24,17 @@ const State = ({ state }: Pick<Machine, "state">) =>
 export function Machines({ administrator }: { administrator: boolean }) {
   const machines = useApi<Machine[]>("/machines")
   return (
-    <Page title="Your machines">
+    <Page
+      title="Your machines"
+      action={
+        machines.data &&
+        machines.data.length > 0 && (
+          <Button size="xs" variant={machines.data.some(({ personal }) => personal.length) ? "default" : "filled"} component={Link} to="/set-up">
+            Set up your machines
+          </Button>
+        )
+      }
+    >
       <Loaded query={machines}>
         {(all) => (
           <>

@@ -375,14 +375,22 @@ close the browser while it works.
 
 ### Your sandbox on a machine
 
-**Set up** on a machine's page gives you a sandbox there that stays. You only do that once. All
-your sessions on the machine can work in it, each in a folder of its own with its own copy of
-the code. Tools that you install and sign-ins such as `gh` are then there for every session.
+**Set up your machines** on the first page lists every machine that you may use. Choose one or more
+and start them together. If one is offline or fails, the others go on, and you can try it again
+later. You get a sandbox on each that stays, and only do that once. The page then shows what is
+done and what is left on each machine, such as signing in to your Claude plan. You can leave it
+and come back, also on your phone.
+
+All your sessions on the machine can work in the sandbox, each in a folder of its own with its own
+copy of the code. Tools that you install and sign-ins such as `gh` are then there for every session.
 
 **The folders only keep work apart. They don't protect it.** Code that one session runs can read
 and change the files of your other sessions there, and use everything you signed in to. For code
 that you don't trust, choose **A new sandbox** when you start the session. Nobody else can use
 your sandboxes.
+
+**Remove** on that page deletes your sandbox, after it shows what goes with it. If no other machine
+that you set up needs your Claude login there, it also offers to sign you out.
 
 **Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
 work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,

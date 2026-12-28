@@ -1,0 +1,151 @@
+import { execFileSync } from "node:child_process"
+
+import { expect, type Locator, type Page, test } from "@playwright/test"
+
+import { Swarm } from "./swarm"
+
+/** Nothing listens there, so this can't be downloaded. Other runs may use the same Docker. */
+const MISSING = `localhost:1/build-box-${crypto.randomUUID()}:1`
+
+test("Riley sets up several machines, leaves, comes back and removes them", async ({ browser }) => {
+  test.setTimeout(240_000)
+  const swarm = await Swarm.start(false, "setup")
+  const context = await browser.newContext({ baseURL: swarm.url })
+  const riley = await context.newPage()
+  const problems: string[] = []
+  riley.on("pageerror", (error) => problems.push(error.message))
+  const send = async (method: string, path: string, data?: object) => {
+    const response = await riley.request.fetch(`/api${path}`, { method, data, headers: { "sec-fetch-site": "same-origin" } })
+    expect(response.ok(), `${method} ${path}: ${await response.text()}`).toBe(true)
+    const text = await response.text()
+    return text && JSON.parse(text)
+  }
+  const card = (page: Page, name: string) => page.getByRole("region", { name, exact: true })
+  const dialog = riley.getByRole("dialog")
+  const picture = async (name: string) => {
+    await riley.waitForTimeout(300)
+    await riley.screenshot({ path: `test-results/${name}.png`, fullPage: true })
+  }
+  /** Goes on with the Tab key until something has the focus, as someone without a mouse does. */
+  const tabTo = async (target: Locator) => {
+    await expect(target).toBeEnabled()
+    for (let tries = 0; tries < 60; tries++) {
+      if (await target.evaluate((one) => one === document.activeElement)) return
+      await riley.keyboard.press("Tab")
+    }
+    throw new Error("the Tab key never got there")
+  }
+  try {
+    const account = { username: "riley", password: "correct horse battery" }
+    await send("POST", new URL(swarm.setupLink).pathname, account)
+    const [{ id: person }] = await send("GET", "/people")
+    const { id: host } = await send("POST", "/hosts", { name: "Home server" })
+    // Nobody joins this one, so it stays offline.
+    const { id: away } = await send("POST", "/hosts", { name: "Studio" })
+    const add = async (on: string, name: string) => {
+      await send("POST", `/hosts/${on}/machines`, { name, system: "linux" })
+      const all: { id: string; name: string }[] = (await send("GET", `/hosts/${on}`)).machines
+      const { id } = all.find((one) => one.name === name)!
+      await send("PUT", `/hosts/${on}/machines/${id}/access/person-${person}`)
+      return id
+    }
+    const [linux, box] = [await add(host, "Linux containers"), await add(host, "Build box")]
+    await add(away, "Garage")
+    await swarm.joinHost(host, (await send("POST", `/hosts/${host}/code`)).code)
+    await expect.poll(async () => (await send("GET", `/hosts/${host}`)).online).toBe(true)
+    await send("PATCH", `/hosts/${host}/machines/${linux}`, {
+      sandboxes: await swarm.sandboxes("alpine:3.20"),
+      network: { network: "proxy" },
+    })
+    await send("PATCH", `/hosts/${host}/machines/${box}`, {
+      sandboxes: { backend: "docker", image: MISSING, cpuMillis: 500, memoryMb: 192 },
+      network: { network: "proxy" },
+    })
+
+    // What OpenCode opens. That alone doesn't set up anything.
+    await riley.goto(`/set-up?machine=${linux}`)
+    const pick = card(riley, "Not set up yet")
+    const choice = (name: string) => pick.getByRole("checkbox", { name, exact: true })
+    await expect(choice("Linux containers")).toBeChecked()
+    await expect(choice("Garage")).toBeDisabled()
+    await expect(pick).toContainText("Offline. You can set it up once it's back.")
+    await tabTo(choice("Build box"))
+    await riley.keyboard.press("Space")
+    await riley.reload()
+    await expect(choice("Build box")).toBeChecked()
+    await expect(choice("Linux containers")).toBeChecked()
+    expect(await send("GET", "/sandboxes")).toEqual([])
+    await picture("set-up-pick")
+
+    // One request doesn't arrive, and the other machine starts anyway.
+    await riley.route(`**/api/machines/${linux}/set-up`, (route) => route.abort(), { times: 1 })
+    await tabTo(pick.getByRole("button", { name: "Set up 2 machines" }))
+    await riley.keyboard.press("Enter")
+    await expect(pick.getByRole("alert")).toContainText("Can't reach the server.")
+    const buildBox = card(riley, "Build box")
+    await expect(buildBox).toContainText(`The image ${MISSING} couldn't be downloaded.`, { timeout: 30_000 })
+    await expect(buildBox.getByText("Failed", { exact: true })).toBeVisible()
+    await picture("set-up-problems")
+    await tabTo(pick.getByRole("button", { name: "Try Linux containers again" }))
+    await riley.keyboard.press("Enter")
+    const containers = card(riley, "Linux containers")
+    await expect(containers.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(pick.getByRole("checkbox")).toHaveCount(1)
+    // Now the other one can start too.
+    execFileSync("docker", ["tag", "alpine:3.20", MISSING])
+    await buildBox.getByRole("button", { name: "Start Personal sandbox" }).click()
+    await expect(buildBox.getByText("Running", { exact: true })).toBeVisible({ timeout: 60_000 })
+
+    // Signing in to Claude, half of it here and half in another browser.
+    let arrive = () => {}
+    swarm.download = new Promise((resolve) => (arrive = resolve))
+    await containers.getByRole("link", { name: "Sign in to Claude on Linux containers" }).click()
+    await expect(riley.getByRole("radio", { name: "Linux containers" })).toBeChecked()
+    await riley.getByRole("button", { name: "Continue" }).click()
+    await expect(riley.getByRole("status")).toContainText(/ [45]\d% has arrived/, { timeout: 60_000 })
+    await riley.getByRole("link", { name: "Set up your machines" }).click()
+    await expect(containers).toContainText(/ [45]\d% has arrived/)
+    await expect(containers).toContainText("Once for this computer. Also counts for: Build box.")
+    await expect(buildBox).toContainText("Also counts for: Linux containers.")
+    await picture("set-up-download")
+    const phone = await (await browser.newContext({ baseURL: swarm.url, viewport: { width: 375, height: 700 } })).newPage()
+    await phone.request.post("/api/sign-in", { data: account, headers: { "sec-fetch-site": "same-origin" } })
+    await phone.goto("/set-up")
+    await expect(card(phone, "Build box")).toContainText(/ [45]\d% has arrived/)
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    await phone.screenshot({ path: "test-results/phone-set-up.png", fullPage: true })
+    arrive()
+    await card(phone, "Build box").getByRole("link", { name: "Sign in to Claude on Build box" }).click()
+    await phone.getByRole("button", { name: "Sign in with your plan" }).click({ timeout: 60_000 })
+    await expect(phone.getByRole("region", { name: "Terminal", exact: true })).toContainText("Paste code here", { timeout: 20_000 })
+    await phone.getByRole("textbox", { name: "Code from Claude" }).fill("right")
+    await phone.getByRole("button", { name: "Send" }).click()
+    await phone.getByRole("link", { name: "Back to Set up your machines" }).click({ timeout: 60_000 })
+    await expect(card(phone, "Linux containers").getByText("Signed in", { exact: true })).toBeVisible()
+    await expect(containers.getByText("Signed in", { exact: true })).toBeVisible()
+    await picture("set-up-done")
+
+    // The login stays while another machine needs it.
+    await buildBox.getByRole("button", { name: "Remove Build box" }).click()
+    await expect(dialog).toContainText("No session works in it.", { timeout: 30_000 })
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0)
+    await dialog.getByRole("button", { name: "Remove", exact: true }).click()
+    await expect(choice("Build box")).toBeEnabled({ timeout: 10_000 })
+    await expect(choice("Build box")).not.toBeChecked()
+    await expect(containers.getByText("Signed in", { exact: true })).toBeVisible()
+    await tabTo(containers.getByRole("button", { name: "Remove Linux containers" }))
+    await riley.keyboard.press("Enter")
+    await expect(dialog).toContainText("No session works in it.", { timeout: 30_000 })
+    await expect(dialog.getByRole("checkbox", { name: "Also sign out of Claude there" })).toBeChecked()
+    await picture("set-up-remove")
+    await tabTo(dialog.getByRole("button", { name: "Remove", exact: true }))
+    await riley.keyboard.press("Enter")
+    await expect(choice("Linux containers")).toBeEnabled({ timeout: 10_000 })
+    await expect.poll(() => send("GET", "/claude-plans"), { timeout: 60_000 }).toEqual([])
+    expect(problems).toEqual([])
+  } finally {
+    await swarm.stop()
+    // Only the name. A test that failed early never made it.
+    if (execFileSync("docker", ["images", "-q", MISSING], { encoding: "utf8" })) execFileSync("docker", ["rmi", MISSING])
+  }
+})

@@ -47,6 +47,7 @@ import { MachinePage, Machines } from "./pages/machines"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
+import { SetUpMachines } from "./pages/setup"
 import { NewSession, SessionPage, Sessions } from "./pages/sessions"
 import { NotSetUp, SetUp, SignInPage, SignIns } from "./pages/sign-in"
 import { SharedTools } from "./pages/shared"
@@ -82,6 +83,7 @@ export function App() {
       {closed && <Closed backupMadeAt={backupMadeAt} />}
       <Routes>
         <Route path="/" element={<Machines administrator={user.administrator} />} />
+        <Route path="/set-up" element={<SetUpMachines />} />
         <Route path="/machines/:id" element={<MachinePage />} />
         <Route path="/sandboxes/:id" element={<SandboxPage />} />
         <Route path="/sandboxes/:id/files" element={<FilesPage />} />
@@ -187,7 +189,7 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
   })
   const isHere = (to: string) =>
     to === "/"
-      ? pathname === "/" || pathname.startsWith("/machines/") || pathname.startsWith("/sandboxes/")
+      ? pathname === "/" || pathname === "/set-up" || pathname.startsWith("/machines/") || pathname.startsWith("/sandboxes/")
       : pathname.startsWith(to) || (to === "/people" && pathname.startsWith("/groups/"))
 
   return (

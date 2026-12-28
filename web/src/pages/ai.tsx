@@ -259,8 +259,8 @@ export function BeforeSigningIn() {
   )
 }
 
-function Plan({ plan }: { plan: ClaudePlan }) {
-  const where = machinesOf(plan)
+/** Whether a plan can be used, and why not. */
+export function PlanState({ plan }: { plan: ClaudePlan }) {
   const waits = plan.canSignIn && !plan.login
   const [label, color] = plan.signingOut
     ? ["Signing out", "gray"]
@@ -268,37 +268,46 @@ function Plan({ plan }: { plan: ClaudePlan }) {
       ? ["Getting ready", "blue"]
       : waits
         ? ["Not signed in", "blue"]
-      : plan.problem
-        ? ["Can't be used", "yellow"]
-        : plan.limitedUntil
-          ? ["Limit reached", "yellow"]
-          : ["Signed in", "green"]
+        : plan.problem
+          ? ["Can't be used", "yellow"]
+          : plan.limitedUntil
+            ? ["Limit reached", "yellow"]
+            : ["Signed in", "green"]
+  return (
+    <>
+      <Badge variant="light" color={color}>
+        {label}
+      </Badge>
+      <Text size="sm" mt={4}>
+        {plan.signingOut ? (
+          "Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that."
+        ) : plan.preparing !== null ? (
+          plan.preparing < 100 ? (
+            `Claude Code is on its way to that computer, which takes a few minutes. ${plan.preparing}% has arrived.`
+          ) : (
+            "Claude Code has arrived and starts now."
+          )
+        ) : waits ? (
+          "Claude Code is there and waits for you to sign in."
+        ) : plan.problem ? (
+          plan.problem
+        ) : plan.limitedUntil ? (
+          <>
+            You can use it again <When at={plan.limitedUntil} />.
+          </>
+        ) : null}
+      </Text>
+    </>
+  )
+}
+
+function Plan({ plan }: { plan: ClaudePlan }) {
+  const where = machinesOf(plan)
   return (
     <Table.Tr>
       <Table.Td style={{ overflowWrap: "anywhere" }}>{where || "None that you can use"}</Table.Td>
       <Table.Td maw={320}>
-        <Badge variant="light" color={color}>
-          {label}
-        </Badge>
-        <Text size="sm" mt={4}>
-          {plan.signingOut ? (
-            "Your login is still on that computer. It is deleted as soon as the computer is online and has room to do that."
-          ) : plan.preparing !== null ? (
-            plan.preparing < 100 ? (
-              `Claude Code is on its way to that computer, which takes a few minutes. ${plan.preparing}% has arrived.`
-            ) : (
-              "Claude Code has arrived and starts now."
-            )
-          ) : waits ? (
-            "Claude Code is there and waits for you to sign in."
-          ) : plan.problem ? (
-            plan.problem
-          ) : plan.limitedUntil ? (
-            <>
-              You can use it again <When at={plan.limitedUntil} />.
-            </>
-          ) : null}
-        </Text>
+        <PlanState plan={plan} />
       </Table.Td>
       <Table.Td ta="right">
         {!plan.signingOut && (
