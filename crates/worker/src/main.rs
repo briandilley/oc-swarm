@@ -489,7 +489,8 @@ async fn offered(backends: &Backends) -> Vec<v1::Backend> {
             most: state.most,
         });
     }
-    all.sort_by(|a, b| a.label.cmp(&b.label));
+    // The one that keeps the least apart comes last.
+    all.sort_by_key(|one| (one.name == ACCOUNTS, one.label.clone()));
     all
 }
 

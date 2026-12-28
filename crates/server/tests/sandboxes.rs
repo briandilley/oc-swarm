@@ -1717,6 +1717,8 @@ async fn problems_are_explained() {
     assert_eq!(host_with["backends"][0], docker);
     // Also where it can't work, such as on a Mac, because it says why.
     assert_eq!(host_with["backends"][1]["name"], "qemu");
+    // The one that keeps the least apart comes last.
+    assert_eq!(host_with["backends"][2]["name"], "accounts");
     let windows = add_machine(&alex, &host, "Windows", "windows").await;
     for (machine, name) in [(&settings, "podman"), (&windows, "docker")] {
         let response = alex.patch(machine, backend(name)).await;
