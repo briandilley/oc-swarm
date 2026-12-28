@@ -25,6 +25,8 @@ mod personal;
 mod phones;
 #[path = "sessions/private.rs"]
 mod private;
+#[path = "sessions/programs.rs"]
+mod programs;
 #[path = "sessions/shared.rs"]
 mod shared;
 #[path = "sessions/shared_models.rs"]
