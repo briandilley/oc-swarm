@@ -2877,7 +2877,7 @@ test("an agent opens a page in the browser of the laptop, and only until Alex cl
     assert.match(last[0]!.text, /is away.*It works while OpenCode is open there/)
     assert.equal(last[1]!.text, "Then without it.")
   } finally {
-    await laptop.serves({})
+    await laptop.reset()
     site.closeAllConnections()
     site.close()
   }
@@ -2973,7 +2973,7 @@ test("an agent uses an MCP server at a web address, and Alex sees which one befo
     assert.ok(kept.includes(origin))
     for (const one of [key, "in-the-address", `${origin}/`]) assert.ok(!kept.includes(one), one)
   } finally {
-    await laptop.serves({})
+    await laptop.reset()
     there.stop()
     old.stop()
   }
@@ -3104,7 +3104,7 @@ test("Alex signs in to an MCP server to share it, in a browser or by pasting an 
     assert.deepEqual(login.mistakes, [])
   } finally {
     await rm(noBrowser, { force: true })
-    await laptop.serves({})
+    await laptop.reset()
     there.stop()
     login.stop()
   }
@@ -3227,7 +3227,7 @@ test("only what Alex chose is shared, and stopping it or closing the laptop ends
     const kept = `${JSON.stringify(await entriesOf(session))}${JSON.stringify(await alex("GET", "/shared-tools"))}`
     for (const one of [secret, log, "mcp.mjs"]) assert.ok(!kept.includes(one), one)
   } finally {
-    await laptop.serves({})
+    await laptop.reset()
     // OpenCode's own copies, one of which doesn't end by itself.
     for (const pid of (await readFile(log, "utf8")).split("\n").map((line) => parseInt(line)))
       if (pid && isRunning(pid)) process.kill(pid, "SIGKILL")

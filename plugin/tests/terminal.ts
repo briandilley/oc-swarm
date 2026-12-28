@@ -111,6 +111,14 @@ export class Computer {
     return writeFile(this.settings, JSON.stringify({ ...SETTINGS, plugins: [join(this.home, "plugin")], ...more }))
   }
 
+  /** Closes everything, and gives OpenCode its usual settings again. Not the other way round: OpenCode 2.6.7 takes a
+   * lock when any file next to its settings changes. If it ends just then, the lock stays, and OpenCode can't start for
+   * a minute. */
+  async reset() {
+    await this.closeAll()
+    await this.configure()
+  }
+
   /** Gives OpenCode MCP servers, for everything or only in a folder. */
   async serves(servers: object, folder?: string) {
     const mcp = { mcp: { servers } }
