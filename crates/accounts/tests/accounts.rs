@@ -348,6 +348,105 @@ fn deleting_never_leaves_the_folder() {
     assert_eq!(computer.root(shared), "kept\nkept\n1\nothers\n");
 }
 
+/// Somebody whose containers may use one of our numbers could open that sandbox's files.
+#[test]
+fn numbers_of_containers_are_left_out() {
+    let computer = Computer::new(&[]);
+    let ranges = |users: &str, groups: &str| {
+        computer.write("/etc/subuid", users);
+        computer.write("/etc/subgid", groups);
+    };
+    let make = |number| format!("1 make {}", sandbox(number));
+    let numbers = "cut -d' ' -f1 /var/lib/swarm-accounts/*-*[0-9] 2>/dev/null";
+
+    ranges("riley:65536:65536", "");
+    computer.refuses(&make(1), "Other people's containers may use every number");
+    ranges("", "riley:7000:lots");
+    computer.refuses(&make(1), "Can't understand line 1 of /etc/subgid");
+    computer.root("rm /etc/subuid; mkdir /etc/subuid; : > /etc/subgid");
+    computer.refuses(&make(1), "Can't read /etc/subuid");
+    assert_eq!(
+        computer.root(&format!("{numbers}; getent passwd | grep swarm")),
+        ""
+    );
+
+    computer.root("rmdir /etc/subuid");
+    ranges("riley:69990:20", "riley:70010:5");
+    assert_eq!(computer.ask(&make(1)), "1 ok\n");
+    assert_eq!(computer.root(numbers), "70015\n");
+
+    // Whoever gets a range later.
+    let list = |state: &str| format!("1 ok\n{} {state}\n", sandbox(1));
+    assert_eq!(computer.ask("1 list"), list("ready"));
+    ranges("", "riley:70015:1");
+    assert_eq!(computer.ask("1 list"), list("ready number-shared"));
+    ranges("nonsense", "");
+    assert_eq!(computer.ask("1 list"), list("ready number-unchecked"));
+    assert_eq!(computer.ask(&format!("1 delete {}", sandbox(1))), "1 ok\n");
+}
+
+/// Programs of the whole computer read these lists, also those that don't run as root.
+#[test]
+fn lists_of_accounts_keep_their_rights() {
+    let computer = Computer::new(&[]);
+    // As after an administrator made somebody an account, so that the copies are there too.
+    computer.root("useradd -m riley; useradd -m sam; groupadd friends; userdel sam");
+    let rights = "stat -c '%n %a %u %g' /etc/passwd /etc/passwd- /etc/group /etc/group- /etc/shadow \
+         /etc/shadow- /etc/gshadow /etc/gshadow- /etc/subuid /etc/subuid- /etc/subgid /etc/subgid-; \
+         ls /etc";
+    let before = computer.root(rights);
+    assert!(before.contains("/etc/passwd 644 0 0\n"), "{before}");
+    assert!(!before.contains("No such file"), "{before}");
+    let alex = sandbox(1);
+    for request in ["make", "delete"] {
+        assert_eq!(computer.ask(&format!("1 {request} {alex}")), "1 ok\n");
+        assert_eq!(computer.root(rights), before, "{request}");
+    }
+}
+
+/// A power cut may only find an account whose record is on disk, with every folder that leads there.
+#[test]
+fn the_record_is_on_disk_before_the_account() {
+    let computer = Computer::new(&[]);
+    let calls = "?mkdir,?mkdirat,fsync,?rename,?renameat,?renameat2,?clone,?clone3,?vfork,?fork";
+    // Making this one would save the names in /var/lib as well.
+    computer.root("mkdir -m 711 /var/lib/swarm-sandboxes");
+    computer.root(&format!(
+        "echo strace -y -o /calls -e trace={calls} /accounts > /program"
+    ));
+    let alex = sandbox(1);
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    let calls = computer.root("cat /calls");
+    let calls: Vec<_> = calls.lines().collect();
+    let first = |words: &[&str]| {
+        let has_all = |call: &&str| words.iter().all(|word| call.contains(word));
+        let found = calls.iter().position(has_all);
+        found.unwrap_or_else(|| panic!("no {words:?} in {calls:#?}"))
+    };
+    let order = [
+        first(&["mkdir", "/var/lib/swarm-accounts\""]),
+        first(&["fsync(", "</var/lib>"]),
+        first(&["rename", "/next\""]),
+        first(&["rename", &format!("/{alex}\"")]),
+    ];
+    assert!(order.is_sorted(), "{order:?} in {calls:#?}");
+    // Each new name is on disk before anything else begins.
+    for renamed in &order[2..] {
+        assert!(
+            calls[renamed + 1].contains("</var/lib/swarm-accounts>"),
+            "{calls:#?}"
+        );
+    }
+    let runs = |call: &&str| call.contains("fork") || call.contains("clone");
+    let last = calls.iter().rposition(runs).unwrap();
+    let after = calls[order[3]..].iter().position(runs).unwrap() + order[3];
+    // `groupadd`, `useradd`, `usermod` and the look at its number.
+    assert!(
+        calls[after..=last].iter().filter(|call| runs(call)).count() == 4,
+        "{calls:#?}"
+    );
+}
+
 /// Both kinds: another file system, and a part of one that is mounted at a second place.
 #[test]
 fn deleting_stops_at_what_is_mounted() {

@@ -12,6 +12,7 @@ use nix::errno::Errno;
 
 use crate::{
     folders,
+    ranges::Ranges,
     records::{Records, Stage},
     request::Id,
     settings::Settings,
@@ -62,14 +63,17 @@ pub fn make(settings: &Settings, records: &Records, id: &Id) -> Result<(), Strin
         ));
     }
     let parent = folders::open_parent(&settings.folder, true)?;
-    let mut record = records.add(id, &settings.folder, settings.most_accounts, |number| {
+    let ranges = Ranges::read()?;
+    let is_taken = |number: u32| {
         let (key, name) = (number.to_string(), name_of(number));
         Ok(folders::exists(&parent, &key)?
             || look_up("passwd", &key)?.is_some()
             || look_up("passwd", &name)?.is_some()
             || look_up("group", &key)?.is_some()
             || look_up("group", &name)?.is_some())
-    })?;
+    };
+    let most = settings.most_accounts;
+    let mut record = records.add(id, &settings.folder, most, &ranges, is_taken)?;
     let number = record.number;
     add_account(number, &home(number))?;
 

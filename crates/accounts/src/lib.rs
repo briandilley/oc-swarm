@@ -4,6 +4,7 @@
 
 mod accounts;
 mod folders;
+mod ranges;
 mod records;
 mod request;
 mod settings;
@@ -22,7 +23,8 @@ use nix::{
     unistd::geteuid,
 };
 
-use records::Records;
+use ranges::Ranges;
+use records::{Record, Records};
 use request::{Request, VERSION};
 use settings::Settings;
 
@@ -33,7 +35,9 @@ const RECORDS: &str = "/var/lib/swarm-accounts";
 /// Does what the worker asks for on standard input, which is its connection. systemd starts this
 /// program for each one.
 pub fn answer_worker() -> Result<(), String> {
-    umask(Mode::from_bits_truncate(0o077));
+    // What this program makes gets its own rights right away. This is for the tools that it runs,
+    // because the lists of accounts have to stay readable for everybody.
+    umask(Mode::from_bits_truncate(0o022));
     let connection = io::stdin().as_fd().try_clone_to_owned();
     let mut worker = UnixStream::from(connection.map_err(|error| error.to_string())?);
     let done = work(&worker);
@@ -61,8 +65,17 @@ fn work(worker: &UnixStream) -> Result<String, String> {
     let records = Records::open(Path::new(RECORDS))?;
     match request {
         Request::List => {
+            // Somebody may have got a range since. The list is needed to delete such a sandbox, so
+            // it always comes.
+            let ranges = Ranges::read();
+            let warning = |record: &Record| match &ranges {
+                Ok(ranges) if ranges.cover(record.number) => " number-shared",
+                Ok(_) => "",
+                Err(_) => " number-unchecked",
+            };
             let all = records.all()?.into_iter();
-            let lines = all.map(|(id, record)| format!("{id} {}\n", record.stage.name()));
+            let lines = all
+                .map(|(id, record)| format!("{id} {}{}\n", record.stage.name(), warning(&record)));
             Ok(lines.collect())
         }
         Request::Make(id) => accounts::make(&settings, &records, &id).map(|()| String::new()),

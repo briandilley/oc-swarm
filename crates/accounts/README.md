@@ -11,7 +11,7 @@ and ends.
 
 | Request | What happens |
 | --- | --- |
-| `list` | Says which sandboxes there are, and whether they are complete |
+| `list` | Says which sandboxes there are, whether they are complete, and whether somebody's containers may use their number by now |
 | `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
 | `delete` and an ID | Deletes these folders with everything in them, the account and its group |
 
@@ -26,6 +26,7 @@ and ends.
 | Runs no shell, and only the six tools at the top of `accounts.rs`, with an empty environment | `output` in `accounts.rs` |
 | Touches no account or folder without its own record of it | `delete` in `accounts.rs` |
 | Only gives out numbers from 70000 to 99999, never one twice, and none that something else has | `Records::add` in `records.rs`, and `make` in `accounts.rs` |
+| Leaves out numbers that somebody's containers may use, by `/etc/subuid` and `/etc/subgid`. Makes nothing if it can't read or understand these files | `Ranges` in `ranges.rs`, and `Records::add` in `records.rs` |
 | Makes no more accounts than the administrator allows | `Records::add` in `records.rs` |
 | Gives accounts no password, no shell to sign in, no other group, and no `cron` or `at` | `add_account` in `accounts.rs` |
 | Never removes an account that has our name but another number | `remove_account` in `accounts.rs` |
@@ -52,6 +53,17 @@ Each step is on disk before the next one begins, in `/var/lib/swarm-accounts`:
 
 So whatever is left has a record, and asking for `delete` again goes on with it. A test ends the
 program at each of its calls that change something.
+
+## Numbers for containers
+
+Rootless Docker and Podman give people ranges of numbers for their containers. Whoever has a range
+with a sandbox's number could open its files. New sandboxes get other numbers. If somebody gets such a
+range later, `list` says `number-shared` after that sandbox. If it can't read the ranges, it says
+`number-unchecked`.
+
+Some computers get these ranges from a directory service instead, with a line for `subid` in
+`/etc/nsswitch.conf`. **The program doesn't see those.** Don't give out numbers from 70000 to 99999
+there.
 
 ## Settings
 

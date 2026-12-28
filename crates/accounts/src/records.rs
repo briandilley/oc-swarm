@@ -1,10 +1,10 @@
 //! What this program made. It touches no account, process or folder without a record of it.
 
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
+    fs::{self, DirBuilder, File, OpenOptions},
     io::{self, ErrorKind, Write},
     ops::RangeInclusive,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
@@ -16,7 +16,7 @@ use nix::{
     unistd::geteuid,
 };
 
-use crate::{request::Id, settings::is_plain};
+use crate::{ranges::Ranges, request::Id, settings::is_plain};
 
 /// The numbers of our accounts. People get up to 60000, and containers with numbers of their own
 /// start at 100000.
@@ -80,11 +80,8 @@ pub struct Records(PathBuf);
 impl Records {
     pub fn open(folder: &Path) -> Result<Self, String> {
         let problem = |error: io::Error| format!("Can't open {}: {error}.", folder.display());
-        match fs::create_dir(folder) {
-            Ok(()) => {
-                let only_ours = Permissions::from_mode(0o700);
-                fs::set_permissions(folder, only_ours).map_err(problem)?;
-            }
+        match DirBuilder::new().mode(0o700).create(folder) {
+            Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(problem(error)),
         }
@@ -95,6 +92,13 @@ impl Records {
             return Err(format!(
                 "{folder} has to be a folder that only root can open."
             ));
+        }
+        // Until a number was used up, a power cut could still take the folder itself. Then an
+        // account would be there without a record.
+        if !folder.join(NEXT).exists() {
+            let parent = folder.parent().unwrap_or(folder);
+            let saved = File::open(parent).and_then(|parent| parent.sync_all());
+            saved.map_err(problem)?;
         }
         Ok(Self(folder.into()))
     }
@@ -143,13 +147,14 @@ impl Records {
             .map_err(|error| self.problem(&name, &error))
     }
 
-    /// Records a new sandbox with a number that nobody ever had. `is_taken` says whether something
-    /// else on this computer has one.
+    /// Records a new sandbox with a number that nobody ever had, and that nobody's containers may
+    /// use. `is_taken` says whether something else on this computer has one.
     pub fn add(
         &self,
         id: &Id,
         parent: &Path,
         most: usize,
+        ranges: &Ranges,
         is_taken: impl Fn(u32) -> Result<bool, String>,
     ) -> Result<Record, String> {
         let _lock = self.lock_file(NUMBERS_LOCK)?;
@@ -168,18 +173,26 @@ impl Records {
             None => *NUMBERS.start(),
         };
         let used = all.iter().map(|(_, record)| record.number + 1).max();
-        let mut number = next.max(used.unwrap_or(0));
+        let (mut number, mut any_covered) = (next.max(used.unwrap_or(0)), false);
         loop {
             if !NUMBERS.contains(&number) {
-                return Err("This host has used up all numbers for accounts.".into());
+                return Err(if any_covered {
+                    "Other people's containers may use every number that is left for accounts, \
+                     from 70000 to 99999. Change their ranges in /etc/subuid and /etc/subgid."
+                } else {
+                    "This host has used up all numbers for accounts."
+                }
+                .into());
             }
-            // Before anything has this number, so that it's never given out twice.
-            self.replace(NEXT, &format!("{}\n", number + 1))?;
-            if !is_taken(number)? {
+            if ranges.cover(number) {
+                any_covered = true;
+            } else if !is_taken(number)? {
                 break;
             }
             number += 1;
         }
+        // Before anything has this number, so that it's never given out twice.
+        self.replace(NEXT, &format!("{}\n", number + 1))?;
         let record = Record {
             number,
             stage: Stage::Making,
@@ -203,7 +216,8 @@ impl Records {
         let path = self.0.join(name);
         loop {
             let mut options = OpenOptions::new();
-            let file = options.create(true).truncate(false).write(true).open(&path);
+            let options = options.create(true).truncate(false).write(true).mode(0o600);
+            let file = options.open(&path);
             let file = file.map_err(|error| self.problem(name, &error))?;
             match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
                 // Whoever had it may have removed the file, and somebody else may have a new one.
@@ -232,7 +246,9 @@ impl Records {
     fn replace(&self, name: &str, text: &str) -> Result<(), String> {
         let new = self.0.join(format!("{name}.new"));
         let write = || {
-            let mut file = File::create(&new)?;
+            let mut options = OpenOptions::new();
+            let options = options.create(true).truncate(true).write(true).mode(0o600);
+            let mut file = options.open(&new)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
             fs::rename(&new, self.0.join(name))?;
@@ -274,7 +290,7 @@ impl Drop for Locked<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Mutex, thread};
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt, sync::Mutex, thread};
 
     use tempfile::TempDir;
 
@@ -290,8 +306,12 @@ mod tests {
         Id::parse(&format!("0b1c2d3e-4f50-4a6b-8c7d-9e8f{number:08}")).unwrap()
     }
 
+    fn none() -> Ranges {
+        Ranges(Vec::new())
+    }
+
     fn add(records: &Records, one: u32) -> Result<u32, String> {
-        let record = records.add(&id(one), Path::new("/a"), 5, |_| Ok(false));
+        let record = records.add(&id(one), Path::new("/a"), 5, &none(), |_| Ok(false));
         record.map(|record| record.number)
     }
 
@@ -304,7 +324,8 @@ mod tests {
         assert_eq!(add(&records, 3), Ok(70002));
 
         let is_taken = |number| Ok(number < 70005);
-        let record = records.add(&id(4), Path::new("/a"), 5, is_taken).unwrap();
+        let record = records.add(&id(4), Path::new("/a"), 5, &none(), is_taken);
+        let record = record.unwrap();
         assert_eq!(record.number, 70005);
         // Not even if the file with the next one is gone.
         fs::remove_file(records.0.join(NEXT)).unwrap();
@@ -319,6 +340,28 @@ mod tests {
         assert_eq!(add(&records, 6), Ok(70007));
         assert!(add(&records, 7).unwrap_err().contains("already has 5"));
         assert_eq!(records.get(&id(7)), Ok(None));
+    }
+
+    /// Such a range may go away again, so looking for a number doesn't use any up.
+    #[test]
+    fn numbers_for_containers_are_only_left_out() {
+        let (_folder, records) = records();
+        let add = |one, range: std::ops::Range<u64>| {
+            let ranges = Ranges(vec![range]);
+            let record = records.add(&id(one), Path::new("/a"), 5, &ranges, |_| Ok(false));
+            record.map(|record| record.number)
+        };
+        let problem = add(1, 65536..131_072).unwrap_err();
+        assert!(problem.contains("Other people's containers"), "{problem}");
+        assert_eq!(records.all(), Ok(Vec::new()));
+        assert_eq!(add(1, 60000..70000), Ok(70000));
+        assert_eq!(add(2, 70001..70010), Ok(70010));
+        assert!(
+            add(3, 70011..100_000)
+                .unwrap_err()
+                .contains("Other people's containers")
+        );
+        assert_eq!(add(3, 0..0), Ok(70011));
     }
 
     #[test]
