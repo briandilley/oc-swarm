@@ -2,7 +2,7 @@ import { Alert, Anchor, Button, Progress, Stack, Table, Text } from "@mantine/co
 import { Link } from "react-router"
 
 import { type HostPrograms, type ProgramOnHost, request, useApi, useChange } from "../api"
-import { confirm, Empty, List, Loaded, Page } from "../parts"
+import { confirm, Empty, Loaded, Page } from "../parts"
 
 /** The next one for all hosts that take it, once it can be of use anywhere. */
 function UpdateAll({ programs: { openCode, program, goesBackTo, mark, hosts } }: { programs: HostPrograms }) {
@@ -92,27 +92,49 @@ export function Programs() {
             {hosts.length === 0 ? (
               <Empty>No hosts yet.</Empty>
             ) : (
-              <List head={["Host", "Agents run", "Version of this server"]} minWidth={560}>
-                {hosts.map((host) => (
-                  <Table.Tr key={host.id}>
-                    <Table.Td>
-                      <Anchor component={Link} to={`/hosts/${host.id}`}>
-                        {host.name}
-                      </Anchor>
-                    </Table.Td>
-                    <Table.Td>{host.openCode ? `OpenCode ${host.openCode}` : "Unknown"}</Table.Td>
-                    <Table.Td>
-                      <Progressing host={host} own={openCode} />
-                    </Table.Td>
+              // Without scrolling sideways, because people have to see at once why something failed.
+              <Table verticalSpacing="sm" layout="fixed">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th w={{ base: "36%", sm: "20%" }}>Host</Table.Th>
+                    <Table.Th w={150} visibleFrom="sm">
+                      Agents run
+                    </Table.Th>
+                    <Table.Th>Version of this server</Table.Th>
                   </Table.Tr>
-                ))}
-              </List>
+                </Table.Thead>
+                <Table.Tbody>
+                  {hosts.map((host) => (
+                    <OnHost key={host.id} host={host} own={openCode} />
+                  ))}
+                </Table.Tbody>
+              </Table>
             )}
             <GoBack programs={{ openCode, hosts, ...rest }} />
           </Stack>
         )}
       </Loaded>
     </Page>
+  )
+}
+
+function OnHost({ host, own }: { host: ProgramOnHost; own: string | null }) {
+  const version = host.openCode ? `OpenCode ${host.openCode}` : "Unknown"
+  return (
+    <Table.Tr>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>
+        <Anchor component={Link} to={`/hosts/${host.id}`}>
+          {host.name}
+        </Anchor>
+        <Text size="xs" c="dimmed" hiddenFrom="sm">
+          {version}
+        </Text>
+      </Table.Td>
+      <Table.Td visibleFrom="sm">{version}</Table.Td>
+      <Table.Td>
+        <Progressing host={host} own={own} />
+      </Table.Td>
+    </Table.Tr>
   )
 }
 

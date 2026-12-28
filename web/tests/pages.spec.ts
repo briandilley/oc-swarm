@@ -234,6 +234,9 @@ test("Alex sees which OpenCode each host runs", async () => {
   await expect(alex.getByRole("button", { name: "Go back to OpenCode 2.6.4" })).toBeVisible()
   await alex.waitForTimeout(300)
   expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await expect(alex.getByRole("row", { name: /^cellar OpenCode 2\.6\.4 It didn't work/ })).toBeVisible()
+  const why = await alex.getByText("The check failed at this step: answer a prompt.").boundingBox()
+  expect(why && why.x + why.width).toBeLessThanOrEqual(375)
   await alex.screenshot({ path: "test-results/opencode-on-hosts-phone.png", fullPage: true })
   if (size) await alex.setViewportSize(size)
 
