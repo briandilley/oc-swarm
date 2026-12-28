@@ -92,6 +92,7 @@ test.beforeAll(async ({ browser }) => {
   await send("PUT", `/hosts/${host}/machines/${machine}/access/person-${person}`)
   await send("PATCH", `/hosts/${host}/machines/${machine}`, {
     sandboxes: await swarm.sandboxes("alpine:3.20"),
+    shares: swarm.shares,
     network: { network: "proxy" },
   })
 })
