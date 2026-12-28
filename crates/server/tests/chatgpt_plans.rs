@@ -934,8 +934,9 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
     let forget = format!(
         "INSERT INTO unconfirmed_sign_outs (id, owner_id, name)
              SELECT id, owner_id, name FROM ai_connections WHERE id = '{told}';
-         DELETE FROM ai_connections WHERE id IN ('{lost}', '{told}');
-         UPDATE agents SET logins_unchecked = true"
+         UPDATE agents SET logins_unchecked = true
+             WHERE id = (SELECT agent_id FROM ai_connections WHERE id = '{told}');
+         DELETE FROM ai_connections WHERE id IN ('{lost}', '{told}')"
     );
     place.home.database.run(&forget).await;
     place.home.start_server_again().await;
@@ -949,7 +950,14 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
         shown,
         [[&*told, "Told"], [&*lost, "From before the restore"]]
     );
-    // The daemon only forgets them after that is saved.
+    place.names(riley, &["Kept", "Left"]).await;
+    // Riley can still work with the daemon, which also keeps it running here.
+    place.prompt(riley, &session, "wait, after all that").await;
+    place
+        .openai
+        .wait_for("waiting", json!(["riley-kept"]))
+        .await;
+    // It only forgets the logins after the reminders are saved.
     let gone = async {
         loop {
             let files = place
@@ -964,5 +972,4 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
     };
     let gone = timeout(Duration::from_secs(PATIENCE), gone).await;
     assert!(gone.is_ok(), "the daemon still has them");
-    place.names(riley, &["Kept", "Left"]).await;
 }
