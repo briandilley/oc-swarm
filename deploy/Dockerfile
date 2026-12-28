@@ -5,6 +5,8 @@ RUN npm ci --no-audit --no-fund
 COPY web ./
 # The parts that both use.
 COPY plugin/src ../plugin/src
+# One of the tests uses it, and building checks those too.
+COPY plugin/tests/model-server.ts ../plugin/tests/model-server.ts
 RUN npm run build
 
 FROM rust:1.95-alpine AS build
