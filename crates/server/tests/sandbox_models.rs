@@ -31,9 +31,25 @@ impl Place {
     async fn new() -> Self {
         let models = ModelServer::start(Kind::Vllm, true).await;
         let home = Home::on(set_up_with(&[(SETTING, &models.at)]).await, &[]).await;
+        Self::with(home, models, Value::Null).await
+    }
+
+    /// Only the sandbox's own host reaches the model server, and the swarm's server doesn't.
+    async fn through_host() -> Self {
+        let models = ModelServer::start(Kind::Vllm, true).await;
+        let home = Home::new().await;
+        let list = format!("{}/model-addresses", home.host);
+        let address = json!({ "address": models.at });
+        done(home.alex.post(&list, address).await).await;
+        let host = id(&home.host).into();
+        Self::with(home, models, host).await
+    }
+
+    async fn with(home: Home, models: ModelServer, host: Value) -> Self {
         home.use_image("node:24-alpine").await;
         let new = json!({
             "name": "Tower", "address": models.url(), "key": KEY, "mostRequests": 2,
+            "hostId": host,
         });
         let tower = add(&home.alex, "/model-servers", new).await;
         let mut new = settings("chat-completions");
@@ -203,6 +219,57 @@ async fn programs_use_the_models_of_their_owner() {
     let large = sends(large, 4_000_000);
     let said = hears(&home.riley, &sandbox, &large).await;
     assert!(said.contains("There are only shared models"), "{said}");
+}
+
+#[tokio::test]
+async fn programs_use_a_model_that_only_their_host_reaches() {
+    let place = Place::through_host().await;
+    let home = &place.home;
+    let sandbox = home.create("one").await;
+    home.wait_until(&sandbox, "running").await;
+    let ask = asks(
+        "POST /v1/chat/completions HTTP/1.0",
+        "",
+        &request("messages", "answer"),
+    );
+    let said = hears(&home.riley, &sandbox, &ask).await;
+    assert!(said.starts_with("HTTP/1.0 200 "), "{said}");
+    assert!(said.ends_with(ANSWER), "{said}");
+    assert_eq!(place.models.sent().len(), 1);
+
+    // The way through the server is the only one, although both are on the same computer.
+    let straight = format!(
+        "wget -Y off -T 3 -qO- {}/v1/models || echo no",
+        place.models.url()
+    );
+    let said = hears(&home.riley, &sandbox, &straight).await;
+    assert_eq!(said.trim(), "no");
+    assert!(
+        place
+            .models
+            .asked()
+            .iter()
+            .all(|one| one.starts_with("POST"))
+    );
+
+    // Nobody can use it once the address is off the host's list, in the middle of an answer too.
+    let endless = asks(
+        "POST /v1/chat/completions HTTP/1.1",
+        "",
+        &request("messages", "go on"),
+    );
+    let command = Running::start(&home.riley, &sandbox, &endless).await;
+    place.running(1).await;
+    let list = format!("{}/model-addresses", home.host);
+    let one = home.alex.json(&list).await[0]["id"].clone();
+    let one = format!("{list}/{}", one.as_str().unwrap());
+    done(home.alex.delete(&one).await).await;
+    let (said, _, _) = command.ended().await;
+    assert!(
+        said.contains("can't use this shared model any more"),
+        "{said}"
+    );
+    place.running(0).await;
 }
 
 #[tokio::test]
