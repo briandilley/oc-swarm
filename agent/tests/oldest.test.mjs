@@ -54,7 +54,9 @@ test("the daemon does all its work with the oldest worker", async () => {
   writeFileSync(join(folder, "dot.png"), PICTURE)
   const uses = async (tool, input) => {
     const entries = await riley.turn(session, `tool: ${tool} ${JSON.stringify(input)}`)
-    return entries.filter(({ type }) => type === "result").map(({ text }) => text).join("\n")
+    const results = entries.filter(({ type }) => type === "result")
+    assert.ok(results.length && results.every(({ failed }) => !failed), JSON.stringify(results))
+    return results.map(({ text }) => text).join("\n")
   }
 
   await riley.turn(session, "See this", [{ name: "dot.png", path: "dot.png", bytes: PICTURE.length }])
