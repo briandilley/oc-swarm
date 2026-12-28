@@ -564,8 +564,10 @@ async fn a_restore_forgets_what_was_allowed_and_calls_no_device() {
     done(again.answer(&session, &question, "once").await).await;
     let call = again.call().await;
     done(again.give(&call, text("Opened")).await).await;
-    let entries = turn(&place, &session, before).await;
-    assert_eq!(of(&entries, "text").last().unwrap()["text"], "Done");
+    // The end of what the restore stopped can come after `before`.
+    let is_said = |entries: &[Value]| !of(entries, "text").is_empty();
+    let entries = until(&place, &session, before, is_said).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Done", "{entries:?}");
     let unknown = "shared_calls WHERE outcome = 'unknown'";
     assert_eq!(place.home.database.count(unknown).await, "1");
 }
