@@ -326,6 +326,7 @@ async fn an_agent_hears_that_its_owner_ended_commands() {
     assert_eq!(shown["stoppedBecause"], Value::Null);
     let note = shown["stoppedNote"].as_str().unwrap();
     assert!(note.starts_with("You stopped this agent."), "{note}");
+    assert_eq!(shown["stoppedBySwarm"], false);
     // Another daemon doesn't put it down to its own start.
     place.puts_daemon_to_sleep().await;
     let (count, _) = place.read(&session, after, CANCELLED).await;
@@ -532,6 +533,8 @@ async fn a_session_names_the_commands_that_ended_with_its_daemon() {
                     goes on by itself. Commands in the background were ended: sleep 4246 and 1 \
                     more. Send a prompt to continue.";
     assert_eq!(stopped_because(&place, &session).await, expected);
+    let by_swarm = async || place.home.riley.json(&session).await["stoppedBySwarm"].clone();
+    assert_eq!(by_swarm().await, true);
     place.wait_for_commands(0).await;
     let after = latest_entry(&place).await;
     let (_, after) = place.read(&session, after, RESTARTED).await;
@@ -550,6 +553,7 @@ async fn a_session_names_the_commands_that_ended_with_its_daemon() {
     let expected = "The agent stopped because you stopped its sandbox. A command in the \
                     background was ended: sleep 4246. Your next prompt starts it again.";
     assert_eq!(stopped_because(&place, &session).await, expected);
+    assert_eq!(by_swarm().await, false);
     place.wait_for_commands(0).await;
 }
 
@@ -591,7 +595,10 @@ async fn a_long_outage_only_names_commands_that_it_ended() {
     if container.is_none() {
         return;
     }
+    // Until the host said that, nobody may take the outage for certain.
     let is_over = |shown: &Value| {
+        let is_certain = shown["offline"] == false && shown["behind"] == false;
+        assert!(!(is_certain && shown["stoppedBySwarm"] == true), "{shown}");
         let why = shown["stoppedBecause"].as_str().unwrap_or_default();
         shown["state"] == "idle" && shown["behind"] == false && !why.contains("in the background")
     };

@@ -2,6 +2,7 @@
 // OpenCode, as OpenCode Mobile uses it.
 
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
@@ -1250,7 +1251,8 @@ test("what the plugin keeps of a session goes with it, also if someone deletes i
   const kept = (id: string) => {
     const database = new DatabaseSync(join(laptop.home, ".local/share/opencode/opencode.db"), { readOnly: true })
     try {
-      return database.prepare("SELECT value FROM kv WHERE key LIKE ?").all(`%native-sent/${id}`).length
+      const all = database.prepare("SELECT value FROM kv WHERE key LIKE ? OR key LIKE ?")
+      return all.all(`%native-sent/${id}`, `%native-told/${id}`).length
     } finally {
       database.close()
     }
@@ -1259,11 +1261,11 @@ test("what the plugin keeps of a session goes with it, also if someone deletes i
   for (const session of [one, other]) {
     await session.send("One")
     await session.ends("Agent: One")
-    assert.equal(kept(session.id), 1)
+    assert.equal(kept(session.id), 2)
   }
   await api("DELETE", one.at)
   await until("gone", async () => kept(one.id) === 0)
-  assert.equal(kept(other.id), 1)
+  assert.equal(kept(other.id), 2)
   laptop.run("service", "stop")
   laptop.run("service", "start")
   await api("DELETE", other.at)
@@ -1384,6 +1386,150 @@ test("what follows a command in the background appears by itself, and /swarm-sto
   await session.ends("Agent: You stopped the agent. It had no command running in the background.")
   await session.send("Going on")
   await session.ends("Agent: Going on")
+})
+
+/** Has an agent wait for a command, as if OpenCode had moved that to the background. */
+async function waitsFor(command: string) {
+  const session = await onMachine()
+  await session.send(`& ${command}\nBuilding`)
+  await allow(session)
+  await session.ends(/Building$/)
+  const remote = await session.remote()
+  const now = () => alex("GET", `/sessions/${remote}`)
+  await until("the command", async () => (await now()).background)
+  // Its daemon only says otherwise once something changes there.
+  swarm.database(`UPDATE session_commands SET on_purpose = false WHERE session_id = '${remote}'`)
+  await until("waits", async () => (await now()).background === `Waits for a command to end: ${command}`)
+  return { session, remote, now }
+}
+
+/** Ends the daemon of an agent, and everything that runs there with it. */
+function killDaemon(remote: string) {
+  const host = swarm.database(`SELECT host_id FROM agents a JOIN sessions s ON s.agent_id = a.id WHERE s.id = '${remote}'`).trim()
+  const daemons = ["ps", "-q", "--filter", `label=swarm.host=${host}`, "--filter", "ancestor=node:24-alpine"]
+  const ids = execFileSync("docker", daemons, { encoding: "utf8" }).trim().split(/\s+/)
+  execFileSync("docker", ["kill", ...ids])
+}
+
+const problemsIn = async ({ story }: ReturnType<typeof native>) => (await story()).filter((line) => line.startsWith("Problem: "))
+/** Longer than the plugin takes to look at everything again. */
+const LOOKED = 12_000
+const INTERRUPTED = "The agent was interrupted and had to be started again. Nothing it was doing goes on by itself."
+
+test("a session says once why a command ended that its agent waited for", async () => {
+  const { session, remote } = await waitsFor("sleep 98763")
+  const windows = [await laptop.opencode("project", "--session", session.id), await laptop.opencode("project", "--session", session.id)]
+  for (const window of windows) await window.shows("Waits for a command to end: sleep 98763")
+  const before = [ai.asked.length, promptsIn(remote)]
+  const started = await session.story()
+  killDaemon(remote)
+  const why = `${INTERRUPTED} A command in the background was ended: sleep 98763. Send a prompt to continue.`
+  const all = await session.ends(`Problem: ${why}`)
+  // OpenCode shows nothing of an answer without text, only why it ended.
+  assert.deepEqual(all, [...started, "Agent: ", `Problem: ${why}`])
+
+  // The line above the prompt doesn't repeat it.
+  for (const window of windows) await window.shows(/was ended: sleep 98763/)
+  await windows[0]!.capture("native-command-ended")
+  await sleep(LOOKED)
+  for (const window of windows) {
+    assert.equal(window.text().split("was ended").length - 1, 1, window.text())
+    await window.close()
+  }
+  // Nothing new happened there, but it is at the top of the list again.
+  swarm.database(`UPDATE sessions SET active_at = now() WHERE id = '${remote}'`)
+  await sleep(LOOKED)
+  laptop.run("service", "stop")
+  laptop.run("service", "start")
+  await api("GET", `/agent${inFolder()}`)
+  await sleep(LOOKED)
+  assert.deepEqual(await session.story(), all)
+  assert.deepEqual([ai.asked.length, promptsIn(remote)], before)
+  assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
+  await session.send("Two")
+  assert.deepEqual(await session.ends("Agent: Two"), [...all, "Alex: Two", "Agent: Two"])
+})
+
+test("why a command ended also comes if OpenCode was closed, but nothing old does", async () => {
+  const [missed, old] = [await waitsFor("sleep 98762"), await waitsFor("sleep 98761")]
+  const before = await old.session.story()
+  const changed = async () => (await api("GET", old.session.at)).body.data.time.updated
+  const at = await changed()
+  laptop.run("service", "stop")
+  // The plugin before this one kept nothing about it.
+  const database = new DatabaseSync(join(laptop.home, ".local/share/opencode/opencode.db"))
+  assert.equal(database.prepare("DELETE FROM kv WHERE key LIKE ?").run(`%native-told/${old.session.id}`).changes, 1)
+  database.close()
+  swarm.database("UPDATE session_commands SET since = since - interval '1 day'")
+  const ended = async ({ now }: typeof old) => (await now()).stoppedBecause && !(await now()).stopping
+  await until("a day is over", async () => (await ended(missed)) && (await ended(old)))
+  laptop.run("service", "start")
+  await api("GET", `/agent${inFolder()}`)
+  await missed.session.ends("Problem: A command ran for a day without an end, so it was ended: sleep 98762. Send a prompt to continue.")
+  await sleep(LOOKED)
+  assert.equal((await problemsIn(missed.session)).length, 1)
+  assert.deepEqual(await old.session.story(), before)
+  assert.equal(await changed(), at)
+
+  // What comes from now on is new there too.
+  await old.session.send("Two")
+  await old.session.ends("Agent: Two")
+  swarm.database(`UPDATE sessions SET stopped_because = 'memory', ended_commands = '{npm test}', ended_by = 'memory' WHERE id = '${old.remote}'`)
+  await old.session.ends(/^Problem: .* ran out of memory together\. A command in the background was ended: npm test\./)
+})
+
+test("the open answer says why its agent stopped, and nothing repeats that or what Alex did", async () => {
+  const session = await onMachine()
+  await session.send("Half ... rest")
+  await half()
+  const remote = await session.remote()
+  killDaemon(remote)
+  await session.ends(`Problem: ${INTERRUPTED} Send a prompt to continue.`)
+  const notes = async () =>
+    ((await api("GET", `${session.at}/message`)).body.data as { type: string; description?: string }[])
+      .filter(({ type }) => type === "synthetic")
+      .map(({ description }) => description)
+  await sleep(LOOKED)
+  assert.equal((await problemsIn(session)).length, 1, (await session.story()).join("\n"))
+  assert.deepEqual(await notes(), [])
+
+  // After Esc, an outage is no news.
+  swarm.finishReply = nothing
+  await session.send("Other half ... rest")
+  await half()
+  await api("POST", `${session.at}/interrupt`)
+  await until("stopped", async () => (await alex("GET", `/sessions/${remote}`)).stoppedNote)
+  swarm.database(`UPDATE sessions SET stopped_because = 'outage' WHERE id = '${remote}'`)
+  await sleep(LOOKED)
+  assert.equal((await problemsIn(session)).length, 1, (await session.story()).join("\n"))
+
+  // Nor is a command that ended with /swarm-stop.
+  const other = await waitsFor("sleep 98760")
+  await api("POST", `${other.session.at}/command`, { name: "swarm-stop", text: "" })
+  const lines = await other.session.ends(/^Agent: You stopped the agent\. This ran in the background and ended too: sleep 98760\./)
+  await sleep(LOOKED)
+  assert.deepEqual(await other.session.story(), lines)
+})
+
+test("a prompt gets its answer once, also if its agent stopped at the same moment", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  // The plugin just found that it stopped, and Alex writes before it says so.
+  const looks = cable.hold(`GET /api/device/sessions/${remote}/entries`)
+  swarm.database(`UPDATE sessions SET stopped_because = 'restart' WHERE id = '${remote}'`)
+  const letGo = await looks
+  await session.send("Two ... three")
+  const finish = await half()
+  letGo()
+  await sleep(1_500)
+  finish()
+  const lines = ["Alex: One", "Agent: One", "Alex: Two ... three", "Agent: Two three"]
+  await until("the answer", async () => (await session.story()).length >= lines.length)
+  await sleep(LOOKED)
+  assert.deepEqual((await session.story()).map((line) => line.replace(/\s+/g, " ")), lines)
+  assert.deepEqual(readBy(remote), ["One", "Two ... three"])
 })
 
 test("/swarm-stop in a local session says that there is nothing to stop, and leaves the local agent alone", async () => {

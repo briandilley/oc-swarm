@@ -134,6 +134,9 @@ export type Session = {
   stoppedBecause: string | null
   /** Who stopped it, in words for the person, if someone did. Nothing went wrong then. Older servers don't say. */
   stoppedNote?: string | null
+  /** Whether something ended what the agent did or waited for, and the person may not know that. Otherwise,
+   * `stoppedBecause` can be about one that was done, and just can't go on right now. Older servers don't say. */
+  stoppedBySwarm?: boolean
   /** Whether the person can choose another AI connection to go on. Older servers don't say. */
   needsConnection?: boolean
   /** Whether that is because of a shared model that the person lost. Another one may do. */

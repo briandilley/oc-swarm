@@ -57,6 +57,9 @@ pub struct Session {
     stopped_because: Option<String>,
     /// The same if its owner or their local agent did, which isn't a problem.
     stopped_note: Option<&'static str>,
+    /// Whether something ended what the agent did or waited for, and its owner may not know that.
+    /// Otherwise `stopped_because` can be about one that was done, and just can't go on right now.
+    stopped_by_swarm: bool,
     /// Whether its owner can choose another AI connection to go on.
     needs_connection: bool,
     /// Whether that is because of a shared model that they lost. Another one may do.
@@ -155,6 +158,8 @@ pub struct Row {
     ended_commands: Option<Vec<String>>,
     ended_by: Option<Because>,
     stopped_by: Option<StoppedBy>,
+    /// Since its host connected, its agent daemon hasn't said yet all that happened before.
+    behind: bool,
     waits_since: Option<OffsetDateTime>,
     waits_for: Option<Waits>,
     /// After a restore, nobody knows yet whether the agent has read its prompt.
@@ -485,6 +490,10 @@ impl Row {
 
     /// Whether the agent may have done something that nobody told the server yet.
     fn is_behind(&self, online: bool, agents: &Agents) -> bool {
+        // After an outage, it may still say that a command ended by itself, and nothing stopped it.
+        if online && self.behind && self.stopped_because.is_some() {
+            return true;
+        }
         if online && (self.agent_id).is_some_and(|agent| agents.is_synced(agent, self.id)) {
             return false;
         }
@@ -602,6 +611,13 @@ impl Row {
             }
             _ => None,
         };
+        // They stopped its sandbox themselves.
+        let by_owner = matches!(row.stopped_because, Some(Because::Owner));
+        let stopped_by_swarm = matches!(state, State::Idle)
+            && stopped_because.is_some()
+            && row.stopped_because.is_some()
+            && row.stopped_by.is_none()
+            && !by_owner;
         let next_model = row.next_model.zip(row.next_model_name);
         let next = row.next_connection_id.zip(next_model);
         // Once the one from before is gone, only what comes next is left to show.
@@ -649,6 +665,7 @@ impl Row {
                 .map(|(since, r#for)| Waiting { since, r#for }),
             stopped_because,
             stopped_note,
+            stopped_by_swarm,
             needs_connection: ended_because.is_none() && needs_connection,
             model_gone: ended_because.is_none() && row.model_gone,
             ended_because,

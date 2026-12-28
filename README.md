@@ -869,7 +869,8 @@ apps.
 An agent can leave a command running in the background, such as a long build or a development server. The line above the
 prompt names it, and once it ends, what the agent does next appears by itself. Esc only stops an agent at work. It then
 also ends what runs in the background, but doesn't say so. `/swarm-stop` works in both cases and says what ended, also in
-OpenCode on your phone.
+OpenCode on your phone. If something else ends a command that the agent waits for, such as a restart of the machine, the
+session says why.
 
 Remote agents can't see your other local files, and nothing in such a session runs on your computer. So `!` commands and your
 own commands are refused there, and OpenCode says so. An `@` is refused too, because it names something on your
@@ -1017,7 +1018,8 @@ OpenCode and the swarm together, in `~/.config/opencode/cli.json`:
 OpenCode again, because it can do more than before.
 
 Update the plugin along with the server: get the new version of this repository, then restart
-OpenCode. Small differences do no harm. If the two are too different to work together,
+OpenCode. Small differences do no harm. For example, with an older server the plugin doesn't
+say in the session why a command ended. If the two are too different to work together,
 OpenCode says which one to update.
 
 You can also end it in the server's web pages, under **Where you're signed in**. The

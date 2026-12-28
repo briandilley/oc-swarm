@@ -50,6 +50,9 @@ While the server is away, a command may end by itself and its agent go on before
 daemon that connects sends the list only after all that happened before. If the agent began another turn
 there, the session names no command, because that would be wrong more often than right.
 
+In a normal session of OpenCode, no answer is open while the agent waits for a command. So the plugin [adds the
+reason](0042-remote-sessions-are-normal-sessions-in-opencode.md) there by itself.
+
 ## Agents hear how each command ended
 
 An agent that believes that a command still runs waits for it, or doesn't start it again. OpenCode

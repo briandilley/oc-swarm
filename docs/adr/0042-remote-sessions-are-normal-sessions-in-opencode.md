@@ -79,7 +79,16 @@ begin one:
   a command in the background, which the notice names. OpenCode then asks our own model for an answer. Nothing goes to the remote agent or to an
   AI service, and no agent of this computer runs.
 
-Both have an ID that comes from what they stand for, so each is there once, also after a restart of OpenCode.
+- **An agent that stopped although no answer was open** gets a notice too, "The agent stopped". The answer to that ends
+  with the reason, like one that was open. An agent that only waits for a command is the usual case. After an outage, this
+  waits until the machine has said what happened meanwhile, because the command may have ended by itself.
+
+All of them have an ID that comes from what they stand for, so each is there once, also after a restart of OpenCode.
+
+For each session, the plugin keeps after which entry it gave a reason. So it says each one once, whether an open answer
+or a notice did. What it finds in a session that it never kept this for may be days old, so it only notes that. It says
+nothing after Alex's own stop. Being without an AI connection or at the limit of a plan isn't a stop either. The server
+says which it is, because that would otherwise appear in sessions that were done long ago.
 
 After a restart, OpenCode asks again for each answer that it didn't finish. The plugin then sends the prompt again with
 the ID that comes from the session and the message, and the server takes each ID once. OpenCode also tells its AI to
