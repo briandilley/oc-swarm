@@ -11,12 +11,15 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use nix::{
+    ifaddrs::{InterfaceAddress, getifaddrs},
+    sys::socket::SockaddrStorage,
+};
 use swarm_protocol::{
     address::is_public,
     streams::{Stream, pass_answer},
     v1::{Refused, Sandboxes},
 };
-use sysinfo::Networks;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
     net::{TcpStream, lookup_host},
@@ -497,14 +500,49 @@ impl Request {
 /// Whether an address is on one of this computer's own networks, even if it is a
 /// public one. With IPv6, every device at home usually has a public address.
 fn is_nearby(address: IpAddr) -> bool {
-    let Ok(networks) = Networks::new_with_refreshed_list() else {
+    let Ok(networks) = own_networks() else {
         // Can't tell, so assume the worst.
         return true;
     };
-    networks
-        .values()
-        .flat_map(|network| network.ip_networks())
-        .any(|network| is_same_network(address, network.addr, network.prefix))
+    let mut networks = networks.iter();
+    networks.any(|own| is_same_network(address, own.address, own.prefix))
+}
+
+/// One of this computer's own addresses, and how much of it the network around it shares.
+#[derive(Debug, PartialEq)]
+pub struct OwnNetwork {
+    pub interface: String,
+    pub address: IpAddr,
+    /// Zero if that is unknown, so that only the address itself counts.
+    pub prefix: u8,
+}
+
+/// Read anew for each connection, because a network can appear at any time. Only the addresses,
+/// because Linux takes long to say everything about many networks.
+pub fn own_networks() -> io::Result<Vec<OwnNetwork>> {
+    Ok(getifaddrs()?.filter_map(own_network).collect())
+}
+
+/// Also for an interface that is down. The other end of a direct connection isn't an own address.
+fn own_network(found: InterfaceAddress) -> Option<OwnNetwork> {
+    let ip = |address: SockaddrStorage| -> Option<IpAddr> {
+        let older = address.as_sockaddr_in().map(|address| address.ip().into());
+        older.or_else(|| Some(address.as_sockaddr_in6()?.ip().into()))
+    };
+    let name = found.interface_name;
+    Some(OwnNetwork {
+        // More addresses of `eth0` can be called `eth0:1`.
+        interface: name
+            .rsplit_once(':')
+            .map_or(&*name, |(name, _)| name)
+            .into(),
+        address: ip(found.address?)?,
+        prefix: match found.netmask.and_then(ip) {
+            Some(IpAddr::V4(mask)) => mask.to_bits().leading_ones() as u8,
+            Some(IpAddr::V6(mask)) => mask.to_bits().leading_ones() as u8,
+            None => 0,
+        },
+    })
 }
 
 /// Homes get up to 2^80 IPv6 addresses, and often use only part of them on each
@@ -535,6 +573,8 @@ pub fn is_same_network(address: IpAddr, own: IpAddr, prefix: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use nix::net::if_::InterfaceFlags;
+
     use super::*;
 
     fn policy(destinations: &[&str]) -> Policy {
@@ -631,6 +671,54 @@ mod tests {
             String::from_utf8(first).unwrap(),
             "POST /a?b=c HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\
              Content-Length: 4\r\n\r\nbody"
+        );
+    }
+
+    #[test]
+    fn every_own_address_counts() {
+        let own = |name: &str, address: Option<&str>, mask: Option<&str>| {
+            let storage = |address: &str| address.parse::<SocketAddr>().unwrap().into();
+            let found = own_network(InterfaceAddress {
+                interface_name: name.into(),
+                // Neither that it is up nor anything else.
+                flags: InterfaceFlags::empty(),
+                address: address.map(storage),
+                netmask: mask.map(storage),
+                broadcast: None,
+                // Of a direct connection.
+                destination: Some(storage("10.9.9.9:0")),
+            })?;
+            Some((found.interface, found.address.to_string(), found.prefix))
+        };
+        let is = |name: &str, address: &str, prefix| Some((name.into(), address.into(), prefix));
+        let (home, all) = (Some("255.255.255.0:0"), Some("255.255.255.255:0"));
+        assert_eq!(
+            own("eth0", Some("192.168.1.5:0"), home),
+            is("eth0", "192.168.1.5", 24)
+        );
+        assert_eq!(
+            own("br0:1", Some("10.1.0.1:0"), home),
+            is("br0", "10.1.0.1", 24)
+        );
+        assert_eq!(
+            own("wg0", Some("10.9.9.1:0"), all),
+            is("wg0", "10.9.9.1", 32)
+        );
+        let half = Some("[ffff:ffff:ffff:ffff::]:0");
+        assert_eq!(
+            own("eth0", Some("[fe80::1%3]:0"), half),
+            is("eth0", "fe80::1", 64)
+        );
+        assert_eq!(own("eth0", None, home), None);
+        assert_eq!(
+            own("eth0", Some("10.1.0.1:0"), None),
+            is("eth0", "10.1.0.1", 0)
+        );
+        // Nobody should have such a mask. The larger network keeps more out of reach.
+        let odd = Some("255.0.255.0:0");
+        assert_eq!(
+            own("eth0", Some("10.1.0.1:0"), odd),
+            is("eth0", "10.1.0.1", 8)
         );
     }
 

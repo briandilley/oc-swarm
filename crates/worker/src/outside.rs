@@ -3,7 +3,6 @@
 //! they may lead, whatever the virtual machine says, and makes the real connections.
 
 use std::{
-    ffi::OsStr,
     fs,
     future::pending,
     io,
@@ -20,7 +19,6 @@ use swarm_protocol::{
     streams::{self, Stream},
     v1::{Dial, Dialed},
 };
-use sysinfo::Networks;
 use tokio::{
     io::{AsyncWriteExt, split},
     net::{TcpStream, UdpSocket},
@@ -29,7 +27,10 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-use crate::{docker::any_is_dockers, network::is_same_network};
+use crate::{
+    docker::any_is_dockers,
+    network::{is_same_network, own_networks},
+};
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Like Linux itself, which waits about this long for an answer.
@@ -338,20 +339,18 @@ fn may_reach(address: Ipv4Addr) -> bool {
 /// its networks apart from each other, but not from the host. That is where this connects from,
 /// and it would also reach ports that nobody published.
 pub async fn is_a_container(address: IpAddr) -> bool {
-    let Ok(networks) = Networks::new_with_refreshed_list() else {
+    let Ok(networks) = own_networks() else {
         // Can't tell, so assume the worst.
         return true;
     };
     let mut bridges = Vec::new();
-    for (name, network) in &networks {
-        for own in network.ip_networks() {
-            // This computer itself, with its services and published ports.
-            if own.addr == address {
-                return false;
-            }
-            if is_same_network(address, own.addr, own.prefix) && is_bridge(name) {
-                bridges.push(name.to_string_lossy().into_owned());
-            }
+    for own in networks {
+        // This computer itself, with its services and published ports.
+        if own.address == address {
+            return false;
+        }
+        if is_same_network(address, own.address, own.prefix) && is_bridge(&own.interface) {
+            bridges.push(own.interface);
         }
     }
     any_is_dockers(&bridges).await.unwrap_or_else(|failure| {
@@ -365,7 +364,7 @@ pub async fn is_a_container(address: IpAddr) -> bool {
     })
 }
 
-fn is_bridge(network: &OsStr) -> bool {
+fn is_bridge(network: &str) -> bool {
     Path::new("/sys/class/net")
         .join(network)
         .join("bridge")
