@@ -3,8 +3,9 @@ import type { PanelInput } from "@opencode/plugin/tui/context"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, Show } from "solid-js"
 
-import { Keys, Lost, Notice, stateOf, useCurrent, useTone } from "./parts.tsx"
+import { Keys, Lost, Notice, useCurrent, useTone } from "./parts.tsx"
 import { sessions } from "./server.ts"
+import { stateOf } from "./state.ts"
 import type { Swarm } from "./swarm.ts"
 import { titleOf } from "./text.ts"
 

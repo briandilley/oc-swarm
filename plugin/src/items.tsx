@@ -3,7 +3,8 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 
 import { answerOf, type Item, NO_PICTURES, PICTURES, type PromptFile, type Settled, type Tool } from "./conversation.ts"
-import { Notice, type Tone, useTone } from "./parts.tsx"
+import { Notice, useTone } from "./parts.tsx"
+import type { Tone } from "./state.ts"
 import { inLine, size } from "./text.ts"
 
 const FEW_LINES = 8

@@ -5,9 +5,10 @@ import { createStore, reconcile } from "solid-js/store"
 
 import { ANSWERS, type Conversation, EMPTY, follow, missed, newest, type Question, wanted } from "./conversation.ts"
 import { ItemView, Prompt, useReplyStyle } from "./items.tsx"
-import { Composer, Keys, Lost, Notice, reasonOf, stateOf, useCurrent, useTone } from "./parts.tsx"
+import { Composer, Keys, Lost, Notice, reasonOf, useCurrent, useTone } from "./parts.tsx"
 import { QuestionView } from "./question.tsx"
 import { clone, entries, Problem, session as load, stop } from "./server.ts"
+import { stateOf } from "./state.ts"
 import { choiceIn, type Draft, placeOf, type Swarm } from "./swarm.ts"
 import { inLine, titleOf } from "./text.ts"
 import { inWords, tokensOf } from "./used.ts"
@@ -258,7 +259,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
       { bind: "ctrl+r", title: "Clone the repository again", enabled: canClone(), run: () => void cloneAgain() },
       { bind: "ctrl+g", title: "Show changes", enabled: hasFiles(), run: () => swarm.openChanges(id) },
       { bind: "escape", title: "Back to local work", run: swarm.leave },
-      { bind: "tab", title: "Remote sessions", run: () => void swarm.open() },
+      { bind: "tab", title: "Remote sessions", run: () => void swarm.openPages() },
       { bind: "pageup", title: "Scroll up", run: () => view?.scrollBy(-0.5, "viewport") },
       { bind: "pagedown", title: "Scroll down", run: () => view?.scrollBy(0.5, "viewport") },
     ],
@@ -312,6 +313,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             <text fg={context.theme.text.muted} wrapMode="none" truncate height={1}>
               <span style={{ fg: tone(stateOf(session()).tone) }}>● {stateOf(session()).label}</span> · Remote on{" "}
               {session().machineName} · {session().model}
+              {session().next ? `, then ${session().next!.model}` : ""}
               {session().repository ? ` · ${placeOf({ address: session().repository!, branch: session().branch ?? "" })}` : ""}
             </text>
           )}

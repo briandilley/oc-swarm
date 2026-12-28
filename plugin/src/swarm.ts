@@ -1,6 +1,8 @@
+import type { SessionInfo } from "@opencode/client"
 import type { Context, Destination } from "@opencode/plugin/tui/context"
 import { randomUUID } from "node:crypto"
 import { hostname } from "node:os"
+import { setTimeout as sleep } from "node:timers/promises"
 import { createSignal } from "solid-js"
 
 import { openAccounts } from "./accounts.ts"
@@ -13,6 +15,8 @@ import type { Answer, Question } from "./conversation.ts"
 import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
+import { agentOf, firstPrompt, folderOf, prepareFolder, PROVIDER, repeated, type Start, State } from "./native-session.ts"
+import { checkPlace } from "./place.ts"
 import { Ports } from "./ports.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
@@ -28,6 +32,7 @@ import {
   create,
   type Machine,
   machines,
+  modelOf,
   models,
   needsApproval,
   type NewConnection,
@@ -49,6 +54,7 @@ import {
   versionAt,
   whereIs,
 } from "./server.ts"
+import { stateOf } from "./state.ts"
 import { chooseShared } from "./share.ts"
 import { type Kept, Sharing } from "./sharing.ts"
 import { inFours, plain, titleOf } from "./text.ts"
@@ -63,6 +69,8 @@ const SYSTEMS = { linux: "Linux", windows: "Windows", macos: "macOS" }
 const NETWORKS = { normal: "Normal network", proxy: "Through the proxy" }
 const STATES = { online: "Online", draining: "Draining, no new work", offline: "Offline" }
 const SLOW = 1_000
+/** How long OpenCode may take to start the part of the plugin in its server, in milliseconds. */
+const STARTS_WITHIN = 30_000
 /** How often to ask whether an agent waits for the person, in milliseconds, and how often at
  * most while the server doesn't answer. */
 const OFTEN = 5_000
@@ -151,7 +159,7 @@ export class Swarm {
   readonly asking: () => Asking[]
   private readonly setAsking: (asking: Asking[]) => void
   /** The session whose conversation is on the screen, with everything its agent asks. */
-  readonly shown: () => string
+  private readonly onPage: () => string
   readonly setShown: (session: string) => void
   /** The questions that the person was told about. */
   private readonly told = new Set<string>()
@@ -177,7 +185,7 @@ export class Swarm {
     ;[this.unsure, this.setUnsure] = createSignal<ReadonlySet<string>>(new Set())
     ;[this.prompts, this.setPrompts] = createSignal<ReadonlyMap<string, Sending>>(new Map())
     ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
-    ;[this.shown, this.setShown] = createSignal("")
+    ;[this.onPage, this.setShown] = createSignal("")
     ;[this.draft, this.setDraft] = createSignal<Draft>()
     this.ports = new Ports({
       context,
@@ -204,6 +212,7 @@ export class Swarm {
       renderer.off("focus", hurry)
     })
     this.link.watchClock(this.stopped.signal)
+    void this.tellProblem()
     this.seen = seenIn(this.context)
     this.sharing = new Sharing({
       keep: this.context.storage.store<Kept>("sharing", { initial: { choices: [], allowed: [] } }),
@@ -215,6 +224,7 @@ export class Swarm {
     })
     void this.sharing.run(this.stopped.signal)
     void this.watch()
+    void checkPlace(this.context, ID, this.folder(), this.stopped.signal).catch(() => {})
   }
 
   private hurry = () => this.link.hurry()
@@ -236,7 +246,156 @@ export class Swarm {
   }
 
   /** Shows the remote sessions, or signs in first. */
-  open = () => this.signedInFirst(() => this.showSessions())
+  open = () => this.openWith(() => this.pick())
+  openPages = () => this.openWith(() => this.showSessions())
+  /** What to open, also after the person signed in. */
+  private opens = () => this.pick()
+  private openWith(open: () => Promise<void>) {
+    this.opens = open
+    return this.signedInFirst(open)
+  }
+
+  /** Lets the person choose a machine or a remote session, and opens it as a session of OpenCode. */
+  private async pick() {
+    const missing = await this.problemHere()
+    if (missing) {
+      await this.tell("Remote sessions open on the swarm's own pages", missing)
+      return this.showSessions()
+    }
+    const [all, earlier] = await this.patiently(Promise.all([this.ask(machines), this.ask(sessions)]))
+    const waits = (one: Session) => stateOf(one).tone === "warning"
+    const row = (one: Session) => ({
+      title: titleOf(one),
+      value: { session: one },
+      description: one.machineName,
+      footer: stateOf(one).label,
+      category: waits(one) ? "Needs you" : "Remote sessions",
+    })
+    const chosen = await this.context.ui.dialog.select<{ session: Session } | { machine: Machine }>({
+      title: "Remote agents",
+      placeholder: "Search machines and sessions",
+      options: [
+        ...earlier.filter(waits).map(row),
+        ...all.map((machine) => ({
+          title: machine.personal.length || machine.unavailable ? machine.name : `Set up ${machine.name}`,
+          value: { machine },
+          description: aboutMachine(machine),
+          category: "New session on",
+        })),
+        ...earlier.filter((one) => !waits(one)).map(row),
+      ],
+    })
+    if (!chosen) return
+    if ("session" in chosen) return this.openNative(chosen.session)
+    const { machine } = chosen
+    const sandbox = machine.personal.find(({ unavailable }) => !unavailable)
+    const problem = machine.unavailable ?? (sandbox ? null : machine.personal[0]?.unavailable)
+    if (problem) return this.tell(`${machine.name} can't be used`, problem)
+    if (!sandbox) return this.setUp([machine])
+    const looking = this.lookHere()
+    const connection = await this.chooseConnection(earlier, machine.id)
+    const model = connection && (await this.chooseModel(connection, earlier))
+    if (!connection || !model) return
+    const local = await this.patiently(looking, LOOKING)
+    const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
+    if (!repository) return
+    await this.prepare(machine.name)
+    await this.createNative(machine.name, { machine: machine.id, sandbox: sandbox.id, ...repository }, `${connection.id}/${model}`)
+  }
+
+  /** What this version of OpenCode can't do with remote sessions. */
+  private problemHere = () =>
+    this.inServer((state) => state.problem({})).then(
+        (answer) => (answer as { problem: string }).problem,
+        () => "The part of the swarm's plugin that shows remote sessions didn't start. Run /restart, and if that doesn't help, update the plugin.",
+      )
+
+  /** The machine's session that is on the screen as one of OpenCode's. */
+  native = (): { local: string; remote?: string } | undefined => {
+    const route = this.context.ui.router.current()
+    const session = route.type === "session" ? this.context.data.session.get(route.sessionID) : undefined
+    const start = session?.metadata?.swarm as Start | undefined
+    return start && session ? { local: session.id, remote: start.remote } : undefined
+  }
+
+  /** The remote session on the screen, if it shows what its agent asks. OpenCode's own only do while their agent works. */
+  shown = () => {
+    const { local = "", remote = "" } = this.native() ?? {}
+    return this.onPage() || (local && this.context.data.session.status(local) === "running" ? remote : "")
+  }
+
+  /** Shows a remote session on our own page, where files can be added, or what its agent changed. */
+  showOwn = (page: "session" | "changes") => {
+    const id = this.native()?.remote
+    if (id) return this.show(page, { id, from: "native" })
+    this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
+  }
+
+  /** Asks the plugin's other part, which OpenCode starts for each folder when it is first needed. */
+  private async inServer<T>(ask: (state: ReturnType<typeof this.stateRpc>) => Promise<T>): Promise<T> {
+    const end = Date.now() + STARTS_WITHIN
+    for (;;) {
+      try {
+        return await ask(this.stateRpc())
+      } catch (error) {
+        if (this.stopped.signal.aborted || Date.now() > end) throw error
+        await sleep(300)
+      }
+    }
+  }
+  private stateRpc = () => this.context.client.rpc(State)
+
+  /** Says so when OpenCode starts, and not only once someone needs it. */
+  private async tellProblem() {
+    if (!(await load())) return
+    const message = await this.problemHere()
+    // The plugin may have been removed meanwhile.
+    if (message && !this.stopped.signal.aborted) this.context.ui.toast.show({ title: "Swarm", message, variant: "warning", duration: 15_000 })
+  }
+
+  private async prepare(machine: string) {
+    const servers = await configured(this.context.client, this.folder())
+    await prepareFolder(machine, servers.map(({ name }) => name))
+  }
+
+  /** Opens a remote session here, with everything that it has already. */
+  private async openNative(remote: Session) {
+    await this.prepare(remote.machineName)
+    const { data } = await this.context.client.session.list({ directory: folderOf(remote.machineName), limit: 200 } as never)
+    const known = (data as SessionInfo[]).find(({ metadata }) => (metadata?.swarm as Start | undefined)?.remote === remote.id)
+    const model = modelOf(remote) ?? `none/${remote.model}`
+    if (known) {
+      // They may have chosen a local agent or model there meanwhile.
+      const { session } = this.context.client
+      await session.switchAgent({ sessionID: known.id, agent: agentOf(remote.machineName) })
+      await session.switchModel({ sessionID: known.id, model: { providerID: PROVIDER, id: model } })
+      return this.goTo(known.id)
+    }
+    const id = await this.createNative(remote.machineName, { remote: remote.id, ...(remote.machineId && { machine: remote.machineId }) }, model, titleOf(remote))
+    const first = await this.ask((access) => firstPrompt(access, remote.id, this.stopped.signal))
+    if (first) await this.context.client.session.prompt(repeated(id, first) as never)
+  }
+
+  private async createNative(machine: string, start: Start, model: string, title?: string) {
+    const directory = folderOf(machine)
+    // Empty and not the person's project, because OpenCode undoes and compares what changes in
+    // the folder of a session, and remote agents don't change anything here.
+    await this.patiently(this.inServer((state) => state.offer({ model }, { location: { directory } })))
+    const { id } = await this.context.client.session.create({
+      location: { directory },
+      agent: agentOf(machine),
+      model: { providerID: PROVIDER, id: model },
+      metadata: { swarm: start },
+      ...(title && { title }),
+    } as never)
+    this.goTo(id)
+    return id
+  }
+
+  private goTo(sessionID: string) {
+    const { router, tabs } = this.context.ui
+    if (!tabs.focus(sessionID)) router.navigate({ type: "session", sessionID })
+  }
 
   /** Asks what a new session needs. Its page then waits for the prompt. */
   start = () => this.signedInFirst(() => this.prepareSession())
@@ -276,7 +435,7 @@ export class Swarm {
   /** The sandbox of the remote session that is on the screen, if any. */
   private async sandboxHere() {
     const page = this.context.ui.router.current()
-    const id = page.type === "plugin" && page.id === ID ? page.data?.id : undefined
+    const id = page.type === "plugin" && page.id === ID ? page.data?.id : this.native()?.remote
     if (!id) return
     const now = await this.ask((access) => session(access, id))
     return now.sandboxId ? { id: now.sandboxId, name: `${titleOf(now)} on ${now.machineName}` } : undefined
@@ -1168,7 +1327,7 @@ export class Swarm {
     }
     if (shown) {
       this.context.ui.dialog.clear()
-      return this.showSessions()
+      return this.opens()
     }
     // Don't get in the way of what the person does now.
     this.context.ui.toast.show({

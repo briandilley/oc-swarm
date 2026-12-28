@@ -1,0 +1,321 @@
+// What a local agent can do with remote sessions, once the person allowed it in that chat. There
+// is no tool to answer a remote agent, share something, sign in or add an AI connection.
+
+import type { Plugin } from "@opencode/plugin"
+import { createHash, randomUUID } from "node:crypto"
+
+import { careful } from "./careful.ts"
+import { all, about, ask, begin, connectionsFor, excerpt, look, marked, nameOf, type Place, places, reach, read, send, settled, stateOf } from "./remote.ts"
+import { webAddress } from "./repository.ts"
+import { aiConnections, arrived, models, Problem, type Session, stop } from "./server.ts"
+import { inLine, titleOf, visible } from "./text.ts"
+
+type Context = Plugin.Context
+type ToolContext = Parameters<Parameters<Parameters<Context["tool"]["transform"]>[0]>[0]["add"]>[0] extends {
+  execute: (input: never, context: infer C) => unknown
+}
+  ? C
+  : never
+
+/** People can name this in OpenCode's rules to forbid all of it, as `remote_sessions*`. Its terminal
+ * shows nothing of a question but the action, so what they would allow comes after it. */
+const ACTION = "remote_sessions"
+/** Stops an agent that goes in circles. */
+const MOST_STARTED = 5
+const MOST_WORKING = 3
+/** How long one call may wait for a remote agent, in seconds. */
+const LONGEST_WAIT = 600
+const DAY = 24 * 60 * 60_000
+const SENT = "sent/"
+const LIST = "list"
+
+/** So that people can tell these prompts from their own. */
+const FROM_AGENT = "Written by the agent in a local OpenCode chat:"
+
+/** What the person allowed in one chat. Only in memory, so that it ends with OpenCode at the latest. */
+type Chat = {
+  allowed: Set<string>
+  /** The sessions that this chat started. */
+  started: Set<string>
+  /** One after the other, so that two calls don't ask the same or pass a limit together. */
+  last: Promise<unknown>
+}
+
+export class Tools {
+  private readonly context: Context
+  private readonly chats = new Map<string, Chat>()
+  private readonly left: AbortSignal
+
+  constructor(context: Context, left: AbortSignal) {
+    this.context = context
+    this.left = left
+  }
+
+  /** OpenCode allows whatever no rule names, so this makes it ask. A rule that forbids it wins. */
+  async register(available: () => boolean) {
+    await this.context.permission.hook("evaluate", (event) => {
+      if (!event.action.startsWith(`${ACTION}: `) || event.effect === "deny") return
+      event.effect = "ask"
+      event.message =
+        "Your answer counts for this whole chat. What the agent reads there goes to the AI service of this chat. " +
+        "It can't answer what remote agents ask you."
+    })
+    await this.context.tool.transform(careful((editor) => {
+      if (!available()) return
+      const add = (
+        name: string,
+        description: string,
+        properties: Record<string, object>,
+        required: string[],
+        run: (input: Record<string, unknown>, context: ToolContext) => Promise<string>,
+      ) =>
+        editor.add({
+          name,
+          description,
+          input: { type: "object", properties, required, additionalProperties: false },
+          // Direct, because a program around it could take the marks off the text.
+          options: { codemode: false },
+          execute: async (input: unknown, context: ToolContext) => ({ content: await run(input as Record<string, unknown>, context) }),
+        } as never)
+      add(
+        "remote_list",
+        "Lists the person's remote machines, their AI connections, and their remote sessions, where other agents work on those machines.",
+        {},
+        [],
+        (_, context) => this.list(context),
+      )
+      add(
+        "remote_start",
+        "Starts a remote session: another agent works on one of the person's machines. Returns its id at once. The agent gets only " +
+          "this prompt, and can't see this chat or local files. Then use remote_read with wait.",
+        {
+          prompt: { type: "string", description: "Everything that the agent has to know" },
+          machine: { type: "string", description: "The machine's name" },
+          connection: { type: "string", description: "The name of the AI connection. Can be left out if there is only one." },
+          model: { type: "string", description: "The model. Without it, the one that was used last with this AI connection." },
+          repository: { type: "string", description: "The https address of a Git repository to start with. Only what is pushed is there." },
+          branch: { type: "string", description: "Its branch. Without it, the usual one." },
+        },
+        ["prompt", "machine"],
+        (input, context) => this.start(input, context),
+      )
+      add(
+        "remote_send",
+        "Sends another prompt to a remote session. Its agent remembers what happened there before.",
+        { session: SESSION, prompt: { type: "string", description: "The prompt" } },
+        ["session", "prompt"],
+        (input, context) => this.send(input, context),
+      )
+      add(
+        "remote_read",
+        "Reads what happened last in a remote session, and says whether its agent works, is done, or waits for the person.",
+        {
+          session: SESSION,
+          wait: { type: "integer", description: `Waits up to this many seconds until the agent is done, at most ${LONGEST_WAIT}` },
+          before: { type: "integer", description: "Reads earlier parts, before the one with this number" },
+        },
+        ["session"],
+        (input, context) => this.read(input, context),
+      )
+      add(
+        "remote_stop",
+        "Stops the agent of a remote session that this chat started. The session stays and can continue.",
+        { session: SESSION },
+        ["session"],
+        (input, context) => this.stop(input, context),
+      )
+    }))
+    void this.forgetOld().catch(() => {})
+  }
+
+  private async list(context: ToolContext) {
+    await this.allow(context, LIST, "See the names of your machines, AI connections and remote sessions")
+    const [where, connections, known] = await Promise.all([places(), reach(aiConnections), all()])
+    const lines = [
+      "Machines:",
+      ...where.map(({ machine }) => `- ${nameOf(machine.name)}, ${machine.system}`),
+      ...(where.length ? [] : ["None can be used now. The person sets one up with /swarm-new or on the swarm's web page."]),
+      "AI connections:",
+      ...connections.map(({ name }) => `- ${nameOf(name)}`),
+      "Remote sessions, the newest first:",
+      ...known.slice(0, MOST_LISTED).map((one) => `- ${about(one)}`),
+      ...(known.length > MOST_LISTED ? [`and ${known.length - MOST_LISTED} older ones`] : known.length ? [] : ["None yet."]),
+    ]
+    return marked(lines.join("\n"))
+  }
+
+  private async start(input: Record<string, unknown>, context: ToolContext) {
+    const root = await this.rootOf(context.sessionID)
+    return this.inTurn(root, async (chat) => {
+      // Names go to the AI service too, so they need the person's answer.
+      const listed = chat.allowed.has(LIST)
+      const place = named(await places(), text(input.machine), ({ machine }) => machine.name, "machine", listed)
+      const connection = named(await connectionsFor(place.machine.id), text(input.connection), ({ name }) => name, "AI connection", listed)
+      const repository = repositoryOf(input)
+      const with_ = repository ? `, starting from ${inLine(repository.repository)}` : ""
+      await this.allowNow(
+        chat,
+        context,
+        JSON.stringify([place.machine.id, connection.id, repository?.repository]),
+        `Start sessions on ${nameOf(place.machine.name)} with your AI connection ${nameOf(connection.name)}${with_}, and work with those`,
+      )
+      const known = await all()
+      const model = text(input.model) || known.find(({ aiConnectionId }) => aiConnectionId === connection.id)?.model
+      if (!model) {
+        const names = (await reach((access) => models(access, connection.id))).map(({ id }) => id)
+        throw new Problem(`Name a model. This AI connection has: ${names.slice(0, MOST_LISTED).map(inLine).join(", ") || "none that it lists"}.`)
+      }
+      const what = { machineId: place.machine.id, sandboxId: place.sandbox, aiConnectionId: connection.id, model, text: written(input), ...repository }
+      const { id: promptId, again } = await this.idFor(root, context, what)
+      const before = again ? await reach((access) => arrived(access, promptId)) : undefined
+      if (!before) this.checkLimits(chat, known)
+      const id = before ?? (await begin({ ...what, promptId }, context.signal))
+      chat.started.add(id)
+      return `The remote session started. Its id is ${id}. The person sees it with /swarm.`
+    })
+  }
+
+  private checkLimits({ started }: Chat, known: Session[]) {
+    if (started.size >= MOST_STARTED)
+      throw new Problem(`This chat started ${started.size} remote sessions already, and can't start more. Send the next prompt to one of them.`)
+    const working = known.filter(({ id, state }) => started.has(id) && state !== "idle" && state !== "notCloned").length
+    if (working >= MOST_WORKING)
+      throw new Problem(`${working} remote sessions of this chat are still at work, and it can't have more at once. Wait for one with remote_read, or stop one.`)
+  }
+
+  private async send(input: Record<string, unknown>, context: ToolContext) {
+    const [root, id] = await this.maySee(input, context)
+    const what = written(input)
+    const sent = await this.idFor(root, context, [id, what])
+    await send(id, sent.id, what, context.signal)
+    return "The prompt was sent. Use remote_read with wait to see what comes of it."
+  }
+
+  private async read(input: Record<string, unknown>, context: ToolContext) {
+    const [, id] = await this.maySee(input, context)
+    const wait = Math.min(Math.max(Number(input.wait) || 0, 0), LONGEST_WAIT) * 1000
+    const now = await settled(id, wait, context.signal)
+    const conversation = await read(id, context.signal)
+    const waiting = now.waiting.length ? "\nA prompt still waits until the agent can read it." : ""
+    return marked(`${nameOf(titleOf(now))}\n${visible(stateOf(now))}${waiting}\n\n${excerpt(conversation, input.before as number | undefined)}`)
+  }
+
+  private async stop(input: Record<string, unknown>, context: ToolContext) {
+    const [root, id] = await this.maySee(input, context)
+    if (!this.chat(root).started.has(id)) throw new Problem("Only the person can stop this session, because this chat didn't start it.")
+    await ask((access) => stop(access, id))
+    return "The remote agent is stopping."
+  }
+
+  /** Sessions of the person need an answer of their own. This chat's don't. */
+  private async maySee(input: Record<string, unknown>, context: ToolContext): Promise<[root: string, id: string]> {
+    const id = text(input.session)
+    const root = await this.rootOf(context.sessionID)
+    const { started, allowed } = this.chat(root)
+    // Without asking the server again, whose answer could get lost.
+    if (started.has(id) || allowed.has(id)) return [root, id]
+    // The same for one that doesn't exist and one that is someone else's.
+    if (!/^[0-9a-f-]{36}$/.test(id)) throw new Problem("There is no such remote session. Use an id from remote_list.")
+    const one = await look(id)
+    await this.allow(context, id, `Read ${nameOf(titleOf(one))} on ${nameOf(one.machineName)}, and send prompts to its agent`)
+    return [root, id]
+  }
+
+  private async allow(context: ToolContext, key: string, what: string) {
+    return this.inTurn(await this.rootOf(context.sessionID), (chat) => this.allowNow(chat, context, key, what))
+  }
+
+  private async allowNow(chat: Chat, context: ToolContext, key: string, what: string) {
+    if (chat.allowed.has(key)) return
+    context.signal.throwIfAborted()
+    await this.context.permission.assert({
+      sessionID: context.sessionID,
+      agent: context.agent,
+      source: { type: "tool", messageID: context.messageID, id: context.id },
+      action: `${ACTION}: ${what}. This counts for the whole chat.`,
+      resources: [what],
+    })
+    chat.allowed.add(key)
+  }
+
+  private chat(root: string): Chat {
+    let chat = this.chats.get(root)
+    if (!chat) this.chats.set(root, (chat = { allowed: new Set(), started: new Set(), last: Promise.resolve() }))
+    return chat
+  }
+
+  private async inTurn<T>(root: string, run: (chat: Chat) => Promise<T>): Promise<T> {
+    const chat = this.chat(root)
+    const mine = chat.last.then(() => run(chat))
+    chat.last = mine.catch(() => {})
+    return mine
+  }
+
+  /** Subagents are part of the chat that they work for. */
+  private async rootOf(id: string): Promise<string> {
+    for (;;) {
+      const { parentID } = await this.context.session.get({ sessionID: id as never })
+      if (!parentID) return id
+      id = parentID
+    }
+  }
+
+  /**
+   * The ID for something to send. OpenCode may end after it was sent and before the agent heard so,
+   * and the agent then sends it again. It gets the same ID, and the server takes that only once.
+   */
+  private async idFor(root: string, { sessionID, messageID, id: call }: ToolContext, what: unknown): Promise<{ id: string; again: boolean }> {
+    const key = `${SENT}${createHash("sha256").update(JSON.stringify([root, what])).digest("hex")}`
+    const before = (await this.context.storage.get(key)) as Sent | undefined
+    if (before && !(await this.wasReported(before))) return { id: before.id, again: true }
+    const sent: Sent = { id: randomUUID(), sessionID, messageID, call, at: Date.now() }
+    await this.context.storage.set(key, sent)
+    return { id: sent.id, again: false }
+  }
+
+  /** Whether the agent heard that it was sent, so that the same again is meant to be another one. */
+  private async wasReported({ sessionID, messageID, call }: Sent) {
+    const messages = await this.context.session.context({ sessionID: sessionID as never })
+    const message = messages.find(({ id }) => id === messageID)
+    if (message?.type !== "assistant") return true
+    return message.content.some((part) => part.type === "tool" && part.id === call && part.state.status === "completed")
+  }
+
+  private async forgetOld() {
+    let after: string | undefined
+    do {
+      const page = await this.context.storage.scan({ prefix: SENT, ...(after ? { after } : {}) })
+      for (const { key, value } of page.entries) if ((value as Sent).at < Date.now() - DAY) await this.context.storage.remove(key)
+      after = page.next
+    } while (after && !this.left.aborted)
+  }
+}
+
+type Sent = { id: string; sessionID: string; messageID: string; call: string; at: number }
+
+const MOST_LISTED = 30
+const SESSION = { type: "string", description: "The id of the remote session" }
+
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "")
+const written = (input: Record<string, unknown>) => {
+  const prompt = text(input.prompt)
+  if (!prompt) throw new Problem("Write a prompt.")
+  return `${FROM_AGENT}\n\n${prompt}`
+}
+
+function repositoryOf(input: Record<string, unknown>) {
+  if (!text(input.repository)) return
+  const read = webAddress(text(input.repository))
+  if ("problem" in read) throw new Problem(`That repository can't be used, because its address ${read.problem}.`)
+  return { repository: read.address, branch: text(input.branch) }
+}
+
+/** The one with a name, or the only one. */
+function named<T extends Place | { id: string; name: string }>(all: T[], name: string, nameOfOne: (one: T) => string, what: string, listed: boolean): T {
+  const [only, ...more] = name ? all.filter((one) => nameOfOne(one).toLowerCase() === name.toLowerCase()) : all
+  if (only && !more.length) return only
+  if (!listed) throw new Problem(`Choose the ${what} by its exact name. remote_list has all names.`)
+  const names = all.map((one) => nameOf(nameOfOne(one))).join(", ")
+  if (!all.length) throw new Problem(`There is no ${what} that can be used. The person can add one on the swarm's web page.`)
+  throw new Problem(`${more.length && name ? "Several have that name" : `Choose the ${what} by its name`}: ${names}.`)
+}

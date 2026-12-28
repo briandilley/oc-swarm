@@ -17,7 +17,7 @@ export type Account = Server & {
   version?: number | undefined
 }
 
-const folder = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "oc-swarm")
+export const folder = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "oc-swarm")
 const file = join(folder, "device.json")
 
 /** Reads it every time, because another OpenCode may have signed in or out. */

@@ -3,15 +3,16 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 
 import { type ChangedFile, type Changes, inParts, instead, KINDS, leftOut, notShown, type Run } from "./changes.ts"
-import { Keys, Notice, Readable, reasonOf, type Tone, useClick, useTone } from "./parts.tsx"
+import { Keys, Notice, Readable, reasonOf, useClick, useTone } from "./parts.tsx"
 import { changes } from "./server.ts"
+import type { Tone } from "./state.ts"
 import type { Swarm } from "./swarm.ts"
 import { inLine } from "./text.ts"
 
 const TONES: Record<ChangedFile["kind"], Tone> = { new: "success", changed: "info", deleted: "error" }
 
 /** What is different in the sandbox of a remote session since it started. */
-export function ChangesPage(props: { swarm: Swarm; id: string }) {
+export function ChangesPage(props: { swarm: Swarm; id: string; native: boolean }) {
   const { swarm, id } = props
   const context = usePlugin()
   const [found, setFound] = createSignal<Changes>()
@@ -47,7 +48,7 @@ export function ChangesPage(props: { swarm: Swarm; id: string }) {
     setChosen(Math.max(0, Math.min(chosen() + by, files().length - 1)))
     list?.scrollChildIntoView(`file-${chosen()}`)
   }
-  const back = () => (reading() ? void setReading(false) : swarm.openSession(id))
+  const back = () => (reading() ? void setReading(false) : props.native ? swarm.leave() : swarm.openSession(id))
   context.keymap.layer(() => ({
     commands: [
       { bind: "escape", title: "Back", run: back },

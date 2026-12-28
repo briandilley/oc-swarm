@@ -6,6 +6,7 @@
     "node": ">=24"
   },
   "exports": {
+    ".": "./src/index.ts",
     "./tui": "./src/tui.tsx"
   },
   "scripts": {

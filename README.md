@@ -594,7 +594,7 @@ to delete the app.
 You need OpenCode on macOS or Linux, tested with version 2.6.7, and a copy of this
 repository.
 Nothing has to be built. Add the full path of its `plugin` folder to
-`~/.config/opencode/cli.json`, next to any plugins you already have:
+`~/.config/opencode/opencode.json`, next to any plugins you already have:
 
 ```json
 {
@@ -602,18 +602,29 @@ Nothing has to be built. Add the full path of its `plugin` folder to
 }
 ```
 
+If you used the plugin before, its line was in `cli.json` in the same folder. Move it, because only
+part of the plugin works there. The plugin says so once.
+
 Run `opencode` as usual, then `/swarm`. Enter the server's address. If the server made its own
 certificate, OpenCode shows a fingerprint. Compare it with the one that `./deploy/start` printed,
 or the one on the server's page in a browser where you're signed in, and type `yes` if they're
 the same. From then on, OpenCode sends nothing to any other server at that address.
 
-Then open the page it shows in your browser and type in the code. `/swarm` lists your remote
-sessions with their state, next to the local session you have open.
+Then open the page it shows in your browser and type in the code. `/swarm` now lists your machines and your remote
+sessions, first those that need you. Type to search.
 
-`/swarm-new` starts a remote session. Choose a machine that you set up, an AI connection and
-a model, then type what the agent should do. Its reply and the tools it uses appear as they happen. Press
-Esc to go back to your local work, which goes on in the same OpenCode, and run `/swarm` to
-return. Remote agents can't see your local files, except those that you add to a prompt.
+Choose a machine to start a session there: an AI connection, a model, and what the agent starts with. Or choose a
+session to go on with it. Either opens as a normal session of OpenCode in a tab of its own, with everything
+that happened so far. Type what the agent should do. Its reply and the tools it uses appear as they happen, and
+Esc twice stops it. When it needs your answer, a question shows exactly what it wants to do. Allow it once, for the
+session, or refuse and say why. Your local sessions stay as they are, and `/new` starts another one.
+
+Remote agents can't see your local files, and nothing in such a session runs on your computer. So `!` commands, your
+own commands and files on the prompt are refused there, and OpenCode says so. `/diff` shows what the remote
+agent changed. To send files, run `/swarm-files`, which opens the session on the swarm's own page. `/swarm-pages`
+lists all sessions there, and `/swarm-new` starts one with files.
+
+On that page:
 
 To add a file, drop it on the prompt box. Your terminal pastes its path, and OpenCode makes that
 a file and says so above the prompt. Press Ctrl+T if you meant the text, or to remove a file again.
@@ -676,6 +687,17 @@ network. Run `/swarm-ports` again to copy an address or close a port. On the swa
 another browser for these ports, or open the swarm by its network address, because a hostile page could
 otherwise replace your sign-in to the swarm.
 
+The agent in a local chat can work with your remote sessions too. Write, for example, "ask an agent
+on the Linux machine to run the tests, and tell me what fails". It asks before it starts something on a
+machine with one of your AI connections, and before it reads a session that you started. Your answer counts for that
+chat until OpenCode restarts. The AI service of the local chat sees whatever the agent reads there. The remote
+agent gets only the prompt, which says that a local agent wrote it. Questions of remote agents still come to
+you alone. One chat can start 5 sessions, and have 3 at work at once. To forbid all of this, add a rule to
+`opencode.json`: `"permissions": [{ "action": "remote_sessions*", "resource": "*", "effect": "deny" }]`.
+
+On your phone, OpenCode Mobile does the same. Ask your local agent there which remote agents you have, and what
+to tell them.
+
 You can close the laptop or change networks at any time, and a short restart of the server
 does no harm either. Agents keep working. OpenCode says when the connection is lost, tries again by itself, and then shows
 everything that happened, once. If it breaks while you send a prompt or an answer, OpenCode
@@ -688,7 +710,7 @@ To continue on another computer, connect OpenCode there in the same way. Both ca
 next to your browser, and all of them show the same session.
 
 OpenCode can also show a system notification while you use another window. Turn that on for
-OpenCode and the swarm together, in the same `cli.json`:
+OpenCode and the swarm together, in `~/.config/opencode/cli.json`:
 
 ```json
 "attention": { "notifications": true }
@@ -708,8 +730,10 @@ if you set that. Only your account on the computer can read it.
 ### Remove the plugin
 
 1. Run `/swarm-sign-out`. That ends the token and deletes it from this computer.
-2. Delete the plugin's line from `cli.json`. OpenCode and your local sessions are then as they
+2. Delete the plugin's line from `opencode.json`. OpenCode and your local sessions are then as they
    were before, and your remote sessions stay in the server's web pages.
+   Those that you opened in OpenCode stay in its list to read. Don't go on with them there, because
+   without the plugin a local agent would answer, and read what the remote one wrote.
 
 If you deleted the line first, the token is still in `~/.local/share/oc-swarm`. Delete that
 folder, and end the device in the web pages under **Where you're signed in**.

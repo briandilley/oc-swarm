@@ -10,6 +10,8 @@ import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
 import { ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
 
+const FORMS_EVERY = 1_000
+
 export default Plugin.define({
   id: ID,
   setup(context) {
@@ -31,7 +33,7 @@ export default Plugin.define({
         name: "changes",
         render: ({ data }) => (
           <Show when={data?.id} keyed>
-            {(id: string) => <ChangesPage swarm={swarm} id={id} />}
+            {(id: string) => <ChangesPage swarm={swarm} id={id} native={data?.from === "native"} />}
           </Show>
         ),
       }),
@@ -50,12 +52,22 @@ export default Plugin.define({
       commands: [
         {
           id: "oc-swarm.open",
-          title: "Open the swarm",
-          description: "Your remote sessions",
+          title: "Work with a remote agent",
+          description: "Choose a machine or a remote session",
           group: "Swarm",
           palette: true,
           slash: { name: "swarm" },
           run: swarm.open,
+        },
+        {
+          // Until files can be sent from a session of OpenCode.
+          id: "oc-swarm.pages",
+          title: "Open the swarm's own pages",
+          description: "Your remote sessions, with files and changes",
+          group: "Swarm",
+          palette: true,
+          slash: { name: "swarm-pages" },
+          run: swarm.openPages,
         },
         {
           id: "oc-swarm.start",
@@ -116,8 +128,75 @@ export default Plugin.define({
         },
       ],
     }))
+    // What OpenCode would do with a session on this computer. The IDs are OpenCode's own.
+    const explain = (id: string, title: string, message: string, slash: string, takesText?: true) => ({
+      id,
+      title,
+      group: "Session",
+      palette: true as const,
+      // Without this, a command with something after it would go to the remote agent as a prompt.
+      slash: { name: slash, ...(takesText && { arguments: takesText }) },
+      run: () => context.ui.toast.show({ message, duration: 8_000 }),
+    })
+    // OpenCode would look for the machine's agent on this computer, and say that it isn't there.
+    const anew = (id: string, title: string, slash: string, before = () => {}) => ({
+      id,
+      title,
+      group: "Session",
+      palette: true as const,
+      slash: { name: slash },
+      run: () => {
+        before()
+        router.navigate({ type: "home" })
+        context.ui.dialog.clear()
+      },
+    })
+    context.keymap.layer(() => ({
+      mode: "global",
+      priority: 100,
+      commands: swarm.native()
+        ? [
+            anew("session.new", "New session on this computer", "new"),
+            anew("session.clear", "Clear session", "clear", () => void context.ui.tabs.close()),
+            explain("session.undo", "Undo", "The remote agent can't undo yet. Ask it to take its change back.", "undo"),
+            explain("session.compact", "Compact", "The remote agent shortens its own memory when it has to. Just go on.", "compact"),
+            explain("session.aside", "Side question", "A side question can't reach the remote agent yet. Ask it here instead.", "btw", true),
+            explain("session.fork", "Fork", "A remote session can't be copied yet. Run /swarm to start another one.", "fork"),
+            explain("session.cd", "Change folder", "This session stays on its machine. Run /new to work on this computer.", "cd", true),
+            explain("session.move", "Worktrees", "This session stays on its machine. Run /new to work on this computer.", "worktrees"),
+            explain("session.terminal", "New terminal", "A terminal would open on this computer and not on the machine. Run /new first for one here.", "terminal"),
+            {
+              id: "diff.open",
+              title: "What the remote agent changed",
+              group: "Session",
+              palette: true,
+              slash: { name: "diff" },
+              run: () => swarm.showOwn("changes"),
+            },
+            {
+              id: "oc-swarm.files",
+              title: "Send files to the remote agent",
+              group: "Swarm",
+              palette: true,
+              slash: { name: "swarm-files" },
+              run: () => swarm.showOwn("session"),
+            },
+          ]
+        : [],
+    }))
     swarm.begins()
+    // OpenCode 2.6.7 doesn't tell an open terminal about a form that a plugin made or closed. Later
+    // versions do (anomalyco/opencode#68535), and then this can go.
+    const forms = setInterval(() => {
+      const route = router.current()
+      if (route.type !== "session") return
+      const { session } = context.data
+      if (session.status(route.sessionID) !== "running" && !session.form.list(route.sessionID)?.length) return
+      session.form.invalidate(route.sessionID)
+      void session.form.sync(route.sessionID).catch(() => {})
+    }, FORMS_EVERY)
     return () => {
+      clearInterval(forms)
       swarm.stop()
       for (const remove of added) remove()
     }

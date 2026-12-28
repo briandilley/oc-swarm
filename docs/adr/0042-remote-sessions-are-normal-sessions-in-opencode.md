@@ -1,0 +1,105 @@
+# Remote sessions are normal sessions in OpenCode
+
+Alex runs `/swarm`, chooses a machine or a session, and goes on in a normal session of OpenCode, with its own
+history, look and questions. On the phone, Alex asks the local agent to use remote sessions. Both come from our
+plugin, in a stock OpenCode.
+
+## A remote agent answers in place of a model
+
+OpenCode asks a model for the next reply. In a session on a machine, our plugin takes that place. It passes Alex's prompt
+to the remote session, and returns what the agent there writes and does. OpenCode's own Claude Agent works in the same way.
+The plugin never returns a tool call for OpenCode to run, only ones that the remote agent has run already.
+
+Approvals are forms and not OpenCode's permission questions. OpenCode can be set to allow all of those by itself, and
+only Alex may answer for a remote agent.
+
+### A folder of its own
+
+Such a session never lives in Alex's project. When it did, `/undo` took back a change that Alex had made meanwhile,
+because OpenCode took it for the agent's. So each machine has an empty folder next to the file with the device's token. In
+there, the machine is the only agent, only the swarm's models are offered, and MCP servers are gone. The
+plugin refuses local tools, `!` commands, and commands from Alex's settings, whatever the settings allow. It does so before
+anything else there, and without the server, so a lost connection opens nothing.
+
+OpenCode starts MCP servers from Alex's settings before it asks any plugin. So the folder has a file with settings of its own
+that turns each of them off by name. `/swarm` brings it up to date before it opens a machine. Only if Alex adds a
+server and then opens such a session without `/swarm`, it starts once, and is gone a moment later. It gets nothing from the
+session.
+
+In every other folder, the plugin refuses to go on with a session that came from a machine. What a remote agent wrote
+never meets an agent that works on Alex's computer, unless Alex asks a local agent to read it.
+
+The folder is called like the machine if its name is plain. Other names, such as `dev.one` or `Büro`, get a mark from
+the whole name, because they could be the same folder as another machine's. A new session also notes the ID of the
+machine that Alex chose. So a prompt goes there even if the machine got another name since.
+
+If OpenCode lacks something that the plugin needs for all this, the plugin lets no agent answer in a machine's folder,
+and `/swarm` opens our own pages. OpenCode drops a whole plugin, with all of its hooks, if one of its changes to
+agents, models or tools throws. So ours catch everything. Every other protection that this OpenCode has still holds,
+also in Alex's projects. Without the plugin, nothing refuses such a session. A local agent could then read what the
+remote one wrote, but the settings in the folder allow its tools nothing.
+
+The session shows the model that the next prompt uses, also after another device chose it ([ADR
+0041](0041-a-new-model-waits-for-the-next-prompt.md)). Choosing one in OpenCode is the slice after files.
+
+A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
+takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
+there is one that it hasn't taken yet, it sends nothing.
+
+### Later work
+
+- **Files.** They are the next step. Until then, `/swarm-files` opens the session on our own page, which sends them.
+- **`/compact`.** The remote agent shortens its own memory when it has to. Long sessions need a way to ask for it.
+- **`/undo`.** It would have to take back what the agent changed on the machine. Until then, the plugin says that it can't.
+
+Neither needs an approval from people for their devices. A device that may send prompts reaches nothing more by them.
+
+### The risk: the `aisdk` hook
+
+The plugin takes the model's place through OpenCode's hook `aisdk`. OpenCode loads its own AI packages through it, and
+other plugins use it. It isn't marked as experimental, but only the package's README describes it, so it can change without
+notice. The owner accepted this on 27 December 2026.
+
+If the hook changes:
+
+- Remote agents go on working. The web page, `/swarm` with our own pages, and the tools of local agents still work.
+- If the hook is gone, the plugin says so when OpenCode starts, and `/swarm` opens our own pages. Sessions on machines that
+  are in OpenCode's list can be read, and refuse to go on.
+- If OpenCode doesn't call it any more, it loads a small file of ours in its place, which says so at the next prompt. We name
+  a file and never a package. OpenCode would get a package from npm, where anyone could publish one with that name.
+
+## Local agents ask before they use remote sessions
+
+Alex tells the agent in a local chat to have a remote one do something. Our plugin has a part in OpenCode's
+server for that, with tools to list, start, continue, read and stop remote sessions. They work from OpenCode
+Mobile too, because they don't need the terminal.
+
+OpenCode allows everything that no rule names. So the plugin makes it ask, once in each chat for each of these: seeing the names
+of machines, AI connections and sessions, starting on a machine with an AI connection, and using a session that Alex
+started. A single question for everything would have opened all of Alex's sessions with one yes.
+
+The answers are only in memory. OpenCode has no way to save them for one chat, and in a file, any program could add some.
+
+No tool can answer what a remote agent asks, share MCP servers, sign in or out, or add an AI connection.
+No tool, form or message has the device's token.
+
+### What this doesn't protect against
+
+A local agent has no sandbox. If it may run commands, it can read the token's file, or answer the question itself
+through OpenCode. [ADR 0017](0017-devices-sign-in-with-a-code.md) accepts that for every program on Alex's
+computer. The question stops an agent that makes a mistake or follows something it read, as long as it only uses its tools.
+
+What a remote agent wrote comes into a chat that has no sandbox. It arrives between two random marks, and is called
+information. That helps a careful AI and enforces nothing. The chat's own permissions stay as they are.
+
+### Consequences
+
+- A prompt of a local agent starts with a line that says so. The server doesn't know the difference, and a program
+  with the token could leave the line out.
+- The plugin counts how many sessions a chat starts and has at work. This stops an agent in a loop, not a program.
+  Plans for several agents need limits that the server enforces.
+- OpenCode repeats a tool call that a restart interrupted. The plugin remembers the ID of each prompt until the
+  agent heard that it was sent, so the same prompt counts once.
+- OpenCode's terminal shows only the name of the action in a question. So that name has the whole sentence, after
+  `remote_sessions`. Alex can forbid all of it with a rule for `remote_sessions*`.
+- The plugin has to be in `opencode.json`. In `cli.json`, only the terminal's part loads, and says so.

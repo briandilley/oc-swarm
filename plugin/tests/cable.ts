@@ -55,6 +55,12 @@ export class Cable {
     this.works = { there: true, back: true }
   }
 
+  /** Works again, whatever a test did to it. */
+  async repair() {
+    if (!this.works.there || !this.works.back) this.change()
+    if (!this.listener.listening) await this.plugIn()
+  }
+
   /** Ends every connection and refuses new ones, as while a server restarts. */
   async unplug() {
     const closed = new Promise((done) => this.listener.close(done))

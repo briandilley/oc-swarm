@@ -108,6 +108,8 @@ export type Session = {
   sandboxId: string | null
   aiConnectionId: string | null
   model: string
+  /** What the next prompt uses instead, if someone chose that. Older servers don't say. */
+  next?: { aiConnectionId: string; connection: string; model: string } | null
   /** What its sandbox clones before the agent starts. */
   repository: string | null
   branch: string | null
@@ -127,6 +129,7 @@ export type Session = {
   offline: boolean
   /** The agent may have done more than the server knows about. */
   behind: boolean
+  activeAt?: string
 }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {
@@ -269,14 +272,24 @@ export const sendFile = (access: Access, file: NewFile, signal: AbortSignal) =>
     patience: PATIENCE_FOR_FILES + Math.ceil(file.contents.length / BYTES_IN_A_MILLISECOND),
   })
 /** The session that has the prompt with this ID, if it arrived. */
-export const arrived = (access: Access, prompt: string) =>
-  ask<{ sessionId: string }>(access, "GET", `/prompts/${encodeURIComponent(prompt)}`).then(
-    ({ sessionId }) => sessionId,
+export const arrived = (access: Access, prompt: string) => whereabouts(access, prompt).then((found) => found?.sessionId)
+/** The entry that a prompt has there. Servers from before migration 0054 don't say. */
+export const entryOf = (access: Access, prompt: string) =>
+  whereabouts(access, prompt).then((found) => found?.entryId ?? undefined)
+
+const whereabouts = (access: Access, prompt: string) =>
+  ask<{ sessionId: string; entryId?: string | null } | undefined>(access, "GET", `/prompts/${encodeURIComponent(prompt)}`).catch(
     (error) => {
       if (error instanceof Problem && error.status === 404) return undefined
       throw error
     },
   )
+
+/** The AI connection and the model for the next prompt, unless the connection is gone. */
+export function modelOf({ aiConnectionId, model, next }: Session) {
+  const id = next?.aiConnectionId ?? aiConnectionId
+  return id ? `${id}/${next?.model ?? model}` : undefined
+}
 
 /** Replaces an AI connection that was disconnected or can't be used. */
 export const reconnect = (access: Access, id: string, aiConnectionId: string, model: string) =>

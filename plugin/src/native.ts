@@ -1,0 +1,919 @@
+// A normal OpenCode session whose agent works on one of the person's machines. OpenCode
+// asks a "model" for the next reply. This one passes the prompt on to a remote session, and returns
+// what its agent does there. OpenCode's own Claude Agent provider works in the same way.
+//
+// The model never returns a tool call for OpenCode to run, only ones that the remote agent ran
+// itself. So nothing that a remote agent writes can act on this computer.
+
+import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import type { Plugin } from "@opencode/plugin"
+import { createHash } from "node:crypto"
+import { setTimeout as sleep } from "node:timers/promises"
+
+import { load } from "./account.ts"
+import { careful } from "./careful.ts"
+import {
+  add,
+  type Answer,
+  type Conversation,
+  EMPTY,
+  type Entry,
+  follow,
+  type Item,
+  type Question,
+  REFUSING,
+  wanted,
+} from "./conversation.ts"
+import { Link, Pace } from "./link.ts"
+import { agentOf, entriesAfter, machineAt, prepareFolder, PROVIDER, repeated, type Start } from "./native-session.ts"
+import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN } from "./remote.ts"
+import { answer, entries, entryOf, modelOf, models, Problem, reconnect, type Session, stop } from "./server.ts"
+import { inLine, visible } from "./text.ts"
+
+type Context = Plugin.Context
+type Part = LanguageModelV3StreamPart
+type Emit = (part: Part) => void
+
+/** Never the name of a package, because OpenCode would get that from npm without our hook. */
+const PACKAGE = new URL("./no-hook.ts", import.meta.url).href
+const NOT_HERE =
+  "This version of OpenCode can't show remote sessions as its own, so the swarm uses its own pages. Your agents aren't affected. An update of the swarm's plugin may help."
+const NOT_LOCAL = "This session works on another machine, so nothing in it runs on this computer."
+const NO_COMMANDS = "Not in a remote session"
+/** What a refused shell command writes. A prompt with this in it comes from such a command. */
+const NOT_RUN = "Not run. This session works on another machine, and this would run on your own computer."
+const [SESSION, KIND] = ["x-swarm-session", "x-swarm-kind"]
+const NOTHING = { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined }
+/** OpenCode would shorten the conversation here. The remote agent looks after its own. */
+const NEVER_FULL = 1_000_000_000
+/** How often to look for what other devices did, and whether an agent can still work, in milliseconds. */
+const OFTEN = 3_000
+/** How long to wait at most before asking a server again that didn't answer. */
+const LONGEST_REST = 20_000
+
+/** A prompt with the ID that this device gave it, and its entry in the conversation once that is known. */
+type Sent = { id: string; text: string; entry?: string }
+/** How many to remember of each session. Only the last few can still be on their way. */
+const MOST_SENT = 20
+
+type Offered = { machine: string; models: { id: string; name: string }[] }
+
+/** Where a local session works. It stays there for good. */
+export type Bound = {
+  machine: string
+  remote: string
+  /** What its next prompt uses, as far as this computer knows. Empty until it looked. */
+  model: string
+  /** The last entry of the remote session that is in the local one. */
+  seen: number
+  /** The prompt that is being answered or was answered last, and its entry. */
+  prompt?: { message: string; entry?: string; done?: true }
+  /** The text that was still being written when a reply ended here, and how much of it is there. */
+  part?: { id: string; length: number }
+}
+
+/** Has remote sessions stay remote, and returns what the terminal's part of the plugin asks for. */
+export async function register(context: Context, left: AbortSignal) {
+  const place = await machineAt(context.location.directory)
+  try {
+    const works = typeof context.aisdk?.hook === "function"
+    const native = works && place !== undefined ? new Native(context, left, place) : undefined
+    // Without the hook, no session can go on, and those that were opened before stay closed.
+    await (native ? native.register() : keepOut(context))
+    return { problem: works ? "" : NOT_HERE, offer: async (model: string) => native?.offer(model) }
+  } catch (error) {
+    console.error("swarm: remote sessions", error)
+    // Half of the protection isn't enough for a remote agent to go on, so nobody answers there.
+    if (place !== undefined) await shut(context).catch((error) => console.error("swarm: shut", error))
+    return { problem: NOT_HERE, offer: async () => {} }
+  }
+}
+
+/**
+ * Does all of these, also if some fail. This OpenCode may have only some of them, and each protects
+ * by itself.
+ */
+async function each(...steps: (() => Promise<unknown>)[]) {
+  const done = await Promise.allSettled(steps.map(async (step) => step()))
+  for (const one of done) if (one.status === "rejected") throw one.reason
+}
+
+/** Has no agent answer in this folder, neither a remote one nor one of this computer. */
+const shut = ({ session, permission }: Context) =>
+  each(
+    ...(["context", "compaction", "generate"] as const).map(
+      (kind) => () =>
+        session.hook(kind, () => {
+          throw refusal(NOT_HERE)
+        }),
+    ),
+    // Otherwise a model of this computer reads the first prompt to name the session.
+    () => session.hook("title", (event) => void (event.result = "Remote session")),
+    () => permission.hook("evaluate", (event) => void Object.assign(event, { effect: "deny", message: NOT_LOCAL })),
+  )
+
+/**
+ * For every folder that isn't a machine's. A remote session can end up here, such as with /cd. What
+ * a remote agent wrote must not reach agents that work on this computer, or services that they use.
+ */
+async function keepOut({ session, permission }: Context) {
+  // Only those. Any other one can go to a machine and come back with what an agent wrote there.
+  const known = new Set<string>()
+  const isRemote = async (sessionID: string) => {
+    if (known.has(sessionID)) return true
+    const { metadata } = await session.get({ sessionID: sessionID as never })
+    if (!metadata?.swarm && !(await hasRemote(session, sessionID))) return false
+    known.add(sessionID)
+    return true
+  }
+  const refuse = async ({ sessionID }: { sessionID: string }) => {
+    if (await isRemote(sessionID))
+      throw refusal(
+        "This session belongs to a machine. Run /swarm and choose it there, or /new to work on this computer.",
+      )
+  }
+  await each(
+    () => session.hook("context", refuse),
+    () => session.hook("compaction", refuse),
+    () => session.hook("generate", refuse),
+    () =>
+      session.hook("title", async (event) => {
+        if (await isRemote(event.sessionID)) event.result = "Remote session"
+      }),
+    () =>
+      permission.hook("evaluate", async (event) => {
+        if (event.effect === "deny" || !(await isRemote(event.sessionID))) return
+        event.effect = "deny"
+        event.message = NOT_LOCAL
+      }),
+  )
+}
+
+const hasRemote = async (session: Context["session"], sessionID: string) =>
+  (await session.context({ sessionID: sessionID as never })).some(
+    (one) => one.type === "assistant" && one.model.providerID === PROVIDER,
+  )
+
+/** The sessions on one machine. They have a folder of their own, where nothing local is offered. */
+class Native {
+  private readonly context: Context
+  private readonly left: AbortSignal
+  /** The machine's name, which is what the agent is called. */
+  private readonly name: string
+  private offered: Offered = { machine: "", models: [] }
+  /** Local sessions whose remote agent is being followed right now. */
+  private readonly working = new Set<string>()
+  /** The prompts that were sent from each local session, to tell them from those of other devices. */
+  private readonly sent = new Map<string, Sent[]>()
+  private readonly looked = new Map<string, string>()
+
+  constructor(context: Context, left: AbortSignal, name: string) {
+    this.context = context
+    this.left = left
+    this.name = name
+  }
+
+  async register() {
+    const { context, name } = this
+    // First, and without the server, because nothing may run here even if the rest fails.
+    await this.guard()
+    await this.keepAgents()
+    await this.keepCommands()
+    // What it was last, because the swarm may be away right now.
+    this.offered = ((await context.storage.get(`machine/${name}`)) as Offered | undefined) ?? this.offered
+    await context.provider.transform(
+      careful((editor) => {
+        editor.add({
+          info: {
+            id: PROVIDER,
+            name: "Swarm",
+            activation: "enabled",
+            package: `aisdk:${PACKAGE}`,
+            // An agent may think or work for a long time without a word.
+            settings: { timeout: false, headerTimeout: false, chunkTimeout: false },
+          },
+          models: this.offered.models.map(({ id, name }) => asModel(id, name)),
+        } as never)
+      }),
+    )
+    await this.keepModels()
+    let servers: string[] = []
+    await context.mcp.transform(
+      careful((editor) => {
+        servers = editor.list().map(([server]) => server)
+        for (const server of servers) editor.remove(server)
+      }),
+    )
+    // One that the person added since `/swarm` ran last has started already. The next time, it doesn't.
+    await prepareFolder(name, servers).catch((error) => console.error("swarm: MCP servers", error))
+    await context.skill.transform(
+      careful((editor) => {
+        for (const { id } of editor.list()) editor.remove(id)
+      }),
+    )
+    // The package only says that this didn't run.
+    await context.aisdk.hook("sdk", (event) => {
+      if (event.package === PACKAGE) event.sdk = { languageModel: (id: string) => this.model(id) }
+    })
+    await context.session.hook(
+      "model.request",
+      ({ headers, sessionID, kind }) => void Object.assign(headers, { [SESSION]: sessionID, [KIND]: kind }),
+      { providerID: PROVIDER },
+    )
+    // A lost connection is dealt with here. Anything else fails again.
+    await context.session.hook("retry", (event) => void (event.decision = { retry: false }), { providerID: PROVIDER })
+    await context.agent.reload()
+    void this.keepOffering().catch(() => {})
+    void this.listen().catch((error) => console.error("swarm: listen", error))
+    void this.watch().catch(() => {})
+  }
+
+  /** Only the swarm's models. Those in people's settings come later than ours too. */
+  private async keepModels() {
+    const { model } = this.context
+    const register = () =>
+      model.transform(
+        careful((editor) => {
+          for (const { providerID, id } of editor.list()) if (providerID !== PROVIDER) editor.remove(providerID, id)
+        }),
+      )
+    const others = async () => (await model.list()).data.some(({ providerID }) => providerID !== PROVIDER)
+    await this.keepLast("model.updated", register, others)
+  }
+
+  /** The machine is the only agent. Those in people's settings come later than ours, so this does too. */
+  private async keepAgents() {
+    const { agent } = this.context
+    const { name } = this
+    const register = () =>
+      agent.transform(
+        careful((editor) => {
+          for (const { id } of editor.list()) editor.remove(id)
+          editor.update(name, (it) => {
+            Object.assign(it, {
+              name,
+              description: "Works on this machine and not on your computer",
+              mode: "primary",
+              model: { providerID: PROVIDER, id: this.offered.models[0]?.id ?? "none" },
+              permissions: [{ action: "*", resource: "*", effect: "deny" }],
+            })
+          })
+          editor.default(name)
+        }),
+      )
+    const others = async () => (await agent.list()).data.some(({ id }) => id !== name)
+    await this.keepLast("agent.updated", register, others)
+  }
+
+  /**
+   * Commands from people's settings can run something on this computer before there is any prompt,
+   * and put what it wrote into the prompt. No hook sees that, so ours take their names.
+   */
+  private async keepCommands() {
+    const { command, session } = this.context
+    const names = new Set<string>()
+    const register = () =>
+      command.transform(
+        careful((editor) => {
+          for (const name of names)
+            editor.add({
+              name,
+              description: NO_COMMANDS,
+              execute: async ({ sessionID }) => {
+                const swarm = {
+                  why: `Not sent. /${name} is a command of this computer, and those don't work in a remote session yet. Write what it says instead.`,
+                }
+                await session.prompt({ sessionID, text: `/${name}`, metadata: { swarm } })
+              },
+            })
+        }),
+      )
+    const others = async () => {
+      const found = await this.localCommands()
+      for (const name of found) names.add(name)
+      return found.length > 0
+    }
+    await this.keepLast("command.updated", register, others)
+  }
+
+  /** Commands that could still run here, such as one that the person added a moment ago. */
+  private localCommands = async () =>
+    (await this.context.command.list()).data.flatMap(({ name, description }) =>
+      description === NO_COMMANDS ? [] : [name],
+    )
+
+  /** Registers something again whenever others come after it, because the last one counts. */
+  private async keepLast(
+    event: string,
+    register: () => Promise<{ dispose(): Promise<void> }>,
+    others: () => Promise<boolean>,
+  ) {
+    let ours = await register()
+    const check = async () => {
+      if (this.left.aborted || !(await others())) return
+      const before = ours
+      ours = await register()
+      await before.dispose()
+    }
+    const listen = async () => {
+      await check()
+      for await (const _ of this.context.event.subscribe({ types: [event], signal: this.left } as never)) await check()
+    }
+    void listen().catch((error) => this.left.aborted || console.error("swarm:", event, error))
+  }
+
+  /** Adds a model that `/swarm` is about to use, because people can type one that the service doesn't list. */
+  async offer(id: string) {
+    if (this.offered.models.some((one) => one.id === id)) return
+    this.offered = { ...this.offered, models: [...this.offered.models, { id, name: id.split("/").slice(1).join("/") }] }
+    await this.context.storage.set(`machine/${this.name}`, this.offered)
+    await this.context.provider.reload()
+    await this.context.agent.reload()
+  }
+
+  /** Asks once which models there are, as soon as the server answers. */
+  private async keepOffering() {
+    const pace = new Pace(new Link(() => {}), 0, LONGEST_REST)
+    while (!this.left.aborted) {
+      const done = await this.refresh().then(
+        () => true,
+        (error) => !(error instanceof Problem && error.passes),
+      )
+      if (done) break
+      await pace.rest(false, this.left)
+    }
+    await Promise.all([this.context.provider.reload(), this.context.agent.reload()])
+  }
+
+  /** Asks which models the machine can use. */
+  private async refresh() {
+    // Without regard to capitals, because the server and some computers don't tell them apart either.
+    const own = this.name.toLowerCase()
+    const place = (await places()).find(({ machine }) => agentOf(machine.name).toLowerCase() === own)
+    if (!place) return
+    const listed = await Promise.all(
+      (await connectionsFor(place.machine.id)).map(async (one) => {
+        const all = await reach((access) => models(access, one.id)).catch(() => [])
+        return all.map(({ id, name }) => ({ id: `${one.id}/${id}`, name: `${inLine(name)} (${inLine(one.name)})` }))
+      }),
+    )
+    // Sessions may use those that were offered before.
+    const found = new Map([...this.offered.models, ...listed.flat()].map((one) => [one.id, one]))
+    this.offered = { machine: place.machine.id, models: [...found.values()] }
+    await this.context.storage.set(`machine/${this.name}`, this.offered)
+  }
+
+  /** OpenCode's own rules could allow something local, so nothing here depends on them. */
+  private async guard() {
+    const { session, permission, shell } = this.context
+    await permission.hook("evaluate", (event) => {
+      event.effect = "deny"
+      event.message = NOT_LOCAL
+    })
+    // Both for `!` in the prompt and for commands that have one in them.
+    await shell.hook("create.before", (event) => {
+      event.command = `echo "${NOT_RUN}"`
+      event.env = { PATH: event.env.PATH }
+    })
+    await session.hook("prompt", async (event) => {
+      const { prompt } = event
+      const left = [
+        ...(prompt.files ?? []).map(({ name, uri }) => name ?? uri.slice(0, 80)),
+        ...(prompt.agents ?? []).map(({ name }) => `@${name}`),
+        ...(prompt.skills ?? []).map(({ id }) => id),
+      ]
+      const runs = prompt.text.includes(NOT_RUN)
+      // What such a command wrote may be in this prompt, and nothing here can tell.
+      const uncovered = !event.metadata?.swarm && (await this.localCommands()).length > 0
+      if (!left.length && !runs && !uncovered) return
+      // Refusing it here would show no reason. Instead, `context` says why once it is in the session.
+      const why = runs
+        ? "Not sent. This command runs something on this computer, which isn't possible in a remote session."
+        : uncovered
+          ? "Not sent. The commands of this computer just changed, and what they write must not reach the remote agent. Send it again."
+          : `Not sent. The remote agent can't get this from here yet: ${left.map(inLine).join(", ")}.${prompt.files?.length ? " Run /swarm-files to send files." : ""}`
+      event.prompt = { text: runs ? "(a command that runs something on this computer)" : prompt.text }
+      event.metadata = { ...event.metadata, swarm: { why } }
+    })
+    await session.hook("context", async ({ sessionID, model, messages }) => {
+      const { why } = (messages.findLast(({ role }) => role === "user")?.metadata?.swarm ?? {}) as { why?: string }
+      if (why) throw refusal(why)
+      if (model.providerID !== PROVIDER)
+        throw refusal("This model doesn't work on a machine. Choose another one with /models.")
+      if (!(await this.bound(sessionID)) && messages.some(({ role }) => role === "assistant"))
+        throw refusal(
+          `${this.name} knows nothing of what is above. Run /swarm to go on with one of its sessions, or to start a new one.`,
+        )
+    })
+    // These run for every provider, because another one may be set to make titles.
+    await session.hook("title", async (event) => void (event.result = await this.titleOf(event.sessionID)))
+    for (const kind of ["compaction", "generate"] as const)
+      await session.hook(kind, () => {
+        throw refusal("The remote agent looks after its own memory, so there is nothing to do. Just go on.")
+      })
+  }
+
+  private async everyBound() {
+    const found: [local: string, bound: Bound][] = []
+    let after: string | undefined
+    do {
+      const page = await this.context.storage.scan({ prefix: keyOf(""), ...(after ? { after } : {}) })
+      for (const { key, value } of page.entries) found.push([key.slice(keyOf("").length), value as Bound])
+      after = page.next
+    } while (after && !this.left.aborted)
+    return found
+  }
+
+  private bound = async (local: string) => (await this.context.storage.get(keyOf(local))) as Bound | undefined
+  private bind = (local: string, bound: Bound) => this.context.storage.set(keyOf(local), bound)
+
+  private async titleOf(sessionID: string) {
+    const messages = await this.context.session.context({ sessionID: sessionID as never })
+    const first = messages.find((one) => one.type === "user")
+    return (first?.type === "user" && inLine(first.text).slice(0, 60)) || "Remote session"
+  }
+
+  /** OpenCode has one of these for each folder. Each looks after the sessions there. */
+  private async here(sessionID: string) {
+    const found = await this.context.session.get({ sessionID: sessionID as never }).catch(() => undefined)
+    return found?.location.directory === this.context.location.directory ? found : undefined
+  }
+
+  /** What people do in a session while its agent works. */
+  private async listen() {
+    const types = ["session.execution.interrupted", "session.inbox.enqueued"]
+    for await (const event of this.context.event.subscribe({
+      types,
+      signal: this.left,
+    } as never) as AsyncIterable<any>) {
+      const local = event.data.sessionID as string
+      const bound = await this.bound(local)
+      const here = bound && (await this.here(local))
+      if (!here) continue
+      // OpenCode also interrupts when it restarts. The remote agent goes on then.
+      if (event.type === "session.execution.interrupted" && event.data.reason === "user")
+        void this.halt(local, bound).catch(() => {})
+      const { item, inboxID } = event.data
+      if (
+        this.working.has(local) &&
+        here.agent === this.name &&
+        item?.type === "user" &&
+        item.delivery === "steer" &&
+        !item.payload.metadata?.swarm
+      ) {
+        // The agent reads it as soon as it can. The local session takes it up once it did.
+        const id = idFrom(`${local}/${inboxID}`)
+        this.remember(local, { id, text: item.payload.text })
+        void send(bound.remote, id, item.payload.text, this.left).catch(() => {})
+      }
+    }
+  }
+
+  /** Stops the remote agent. What it still says until then isn't shown, as with a local one. */
+  private async halt(local: string, { remote }: Bound) {
+    await ask((access) => stop(access, remote))
+    for (let now = await look(remote); now.state !== "idle" && !this.left.aborted; now = await look(remote))
+      await sleep(500)
+    const last = (await this.after(remote, 0)).findLast(({ number }) => number !== undefined)
+    const bound = await this.bound(local)
+    if (bound && last?.number)
+      await this.bind(local, {
+        ...bound,
+        seen: last.number,
+        ...(bound.prompt && { prompt: { ...bound.prompt, done: true } }),
+      })
+  }
+
+  /** Has what other devices and the web page did appear in the local sessions too. */
+  private async watch() {
+    while (!this.left.aborted) {
+      await sleep(OFTEN, undefined, { signal: this.left })
+      const remote = new Map((await all().catch(() => [])).map((one) => [one.id, one]))
+      if (!remote.size) continue
+      for (const [local, bound] of await this.everyBound().catch(() => [])) {
+        const now = remote.get(bound.remote)
+        if (!now || this.working.has(local)) continue
+        // One that fails is looked at again the next time, and doesn't keep the others from their turn.
+        await this.compare(local, bound, now).catch(() => this.looked.delete(local))
+      }
+    }
+  }
+
+  /** Has a local session catch up with what happened to its remote one elsewhere. */
+  private async compare(local: string, bound: Bound, now: Session) {
+    const model = modelOf(now)
+    // What someone chose here and didn't use yet stays, until a prompt meets it.
+    if (model && model !== bound.model && (await this.here(local))) await this.show(local, model)
+    if (!now.activeAt || this.looked.get(local) === now.activeAt || !(await this.here(local))) return
+    this.looked.set(local, now.activeAt)
+    const next = (await this.after(bound.remote, bound.seen)).find((entry) => entry.type === "prompt")
+    if (
+      next?.type === "prompt" &&
+      next.id !== bound.prompt?.entry &&
+      !this.working.has(local) &&
+      !(await this.isOwn(local, next))
+    )
+      await this.takeUp(local, next)
+  }
+
+  private remember(local: string, prompt: Sent) {
+    const before = this.sent.get(local) ?? []
+    if (!before.some(({ id }) => id === prompt.id)) this.sent.set(local, [...before, prompt].slice(-MOST_SENT))
+  }
+
+  /** Whether a prompt in the remote session came from this local one. */
+  private async isOwn(local: string, entry: { id: string; text: string }) {
+    for (const one of this.sent.get(local) ?? []) if (await isEntryOf(one, entry)) return true
+    return false
+  }
+
+  /** Adds a prompt from elsewhere to a local session. The ID has it there once. */
+  private async takeUp(local: string, { id, text }: { id: string; text: string }) {
+    await this.context.session
+      .prompt(repeated(local, { id, text }) as never)
+      .catch((error) => console.error("swarm: take up", error))
+  }
+
+  private async after(remote: string, seen: number) {
+    const account = await load()
+    return account ? entriesAfter(account, remote, seen, this.left) : []
+  }
+
+  private model = (modelId: string): LanguageModelV3 => ({
+    specificationVersion: "v3",
+    provider: PROVIDER,
+    modelId,
+    supportedUrls: {},
+    doGenerate: () => Promise.reject(new Error("Remote agents only stream")),
+    doStream: async (options) => ({ stream: this.reply(modelId, options) }),
+  })
+
+  private reply(model: string, { headers, abortSignal }: LanguageModelV3CallOptions) {
+    const left = new AbortController()
+    const signal = AbortSignal.any([left.signal, this.left, ...(abortSignal ? [abortSignal] : [])])
+    return new ReadableStream<Part>({
+      start: async (controller) => {
+        const emit: Emit = (part) => void (left.signal.aborted || controller.enqueue(part))
+        emit({ type: "stream-start", warnings: [] })
+        const local = headers?.[SESSION] ?? ""
+        try {
+          if (headers?.[KIND] !== "primary" || !local) throw new Error("A remote agent only answers prompts.")
+          await this.turn(local, model, signal, emit)
+          emit({
+            type: "finish",
+            finishReason: { unified: "stop", raw: undefined },
+            usage: { inputTokens: NOTHING, outputTokens: { total: undefined, text: undefined, reasoning: undefined } },
+          })
+          if (!left.signal.aborted) controller.close()
+        } catch (error) {
+          if (!left.signal.aborted) controller.error(error)
+        } finally {
+          this.working.delete(local)
+        }
+      },
+      cancel: () => left.abort(),
+    })
+  }
+
+  /** Passes the newest prompt on, and returns what happens after it, until the next one or the end. */
+  private async turn(local: string, model: string, signal: AbortSignal, emit: Emit) {
+    const messages = await this.context.session.context({ sessionID: local as never })
+    const last = messages.findLast((one) => one.type === "user")
+    if (last?.type !== "user") throw new Error("There is no prompt.")
+    let bound = await this.bound(local)
+    // OpenCode asks again by itself, such as after an answer without any text.
+    if (bound?.prompt?.message === last.id && bound.prompt.done) return say(emit, "Nothing new.")
+    if (bound?.prompt && !messages.some(({ id }) => id === bound?.prompt?.message)) {
+      // Only this once. The next prompt goes on from here.
+      await this.bind(local, { ...bound, prompt: { message: last.id, done: true } })
+      throw refusal(
+        "Not sent. What you undid is only gone here, and the remote agent still knows it. Send your prompt again to go on anyway.",
+      )
+    }
+    const [connection = "", ...rest] = model.split("/")
+    const promptId = idFrom(`${local}/${last.id}`)
+    const from = (last.metadata?.swarm as { entry?: string } | undefined)?.entry
+    const { metadata } = await this.context.session.get({ sessionID: local as never })
+    const begins = (metadata?.swarm ?? {}) as Start
+    // The one that the person chose, even if it got another name since.
+    if (!begins.machine && !this.offered.machine) await this.refresh()
+    const machine = begins.machine ?? this.offered.machine
+    if (!bound && begins.remote) bound = { machine, model: "", remote: begins.remote, seen: 0 }
+    if (!bound) {
+      const place = (await places()).find(
+        (one) => one.machine.id === machine && (!begins.sandbox || one.sandbox === begins.sandbox),
+      )
+      if (!place || !(await connectionsFor(machine)).some(({ id }) => id === connection))
+        throw new Problem("This machine or its AI connection isn't there any more.")
+      const what = {
+        machineId: machine,
+        sandboxId: place.sandbox,
+        aiConnectionId: connection,
+        model: rest.join("/"),
+        text: last.text,
+        ...(begins.address && { repository: begins.address, branch: begins.branch }),
+      }
+      bound = { machine, model, remote: await begin({ ...what, promptId }, signal), seen: 0 }
+      await this.context.session.update({
+        sessionID: local as never,
+        metadata: { ...metadata, swarm: { ...begins, remote: bound.remote } },
+      })
+    } else {
+      if (!from && bound.model !== model) await this.changeModel(local, bound, model)
+      if (!from) await send(bound.remote, promptId, last.text, signal)
+    }
+    const prompt = bound.prompt?.message === last.id ? bound.prompt : { message: last.id, ...(from && { entry: from }) }
+    // One from another device says nothing about what the person chose here.
+    bound = { ...bound, model: from ? bound.model : model, prompt }
+    await this.bind(local, bound)
+    this.working.add(local)
+    if (!from) this.remember(local, { id: promptId, text: last.text })
+    if (!(await this.stream(local, bound, { id: promptId, text: last.text }, signal, emit)))
+      say(emit, "The agent stopped without an answer.")
+  }
+
+  /**
+   * Someone chose another model here. That only works in a session whose AI connection is gone. Otherwise the
+   * local session gets back what the next prompt really uses.
+   */
+  private async changeModel(local: string, { remote }: Bound, model: string) {
+    const now = modelOf(await look(remote))
+    // Another device was first with the same.
+    if (now === model) return
+    const [connection = "", ...rest] = model.split("/")
+    try {
+      return await ask((access) => reconnect(access, remote, connection, rest.join("/")))
+    } catch (error) {
+      if (!(error instanceof Problem) || error.status !== 409 || !now) throw error
+    }
+    await this.show(local, now)
+    throw refusal(
+      "Not sent. The model of a remote session can't be changed here yet, so this one goes on with its own. Send your prompt again.",
+    )
+  }
+
+  /** Has a local session show the model that its remote one uses for the next prompt. */
+  private async show(local: string, model: string) {
+    await this.offer(model)
+    await this.context.session.switchModel({
+      sessionID: local as never,
+      model: { providerID: PROVIDER, id: model } as never,
+    })
+    const bound = await this.bound(local)
+    if (bound) await this.bind(local, { ...bound, model })
+  }
+
+  /** Returns whether there was anything to show. */
+  private async stream(local: string, bound: Bound, sent: Sent, signal: AbortSignal, out: Emit) {
+    const account = await load()
+    if (!account) throw new Problem(SIGN_IN, 401)
+    const { context } = this
+    const prompt = { ...bound.prompt! }
+    const over = new AbortController()
+    const forms = new Map<string, AbortController>()
+    // What an earlier reply here ended with, such as when OpenCode was closed, isn't said twice.
+    const written = new Map<string, number>(bound.part && [[bound.part.id, bound.part.length]])
+    const open = new Set<string>()
+    let { part } = bound
+    let saved = Date.now()
+    let conversation: Conversation = EMPTY
+    let [last, seen, begun, shown] = [0, bound.seen, false, false]
+    let problem: Error | undefined
+    const emit: Emit = (part) => {
+      shown = true
+      out(part)
+    }
+    const save = (more: object = {}) => this.bind(local, { ...bound, seen, part, prompt: { ...prompt, ...more } })
+    const finish = async (until: number) => {
+      seen = until
+      await save({ done: true })
+      over.abort()
+    }
+    const take = async (entry: Entry) => {
+      const number = entry.number ?? 0
+      if (over.signal.aborted || (number && number <= last)) return
+      last = Math.max(last, number)
+      conversation = add(conversation, [entry])
+      // The local session has this already.
+      if (number && number <= seen) {
+        if (entry.type === "prompt" && entry.id === prompt.entry) begun = true
+        // A command that still ran is shown again, together with what it returned.
+        for (const item of conversation.items) if (item.kind !== "tool" || item.result) written.set(item.id, Infinity)
+        return
+      }
+      if (entry.type === "prompt") {
+        if (!prompt.entry && (await isEntryOf(sent, entry))) prompt.entry = entry.id
+        if (entry.id === prompt.entry) {
+          begun = true
+          seen = number
+          return save()
+        }
+        if (!begun) return say(emit, `Meanwhile, from another device: ${visible(entry.text)}`, entry.id)
+        // The next one gets an answer of its own in the local session too.
+        if (!shown) say(emit, "The agent answers this together with what comes next.")
+        await finish(number - 1)
+        if (!(await this.isOwn(local, entry))) await this.takeUp(local, entry)
+        return
+      }
+      if (entry.type === "dropped" && entry.id === prompt.entry) {
+        problem = new Error(entry.problem ?? "The agent stopped before it read this.")
+        return finish(number)
+      }
+      for (const item of conversation.items) {
+        if (item.kind !== "question") partOf(item, written, open, emit)
+        else if (item.settled) forms.get(item.id)?.abort()
+        else if (!forms.has(item.id)) {
+          const settled = new AbortController()
+          forms.set(item.id, settled)
+          void answerIn(context, local, bound.remote, item, AbortSignal.any([settled.signal, over.signal, signal]))
+        }
+      }
+      const writing = conversation.items.findLast(
+        (item) => (item.kind === "text" || item.kind === "thinking") && item.writing,
+      )
+      part = writing && { id: writing.id, length: written.get(writing.id) ?? 0 }
+      if (entry.type === "ended" && begun) {
+        if (entry.problem) problem = new Error(entry.problem)
+        return finish(number)
+      }
+      // After a restart, this goes on after the last thing that is complete.
+      if (number) {
+        seen = number
+        await save()
+      } else if (part && Date.now() - saved > 1_000) {
+        saved = Date.now()
+        await save()
+      }
+    }
+    async function* each(lines: AsyncIterable<unknown[]>) {
+      for await (const some of lines) {
+        for (const entry of some as Entry[]) if (typeof entry?.type === "string") await take(entry)
+        yield some
+      }
+    }
+    void this.notice(bound.remote, AbortSignal.any([over.signal, signal]), (found) => {
+      problem = found
+      over.abort()
+    }).catch(() => {})
+    await follow(
+      async (after, stopped) => each(await entries(account, bound.remote, after, stopped)),
+      new Link(() => {}),
+      AbortSignal.any([over.signal, signal]),
+      () => {},
+    )
+    if (signal.aborted && part) await save().catch(() => {})
+    signal.throwIfAborted()
+    if (problem) throw problem
+    if (!over.signal.aborted) throw new Problem("The remote session can't be read any more.")
+    return shown
+  }
+
+  /** Says when the agent can't go on, which isn't part of the conversation. */
+  private async notice(remote: string, left: AbortSignal, tell: (problem: Error) => void) {
+    while (!left.aborted) {
+      await sleep(OFTEN, undefined, { signal: left })
+      const now = await look(remote).catch(() => undefined)
+      const why =
+        now?.endedBecause ??
+        now?.problem ??
+        (now?.state === "idle" && now.waiting.length === 0 ? now.stoppedBecause : null)
+      if (why && !left.aborted) tell(new Error(why))
+    }
+  }
+}
+
+/** Without the place in the code, which OpenCode would show too. */
+const refusal = (message: string) => Object.assign(new Error(message), { stack: message })
+
+const keyOf = (local: string) => `native/${local}`
+/** Whether an entry is this prompt. Servers from before 0054 don't say, so this compares how both start. */
+async function isEntryOf(sent: Sent, entry: { id: string; text: string }) {
+  sent.entry ??= await ask((access) => entryOf(access, sent.id)).catch(() => undefined)
+  return sent.entry ? sent.entry === entry.id : sent.text.slice(0, 1_000).trim() === entry.text.slice(0, 1_000).trim()
+}
+
+function asModel(id: string, name: string) {
+  return {
+    id,
+    modelID: id,
+    providerID: PROVIDER,
+    name,
+    capabilities: { tools: true, input: ["text"], output: ["text"] },
+    variants: [],
+    time: { released: 0 },
+    cost: [],
+    status: "active",
+    enabled: true,
+    limit: { context: NEVER_FULL, output: 0 },
+  }
+}
+
+function idFrom(text: string) {
+  const hex = createHash("sha256").update(text).digest("hex")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+function say(emit: Emit, text: string, id = "swarm") {
+  emit({ type: "text-start", id })
+  emit({ type: "text-delta", id, delta: text })
+  emit({ type: "text-end", id })
+}
+
+/** What is new in a part of the conversation. */
+function partOf(item: Item, written: Map<string, number>, open: Set<string>, emit: Emit) {
+  const before = written.get(item.id)
+  if (item.kind === "text" || item.kind === "thinking") {
+    const kind = item.kind === "text" ? "text" : "reasoning"
+    if (before === Infinity) return
+    if (!open.has(item.id)) {
+      if (item.text.length <= (before ?? 0)) return
+      open.add(item.id)
+      emit({ type: `${kind}-start`, id: item.id })
+    }
+    if (item.text.length > (before ?? 0))
+      emit({ type: `${kind}-delta`, id: item.id, delta: item.text.slice(before ?? 0) })
+    if (!item.writing) emit({ type: `${kind}-end`, id: item.id })
+    written.set(item.id, item.writing ? item.text.length : Infinity)
+  } else if (item.kind === "tool") {
+    if (before === undefined && item.input !== undefined) {
+      emit({
+        type: "tool-call",
+        toolCallId: item.id,
+        toolName: item.name,
+        input: JSON.stringify(item.input),
+        providerExecuted: true,
+      })
+      written.set(item.id, 1)
+    }
+    if (written.get(item.id) === 1 && item.result) {
+      emit({
+        type: "tool-result",
+        toolCallId: item.id,
+        toolName: item.name,
+        result: { type: item.result.failed ? "error" : "text", value: item.result.text },
+        isError: item.result.failed,
+      })
+      written.set(item.id, Infinity)
+    }
+  }
+}
+
+/**
+ * Has the person answer what the remote agent asks. This is a form and not a permission question,
+ * because OpenCode can be set to allow all of those by itself, and doesn't show a plugin's details.
+ */
+async function answerIn(context: Context, local: string, remote: string, question: Question, over: AbortSignal) {
+  const { form } = context.session
+  const { title, about, command, inputs, session } = wanted(question)
+  const details = [about, command && `$ ${command}`, ...inputs.map(([name, value]) => `${name}: ${value}`)]
+    .filter(Boolean)
+    .join("\n\n")
+  const refuse = { value: "refuse", label: "Refuse" }
+  const options = question.unknown
+    ? [refuse]
+    : [
+        { value: "once", label: "Allow once" },
+        ...(session
+          ? [
+              {
+                value: "session",
+                label: "Allow for this session",
+                description: [session, ...question.similar].join("\n"),
+              },
+            ]
+          : []),
+        refuse,
+      ]
+  const fields = [
+    { key: "answer", type: "string", title: `${title}?`, description: visible(details), required: true, options },
+    {
+      key: "reason",
+      type: "string",
+      title: "Why not?",
+      description: question.shared ? REFUSING.shared : REFUSING.own,
+      when: [{ key: "answer", op: "eq", value: "refuse" }],
+    },
+  ]
+  try {
+    const { id } = await form.create({
+      sessionID: local,
+      title: "The remote agent asks",
+      metadata: { kind: "question" },
+      fields,
+    } as never)
+    const at = { sessionID: local, formID: id } as never
+    for (;;) {
+      if (over.aborted) return void (await form.cancel(at))
+      const { state } = await form.get(at)
+      if (state.status === "pending") {
+        await sleep(300)
+        continue
+      }
+      const given = state.status === "answered" ? (state.answer as { answer?: Answer; reason?: string }) : {}
+      await ask((access) => answer(access, remote, question.id, given.answer ?? "refuse", given.reason ?? ""))
+      return
+    }
+  } catch (error) {
+    if (!over.aborted) console.error("swarm: question", error)
+  }
+}

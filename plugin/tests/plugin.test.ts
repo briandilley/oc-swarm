@@ -98,7 +98,7 @@ const devices = async () =>
 
 /** Starts signing in, and returns the code that OpenCode shows. */
 async function askForCode(terminal: Terminal, server = swarm.url) {
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Enter the address of the server.")
   await terminal.command(server)
   const [, code, address] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4}) .*Open (\S+) in your browser/)
@@ -230,7 +230,7 @@ test("without a server, OpenCode works as usual", async () => {
 
 test("Alex connects, sees the machines and signs out", async () => {
   let terminal = await laptop.opencode()
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Enter the address of the server.")
   await terminal.command("http://swarm.example")
   await terminal.shows("Use an address that starts with https://")
@@ -254,7 +254,7 @@ test("Alex connects, sees the machines and signs out", async () => {
   // Once is enough, and local work goes on next to it.
   terminal = await laptop.opencode()
   await worksLocally(terminal)
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("No remote sessions yet.")
   await terminal.shows("local-42")
   await terminal.escape()
@@ -287,7 +287,7 @@ test("a certificate from an unknown authority isn't offered for comparing", asyn
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
   try {
     const terminal = await laptop.opencode()
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("Enter the address of the server.")
     await terminal.command(`https://localhost:${(server.address() as AddressInfo).port}`)
     await terminal.shows("or from someone this computer doesn't know.")
@@ -303,7 +303,7 @@ test("the token isn't saved in a folder that leads elsewhere", async () => {
   await mkdir(dirname(dirname(laptop.account)), { recursive: true })
   await symlink(laptop.home, dirname(laptop.account))
   const terminal = await laptop.opencode()
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Enter the address of the server.")
   await terminal.command(swarm.url)
   await terminal.shows("isn't your own folder")
@@ -323,7 +323,7 @@ test("signing in doesn't interrupt local work, and ending it in the browser show
   const code = await askForCode(terminal)
   await terminal.escape()
   await terminal.hides("Your code is")
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows(code!)
   await terminal.escape()
   await alex("POST", "/device-requests/answer", { code, approve: true })
@@ -332,7 +332,7 @@ test("signing in doesn't interrupt local work, and ending it in the browser show
 
   const [device] = await devices()
   await alex("DELETE", `/sign-ins/${device.id}`)
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("This device was signed out")
   await assert.rejects(stat(laptop.account), { code: "ENOENT" })
   await terminal.close()
@@ -352,7 +352,7 @@ test("a server that is offline or never answers doesn't get in the way", async (
     await sleep(2_000)
     assert.equal(connections.length, 1)
     assert.doesNotMatch(terminal.text(), /swarm|reach/i)
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("Asking the swarm's server")
     // The prompt still works while it waits.
     await terminal.type("typed meanwhile")
@@ -363,7 +363,7 @@ test("a server that is offline or never answers doesn't get in the way", async (
 
     await signedInTo(await freePort())
     terminal = await laptop.opencode()
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("Can't reach http://127.0.0.1")
     await terminal.escape()
     await terminal.hides("Can't reach")
@@ -461,7 +461,7 @@ test("Alex works with a remote agent next to local work", async () => {
 
   const theirs = await connectAi(riley, "Another")
   await riley("POST", "/sessions", { machineId: machine, aiConnectionId: theirs, model: "test-model", text: "Riley's work" })
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows(/Checking the kernel .*● Ready · Linux containers/)
   await terminal.shows("again-43")
   assert.equal(terminal.text().match(/·\s+Linux\s+containers/g)?.length, 1)
@@ -507,7 +507,7 @@ test("Alex compares a server's fingerprint once, and no other server gets anythi
   await new Promise<void>((ready) => other.listen(0, "127.0.0.1", ready))
   const elsewhere = `https://127.0.0.1:${(other.address() as AddressInfo).port}`
   const connect = async (terminal: Terminal) => {
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("Enter the address of the server.")
     await terminal.command(server)
     await terminal.shows("Is this your server?")
@@ -543,7 +543,7 @@ test("Alex compares a server's fingerprint once, and no other server gets anythi
     await terminal.shows("The connection to the server was lost")
     await terminal.close()
     terminal = await laptop.opencode()
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("because its certificate has another key.")
     await terminal.capture("other-server")
     await terminal.escape()
@@ -552,7 +552,7 @@ test("Alex compares a server's fingerprint once, and no other server gets anythi
 
     // Back in the own network, without comparing again.
     cable.leadTo(swarm.url)
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("Checking the kernel")
     await terminal.close()
     await alex("DELETE", `/sessions/${id}`)
@@ -798,6 +798,11 @@ async function laptopWithAccounts() {
     { id: "cred_away", integrationID: "openrouter", label: "Company", active: true, value: key("sk-or-v1-planted") },
     { id: "cred_else", integrationID: "nobody", label: "Elsewhere", active: true, value: key("sk-planted-else") },
   ])
+  // The first time in a folder, OpenCode shows its screen a moment before it has our commands.
+  const terminal = await own.opencode()
+  await terminal.type("/swarm-share")
+  await terminal.shows("Let them use tools on this computer")
+  await terminal.close()
   return own
 }
 
@@ -1360,7 +1365,7 @@ test("Alex gives an agent files by dropping them or by their path", () => throug
   await terminal.enter()
   await terminal.shows("Also write what the agent should do with the files.")
   await terminal.escape()
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Remote sessions")
   await terminal.enter()
   await terminal.shows("became a file")
@@ -1473,7 +1478,7 @@ test("Alex returns after the connection was lost, and everything is there once",
   await terminal.command("echo still-$((40 + 4))")
   await terminal.shows("still-44")
   assert.doesNotMatch(terminal.line(), /connection|needs your answer/)
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Can't reach")
   await terminal.enter()
 
@@ -1604,7 +1609,7 @@ test("nothing is sent twice or lost when the connection breaks meanwhile", () =>
   await terminal.shows("Ask anything")
   await until(session, ({ state, waiting }) => state === "idle" && !waiting.length)
   cable.change()
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Remote sessions")
   await terminal.enter()
   await terminal.shows(/First .*Ask for something else/)
@@ -1746,7 +1751,7 @@ test("a plugin and a server that are too different say which one to update", asy
     await signedInTo((old.address() as AddressInfo).port)
     const terminal = await laptop.opencode()
     await terminal.shows("The swarm needs an update")
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows(/The swarm isn't available .*is too old for the swarm's plugin in this OpenCode\. .*update the server\./)
     await terminal.capture("server-too-old")
     await terminal.enter()
@@ -1769,7 +1774,7 @@ test("a plugin and a server that are too different say which one to update", asy
   await writeFile(source, now.replace(`export const VERSION = ${VERSION}`, "export const VERSION = 0"))
   try {
     const terminal = await laptop.opencode()
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("Enter the address of the server.")
     await terminal.command(swarm.url)
     await terminal.shows(/plugin in OpenCode is too old for this server\. Update the plugin, then restart/)
@@ -1782,15 +1787,14 @@ test("a plugin and a server that are too different say which one to update", asy
 
 test("without the plugin, OpenCode and its sessions are as before", async () => {
   await startSession(await work(), "Ready")
-  const settings = await readFile(laptop.settings, "utf8")
-  const remove = () => writeFile(laptop.settings, "{}")
+  const remove = () => laptop.configure({ plugins: [] })
   const isBefore = async (terminal: Terminal) => {
     await terminal.shows("local-42")
     assert.doesNotMatch(terminal.line(), /swarm|remote/i)
     await terminal.type("!")
     await terminal.command("echo without-$((40 + 5))")
     await terminal.shows("without-45")
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await sleep(1_000)
     assert.doesNotMatch(terminal.line(), /Remote sessions|Open the swarm/)
   }
@@ -1806,10 +1810,10 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
     await terminal.close()
 
     // Its panel was the last thing open when OpenCode ended.
-    await writeFile(laptop.settings, settings)
+    await laptop.configure()
     terminal = await laptop.opencode()
     await worksLocally(terminal)
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows("Remote sessions")
     await terminal.close()
     await remove()
@@ -1824,7 +1828,43 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
     const found = execFileSync("grep", ["-rlaF", "-e", token, laptop.home], { encoding: "utf8" })
     assert.deepEqual(found.trim().split("\n"), [laptop.account])
   } finally {
-    await writeFile(laptop.settings, settings)
+    await laptop.configure()
+  }
+})
+
+test("someone who has the plugin where it was before hears where it belongs", async () => {
+  const old = join(dirname(laptop.settings), "cli.json")
+  const before = await readFile(old, "utf8")
+  const plugins = [join(laptop.home, "plugin")]
+  try {
+    // In both places, it is there once and has nothing to say.
+    await writeFile(old, JSON.stringify({ plugins }))
+    let terminal = await laptop.opencode()
+    await worksLocally(terminal)
+    await terminal.type("/swarm-sign")
+    await terminal.shows("End this device's access to the swarm")
+    assert.equal(terminal.line().split("End this device's access to the swarm").length, 2)
+    await sleep(12_000)
+    assert.doesNotMatch(terminal.line(), /has to move/)
+    await terminal.close()
+
+    await laptop.configure({ plugins: [] })
+    terminal = await laptop.opencode()
+    await terminal.shows("OpenCode Swarm has to move in your settings")
+    await terminal.capture("plugin-moved")
+    // What worked before still does.
+    await rm(laptop.account, { force: true })
+    await signIn(terminal)
+    await terminal.close()
+
+    // Once is enough.
+    terminal = await laptop.opencode()
+    await sleep(12_000)
+    assert.doesNotMatch(terminal.line(), /has to move/)
+    await terminal.close()
+  } finally {
+    await writeFile(old, before)
+    await laptop.configure()
   }
 })
 
@@ -2018,7 +2058,7 @@ test("a prompt that waits for a place says why, and can be taken back", async ()
     await terminal.shows(/Somewhere, Personal sandbox Linux Online/)
     await terminal.shows(/Somewhere, Games Linux Has to wait for a place/)
     await terminal.escape()
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows(/Later/)
     await terminal.enter()
     await terminal.shows(problem)
@@ -2925,7 +2965,7 @@ test("after an update that lets devices do more, OpenCode says why Alex has to a
     await mkdir(dirname(laptop.account), { recursive: true })
     await writeFile(laptop.account, JSON.stringify(account), { mode: 0o600 })
     const terminal = await laptop.opencode()
-    await terminal.command("/swarm")
+    await terminal.command("/swarm-pages")
     await terminal.shows(title)
     return terminal
   }
@@ -3003,7 +3043,7 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
   assert.equal(await repeated(port!), "penguins")
 
   // In a remote session, it is about that session's sandbox, and the agent never gets it as a prompt.
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Remote sessions")
   await terminal.enter()
   await terminal.shows(/● Ready/)
@@ -3064,7 +3104,7 @@ test("OpenCode follows a server on the same computer to HTTPS", async () => {
   assert.equal(plain.status, 303)
 
   terminal = await laptop.opencode()
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Remote sessions")
   await terminal.escape()
   await terminal.hides("Remote sessions")
@@ -3074,7 +3114,7 @@ test("OpenCode follows a server on the same computer to HTTPS", async () => {
   await terminal.shows("Signed out of the swarm.")
 
   // Connecting with the old address needs no comparison, because it never leaves the computer.
-  await terminal.command("/swarm")
+  await terminal.command("/swarm-pages")
   await terminal.shows("Enter the address of the server.")
   await terminal.command(swarm.url)
   await terminal.shows(`Open ${swarm.url.replace("http:", "https:")}/device`)

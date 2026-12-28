@@ -54,7 +54,7 @@ export class Computer {
   private constructor(home: string, more: Record<string, string>) {
     this.home = home
     this.account = join(home, ".local/share/oc-swarm/device.json")
-    this.settings = join(home, ".config/opencode/cli.json")
+    this.settings = join(home, ".config/opencode/opencode.json")
     this.env = {
       HOME: home,
       TMPDIR: home,
@@ -79,11 +79,8 @@ export class Computer {
     for (const part of ["package.json", "src"]) await cp(join(plugin, part), join(computer.home, "plugin", part), { recursive: true })
     // A test must never read the clipboard of the person who runs it. This is a picture in a file.
     await writeFile(join(computer.home, "plugin/src/clipboard.ts"), CLIPBOARD)
-    await writeFile(computer.settings, JSON.stringify({
-      plugins: [join(computer.home, "plugin")],
-      attention: { notifications: true },
-    }))
-    await writeFile(join(config, "opencode.json"), JSON.stringify(SETTINGS))
+    await writeFile(join(config, "cli.json"), JSON.stringify({ attention: { notifications: true } }))
+    await computer.configure()
     // The usual port may belong to the person who runs the tests.
     computer.run("service", "set", "port", String(await freePort()))
     return computer
@@ -108,10 +105,15 @@ export class Computer {
     }
   }
 
+  /** Has OpenCode use our plugin, and whatever else a test needs. */
+  configure(more: object = {}) {
+    return writeFile(this.settings, JSON.stringify({ ...SETTINGS, plugins: [join(this.home, "plugin")], ...more }))
+  }
+
   /** Gives OpenCode MCP servers, for everything or only in a folder. */
   async serves(servers: object, folder?: string) {
     const mcp = { mcp: { servers } }
-    if (folder === undefined) return writeFile(join(this.home, ".config/opencode/opencode.json"), JSON.stringify({ ...SETTINGS, ...mcp }))
+    if (folder === undefined) return this.configure(mcp)
     await mkdir(join(this.home, folder), { recursive: true })
     await writeFile(join(this.home, folder, "opencode.json"), JSON.stringify(mcp))
   }
@@ -281,6 +283,9 @@ export class Terminal {
 
   async command(name: string) {
     await this.type(name)
+    // Ours are there a moment after the screen, and Enter would send the name as a prompt until then.
+    const listed = new RegExp(`${name} {2,}\\S`)
+    if (name.startsWith("/swarm")) for (let i = 0; i < 100 && !listed.test(this.text()); i++) await sleep(50)
     await this.enter()
   }
 

@@ -1,0 +1,126 @@
+// What both parts of the plugin know about a remote session that is a normal one in OpenCode.
+
+import { createHash } from "node:crypto"
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
+import { isAbsolute, join, relative, sep } from "node:path"
+
+import { Rpc } from "@opencode/plugin/rpc"
+
+import { folder } from "./account.ts"
+import type { Entry } from "./conversation.ts"
+import { type Access, entries } from "./server.ts"
+
+export const PROVIDER = "swarm"
+
+/** What `/swarm` notes in a session: the remote one that it goes on with, or how to start one. */
+export type Start = { remote?: string; machine?: string; sandbox?: string; address?: string; branch?: string }
+
+const ROOT = join(folder, "sessions")
+/** Where OpenCode keeps the sessions on a machine. */
+export const folderOf = (machine: string) => join(ROOT, agentOf(machine))
+/**
+ * What a machine is called there, also as an agent. The server keeps names apart that are the same
+ * folder once they were made safe, such as `dev.one` and `dev-one`, or that are the same one for macOS,
+ * which doesn't tell the ways to write an `é` apart. So any name that isn't plain gets a mark of its
+ * own, after a dot, which no plain name has.
+ */
+export function agentOf(machine: string) {
+  const plain = machine.replace(/[^A-Za-z0-9 _-]/g, "-")
+  return plain === machine ? plain : `${plain}.${createHash("sha256").update(machine).digest("hex").slice(0, 12)}`
+}
+
+/**
+ * Makes the folder of a machine, where agents of this computer may do nothing, and none of these MCP
+ * servers start. OpenCode starts those in the person's settings before it asks any plugin, but not if
+ * the folder has settings that turn them off.
+ */
+export async function prepareFolder(machine: string, servers: string[]) {
+  const file = join(folderOf(machine), "opencode.json")
+  await mkdir(folderOf(machine), { recursive: true, mode: 0o700 })
+  const before = await readFile(file, "utf8").catch(() => "")
+  let known: string[] = []
+  try {
+    known = Object.keys(JSON.parse(before).mcp.servers)
+  } catch {
+    // There is none yet, or it isn't ours any more.
+  }
+  // Only the names are here, because the rest can have secrets.
+  const off = { type: "local", command: ["none"], disabled: true }
+  const names = [...new Set([...known, ...servers])].sort()
+  const settings = {
+    // Holds even if this plugin is missing or can't start.
+    permissions: [{ action: "*", resource: "*", effect: "deny" }],
+    mcp: { servers: Object.fromEntries(names.map((name) => [name, off])) },
+  }
+  const now = `${JSON.stringify(settings, null, 2)}\n`
+  if (now !== before) await writeFile(file, now, { mode: 0o600 })
+}
+
+/** The name of the machine that a folder belongs to, if it is one of those. */
+export async function machineAt(directory: string) {
+  const root = await realpath(ROOT).catch(() => ROOT)
+  const from = relative(root, await realpath(directory).catch(() => directory))
+  return from && !from.startsWith("..") && !isAbsolute(from) ? from.split(sep)[0] : undefined
+}
+
+/** A prompt from a remote session, for the local one. The ID has it there once. */
+export const repeated = (local: string, { id, text }: { id: string; text: string }) => ({
+  sessionID: local,
+  id: `msg_${createHash("sha256").update(`${local}/${id}`).digest("hex").slice(0, 26)}`,
+  text,
+  metadata: { swarm: { entry: id } },
+})
+
+/** What a remote session has after an entry right now. */
+export async function entriesAfter(access: Access, remote: string, seen: number, left: AbortSignal): Promise<Entry[]> {
+  const over = new AbortController()
+  const found: Entry[] = []
+  try {
+    for await (const lines of await entries(
+      access,
+      remote,
+      seen,
+      AbortSignal.any([over.signal, left, AbortSignal.timeout(30_000)]),
+    ))
+      for (const line of lines as Entry[]) {
+        if (line.type === "ready") return found
+        found.push(line)
+      }
+  } finally {
+    over.abort()
+  }
+  return found
+}
+
+export async function firstPrompt(access: Access, remote: string, left: AbortSignal) {
+  const found = (await entriesAfter(access, remote, 0, left)).find((entry) => entry.type === "prompt")
+  return found?.type === "prompt" ? found : undefined
+}
+
+/** What the terminal's part of the plugin asks the one in OpenCode's server. */
+export const State = Rpc.define({
+  id: "oc-swarm",
+  methods: {
+    /** What this version of OpenCode can't do, or nothing. */
+    problem: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { problem: { type: "string" } },
+        required: ["problem"],
+        additionalProperties: false,
+      },
+    },
+    /** Adds a model in the folder of a machine. */
+    offer: {
+      input: {
+        type: "object",
+        properties: { model: { type: "string" } },
+        required: ["model"],
+        additionalProperties: false,
+      },
+      output: { type: "object", additionalProperties: false },
+    },
+  },
+  events: {},
+})
