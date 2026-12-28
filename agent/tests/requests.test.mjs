@@ -69,7 +69,7 @@ before(async () => {
   http.setGlobalProxyFromEnv(environment)
   tls.setDefaultCACertificates([readFileSync(openai.certificate, "utf8")])
 
-  const options = { bundle: true, splitting: true, packages: "external", platform: "node", format: "esm" }
+  const options = { bundle: true, splitting: true, packages: "external", platform: "node", format: "esm", loader: { ".proto": "text" } }
   const entryPoints = ["chatgpt", "chosen", "connections", "refusals"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
   await build({ ...options, entryPoints, outdir: built, outExtension: { ".js": ".mjs" } })
   const { ChatGPT } = await import(join(built, "chatgpt.mjs"))
@@ -108,14 +108,14 @@ before(async () => {
 })
 
 after(() => {
+  // OpenCode goes on, and so does the rest if it couldn't start.
+  setTimeout(() => process.exit(), 100).unref()
+  openai?.close()
+  service?.close()
+  rmSync(built, { recursive: true, force: true })
   assert.ok(!log.includes(SECRET))
   for (const name of ["opencode.db", "opencode.db-wal"]) assert.ok(!readFileSync(join(home, name), "latin1").includes(SECRET))
-  openai.close()
-  service.close()
   rmSync(home, { recursive: true, force: true })
-  rmSync(built, { recursive: true, force: true })
-  // OpenCode goes on.
-  setTimeout(() => process.exit(), 100).unref()
 })
 
 beforeEach(() => {
