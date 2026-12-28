@@ -1876,9 +1876,12 @@ test("someone who has the plugin where it was before hears where it belongs", as
     terminal = await laptop.opencode()
     await terminal.shows("OpenCode Swarm has to move in your settings")
     await terminal.capture("plugin-moved")
-    // What worked before still does.
+    // Signing in still works, and says what can't open like this.
     await rm(laptop.account, { force: true })
-    await signIn(terminal)
+    await alex("POST", "/device-requests/answer", { code: await askForCode(terminal), approve: true })
+    await terminal.shows("Looking whether remote sessions can open here")
+    // It gives the other part of the plugin time to start, which never does like this.
+    await terminal.shows("Remote sessions can't open here", 60_000)
     await terminal.close()
 
     // Once is enough.

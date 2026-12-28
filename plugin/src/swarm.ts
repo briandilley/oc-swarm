@@ -302,7 +302,8 @@ export class Swarm {
 
   /** Lets the person choose a machine or a remote session, and opens it as a session of OpenCode. */
   private async pick() {
-    const missing = await this.problemHere()
+    // The other part of the plugin may still start, or never does.
+    const missing = await this.patiently(this.problemHere(), "Looking whether remote sessions can open here…")
     if (missing) return this.openOnWeb("/sessions", missing)
     const [all, earlier] = await this.patiently(Promise.all([this.ask(machines), this.ask(sessions)]))
     if (!all.length && !earlier.length) return this.tell(...NO_MACHINES)
