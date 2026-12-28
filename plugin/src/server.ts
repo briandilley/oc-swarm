@@ -68,11 +68,14 @@ export type Machine = {
   state: "online" | "draining" | "offline"
   /** How programs there connect. Missing until an administrator chose, and on older servers. */
   network?: "normal" | "proxy" | null
+  /** Whether new sandboxes there run directly on that computer, without a container or virtual
+   * machine. Older servers never have that. */
+  direct?: boolean
   /** Why nothing new can run there, if so. */
   unavailable: string | null
   /** The person's own sandboxes there, which all their sessions share. Empty until they set
    * the machine up. */
-  personal: { id: string; name?: string; unavailable: string | null; full?: Full | null }[]
+  personal: { id: string; name?: string; direct?: boolean; unavailable: string | null; full?: Full | null }[]
   /** Whether the server has a page for setting up all machines. Older ones don't. */
   setUpPage?: boolean
 }

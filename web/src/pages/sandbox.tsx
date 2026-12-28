@@ -21,7 +21,7 @@ import { Link, useNavigate, useParams } from "react-router"
 import { type GitConnection, type Machine, request, type Sandbox, useApi, useChange } from "../api"
 import { type Command, MOST_AT_ONCE, useCommands } from "../commands"
 import { filesPage } from "../files"
-import { GH_NEEDS, mayReach, NETWORKS } from "../network"
+import { ABOUT_DIRECT, GH_NEEDS, mayReach, NETWORKS } from "../network"
 import { bytes, Facts, Gauge, List, Loaded, Page, Section, When } from "../parts"
 import { GitSwitch } from "./git"
 import { Ports } from "./ports"
@@ -84,7 +84,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
       <Facts
         facts={[
           ["Status", <SandboxState sandbox={sandbox} offline={machine?.state === "offline"} />],
-          ["Image", sandbox.image],
+          sandbox.direct ? ["Runs", ABOUT_DIRECT] : ["Image", sandbox.image],
           ...(machine ? [["Network", <Network sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]] : []),
           ...connections.map(
             (connection) => [connection.name, <Git connection={connection} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode],
@@ -112,7 +112,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
                   Disk
                 </Text>
                 <Text size="sm" c="dimmed">
-                  {bytes(usage.diskBytes)} besides its image
+                  {bytes(usage.diskBytes)}{!sandbox.direct && " besides its image"}
                 </Text>
               </Group>
             )}

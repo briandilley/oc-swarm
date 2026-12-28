@@ -32,6 +32,8 @@ pub struct MachineView {
     id: Uuid,
     name: String,
     system: System,
+    /// Whether new sandboxes run directly on the host, without a container or virtual machine.
+    direct: bool,
     state: MachineState,
     /// The person's own personal sandboxes there. Empty until they set the machine up.
     personal: Vec<Personal>,
@@ -81,6 +83,7 @@ impl MachineView {
             id: machine.id,
             name: machine.name,
             system: machine.system,
+            direct: machine.sandboxes.is_direct(),
             state,
             personal,
             unavailable: opening.unavailable,

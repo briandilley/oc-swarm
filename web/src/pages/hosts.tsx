@@ -21,6 +21,7 @@ import { Link, useNavigate, useParams } from "react-router"
 import {
   type Backend,
   client,
+  DIRECT,
   type Group as PeopleGroup,
   type Host,
   type HostAddress,
@@ -58,6 +59,7 @@ import {
   withoutSlash,
 } from "../parts"
 import { WhoCanUse } from "./access"
+import { DirectIsOff, DirectSandboxes } from "./direct"
 import { AgentDaemons, Capacity, People } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
@@ -479,6 +481,8 @@ function HostDetails({ host }: { host: HostWithDetails }) {
 
       <Loaded query={reached}>{(all) => <ModelAddresses host={host} all={all} />}</Loaded>
 
+      <DirectSandboxes host={host} />
+
       {host.unowned.count > 0 && <Unowned host={host} />}
 
       <Section title="Settings">
@@ -712,14 +716,18 @@ const backendLabel = ({ backend, host }: MachineSettings) =>
   host.backends.find(({ name }) => name === backend)?.label ?? backend
 
 /** How well it protects the host. */
-const aboutBackend = ({ label, containers }: Backend) =>
-  containers
+const aboutBackend = ({ name, label, containers }: Backend) =>
+  name === DIRECT
+    ? "Programs run in accounts on the host itself. Containers and virtual machines both protect it better."
+    : containers
     ? `${label} makes containers, which share the host's Linux. Virtual machines protect the host better from project code.`
     : `${label} makes virtual machines. Each has a Linux of its own, which protects the host better than containers do.`
 
 function SandboxForm({ path, machine }: { path: string; machine: MachineSettings }) {
   const offered = machine.host.backends.filter(({ systems }) => systems.includes(machine.system))
-  const first = offered.find(({ problem }) => !problem) ?? offered[0]
+  // Nobody should get the least safe one without choosing it.
+  const safer = offered.filter(({ name }) => name !== DIRECT)
+  const first = safer.find(({ problem }) => !problem) ?? safer[0]
   const [backend, setBackend] = useState(machine.backend ?? first?.name ?? "off")
   const [image, setImage] = useState(machine.image)
   const chosen = offered.find(({ name }) => name === backend)
@@ -727,7 +735,9 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
   // What the machine uses now can stay, even if the host doesn't have it any more.
   const ready = chosen?.images ?? []
   const images = ready.length > 0 && isCurrent ? [...new Set([machine.image, ...ready])] : ready
-  const canChoose = !chosen?.problem || isCurrent
+  const direct = backend === DIRECT
+  const isOff = direct && !machine.host.direct
+  const canChoose = (!chosen?.problem && !isOff) || isCurrent
   const [cpu, setCpu] = useState<string | number>(machine.cpuMillis / 1000)
   const [memory, setMemory] = useState<string | number>(machine.memoryMb / 1024)
   const save = useChange(
@@ -735,7 +745,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
       request("PATCH", path, {
         sandboxes: {
           backend: backend === "off" ? null : backend,
-          image: images.length === 0 || images.includes(image) ? image.trim() : images[0],
+          image: direct ? "" : images.length === 0 || images.includes(image) ? image.trim() : images[0],
           cpuMillis: Math.round(Number(cpu) * 1000),
           memoryMb: Math.round(Number(memory) * 1024),
         },
@@ -772,6 +782,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           }
           allowDeselect={false}
         />
+        {isOff && !chosen?.problem && <DirectIsOff host={machine.host} />}
         {chosen?.problem && (
           <Alert color="yellow" title={`${chosen.label} can't be used on this host yet`}>
             {chosen.problem}
@@ -789,7 +800,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
         )}
         {backend !== "off" && canChoose && (
           <>
-            {images.length > 0 ? (
+            {direct ? null : images.length > 0 ? (
               <Select
                 label="Image"
                 description="What is ready on the host"
@@ -855,6 +866,7 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
   const [access, setAccess] = useState(machine.publicInternet ? "public" : "approved")
   const [list, setList] = useState(machine.destinations.join("\n"))
   const whyNot = whyNotNormal(machine)
+  const direct = machine.backend === DIRECT
   const warning = machine.host.backends.find(({ name }) => name === machine.backend)?.normalNetworkWarning
   const save = useChange(
     () =>
@@ -890,7 +902,12 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
             <Radio
               value="proxy"
               label={NETWORKS.proxy}
-              description="Only to sites you approve or the public internet, never to your home network or the host. Most tools work without extra settings."
+              description={
+                direct
+                  ? "Sandboxes directly on the host can't have this."
+                  : "Only to sites you approve or the public internet, never to your home network or the host. Most tools work without extra settings."
+              }
+              disabled={direct && machine.network !== "proxy"}
             />
           </Stack>
         </Radio.Group>
@@ -957,8 +974,10 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
   )
 }
 
-function aboutNetwork({ network, publicInternet, destinations, stillNormal, unknownNetworks }: MachineSettings) {
+function aboutNetwork({ backend, network, publicInternet, destinations, stillNormal, unknownNetworks }: MachineSettings) {
   if (!network) return "Nothing can run here until you choose how sandboxes connect."
+  if (network === "normal" && backend === DIRECT)
+    return `${NETWORKS.normal}. Sandboxes connect like any program on the host. Those programs can also connect to what sandboxes start on localhost.`
   if (network === "normal") return `${NETWORKS.normal}. Sandboxes connect like any program on the host, but are kept apart from each other.`
   const count = destinations.length
   const start = stillNormal
@@ -1072,7 +1091,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
           title="Sandboxes"
           about={
             machine.backend
-              ? `${backendLabel(machine)}, ${machine.image}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
+              ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each can use ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory.`
               : "Nothing can run here until you choose how to make sandboxes."
           }
         >
@@ -1085,6 +1104,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
             {machine.backend ? "Change" : "Set up"}
           </Button>
         </Setting>
+        {machine.backend === DIRECT && !host.direct && <DirectIsOff host={host} />}
         <Divider />
         <Setting title="Network" about={aboutNetwork(machine)}>
           <Button

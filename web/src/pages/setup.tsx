@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 
 import { type ChatgptPlan, type ClaudePlan, client, type GitConnection, type Machine, request, type Sandbox, useApi } from "../api"
+import { DIRECTLY } from "../network"
 import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
 import { AccountState, FIRST_NAME, PlanState } from "./ai"
 import { GitSwitch, settingUp } from "./git"
@@ -60,8 +61,8 @@ const whyNot = ({ state, unavailable }: Machine) =>
   state === "offline" ? "Offline. You can set it up once it's back." : (unavailable ?? undefined)
 
 /** What someone should know first, although they can set it up. */
-const note = ({ full, noAgents }: Machine) =>
-  [full && `${full.reason} You can still set it up, and it starts later.`, noAgents].filter(Boolean).join(" ")
+const note = ({ full, noAgents, direct }: Machine) =>
+  [direct && `${DIRECTLY}, which keeps less apart than a container or virtual machine.`, full && `${full.reason} You can still set it up, and it starts later.`, noAgents].filter(Boolean).join(" ")
 
 /** The machines that aren't set up. Each starts by itself, so none waits for another. */
 function Pick({ machines }: { machines: Machine[] }) {

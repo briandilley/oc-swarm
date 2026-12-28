@@ -132,7 +132,7 @@ export type Draft = {
 }
 
 /** Where a new session can work: one of the person's sandboxes, or a machine without any. */
-type Place = { machine: Machine; id?: string; name?: string; unavailable?: string | null }
+type Place = { machine: Machine; id?: string; name?: string; direct?: boolean; unavailable?: string | null }
 
 /** A code that waits for the person to approve it in their browser. */
 type Waiting = Started & Server & {
@@ -319,13 +319,13 @@ export class Swarm {
       options: [
         ...earlier.filter(waits).map(row),
         ...all.flatMap((machine) => {
-          const about = { description: aboutMachine(machine), category: "New session on" }
+          const category = "New session on"
           if (!machine.personal.length)
-            return [{ title: machine.unavailable ? machine.name : `Set up ${machine.name}`, value: { machine }, ...about }]
+            return [{ title: machine.unavailable ? machine.name : `Set up ${machine.name}`, value: { machine }, description: aboutMachine(machine), category }]
           return machine.personal.map((one) => {
             const place = { machine, ...one }
             const footer = footerOf(place)
-            return { title: nameOf(place), value: place, ...about, footer: footer === STATES.online ? undefined : footer }
+            return { title: nameOf(place), value: place, description: aboutMachine(machine, one.direct), category, footer: footer === STATES.online ? undefined : footer }
           })
         }),
         ...earlier.filter((one) => !waits(one)).map(row),
@@ -1205,7 +1205,7 @@ export class Swarm {
         options: [...places, ...others.map((machine) => ({ machine, unavailable: machine.unavailable, full: null }))].map((place) => ({
           title: "id" in place ? nameOf(place) : `Set up ${place.machine.name}`,
           value: place,
-          description: aboutMachine(place.machine),
+          description: aboutMachine(place.machine, "id" in place ? place.direct : undefined),
           footer: footerOf(place),
         })),
       })
@@ -1572,8 +1572,11 @@ const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { 
 
 /** OpenCode looks after its own prompt. */
 const nowhere = () => {}
-export const aboutMachine = ({ system, network }: Machine) =>
-  [SYSTEMS[system] ?? system, network && NETWORKS[network]].filter(Boolean).join(", ")
+/** The person's sandbox there may be of another kind than new ones. */
+export const aboutMachine = ({ system, network, direct: usually }: Machine, direct = usually) => {
+  const where = SYSTEMS[system] ?? system
+  return [direct ? `${where} directly on the host` : where, network && NETWORKS[network]].filter(Boolean).join(", ")
+}
 
 /** Someone with more than one sandbox on a machine needs to tell them apart. */
 const nameOf = ({ machine, name }: { machine: Machine; name?: string }) =>

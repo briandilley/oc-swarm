@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router"
 
 import { inLine, visible } from "../../../plugin/src/text"
 import { type AgentPlan, type Machine, type OpenAgentPlan, type PlanTask, request, useApi, useChange } from "../api"
-import { describeNetwork } from "../network"
+import { describeNetwork, DIRECTLY } from "../network"
 import { confirm, Empty, Facts, List, Loaded, Page, Section, When } from "../parts"
 import { SessionNote, SessionState } from "./sessions"
 
@@ -162,6 +162,7 @@ function Task({ plan, task, machine }: { plan: AgentPlan; task: PlanTask; machin
   const facts: Parameters<typeof Facts>[0]["facts"] = [
     ["Machine", inLine(task.machineName)],
     ["Sandbox", sandbox],
+    ...(machine?.direct ? [["Runs", `${DIRECTLY}, which keeps less apart than a container or virtual machine`] as [string, string]] : []),
     ...(network ? [["Network", network] as [string, string]] : []),
     ["Model", model],
     ["Repository", task.repository ? inLine(task.repository.replace("https://", "")) : "None, it starts with an empty folder"],

@@ -6,6 +6,7 @@ import { type ReactNode, useState } from "react"
 import { Link } from "react-router"
 
 import { type Affected, type ClaudePlan, client, type Machine, request, type Sandbox, type Session, useApi, useChange } from "../api"
+import { DIRECTLY } from "../network"
 import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, Trouble, When } from "../parts"
 
 const STATES: Record<Sandbox["state"], { label: string; color: string; changing?: boolean }> = {
@@ -161,7 +162,7 @@ function PersonalSandbox({ machine, sandboxes, setUp }: { machine: Machine; sand
         </Text>
         {share.sandboxes - share.takenSandboxes === 1 && (
           <Text size="sm">
-            This takes your last place here, so there is no room for a separate sandbox for code you don't trust.
+            This takes your last place here, so there is no room for a separate sandbox for {machine.direct ? "other work" : "code you don't trust"}.
           </Text>
         )}
         <NewSandbox machine={machine} personal />
@@ -217,7 +218,9 @@ function OtherSandboxes({ machine, sandboxes }: { machine: Machine; sandboxes: S
       about={
         machine.unavailable ??
         (machine.full && `${machine.full.reason} You can still create a sandbox, and start it later.`) ??
-        "A sandbox is a private place to run code. It is kept apart from everyone else's work, and only connects as this machine allows."
+        (machine.direct
+          ? "A sandbox is a private place to run code. On this machine it runs directly on the host, so only use it for code you trust."
+          : "A sandbox is a private place to run code. It is kept apart from everyone else's work, and only connects as this machine allows.")
       }
       action={
         <Button size="xs" onClick={create} disabled={Boolean(machine.unavailable)}>
@@ -240,7 +243,7 @@ function SandboxList({ machine, sandboxes }: { machine: Machine; sandboxes: Sand
               {sandbox.name}
             </Anchor>
             <Text size="xs" c="dimmed">
-              {sandbox.image}
+              {sandbox.direct ? DIRECTLY : sandbox.image}
             </Text>
             <SessionsIn sandbox={sandbox} />
           </Table.Td>

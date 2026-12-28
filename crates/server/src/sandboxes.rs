@@ -7,6 +7,7 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgExecutor, PgPool};
 use swarm_protocol::{
+    ACCOUNTS,
     capacity::Need,
     v1::{self, SandboxReports, sandbox::Wanted, sandbox_report::Status},
 };
@@ -60,6 +61,9 @@ pub struct Sandbox {
     problem: String,
     /// Why the swarm stopped it, if its owner didn't.
     stopped_because: Option<&'static str>,
+    /// Whether it runs directly on its host, without a container or virtual machine.
+    direct: bool,
+    /// Empty if it runs directly on its host.
     image: String,
     cpu_millis: i32,
     memory_mb: i32,
@@ -227,6 +231,7 @@ impl Row {
             state,
             problem: row.problem,
             stopped_because,
+            direct: row.backend == ACCOUNTS,
             image: row.image,
             cpu_millis: row.cpu_millis,
             memory_mb: row.memory_mb,
@@ -267,6 +272,8 @@ pub struct Networks {
 pub struct Personal {
     id: Uuid,
     name: String,
+    /// Whether it runs directly on the host. The machine may make new ones in another way by now.
+    direct: bool,
     /// Why none can right now, if so.
     pub unavailable: Option<String>,
     /// Why one would have to wait there, if so.
@@ -517,6 +524,7 @@ impl Sandboxes {
             all.entry(machine.id).or_default().push(Personal {
                 id: row.id,
                 name: row.name,
+                direct: row.backend == ACCOUNTS,
                 unavailable: self
                     .why_closed(machine, Some(&row.backend))
                     .map(String::from),

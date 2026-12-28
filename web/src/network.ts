@@ -5,6 +5,11 @@ export const NETWORKS: Record<NetworkKind, string> = {
   proxy: "Through the proxy",
 }
 
+export const DIRECTLY = "Directly on the host"
+
+/** What is different there for whoever works in such a sandbox. */
+export const ABOUT_DIRECT = `${DIRECTLY}, without a container or virtual machine. It is kept apart from others less well. Every program on that computer can connect to what yours start on localhost. Agents can use shared models, but your own programs have no address for them yet.`
+
 /** What it means for whoever works there, in one sentence after its name. */
 export function describeNetwork({ network, publicInternet, destinations }: NetworkSettings) {
   if (!network) return undefined

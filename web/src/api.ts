@@ -33,9 +33,10 @@ export type Status = {
   backupMadeAt: string | null
   user: { username: string; administrator: boolean; mayAddModels: boolean } | null
 }
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[] } & NetworkSettings
+/** `direct` says whether new sandboxes there run directly on the host. */
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[]; direct: boolean } & NetworkSettings
 /** Where all of the person's sessions on a machine work, once they set it up. */
-export type Personal = { id: string; name: string; unavailable: string | null; full: Full | null }
+export type Personal = { id: string; name: string; direct: boolean; unavailable: string | null; full: Full | null }
 /** What the person may have on a machine, and has. */
 export type OwnShare = Share & { exception: boolean; takenSandboxes: number; takenRunning: number }
 /** How many sandboxes someone may have on a machine, and run at once. */
@@ -61,6 +62,8 @@ export type Sandbox = {
   problem: string
   /** Why the swarm stopped it, if its owner didn't. */
   stoppedBecause: string | null
+  /** Whether it runs directly on its host, without a container or virtual machine. Then it has no image. */
+  direct: boolean
   image: string
   cpuMillis: number
   memoryMb: number
@@ -126,6 +129,8 @@ export type NetworkSettings = {
   destinations: string[]
 }
 /** A way of making sandboxes that a host has. */
+/** What makes sandboxes in accounts directly on a host, without a container or virtual machine. */
+export const DIRECT = "accounts"
 export type Backend = {
   name: string
   label: string
@@ -134,7 +139,7 @@ export type Backend = {
   /** What the host can't prevent, although it can be used. */
   warning: string
   images: string[]
-  /** Whether it makes containers. All others are virtual machines. */
+  /** Whether it makes containers. All others are virtual machines, apart from `DIRECT`. */
   containers: boolean
   leastMemoryMb: number
   /** Which its sandboxes can have right now. */
@@ -181,6 +186,10 @@ export type Host = {
   reachesModels: boolean | null
   draining: boolean
   revoked: boolean
+  /** Whether an administrator lets sandboxes run directly on it. */
+  direct: boolean
+  /** Whether the swarm's server surely runs on the same computer. If not, nobody knows. */
+  besideServer: boolean
   outageLimitSeconds: number
   /** Empty until its worker first connects. */
   backends: Backend[]

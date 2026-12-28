@@ -42,7 +42,7 @@ import { inLine } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
 import { filesPage } from "../files"
-import { describeNetwork } from "../network"
+import { describeNetwork, DIRECTLY } from "../network"
 import { confirm, Empty, List, Loaded, Page, When } from "../parts"
 import { usePromptFiles } from "../prompt-files"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
@@ -286,8 +286,8 @@ function StartForm(props: {
   const files = usePromptFiles()
 
   /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
-  const placesOn = ({ personal, unavailable, full, noAgents }: Machine) =>
-    [...personal, { id: NEW, name: "A new sandbox", unavailable, full }].map(({ unavailable, ...place }) => ({ ...place, whyNot: unavailable ?? noAgents }))
+  const placesOn = ({ personal, direct, unavailable, full, noAgents }: Machine) =>
+    [...personal, { id: NEW, name: "A new sandbox", direct, unavailable, full }].map(({ unavailable, ...place }) => ({ ...place, whyNot: unavailable ?? noAgents }))
   /** Nothing if there is a place. */
   const whyNot = (machine: Machine) => {
     const reasons = placesOn(machine).map(({ whyNot }) => whyNot)
@@ -366,7 +366,7 @@ function StartForm(props: {
           data={machines.map((one) => ({ value: one.id, label: one.name, disabled: Boolean(whyNot(one)) }))}
           value={machine}
           onChange={setMachine}
-          description={chosen && describeNetwork(chosen)}
+          description={chosen && [chosenOne?.direct && `${DIRECTLY}, which keeps less apart.`, describeNetwork(chosen)].filter(Boolean).join(" ")}
           inputWrapperOrder={["label", "input", "description", "error"]}
           allowDeselect={false}
         />
@@ -387,7 +387,7 @@ function StartForm(props: {
                 }
               />
             )}
-            {places.map(({ id, name, whyNot }) => (
+            {places.map(({ id, name, direct, whyNot }) => (
               <Radio
                 key={id}
                 value={id}
@@ -397,7 +397,9 @@ function StartForm(props: {
                 description={
                   whyNot ??
                   (id === NEW
-                    ? "Only for this session. Choose this for code you don't trust."
+                    ? direct
+                      ? "Only for this session."
+                      : "Only for this session. Choose this for code you don't trust."
                     : "Keeps your tools and sign-ins. The session gets its own folder, but its code can still reach the files and sign-ins of your other sessions there.")
                 }
               />

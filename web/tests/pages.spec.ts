@@ -271,6 +271,105 @@ test("Alex learns what a host needs for virtual machines", async () => {
   await alex.reload()
 })
 
+test("Alex reads what sandboxes directly on a host mean before turning them on", async () => {
+  // Stands in for the program on the host that makes the accounts. The server has its own tests.
+  const accounts = { name: "accounts", label: "Directly on the host", systems: ["linux"], problem: "This computer has no systemd.", warning: "", deviceProblem: "", images: [], containers: false, leastMemoryMb: 64, networks: ["normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [] }
+  const host = { direct: false, besideServer: false }
+  const said: unknown[] = []
+  const change = ({ backends, ...rest }: { backends: { name: string }[] }) =>
+    ({ ...rest, ...host, backends: [...backends.filter(({ name }) => name !== "accounts"), accounts] })
+  const machinePage = new URL(alex.url()).pathname
+  const hostPage = machinePage.replace(/\/machines\/.*/, "")
+  const isHost = (url: URL) => url.pathname.startsWith(`/api${hostPage}`)
+  await alex.route(isHost, async (route) => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith("/direct")) {
+      const data = route.request().postDataJSON() as { server: string } | null
+      said.push(data?.server ?? "off")
+      host.direct = Boolean(data)
+      return route.fulfill({ status: 204 })
+    }
+    if (pathname !== `/api${hostPage}` && !pathname.includes("/machines/")) return route.continue()
+    const response = await route.fetch()
+    const json = await response.json()
+    await route.fulfill({ response, json: json.host ? { ...json, host: change(json.host) } : json.backends ? change(json) : json })
+  })
+  const section = alex.getByRole("region", { name: "Sandboxes directly on this host" })
+  const turnOn = section.getByRole("button", { name: "Turn on" })
+  const picture = async (name: string, page = alex) => {
+    await page.waitForTimeout(400)
+    await page.screenshot({ path: `test-results/direct-${name}.png`, fullPage: true })
+  }
+
+  await alex.goto(hostPage)
+  await expect(section.getByText(accounts.problem)).toBeVisible()
+  await expect(turnOn).toBeDisabled()
+  await picture("not-possible")
+
+  // The machine's settings lead there, and can't go around it.
+  accounts.problem = ""
+  await alex.goto(machinePage)
+  await press(alex, "Set up sandboxes")
+  await expect(dialog(alex).getByRole("combobox", { name: "Made with" })).not.toHaveValue("Directly on the host")
+  await dialog(alex).getByRole("combobox", { name: "Made with" }).click()
+  await alex.getByRole("option", { name: "Directly on the host" }).click()
+  await expect(dialog(alex).getByText("These are off on this host")).toBeVisible()
+  await expect(dialog(alex).getByRole("button", { name: "Save" })).toBeDisabled()
+  await picture("machine-off")
+  await alex.goto(hostPage)
+
+  // On another computer than the server, one question is enough.
+  await turnOn.click()
+  const next = dialog(alex).getByRole("button", { name: /^(Turn on|Continue)$/ })
+  await expect(next).toBeDisabled()
+  await expect(dialog(alex).getByText("Every program on this computer can connect to what an agent starts on localhost.")).toBeVisible()
+  await picture("first-question")
+  await dialog(alex).getByRole("radio", { name: "No, on another computer" }).check()
+  await next.click()
+  await expect(dialog(alex)).toHaveCount(0)
+  await expect(section.getByText("On", { exact: true })).toBeVisible()
+  await picture("on")
+
+  await section.getByRole("button", { name: "Turn off" }).click()
+  await picture("turn-off")
+  await dialog(alex).getByRole("button", { name: "Turn off" }).click()
+  await expect(section.getByText("Off", { exact: true })).toBeVisible()
+
+  // Whoever isn't sure has to accept the rest too.
+  await turnOn.click()
+  await dialog(alex).getByRole("radio", { name: "Yes, or I'm not sure" }).check()
+  await next.click()
+  await expect(dialog(alex).getByText("The swarm's server may run on this computer")).toBeVisible()
+  const anyway = dialog(alex).getByRole("button", { name: "Turn on anyway" })
+  await expect(anyway).toBeDisabled()
+  await picture("second-question")
+  await alex.keyboard.press("Escape")
+  await expect(dialog(alex)).toHaveCount(0)
+  expect(said).toEqual(["elsewhere", "off"])
+
+  // If the server knows, nobody can say something else.
+  host.besideServer = true
+  await alex.reload()
+  await turnOn.click()
+  await expect(dialog(alex).getByRole("radio")).toHaveCount(0)
+  await picture("server-is-here")
+  await next.click()
+  await dialog(alex).getByRole("checkbox").check()
+  await anyway.click()
+  await expect(section.getByText("On", { exact: true })).toBeVisible()
+  expect(said).toEqual(["elsewhere", "off", "here"])
+
+  await alex.goto(machinePage)
+  await press(alex, "Set up sandboxes")
+  await dialog(alex).getByRole("combobox", { name: "Made with" }).click()
+  await alex.getByRole("option", { name: "Directly on the host" }).click()
+  await expect(dialog(alex).getByRole("button", { name: "Save" })).toBeEnabled()
+  await expect(dialog(alex).getByLabel("Image")).toHaveCount(0)
+  await picture("machine")
+  await alex.unroute(isHost)
+  await alex.reload()
+})
+
 test("Riley uses a sandbox", async () => {
   // Nobody can sign in to a plan before that, and the page says why.
   await riley.goto("/ai/claude")
@@ -552,6 +651,29 @@ test("Alex opens a machine's network and closes it again", async () => {
   await expect(about(/^Nothing runs here, because the worker on this host is too old/)).toBeVisible()
   await alex.unroute(isMachine)
   await alex.reload()
+
+  // What people read about sandboxes directly on a host.
+  const isTheirs = (url: URL) => /^\/api\/(machines|sandboxes)\b/.test(url.pathname)
+  await riley.route(isTheirs, async (route) => {
+    const response = await route.fetch()
+    const json = await response.json().catch(() => undefined)
+    if (!json) return route.fulfill({ response })
+    const direct = (one: object) => ({ ...one, direct: true, network: "normal" })
+    await route.fulfill({ response, json: Array.isArray(json) ? json.map(direct) : direct(json) })
+  })
+  await riley.reload()
+  await expect(riley.getByText(/^Directly on the host, without a container .* have no address for them yet\.$/)).toBeVisible()
+  await expect(riley.getByText("Image", { exact: true })).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/direct-sandbox.png", fullPage: true })
+  await riley.getByRole("link", { name: "Linux containers" }).click()
+  await heading(riley, "Linux containers")
+  await expect(riley.getByText("Directly on the host", { exact: true })).toBeVisible()
+  await expect(riley.getByText("kept apart from everyone else's work")).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/direct-machine-for-people.png", fullPage: true })
+  await riley.goBack()
+  // The page asks again all the time.
+  await riley.unrouteAll({ behavior: "ignoreErrors" })
+  await riley.reload()
 
   await press(riley, "Delete")
   await dialog(riley).getByRole("button", { name: "Delete" }).click()
