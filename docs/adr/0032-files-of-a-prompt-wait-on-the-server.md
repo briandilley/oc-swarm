@@ -36,6 +36,9 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
   conversation in each turn, so one bad picture would end every later turn too. The daemon takes
   the pictures out, asks again at once, and says so in the conversation. If the service refuses
   that as well, it wasn't about them, and they come back.
+- Claude Code keeps its own copy of the conversation, with the picture in it. OpenCode gives it a
+  new copy once a message changed, so taking the picture out works there too. The daemon only has
+  to tell OpenCode's hook that Anthropic refused the request, because the error doesn't say so.
 - The daemon doesn't know which models can see. So nobody hears that before sending. The history
   says for each picture whether the AI was shown it, or why not.
 - An iPhone turns its photos into JPEGs only for a page that names the kinds it takes. So the

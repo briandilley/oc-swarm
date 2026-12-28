@@ -105,7 +105,11 @@ export class Claude {
   /** Copies that no conversation says it has yet. */
   private readonly forks = new Set<string>()
 
-  constructor(private readonly say: (message: string) => void) {
+  constructor(
+    private readonly say: (message: string) => void,
+    /** Hears of each session where Anthropic refused what was asked, not who asked. */
+    private readonly refusedRequest: (session: Session.ID) => void,
+  ) {
     setInterval(() => void this.look(), LOOK_EVERY)
   }
 
@@ -342,6 +346,9 @@ export class Claude {
         text = ENDED
       } else if (!failed) {
         this.limitedUntil = null
+      } else if (request.sessionID && (reason === "invalid_request" || status === 400 || status === 413)) {
+        // OpenCode only passes on the words.
+        this.refusedRequest(request.sessionID as Session.ID)
       }
       this.changed()
       if (!text) return request.emit(message)

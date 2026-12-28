@@ -1116,3 +1116,50 @@ async fn claude_code_hears_of_the_files_of_a_prompt() {
     let said = place.hears(&session, "/dot.gif").await;
     assert!(said.contains(&format!("[image/gif {picture}]")), "{said}");
 }
+
+/// Claude Code keeps its own copy of a conversation, and would send the picture in every turn.
+#[tokio::test]
+async fn a_picture_that_anthropic_refuses_ends_no_session() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let plan = place.sign_in("login").await;
+    place.plan(|plan| plan["signedIn"] == true).await;
+    place
+        .in_daemon("touch ~/.swarm-daemon/claude/config/blind")
+        .await;
+    let picture = BASE64_STANDARD
+        .decode("R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=")
+        .unwrap();
+    let prompt = async |session: &str, prompt: Value| {
+        done(riley.post(&format!("{session}/prompts"), prompt).await).await;
+    };
+    // In a conversation that goes on, and as the very first thing in one.
+    for turns in [2, 1] {
+        let file = sent_file(riley, "dot.gif", picture.clone()).await;
+        let mut new = place.new_session(&plan, if turns == 2 { "Hello" } else { "Look" });
+        if turns == 1 {
+            new["files"] = json!([file]);
+        }
+        let added = done(riley.post("/sessions", new).await).await;
+        let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+        if turns == 2 {
+            place.hears(&session, "heard: Hello").await;
+            prompt(&session, json!({ "text": "Look", "files": [file] })).await;
+        }
+        // It answers in the same turn, and the history says that it didn't see the picture.
+        let said = place.said(&session, turns).await;
+        assert!(said.contains("[A picture was here."), "{said}");
+        let entries = place.until(&session, |all| of(all, "ended").len() >= turns);
+        let entries = entries.await;
+        let retries = of(&entries, "retry");
+        assert_eq!(retries.len(), 1, "{entries:?}");
+        assert_eq!(retries[0]["pictures"], true);
+        let problem = retries[0]["problem"].as_str().unwrap();
+        assert!(problem.contains("Could not process image"), "{problem}");
+        // The copy that Claude Code goes on with still has the rest.
+        prompt(&session, json!({ "text": "claude: RECALL" })).await;
+        let said = place.said(&session, turns + 1).await;
+        assert!(said.starts_with("Earlier: ") && !said.contains("[image/"));
+        assert_eq!(said.contains("Hello"), turns == 2, "{said}");
+    }
+}

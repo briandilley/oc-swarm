@@ -43,7 +43,7 @@ const guidances = new Guidances(join(data, "guidance"))
 const interrupted = new Interrupted()
 const refusals = new Refusals()
 const say = (message: string) => console.error(connections.redact(message))
-const claude = new Claude(say)
+const claude = new Claude(say, refusals.byClaude)
 const usage = new Usage()
 
 const opencode = OpenCode.create({

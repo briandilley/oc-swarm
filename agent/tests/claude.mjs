@@ -27,6 +27,8 @@ const credentials = join(config, ".credentials.json")
 const slow = join(config, "slow")
 /** Makes it end at once. */
 const broken = join(config, "broken")
+/** Makes Anthropic refuse every conversation that has a picture in it. */
+const blind = join(config, "blind")
 
 const args = process.argv.slice(2)
 if (args[0] === "auth") {
@@ -223,6 +225,8 @@ async function answer(text) {
   // OpenCode asks for a title in between, which quotes the prompt.
   if (!keeps) return say("Work with a plan")
   if (!login()) return fail("authentication_failed", "Not logged in · Please run /login", 401)
+  if (existsSync(blind) && heard.some((one) => one.includes(" [image/")))
+    return fail("invalid_request", "API Error: 400 Could not process image", 400)
   // OpenCode puts more above it for subagents, and earlier prompts that got no answer.
   const line = text.trim().split("\n").at(-1)
   const [, command = "", rest = ""] = /^claude: ([A-Z]+) ?(.*)/.exec(line) ?? []

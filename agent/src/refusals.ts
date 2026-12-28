@@ -25,6 +25,8 @@ type Known = {
   asked?: Asked
   /** Those that this took out since the last reply. */
   tried: string[]
+  /** Set if Claude Code said so, whose failures OpenCode doesn't tell apart. */
+  refused?: boolean
 }
 
 export class Refusals {
@@ -35,6 +37,10 @@ export class Refusals {
     this.sessions.set(session, known)
     return known
   }
+
+  /** Claude Code failed because of what it was asked. It keeps its own copy of the conversation,
+   * and OpenCode gives it a new one once a picture is missing from this. */
+  byClaude = (session: Session.ID) => void (this.of(session).refused = true)
 
   readonly plugin: Plugin = {
     id: "swarm-refusals",
@@ -59,8 +65,10 @@ export class Refusals {
           )
         yield* context.session.hook("retry", (event) =>
           Effect.sync(() => {
-            if (event.decision.retry || !REFUSED.includes(event.error.type)) return
             const known = this.of(event.sessionID)
+            const refused = known.refused || REFUSED.includes(event.error.type)
+            known.refused = false
+            if (event.decision.retry || !refused) return
             const { fresh = [], older = [] } = known.asked ?? {}
             const next = fresh.length ? fresh : older
             if (!next.length) {
