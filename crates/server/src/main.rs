@@ -25,6 +25,8 @@ mod listen;
 mod live;
 mod logins;
 mod name;
+#[allow(dead_code, reason = "previews and forwards come next and use it")]
+mod opened;
 mod own_usage;
 mod password;
 mod people;

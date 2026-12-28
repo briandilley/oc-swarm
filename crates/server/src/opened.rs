@@ -1,0 +1,489 @@
+//! Ports in sandboxes that their owners opened, and the connections that go through them. All of it
+//! ends at once when its person may not use the sandbox any more, and when the server restarts.
+
+use std::{
+    collections::HashMap,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    task::{Context, Poll, ready},
+    time::Duration,
+};
+
+use swarm_protocol::{
+    streams::{self, Stream},
+    v1::{Connect, HelperReply, HelperRequest, helper_reply::Body, helper_request},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::{Instant, sleep_until, timeout},
+};
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use uuid::Uuid;
+
+use crate::{
+    commands::LOST_HOST,
+    identity::SignedIn,
+    lasting::Lasting,
+    sandboxes::{Denied, Sandboxes},
+};
+
+/// For each person, with those they forgot.
+const MOST_OPENED: usize = 16;
+/// Half of what a sandbox and a host can work on, so that agents, terminals and files go on.
+const MOST_IN_SANDBOX: usize = 64;
+const MOST_ON_HOST: usize = 256;
+/// Pages load many things at once. What is too much at first waits for its turn.
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// A program in the sandbox answers at once or not at all, so its host is stuck after this long.
+const LONGEST_CONNECT: Duration = Duration::from_secs(20);
+const UNUSED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Clone)]
+pub struct OpenedPorts {
+    sandboxes: Sandboxes,
+    lasting: Lasting,
+    all: All,
+    places: Places,
+}
+
+/// Why there is no connection.
+#[derive(Debug, PartialEq)]
+pub enum NoConnection {
+    /// The port has to be opened again.
+    Closed,
+    /// In words to show the owner. It may work later.
+    Problem(String),
+}
+
+impl OpenedPorts {
+    pub fn new(sandboxes: Sandboxes, lasting: Lasting) -> Self {
+        Self {
+            sandboxes,
+            lasting,
+            all: All::default(),
+            places: Places::default(),
+        }
+    }
+
+    /// Opens whatever listens there, now or later. Returns the ID that leads to it.
+    pub async fn open(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        port: u16,
+    ) -> sqlx::Result<Result<Uuid, Denied>> {
+        let host = match self.sandboxes.host_of_running(by, sandbox).await? {
+            Ok(host) => host,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        // Looks again, because they may have lost it since.
+        let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
+        let opened = Opened::new(by.user_id, host, sandbox, port);
+        let lost = async { drop(lost.await) };
+        Ok(self.all.open(opened, lost).map_err(Denied::Unavailable))
+    }
+
+    /// Cuts everything that goes through it.
+    pub fn close(&self, by: &SignedIn, id: Uuid) {
+        if let Some(opened) = self.all.get(id)
+            && opened.by == by.user_id
+        {
+            opened.closed.cancel();
+        }
+    }
+
+    /// Whoever asks has to know that this belongs to the person who opened it.
+    pub async fn connect(&self, id: Uuid) -> Result<Connection, NoConnection> {
+        let opened = self.all.get(id).ok_or(NoConnection::Closed)?;
+        let connect = async {
+            let place = self.places.take(opened.host, opened.sandbox).await?;
+            let connected = timeout(LONGEST_CONNECT, self.reach(&opened)).await;
+            let stream = connected.unwrap_or_else(|_| Err(LOST_HOST.into()))?;
+            Ok(Connection::new(stream, opened.clone(), place))
+        };
+        opened.unless_closed(connect).await
+    }
+
+    async fn reach(&self, opened: &Opened) -> Result<Stream, String> {
+        let hosts = &self.sandboxes.hosts;
+        let open = hosts.open_sandbox(opened.host, opened.sandbox, opened.by, false);
+        let mut stream = open.await?;
+        let connect = Connect {
+            port: opened.port.into(),
+        };
+        let request = HelperRequest {
+            body: Some(helper_request::Body::Connect(connect)),
+        };
+        let answer = async {
+            streams::write(&mut stream, &request).await?;
+            streams::read::<HelperReply>(&mut stream).await
+        };
+        match answer.await.map_err(|_| LOST_HOST)?.body {
+            Some(Body::Done(_)) => Ok(stream),
+            Some(Body::Problem(problem)) => Err(problem.chars().take(300).collect()),
+            _ => Err(LOST_HOST.into()),
+        }
+    }
+}
+
+struct Opened {
+    by: Uuid,
+    host: Uuid,
+    sandbox: Uuid,
+    port: u16,
+    used: Mutex<Instant>,
+    closed: CancellationToken,
+}
+
+impl Opened {
+    fn new(by: Uuid, host: Uuid, sandbox: Uuid, port: u16) -> Self {
+        Self {
+            by,
+            host,
+            sandbox,
+            port,
+            used: Mutex::new(Instant::now()),
+            closed: CancellationToken::new(),
+        }
+    }
+
+    fn use_now(&self) {
+        *lock(&self.used) = Instant::now();
+    }
+
+    async fn unused(&self) {
+        loop {
+            let until = *lock(&self.used) + UNUSED_FOR;
+            if until <= Instant::now() {
+                return;
+            }
+            sleep_until(until).await;
+        }
+    }
+
+    async fn unless_closed<T>(
+        &self,
+        work: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, NoConnection> {
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => Err(NoConnection::Closed),
+            done = work => done.map_err(NoConnection::Problem),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct All(Arc<Mutex<HashMap<Uuid, Arc<Opened>>>>);
+
+impl All {
+    /// Keeps it until it is closed, nobody used it for long, or `lost` is over.
+    fn open(
+        &self,
+        opened: Opened,
+        lost: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<Uuid, String> {
+        let id = Uuid::new_v4();
+        let opened = Arc::new(opened);
+        let mut all = lock(&self.0);
+        if all.values().filter(|one| one.by == opened.by).count() >= MOST_OPENED {
+            return Err(format!(
+                "You have {MOST_OPENED} ports open already. Close one first."
+            ));
+        }
+        all.insert(id, opened.clone());
+        drop(all);
+        let all = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = lost => {}
+                () = opened.unused() => {}
+                () = opened.closed.cancelled() => {}
+            }
+            lock(&all.0).remove(&id);
+            opened.closed.cancel();
+        });
+        Ok(id)
+    }
+
+    fn get(&self, id: Uuid) -> Option<Arc<Opened>> {
+        let found = lock(&self.0).get(&id)?.clone();
+        (!found.closed.is_cancelled()).then_some(found)
+    }
+}
+
+/// How many connections go to each host and each sandbox. Each place in use keeps its own count
+/// alive.
+#[derive(Clone, Default)]
+struct Places(Arc<Mutex<HashMap<Uuid, Weak<Semaphore>>>>);
+
+struct Place {
+    _on_host: OwnedSemaphorePermit,
+    _in_sandbox: OwnedSemaphorePermit,
+}
+
+impl Places {
+    fn of(&self, id: Uuid, most: usize) -> Arc<Semaphore> {
+        let mut all = lock(&self.0);
+        if let Some(places) = all.get(&id).and_then(Weak::upgrade) {
+            return places;
+        }
+        all.retain(|_, places| places.strong_count() > 0);
+        let places = Arc::new(Semaphore::new(most));
+        all.insert(id, Arc::downgrade(&places));
+        places
+    }
+
+    async fn take(&self, host: Uuid, sandbox: Uuid) -> Result<Place, String> {
+        // First in the sandbox. What waits there must not take a place from others on the host.
+        let in_sandbox = self.of(sandbox, MOST_IN_SANDBOX);
+        let on_host = self.of(host, MOST_ON_HOST);
+        let until = Instant::now() + LONGEST_WAIT;
+        let wait = async |places: Arc<Semaphore>, full: String| {
+            let place = tokio::time::timeout_at(until, places.acquire_owned()).await;
+            place.ok().and_then(Result::ok).ok_or(full)
+        };
+        let full = format!("This sandbox has {MOST_IN_SANDBOX} connections open already.");
+        let in_sandbox = wait(in_sandbox, full).await?;
+        let full = "This machine has too many connections open already.".into();
+        Ok(Place {
+            _on_host: wait(on_host, full).await?,
+            _in_sandbox: in_sandbox,
+        })
+    }
+}
+
+/// A connection to a program in a sandbox. Reading and writing fail once its port is closed.
+pub struct Connection {
+    stream: Stream,
+    port: Arc<Opened>,
+    /// One for each direction, because different tasks may wait for them.
+    closed: [Pin<Box<WaitForCancellationFutureOwned>>; 2],
+    _place: Place,
+}
+
+const READING: usize = 0;
+const WRITING: usize = 1;
+
+impl Connection {
+    fn new(stream: Stream, port: Arc<Opened>, place: Place) -> Self {
+        port.use_now();
+        let closed = [(); 2].map(|()| Box::pin(port.closed.clone().cancelled_owned()));
+        Self {
+            stream,
+            port,
+            closed,
+            _place: place,
+        }
+    }
+
+    fn check(&mut self, direction: usize, context: &mut Context) -> io::Result<()> {
+        match self.closed[direction].as_mut().poll(context) {
+            Poll::Ready(()) => Err(io::ErrorKind::ConnectionAborted.into()),
+            Poll::Pending => Ok(()),
+        }
+    }
+}
+
+impl AsyncRead for Connection {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context,
+        buffer: &mut ReadBuf,
+    ) -> Poll<io::Result<()>> {
+        self.check(READING, context)?;
+        let before = buffer.filled().len();
+        ready!(Pin::new(&mut self.stream).poll_read(context, buffer))?;
+        if buffer.filled().len() > before {
+            self.port.use_now();
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Connection {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.check(WRITING, context)?;
+        let written = ready!(Pin::new(&mut self.stream).poll_write(context, bytes))?;
+        self.port.use_now();
+        Poll::Ready(Ok(written))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context) -> Poll<io::Result<()>> {
+        self.check(WRITING, context)?;
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context) -> Poll<io::Result<()>> {
+        self.check(WRITING, context)?;
+        Pin::new(&mut self.stream).poll_shutdown(context)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use swarm_protocol::streams::{End, connect, refuse};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt, duplex, split},
+        sync::{mpsc, oneshot},
+        time::sleep,
+    };
+
+    use super::*;
+
+    const RILEY: Uuid = Uuid::from_u128(1);
+    const ALEX: Uuid = Uuid::from_u128(2);
+    const HOST: Uuid = Uuid::from_u128(3);
+    const SANDBOX: Uuid = Uuid::from_u128(4);
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    fn port(by: Uuid) -> Opened {
+        Opened::new(by, HOST, SANDBOX, 3000)
+    }
+
+    /// A stream, and its other end in the sandbox.
+    async fn stream() -> (Stream, Stream) {
+        let (near, far) = duplex(1024);
+        let (opener, work) = connect(near, End::Near(8, 0), refuse);
+        tokio::spawn(work);
+        let (accepted, mut streams) = mpsc::channel(1);
+        let accept = move |stream| {
+            let accepted = accepted.clone();
+            async move { drop(accepted.send(stream).await) }
+        };
+        tokio::spawn(connect(far, End::Far(8, 0), accept).1);
+        let mut near = opener.open().await.unwrap();
+        // The other end only learns of it from the first bytes.
+        near.write_all(b"!").await.unwrap();
+        near.flush().await.unwrap();
+        let mut far = streams.recv().await.unwrap();
+        assert_eq!(far.read_u8().await.unwrap(), b'!');
+        (near, far)
+    }
+
+    async fn connection(all: &All, id: Uuid) -> (Connection, Stream) {
+        let (near, far) = stream().await;
+        let place = Places::default().take(HOST, SANDBOX).await.unwrap();
+        (Connection::new(near, all.get(id).unwrap(), place), far)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_the_sandbox_cuts_both_directions_at_once() {
+        let all = All::default();
+        let (lose, lost) = oneshot::channel::<()>();
+        let id = all.open(port(RILEY), async { drop(lost.await) }).unwrap();
+        let (connection, mut far) = connection(&all, id).await;
+        let (mut from, mut to) = split(connection);
+        let reading = tokio::spawn(async move { from.read_u8().await });
+        // Nobody reads this, so it waits.
+        let writing = tokio::spawn(async move { to.write_all(&vec![0; 9_000_000]).await });
+        sleep(Duration::from_secs(1)).await;
+        assert!(!reading.is_finished() && !writing.is_finished());
+
+        lose.send(()).unwrap();
+        let over = async { (reading.await.unwrap(), writing.await.unwrap()) };
+        let (read, written) = timeout(Duration::from_secs(1), over).await.unwrap();
+        for error in [read.unwrap_err(), written.unwrap_err()] {
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        }
+        assert!(all.get(id).is_none() && lock(&all.0).is_empty());
+        // The program hears it too.
+        let rest = async { far.read_to_end(&mut Vec::new()).await };
+        let _ = timeout(Duration::from_secs(1), rest).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_closes_after_a_day_without_use() {
+        let all = All::default();
+        let id = all.open(port(RILEY), pending()).unwrap();
+        sleep(20 * HOUR).await;
+        let (mut used, mut far) = connection(&all, id).await;
+        sleep(20 * HOUR).await;
+        far.write_all(b"news").await.unwrap();
+        far.flush().await.unwrap();
+        used.read_exact(&mut [0; 4]).await.unwrap();
+        // A connection where nothing happens doesn't count.
+        sleep(23 * HOUR).await;
+        assert!(all.get(id).is_some());
+        sleep(2 * HOUR).await;
+        assert!(all.get(id).is_none());
+        assert!(used.read_u8().await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_opens_ports_without_end() {
+        let all = All::default();
+        let ids: Vec<_> = (0..MOST_OPENED)
+            .map(|_| all.open(port(RILEY), pending()).unwrap())
+            .collect();
+        assert!(all.open(port(RILEY), pending()).is_err());
+        assert!(all.open(port(ALEX), pending()).is_ok());
+        all.get(ids[0]).unwrap().closed.cancel();
+        // At once, also before anyone cleaned up.
+        assert!(all.get(ids[0]).is_none());
+        sleep(Duration::from_secs(1)).await;
+        assert!(all.open(port(RILEY), pending()).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connections_wait_for_their_turn() {
+        let places = Places::default();
+        let mut taken = Vec::new();
+        for _ in 0..MOST_IN_SANDBOX {
+            taken.push(places.take(HOST, SANDBOX).await.unwrap());
+        }
+        let start = Instant::now();
+        let full = places.take(HOST, SANDBOX).await.err().unwrap();
+        assert_eq!(full, "This sandbox has 64 connections open already.");
+        assert_eq!(start.elapsed(), LONGEST_WAIT);
+
+        let start = Instant::now();
+        let free = async {
+            sleep(Duration::from_secs(3)).await;
+            taken.pop();
+        };
+        let (next, ()) = tokio::join!(places.take(HOST, SANDBOX), free);
+        assert!(next.is_ok());
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+        taken.push(next.unwrap());
+
+        // Other sandboxes there go on, until the host has too many.
+        for n in MOST_IN_SANDBOX..MOST_ON_HOST {
+            let other = Uuid::from_u128(100 + n as u128 / 64);
+            taken.push(places.take(HOST, other).await.unwrap());
+        }
+        let full = places.take(HOST, Uuid::from_u128(5)).await.err().unwrap();
+        assert!(full.starts_with("This machine has too many"), "{full}");
+        let elsewhere = places.take(Uuid::from_u128(6), Uuid::from_u128(7)).await;
+        taken.push(elsewhere.unwrap());
+
+        // Nothing is counted twice or kept for ever.
+        taken.clear();
+        assert!(places.take(HOST, SANDBOX).await.is_ok());
+        assert_eq!(lock(&places.0).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_ends_what_still_connects() {
+        let opened = port(RILEY);
+        let connect = opened.unless_closed(pending::<Result<(), String>>());
+        let close = async {
+            sleep(Duration::from_secs(1)).await;
+            opened.closed.cancel();
+        };
+        let (connected, ()) = tokio::join!(connect, close);
+        assert_eq!(connected, Err(NoConnection::Closed));
+    }
+}
