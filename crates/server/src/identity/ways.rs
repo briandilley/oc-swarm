@@ -7,7 +7,7 @@ use uuid::Uuid;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use super::{
-    Attempt, Checked, Client, Identity, SignedIn,
+    Attempt, Checked, Client, Identity, SignedIn, has_administrator, lock_administrators,
     passkeys::{ANSWER_WITHIN_MINUTES, Answer, Owner, Purpose, Question, Refusal},
     start_sign_in,
 };
@@ -54,6 +54,8 @@ pub enum Change<T = ()> {
     NotConfirmed,
     /// They couldn't sign in any more.
     LastWay,
+    /// No administrator could sign in any more without the sign-in provider.
+    LastAdministrator,
     TooMany,
     /// Passkeys don't work at the server's address.
     NoPasskeys,
@@ -344,7 +346,7 @@ impl Identity {
     }
 
     pub async fn remove_passkey(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Change> {
-        let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
+        let Some((mut change, managed)) = self.begin_removing(by).await? else {
             return Ok(Change::NotConfirmed);
         };
         let removed = sqlx::query("DELETE FROM passkeys WHERE id = $1 AND user_id = $2")
@@ -355,7 +357,7 @@ impl Identity {
         if removed.rows_affected() == 0 {
             return Ok(Change::Missing);
         }
-        finish_removing(change, by, Action::PasskeyRemoved).await
+        finish_removing(change, by, managed, Action::PasskeyRemoved).await
     }
 
     /// Chooses a password, also for someone who has only passkeys. Ends their other browsers,
@@ -397,7 +399,7 @@ impl Identity {
     }
 
     pub async fn remove_password(&self, by: &SignedIn) -> sqlx::Result<Change> {
-        let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
+        let Some((mut change, managed)) = self.begin_removing(by).await? else {
             return Ok(Change::NotConfirmed);
         };
         let removed = sqlx::query(
@@ -409,7 +411,7 @@ impl Identity {
         if removed.rows_affected() == 0 {
             return Ok(Change::Missing);
         }
-        finish_removing(change, by, Action::PasswordRemoved).await
+        finish_removing(change, by, managed, Action::PasswordRemoved).await
     }
 
     /// Begins a change of someone's own ways in, and holds their row until it ends. Returns
@@ -420,21 +422,47 @@ impl Identity {
         within_minutes: u32,
     ) -> sqlx::Result<Option<Transaction<'static, Postgres>>> {
         let mut change = self.pool.begin().await?;
-        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
-            .bind(by.user_id)
-            .execute(&mut *change)
-            .await?;
-        let confirmed = sqlx::query(
-            "SELECT 1 FROM sign_ins WHERE id = $1 AND user_id = $2
-                 AND confirmed_at > now() - $3 * interval '1 minute'",
-        )
-        .bind(by.id)
-        .bind(by.user_id)
-        .bind(f64::from(within_minutes))
-        .fetch_optional(&mut *change)
-        .await?;
-        Ok(confirmed.map(|_| change))
+        let confirmed = lock_own(&mut change, by, within_minutes).await?;
+        Ok(confirmed.then_some(change))
     }
+
+    /// The same for a change that takes one away. Also returns whether an administrator can sign
+    /// in without the sign-in provider until then.
+    async fn begin_removing(
+        &self,
+        by: &SignedIn,
+    ) -> sqlx::Result<Option<(Transaction<'static, Postgres>, bool)>> {
+        let mut change = self.pool.begin().await?;
+        // Comes before any person's row, like everywhere else.
+        lock_administrators(&mut change).await?;
+        if !lock_own(&mut change, by, RECENT_MINUTES).await? {
+            return Ok(None);
+        }
+        let managed = has_administrator(&mut change).await?;
+        Ok(Some((change, managed)))
+    }
+}
+
+/// Holds the person's row. Returns whether they proved in time who they are.
+async fn lock_own(
+    change: &mut Transaction<'_, Postgres>,
+    by: &SignedIn,
+    within_minutes: u32,
+) -> sqlx::Result<bool> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(by.user_id)
+        .execute(&mut **change)
+        .await?;
+    let confirmed = sqlx::query(
+        "SELECT 1 FROM sign_ins WHERE id = $1 AND user_id = $2
+             AND confirmed_at > now() - $3 * interval '1 minute'",
+    )
+    .bind(by.id)
+    .bind(by.user_id)
+    .bind(f64::from(within_minutes))
+    .fetch_optional(&mut **change)
+    .await?;
+    Ok(confirmed.is_some())
 }
 
 async fn confirm(change: &mut Transaction<'_, Postgres>, by: &SignedIn) -> sqlx::Result<()> {
@@ -456,10 +484,12 @@ async fn has_too_many(change: &mut Transaction<'_, Postgres>, by: &SignedIn) -> 
     Ok(count >= MOST_PASSKEYS)
 }
 
-/// Takes the removal back if nothing is left that works at the server's address.
+/// Takes the removal back if nothing is left that works at the server's address, or if nobody
+/// could manage the server without the sign-in provider any more.
 async fn finish_removing(
     mut change: Transaction<'_, Postgres>,
     by: &SignedIn,
+    managed: bool,
     action: Action,
 ) -> sqlx::Result<Change> {
     let able = sqlx::query("SELECT 1 FROM able_to_sign_in WHERE id = $1")
@@ -468,6 +498,9 @@ async fn finish_removing(
         .await?;
     if able.is_none() {
         return Ok(Change::LastWay);
+    }
+    if managed && !has_administrator(&mut change).await? {
+        return Ok(Change::LastAdministrator);
     }
     Entry::new(action)
         .by(&by.username)

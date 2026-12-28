@@ -143,8 +143,8 @@ fn or_problem(changed: Changed) -> Result<StatusCode, Problem> {
         Changed::Done => Ok(StatusCode::NO_CONTENT),
         Changed::Missing => Err(Problem::NOT_FOUND),
         Changed::LastAdministrator => Err(Problem::mistake(
-            "This is the only administrator who can sign in. Make someone else an administrator \
-             first.",
+            "This is the only administrator who can sign in with a password or passkey. Make \
+             someone else who can an administrator first.",
         )),
     }
 }

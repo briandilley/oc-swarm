@@ -23,10 +23,12 @@ use ways::Change;
 /// Whoever can read the server's console can make another.
 const LINK_FROM_SERVER_HOURS: u32 = 1;
 
-/// Also counts one whose passkeys only work at an earlier address. Otherwise the next person to
-/// start the server elsewhere would set it up again.
+/// Also counts one whose passkeys only work at an earlier address, and one who only comes through
+/// the sign-in provider. Otherwise the next person to start the server elsewhere would set it up
+/// again.
 const HAS_ADMINISTRATOR: &str = "SELECT EXISTS (SELECT 1 FROM users u WHERE administrator
-    AND (password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys WHERE user_id = u.id)))";
+    AND (password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys WHERE user_id = u.id)
+        OR EXISTS (SELECT 1 FROM linked_accounts WHERE user_id = u.id)))";
 
 /// Returns the username in its stored form, or nothing if it breaks the rules.
 pub fn parse_username(text: &str) -> Option<String> {
@@ -200,6 +202,7 @@ impl Identity {
         let invited: Option<(Option<String>, bool)> = sqlx::query_as(
             "SELECT username, password_hash IS NOT NULL
                  OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)
+                 OR EXISTS (SELECT 1 FROM linked_accounts a WHERE a.user_id = u.id)
              FROM setup_links l LEFT JOIN users u ON u.id = l.user_id
              WHERE token_hash = $1 AND expires_at > now()",
         )
@@ -296,6 +299,10 @@ impl Identity {
             .bind(id)
             .execute(&mut *change)
             .await?;
+        let linked = sqlx::query("DELETE FROM linked_accounts WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
         sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
             .bind(id)
             .bind(&chosen.password_hash)
@@ -312,6 +319,7 @@ impl Identity {
         let ended = [
             (had_password && chosen.password_hash.is_none()).then_some("password"),
             (passkeys.rows_affected() > 0).then_some("passkeys"),
+            (linked.rows_affected() > 0).then_some("linked account"),
         ];
         let ended: Vec<String> = ended.into_iter().flatten().map(str::to_owned).collect();
         let detail = listed("Ended their earlier", &ended);
@@ -427,7 +435,7 @@ impl Identity {
         Ok(Some(link))
     }
 
-    /// Whether nobody could manage the server at the address that it has now.
+    /// Whether nobody could manage the server by themselves at the address that it has now.
     pub async fn lacks_administrator(&self) -> anyhow::Result<bool> {
         let mut connection = self.pool.acquire().await?;
         Ok(!has_administrator(&mut connection).await?)
@@ -643,10 +651,12 @@ pub async fn lock_administrators(change: &mut sqlx::PgConnection) -> sqlx::Resul
     Ok(())
 }
 
-/// Whether someone can still manage the server.
+/// Whether someone can still manage the server, also when the sign-in provider is away or lets the
+/// wrong people in. So a password or passkey counts, and a linked account doesn't.
 pub async fn has_administrator(change: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM users JOIN able_to_sign_in USING (id) WHERE administrator)",
+        "SELECT EXISTS (
+             SELECT 1 FROM users JOIN able_without_provider USING (id) WHERE administrator)",
     )
     .fetch_one(change)
     .await

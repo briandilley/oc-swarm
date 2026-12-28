@@ -68,6 +68,10 @@ impl<T> Change<T> {
             Self::LastWay => Problem::conflict(
                 "You couldn't sign in here any more without this. Add another passkey first.",
             ),
+            Self::LastAdministrator => Problem::conflict(
+                "One administrator always has to have a password or passkey, for when the sign-in \
+                 provider doesn't work. Nobody else has one. Add another passkey first.",
+            ),
             Self::TooMany => Problem::conflict(format!(
                 "You can have at most {MOST_PASSKEYS} passkeys. Remove one that you don't use."
             )),

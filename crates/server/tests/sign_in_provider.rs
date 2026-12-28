@@ -5,7 +5,9 @@ mod support;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
-    browser::{Browser, PASSWORD, audit, done, invite, refused, set_up},
+    browser::{
+        Browser, PASSWORD, add, audit, choice, create_link, done, invite, person, refused, set_up,
+    },
     home::id,
     provider::{CLIENT_ID, CLIENT_SECRET, Certificate, Does, Provider},
 };
@@ -255,6 +257,77 @@ async fn a_certificate_of_their_own_counts_for_as_long_as_it_lasts() {
 
     done(alex.post(PATH, settings).await).await;
     assert_eq!(own.asked().len(), 2);
+}
+
+/// Connects a provider where everyone has an account.
+const ALL_LINKED: &str = "
+    INSERT INTO sign_in_provider (id, name, issuer, client_id, certificates, returns_to)
+        VALUES (gen_random_uuid(), 'Authentik', '', '', '{}', '');
+    INSERT INTO linked_accounts (provider_id, subject, user_id)
+        SELECT p.id, username, u.id FROM users u, sign_in_provider p";
+
+#[tokio::test]
+async fn one_administrator_always_has_a_password_or_passkey() {
+    let (database, mut server, alex) = set_up().await;
+    let (riley_path, riley) = invite(&server, &alex, "riley").await;
+    let (sam_path, sam) = invite(&server, &alex, "sam").await;
+    database.run(ALL_LINKED).await;
+    let me = person(&alex, "alex").await;
+    let role = |administrator: bool| json!({ "administrator": administrator });
+
+    // Sam manages nothing, so the provider is enough.
+    done(sam.delete("/password").await).await;
+    assert_eq!(alex.json(&sam_path).await["active"], true);
+    let reason = refused(alex.delete("/password").await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("One administrator always"), "{reason}");
+    done(alex.patch(&sam_path, role(true)).await).await;
+    refused(alex.delete("/password").await, StatusCode::CONFLICT).await;
+    for answer in [alex.patch(&me, role(false)).await, alex.delete(&me).await] {
+        let reason = refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(reason.contains("only administrator"), "{reason}");
+    }
+
+    // Of two that go at the same time, one stays.
+    done(alex.patch(&riley_path, role(true)).await).await;
+    let (one, other) = tokio::join!(alex.delete("/password"), riley.delete("/password"));
+    let mut answers = [one.status(), other.status()];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+
+    // Not even without any does a stranger get to set up the server again.
+    let none = "UPDATE users SET password_hash = NULL";
+    database.run(none).await;
+    server.process.kill().await.unwrap();
+    server.start_again(&database, &[]).await;
+    server.wait_for_line("sign-in-link <username>").await;
+    assert!(!server.log().contains("/setup/"));
+    // Whoever comes through the provider can still manage the rest.
+    let guest = add(&alex, "/people", json!({ "username": "guest" })).await;
+    done(alex.patch(&guest, role(true)).await).await;
+    done(alex.delete(&sam_path).await).await;
+}
+
+#[tokio::test]
+async fn a_sign_in_link_also_ends_the_link_to_an_account() {
+    let (database, server, alex) = set_up().await;
+    let (riley_path, riley) = invite(&server, &alex, "riley").await;
+    database.run(ALL_LINKED).await;
+    done(riley.delete("/password").await).await;
+    let link = create_link(&alex, &riley_path).await;
+    let phone = Browser::new(&server, "Riley's phone");
+    assert_eq!(phone.json(&link).await["startsOver"], true);
+    done(phone.post(&link, choice("", PASSWORD)).await).await;
+    assert!(!riley.is_signed_in().await);
+    let linked = "linked_accounts JOIN users ON id = user_id WHERE username = 'riley'";
+    assert_eq!(database.count(linked).await, "0");
+    let events = audit(&alex).await;
+    let chose = [
+        "riley",
+        "Chose a password",
+        "",
+        "Ended their earlier: linked account",
+    ];
+    assert!(events.iter().any(|event| event == &chose), "{events:?}");
 }
 
 #[tokio::test]

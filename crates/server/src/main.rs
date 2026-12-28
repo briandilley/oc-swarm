@@ -473,8 +473,9 @@ async fn print_setup_link(identity: &Identity, url: &Url) -> anyhow::Result<()> 
         );
     } else if identity.lacks_administrator().await? {
         println!(
-            "\nNo administrator can sign in at {url}, because passkeys only work at the address\n\
-             where they were added. Get a link for one of them: ./deploy/sign-in-link <username>\n\
+            "\nNo administrator can sign in at {url} with a password or passkey.\n\
+             Passkeys only work at the address where they were added. Get a link for one of them:\n\
+             ./deploy/sign-in-link <username>\n\
              Without Compose: swarm-server sign-in-link <username>\n"
         );
     }

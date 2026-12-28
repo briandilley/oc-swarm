@@ -170,7 +170,7 @@ impl People {
             .bind(administrator)
             .execute(&mut *change)
             .await?;
-        if !has_administrator(&mut change).await? {
+        if before && !has_administrator(&mut change).await? {
             return Ok(Changed::LastAdministrator);
         }
         let action = if administrator {
@@ -266,7 +266,7 @@ impl People {
             .bind(id)
             .execute(&mut *change)
             .await?;
-        if !has_administrator(&mut change).await? {
+        if administrator && !has_administrator(&mut change).await? {
             return Ok(Changed::LastAdministrator);
         }
         let role = if administrator { "Administrator" } else { "" };

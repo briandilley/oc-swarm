@@ -2695,7 +2695,7 @@ test("Alex can't remove the only administrator", async () => {
   await alex.getByRole("link", { name: "alex", exact: true }).click()
   await press(alex, "Remove")
   await dialog(alex).getByRole("button", { name: "Remove" }).click()
-  await expect(alex.getByRole("alert")).toContainText("This is the only administrator who can sign in.")
+  await expect(alex.getByRole("alert")).toContainText("This is the only administrator who can sign in with a password or passkey.")
   await heading(alex, "alex")
 })
 
