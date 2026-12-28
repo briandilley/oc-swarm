@@ -167,7 +167,8 @@ impl Provider {
         match (sent.get("prompt"), sent.get("max_age")) {
             (None, None) => false,
             (Some(prompt), Some(age)) => {
-                assert_eq!((&**prompt, &**age), ("login", "0"));
+                // Some providers can't meet 0, however recent someone's sign-in is.
+                assert_eq!((&**prompt, &**age), ("login", "600"));
                 true
             }
             other => panic!("{other:?}"),

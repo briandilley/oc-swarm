@@ -274,11 +274,14 @@ impl SignInProvider {
             .append_pair("code_challenge", &verifier.challenge())
             .append_pair("code_challenge_method", "S256");
         // To sign in, it's enough that the provider still knows them. That's what it is for.
+        // `max_age` has it say when they did. It is what counts here, and not 0, because Authelia
+        // 4.39 then refuses every password.
         if !matches!(purpose, Purpose::SignIn) {
+            let recent = (RECENT_MINUTES * 60).to_string();
             address
                 .query_pairs_mut()
                 .append_pair("prompt", "login")
-                .append_pair("max_age", "0");
+                .append_pair("max_age", &recent);
         }
         // Everyone who is signed in or has a link has one for each purpose. Making room for strangers
         // instead of refusing them means that a flood can't keep people out for long.
