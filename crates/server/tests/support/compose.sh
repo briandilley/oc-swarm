@@ -18,12 +18,12 @@ stop() {
 program() {
   image=${SWARM_IMAGE:-oc-swarm-server:local}
   exec env SWARM_LISTEN="127.0.0.1:${SWARM_PORT:-8080}" SWARM_URL="${SWARM_URL:-http://localhost:8080}" \
-    DATABASE_URL="$(echo "$url" | sed "s|@database/|@$database/|")" \
+    DATABASE_URL="$(echo "$url" | sed "s|@[^/]*/|@$database/|")" \
     DATABASE_PASSWORD_FILE=secrets/database-password \
     SWARM_ENCRYPTION_KEY_FILE="$key" SWARM_CERTIFICATE_KEY_FILE=secrets/certificate-key \
     "$(cat "$images/$image")" "$@"
 }
-url=postgres://swarm@database/swarm
+url=postgres://swarm@socket/swarm
 key=secrets/encryption-key
 
 case $1 in
@@ -33,6 +33,8 @@ case $1 in
       ls) [ ! -f "$images/$4" ] || echo "$4"; exit ;;
       rm) exec rm "$images/$3" ;;
     esac ;;
+  # Asked about the server, for what it has of the outside.
+  inspect) [ -f "$STAND_IN/without-socket" ] || echo /run/database; exit ;;
   tag) exec cp "$images/$2" "$images/$3" ;;
   # Only for the test of these. It writes how old they seem.
   ps)
@@ -68,15 +70,17 @@ case $command in
     done
     shift
     program "$@" ;;
+  ps) [ ! -f "$STAND_IN/process" ] || echo server ;;
   up)
     [ "${2-}" != database ] || exit 0
     now=$(cat "$images/${SWARM_IMAGE:-oc-swarm-server:local}")
     # It may have ended without anyone asking for that. Compose also starts it again if its
     # settings changed.
-    if [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
+    if [ ! -f "$STAND_IN/without-socket" ] && [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
       [ "$(cat "$STAND_IN/zone" 2>/dev/null)" = "${SWARM_TIME_ZONE-}" ] &&
       kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
+    rm -f "$STAND_IN/without-socket"
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
     echo "${SWARM_TIME_ZONE-}" > "$STAND_IN/zone"

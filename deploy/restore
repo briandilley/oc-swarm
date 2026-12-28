@@ -179,7 +179,7 @@ again, and every host has to join again."
   sql "CREATE DATABASE swarm_new TEMPLATE template0"
   part database | in_database pg_restore -U swarm -d swarm_new --single-transaction --exit-on-error --no-owner ||
     fail "The backup can't be loaded. Is there enough space where Docker keeps its volumes?"
-  try_key -e DATABASE_URL=postgres://swarm@database/swarm_new server finish-restore --made "$made" $without_key ||
+  try_key -e DATABASE_URL="$(address_of swarm_new)" server finish-restore --made "$made" $without_key ||
     fail "The backup was loaded, but this server can't use it."
   # Only if it says something. Backups from before there was usage have none.
   zone=$(sql "SELECT time_zone FROM installation WHERE EXISTS (SELECT 1 FROM usage)

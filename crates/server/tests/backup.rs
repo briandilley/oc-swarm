@@ -346,6 +346,46 @@ async fn the_first_upgrade_makes_a_backup_of_a_version_that_cant() {
 }
 
 #[tokio::test]
+async fn a_server_from_when_the_database_had_a_network_goes_on_with_the_socket() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    let version = home.runs();
+    let process = || home.read("stand-in/process");
+    let from_before = home.path("stand-in/without-socket");
+
+    // Any script can be the first one after the source is new.
+    fs::write(&from_before, "").unwrap();
+    let old = process();
+    let made = home.run("backup", &["backups"]).await;
+    assert!(made.worked, "{}", made.text);
+    assert_ne!(process(), old);
+    assert_eq!(home.runs(), version);
+    has_everything(&home, &alex, "backup").await;
+    // Only once.
+    let old = process();
+    sleep(Duration::from_millis(1100)).await;
+    assert!(home.run("backup", &["backups"]).await.worked);
+    assert_eq!(process(), old);
+
+    for calls in 1.. {
+        fs::write(&from_before, "").unwrap();
+        home.cut_power(" ps -q server", calls);
+        sleep(Duration::from_millis(1100)).await;
+        let ended = home.run("upgrade", &["backups"]).await;
+        home.break_docker("");
+        if !from_before.exists() {
+            assert!(calls > 2, "only {calls} steps");
+            break;
+        }
+        assert!(!ended.worked, "{}", ended.text);
+        let again = home.run("start", &[]).await;
+        let after = format!("start after {calls}: {}{}", ended.text, again.text);
+        assert!(again.worked && !from_before.exists(), "{after}");
+        has_everything(&home, &alex, &after).await;
+    }
+}
+
+#[tokio::test]
 async fn an_older_server_doesnt_touch_a_newer_database() {
     let database = support::TestDatabase::new().await;
     let server = support::Server::start(&database.url()).await;
@@ -364,6 +404,68 @@ async fn an_older_server_doesnt_touch_a_newer_database() {
             "{text}"
         );
     }
+}
+
+/// The scripts above use a stand-in for Compose, so this starts the database as it would.
+#[tokio::test]
+async fn the_database_only_listens_on_its_socket() {
+    let compose = include_str!("../../../deploy/compose.yaml");
+    let (_, database) = compose.split_once("\n  database:\n").unwrap();
+    let of = |name: &str| {
+        let line = database
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(name));
+        line.unwrap().trim_matches([' ', '[', ']']).to_owned()
+    };
+    let (network, command) = (of("network_mode:"), of("command:"));
+    let start = [
+        "run",
+        "--rm",
+        "-d",
+        "--memory",
+        "512m",
+        "--network",
+        &network,
+        "-e",
+        "POSTGRES_USER=swarm",
+        "-e",
+        "POSTGRES_PASSWORD=test",
+        "-v",
+        "/var/run/postgresql",
+        &of("image:"),
+    ];
+    let start: Vec<_> = start.into_iter().chain(command.split(", ")).collect();
+    let database = Container(docker(&start).await);
+    let inside = async |script: &str| docker(&["exec", &database.0, "sh", "-c", script]).await;
+    // Not the one that only sets it up.
+    let ready = "until [ \"$(cat /proc/1/comm)\" = postgres ] && pg_isready -q; do sleep 0.1; done";
+    inside(ready).await;
+
+    // 0A is a port that something listens on.
+    let ports = "cat /proc/net/tcp /proc/net/tcp6 | grep -c ' 0A ' || true";
+    assert_eq!(inside(ports).await, "0");
+    assert_eq!(network, "none");
+    // The server's container has no rights either.
+    let client = [
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--read-only",
+        "--user",
+        "65532:65532",
+        "--cap-drop",
+        "ALL",
+        "--volumes-from",
+        &format!("{}:ro", database.0),
+        "postgres:17-alpine",
+        "psql",
+        "-U",
+        "swarm",
+        "-Atc",
+        "SELECT 'found'",
+    ];
+    assert_eq!(docker(&client).await, "found");
 }
 
 /// Alex's server with something of everything, and its backup.

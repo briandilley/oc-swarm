@@ -64,6 +64,11 @@ ask_server() {
   compose run --rm -T --no-deps "$@"
 }
 
+# Where the server finds a database, as in compose.yaml.
+address_of() {
+  echo "postgres://swarm@%2Frun%2Fdatabase/$1"
+}
+
 in_database() {
   compose exec -T database "$@"
 }
@@ -83,13 +88,24 @@ swap() {
 start_database() {
   compose up -d database >/dev/null 2>&1 || fail "The database doesn't start. See: docker compose -p $project logs"
   tries=0
-  until in_database pg_isready -q -h 127.0.0.1 -U swarm; do
+  # While it sets up a new database, its image runs PostgreSQL for a moment from a script.
+  until in_database sh -c '[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -U swarm'; do
     tries=$((tries + 1))
     [ "$tries" -lt 60 ] || fail "The database isn't ready. See: docker compose -p $project logs"
     sleep 1
   done
   remove_leftovers
   settle || fail "Nothing is lost, but the server can't run yet. Once Docker works, ./deploy/start tries this again."
+  give_server_the_socket
+}
+
+# The database had a network once, and a server that still runs from then has just lost it. The same
+# version goes on with the socket.
+give_server_the_socket() {
+  server=$(compose ps -q server) || fail "Docker doesn't say whether the server runs. Try again."
+  [ -n "$server" ] || return 0
+  ! docker inspect -f '{{.Mounts}}' "$server" | grep -q /run/database || return 0
+  ./start >/dev/null || fail "The server doesn't start again, as it says above. Its data is unchanged."
 }
 
 # If Ctrl+C ends ask_server right after Docker made its container, that never starts and stays.

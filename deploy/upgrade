@@ -61,13 +61,15 @@ trap 'exit 1' HUP INT TERM
 compose stop server
 # Copies files, which takes half as long as the usual way.
 sql "CREATE DATABASE swarm_new TEMPLATE swarm STRATEGY file_copy"
-with_new ask_server -e DATABASE_URL=postgres://swarm@database/swarm_new server migrate
+with_new ask_server -e DATABASE_URL="$(address_of swarm_new)" server migrate
 # In this order, the new version always has a database that it can use, even after a power cut.
 docker tag "$new" "$image"
 swap swarm_new swarm_old
 ./start
 trap - EXIT HUP INT TERM
 sql "DROP DATABASE swarm_old" || true
+# From when the database had one.
+docker network rm "${project}_database" >/dev/null 2>&1 || true
 docker image rm "$new" >/dev/null 2>&1 || true
 
 echo

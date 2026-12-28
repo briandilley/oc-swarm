@@ -10,7 +10,8 @@ services:
       SWARM_URL: ${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}
       # When a day begins for usage. ./start takes it from this computer.
       SWARM_TIME_ZONE: ${SWARM_TIME_ZONE:-UTC}
-      DATABASE_URL: postgres://swarm@database/swarm
+      # The socket in /run/database.
+      DATABASE_URL: postgres://swarm@%2Frun%2Fdatabase/swarm
       DATABASE_PASSWORD_FILE: /run/secrets/database-password
       SWARM_ENCRYPTION_KEY_FILE: /run/secrets/encryption-key
       # Without names, the server makes no certificate. ./start knows them.
@@ -19,7 +20,8 @@ services:
     secrets: [database-password, encryption-key, certificate-key]
     # Only this computer can connect, unless ./start opens it to the network with HTTPS.
     ports: ["${SWARM_PUBLISH:-127.0.0.1}:${SWARM_PORT:-8080}:8080"]
-    networks: [database, web]
+    networks: [web]
+    volumes: ["database-socket:/run/database:ro"]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -27,21 +29,24 @@ services:
   database:
     image: postgres:17-alpine
     restart: unless-stopped
+    # Any program on this computer could connect to an address of this container. So it has none,
+    # and only the server gets the volume with its socket.
+    network_mode: none
+    command: [postgres, -c, listen_addresses=]
     environment:
       POSTGRES_USER: swarm
       POSTGRES_PASSWORD_FILE: /run/secrets/database-password
     secrets: [database-password]
-    volumes: ["database:/var/lib/postgresql/data"]
-    networks: [database]
+    volumes:
+      - database:/var/lib/postgresql/data
+      - database-socket:/var/run/postgresql
 
 networks:
-  # No outside access, so only the server can reach the database.
-  database:
-    internal: true
   web:
 
 volumes:
   database:
+  database-socket:
 
 secrets:
   database-password:

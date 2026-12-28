@@ -88,8 +88,9 @@ See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 ## How others reach the server
 
 After `deploy/start`, the server is open to the local network with HTTPS, on one port. It is the
-only part that others can connect to. The database stays on a network of its own inside Docker,
-and hosts open no ports.
+only part that others can connect to. The database has no network. It listens on a Unix socket, in a
+volume that only the server's container shares, because every program on this computer could connect
+to an address of a container. Hosts open no ports.
 
 1. `deploy/start` makes the certificate's key once, and tells the server the computer's names and
    addresses. The server makes a certificate for them, and a new one every two years.
