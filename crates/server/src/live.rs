@@ -171,13 +171,17 @@ impl Live {
     pub fn write(&self, session: Uuid, entry: &Value, keys: &Keys) {
         let text =
             |value: &Value, field: &str| value[field].as_str().unwrap_or_default().to_owned();
+        // Cutting it first could leave a part of a key.
+        let id = |value: &Value| -> String {
+            let id = keys.clean_id(&text(value, "id"));
+            id.chars().take(LONGEST_ID).collect()
+        };
         let mut all = self.lock();
         let update = if entry["type"] == "writing" {
             let live = all.entry(session).or_default();
             let texts = entry["texts"].as_array().into_iter().flatten();
             let texts = texts.take(MOST_TEXTS).map(|one| {
-                let id = text(one, "id").chars().take(LONGEST_ID).collect::<String>();
-                let mut new = Text::new(keys.remove(&id));
+                let mut new = Text::new(id(one));
                 new.add(&text(one, "text"), keys);
                 new
             });
@@ -185,7 +189,7 @@ impl Live {
             live.writing()
         } else {
             // It may have been finished just now.
-            let id = text(entry, "id");
+            let id = id(entry);
             let Some(live) = all.get_mut(&session) else {
                 return;
             };

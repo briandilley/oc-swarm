@@ -54,6 +54,10 @@ If somebody takes over the swarm's server, it can use what is shared without ask
 that, because the server already decides everything else. It can only reach what is shared at that
 moment, and nothing else on the laptop.
 
+An input with one of the person's AI keys in it, or with a login at GitHub, goes nowhere. The agent
+hears why, and nobody is asked. Taking the key out would have the tool do something else than the
+agent wanted, such as type "[key removed]" into a form. The same goes for messages to other agents.
+
 ## What the plugin runs
 
 OpenCode 2.6.7 has no way for a plugin to use the MCP servers that it runs. One call is only for MCP

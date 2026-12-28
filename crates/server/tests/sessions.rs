@@ -34,6 +34,8 @@ mod team;
 mod usage;
 #[path = "sessions/waiting.rs"]
 mod waiting;
+#[path = "sessions/words.rs"]
+mod words;
 
 use std::{
     convert::Infallible,
@@ -99,7 +101,7 @@ const TITLES: &str = "titles";
 const LATE_TITLES: &str = "late titles";
 
 /// Each line of a prompt is one step, such as `shell: ls` or `say: Done`. It says that word
-/// by word, and a `|` splits a word. `<key>` and `<other key>` are said in two parts.
+/// by word, and a `|` splits a word. `think` does that with a thought. `<key>` and `<other key>` are said in two parts.
 async fn answer(
     State(asked): State<Asked>,
     headers: HeaderMap,
@@ -230,13 +232,18 @@ async fn answer(
     };
     let said = rest.replace("<key>", &split(KEY));
     let said = said.replace("<other key>", &split(OTHER_KEY));
-    let deltas: Vec<(bool, Value)> = if kind == "say" {
+    let deltas: Vec<(bool, Value)> = if kind == "say" || kind == "think" {
+        let field = match kind {
+            "think" => "reasoning_content",
+            _ => "content",
+        };
         let parts = said.split('|').enumerate();
         let words = parts.flat_map(|(n, part)| {
             let words = part.split_inclusive(' ').enumerate();
-            words.map(move |(word, text)| (n > 0 && word == 0, json!({ "content": text })))
+            words.map(move |(word, text)| (n > 0 && word == 0, json!({ field: text })))
         });
-        words.collect()
+        let answer = (kind == "think").then(|| (false, json!({ "content": "Thought" })));
+        words.chain(answer).collect()
     } else {
         let name = match kind {
             "delegate" | "again" => "subagent",
@@ -247,7 +254,11 @@ async fn answer(
         let call = json!({ "index": 0, "id": format!("call-{done}"), "type": "function", "function": function });
         vec![(false, json!({ "tool_calls": [call] }))]
     };
-    let finish = if kind == "say" { "stop" } else { "tool_calls" };
+    let finish = if ["say", "think"].contains(&kind) {
+        "stop"
+    } else {
+        "tool_calls"
+    };
     let chunk = |delta: Value, finish: Value| {
         let choice = json!({ "index": 0, "delta": delta, "finish_reason": finish });
         let chunk = json!({
@@ -3049,6 +3060,13 @@ async fn keys_never_reach_the_history() {
     let prompt = [
         format!("write: {KEY}.txt {KEY} {OTHER_KEY}"),
         format!("shell: echo {KEY} '{OTHER_KEY}'; echo {KEY} >&2"),
+        // As a program would write it.
+        format!(
+            "write: {}",
+            json!({ "key": OTHER_KEY })
+                .to_string()
+                .replacen('{', "all.json {", 1)
+        ),
         format!("refuse: Bad {OTHER_KEY}"),
     ];
     place.prompt(&session, &prompt.join("\n")).await;
@@ -3072,7 +3090,21 @@ async fn keys_never_reach_the_history() {
     let saved = "SELECT string_agg(entry::text, '') || (SELECT string_agg(title, '') FROM sessions)
          FROM session_entries";
     let saved = place.home.database.text(saved).await;
-    for (place, text) in [("page", sent), ("session", shown), ("database", saved)] {
+    // The agent daemon doesn't know the key that no session uses.
+    let changes = done(riley.post(&format!("{session}/changes"), json!({})).await).await;
+    assert_eq!(changes["files"].as_array().unwrap().len(), 2, "{changes}");
+    let changes = changes.to_string();
+    assert!(
+        changes.contains("+[key removed] [key removed]"),
+        "{changes}"
+    );
+    let all = [
+        ("page", sent),
+        ("session", shown),
+        ("database", saved),
+        ("changes", changes),
+    ];
+    for (place, text) in all {
         for part in [&KEY[..HALF], &KEY[HALF..], "other\\\"", "wxyz-wxyz"] {
             assert!(!text.contains(part), "{part} in {place}: {text}");
         }

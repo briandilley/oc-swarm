@@ -409,3 +409,27 @@ async fn a_message_continues_nothing_that_was_interrupted() {
     place.prompt(there, "say: Hello").await;
     assert_eq!(texts(&turn(&place, there, after).await), ["Hello"]);
 }
+
+#[tokio::test]
+async fn a_message_with_a_key_in_it_is_never_sent() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let new = json!({ "name": "Own", "provider": "openai", "key": "password" });
+    done(place.home.riley.post("/ai-connections", new).await).await;
+    let tasks = json!([
+        place.task("One", "say: Ready"),
+        place.task("Two", "say: Ready")
+    ]);
+    let (plan, sessions) = place.team(&laptop, tasks, 5).await;
+    for key in ["password", KEY] {
+        let told = does(&place, &sessions[0], &send(2, &format!("Use {key} there"))).await;
+        assert!(
+            told[0].starts_with("Nothing happened, because this has an AI key"),
+            "{told:?}"
+        );
+    }
+    assert_eq!(place.sent(&plan).await, 0);
+    let told = does(&place, &sessions[0], &send(2, "say: Use the other one")).await;
+    assert!(told[0].starts_with("Sent."), "{told:?}");
+    assert_eq!(place.sent(&plan).await, 1);
+}

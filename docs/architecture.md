@@ -267,6 +267,11 @@ the server keeps them encrypted. See
 - The daemon takes out the AI keys it holds. The server does it again with all keys that the
   owner saved or just disconnected, because it doesn't trust daemons. It holds back the end
   of an unfinished text while that could be the start of a key.
+- A key can be an ordinary word, so both only change free text. Each has a table of the fields that
+  are ours: `cleaning.ts` in the daemon and `redact.rs` in the server. A field that isn't in there
+  is cleaned with its name and all that it has, so a forgotten one can't show a key.
+- The input of a shared tool, or a message to another agent, is never changed. If it has a key in
+  it, the daemon or the server refuses the call and tells the agent why.
 
 ## How usage is counted
 

@@ -94,6 +94,8 @@ const LONGEST_LOSS: Duration = Duration::from_secs(60);
 /// server that it is done just before the agent hears that, and starts again.
 const STARTS_WITHIN: Duration = Duration::from_millis(500);
 
+const SERVER_PROBLEM: &str = "The swarm's server had a problem. Try again later.";
+
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
 
@@ -411,15 +413,24 @@ impl Agents {
         let (status, body) = timeout(CHANGES_TIMEOUT, ask)
             .await
             .context("comparing took too long")??;
+        // The daemon only knows the keys that its agents use right now.
+        let keys = self.keys(agent.owner_id).await?;
         if status == StatusCode::CONFLICT {
             let answer: Value = serde_json::from_slice(&body)?;
-            let problem = answer["problem"].as_str().unwrap_or_default();
+            let problem = keys.remove(answer["problem"].as_str().unwrap_or_default());
             return Ok(Err(problem.chars().take(300).collect()));
         }
         if status != StatusCode::OK {
             bail!("it answered with {status}");
         }
-        Ok(Ok(serde_json::from_slice(&body)?))
+        let mut changes: Changes = serde_json::from_slice(&body)?;
+        for file in &mut changes.files {
+            file.path = keys.remove(&file.path);
+            for text in [&mut file.patch, &mut file.note] {
+                *text = text.take().map(|text| keys.remove(&text));
+            }
+        }
+        Ok(Ok(changes))
     }
 
     /// Asks a daemon something about signing its owner in to a plan. Nothing of that is logged
@@ -861,9 +872,15 @@ impl Inner {
         }
         let (inner, agent) = (self.clone(), agent.clone());
         tokio::spawn(async move {
-            let returned = match is_for_team(wanted.device) {
-                true => inner.ask_team(session, wanted).await,
-                false => inner.shared_calls.run(whose, session, wanted).await,
+            let returned = match inner.has_key(whose.owner, &wanted.input).await {
+                Ok(true) => Returned::problem(shared_calls::HAS_KEY),
+                Ok(false) if is_for_team(wanted.device) => inner.ask_team(session, wanted).await,
+                Ok(false) => inner.shared_calls.run(whose, session, wanted).await,
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(error, "can't look for keys in a call of a shared tool");
+                    Returned::problem(SERVER_PROBLEM)
+                }
             };
             let mut away_since = None;
             // Tries again for as long as the agent waits.
@@ -894,8 +911,15 @@ impl Inner {
         };
         let sent = self.team.send(request).await.is_ok();
         let returned = if sent { answered.await.ok() } else { None };
-        let problem = || Returned::problem("The swarm's server had a problem. Try again later.");
-        returned.unwrap_or_else(problem)
+        returned.unwrap_or_else(|| Returned::problem(SERVER_PROBLEM))
+    }
+
+    /// Whether what an agent wants to send elsewhere has any of its owner's keys in it. Taking them
+    /// out would have a tool do something else, and nobody would know.
+    async fn has_key(&self, owner: Uuid, input: &Value) -> anyhow::Result<bool> {
+        let mut keys = Keys::default();
+        keys.add(self.ai.keys(owner).await?);
+        Ok(keys.has_any(input))
     }
 
     /// Hands over what a shared tool returned. Returns whether the daemon has it.

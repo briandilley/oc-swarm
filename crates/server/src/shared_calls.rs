@@ -35,6 +35,11 @@ use crate::{
 /// The web page and the plugin know what this question is about.
 pub const KIND: &str = "shared";
 const STOPPED: &str = "This was stopped.";
+/// The agent daemons say the same.
+pub const HAS_KEY: &str = "Nothing happened, because this has an AI key or another login in it, and \
+    those can't go to other tools or agents. Leave it out and try again. If it is an ordinary word, \
+    someone saved it as the key of an AI service. The person you work for can say on the swarm's web \
+    page, under AI connections, that this service needs no key.";
 const LARGEST_INPUT: usize = 256 * 1024;
 /// How much of one text people see when they decide, and of everything.
 const LONGEST_SHOWN: usize = 2_000;
@@ -360,15 +365,19 @@ impl SharedCalls {
         keys: &Keys,
     ) -> sqlx::Result<()> {
         let (input, shortened) = shorten(&wanted.input);
+        // The rest is what the person called it on their device. Calls with a key in the input don't
+        // get this far.
+        let mut said = json!({ "tool": wanted.call, "name": wanted.name, "input": input });
+        keys.clean(&mut said);
         let mut entry = json!({
-            "type": "asks", "kind": KIND, "id": id, "tool": wanted.call, "name": wanted.name,
-            "input": input, "shortened": shortened, "similar": [], "subagent": wanted.subagent,
-            "device": target.device_name, "server": target.server_name, "does": target.tool,
+            "type": "asks", "kind": KIND, "id": id, "tool": said["tool"], "name": said["name"],
+            "input": said["input"], "shortened": shortened, "similar": [],
+            "subagent": wanted.subagent, "device": target.device_name,
+            "server": target.server_name, "does": target.tool,
         });
         if let Some(address) = &target.address {
             entry["address"] = address.as_str().into();
         }
-        keys.clean(&mut entry);
         let mut change = self.pool.begin().await?;
         if !lock_session(&mut change, session).await? {
             return Ok(());
