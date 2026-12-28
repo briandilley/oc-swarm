@@ -33,11 +33,11 @@ use time::{Duration, OffsetDateTime};
 use crate::vault::from_hex;
 
 /// Another certificate replaces it this often, always on the same days.
-const PERIOD_DAYS: i64 = 730;
+pub const PERIOD_DAYS: i64 = 730;
 /// For computers whose clock is wrong, and while a new one takes over. Apple's systems refuse
 /// certificates that work for more than 825 days in all.
-const EARLIER_DAYS: i64 = 2;
-const LONGER_DAYS: i64 = 30;
+pub const EARLIER_DAYS: i64 = 2;
+pub const LONGER_DAYS: i64 = 30;
 
 const HOW_TO_MAKE: &str = "Make one with: openssl rand -hex 32";
 
@@ -187,9 +187,10 @@ impl ResolvesServerCert for Certificates {
     }
 }
 
-struct Key {
-    secret: SigningKey,
-    public: Vec<u8>,
+/// What signs certificates, or belongs to one.
+pub struct Key {
+    pub secret: SigningKey,
+    pub public: Vec<u8>,
 }
 
 impl Key {
@@ -199,6 +200,22 @@ impl Key {
             public: public.as_bytes().to_vec(),
             secret,
         }
+    }
+
+    pub fn random() -> anyhow::Result<Self> {
+        let mut bytes = [0; 32];
+        loop {
+            getrandom::fill(&mut bytes)
+                .map_err(|_| anyhow!("the system can't supply random numbers"))?;
+            // Nearly every number is a key.
+            if let Some(key) = Self::from_bytes(&bytes) {
+                return Ok(key);
+            }
+        }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        SigningKey::from_slice(bytes).ok().map(Self::new)
     }
 }
 

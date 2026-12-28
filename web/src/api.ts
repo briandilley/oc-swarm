@@ -297,11 +297,20 @@ export type SignIn = {
   lastUsedAt: string
 }
 /** Why the person's own phones can't get in right now, if so. */
-export type PhonesState = { waits: "full" | "away" | null }
+export type PhonesState = { waits: "full" | "away" | null; certificate: PhoneCertificate | null }
+/** What phones have to trust first. Missing if they trust the server's certificate anyway. */
+export type PhoneCertificate = {
+  /** Where the phone gets it. */
+  page: string
+  name: string
+  fingerprint: string
+  /** Whether the person's phones have another one from before. */
+  isNew: boolean
+}
 /** Lets one phone in as whoever made it. */
 export type PhoneCode = { id: string; code: string; urls: string[]; name: string }
 /** What became of the last code of this browser. */
-export type ShownPhoneCode = { id: string; state: "unused" | "asking" | "used" | "expired" }
+export type ShownPhoneCode = { id: string; state: "unused" | "asking" | "used" | "expired"; refusedCertificate: boolean }
 /** How someone can sign in. */
 export type Ways = {
   password: boolean

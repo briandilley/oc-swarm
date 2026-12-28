@@ -346,10 +346,11 @@ fn phones_only_come_if_someone_wants_them() {
         );
     }
 
-    // Phones would refuse the certificate that the server makes itself.
     for (settings, why) in [
-        (&[PHONES][..], "SWARM_URL to its https:// address"),
-        (&[PHONES, ("SWARM_URL", "http://swarm.example")], "https://"),
+        (
+            &[PHONES, ("SWARM_URL", "http://swarm.example")][..],
+            "https://",
+        ),
         (&[URL, ("SWARM_PHONES", "yes")], "on or off"),
     ] {
         let refused = home.start(settings);
@@ -370,6 +371,70 @@ fn phones_only_come_if_someone_wants_them() {
     let server = at("up -d server database");
     let phones = at("up -d phones");
     assert!(server < phones && phones < at("exec -T server /swarm-server check-phones"));
+}
+
+#[test]
+fn phones_have_a_port_of_their_own_without_a_domain() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let started = home.start(&[PHONES]);
+    started.has("SWARM_PHONES_PORT", "28088");
+    assert!(
+        started
+            .text
+            .contains("open https://192.168.1.20:8080/phones/add")
+    );
+    assert!(started.text.contains("needs a certificate first"));
+    let files = "-f compose.yaml -f previews.yaml -f phones-port.yaml -f phones.yaml";
+    let up = format!("compose -p oc-swarm {files} up -d server database");
+    let asked = home.asked();
+    assert!(asked.contains(&up), "{asked:#?}");
+    // Docker is asked before the server that runs stops.
+    let tried = |one: &String| one.starts_with("run ") && one.contains("0.0.0.0:28088:28088");
+    assert!(asked.iter().any(tried), "{asked:#?}");
+    home.start(&[PHONES, ("SWARM_PHONES_PORT", "30000")])
+        .has("SWARM_PHONES_PORT", "30000");
+    for wrong in ["80", "65536", "no", "8080", "28083"] {
+        let refused = home.start(&[PHONES, ("SWARM_PHONES_PORT", wrong)]);
+        assert!(!refused.worked && refused.text.contains("SWARM_PHONES_PORT"));
+    }
+
+    // With a domain, phones use the same address as everyone.
+    home.asked();
+    let domain = home.start(&[PHONES, URL]);
+    assert!(domain.worked && !domain.settings.contains("SWARM_PHONES_PORT"));
+    assert!(!domain.text.contains("certificate first"));
+    assert!(!home.asked().iter().any(|one| one.contains("phones-port")));
+
+    // Nobody else reaches the server, which goes on without phones. What they had stays.
+    for (computer, settings) in [
+        (&home, &[PHONES, ("SWARM_OPEN_TO", "computer")][..]),
+        (&Computer::with(&[]), &[PHONES]),
+    ] {
+        let alone = computer.start(settings);
+        alone.has("SWARM_PUBLISH", "127.0.0.1");
+        assert!(alone.text.contains("Phones can't connect, because only"));
+        let asked = computer.asked();
+        assert!(
+            !asked.iter().any(|one| one.contains("phones")),
+            "{asked:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_taken_port_for_phones_stops_nothing() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    home.program(
+        "docker",
+        r#"echo "$*" >> ../compose
+        case $* in
+          run*) echo "Bind for 0.0.0.0:28088 failed: port is already allocated" >&2; exit 125 ;;
+        esac"#,
+    );
+    let taken = home.start(&[PHONES]);
+    assert!(!taken.worked && taken.text.contains("Port 28088 is taken"));
+    assert!(taken.text.contains("SWARM_PHONES_PORT=29088"));
+    assert!(!home.asked().iter().any(|one| one.contains(" up -d")));
 }
 
 #[test]

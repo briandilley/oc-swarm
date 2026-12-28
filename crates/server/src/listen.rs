@@ -15,10 +15,10 @@ use tokio_util::either::Either;
 use url::Url;
 
 /// How long a client may take to say what it wants, and then to read the answer.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub const PATIENCE: Duration = Duration::from_secs(10);
 const LONGEST_REQUEST: usize = 16 * 1024;
 /// How every HTTPS connection starts.
-const HANDSHAKE: u8 = 22;
+pub const HANDSHAKE: u8 = 22;
 
 #[derive(Clone)]
 pub struct Listener {

@@ -5,6 +5,7 @@
 //! and no answer here is a page. See `rules` for what they may ask that person's OpenCode.
 
 mod open_code;
+pub mod own_port;
 
 use std::time::Duration;
 
@@ -45,6 +46,7 @@ use crate::{
     token::Token,
 };
 pub use open_code::answer_open_codes;
+use own_port::Certificate;
 
 /// Where the app takes a code. This and the header are what tells a phone from a browser.
 const CONNECT: &str = "/auth/connect/";
@@ -81,11 +83,32 @@ fn phones(app: &App) -> Result<&Phones, Problem> {
 struct PhonesState {
     /// Why the person's own phones have to wait, if they do.
     waits: Option<NotOpened>,
+    /// What they have to install first, if the swarm has no domain.
+    certificate: Option<Certificate>,
 }
 
 async fn state(State(app): State<App>, by: SignedIn) -> Result<Json<PhonesState>, Problem> {
-    let waits = phones(&app)?.waits(by.user_id);
-    Ok(Json(PhonesState { waits }))
+    let phones = phones(&app)?;
+    let own_port = phones.own_port.as_ref();
+    let certificate = match own_port.and_then(|port| Some((port, port.authority()?))) {
+        Some((port, authority)) => {
+            let is_new = phones.used_none_since(by.user_id, authority.made_at);
+            Some(Certificate::of(port, authority, is_new.await?))
+        }
+        None => None,
+    };
+    Ok(Json(PhonesState {
+        waits: phones.waits(by.user_id),
+        certificate,
+    }))
+}
+
+/// Where the app finds the server. Nothing while the certificate for phones isn't there yet.
+fn urls(app: &App) -> Option<Vec<String>> {
+    match app.phones.as_ref()?.own_port.as_ref() {
+        Some(port) => port.urls(),
+        None => Some(vec![origin(&app.address.url)]),
+    }
 }
 
 #[derive(Deserialize)]
@@ -116,11 +139,15 @@ async fn offer(
     by: SignedIn,
     Body(wanted): Body<Wanted>,
 ) -> Result<Json<Offered>, Problem> {
-    let (id, code) = phones(&app)?.offer(&by, !wanted.on_this_phone);
+    let phones = phones(&app)?;
+    let urls = urls(&app).ok_or_else(|| {
+        Problem::conflict("The server is still starting. Try again in a few seconds.")
+    })?;
+    let (id, code) = phones.offer(&by, !wanted.on_this_phone);
     Ok(Json(Offered {
         id,
         code: code.reveal().to_owned(),
-        urls: vec![origin(&app.address.url)],
+        urls,
         name: name_at(&app.address.url),
         expires_in_seconds: CODE_WORKS_FOR.as_secs(),
     }))
@@ -411,7 +438,7 @@ async fn pass_on(
             // Nobody's process. The app only shows it.
             "pid": 1,
             "hostname": name_for(by),
-            "urls": [origin(&app.address.url)],
+            "urls": urls(app),
             "paths": { "tmp": "/tmp" },
             "capabilities": { "persistentPty": false },
         }))

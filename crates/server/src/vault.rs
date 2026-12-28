@@ -154,6 +154,8 @@ impl Vault {
             "DELETE FROM phone_notifications",
             // Otherwise someone could still give up their password for one that lets nobody in now.
             "DELETE FROM found_accounts",
+            // The server makes another one, which people have to install.
+            "DELETE FROM phone_certificate",
         ] {
             sqlx::query(query).execute(&mut *change).await?;
         }

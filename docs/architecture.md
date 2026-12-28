@@ -140,6 +140,9 @@ to an address of a container. Hosts open no ports.
 
 `SWARM_OPEN_TO=computer` limits all this to the server's own computer, which is also how it
 starts on a computer with a public address. Eight more ports only show [previews](#how-a-preview-travels).
+With `SWARM_PHONES`, one more port is only for phones. It has a certificate of its own, from an authority that people
+install and whose key the server deleted. See
+[ADR 0061](adr/0061-phones-trust-an-authority-that-can-sign-nothing-more.md).
 With `SWARM_URL`, a proxy or your own certificate
 takes the place of ours, and nobody needs a fingerprint. Previews then need
 [a second domain](adr/0047-previews-with-a-domain-need-a-second-one.md).
@@ -853,6 +856,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
 - [Phones only reach a list of an OpenCode's routes](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md)
 - [Phones get notifications that only they can read](adr/0060-phones-get-notifications-that-only-they-can-read.md)
+- [Phones trust an authority that can sign nothing more](adr/0061-phones-trust-an-authority-that-can-sign-nothing-more.md)
 - [A sign-in provider only says who someone is](adr/0053-a-sign-in-provider-only-says-who-someone-is.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)

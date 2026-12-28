@@ -26,6 +26,7 @@ program() {
   [ -n "$name" ] || unset SWARM_PREVIEW_NAME
   # Only the file for phones gives the server their socket, whatever the settings say.
   if [ -n "$phones" ]; then export SWARM_PHONES="$STAND_IN/phones.sock"; else unset SWARM_PHONES; fi
+  if [ -n "$phones_port" ]; then export SWARM_PHONES_PORT=0; else unset SWARM_PHONES_PORT; fi
   exec env SWARM_LISTEN="127.0.0.1:${SWARM_PORT:-8080}" SWARM_URL="${SWARM_URL:-http://localhost:8080}" \
     DATABASE_URL="$(echo "$url" | sed "s|@[^/]*/|@$database/|")" \
     DATABASE_PASSWORD_FILE=secrets/database-password \
@@ -36,6 +37,7 @@ url=postgres://swarm@socket/swarm
 previews=
 name=
 phones=
+phones_port=
 
 # Like Docker, if this computer's ports aren't all free. $STAND_IN/taken has one of another program.
 taken() {
@@ -79,6 +81,7 @@ while :; do
   [ "$1 $2" != "-f previews.yaml" ] || previews=yes
   [ "$1 $2" != "-f preview-name.yaml" ] || name=yes
   [ "$1 $2" != "-f phones.yaml" ] || phones=yes
+  [ "$1 $2" != "-f phones-port.yaml" ] || phones_port=yes
   case $1 in -p | -f) shift 2 ;; *) break ;; esac
 done
 command=$1
@@ -121,7 +124,7 @@ case $command in
     # It may have ended without anyone asking for that. Compose also starts it again if its
     # settings changed.
     if [ ! -f "$STAND_IN/without-socket" ] && [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
-      [ "$(cat "$STAND_IN/zone" 2>/dev/null)" = "${SWARM_TIME_ZONE-}$phones" ] &&
+      [ "$(cat "$STAND_IN/zone" 2>/dev/null)" = "${SWARM_TIME_ZONE-}$phones$phones_port" ] &&
       kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
     rm -f "$STAND_IN/without-socket"
@@ -132,10 +135,11 @@ case $command in
     fi
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
-    echo "${SWARM_TIME_ZONE-}$phones" > "$STAND_IN/zone"
+    echo "${SWARM_TIME_ZONE-}$phones$phones_port" > "$STAND_IN/zone"
     echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;
   stop) stop ;;
-  restart) stop; "$0" compose ${previews:+-f previews.yaml} ${name:+-f preview-name.yaml} ${phones:+-f phones.yaml} up -d ;;
+  restart) stop; "$0" compose ${previews:+-f previews.yaml} ${name:+-f preview-name.yaml} ${phones:+-f phones.yaml} \
+    ${phones_port:+-f phones-port.yaml} up -d ;;
   logs) cat "$STAND_IN/log" ;;
 esac

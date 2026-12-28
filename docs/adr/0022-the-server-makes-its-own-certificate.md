@@ -23,6 +23,10 @@ that trust it would never warn again. But whoever got its key could pretend to b
 to those people. Our certificate can't vouch for anything else. Asking people for a domain
 first would keep most from trying the swarm.
 
+Phones with OpenCode Mobile are the exception, because the app accepts neither a warning nor a
+fingerprint. They have an authority on a port of its own, and its key is deleted at once. See
+[ADR 0061](0061-phones-trust-an-authority-that-can-sign-nothing-more.md).
+
 ## In OpenCode's plugin
 
 Stock OpenCode 2.6.7 runs on Bun, whose `fetch` takes a certificate to trust and a check of its

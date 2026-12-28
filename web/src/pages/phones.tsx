@@ -2,17 +2,20 @@ import { Alert, Button, Group, List, Stack, Text, TextInput } from "@mantine/cor
 import { useMediaQuery } from "@mantine/hooks"
 import { useState } from "react"
 import { Link } from "react-router"
-import { encode } from "uqr"
 
-import { type PhoneCode, request, type ShownPhoneCode, type Status, useApi, useChange } from "../api"
+import { type PhoneCertificate, type PhoneCode, type PhonesState, request, type ShownPhoneCode, type Status, useApi, useChange } from "../api"
 import { NotFound, Page, Section } from "../parts"
+import { NotTrusted, TrustCertificate } from "./phone-certificate"
 import { PhoneWaits } from "./phone-waits"
+import { QrCode } from "./qr-code"
 import { Card } from "./sign-in"
 
 /** Where someone adds a phone with OpenCode Mobile. Only there if the server has what that needs. */
 export function AddPhone({ status }: { status: Status }) {
   const [code, setCode] = useState<PhoneCode & { onThisPhone: boolean }>()
   const touch = useMediaQuery("(pointer: coarse)")
+  const phones = useApi<PhonesState>("/phones", 10)
+  const certificate = phones.data?.certificate
   const make = useChange(
     async (onThisPhone: boolean) => ({ ...(await request<PhoneCode>("POST", "/phones/code", { onThisPhone })), onThisPhone }),
     { quiet: true, done: setCode },
@@ -35,22 +38,26 @@ export function AddPhone({ status }: { status: Status }) {
       up={[{ to: "/sign-ins", label: "Where you're signed in" }]}
     >
       {!code && <PhoneWaits status={status} />}
+      {!code && certificate && <TrustCertificate certificate={certificate} touch={!!touch} />}
       {make.error && (
         <Alert color="red" role="alert">
           {make.error.message}
         </Alert>
       )}
       {code ? (
-        <Added key={code.id} code={code} username={status.user!.username} again={() => setCode(undefined)} />
+        <Added
+          key={code.id}
+          code={code}
+          username={status.user!.username}
+          certificate={certificate}
+          again={() => setCode(undefined)}
+        />
       ) : (
-        <Section title="Connect OpenCode Mobile" about="Install the app on the phone first.">
+        <Section
+          title={certificate ? "2. Connect OpenCode Mobile" : "Connect OpenCode Mobile"}
+          about="Install the app on the phone first."
+        >
           <Stack>
-            {status.fingerprint && (
-              <Alert color="yellow">
-                This server made its certificate itself, which phones don't trust. The app only finds it if the phone was
-                told to trust that certificate.
-              </Alert>
-            )}
             <div>
               <Text size="sm">Whoever has the phone unlocked can then, as you:</Text>
               <List size="sm" mt={4}>
@@ -84,8 +91,12 @@ export const PhoneLink = () => (
 )
 
 /** One code, until a phone got in with it or nobody can any more. */
-function Added(props: { code: PhoneCode & { onThisPhone: boolean }; username: string; again: () => void }) {
-  const { code, username, again } = props
+function Added({ code, username, certificate, again }: {
+  code: PhoneCode & { onThisPhone: boolean }
+  username: string
+  certificate: PhoneCertificate | null | undefined
+  again: () => void
+}) {
   const [name, setName] = useState("")
   const [said, setSaid] = useState<boolean>()
   const shown = useApi<ShownPhoneCode | null>("/phones/code", said === undefined ? 1 : 60)
@@ -142,21 +153,26 @@ function Added(props: { code: PhoneCode & { onThisPhone: boolean }; username: st
     )
   const offer = { code: code.code, urls: code.urls, name: code.name }
   // Both apps know this. They would show the plus signs that URLSearchParams has for spaces.
-  const parts = Object.entries({ code: code.code, url: code.urls[0]!, name: code.name })
+  const parts = [["code", code.code], ...code.urls.map((url) => ["url", url]), ["name", code.name]] as [string, string][]
+  const notTrusted = certificate && shown.data?.id === code.id && shown.data.refusedCertificate && <NotTrusted certificate={certificate} />
   const link = `opencode-ios://pair?${parts.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&")}`
   if (code.onThisPhone)
     return (
       <Section title="Open the app" about={`The phone gets the sessions of ${username}. This works once, for five minutes.`}>
-        <Button component="a" href={link}>
-          Open OpenCode Mobile
-        </Button>
+        <Stack align="flex-start">
+          {notTrusted}
+          <Button component="a" href={link}>
+            Open OpenCode Mobile
+          </Button>
+        </Stack>
       </Section>
     )
   return (
     <Section title="Scan this with the app" about="It works once, for five minutes. Don't show it to anyone.">
       <Group align="flex-start" gap="xl">
-        <QrCode text={JSON.stringify(offer)} />
+        <QrCode text={JSON.stringify(offer)} label="QR code for OpenCode Mobile" />
         <Stack style={{ flex: "1 1 14rem" }}>
+          {notTrusted}
           <TextInput
             label="What you call this phone"
             description="So that you recognize it later. You can leave this empty."
@@ -190,23 +206,5 @@ function Ended(props: { color: string; title: string; text: string; again: () =>
         </Group>
       </Stack>
     </Alert>
-  )
-}
-
-/** Dark on light in dark mode too, because not every camera reads it the other way round. */
-function QrCode({ text }: { text: string }) {
-  const { size, data } = encode(text, { ecc: "M", border: 4 })
-  const dark = data.flatMap((row, y) => row.flatMap((is, x) => (is ? [`M${x} ${y}h1v1h-1z`] : [])))
-  return (
-    <svg
-      role="img"
-      aria-label="QR code for OpenCode Mobile"
-      viewBox={`0 0 ${size} ${size}`}
-      shapeRendering="crispEdges"
-      style={{ width: "100%", maxWidth: 300 }}
-    >
-      <rect width={size} height={size} fill="#fff" />
-      <path d={dark.join("")} fill="#000" />
-    </svg>
   )
 }

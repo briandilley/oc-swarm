@@ -1,0 +1,7 @@
+# Added by ./start for phones, if the server makes its certificate itself. Phones only get what is for them at this
+# port, with a certificate of its own. The app has to find it under the number that the server knows.
+services:
+  server:
+    environment:
+      SWARM_PHONES_PORT: ${SWARM_PHONES_PORT}
+    ports: ["${SWARM_PUBLISH:-127.0.0.1}:${SWARM_PHONES_PORT}:${SWARM_PHONES_PORT}"]

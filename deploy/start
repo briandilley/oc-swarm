@@ -103,14 +103,36 @@ choose_preview_ports() {
   export SWARM_PREVIEW_PORTS SWARM_PREVIEW_RANGE
 }
 
+# One more port, because phones need another certificate than browsers, and an address doesn't say who asks.
+choose_phones_port() {
+  if [ "$open_to" = computer ]; then
+    # The rest works, and what phones had stays for when others can reach it again.
+    phones= phones_wait=yes
+    return
+  fi
+  SWARM_PHONES_PORT=$(setting SWARM_PHONES_PORT)
+  SWARM_PHONES_PORT=${SWARM_PHONES_PORT:-28088}
+  case $SWARM_PHONES_PORT in
+    *[!0-9]* | ??????*) fail "Set SWARM_PHONES_PORT to a number up to 65535." ;;
+  esac
+  [ "$SWARM_PHONES_PORT" -ge 1024 ] && [ "$SWARM_PHONES_PORT" -le 65535 ] ||
+    fail "Set SWARM_PHONES_PORT to a number from 1024 to 65535."
+  if [ "$SWARM_PHONES_PORT" -eq "$port" ] ||
+    { [ "$SWARM_PHONES_PORT" -ge "$first" ] && [ "$SWARM_PHONES_PORT" -le "$last" ]; }; then
+    fail "Port $SWARM_PHONES_PORT is for phones, and something else here has it too. Set SWARM_PHONES_PORT to another."
+  fi
+  export SWARM_PHONES_PORT
+  files="$files -f phones-port.yaml"
+}
+phones_wait=
+
 [ -z "$preview_name" ] || [ -n "$url" ] ||
   fail "SWARM_PREVIEW_NAME only works together with SWARM_URL. Without a domain, previews need no name."
 if [ -n "$phones" ]; then
   [ "$phones" = on ] || fail "Set SWARM_PHONES to on or off."
   case $url in
-    https://*) ;;
-    *) fail "SWARM_PHONES=on only works with a domain so far, because phones have to trust the certificate.
-Set SWARM_URL to its https:// address, or remove SWARM_PHONES." ;;
+    "" | https://*) ;;
+    *) fail "Phones only connect with HTTPS. Set SWARM_URL to an https:// address, or remove it or SWARM_PHONES." ;;
   esac
 fi
 if [ -n "$certificate$key" ]; then
@@ -144,6 +166,7 @@ else
   local=https://127.0.0.1:$port
   choose_preview_ports
   files="$files -f previews.yaml"
+  [ -z "$phones" ] || choose_phones_port
 fi
 SWARM_PUBLISH=127.0.0.1
 [ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0
@@ -187,7 +210,9 @@ check_ports() {
   docker image inspect "$database_image" >/dev/null 2>&1 || compose pull database || return 0
   server=$(compose ps -q server 2>/dev/null) || server=
   [ -z "$server" ] || server=$(docker port "$server" 2>/dev/null | sed 's/.*:/:/') || server=
-  all=$(echo "$SWARM_PREVIEW_PORTS" | tr , ' ')
+  for_phones=
+  case $files in *phones-port.yaml*) for_phones=$SWARM_PHONES_PORT ;; esac
+  all="$(echo "$SWARM_PREVIEW_PORTS" | tr , ' ') $for_phones"
   set --
   for one in $all; do
     echo "$server" | grep -qx ":$one" || set -- "$@" -p "$SWARM_PUBLISH:$one:$one"
@@ -197,6 +222,10 @@ check_ports() {
   problem=$(docker run --rm --label "com.docker.compose.project=$project" \
     --label com.docker.compose.oneoff=True --entrypoint true "$@" "$database_image" 2>&1) && return 0
   echo "$problem" | grep -Eq 'already allocated|already in use|not available' || return 0
+  if [ -n "$for_phones" ] && echo "$problem" | grep -Eq ":$for_phones([^0-9]|\$)"; then
+    fail "Port $for_phones is taken by another program, and phones need it. End that program, or put another
+port in deploy/.env, such as SWARM_PHONES_PORT=29088."
+  fi
   taken="One of the ports $first to $last"
   for one in $all; do
     if echo "$problem" | grep -Eq ":$one([^0-9]|\$)"; then taken="Port $one"; fi
@@ -258,6 +287,8 @@ Run ./deploy/upgrade for a newer one."
     sleep 0.5
   done
   phones_note="To use it from OpenCode Mobile, open ${url%/}/phones/add"
+  case $files in *phones-port.yaml*) phones_note="$phones_note
+Without a domain, each phone needs a certificate first. That page shows how." ;; esac
 }
 
 # If someone turned them off again. What it had were only copies of sessions.
@@ -274,7 +305,13 @@ remove_phones() {
 }
 
 phones_note=
-if [ -n "$phones" ]; then start_phones; else remove_phones; fi
+if [ -n "$phones" ]; then
+  start_phones
+elif [ -n "$phones_wait" ]; then
+  phones_note="Phones can't connect, because only this computer can open the server."
+else
+  remove_phones
+fi
 
 rm -rf secrets/restored
 echo "OpenCode Swarm is ready at ${url%/}"

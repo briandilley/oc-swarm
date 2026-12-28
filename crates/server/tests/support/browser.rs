@@ -303,7 +303,9 @@ pub fn cookie(response: &Response) -> String {
 
 /// Signs in a device with that name for someone, and returns its token.
 pub async fn sign_in_device(owner: &Browser, name: &str) -> String {
-    let client = Client::new();
+    // It would compare the fingerprint, which other tests do.
+    let client = Client::builder().tls_danger_accept_invalid_certs(true);
+    let client = client.build().unwrap();
     let ask = async |path: &str, body: Value| {
         let request = client.post(format!("{}/api/device{path}", owner.url));
         done(request.json(&body).send().await.unwrap()).await

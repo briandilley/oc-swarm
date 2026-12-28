@@ -135,6 +135,7 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_TLS_KEY=/path/to/key.pem` | The key of your certificate |
 | `SWARM_PREVIEW_NAME=swarm-previews.example` | A second name, only for programs that run in sandboxes. See [Previews with a domain](#previews-with-a-domain) |
 | `SWARM_PHONES=on` | Lets people use the swarm from OpenCode Mobile. See [OpenCode Mobile](#opencode-mobile) |
+| `SWARM_PHONES_PORT=29088` | Another port for phones, if you have no domain. Usually 28088 |
 | `SWARM_PHONES_MEMORY=4g` | How much memory that may use. Usually 2 GB, enough for six people at the same moment |
 | `SWARM_BACKUP_FOLDER=/path/to/folder` | Where `./deploy/backup` and `./deploy/upgrade` keep backups |
 | `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
@@ -242,19 +243,36 @@ to your computer directly.
 People can see their remote sessions on their phone, go on with them, answer agents and start new ones, while
 their own computers are off. It is off until you turn it on.
 
-**It needs a domain** and a certificate that phones trust by themselves, such as from Let's Encrypt. The app can't
-accept the one that the server makes itself. Phones at home without a domain come later.
-
-1. Set up the domain as in [Settings](#settings), with certificate files or a proxy. Phones have to reach that
-   address, over your network, a VPN or the internet.
-2. Put this in `deploy/.env`, and run `./deploy/start`:
+1. Put this in `deploy/.env`, and run `./deploy/start`:
 
    ```sh
-   SWARM_URL=https://swarm.example
    SWARM_PHONES=on
    ```
 
-3. Everyone adds their own phone under "Where you're signed in" in the menu with their name, with **Add a phone**.
+2. Everyone adds their own phone under "Where you're signed in" in the menu with their name, with **Add a phone**.
+
+**Without a domain, each phone needs a certificate first**, because the app only connects to servers that the phone
+trusts. The page shows each step, and you do them once:
+
+1. Scan the first QR code with the phone's camera, and tap "Get the certificate".
+2. Install it. On an iPhone, that is Settings > Profile Downloaded > Install.
+3. **On an iPhone, turn it on too.** Go to Settings > General > About > Certificate Trust Settings, and turn on the
+   switch next to "OpenCode Swarm for phones". Installing alone isn't enough.
+
+The certificate only vouches for the addresses of your server, and the server deleted the key that made it. So nobody
+can use it to look into your other connections. It works for ten years. If the server's address changes, run
+`./deploy/start`, install the new certificate and add the phone again. The page tells you. In most routers you can give
+the server a fixed address, which avoids this. To remove the certificate from an iPhone, go to Settings > General > VPN &
+Device Management.
+
+Phones use port 28088 for this, next to the usual one. A firewall on the server has to let it through.
+If something else has it, put another in `deploy/.env`, such as `SWARM_PHONES_PORT=29088`, and add the phones again.
+
+We tried these steps on one iPhone. We haven't tried them on Android yet, where they should work too.
+
+**With a domain** and a certificate that phones trust by themselves, such as from Let's Encrypt, nobody installs
+anything. Set it up as in [Settings](#settings), with certificate files or a proxy. Phones have to reach that address,
+over your network, a VPN or the internet.
 
 This starts one more container, `phones`. It has a stock OpenCode for each person who uses their phone right now, and
 no network. The first time, building it takes a few minutes. If it doesn't start, everything else works as before, and

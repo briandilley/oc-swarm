@@ -70,7 +70,7 @@ use crate::{
     models::Models,
     opened::OpenedPorts,
     people::People,
-    phones::{Phones, keeper::Keeper, notifications::Notifications},
+    phones::{Phones, keeper::Keeper, notifications::Notifications, own_port::OwnPort},
     plans::Plans,
     ports::Ports,
     previews::{Addresses, Previews},
@@ -86,6 +86,7 @@ use crate::{
     vault::Vault,
     worker,
 };
+pub use phones::own_port::plain as plain_for_phones;
 use problem::Problem;
 use request::Cookies;
 
@@ -102,6 +103,8 @@ pub struct Address {
     pub previews: Addresses,
     /// The container that serves phones, if there is one.
     pub phones: Option<Keeper>,
+    /// Where they connect, if they don't trust the certificate at `url`.
+    pub phones_port: Option<OwnPort>,
 }
 
 #[derive(Clone, FromRef)]
@@ -148,6 +151,8 @@ pub struct Apps {
     pub previews: Vec<Router>,
     /// Answers the OpenCodes that serve phones and looks after them, if there are any.
     pub phones: Option<BoxFuture<'static, ()>>,
+    /// What phones get at a port of their own.
+    pub phones_port: Router,
 }
 
 pub fn router(
@@ -234,10 +239,10 @@ pub fn router(
         ),
         devices: Devices::new(database.pool.clone()),
         people: People::new(database.pool.clone(), hosts.clone(), identity.clone()),
-        phones: address
-            .phones
-            .clone()
-            .map(|keeper| Phones::new(database.pool.clone(), keeper)),
+        phones: address.phones.clone().map(|keeper| {
+            let own_port = address.phones_port.clone();
+            Phones::new(database.pool.clone(), keeper, own_port)
+        }),
         cookies: Cookies {
             secure: address.url.scheme() == "https",
         },
@@ -259,6 +264,7 @@ pub fn router(
             .map(drop)
             .boxed()
     });
+    let phones_port = phones::own_port::for_phones(app.clone());
     let phones_api = open_codes.as_ref().map(|_| phones::router());
     let api = Router::new()
         .merge(phones_api.unwrap_or_default())
@@ -315,6 +321,7 @@ pub fn router(
             asked_by_agents,
             previews: Vec::new(),
             phones: open_codes,
+            phones_port,
         });
     }
     let places = 0..previews.addresses.ports.len();
@@ -326,6 +333,7 @@ pub fn router(
             .map(|n| previews::place(previews.clone(), n))
             .collect(),
         phones: open_codes,
+        phones_port,
     };
     #[cfg(debug_assertions)]
     apps.tell_routes()?;

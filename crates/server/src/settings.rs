@@ -61,6 +61,11 @@ pub struct Settings {
     #[arg(long, env = "SWARM_PHONES")]
     pub phones: Option<PathBuf>,
 
+    /// Another port on the same address, only for phones. They need it if the server makes its
+    /// certificate itself, because they trust none that nobody vouches for
+    #[arg(long, env = "SWARM_PHONES_PORT", requires = "certificate_names")]
+    pub phones_port: Option<u16>,
+
     /// File containing the key that protects saved secrets, as 64 hexadecimal digits
     #[arg(long, env = "SWARM_ENCRYPTION_KEY_FILE")]
     pub encryption_key_file: Option<PathBuf>,

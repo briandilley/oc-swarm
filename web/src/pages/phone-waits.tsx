@@ -4,7 +4,15 @@ import { type PhonesState, type Status, useApi } from "../api"
 
 /** Why someone's own phone doesn't get in right now. The app itself may only say that something went wrong. */
 export function PhoneWaits({ status }: { status: Status }) {
-  const waits = useApi<PhonesState>("/phones", 10).data?.waits
+  const { waits, certificate } = useApi<PhonesState>("/phones", 10).data ?? {}
+  // Nobody hears it otherwise, because the app only says that something is wrong with the certificate.
+  if (!waits && certificate?.isNew)
+    return (
+      <Alert color="yellow" title="Your phones have to be added again" role="status">
+        The swarm's address has changed since you last used one, and its certificate for phones with it. Install the new one
+        and add the phone again under "Add a phone". You can then remove the old certificate from the phone.
+      </Alert>
+    )
   if (!waits) return null
   const manages = status.user?.administrator
   return waits === "full" ? (

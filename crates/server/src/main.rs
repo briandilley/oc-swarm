@@ -92,22 +92,31 @@ use std::{
 use ai::AiConnections;
 use anyhow::{Context, bail};
 use axum::Router;
-use axum_server::{Handle, accept::NoDelayAcceptor, tls_rustls::RustlsConfig};
+use axum_server::{
+    Handle,
+    accept::{Accept, NoDelayAcceptor},
+    tls_rustls::RustlsConfig,
+};
 use backup::Task;
 use certificate::OwnCertificate;
 use clap::Parser;
 use database::{Database, is_too_new};
-use futures_util::future::try_join_all;
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, try_join_all},
+};
 use git::GitConnections;
 use hosts::Hosts;
 use identity::{Identity, parse_username, passkeys::Passkeys};
 use listen::Listener;
-use phones::keeper::Keeper;
+use phones::{keeper::Keeper, own_port::OwnPort};
 use previews::Addresses;
 use settings::Settings;
 use socket2::{SockRef, TcpKeepalive};
 use time::OffsetDateTime;
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
@@ -220,6 +229,17 @@ async fn main() -> anyhow::Result<()> {
         network: Addresses::network(&settings.certificate_names),
         second,
     };
+    // Only with a certificate that the server makes itself, or phones trust it anyway.
+    let own_port = match settings.phones_port {
+        Some(port) if settings.phones.is_some() && fingerprint.is_some() => {
+            let listener = listen_on((settings.listen.ip(), port).into())?;
+            let port = listener.local_addr()?.port();
+            let own = OwnPort::new(port, &settings.certificate_names, &settings.url)?;
+            tracing::info!(port, "phones");
+            Some((listener, own))
+        }
+        _ => None,
+    };
     let listener = listen_on(settings.listen)?;
     if !preview_addresses.ports.is_empty() {
         tracing::info!(ports = ?preview_addresses.ports, "previews");
@@ -247,7 +267,10 @@ async fn main() -> anyhow::Result<()> {
         fingerprint,
         previews: preview_addresses,
         phones: settings.phones.map(Keeper::new),
+        phones_port: own_port.as_ref().map(|(_, own)| own.clone()),
     };
+    let for_phones = own_port.as_ref().map(|(_, own)| own.clone());
+    let for_phones = for_phones.map(|own| own.prepare(database.pool.clone(), vault.clone()));
     let keep_up = git.clone().keep_up();
     let app = web::router(database.clone(), identity, hosts, ai, git, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
@@ -258,6 +281,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(delegations.clone().answer_agents(asked_by_agents));
         tokio::spawn(delegations.look_after());
         phones.map(tokio::spawn);
+        for_phones.map(tokio::spawn);
         anyhow::Ok(())
     });
     let mut all = vec![(listener, tls, app.swarm)];
@@ -265,10 +289,19 @@ async fn main() -> anyhow::Result<()> {
         all.push((listener, preview_tls.clone(), app));
     }
     let stop = CancellationToken::new();
-    let serve = try_join_all(
-        all.into_iter()
-            .map(|(listener, tls, app)| serve(listener, tls, app, stop.clone())),
-    );
+    let mut serving: Vec<BoxFuture<'_, io::Result<()>>> = Vec::new();
+    for (listener, tls, app) in all {
+        // Both send small messages at once instead of waiting to fill a packet.
+        serving.push(match tls {
+            Some(tls) => serve(listener, tls, app, stop.clone()).boxed(),
+            None => serve(listener, NoDelayAcceptor, app, stop.clone()).boxed(),
+        });
+    }
+    if let Some((listener, own)) = own_port {
+        let tls = own.listener(web::plain_for_phones(own.clone()))?;
+        serving.push(serve(listener, tls, app.phones_port, stop.clone()).boxed());
+    }
+    let serve = try_join_all(serving);
     let requested = stop_requested()?;
     tokio::spawn({
         let stop = stop.clone();
@@ -385,12 +418,17 @@ fn listen_on(address: SocketAddr) -> anyhow::Result<TcpListener> {
     Ok(listener)
 }
 
-async fn serve(
+async fn serve<A>(
     listener: TcpListener,
-    tls: Option<Listener>,
+    acceptor: A,
     app: Router,
     stop: CancellationToken,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    A: Accept<TcpStream, Router, Service = Router> + Clone + Send + Sync + 'static,
+    A::Stream: AsyncRead + AsyncWrite + Unpin + Send,
+    A::Future: Send,
+{
     let handle = Handle::new();
     let stopping = handle.clone();
     tokio::spawn(async move {
@@ -399,11 +437,7 @@ async fn serve(
     });
     let app = app.into_make_service();
     let server = axum_server::from_tcp(listener)?.handle(handle);
-    // Both send small messages at once instead of waiting to fill a packet.
-    match tls {
-        Some(tls) => server.acceptor(tls).serve(app).await,
-        None => server.acceptor(NoDelayAcceptor).serve(app).await,
-    }
+    server.acceptor(acceptor).serve(app).await
 }
 
 /// What is wrong with a certificate from someone else, if previews have this name.

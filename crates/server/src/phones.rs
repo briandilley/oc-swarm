@@ -6,6 +6,7 @@
 
 pub mod keeper;
 pub mod notifications;
+pub mod own_port;
 pub mod rules;
 
 use std::{
@@ -17,6 +18,7 @@ use std::{
 
 use serde::Serialize;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::{
     sync::oneshot,
     time::{Instant, sleep, timeout, timeout_at},
@@ -30,6 +32,7 @@ use crate::{
     token::Token,
 };
 use keeper::{Keeper, NotOpened, Opened};
+use own_port::OwnPort;
 
 /// As long as those of OpenCode.
 pub const CODE_WORKS_FOR: Duration = Duration::from_secs(5 * 60);
@@ -50,6 +53,8 @@ const CLEAR_AGAIN_AFTER: Duration = Duration::from_secs(5);
 pub struct Phones {
     pool: PgPool,
     keeper: Keeper,
+    /// Where phones connect, unless they trust the certificate of the swarm's usual address.
+    pub own_port: Option<OwnPort>,
     /// The last code of each person. A new one replaces it.
     codes: Arc<Mutex<HashMap<Uuid, Code>>>,
     /// Whose phones couldn't get to their OpenCode just now, and why.
@@ -98,13 +103,17 @@ pub struct Shown {
     id: Uuid,
     state: &'static str,
     expires_in_seconds: u64,
+    /// Whether a phone reached the server since then, and broke off before it asked anything. Only for
+    /// a code that waits, and only if it can be because the phone doesn't trust the certificate.
+    refused_certificate: bool,
 }
 
 impl Phones {
-    pub fn new(pool: PgPool, keeper: Keeper) -> Self {
+    pub fn new(pool: PgPool, keeper: Keeper, own_port: Option<OwnPort>) -> Self {
         Self {
             pool,
             keeper,
+            own_port,
             codes: Arc::default(),
             waiting: Arc::default(),
             known: Arc::default(),
@@ -236,11 +245,27 @@ impl Phones {
             State::Asking { .. } => "asking",
             State::Used => "used",
         };
+        let own_port = self.own_port.as_ref();
+        let own_port = own_port.filter(|_| matches!(code.state, State::Unused { .. }));
         Some(Shown {
             id: code.id,
             state,
             expires_in_seconds: left.as_secs(),
+            refused_certificate: own_port
+                .is_some_and(|port| port.was_refused(code.until - CODE_WORKS_FOR)),
         })
+    }
+
+    /// Whether the person has phones, but used none since then.
+    pub async fn used_none_since(&self, person: Uuid, at: OffsetDateTime) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT coalesce(max(last_used_at) < $2, false) FROM current_sign_ins
+             WHERE user_id = $1 AND phone",
+        )
+        .bind(person)
+        .bind(at)
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// Says whether the phone that waits is theirs. Returns false if none does any more.
@@ -412,7 +437,7 @@ mod tests {
             may_add_models: true,
         };
         let keeper = Keeper::new("/nowhere".into());
-        (Phones::new(pool, keeper), by)
+        (Phones::new(pool, keeper, None), by)
     }
 
     #[tokio::test(start_paused = true)]
