@@ -1982,7 +1982,9 @@ test("Alex opens the server after a restore", async () => {
   await alex.screenshot({ path: "test-results/closed-phone.png", fullPage: true })
   expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await alex.setViewportSize({ width: 1280, height: 720 })
-  await closed.getByRole("link", { name: "Hosts" }).click()
+  // For the networks of its machines, and for hosts that have to join again.
+  await expect(closed.getByRole("link", { name: "Hosts" })).toHaveCount(2)
+  await closed.getByRole("link", { name: "Hosts" }).first().click()
   await heading(alex, "Hosts")
   await press(alex, "Open the server")
   await expect(dialog(alex)).toContainText("Everyone can sign in again")
