@@ -38,12 +38,23 @@ the same name. At its other addresses, the page says where passkeys work and lea
 
 ## What counts as a recent sign-in
 
-Whoever adds, renames or removes a passkey, or removes their password, must have proved who they are
+Whoever adds, renames or removes a passkey, or chooses or removes a password, must have proved who they are
 in that browser in the last ten minutes: by signing in, or by confirming with their password or a
 passkey. It is one rule for both, so a browser that someone left open can't be made into a way in
 that stays. Confirming is audited. A wrong password there counts together with those for signing in.
 
 Whoever began to add a passkey in time has five more minutes to finish it.
+
+## A new password without a link
+
+People choose a new password themselves, under the same rule, also if they had only passkeys. They
+may do that because someone else knew the old one. So all their other browsers are signed out, and
+the terminals of those end. The browser where they do it stays, with its terminals.
+
+Their devices with OpenCode stay too. A device can't change how someone signs in, and ending it
+stops people's work for what is mostly a routine change. But whoever knew the password could have
+connected one, or added a passkey. The page says both before, and where to end them. A link is for
+when someone doesn't know who has what, so it still ends everything.
 
 ## What the server checks
 

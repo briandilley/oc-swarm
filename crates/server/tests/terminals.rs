@@ -330,7 +330,16 @@ async fn signing_out_closes_and_ends_the_terminals_of_that_browser() {
     wait_until_sleeping(&home, &sandbox, "sleep 1100").await;
     assert!(kept.run(riley, "echo here").await.starts_with("here\n"));
 
-    // A new password ends everything, wherever it was.
+    // A new password that Riley chooses here ends those in other browsers.
+    let tablet = sign_in("tablet").await;
+    let pages = busy_terminals(&tablet, &sandbox).await;
+    let since = Instant::now();
+    done(riley.choose_password(PASSWORD).await).await;
+    all_closed(pages, since, None).await;
+    wait_until_sleeping(&home, &sandbox, "sleep 1100").await;
+    assert!(kept.run(riley, "echo here").await.starts_with("here\n"));
+
+    // One that they choose with a link ends everything, wherever it was.
     let mut pages = busy_terminals(riley, &sandbox).await;
     pages.push(kept);
     let account = person(&home.alex, "riley").await;

@@ -52,6 +52,9 @@ that they trust. So they don't work at an address like `https://192.168.1.10:808
 domain" below. They belong to that name. If you change it, people sign in with their password,
 or need a new link.
 
+You can choose a new password on the same page. It signs out your other browsers, but not your
+devices with OpenCode.
+
 If someone loses their passkeys or forgets their password, an administrator creates a new link for
 them under "People". If no administrator can sign in any more, run this where the server runs:
 

@@ -60,7 +60,8 @@ session. The answer is for one exact command, and OpenCode shows all of it first
   That counts as using the device.
 - Codes last ten minutes and work once. A person can enter ten wrong ones in ten minutes.
   The server keeps only hashes of codes and tokens.
-- A new password ends all of a person's devices. Otherwise they stay signed in until they
+- A new sign-in link ends all of a person's devices once they use it. A new password that they choose
+  themselves doesn't, see [ADR 0040](0040-passkeys-belong-to-one-address.md). Otherwise they stay signed in until they
   aren't used for 30 days, so people set them up once.
 - The plugin keeps its token in a file that only the person's own account can read. A
   system keychain would protect it better, but needs a different one for each system and

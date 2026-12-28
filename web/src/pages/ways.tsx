@@ -1,14 +1,16 @@
 import { Alert, Anchor, Badge, Button, Code, Group, PasswordInput, Stack, Table, Text } from "@mantine/core"
+import { useForm } from "@mantine/form"
 import { modals } from "@mantine/modals"
+import { notifications } from "@mantine/notifications"
 import { useState } from "react"
 
 import { client, type PasskeySummary, request, useApi, useChange, type Ways } from "../api"
 import { canUsePasskeys, create, prove } from "../passkeys"
 import { confirm, Empty, List, Loaded, NameForm, openForm, Page, Section, Setting, When } from "../parts"
-import { browser } from "./sign-in"
+import { browser, NewPassword, PASSWORD_RULES } from "./sign-in"
 
 /** How someone signs in, which they only change themselves. */
-export function WaysToSignIn({ passkeysAt }: { passkeysAt: string | null }) {
+export function WaysToSignIn({ username, passkeysAt }: { username: string; passkeysAt: string | null }) {
   const ways = useApi<Ways>("/ways-to-sign-in")
   const removePassword = useChange(() => request("DELETE", "/password"))
   const usable = canUsePasskeys(passkeysAt)
@@ -52,7 +54,7 @@ export function WaysToSignIn({ passkeysAt }: { passkeysAt: string | null }) {
                     usable && <Empty>No passkeys yet.</Empty>
                   )}
                   {!password && working.length === 1 && (
-                    <Text size="sm">Add a passkey on another device too, in case you lose the one that works.</Text>
+                    <Text size="sm">Add a passkey on another device or choose a password too, in case you lose the one that works.</Text>
                   )}
                 </Stack>
               </Section>
@@ -69,23 +71,35 @@ export function WaysToSignIn({ passkeysAt }: { passkeysAt: string | null }) {
                       : "Nobody can guess or steal one. If you lose your passkeys, ask an administrator for a new link."
                   }
                 >
-                  {password && working.length > 0 && (
+                  <Group gap="xs">
                     <Button
                       variant="default"
                       disabled={!confirmed}
-                      loading={removePassword.isPending}
-                      onClick={() =>
-                        confirm({
-                          title: "Remove your password?",
-                          text: "From then on, you only sign in with passkeys. If you lose them all, you need a new link from an administrator.",
-                          action: "Remove password",
-                          run: removePassword.mutate,
-                        })
-                      }
+                      onClick={() => {
+                        const title = password ? "Change your password" : "Choose a password"
+                        openForm(title, <ChoosePassword username={username} />)
+                      }}
                     >
-                      Remove password
+                      {password ? "Change password" : "Choose a password"}
                     </Button>
-                  )}
+                    {password && working.length > 0 && (
+                      <Button
+                        variant="default"
+                        disabled={!confirmed}
+                        loading={removePassword.isPending}
+                        onClick={() =>
+                          confirm({
+                            title: "Remove your password?",
+                            text: "From then on, you only sign in with passkeys. If you lose them all, you need a new link from an administrator.",
+                            action: "Remove password",
+                            run: removePassword.mutate,
+                          })
+                        }
+                      >
+                        Remove password
+                      </Button>
+                    )}
+                  </Group>
                 </Setting>
               </Section>
             </>
@@ -93,6 +107,47 @@ export function WaysToSignIn({ passkeysAt }: { passkeysAt: string | null }) {
         }}
       </Loaded>
     </Page>
+  )
+}
+
+function ChoosePassword({ username }: { username: string }) {
+  const form = useForm({ initialValues: { password: "", repeated: "" }, validate: PASSWORD_RULES })
+  const save = useChange(({ password }: typeof form.values) => request("PUT", "/password", { password }), {
+    quiet: true,
+    done: () => {
+      modals.closeAll()
+      notifications.show({ color: "green", title: "Your password is saved", message: "Your other browsers are signed out." })
+    },
+  })
+  return (
+    <form onSubmit={form.onSubmit((values) => save.mutate(values))}>
+      <Stack>
+        <Text size="sm">
+          All your other browsers are signed out, and their terminals end. This browser, your passkeys and your devices
+          with OpenCode stay.
+        </Text>
+        <Text size="sm">
+          If someone else may have known your password, also sign out devices that you don't recognize under{" "}
+          <Anchor href="/sign-ins" inherit>
+            Where you're signed in
+          </Anchor>
+          , and remove such passkeys.
+        </Text>
+        {save.error && (
+          <Alert color="red" role="alert">
+            {save.error.message}
+          </Alert>
+        )}
+        {/* Lets password managers save the username too. */}
+        <input type="text" value={username} autoComplete="username" readOnly hidden />
+        <NewPassword field={form.getInputProps} />
+        <Group justify="flex-end">
+          <Button type="submit" loading={save.isPending}>
+            Save password
+          </Button>
+        </Group>
+      </Stack>
+    </form>
   )
 }
 

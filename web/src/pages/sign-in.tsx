@@ -119,6 +119,34 @@ export function SignInPage({ closed, passkeysAt }: { closed: boolean; passkeysAt
   )
 }
 
+/** What a new password has to be. The server checks it too. */
+export const PASSWORD_RULES = {
+  password: (value: string) =>
+    [...value].length < SHORTEST_PASSWORD ? `Use at least ${SHORTEST_PASSWORD} characters.` : null,
+  repeated: (value: string, all: { password: string }) =>
+    value === all.password ? null : "The two passwords don't match.",
+}
+
+export const NewPassword = ({ field }: { field: (name: "password" | "repeated") => object }) => (
+  <>
+    <PasswordInput
+      label="Password"
+      description={`At least ${SHORTEST_PASSWORD} characters`}
+      required
+      withAsterisk={false}
+      autoComplete="new-password"
+      {...field("password")}
+    />
+    <PasswordInput
+      label="Repeat password"
+      required
+      withAsterisk={false}
+      autoComplete="new-password"
+      {...field("repeated")}
+    />
+  </>
+)
+
 /** Where a private link leads: the first administrator, or someone invited. */
 export function SetUp({ passkeysAt }: { passkeysAt: string | null }) {
   const { pathname } = useLocation()
@@ -127,11 +155,7 @@ export function SetUp({ passkeysAt }: { passkeysAt: string | null }) {
   const invitation = useApi<{ username: string | null; startsOver: boolean }>(path, 60 * 60)
   const form = useForm({
     initialValues: { username: "", password: "", repeated: "" },
-    validate: {
-      password: (value) =>
-        [...value].length < SHORTEST_PASSWORD ? `Use at least ${SHORTEST_PASSWORD} characters.` : null,
-      repeated: (value, all) => (value === all.password ? null : "The two passwords don't match."),
-    },
+    validate: PASSWORD_RULES,
   })
   const options = {
     quiet: true,
@@ -240,21 +264,7 @@ export function SetUp({ passkeysAt }: { passkeysAt: string | null }) {
               </Text>
             )
           )}
-          <PasswordInput
-            label="Password"
-            description={`At least ${SHORTEST_PASSWORD} characters`}
-            required
-            withAsterisk={false}
-            autoComplete="new-password"
-            {...form.getInputProps("password")}
-          />
-          <PasswordInput
-            label="Repeat password"
-            required
-            withAsterisk={false}
-            autoComplete="new-password"
-            {...form.getInputProps("repeated")}
-          />
+          <NewPassword field={form.getInputProps} />
           <Button type="submit" variant={canUsePasskeys(passkeysAt) ? "default" : "filled"} loading={save.isPending}>
             {invited ? "Save and sign in" : "Create administrator"}
           </Button>

@@ -352,18 +352,20 @@ async fn ending_a_device_takes_effect_at_once() {
 }
 
 #[tokio::test]
-async fn devices_end_with_a_new_password_and_with_the_person() {
+async fn devices_end_with_a_new_link_and_with_the_person() {
     let (_database, server, alex) = set_up().await;
     let (path, riley) = invite(&server, &alex, "riley").await;
     let laptop = Device::signed_in(&server, &riley, "laptop").await;
     let mut approved = Device::start(&server, "just approved").await;
     done(answer(&riley, &approved.code, true).await).await;
 
+    // Riley can choose a new password and go on working.
+    done(riley.choose_password(PASSWORD).await).await;
     let link = create_link(&alex, &path).await;
     assert!(laptop.works().await);
     done(riley.post(&link, choice("", PASSWORD)).await).await;
     assert!(!laptop.works().await);
-    // An approval from before the new password no longer counts.
+    // An approval from before the link was used no longer counts.
     assert_eq!(approved.ask().await["state"], "gone");
 
     let laptop = Device::signed_in(&server, &riley, "laptop").await;

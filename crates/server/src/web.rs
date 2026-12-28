@@ -303,6 +303,7 @@ mod tests {
             (Method::POST, "/sign-in/passkey", true),
             (Method::POST, "/confirm/passkey/start", true),
             (Method::DELETE, "/passkeys/1", true),
+            (Method::PUT, "/password", true),
             (Method::DELETE, "/people/1", true),
             (Method::PUT, "/groups/1/members/2", true),
             (Method::POST, "/hosts/1/code", true),

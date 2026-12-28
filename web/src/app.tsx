@@ -92,7 +92,7 @@ export function App() {
         <Route path="/ai" element={<AiConnections />} />
         <Route path="/git" element={<GitConnections />} />
         <Route path="/shared-tools" element={<SharedTools />} />
-        <Route path="/ways-to-sign-in" element={<WaysToSignIn passkeysAt={passkeysAt} />} />
+        <Route path="/ways-to-sign-in" element={<WaysToSignIn username={user.username} passkeysAt={passkeysAt} />} />
         <Route path="/sign-ins" element={<SignIns />} />
         <Route path="/device" element={<ConnectDevice />} />
         {user.administrator && (

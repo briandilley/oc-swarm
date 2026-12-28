@@ -358,6 +358,44 @@ impl Identity {
         finish_removing(change, by, Action::PasskeyRemoved).await
     }
 
+    /// Chooses a password, also for someone who has only passkeys. Ends their other browsers,
+    /// because someone else may have known the old one, and returns which those were. Devices
+    /// stay, because they can't change how someone signs in and people work with them.
+    pub async fn choose_password(
+        &self,
+        by: &SignedIn,
+        password: Password,
+    ) -> anyhow::Result<Change<Vec<Uuid>>> {
+        // Checked again later. This keeps an open browser from making us hash passwords.
+        if self.begin_own(by, RECENT_MINUTES).await?.is_none() {
+            return Ok(Change::NotConfirmed);
+        }
+        let hash = password.hash().await?;
+        let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
+            return Ok(Change::NotConfirmed);
+        };
+        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+            .bind(by.user_id)
+            .bind(hash)
+            .execute(&mut *change)
+            .await?;
+        let ended: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM sign_ins WHERE user_id = $1 AND id <> $2 AND device IS NULL RETURNING id",
+        )
+        .bind(by.user_id)
+        .bind(by.id)
+        .fetch_all(&mut *change)
+        .await?;
+        Entry::new(Action::PasswordChosen)
+            .by(&by.username)
+            .detail("Signed out their other browsers")
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        self.check_sign_ins();
+        Ok(Change::Done(ended))
+    }
+
     pub async fn remove_password(&self, by: &SignedIn) -> sqlx::Result<Change> {
         let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
             return Ok(Change::NotConfirmed);

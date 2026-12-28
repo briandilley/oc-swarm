@@ -122,6 +122,12 @@ impl Browser {
         self.post("/sign-in", body).await
     }
 
+    /// On the page where people change how they sign in themselves.
+    pub async fn choose_password(&self, password: &str) -> Response {
+        let body = json!({ "password": password });
+        self.send(Method::PUT, "/password", body).await
+    }
+
     pub async fn is_signed_in(&self) -> bool {
         !self.json("/status").await["user"].is_null()
     }

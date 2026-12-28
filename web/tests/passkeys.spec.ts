@@ -184,6 +184,20 @@ test("Riley replaces a password with a passkey, and gets back in after losing it
   await dialog(riley).getByRole("button", { name: "Remove password" }).click()
   await expect(riley.getByText("You have no password")).toBeVisible()
 
+  // Someone who signed in with the old password doesn't stay.
+  await press(riley, "Choose a password")
+  await expect(dialog(riley)).toContainText("All your other browsers are signed out, and their terminals end.")
+  await picture(riley, "password")
+  await dialog(riley).getByLabel("Password", { exact: true }).fill(PASSWORD)
+  await dialog(riley).getByLabel("Repeat password").fill("something else entirely")
+  await dialog(riley).getByRole("button", { name: "Save password" }).click()
+  await expect(dialog(riley).getByText("The two passwords don't match.")).toBeVisible()
+  await dialog(riley).getByLabel("Repeat password").fill(PASSWORD)
+  await dialog(riley).getByRole("button", { name: "Save password" }).click()
+  await expect(riley.getByText("Your other browsers are signed out.")).toBeVisible()
+  await expect(riley.getByText("You have a password")).toBeVisible()
+  await expect(riley.getByRole("button", { name: "Change password" })).toBeVisible()
+
   // Lost, so a new device starts over with a link.
   const link = await createLink("Create a link")
   const phone = await open(browser)

@@ -4,11 +4,12 @@ use axum::{
     Json, Router,
     extract::State,
     http::StatusCode,
-    routing::{delete, get, patch, post},
+    routing::{get, patch, post, put},
 };
 use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::Value;
+use swarm_protocol::v1::end_terminals::Which;
 use uuid::Uuid;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
@@ -25,6 +26,7 @@ use crate::{
     },
     name::Name,
     password::Password,
+    terminals::Terminals,
 };
 
 pub fn router() -> Router<App> {
@@ -33,7 +35,7 @@ pub fn router() -> Router<App> {
         .route("/confirm", post(confirm))
         .route("/confirm/passkey/start", post(ask_to_confirm))
         .route("/confirm/passkey", post(confirm_with_passkey))
-        .route("/password", delete(remove_password))
+        .route("/password", put(choose_password).delete(remove_password))
         .route("/passkeys/start", post(start))
         .route("/passkeys", post(add))
         .route("/passkeys/{id}", patch(rename).delete(remove))
@@ -84,14 +86,14 @@ async fn ways(State(identity): State<Identity>, by: SignedIn) -> Result<Json<Way
 }
 
 #[derive(Deserialize)]
-struct Proof {
+struct Given {
     password: Password,
 }
 
 async fn confirm(
     State(identity): State<Identity>,
     by: SignedIn,
-    Body(proof): Body<Proof>,
+    Body(proof): Body<Given>,
 ) -> Result<StatusCode, Problem> {
     let attempt = identity.confirm_with_password(&by, proof.password).await?;
     // Not the status for someone who has to sign in.
@@ -173,6 +175,22 @@ async fn remove(
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
     identity.remove_passkey(&by, id).await?.or_problem()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn choose_password(
+    State(identity): State<Identity>,
+    State(terminals): State<Terminals>,
+    by: SignedIn,
+    Body(new): Body<Given>,
+) -> Result<StatusCode, Problem> {
+    if let Some(mistake) = new.password.problem() {
+        return Err(Problem::mistake(mistake));
+    }
+    let ended = identity.choose_password(&by, new.password).await?;
+    for sign_in in ended.or_problem()? {
+        terminals.end_later(by.user_id, Which::SignIn(sign_in.to_string()));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

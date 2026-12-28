@@ -595,6 +595,66 @@ async fn the_last_way_to_sign_in_stays() {
     assert_eq!(names(&alex).await.len(), 1);
 }
 
+#[tokio::test]
+async fn people_choose_a_new_password_themselves() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let mut key = riley.add_passkey("Security key").await;
+    let other = Browser::new(&server, "Someone who knew the password");
+    done(other.sign_in("riley", PASSWORD).await).await;
+    let forgotten = other.ask("/passkeys/start").await;
+
+    let short = riley.choose_password("too short").await;
+    refused(short, StatusCode::UNPROCESSABLE_ENTITY).await;
+    database.run(LONG_AGO).await;
+    let late = riley.choose_password(WRONG).await;
+    refused(late, StatusCode::FORBIDDEN).await;
+    assert!(other.is_signed_in().await);
+    let options = riley.ask("/confirm/passkey/start").await;
+    done(riley.post("/confirm/passkey", key.sign(&options)).await).await;
+    done(riley.choose_password(WRONG).await).await;
+
+    // Only this browser stays, and nobody else's end.
+    assert!(riley.is_signed_in().await && alex.is_signed_in().await);
+    assert!(!other.is_signed_in().await);
+    let new = json!({ "name": "Mine", "credential": Passkey::new().create(&forgotten) });
+    refused(other.post("/passkeys", new).await, StatusCode::UNAUTHORIZED).await;
+    refused(
+        other.sign_in("riley", PASSWORD).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    done(other.sign_in("riley", WRONG).await).await;
+    assert_eq!(names(&riley).await, ["Security key"]);
+    let events = audit(&alex).await;
+    let chosen = [
+        "riley",
+        "Chose a password",
+        "",
+        "Signed out their other browsers",
+    ];
+    assert!(events.iter().any(|event| event == &chosen), "{events:?}");
+
+    // Also someone who has only passkeys, who can lose them all after that.
+    done(riley.delete("/password").await).await;
+    done(riley.choose_password(PASSWORD).await).await;
+    done(riley.delete(&path(&riley, "Security key").await).await).await;
+    done(other.sign_in("riley", PASSWORD).await).await;
+}
+
+#[tokio::test]
+async fn administrators_choose_a_new_password_on_a_restored_server() {
+    let (database, mut server, alex) = set_up().await;
+    server.process.kill().await.unwrap();
+    database.finish_restore().await;
+    server.start_again(&database, &[]).await;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    done(alex.choose_password(WRONG).await).await;
+    assert_eq!(alex.json("/status").await["closed"], true);
+    let browser = Browser::new(&server, "");
+    done(browser.sign_in("alex", WRONG).await).await;
+}
+
 /// As after a move, or a restore on another computer.
 #[tokio::test]
 async fn a_server_with_another_name_has_a_way_back() {
