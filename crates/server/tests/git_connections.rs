@@ -588,6 +588,8 @@ async fn a_login_ends_with_the_access_of_a_sandbox() {
     done(place.home.riley.put(&of(&two)).await).await;
     let third = place.login(&one).await.unwrap();
     done(place.home.riley.delete(&one).await).await;
+    // Nobody else still gets the one that is about to end.
+    assert_ne!(place.login(&two).await.unwrap(), third);
     place.until_refused(&third).await;
 
     // Or when its owner may not use the machine any more.

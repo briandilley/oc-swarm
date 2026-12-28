@@ -1032,7 +1032,13 @@ impl Inner {
         // Goes on if whoever asked leaves, or a new login could get lost.
         let work = async move {
             let _turn = self.turn(id).await;
-            let current = self.refresh(id, false).await?;
+            // One that is about to end would fail while the sandbox uses it.
+            let due = sandbox.is_some() && self.is_due(id).await?;
+            let mut current = self.refresh(id, due).await?;
+            if due && matches!(current, Current::Unclear) {
+                // It works until GitHub answers again.
+                current = self.refresh(id, false).await?;
+            }
             let (Current::Login(..), Some(sandbox)) = (&current, sandbox) else {
                 return Ok(Some(current));
             };
@@ -1192,16 +1198,18 @@ impl Inner {
     async fn take_back(self: Arc<Self>, id: Uuid) -> anyhow::Result<bool> {
         let work = async move {
             let _turn = self.turn(id).await;
-            let query = format!(
-                "SELECT EXISTS (SELECT 1 FROM git_connections c WHERE id = $1 AND {TOO_MANY})"
-            );
-            let due: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await?;
+            let due = self.is_due(id).await?;
             Ok(!due || !matches!(self.refresh(id, true).await?, Current::Unclear))
         };
         tokio::spawn(work).await?
+    }
+
+    /// Whether the current login has to end, because a sandbox got it that may not have it now.
+    async fn is_due(&self, id: Uuid) -> sqlx::Result<bool> {
+        let query =
+            format!("SELECT EXISTS (SELECT 1 FROM git_connections c WHERE id = $1 AND {TOO_MANY})");
+        let due = sqlx::query_scalar(sqlx::AssertSqlSafe(query)).bind(id);
+        due.fetch_one(&self.pool).await
     }
 
     async fn keep_up_once(

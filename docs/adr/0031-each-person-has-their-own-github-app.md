@@ -74,8 +74,10 @@ trick a person into confirming a code, and it doesn't tie the login to their bro
   next login at once, which ends the old one, also copies of it. That happens when the owner turns
   it off, and when a sandbox is deleted, its owner loses the machine, or its host is disconnected.
 - Another sandbox may be using the old login at that moment. A running `git push` or `gh` command
-  can then fail once, and works when tried again. Starting sessions never causes this. Each sandbox
-  can't have its own narrower login instead, because GitHub makes those for one account at a time.
+  can then fail once, and works when tried again. Whatever asks from then on gets the next login,
+  so the first command in a sandbox after its reset works. Starting sessions never causes this. Each
+  sandbox can't have its own narrower login instead, because GitHub makes those for one account at a
+  time.
 - Disconnecting deletes everything here at once. The server then ends the app's logins at GitHub,
   and goes on trying if GitHub isn't answering. The page links to where the owner can delete the
   app itself, which only they can do. Removing a person does the same.
