@@ -2633,7 +2633,17 @@ async fn agents_stop_when_their_machine_is_lost() {
             sleep(Duration::from_millis(200)).await;
         }
     };
-    timeout(Duration::from_secs(20), stops).await.unwrap();
+    if timeout(Duration::from_secs(20), stops).await.is_err() {
+        // Either a session still needs it, or the host hasn't stopped it.
+        let why = "SELECT string_agg(s.id || CASE WHEN stopping THEN ' is stopping' ELSE ' is over' END
+                || CASE WHEN a.id IN (SELECT id FROM active_agents) THEN ', needed' ELSE ', not needed' END
+                || ', reported as ' || coalesce(reported, 'nothing'), '; ')
+            FROM sessions s JOIN agents a ON a.id = agent_id";
+        panic!(
+            "the daemon still runs: {}",
+            place.home.database.text(why).await
+        );
+    }
 }
 
 /// Riley works on two machines of one host, each with another kind of sandbox.
