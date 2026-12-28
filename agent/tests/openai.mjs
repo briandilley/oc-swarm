@@ -98,6 +98,8 @@ export class OpenAI {
     // Like the worker's proxy, but only for this.
     this.proxy = http.createServer((_, response) => response.writeHead(403).end())
     this.proxy.on("connect", ({ url }, socket) => {
+      // Also one that is refused, because a daemon can end at any moment.
+      socket.on("error", () => {})
       if (!["auth.openai.com:443", "api.openai.com:443"].includes(url)) return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n")
       const { port } = this.server.address()
       const there = net.connect(port, "127.0.0.1", () => socket.write("HTTP/1.1 200 OK\r\n\r\n"))
