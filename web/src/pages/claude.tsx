@@ -1,10 +1,10 @@
-import { Alert, Button, Group, List, Loader, Menu, Progress, Radio, Stack, Text } from "@mantine/core"
+import { Alert, Button, Group, List, Loader, Menu, Progress, Radio, Stack, Text, TextInput } from "@mantine/core"
 import { type ReactNode, useEffect, useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 
 import { type ClaudePlan, type Machine, request, useApi, useChange } from "../api"
 import { confirm, Empty, Loaded, Page } from "../parts"
-import { BeforeSigningIn, machinesOf, SignOutOfClaude } from "./ai"
+import { BeforeSigningIn, FIRST_NAME, machinesOf, SignOutOfClaude } from "./ai"
 import { isAt, Shown } from "./terminals"
 
 /** Where the person came from, and goes back to. In the address, so that a reload keeps it. */
@@ -35,33 +35,46 @@ export function NewClaudeSignIn() {
 function Choose({ machines, plans }: { machines: Machine[]; plans: ClaudePlan[] }) {
   const navigate = useNavigate()
   const { also } = useWayBack()
-  const signedIn = plans.filter((plan) => plan.signedIn).flatMap((plan) => plan.machines.map(({ id }) => id))
-  const left = machines.filter(({ id }) => !signedIn.includes(id))
   const why = ({ state, noAgents }: Machine) =>
     state === "offline" ? "Offline. You can sign in once it's back." : (noAgents ?? undefined)
+  /** People can have several plans on the same computer. */
+  const has = ({ id }: Machine) => {
+    const names = plans.filter((plan) => plan.machines.some((machine) => machine.id === id)).map(({ name }) => name)
+    return names.length ? `Already has ${names.join(", ")}.` : undefined
+  }
+  const [name, setName] = useState(plans.length ? "" : FIRST_NAME)
   const [parameters] = useSearchParams()
   const [picked, setPicked] = useState(parameters.get("machine"))
-  const possible = left.filter((machine) => !why(machine))
+  const possible = machines.filter((machine) => !why(machine))
   const chosen = possible.find(({ id }) => id === picked) ?? (possible.length === 1 ? possible[0] : undefined)
-  const start = useChange(() => request<{ id: string }>("POST", "/claude-plans", { machineId: chosen?.id }), {
+  const start = useChange(() => request<{ id: string }>("POST", "/claude-plans", { machineId: chosen?.id, name }), {
     done: ({ id }) => navigate(`/ai/claude/${id}${also}`, { replace: true }),
   })
-  if (left.length === 0)
-    return (
-      <Empty>
-        {machines.length === 0 ? "You don't have access to any machines yet." : "You are signed in to Claude on all of your machines."}
-      </Empty>
-    )
+  if (machines.length === 0) return <Empty>You don't have access to any machines yet.</Empty>
   return (
-    <Stack align="flex-start">
+    <Stack
+      align="flex-start"
+      component="form"
+      onSubmit={(event) => {
+        event.preventDefault()
+        start.mutate()
+      }}
+    >
       <Radio.Group label="Where do you want to use it?" value={chosen?.id ?? null} onChange={setPicked}>
         <Stack gap="xs" mt="xs">
-          {left.map((machine) => (
-            <Radio key={machine.id} value={machine.id} label={machine.name} description={why(machine)} disabled={Boolean(why(machine))} />
+          {machines.map((machine) => (
+            <Radio key={machine.id} value={machine.id} label={machine.name} description={why(machine) ?? has(machine)} disabled={Boolean(why(machine))} />
           ))}
         </Stack>
       </Radio.Group>
-      <Button disabled={!chosen} loading={start.isPending} onClick={() => start.mutate()}>
+      <TextInput
+        label="Name"
+        description="To tell your plans apart. Only you see it."
+        placeholder="Work"
+        value={name}
+        onChange={(event) => setName(event.currentTarget.value)}
+      />
+      <Button type="submit" disabled={!chosen || !name.trim()} loading={start.isPending}>
         Continue
       </Button>
     </Stack>
@@ -79,7 +92,7 @@ export function ClaudeSignInPage() {
       {(plans) => {
         const plan = plans.find((one) => one.id === id)
         return (
-          <Page title="Sign in to Claude" up={[back]} about={plan && machinesOf(plan) && `On ${machinesOf(plan)}`}>
+          <Page title="Sign in to Claude" up={[back]} about={plan && [plan.name, machinesOf(plan)].filter(Boolean).join(", on ")}>
             {plan ? <SignIn key={id} plan={plan} /> : <Over />}
           </Page>
         )
@@ -112,7 +125,7 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
   useEffect(() => {
     if (found.data?.running) setShown((count) => count || 1)
   }, [found.data])
-  const again = useChange(() => request("POST", "/claude-plans", { machineId: plan.machines[0]?.id }))
+  const again = useChange(() => request("POST", `/claude-plans/${plan.id}/start`, { machineId: plan.machines[0]?.id }))
   const cancel = useChange(() => request("DELETE", path), { done: () => navigate(back.to) })
 
   const stop = (
@@ -137,7 +150,7 @@ function SignIn({ plan }: { plan: ClaudePlan }) {
     return (
       <Stack align="flex-start">
         <Alert color="green" role="status" title="Signed in">
-          Your agents on {machinesOf(plan)} can use your Claude plan now.
+          Your agents on {machinesOf(plan)} can use {plan.name} now.
         </Alert>
         <Button component={Link} to={back.to}>
           Back to {back.label}

@@ -449,7 +449,7 @@ export function GoesAway(props: {
       {remove && remove.length > 0 && (
         <Checkbox
           label="Also sign out of Claude there"
-          description="No other machine that you set up uses this login. Agents that still use it there stop."
+          description={`No other machine that you set up uses ${remove.map(({ name }) => name).join(" or ")}. Agents that still use that there stop.`}
           checked={signOut}
           onChange={(event) => setSignOut(event.currentTarget.checked)}
         />

@@ -1030,8 +1030,8 @@ test("no key leaves OpenCode without a clear yes, and each only once", async () 
 test("Alex uses their own Claude plan", async () => {
   await connectAi(alex, "Instead")
   const person = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "alex")
-  await alex("POST", "/claude-plans", { machineId: machine })
-  await swarm.claude(person.id, "login")
+  const { id: plan } = await alex("POST", "/claude-plans", { machineId: machine, name: "Your Claude plan" })
+  await swarm.claude(person.id, plan, "login")
   await eventually("Alex is signed in to Claude", async () => (await alex("GET", "/claude-plans"))[0].signedIn)
 
   const terminal = await laptop.opencode()
@@ -1068,8 +1068,7 @@ test("Alex uses their own Claude plan", async () => {
   await terminal.shows("Then come back here and go on.")
   await terminal.enter()
   await terminal.hides("Then come back here and go on.")
-  const [plan] = await alex("GET", "/claude-plans")
-  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${plan.id}`])
+  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${plan}`])
   await terminal.control("o")
   await terminal.shows("Which AI connection should it use?")
   await terminal.command("Instead")
@@ -1085,8 +1084,8 @@ test("Riley has only a Claude plan, and goes on with a key from OpenCode when th
   for (const { id } of await riley("GET", "/ai-connections")) await riley("DELETE", `/ai-connections/${id}`)
   const [person] = (await alex("GET", "/people")).filter((one: { username: string }) => one.username === "riley")
   await riley("POST", `/machines/${machine}/set-up`)
-  await riley("POST", "/claude-plans", { machineId: machine })
-  await swarm.claude(person.id, "login")
+  const { id: plan } = await riley("POST", "/claude-plans", { machineId: machine, name: "Your Claude plan" })
+  await swarm.claude(person.id, plan, "login")
   await eventually("Riley is signed in to Claude", async () => (await riley("GET", "/claude-plans"))[0].signedIn)
   // Before it is saved, so that the made-up key never goes to the real service.
   swarm.database(`CREATE FUNCTION to_stand_in() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN

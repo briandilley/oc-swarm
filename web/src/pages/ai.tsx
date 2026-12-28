@@ -71,8 +71,8 @@ export function AiConnections() {
       </Loaded>
       {plans.data && (
         <Section
-          title="Your Claude plan"
-          about="Where you use Claude Code with your own plan, such as Pro or Max. Your login stays on that computer, and only your agents there can use it."
+          title="Your Claude plans"
+          about="Where you use Claude Code with your own plans, such as Pro or Max. Your logins stay on those computers, and only your agents there can use them. Each session uses only the plan that you choose for it."
           action={
             <Button size="xs" variant="default" component={Link} to="/ai/claude">
               Sign in to Claude
@@ -82,7 +82,7 @@ export function AiConnections() {
           {plans.data.length === 0 ? (
             <Empty>You aren't signed in to Claude anywhere.</Empty>
           ) : (
-            <List head={["Machines", "Status", ""]} minWidth={480}>
+            <List head={["Name", "Machines", "Status", ""]} minWidth={560}>
               {plans.data.map((plan) => (
                 <Plan key={plan.id} plan={plan} />
               ))}
@@ -311,29 +311,33 @@ export function PlanState({ plan }: { plan: ClaudePlan }) {
 }
 
 function Plan({ plan }: { plan: ClaudePlan }) {
-  const where = machinesOf(plan)
+  const { name } = plan
   return (
     <Table.Tr>
-      <Table.Td style={{ overflowWrap: "anywhere" }}>{where || "None that you can use"}</Table.Td>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>{name}</Table.Td>
+      <Table.Td style={{ overflowWrap: "anywhere" }}>{machinesOf(plan) || "None that you can use"}</Table.Td>
       <Table.Td maw={320}>
         <PlanState plan={plan} />
       </Table.Td>
-      <Table.Td ta="right">
-        {!plan.signingOut && (
-          <Group gap="xs" justify="flex-end" wrap="nowrap">
-            {!plan.signedIn && (
-              <Button size="xs" component={Link} to={`/ai/claude/${plan.id}`} aria-label={`Sign in to Claude on ${where}`}>
-                Sign in
-              </Button>
-            )}
-            <SignOutOfClaude plan={plan} />
-          </Group>
-        )}
+      <Table.Td>
+        <Group gap="xs" justify="flex-end" wrap="nowrap">
+          {!plan.signedIn && !plan.signingOut && (
+            <Button size="xs" component={Link} to={`/ai/claude/${plan.id}`} aria-label={`Sign in to ${name}`}>
+              Sign in
+            </Button>
+          )}
+          <Button size="xs" variant="default" aria-label={`Rename ${name}`} onClick={() => rename(plan)}>
+            Rename
+          </Button>
+          {!plan.signingOut && <SignOutOfClaude plan={plan} />}
+        </Group>
       </Table.Td>
     </Table.Tr>
   )
 }
 
+/** What people see for a plan that they never named. */
+export const FIRST_NAME = "Your Claude plan"
 export const machinesOf = (plan: ClaudePlan) => plan.machines.map(({ name }) => name).join(", ")
 
 /** Signs out, or gives up a sign-in that has no login yet. */
@@ -344,7 +348,7 @@ export function SignOutOfClaude({ plan }: { plan: ClaudePlan }) {
       <Button
         size="xs"
         variant="default"
-        aria-label={`Cancel signing in to Claude on ${machinesOf(plan)}`}
+        aria-label={`Cancel signing in to ${plan.name}`}
         loading={signOut.isPending}
         onClick={() => signOut.mutate()}
       >
@@ -355,12 +359,12 @@ export function SignOutOfClaude({ plan }: { plan: ClaudePlan }) {
     <Button
       size="xs"
       variant="default"
-      aria-label={`Sign out of Claude on ${machinesOf(plan)}`}
+      aria-label={`Sign out of ${plan.name}`}
       loading={signOut.isPending}
       onClick={() =>
         confirm({
-          title: "Sign out of Claude there?",
-          text: "Agents that use your plan there stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This also deletes your login and everything else that Claude Code kept there.",
+          title: `Sign out of ${plan.name}?`,
+          text: "Agents that use this plan stop, and what they were doing isn't finished. You can choose another AI connection for their sessions. This also deletes its login and everything else that Claude Code kept for it. Your other plans stay signed in.",
           action: "Sign out",
           run: () => signOut.mutate(),
         })

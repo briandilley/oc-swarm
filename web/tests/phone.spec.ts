@@ -202,7 +202,7 @@ test("Alex sets up a new server on a phone and follows a session", async ({ brow
     await fits()
     await page.screenshot({ path: "test-results/phone-claude.png", fullPage: true })
     await page.getByRole("button", { name: "Send" }).tap()
-    await expect(page.getByRole("status")).toContainText("can use your Claude plan now", { timeout: 60_000 })
+    await expect(page.getByRole("status")).toContainText("can use Your Claude plan now", { timeout: 60_000 })
   } finally {
     await swarm.stop()
     await context.close()

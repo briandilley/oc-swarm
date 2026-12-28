@@ -2380,7 +2380,7 @@ test("Riley uses their own Claude plan", async () => {
   let arrive = () => {}
   swarm.download = new Promise((resolve) => (arrive = resolve))
   await riley.goto("/ai")
-  const plan = riley.getByRole("region", { name: "Your Claude plan" })
+  const plan = riley.getByRole("region", { name: "Your Claude plans" })
   await expect(plan).toContainText("You aren't signed in to Claude anywhere.")
   await plan.getByRole("link", { name: "Sign in to Claude" }).click()
   await heading(riley, "Sign in to Claude")
@@ -2389,6 +2389,7 @@ test("Riley uses their own Claude plan", async () => {
   await expect(before).toContainText("Everything that an agent reads for its work goes to Anthropic")
   await expect(before).toContainText("about 260 MB")
   await riley.getByRole("radio", { name: "Linux containers" }).check()
+  await expect(riley.getByRole("textbox", { name: "Name" })).toHaveValue("Your Claude plan")
   await riley.screenshot({ path: "test-results/claude-sign-in-new.png" })
   await press(riley, "Continue")
   await expect(riley.getByRole("status")).toContainText(/ [45]\d% has arrived/, { timeout: 60_000 })
@@ -2399,7 +2400,7 @@ test("Riley uses their own Claude plan", async () => {
   const signIn = riley.url()
   await riley.goto("/ai")
   await expect(plan).toContainText(/ [45]\d% has arrived/)
-  await plan.getByRole("link", { name: "Sign in to Claude on Linux containers" }).click()
+  await plan.getByRole("link", { name: "Sign in to Your Claude plan" }).click()
   expect(riley.url()).toBe(signIn)
   arrive()
   await expect(riley.getByRole("status")).toContainText("Claude Code is ready", { timeout: 60_000 })
@@ -2446,16 +2447,67 @@ test("Riley uses their own Claude plan", async () => {
   await riley.screenshot({ path: "test-results/claude-sign-in.png" })
   await code.fill("right")
   await riley.keyboard.press("Enter")
-  await expect(riley.getByRole("status")).toContainText("Your agents on Linux containers can use your Claude plan now.", { timeout: 60_000 })
+  await expect(riley.getByRole("status")).toContainText("Your agents on Linux containers can use Your Claude plan now.", { timeout: 60_000 })
   await riley.getByRole("link", { name: "Back to AI connections" }).click()
   await expect(plan.getByText("Signed in", { exact: true })).toBeVisible()
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/claude-plan.png" })
 
-  const start = async (prompt: string) => {
+  // Another one on the same computer, which needs a name of its own.
+  await plan.getByRole("link", { name: "Sign in to Claude" }).click()
+  await expect(riley.getByText("Already has Your Claude plan.")).toBeVisible()
+  await riley.getByRole("radio", { name: "Linux containers" }).check()
+  await expect(riley.getByRole("button", { name: "Continue" })).toBeDisabled()
+  await riley.getByRole("textbox", { name: "Name" }).fill("your claude plan")
+  await press(riley, "Continue")
+  await expect(riley.getByText("already a connection")).toBeVisible()
+  await riley.getByRole("textbox", { name: "Name" }).fill("Team")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/claude-sign-in-another.png" })
+  await press(riley, "Continue")
+  await expect(riley.getByText("Team, on Linux containers")).toBeVisible()
+  await press(riley, "Sign in with your plan")
+  await expect(terminal).toContainText("Paste code here", { timeout: 20_000 })
+  await code.fill("right-team")
+  await riley.keyboard.press("Enter")
+  await expect(riley.getByRole("status")).toContainText("Your agents on Linux containers can use Team now.", { timeout: 60_000 })
+  await riley.getByRole("link", { name: "Back to AI connections" }).click()
+  await expect(plan.getByText("Signed in", { exact: true })).toHaveCount(2)
+  await choose(plan, "Rename Team")
+  await dialog(riley).getByRole("textbox", { name: "Name" }).fill("Team plan")
+  await dialog(riley).getByRole("button", { name: "Save" }).click()
+  await expect(plan.getByRole("cell", { name: "Team plan", exact: true })).toBeVisible()
+  await expect(dialog(riley)).toHaveCount(0)
+  /** Pictures on a computer and a phone, in light and dark mode. */
+  const pictures = async (name: string, prepare = async () => {}) => {
+    const before = riley.viewportSize()!
+    for (const [device, size] of [["computer", before], ["phone", { width: 390, height: 844 }]] as const) {
+      await riley.setViewportSize(size)
+      for (const colorScheme of ["light", "dark"] as const) {
+        await riley.emulateMedia({ colorScheme })
+        await prepare()
+        await riley.waitForTimeout(300)
+        const overflow = await riley.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+        expect(overflow, `${name} on a ${device}`).toBeLessThanOrEqual(0)
+        await riley.screenshot({ path: `test-results/${name}-${device}-${colorScheme}.png` })
+      }
+    }
+    await riley.setViewportSize(before)
+    await riley.emulateMedia({ colorScheme: null })
+  }
+  await pictures("claude-plans", () => plan.scrollIntoViewIfNeeded())
+  await riley.goto(`/sessions/new?machine=${machineId}`)
+  await pictures("claude-plans-choose", async () => {
+    await riley.keyboard.press("Escape")
+    await riley.getByRole("combobox", { name: "AI connection" }).click()
+    await expect(riley.getByRole("option", { name: "Team plan" })).toBeVisible()
+  })
+  await riley.keyboard.press("Escape")
+
+  const start = async (prompt: string, name = "Your Claude plan") => {
     await riley.goto(`/sessions/new?machine=${machineId}`)
     await riley.getByRole("combobox", { name: "AI connection" }).click()
-    await riley.getByRole("option", { name: "Your Claude plan" }).click()
+    await riley.getByRole("option", { name, exact: true }).click()
     await riley.getByRole("combobox", { name: "Model" }).click()
     await riley.getByRole("option", { name: "Opus" }).click()
     await riley.getByRole("textbox", { name: "Prompt" }).fill(prompt)
@@ -2468,6 +2520,8 @@ test("Riley uses their own Claude plan", async () => {
   const alert = talk.getByRole("alert")
   const prompt = riley.getByRole("textbox", { name: "Prompt" })
   const another = riley.getByRole("form", { name: "Choose another AI connection" })
+  await start("claude: WHO", "Team plan")
+  await expect(replies).toHaveText("team heard: claude: WHO", { timeout: 60_000 })
   await start("Hello penguins")
   await expect(replies).toHaveText("Claude opus heard: Hello penguins", { timeout: 60_000 })
   await expect(another).toBeHidden()
@@ -2480,6 +2534,16 @@ test("Riley uses their own Claude plan", async () => {
   await expect(prompt).toBeVisible()
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/claude-plan-limit.png" })
+  await pictures("claude-plans-limit", () => another.scrollIntoViewIfNeeded())
+  // The other plan is never the way around it.
+  await another.getByRole("combobox", { name: "AI connection" }).click()
+  await expect(riley.getByRole("option", { name: "Work" })).toBeVisible()
+  await expect(riley.getByRole("option", { name: "Team plan" })).toHaveCount(0)
+  await riley.keyboard.press("Escape")
+  // Also not if the login ends before the limit does. So this ends the limit first.
+  await prompt.fill("claude: WHO")
+  await press(riley, "Send")
+  await expect(replies.last()).toContainText("alex heard: ", { timeout: 60_000 })
   await prompt.fill("claude: REFUSE")
   await press(riley, "Send")
   await expect(alert.last()).toContainText("Your Claude login on this machine has ended", { timeout: 30_000 })
@@ -2487,6 +2551,7 @@ test("Riley uses their own Claude plan", async () => {
   await riley.screenshot({ path: "test-results/claude-plan-ended.png" })
 
   await another.getByRole("combobox", { name: "AI connection" }).click()
+  await expect(riley.getByRole("option", { name: "Team plan" })).toBeVisible()
   await expect(riley.getByRole("option", { name: "Your Claude plan" })).toHaveCount(0)
   await riley.getByRole("option", { name: "Work" }).click()
   await another.getByRole("combobox", { name: "Model" }).fill("test-model")
@@ -2497,9 +2562,13 @@ test("Riley uses their own Claude plan", async () => {
 
   await riley.goto("/ai")
   await expect(plan).toContainText("Your Claude login on this machine has ended")
-  await choose(plan, "Sign out of Claude on Linux containers")
-  await expect(dialog(riley)).toContainText("This also deletes your login")
-  await dialog(riley).getByRole("button", { name: "Sign out" }).click()
+  for (const name of ["Your Claude plan", "Team plan"]) {
+    await expect(plan.getByRole("button", { name: `Sign out of ${name}` })).toBeVisible()
+    await choose(plan, `Sign out of ${name}`)
+    await expect(dialog(riley)).toContainText("This also deletes its login")
+    await dialog(riley).getByRole("button", { name: "Sign out" }).click()
+    await expect(plan.getByRole("cell", { name, exact: true })).toHaveCount(0, { timeout: 60_000 })
+  }
   await expect(plan).toContainText("You aren't signed in to Claude anywhere.", { timeout: 60_000 })
   // Where the next tests go on.
   await alex.getByRole("link", { name: "Linux containers" }).click()

@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router"
 
 import { type ChatgptPlan, type ClaudePlan, client, type GitConnection, type Machine, request, type Sandbox, useApi } from "../api"
 import { Empty, Loaded, openForm, Page, Section, Setting } from "../parts"
-import { AccountState, PlanState } from "./ai"
+import { AccountState, FIRST_NAME, PlanState } from "./ai"
 import { GitSwitch, settingUp } from "./git"
 import { OtherSignIns } from "./logins"
 import { GoesAway, RunButton, SandboxState } from "./sandboxes"
@@ -161,11 +161,11 @@ function Card({ machine, machines, sandboxes, plans, accounts, git }: CardProps)
         </Claude>
       ) : (
         here.map((plan) => (
-          <Claude key={plan.id} about={onceFor(plan, machine)}>
+          <Claude key={plan.id} name={plan.name} about={onceFor(plan, machine)}>
             <div style={{ maxWidth: 320 }}>
               <PlanState plan={plan} />
             </div>
-            {!plan.signedIn && !plan.signingOut && <SignIn to={`/ai/claude/${plan.id}?from=set-up`} machine={machine} />}
+            {!plan.signedIn && !plan.signingOut && <SignIn to={`/ai/claude/${plan.id}?from=set-up`} name={plan.name} machine={machine} />}
           </Claude>
         ))
       )}
@@ -327,14 +327,15 @@ function onceFor(plan: Plan, machine: Machine) {
   return `Once for this computer.${others.length ? ` Also counts for: ${others.join(", ")}.` : ""} The login stays with your agents there, and not in your sandbox.`
 }
 
-const Claude = ({ about, children }: { about: string; children: ReactNode }) => (
-  <Setting title="Claude plan" about={about}>
+/** People can have several, and add more under AI connections. */
+const Claude = ({ name, about, children }: { name?: string; about: string; children: ReactNode }) => (
+  <Setting title={name && name !== FIRST_NAME ? `Claude plan: ${name}` : "Claude plan"} about={about}>
     <Group gap="sm">{children}</Group>
   </Setting>
 )
 
-const SignIn = ({ to, machine }: { to: string; machine: Machine }) => (
-  <Button size="xs" component={Link} to={to} aria-label={`Sign in to Claude on ${machine.name}`}>
+const SignIn = ({ to, name = "Claude", machine }: { to: string; name?: string; machine: Machine }) => (
+  <Button size="xs" component={Link} to={to} aria-label={`Sign in to ${name} on ${machine.name}`}>
     Sign in
   </Button>
 )

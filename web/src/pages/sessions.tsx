@@ -192,9 +192,13 @@ export function NewSession() {
   )
 }
 
-/** The person's Claude plan or one of their ChatGPT accounts, on one host. Or the shared models that
- * they may use, which only some hosts can. */
-type Plan = Pick<ClaudePlan, "id" | "usable" | "problem"> & { name: string; machines: { id: string }[]; shared?: boolean }
+/** One of the person's Claude plans or ChatGPT accounts, on one host. Or the shared models that they
+ * may use, which only some hosts can. */
+type Plan = Pick<ClaudePlan, "id" | "usable" | "problem" | "name"> & {
+  machines: { id: string }[]
+  shared?: boolean
+  limitedUntil?: string | null
+}
 
 /** All of the person's plans, and shared models. */
 function usePlans() {
@@ -204,9 +208,9 @@ function usePlans() {
   if (!claude.data) return claude as UseQueryResult<Plan[], Error>
   if (!chatgpt.data) return chatgpt as UseQueryResult<Plan[], Error>
   if (shared.data === undefined) return shared as unknown as UseQueryResult<Plan[], Error>
-  const name = "Your Claude plan"
-  // Problems of ChatGPT accounts already name them.
-  const named = claude.data.map((plan) => ({ ...plan, name, problem: plan.problem && `${name}: ${plan.problem}` }))
+  // Most problems already name their plan.
+  const withName = ({ name, problem }: Plan) => (!problem || problem.includes(name) ? problem : `${name}: ${problem}`)
+  const named = claude.data.map((plan) => ({ ...plan, problem: withName(plan) }))
   const { id = "", machines = [], outdated = [] } = shared.data ?? {}
   const models = { id, name: "Shared local models", shared: true }
   const works = { ...models, machines: machines.map((id) => ({ id })), usable: true, problem: null }
@@ -860,11 +864,14 @@ function Ended({ session }: { session: Session }) {
 function Reconnect({ session }: { session: Session }) {
   const all = useApi<AiConnection[]>("/ai-connections", 30)
   const plans = usePlans()
-  const connections = choicesOn(session.machineId, all.data ?? [], plans.data ?? []).filter(
+  // The server refuses to get around a limit with another Claude plan. Only those say until when.
+  const isLimited = plans.data?.some(({ id, limitedUntil }) => id === session.aiConnectionId && limitedUntil)
+  const allowed = plans.data?.filter((plan) => !(isLimited && "limitedUntil" in plan)) ?? []
+  const connections = choicesOn(session.machineId, all.data ?? [], allowed).filter(
     ({ id }) => id !== session.aiConnectionId || session.modelGone,
   )
   // The session itself says what is wrong with its own.
-  const others = (plans.data ?? []).filter(({ id }) => id !== session.aiConnectionId)
+  const others = allowed.filter(({ id }) => id !== session.aiConnectionId)
   const missing = problemsOn(session.machineId, others)
   const sessions = useApi<Session[]>("/sessions", 30)
   const [chosen, setChosen] = useState<string | null>(null)

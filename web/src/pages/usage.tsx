@@ -251,7 +251,7 @@ function Fact({ fact }: { fact: UsageFact }) {
       return `Your agents waited ${duration(fact.waited)} for your answers, and worked ${duration(fact.worked)}.`
     case "limit": {
       const until = new Date(fact.until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-      return `Your Claude plan on ${fact.host} reached its limit. It can be used again after ${until}.`
+      return `${fact.plan} on ${fact.host} reached its limit. It can be used again after ${until}.`
     }
   }
 }

@@ -225,7 +225,7 @@ export type UsageFact =
   | { kind: "session"; id: string; title: string; tokens: number; all: number }
   | { kind: "tools"; failed: number; ran: number }
   | { kind: "waited"; waited: number; worked: number }
-  | { kind: "limit"; host: string; until: string }
+  | { kind: "limit"; plan: string; host: string; until: string }
 export type OwnUsage = {
   from: string
   to: string
@@ -284,9 +284,11 @@ export type AgentModels = {
   /** Those where agents can't use them before their host has an update. */
   outdated: { machine: string; why: string }[]
 }
-/** The person's own Claude login on one host. It can be used like an AI connection. */
+/** One of the person's own Claude logins on one host. It can be used like an AI connection. */
 export type ClaudePlan = {
   id: string
+  /** The person chose it, to tell their plans apart. */
+  name: string
   /** The person's machines where it works. */
   machines: { id: string; name: string }[]
   signedIn: boolean

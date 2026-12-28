@@ -314,10 +314,10 @@ export class Swarm {
   }
 
   /** Signs in or out in someone's agent daemon with Claude Code itself, without its page. */
-  async claude(owner: string, command: string) {
+  async claude(owner: string, plan: string, command: string) {
     const filters = [`label=swarm.host=${this.host}`, `label=swarm.owner=${owner}`, "ancestor=node:24-alpine"]
     const list = ["ps", "-q", ...filters.flatMap((filter) => ["--filter", filter])]
-    const run = `node ~/.swarm-daemon.mjs claude auth ${command}`
+    const run = `node ~/.swarm-daemon.mjs claude-plan ${plan} auth ${command}`
     for (let tries = 0; ; tries += 1) {
       try {
         const [daemon] = execFileSync("docker", list, { encoding: "utf8" }).split("\n")
