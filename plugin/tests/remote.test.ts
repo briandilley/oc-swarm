@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { createServer, type IncomingMessage, request as ask, type ServerResponse } from "node:http"
+import type { AddressInfo } from "node:net"
 import { dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { after, afterEach, before, beforeEach, test } from "node:test"
@@ -2073,6 +2075,50 @@ async function settle(session: ReturnType<typeof native>, model?: "change" | "ke
   else await api("DELETE", `${session.at}/form/${form.id}`)
   return `${form.title}\n${form.fields[0].description}\n${form.fields[0].options.map(({ label }: { label: string }) => label)}`
 }
+
+/** Puts a server in between that may answer something by itself. Returns how to take it away again. */
+async function between(answers: (request: IncomingMessage, response: ServerResponse) => boolean) {
+  const server = createServer((request, response) => {
+    if (answers(request, response)) return
+    const { method, headers, url } = request
+    const passed = ask(new URL(url!, swarm.url), { method, headers }, (answer) => {
+      response.writeHead(answer.statusCode!, answer.headers)
+      answer.pipe(response)
+    })
+    passed.on("error", () => response.destroy())
+    response.on("close", () => passed.destroy())
+    request.pipe(passed)
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  cable.leadTo(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)
+  return () => {
+    cable.leadTo(swarm.url)
+    server.closeAllConnections()
+    server.close()
+  }
+}
+
+test("a session shows what its agent asks, also after a strange answer of the server", async () => {
+  const session = await onMachine()
+  await session.send("Hello")
+  await session.ends("Agent: Hello")
+  let strange = 0
+  const remove = await between((request, response) => {
+    if (request.url !== "/api/device/sessions") return false
+    strange += 1
+    response.writeHead(204, { "swarm-device-version": VERSION }).end()
+    return true
+  })
+  try {
+    await until("two strange answers", async () => strange > 1)
+    await sleep(4_000)
+  } finally {
+    remove()
+  }
+  await alex("POST", `/sessions/${await session.remote()}/prompts`, { text: "$ echo later" })
+  await allow(session)
+  await session.ends(/^Agent: \[shell/)
+})
 
 test("another model goes on with a session, from here and from another device", async () => {
   const session = await onMachine()

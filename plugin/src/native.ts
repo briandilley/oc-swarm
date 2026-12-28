@@ -852,14 +852,19 @@ class Native {
     void this.tidy().catch((error) => this.left.aborted || console.error("swarm: tidy", error))
     while (!this.left.aborted) {
       await sleep(OFTEN, undefined, { signal: this.left })
-      const remote = new Map((await all().catch(() => [])).map((one) => [one.id, one]))
-      if (!remote.size) continue
-      for (const [local, bound] of await this.everyBound().catch(() => [])) {
-        const now = remote.get(bound.remote)
-        if (!now || !this.isFree(local)) continue
-        // One that fails is looked at again the next time, and doesn't keep the others from their turn.
-        await this.compare(local, bound, now).catch(() => this.looked.delete(local))
-      }
+      // Whatever goes wrong, there is a next time. Otherwise nobody would hear of what an agent asks.
+      await this.compareAll().catch(() => {})
+    }
+  }
+
+  private async compareAll() {
+    const remote = new Map((await all()).map((one) => [one.id, one]))
+    if (!remote.size) return
+    for (const [local, bound] of await this.everyBound()) {
+      const now = remote.get(bound.remote)
+      if (!now || !this.isFree(local)) continue
+      // One that fails is looked at again the next time, and doesn't keep the others from their turn.
+      await this.compare(local, bound, now).catch(() => this.looked.delete(local))
     }
   }
 
