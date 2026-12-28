@@ -267,7 +267,13 @@ impl Row {
         if goes_on
             && matches!(
                 self.stopped_because,
-                Some(Because::Owner | Because::Sandbox | Because::Unanswered | Because::Silent)
+                Some(
+                    Because::Owner
+                        | Because::Sandbox
+                        | Because::Unanswered
+                        | Because::Silent
+                        | Because::Plan
+                )
             )
         {
             return None;

@@ -19,12 +19,12 @@ const LOOKS: &str = "1";
 
 impl Place {
     /// Where sandboxes go to sleep soon after an hour without use.
-    async fn sleepy() -> Self {
+    pub(super) async fn sleepy() -> Self {
         Self::with_both("", &[], &[("SWARM_TEST_SLEEP_LOOKS", LOOKS)]).await
     }
 
     /// Waits until a sandbox that nobody uses sleeps.
-    async fn falls_asleep(&self, sandbox: &str) -> Value {
+    pub(super) async fn falls_asleep(&self, sandbox: &str) -> Value {
         self.an_hour_passes().await;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -46,7 +46,7 @@ impl Place {
     }
 
     /// Long enough for the server to look a few times.
-    async fn stays(&self, sandbox: &str, state: &str) {
+    pub(super) async fn stays(&self, sandbox: &str, state: &str) {
         for _ in 0..20 {
             let shown = self.home.riley.json(sandbox).await;
             assert_eq!(shown["state"], state, "{shown}");
@@ -81,7 +81,7 @@ impl Place {
 
     /// Writes down each change of what sandboxes should do and what their hosts say, because some
     /// pass too quickly to see.
-    async fn write_down_states(&self) {
+    pub(super) async fn write_down_states(&self) {
         for step in [
             "CREATE TABLE seen (number serial, state text)",
             "CREATE FUNCTION see() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -100,7 +100,7 @@ impl Place {
     }
 
     /// What was written down, in order.
-    async fn states(&self) -> String {
+    pub(super) async fn states(&self) -> String {
         let all = "SELECT coalesce(string_agg(state, ', ' ORDER BY number), '') FROM seen";
         self.home.database.text(all).await
     }

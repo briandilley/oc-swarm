@@ -1614,9 +1614,8 @@ test("Riley approves a plan for two agents, and ends it", async () => {
     const all: { id: string; name: string }[] = (await device(path, undefined, token)).answer
     return all.find((one) => one.name === name)!.id
   }
-  // So small that both fit next to each other.
-  const sandboxes = { backend: "docker", image: "swarm-test-git-hosts", cpuMillis: 1000, memoryMb: 256 }
-  await changeMachine({ sandboxes: { ...sandboxes, cpuMillis: 250, memoryMb: 128 } })
+  // Only one more may run there otherwise.
+  await changeMachine({ limits: { maxRunning: 4 } })
   const own = { machineId: await mine("/machines", "Linux containers"), aiConnectionId: await mine("/ai-connections", "Work"), model: "test-model" }
   const tasks = [
     { ...own, title: "Fix the parser", brief: "Old text" },
@@ -1667,6 +1666,18 @@ test("Riley approves a plan for two agents, and ends it", async () => {
   })
   await expect(tests.getByText("This machine is full right now.")).toBeVisible({ timeout: 10_000 })
   await riley.unroute("**/api/delegations/*")
+  // Waking up is no problem, and says the same as in its session.
+  const waking = "Your sandbox is waking up. Your prompt starts by itself."
+  await riley.route("**/api/delegations/*", async (route) => {
+    const plan = await (await route.fetch()).json()
+    Object.assign(plan.tasks[1].session, { state: "starting", sandboxState: "waking", sandboxNote: waking })
+    await route.fulfill({ json: plan })
+  })
+  await expect(tests.getByRole("note")).toHaveText(waking, { timeout: 10_000 })
+  await expect(tests.getByRole("alert")).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/plan-waking.png", fullPage: true })
+  await riley.unroute("**/api/delegations/*")
+  await expect(tests.getByRole("note")).toHaveCount(0)
   await expect(tests.getByText("This machine is full right now.")).toHaveCount(0)
 
   // A session leads back to it.
@@ -1688,7 +1699,7 @@ test("Riley approves a plan for two agents, and ends it", async () => {
     return Promise.all(own.map(async ({ id }) => (await fetch(`/api/sessions/${id}`, { method: "DELETE" })).status))
   })
   expect(deleted).toEqual([204, 204])
-  await changeMachine({ sandboxes })
+  await changeMachine({ limits: { maxRunning: 3 } })
   expect((await device("/sign-out", {}, token)).status).toBe(204)
 })
 

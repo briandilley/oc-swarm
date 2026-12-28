@@ -257,6 +257,9 @@ impl Sessions {
             return Ok(Ok(session));
         }
         let mut change = self.pool.begin().await?;
+        if new.task.is_some() {
+            delegations::wait_briefly(&mut change).await?;
+        }
         lock_owner(&mut change, by.user_id).await?;
         // Its plan can't end from here on, or it has already.
         if let Some(task) = new.task
@@ -397,6 +400,11 @@ impl Sessions {
         if new.is_some_and(|new| new.by_agent)
             && !delegations::count_message(&mut change, id).await?
         {
+            // It may have arrived twice at the same time, and the other one was the last.
+            change.rollback().await?;
+            if self.with_prompt(by, new.and_then(|new| new.id)).await? == Some(id) {
+                return Ok(Ok(()));
+            }
             return Ok(Denied::unavailable(
                 "The plan of this session allows no more messages. Its owner can still write here.",
             ));

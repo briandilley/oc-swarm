@@ -273,13 +273,13 @@ impl SharedCalls {
         target: &Target,
         look: watch::Receiver<()>,
     ) -> Result<Returned, Ended> {
-        if !delegations::may_use(&self.pool, session, target.device, target.server).await? {
-            let text = "This tool isn't part of the plan that the person you work for approved.";
-            return Err(Ended(Outcome::Refused, text.into()));
-        }
         // Only then is there anything to find for others, or in the list of its owner.
         if !self.may_go_on(agent, session, target.device).await? {
             return Err(stopped());
+        }
+        if !delegations::may_use(&self.pool, session, target.device, target.server).await? {
+            let text = "This tool isn't part of the plan that the person you work for approved.";
+            return Err(Ended(Outcome::Refused, text.into()));
         }
         let before = self.approval(session, target).await?;
         let (outcome, answer) = match before {
@@ -712,7 +712,102 @@ pub async fn forget_old(pool: &PgPool) {
 
 #[cfg(test)]
 mod tests {
+    use sqlx::{AssertSqlSafe, Connection, PgConnection};
+    use tempfile::NamedTempFile;
+
     use super::*;
+    use crate::{database::Database, vault::Vault};
+
+    /// [`Agents`](crate::agents::Agents) already ignores calls for sessions of others. This doesn't
+    /// rely on that, so an agent daemon can't find out here either whether one exists, or is in a
+    /// plan that runs.
+    #[tokio::test]
+    async fn sessions_of_others_all_look_the_same() {
+        let postgres = std::env::var("TEST_POSTGRES")
+            .expect("run the tests with ./check, which starts PostgreSQL");
+        let url = |name: &str| format!("postgres://postgres:test@{postgres}/{name}");
+        let name = format!("test_calls_{}", std::process::id());
+        let run = async |on: &str, sql: String| {
+            let mut connection = PgConnection::connect(&url(on)).await.unwrap();
+            let done = sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut connection);
+            done.await.unwrap();
+        };
+        run("postgres", format!("CREATE DATABASE {name}")).await;
+        let database = Database::new(url(&name).parse().unwrap());
+        database.migrate().await.unwrap();
+
+        let [in_plan, alone, unknown] = [(); 3].map(|()| Uuid::new_v4());
+        let [alex, their_agent, plan, version] = [(); 4].map(|()| Uuid::new_v4());
+        // Only what the queries look at, without the hosts and people that it belongs to.
+        let rows = format!(
+            "SET session_replication_role = replica;
+             INSERT INTO sessions (id, owner_id, agent_id, machine_name, model)
+                 SELECT id, '{alex}', '{their_agent}', 'Tower', 'test-model'
+                 FROM unnest(ARRAY['{in_plan}', '{alone}']::uuid[]) AS id;
+             INSERT INTO delegations (id, owner_id, chat, approved, hours, messages, approved_at,
+                     ends_at)
+                 VALUES ('{plan}', '{alex}', '', 1, 4, 30, now(), now() + interval '4 hours');
+             INSERT INTO delegation_versions (id, delegation_id, version, device, hours, messages)
+                 VALUES ('{version}', '{plan}', 1, 'Laptop', 4, 30);
+             INSERT INTO delegation_tasks (version_id, position, title, brief, machine_name,
+                     connection_name, model, state, session_id)
+                 VALUES ('{version}', 0, 'Look', 'Look', 'Tower', 'Work', 'test-model', 'started',
+                     '{in_plan}');"
+        );
+        run(&name, rows).await;
+        let runs: Uuid = sqlx::query_scalar("SELECT session_id FROM running_tasks")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(runs, in_plan);
+
+        let key = NamedTempFile::new().unwrap();
+        std::fs::write(key.path(), "5a".repeat(32)).unwrap();
+        let vault = Arc::new(Vault::open(Some(key.path())).unwrap());
+        let ai = AiConnections::new(database.pool.clone(), vault).unwrap();
+        let calls = SharedCalls::new(
+            database.pool.clone(),
+            ai,
+            Arc::default(),
+            Sharing::default(),
+        );
+        let rileys = Agent {
+            id: Uuid::new_v4(),
+            owner: Uuid::new_v4(),
+        };
+        let target = Target {
+            device: Uuid::new_v4(),
+            device_name: "Laptop".into(),
+            server: Uuid::new_v4(),
+            server_name: "Browser".into(),
+            tool: "open".into(),
+            tools: Vec::new(),
+        };
+        // Not through `run`, where something else looks too, and the faster one answers.
+        for session in [in_plan, alone, unknown] {
+            let wanted = Wanted {
+                id: Uuid::new_v4(),
+                device: target.device,
+                server: target.server,
+                tool: target.tool.clone(),
+                call: String::new(),
+                name: String::new(),
+                input: json!({}),
+                subagent: false,
+            };
+            let look = watch::Sender::new(()).subscribe();
+            let done = calls
+                .work(Uuid::new_v4(), rileys, session, wanted, &target, look)
+                .await;
+            let Err(Ended(outcome, text)) = done else {
+                panic!("it used a tool");
+            };
+            assert_eq!((outcome.key(), &*text), ("stopped", STOPPED));
+        }
+
+        database.pool.close().await;
+        run("postgres", format!("DROP DATABASE {name} WITH (FORCE)")).await;
+    }
 
     #[test]
     fn people_see_the_start_of_long_inputs() {

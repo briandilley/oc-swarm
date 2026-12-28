@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{models::choose, personal::latest_in, shared::Laptop, *};
 use crate::support::{
     left,
-    worker::{TestHost, running_host},
+    worker::{TestHost, running_host, signal},
 };
 
 /// Longer than the server takes to look at all plans again.
@@ -227,12 +227,7 @@ async fn a_plan_only_has_what_its_owner_may_use() {
     let laptop = Laptop::new(&place, riley, "Laptop").await;
     let second = Second::new(&place).await;
     second.let_in(&place, false).await;
-    let new = json!({
-        "name": "Alex's", "provider": "compatible", "address": "https://model.test/v1", "key": NEW_KEY
-    });
-    let theirs = done(alex.post("/ai-connections", new).await).await;
-    let me = person(alex, "alex").await;
-    set_access(alex, &place.home.settings, &me, true).await;
+    let theirs = place.for_alex().await;
     let set_up = format!("{}/set-up", place.home.machine);
     let sandbox = done(alex.post(&set_up, Value::Null).await).await;
     let others = Laptop::new(&place, alex, "Alex's laptop").await;
@@ -246,10 +241,7 @@ async fn a_plan_only_has_what_its_owner_may_use() {
             "no such machine",
         ),
         (json!({ "machineId": Uuid::new_v4() }), "no such machine"),
-        (
-            json!({ "aiConnectionId": theirs["id"] }),
-            "no such AI connection",
-        ),
+        (json!({ "aiConnectionId": theirs }), "no such AI connection"),
         (
             json!({ "aiConnectionId": Uuid::new_v4() }),
             "no such AI connection",
@@ -596,6 +588,14 @@ async fn a_task_waits_for_a_place_only_until_its_plan_ends() {
     let dropped = until(&place, &session, 0, |all| !of(all, "dropped").is_empty()).await;
     let why = of(&dropped, "dropped")[0]["problem"].as_str().unwrap();
     assert!(why.contains("The plan ended"), "{why}");
+    let why = stopped_because(&place, &session).await;
+    assert!(why.contains("the plan ended"), "{why}");
+    // Its next prompt waits like any other, so nobody has to send that again.
+    place.prompt(&session, "say: Never").await;
+    place.has_to_wait(&session).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+    done(riley.post(&format!("{session}/stop"), json!({})).await).await;
     place.run(&personal, false).await;
     place.stays_stopped(&place.sandbox(&session).await).await;
 }
@@ -615,10 +615,18 @@ async fn a_plan_limits_messages_of_the_local_agent_but_not_its_owners() {
     let path = format!("{session}/prompts");
     let by_agent = |text: &str| json!({ "id": Uuid::new_v4(), "text": text, "byAgent": true });
     let two = by_agent("say: Two");
-    // One that arrives twice counts once.
+    // One that arrives twice counts once, also at the same time and as the last one.
+    let hold = "DO $$ BEGIN PERFORM 1 FROM delegations FOR UPDATE; PERFORM pg_sleep(3); END $$";
+    let send = async || {
+        sleep(Duration::from_secs(1)).await;
+        done(laptop.post(&path, two.clone()).await).await;
+    };
+    tokio::join!(place.home.database.run(hold), send(), send());
     done(laptop.post(&path, two.clone()).await).await;
-    done(laptop.post(&path, two).await).await;
     assert_eq!(riley.json(&plan).await["messagesSent"], 1);
+    let sent = "SELECT count(*)::text FROM prompt_ids WHERE id = ";
+    let sent = format!("{sent}'{}'", two["id"].as_str().unwrap());
+    assert_eq!(place.home.database.text(&sent).await, "1");
     let more = laptop.post(&path, by_agent("say: Never")).await;
     let reason = refused(more, StatusCode::CONFLICT).await;
     assert!(reason.contains("no more messages"), "{reason}");
@@ -660,4 +668,104 @@ async fn agents_of_a_plan_only_use_its_shared_tools() {
     // The other one still has to ask.
     let question = asks(&place, &sessions[1], 0).await;
     assert_eq!(question["kind"], "shared");
+}
+
+#[tokio::test]
+async fn agents_of_a_plan_sleep_until_a_message_and_not_after_its_end() {
+    let place = Place::sleepy().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let sandbox = place.home.set_up_machine().await;
+    place.home.wait_until(&sandbox, "running").await;
+    place.falls_asleep(&sandbox).await;
+    let own = json!({ "sandboxId": id(&sandbox) });
+    let tasks = json!([
+        with(place.task("One", "say: First"), own.clone()),
+        with(place.task("Other", "say: Second"), own)
+    ]);
+    let plan = place.propose(&laptop, tasks).await;
+    place.stays(&sandbox, "asleep").await;
+
+    // The approval wakes it up, which is no problem. Its host is slow here, so that it shows.
+    signal(&place.home.worker, "-STOP").await;
+    place.approve(&plan).await;
+    let sessions = place.started(&plan, 2).await;
+    let shown = riley.json(&plan).await;
+    for task in shown["tasks"].as_array().unwrap() {
+        let session = &task["session"];
+        let note = "Your sandbox is waking up. Your prompt starts by itself.";
+        assert_eq!(session["sandboxNote"], note, "{session}");
+        assert_eq!(session["sandboxState"], "waking");
+        assert_eq!(
+            [&task["problem"], &session["problem"]],
+            [&json!(""), &Value::Null]
+        );
+    }
+    signal(&place.home.worker, "-CONT").await;
+    for (session, text) in sessions.iter().zip(["First", "Second"]) {
+        assert_eq!(texts(&turn(&place, session, 0).await), [text]);
+    }
+
+    // Both are done, so it sleeps in the middle of the plan. A message wakes it up.
+    place.falls_asleep(&sandbox).await;
+    let shown = riley.json(&plan).await;
+    assert_eq!(shown["endedAt"], Value::Null);
+    assert_eq!(shown["tasks"][0]["session"]["sandboxState"], "asleep");
+    let before = latest_in(&place, &sessions[0]).await;
+    let message = json!({ "id": Uuid::new_v4(), "text": "say: Awake", "byAgent": true });
+    let path = format!("{}/prompts", sessions[0]);
+    done(laptop.post(&path, message).await).await;
+    assert_eq!(texts(&turn(&place, &sessions[0], before).await), ["Awake"]);
+    assert_eq!(riley.json(&plan).await["messagesSent"], 1);
+
+    // The end wakes nothing.
+    place.falls_asleep(&sandbox).await;
+    place.write_down_states().await;
+    place.end(&plan).await;
+    place.stays(&sandbox, "asleep").await;
+    assert_eq!(place.states().await, "");
+    assert!(place.is_quiet().await);
+    for session in &sessions {
+        assert_eq!(riley.json(session).await["stoppedBecause"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn a_task_that_is_stuck_holds_up_no_other_plan() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let own = place.for_alex().await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let others = Laptop::new(&place, alex, "Alex's laptop").await;
+    let tasks: Vec<_> = (0..4)
+        .map(|n| place.task(&format!("Agent {n}"), "say: Late"))
+        .collect();
+    let stuck = place.propose(&laptop, tasks.into()).await;
+    let connection = json!({ "aiConnectionId": own });
+    let quick = json!([with(place.task("Quick", "say: Soon"), connection)]);
+    let quick = place.propose(&others, quick).await;
+
+    // Nothing of Riley's can start for a while.
+    let hold = format!(
+        "DO $$ BEGIN PERFORM 1 FROM ai_connections WHERE id = '{}' FOR UPDATE;
+             PERFORM pg_sleep(15); END $$",
+        place.connection
+    );
+    let started = |count: usize| {
+        move |plan: &Value| {
+            let tasks = plan["tasks"].as_array().unwrap().iter();
+            tasks.filter(|task| task["session"].is_object()).count() == count
+        }
+    };
+    let go_on = async {
+        sleep(Duration::from_secs(1)).await;
+        place.approve(&stuck).await;
+        let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+        let path = format!("{quick}/approve");
+        done(alex.post(&path, approval).await).await;
+        alex.wait_within(8, &quick, started(1)).await;
+        assert!(started(0)(&riley.json(&stuck).await));
+    };
+    tokio::join!(place.home.database.run(&hold), go_on);
+    riley.wait_for(&stuck, started(4)).await;
 }

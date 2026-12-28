@@ -578,8 +578,8 @@ sequenceDiagram
 ```
 
 - The server starts the tasks from its own copy, so OpenCode can be closed by then.
-- A loop in the server starts what waits and ends what is over. It looks when a plan is approved, when a
-  host comes or goes, and every ten seconds. A task that has to wait says why.
+- A loop in the server starts what waits and ends what is over. It looks when a plan is approved, when
+  something changes on a host, and every ten seconds, but at most once a second. A task that has to wait says why.
 - A task's session is like any other, and links to its plan. While that runs, the session keeps its
   model and only uses the shared tools in the plan.
 - When the plan ends, all of its agents stop. Changes to a plan lock the person, then the plan, then

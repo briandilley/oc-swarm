@@ -6,12 +6,20 @@
 //! what every other change locks: the host, sandboxes, sessions. A task comes last. Locking the
 //! plan is what keeps a task from starting while its plan ends.
 
-use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    sync::Arc,
+    time::Duration,
+};
 
 use serde::Serialize;
 use sqlx::{PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
-use tokio::{sync::Notify, time::sleep};
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep, sleep_until},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -38,6 +46,9 @@ const MOST_VERSIONS: i32 = 50;
 const MOST_LISTED: i64 = 100;
 /// Some machines come back without anybody saying so.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
+/// Something changes all the time where many people work.
+const LOOK_AT_MOST_EVERY: Duration = Duration::from_secs(1);
+const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 
 const NOT_CLONED: &str = "The plan ended before the repository was cloned.";
 const NOT_READ: &str = "The plan ended before the agent read this.";
@@ -551,6 +562,10 @@ impl Delegations {
     async fn end_as(&self, owner: Uuid, id: Uuid, why: Why) -> anyhow::Result<Result<(), Denied>> {
         let keys = self.sessions.agents.keys(owner).await?;
         let mut change = self.pool.begin().await?;
+        // Nobody waits for these, but other plans do.
+        if matches!(why, Why::Time | Why::Expired) {
+            wait_briefly(&mut change).await?;
+        }
         lock_owner(&mut change, owner).await?;
         let Some(plan) = lock(&mut change, owner, id).await? else {
             return Ok(Err(Denied::Missing));
@@ -605,8 +620,16 @@ impl Delegations {
     /// long as the server does.
     pub async fn look_after(self) -> Infallible {
         let mut changes = self.sessions.sandboxes.hosts.changes();
+        let mut forgot: Option<Instant> = None;
         loop {
             changes.borrow_and_update();
+            let next = Instant::now() + LOOK_AT_MOST_EVERY;
+            if forgot.is_none_or(|at| at.elapsed() > FORGET_EVERY) {
+                match self.forget_old().await {
+                    Ok(()) => forgot = Some(Instant::now()),
+                    Err(error) => tracing::warn!(%error, "can't delete old plans for agents"),
+                }
+            }
             if let Err(error) = self.go_on().await {
                 tracing::warn!(
                     error = format!("{error:#}"),
@@ -618,7 +641,17 @@ impl Delegations {
                 _ = changes.changed() => {}
                 () = sleep(LOOK_EVERY) => {}
             }
+            sleep_until(next).await;
         }
+    }
+
+    async fn forget_old(&self) -> sqlx::Result<()> {
+        if !self.sessions.sandboxes.hosts.are_closed().await? {
+            sqlx::query("DELETE FROM delegations WHERE ended_at < now() - interval '30 days'")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn go_on(&self) -> anyhow::Result<()> {
@@ -647,7 +680,12 @@ impl Delegations {
         )
         .fetch_all(&self.pool)
         .await?;
+        let mut stuck = HashSet::new();
         for (task, user_id, username) in waiting {
+            // Their other tasks would wait for the same, and those of everyone else after them.
+            if stuck.contains(&user_id) {
+                continue;
+            }
             // They approved it, maybe in a browser that is signed out by now.
             let owner = SignedIn {
                 id: Uuid::nil(),
@@ -658,11 +696,9 @@ impl Delegations {
             };
             if let Err(error) = self.start(&owner, task).await {
                 tracing::warn!(%task, error = format!("{error:#}"), "can't start a task");
+                stuck.insert(user_id);
             }
         }
-        sqlx::query("DELETE FROM delegations WHERE ended_at < now() - interval '30 days'")
-            .execute(&self.pool)
-            .await?;
         Ok(())
     }
 
@@ -782,6 +818,15 @@ async fn lock(change: &mut PgConnection, owner: Uuid, id: Uuid) -> sqlx::Result<
     .bind(id)
     .fetch_optional(change)
     .await
+}
+
+/// Has a change fail soon if others hold what it needs, because all plans take turns. It is tried
+/// again anyway.
+pub async fn wait_briefly(change: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SET LOCAL lock_timeout = '2s'")
+        .execute(change)
+        .await?;
+    Ok(())
 }
 
 /// Holds the plan of a task that is about to start, for a change that has locked its owner but

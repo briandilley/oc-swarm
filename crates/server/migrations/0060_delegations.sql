@@ -91,8 +91,7 @@ FROM delegations d JOIN delegation_versions v ON v.delegation_id = d.id AND v.ve
     JOIN delegation_tasks t ON t.version_id = v.id
 WHERE ended_at IS NULL;
 
--- 'plan' is new: the plan of the session ended. 'unanswered' and 'silent' belong to a migration
--- with a lower number, see 0044.
+-- 'plan' is new: the plan of the session ended.
 ALTER TABLE sessions
     DROP CONSTRAINT sessions_stopped_because_check,
     ADD CONSTRAINT sessions_stopped_because_check CHECK (

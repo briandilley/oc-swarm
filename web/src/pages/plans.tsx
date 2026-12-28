@@ -198,6 +198,11 @@ function Task({ plan, task, machine }: { plan: AgentPlan; task: PlanTask; machin
             <Text size="sm">{inLine(problem)}</Text>
           </Alert>
         )}
+        {!problem && session?.sandboxNote && !session.stoppedBecause && (
+          <Text size="sm" c="dimmed" role="note">
+            {[session.sandboxNote, session.endedPrograms].filter(Boolean).join(" ")}
+          </Text>
+        )}
         <Facts facts={facts} />
         <Text size="sm" fw={500}>
           What it should do

@@ -1935,6 +1935,19 @@ impl Place {
         added["id"].as_str().unwrap().into()
     }
 
+    /// Lets Alex work on the machine too. Returns their AI connection.
+    async fn for_alex(&self) -> String {
+        let alex = &self.home.alex;
+        set_access(alex, &self.home.settings, &person(alex, "alex").await, true).await;
+        let new = json!({
+            "name": "Alex's", "provider": "compatible", "address": "https://model.test/v1", "key": NEW_KEY
+        });
+        let added = done(alex.post("/ai-connections", new).await).await;
+        let change = "UPDATE ai_connections SET address = 'http://model.test/v1'";
+        self.home.database.run(change).await;
+        added["id"].as_str().unwrap().into()
+    }
+
     async fn disconnect(&self, connection: &str) -> Value {
         let path = format!("/ai-connections/{connection}");
         done(self.home.riley.delete(&path).await).await["maybeOn"].clone()

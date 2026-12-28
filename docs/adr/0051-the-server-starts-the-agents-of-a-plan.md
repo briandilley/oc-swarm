@@ -37,12 +37,19 @@ agent proposes, not from whoever controls their computer.
 
 ## Starting
 
-The server looks for tasks to start when a plan is approved, when a host comes or goes, and every ten
-seconds. A task and its session are saved in one change, so a crash in between starts nothing twice.
+The server looks for tasks to start when a plan is approved, when something changes on a host, and every
+ten seconds, but at most once a second. If someone's rows are locked for more than two seconds, it goes
+on with the plans of others and tries again later. A task and its session are saved in one change, so a crash in between starts nothing twice.
 
 If a host is offline or a machine is full, the task waits, and the plan says why. If the machine, AI
 connection or sandbox is gone, the task fails for good. It doesn't start if Alex gets access back
 later, since nobody would expect that any more.
+
+## Sleeping
+
+A personal sandbox where all agents are done can fall asleep in the middle of a plan, see
+[ADR 0045](0045-unused-sandboxes-sleep.md). A task that starts there, or a message to its agent, wakes it
+up. Ending the plan doesn't.
 
 ## Ending
 
