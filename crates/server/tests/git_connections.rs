@@ -326,9 +326,13 @@ async fn machines_from_before_let_gh_reach_github() {
         machines.push(add_machine(&alex, &host, name, "linux").await);
     }
     let sites = alex.json(&machines[0]).await["destinations"].clone();
-    let old: Vec<_> = sites.as_array().unwrap().clone();
-    let old: Vec<_> = old.into_iter().filter(|one| one != github::API).collect();
-    assert_eq!(old.len() + 1, sites.as_array().unwrap().len());
+    // Port 22 came later, and only for new machines.
+    let mut sites = sites.as_array().unwrap().clone();
+    sites.retain(|one| !one.as_str().unwrap().ends_with(":22"));
+    let old = sites.iter().filter(|one| *one != github::API);
+    let old: Vec<_> = old.cloned().collect();
+    assert_eq!(old.len() + 1, sites.len());
+    let sites = Value::from(sites);
     let quoted: Vec<_> = old.iter().map(|one| one.as_str().unwrap()).collect();
     let set = format!(
         "UPDATE machines SET destinations = '{{{}}}'",
@@ -359,7 +363,7 @@ async fn machines_from_before_let_gh_reach_github() {
 
     // As if the server had been older until now.
     database
-        .run("DELETE FROM _sqlx_migrations WHERE version = 42")
+        .run("DELETE FROM _sqlx_migrations WHERE version IN (42, 72)")
         .await;
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;
