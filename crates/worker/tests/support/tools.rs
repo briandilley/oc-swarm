@@ -51,6 +51,12 @@ impl Services {
                 sleep(Duration::from_millis(100)).await;
             }
         }
+        // A new database can take seconds for its first connection, wherever that comes from.
+        let (address, port) = (address.to_string(), DATABASE.to_string());
+        let ask = [
+            "psql", "-h", &address, "-p", &port, "-U", "postgres", "-c", "select 1",
+        ];
+        docker(&[&["exec", &services.0], &ask[..]].concat());
         services
     }
 }
