@@ -78,7 +78,9 @@ async fn the_oldest_agent_daemon_still_works() {
     place.host_deleted_all().await;
 
     let log = place.home.worker_files.log.text();
-    assert!(!log.contains("wrong request"), "{log}");
+    // Daemons come with their worker, so only here does a newer one ask this to save its logins.
+    let mut wrong = log.lines().filter(|line| line.contains("wrong request"));
+    assert!(wrong.all(|line| line.contains(": /end null")), "{log}");
     // Signing out of a Claude plan has no body that could change.
     for request in [
         "connections",
