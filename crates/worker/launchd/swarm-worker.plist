@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Has a Mac run the worker from its start on, also if nobody signs in. Goes to
+     /Library/LaunchDaemons, and has to belong to root. The README says how to fill it in. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>swarm-worker</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/lib/swarm-worker/swarm-worker</string>
+		<string>run</string>
+	</array>
+
+	<!-- The user that runs Docker, never root. -->
+	<key>UserName</key>
+	<string>swarm</string>
+	<!-- Docker Desktop and others each have it somewhere else, in that user's home folder. -->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>DOCKER_HOST</key>
+		<string>unix:///var/run/docker.sock</string>
+	</dict>
+
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Again whenever it ends, for whatever reason. -->
+	<key>KeepAlive</key>
+	<true/>
+	<!-- In seconds. It first has agents save people's logins, which can take 40. -->
+	<key>ExitTimeOut</key>
+	<integer>90</integer>
+	<!-- Otherwise macOS slows down its processor and disk use, as for work that nobody waits for. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+
+	<!-- Only its user can read what it writes, such as this log. -->
+	<key>Umask</key>
+	<string>077</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/swarm-worker.log</string>
+</dict>
+</plist>
