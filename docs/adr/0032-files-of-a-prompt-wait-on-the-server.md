@@ -30,7 +30,9 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
 - The agent daemon recognizes PNG, JPEG, GIF and WebP by their contents. It makes them smaller
   where needed, to at most 2000 by 2000 pixels and 5 MB, which all services we know of take.
 - A picture of more than 25 million pixels isn't opened, because that would take more memory
-  than the daemon may use. The agent hears why it doesn't see one, and can make a smaller copy.
+  than the daemon may use. Smaller ones wait for each other, because one can take almost half of
+  it and all of a person's sessions share the daemon. OpenCode uses the same queue for pictures
+  that an agent reads itself. The agent hears why it doesn't see one, and can make a smaller copy.
   The file in the sandbox is always the one that the person added.
 - **A session has to survive a picture that the service refuses.** OpenCode sends the whole
   conversation in each turn, so one bad picture would end every later turn too. The daemon takes

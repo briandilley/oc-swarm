@@ -360,6 +360,59 @@ async fn an_agent_sees_pictures() {
     assert_eq!(of(&third, "text")[0]["text"], "Alive");
 }
 
+/// Making one of these smaller takes almost half of the daemon's memory, and one daemon has all
+/// sessions of a person. So they wait for each other, also with one that an agent reads itself.
+#[tokio::test]
+async fn large_pictures_take_turns() {
+    let place = Place::new().await;
+    let large = async |shade: u8| {
+        let picture = png(5000, 5000, shade);
+        sent_file(&place.home.riley, "large.png", picture).await
+    };
+    let list = "shell: ls -d /workspace/.swarm-files/*/large.png";
+    let reads = place.start_with(list, &[large(10).await], json!({})).await;
+    let first = allowed_turn(&place, &reads, 0).await;
+    let path = of(&first, "result")[0]["text"].as_str().unwrap().trim();
+    let mut sessions = vec![(reads.clone(), last_number(&first))];
+    for _ in 0..2 {
+        let session = place.start("say: Ready").await;
+        let after = last_number(&turn(&place, &session, 0).await);
+        sessions.push((session, after));
+    }
+    let daemon = place.daemon().await;
+    let started = ["inspect", "-f", "{{.State.StartedAt}}", &daemon];
+    let before = docker(&started).await;
+
+    let files = [large(20).await, large(30).await];
+    let read = format!("read: {path}\nsay: Done");
+    tokio::join!(
+        place.prompt(&reads, &read),
+        place.prompt_with(&sessions[1].0, "say: Done", &files[..1]),
+        place.prompt_with(&sessions[2].0, "say: Done", &files[1..]),
+    );
+    let mut turns = Vec::new();
+    for (session, after) in &sessions {
+        turns.push(turn(&place, session, *after).await);
+    }
+    // Without memory it would have ended, and started again by itself.
+    let events = ["exec", &daemon, "cat", "/sys/fs/cgroup/memory.events"];
+    let events = docker(&events).await;
+    assert!(events.contains("oom_kill 0"), "{events}");
+    assert_eq!(docker(&started).await, before);
+    for (number, entries) in turns.iter().enumerate() {
+        if number == 0 {
+            // The stand-in finds nothing to do in a picture that a tool returned.
+            assert_eq!(of(entries, "text")[0]["text"], "Nothing left");
+            let read = of(entries, "result")[0]["text"].as_str().unwrap();
+            assert!(!read.contains("omitted"), "{read}");
+        } else {
+            assert_eq!(of(entries, "text")[0]["text"], "Done", "{entries:?}");
+            let file = &of(entries, "prompt")[0]["files"][0];
+            assert_eq!(file["picture"], "shown");
+        }
+    }
+}
+
 /// OpenCode sends all pictures of a session in each turn, so one of them could end it for good.
 #[tokio::test]
 async fn a_refused_picture_ends_no_session() {
