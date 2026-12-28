@@ -144,6 +144,14 @@ export function NotFound() {
   )
 }
 
+/** Why a download didn't start. */
+export const NotDownloaded = ({ problem }: { problem: string | undefined }) =>
+  problem && (
+    <Alert color="yellow" role="alert" title="Nothing was downloaded">
+      {problem}
+    </Alert>
+  )
+
 export const Empty = ({ children }: { children: ReactNode }) => (
   <Text c="dimmed" py="sm">
     {children}

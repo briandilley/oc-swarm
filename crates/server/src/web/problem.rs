@@ -52,6 +52,10 @@ impl Problem {
         }
     }
 
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn name_taken(kind: &str, name: &str) -> Self {
         Self::mistake(format!("There is already a {kind} called {name}."))
     }

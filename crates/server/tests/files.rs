@@ -5,16 +5,31 @@ mod support;
 use std::{convert::Infallible, time::Duration};
 
 use axum::body::Bytes;
-use futures_util::{Stream, StreamExt, stream};
+use ed25519_dalek::SigningKey;
+use futures_util::{Stream, StreamExt, future::join_all, stream};
 use http_body_util::StreamBody;
 use hyper::body::Frame;
 use reqwest::{Body, Response, StatusCode, header};
 use serde_json::{Value, json};
 use support::{
-    browser::{Browser, PASSWORD, audit, done, person, refused, set_access},
+    browser::{
+        Browser, PASSWORD, add_machine, audit, done, invite, person, refused, set_access, set_up,
+    },
     home::{Home, id},
+    worker::{FakeWorker, add_host, create_code},
 };
-use tokio::time::{Instant, sleep, timeout};
+use swarm_protocol::{
+    streams,
+    v1::{
+        Backend, HelperReply, HelperRequest, OpenSandbox, Opened, Packed,
+        helper_reply::Body as Reply,
+    },
+};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Instant, sleep, timeout},
+};
+use uuid::Uuid;
 
 const IMAGE: &str = "alpine:3.20";
 
@@ -578,4 +593,167 @@ async fn transfers_end_when_riley_may_not_use_the_sandbox_any_more() {
     }
     let machine = riley.json(&home.machine).await;
     assert_ne!(machine["personal"][0]["id"], id(&sandbox));
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Holds {
+    Nothing,
+    /// It doesn't even open the way to the sandbox.
+    Opening,
+    /// The sandbox got the question and says nothing.
+    Counting,
+}
+
+/// A stand-in for the worker says when it is asked something, so nobody has to guess how far the
+/// server is.
+#[tokio::test]
+async fn preparing_a_download_ends_when_riley_loses_access() {
+    let (_database, server, alex) = set_up().await;
+    let (account, riley) = invite(&server, &alex, "riley").await;
+    let host = add_host(&alex, "Tower").await;
+    let code = create_code(&alex, &host).await;
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    hello.backends = vec![Backend {
+        name: "docker".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into()],
+        containers: true,
+        ..Default::default()
+    }];
+    assert_eq!(worker.introduce(hello).await, Ok(()));
+    let (holds, held) = watch::channel(Holds::Nothing);
+    let (asked, mut questions) = mpsc::unbounded_channel();
+    tokio::spawn(worker.serve(move |mut stream| {
+        let (holds, asked) = (*held.borrow(), asked.clone());
+        async move {
+            let _: OpenSandbox = streams::read(&mut stream).await.unwrap();
+            if holds != Holds::Opening {
+                let opened = Opened::default();
+                streams::write(&mut stream, &opened).await.unwrap();
+                let _: HelperRequest = streams::read(&mut stream).await.unwrap();
+            }
+            if holds == Holds::Nothing {
+                let body = Some(Reply::Packed(Packed::default()));
+                let _ = streams::write(&mut stream, &HelperReply { body }).await;
+            } else {
+                asked.send(()).unwrap();
+            }
+            std::future::pending::<()>().await;
+        }
+    }));
+
+    let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
+    let sandboxes =
+        json!({ "backend": "docker", "image": IMAGE, "cpuMillis": 500, "memoryMb": 192 });
+    done(
+        alex.patch(&settings, json!({ "sandboxes": sandboxes }))
+            .await,
+    )
+    .await;
+    set_access(&alex, &settings, &account, true).await;
+    let sandbox = format!("/machines/{}/sandboxes", id(&settings));
+    let sandbox = done(riley.post(&sandbox, json!({ "name": "Tests" })).await).await;
+    let sandbox = format!("/sandboxes/{}", sandbox["id"].as_str().unwrap());
+    let until = async |state: &str| {
+        riley.wait_for(&sandbox, |one| one["state"] == state).await;
+    };
+    until("running").await;
+    let downloads = format!("{sandbox}/downloads");
+    let prepare = || riley.post(&downloads, json!({ "path": "", "hidden": false }));
+    let mut ready = Vec::new();
+    for _ in 0..4 {
+        let one = done(prepare().await).await;
+        ready.push(format!("{downloads}/{}", one["id"].as_str().unwrap()));
+    }
+
+    for hold in [Holds::Opening, Holds::Counting] {
+        holds.send_replace(hold);
+        let lose = async {
+            for _ in 0..3 {
+                questions.recv().await.unwrap();
+            }
+            let reason = refused(prepare().await, StatusCode::CONFLICT).await;
+            assert!(reason.starts_with("You have 3 downloads"), "{reason}");
+            set_access(&alex, &settings, &account, false).await;
+        };
+        let ended = async { tokio::join!(join_all((0..3).map(|_| prepare())), lose).0 };
+        // Otherwise they would go on for longer than this.
+        let ended = timeout(Duration::from_secs(20), ended).await;
+        for one in ended.expect("they go on without access") {
+            let reason = refused(one, StatusCode::CONFLICT).await;
+            assert_eq!(reason, "You can't use this machine any more.");
+        }
+        // What was ready before doesn't help either.
+        for one in &ready {
+            refused(riley.get(one).await, StatusCode::CONFLICT).await;
+        }
+        holds.send_replace(Holds::Nothing);
+        set_access(&alex, &settings, &account, true).await;
+        until("stopped").await;
+        done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+        until("running").await;
+    }
+
+    // They left nothing behind: with one more there are five, and all three places are free.
+    let one = done(prepare().await).await;
+    ready.push(format!("{downloads}/{}", one["id"].as_str().unwrap()));
+    for one in &ready {
+        let progress = riley.json(&format!("{one}/progress")).await;
+        assert_eq!(progress["state"], "ready");
+    }
+    holds.send_replace(Holds::Counting);
+    let mut sent = Vec::new();
+    for one in &ready[..3] {
+        sent.push(riley.get(one).await);
+        assert_eq!(sent.last().unwrap().status(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_download_is_never_taken_for_the_file() {
+    let (home, sandbox) = home().await;
+    let riley = &home.riley;
+    let download = format!("{sandbox}/files/download?path=gone.txt");
+    let said = async |attempt: Uuid| riley.json(&format!("/download-attempts/{attempt}")).await;
+    let missing = refused(riley.get(&download).await, StatusCode::CONFLICT).await;
+
+    let first = Uuid::new_v4();
+    assert_eq!(said(first).await, json!({ "state": "waiting" }));
+    let folder = format!("{sandbox}/downloads/{}", Uuid::new_v4());
+    let expired =
+        "This download isn't ready any more. Go back to the folder and download it again.";
+    for (attempt, path, why) in [
+        (
+            first,
+            format!("{download}&attempt={first}"),
+            missing.as_str(),
+        ),
+        (first, format!("{folder}?attempt={first}"), expired),
+    ] {
+        let answer = riley.get(&path).await;
+        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        let name =
+            "attachment; filename=\"NOT DOWNLOADED.txt\"; filename*=UTF-8''NOT%20DOWNLOADED%2Etxt";
+        assert_eq!(header(&answer, "content-disposition"), name);
+        let text = answer.text().await.unwrap();
+        assert_eq!(
+            text,
+            "This download was refused. The page where you started it says why.\n"
+        );
+        assert_eq!(
+            said(attempt).await,
+            json!({ "state": "refused", "problem": why })
+        );
+    }
+    // Nobody else hears about it.
+    let seen = home.alex.json(&format!("/download-attempts/{first}")).await;
+    assert_eq!(seen, json!({ "state": "waiting" }));
+
+    home.inside(&sandbox, "echo here > gone.txt; echo made")
+        .await;
+    let next = Uuid::new_v4();
+    let answer = riley.get(&format!("{download}&attempt={next}")).await;
+    assert_eq!(answer.text().await.unwrap(), "here\n");
+    assert_eq!(said(next).await, json!({ "state": "started" }));
 }

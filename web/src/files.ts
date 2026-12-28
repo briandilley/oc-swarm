@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 
 import { inLine } from "../../plugin/src/text"
@@ -54,6 +55,8 @@ export type Progress =
   | { state: "done"; bytes: number; leftOut: number }
   | { state: "cutOff"; problem: string }
 
+type Started = { state: "waiting" | "started" } | { state: "refused"; problem: string }
+
 /** Where sessions work, and commands start. */
 export const WORKSPACE = "/workspace"
 const LARGEST_UPLOAD = 1024 ** 3
@@ -75,6 +78,42 @@ export const filesPage = (sandbox: string, path = WORKSPACE, session?: string | 
   `/sandboxes/${sandbox}/files?${new URLSearchParams({ path, ...(session ? { session } : {}) })}`
 export const filesApi = (sandbox: string, what: "" | "/view" | "/picture" | "/download", asked: Record<string, string>) =>
   `/sandboxes/${sandbox}/files${what}?${new URLSearchParams(asked)}`
+
+/** Longer than the server waits for a sandbox. */
+const LONGEST_START = 40_000
+
+/**
+ * A link that saves what it leads to, and says why if the server refuses. `download` keeps the
+ * browser on the page. Without it, iPhones end uploads as soon as someone taps the link.
+ */
+export function useDownload(address: string) {
+  const [attempt, setAttempt] = useState(() => crypto.randomUUID())
+  // The browser doesn't tell the page about the answer.
+  const start = useMutation<void, Error>({
+    mutationFn: async () => {
+      const end = Date.now() + LONGEST_START
+      while (Date.now() < end) {
+        const answer = await request<Started>("GET", `/download-attempts/${attempt}`)
+        if (answer.state === "started") return
+        if (answer.state === "refused") throw new Error(answer.problem)
+        await new Promise((wake) => setTimeout(wake, 500))
+      }
+      throw new Error("This download didn't start. Try again.")
+    },
+    // The next tap is another one. Not earlier, because the browser reads the link after `onClick`.
+    onSettled: () => setAttempt(crypto.randomUUID()),
+  })
+  return {
+    problem: start.error?.message,
+    link: {
+      href: `/api${address}${address.includes("?") ? "&" : "?"}attempt=${attempt}`,
+      download: true,
+      onClick: () => {
+        if (!start.isPending) start.mutate()
+      },
+    },
+  }
+}
 
 export type Upload = {
   id: number

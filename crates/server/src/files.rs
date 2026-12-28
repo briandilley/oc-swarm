@@ -15,7 +15,7 @@ use swarm_protocol::{
     streams::{self, Stream},
     v1::{
         Entry, FilePart, HelperReply, HelperRequest, LeftOut, ListFolder, Listed, PackFolder,
-        ReadFile, Upload, entry::Kind, helper_reply::Body, helper_request::Body as Request,
+        Packed, ReadFile, Upload, entry::Kind, helper_reply::Body, helper_request::Body as Request,
         left_out::Reason,
     },
 };
@@ -59,6 +59,9 @@ const PICTURE_START: usize = 1 << 20;
 /// How long a prepared download can be started.
 const READY_FOR: Duration = Duration::from_secs(10 * 60);
 const MOST_READY: usize = 5;
+/// How long a page can ask whether a download started, and for how many of one sign-in.
+const REMEMBER_ATTEMPTS: Duration = Duration::from_secs(60);
+const MOST_ATTEMPTS: usize = 10;
 const MOST_LISTED: usize = 1000;
 /// How much of what a download leaves out is listed on the page, and in the zip.
 const LEFT_OUT_SHOWN: usize = 100;
@@ -83,6 +86,23 @@ struct Now {
     /// How many downloads and uploads each person has.
     busy: HashMap<Uuid, usize>,
     packs: HashMap<Uuid, Pack>,
+    attempts: HashMap<Uuid, Attempt>,
+}
+
+/// Someone tapped a link to download something. The page can't see the answer to that, so it
+/// asks what became of it.
+struct Attempt {
+    sign_in: Uuid,
+    at: Instant,
+    now: Start,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum Start {
+    Waiting,
+    Started,
+    Refused { problem: String },
 }
 
 /// A folder that is ready to download.
@@ -166,6 +186,45 @@ impl Asked {
     async fn next_within(&mut self, limit: Duration) -> std::result::Result<Body, String> {
         answer(timeout(limit, streams::read(&mut self.0)).await)
     }
+
+    async fn listing(&mut self) -> std::result::Result<Listing, String> {
+        let mut all = Vec::new();
+        loop {
+            match self.next().await? {
+                // The helper never sends a list or a part with nothing in it. Someone who does could
+                // go on like that forever.
+                Body::Entries(more)
+                    if !more.entries.is_empty()
+                        && all.len() + more.entries.len() <= MOST_LISTED =>
+                {
+                    all.extend(more.entries);
+                }
+                Body::Listed(listed) => return Ok(Listing::Folder(all, listed)),
+                Body::Found(entry) => return Ok(Listing::Other(entry)),
+                _ => return Err(UNEXPECTED.into()),
+            }
+        }
+    }
+
+    /// What is in a folder, and the first and the number of what a download would leave out.
+    async fn count(&mut self) -> std::result::Result<(Packed, Vec<LeftOut>, usize), String> {
+        let (mut left_out, mut left_out_count) = (Vec::new(), 0);
+        loop {
+            match self.next_within(LONGEST_COUNT).await? {
+                Body::LeftOut(one) => {
+                    left_out_count += 1;
+                    if left_out_count > MOST_PACKED {
+                        return Err(TOO_MANY.into());
+                    }
+                    if left_out.len() < LEFT_OUT_SHOWN {
+                        left_out.push(one);
+                    }
+                }
+                Body::Packed(packed) => return Ok((packed, left_out, left_out_count)),
+                _ => return Err(UNEXPECTED.into()),
+            }
+        }
+    }
 }
 
 fn answer(
@@ -173,7 +232,10 @@ fn answer(
 ) -> std::result::Result<Body, String> {
     let reply = read.map_err(|_| "The sandbox isn't answering.")?;
     match reply.ok().and_then(|reply| reply.body) {
-        Some(Body::Problem(problem)) => Err(problem.chars().take(300).collect()),
+        Some(Body::Problem(problem)) => {
+            let start: String = problem.chars().take(300).collect();
+            Err(visible(start.as_bytes()))
+        }
         Some(body) => Ok(body),
         None => Err(LOST_HOST.into()),
     }
@@ -201,7 +263,7 @@ impl Opened {
         let length = (length as u64).min(self.entry.bytes) as usize;
         while self.start.len() < length {
             match self.asked.next().await? {
-                Body::Contents(part) => self.start.extend(part),
+                Body::Contents(part) if !part.is_empty() => self.start.extend(part),
                 _ => return Err(UNEXPECTED.into()),
             }
         }
@@ -254,16 +316,16 @@ impl Files {
             Err(denied) => return Ok(Err(denied)),
         };
         let hosts = &self.sandboxes.hosts;
-        let opened = hosts.open_sandbox(host, sandbox, by.user_id, false).await;
-        let mut stream = match opened {
-            Ok(stream) => stream,
-            Err(problem) => return Ok(Err(Denied::Unavailable(problem))),
+        let open = async {
+            let mut stream = hosts.open_sandbox(host, sandbox, by.user_id, false).await?;
+            let request = HelperRequest { body: Some(body) };
+            let sent = streams::write(&mut stream, &request).await;
+            sent.map_err(|_| LOST_HOST)?;
+            Ok(Asked(stream))
         };
-        let request = HelperRequest { body: Some(body) };
-        if streams::write(&mut stream, &request).await.is_err() {
-            return Ok(Denied::unavailable(LOST_HOST));
-        }
-        Ok(Ok(Asked(stream)))
+        // A host that is stuck can take a while.
+        let opened = self.while_allowed(by, sandbox, open).await;
+        Ok(opened.map_err(Denied::Unavailable))
     }
 
     pub async fn list(&self, by: &SignedIn, sandbox: Uuid, folder: ListFolder) -> Result<Listing> {
@@ -271,20 +333,7 @@ impl Files {
             Ok(asked) => asked,
             Err(denied) => return Ok(Err(denied)),
         };
-        let mut all = Vec::new();
-        let listing = async {
-            loop {
-                match asked.next().await? {
-                    Body::Entries(more) if all.len() + more.entries.len() <= MOST_LISTED => {
-                        all.extend(more.entries);
-                    }
-                    Body::Listed(listed) => return Ok(Listing::Folder(all, listed)),
-                    Body::Found(entry) => return Ok(Listing::Other(entry)),
-                    _ => return Err(UNEXPECTED.into()),
-                }
-            }
-        };
-        Ok(listing.await.map_err(Denied::Unavailable))
+        Ok(asked.listing().await.map_err(Denied::Unavailable))
     }
 
     pub async fn open(&self, by: &SignedIn, sandbox: Uuid, path: Vec<u8>) -> Result<Opened> {
@@ -357,8 +406,9 @@ impl Files {
                     to.send(start).await?;
                 }
                 while left > 0 {
-                    let Body::Contents(part) = asked.next().await? else {
-                        return Err(UNEXPECTED.into());
+                    let part = match asked.next().await? {
+                        Body::Contents(part) if !part.is_empty() => part,
+                        _ => return Err(UNEXPECTED.into()),
                     };
                     left = left.checked_sub(part.len() as u64).ok_or(UNEXPECTED)?;
                     to.send(part).await?;
@@ -391,21 +441,11 @@ impl Files {
             Ok(asked) => asked,
             Err(denied) => return Ok(Err(denied)),
         };
-        let mut left_out = Vec::new();
-        let mut left_out_count = 0;
-        let counted = loop {
-            match asked.next_within(LONGEST_COUNT).await {
-                Ok(Body::LeftOut(one)) => {
-                    left_out_count += 1;
-                    if left_out.len() < LEFT_OUT_SHOWN {
-                        left_out.push(one);
-                    }
-                }
-                Ok(Body::Packed(packed)) => break packed,
-                Ok(_) => return Ok(Denied::unavailable(UNEXPECTED)),
+        let (counted, left_out, left_out_count) =
+            match self.while_allowed(by, sandbox, asked.count()).await {
+                Ok(counted) => counted,
                 Err(problem) => return Ok(Err(Denied::Unavailable(problem))),
-            }
-        };
+            };
         if counted.bytes > LARGEST_PACK {
             return Ok(Denied::unavailable(TOO_LARGE));
         }
@@ -436,6 +476,33 @@ impl Files {
         let mut now = self.now();
         let pack = now.pack(by, sandbox, id)?;
         Some(pack.progress.clone())
+    }
+
+    /// The page chose the number of the attempt before someone tapped the link.
+    pub fn attempted(&self, by: &SignedIn, attempt: Uuid, started: Start) {
+        let mut now = self.now();
+        let attempts = &mut now.attempts;
+        attempts.retain(|_, one| one.at.elapsed() < REMEMBER_ATTEMPTS);
+        let theirs = attempts.iter().filter(|(_, one)| one.sign_in == by.id);
+        if theirs.clone().count() >= MOST_ATTEMPTS
+            && let Some(oldest) = theirs.min_by_key(|(_, one)| one.at).map(|(id, _)| *id)
+        {
+            attempts.remove(&oldest);
+        }
+        let one = Attempt {
+            sign_in: by.id,
+            at: Instant::now(),
+            now: started,
+        };
+        attempts.insert(attempt, one);
+    }
+
+    pub fn attempt(&self, by: &SignedIn, attempt: Uuid) -> Start {
+        let now = self.now();
+        let found = now.attempts.get(&attempt);
+        found
+            .filter(|one| one.sign_in == by.id)
+            .map_or(Start::Waiting, |one| one.now.clone())
     }
 
     /// Sends a folder that was prepared, and its name.
@@ -719,8 +786,8 @@ impl Drop for Shown {
     }
 }
 
-/// Sends a whole folder as a zip. Returns how large the files in it were.
-/// Returns how many bytes of files it sent, and how much it had to leave out.
+/// Sends a whole folder as a zip. Returns how many bytes of files are in it, and how much had to
+/// be left out.
 async fn pack_all(
     mut asked: Asked,
     top: &[u8],
@@ -761,7 +828,7 @@ async fn pack_all(
                     kind,
                 }));
             }
-            Body::Contents(part) => {
+            Body::Contents(part) if !part.is_empty() => {
                 left = left.checked_sub(part.len() as u64).ok_or(UNEXPECTED)?;
                 total += part.len() as u64;
                 if total > LARGEST_PACK {
@@ -771,6 +838,9 @@ async fn pack_all(
             }
             Body::LeftOut(one) => {
                 left_out += 1;
+                if left_out > MOST_PACKED {
+                    return Err(TOO_MANY.into());
+                }
                 if note.len() < LARGEST_NOTE {
                     let _ = writeln!(note, "{}: {}", visible(&one.path), why(&one));
                 } else {
@@ -883,13 +953,13 @@ mod tests {
     use std::io::Read;
 
     use flate2::read::DeflateDecoder;
-    use swarm_protocol::{streams::End, v1::Packed};
+    use swarm_protocol::{streams::End, v1::Entries};
     use tokio::io::duplex;
 
     use super::*;
 
-    /// The zip of a folder, if a sandbox says that this is in it.
-    async fn pack(all: Vec<Body>) -> std::result::Result<Vec<u8>, String> {
+    /// A sandbox that answers with this.
+    async fn sandbox(all: Vec<Body>) -> Asked {
         let (here, there) = duplex(1 << 20);
         let (opener, work) = streams::connect(here, End::Near(1, 0), async |_| {});
         tokio::spawn(work);
@@ -898,7 +968,7 @@ mod tests {
             let all = all.clone();
             async move {
                 let _: HelperRequest = streams::read(&mut stream).await.unwrap();
-                for body in all.iter().cloned().chain([Body::Packed(Packed::default())]) {
+                for body in all.iter().cloned() {
                     let reply = HelperReply { body: Some(body) };
                     if streams::write(&mut stream, &reply).await.is_err() {
                         return;
@@ -910,7 +980,13 @@ mod tests {
         let mut stream = opener.open().await.unwrap();
         let request = HelperRequest::default();
         streams::write(&mut stream, &request).await.unwrap();
+        Asked(stream)
+    }
 
+    /// The zip of a folder, if a sandbox says that this is in it.
+    async fn pack(mut all: Vec<Body>) -> std::result::Result<Vec<u8>, String> {
+        all.push(Body::Packed(Packed::default()));
+        let asked = sandbox(all).await;
         let (to, mut from) = mpsc::channel(1);
         let zip = async {
             let mut zip = Vec::new();
@@ -921,7 +997,7 @@ mod tests {
         };
         let work = async {
             let to = To(to);
-            pack_all(Asked(stream), b"top", false, |_| {}, &to).await
+            pack_all(asked, b"top", false, |_| {}, &to).await
         };
         let (done, zip) = tokio::join!(work, zip);
         done.map(|_| zip)
@@ -975,6 +1051,41 @@ mod tests {
         let more = note.lines().last().unwrap();
         let lines = note.lines().count() - 3;
         assert_eq!(more, format!("and {} more", 1000 - lines));
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_that_never_gets_on_is_not_heard_out() {
+        let file = Entry {
+            bytes: 1,
+            kind: Kind::File.into(),
+            ..Default::default()
+        };
+        let nothing = Body::Contents(Vec::new());
+        let zip = pack(vec![Body::Found(file.clone()), nothing.clone()]).await;
+        assert_eq!(zip.unwrap_err(), UNEXPECTED);
+        let mut opened = Opened {
+            entry: file,
+            asked: sandbox(vec![nothing, Body::Contents(vec![0])]).await,
+            start: Vec::new(),
+        };
+        assert_eq!(opened.read_to(1).await.unwrap_err(), UNEXPECTED);
+        let empty = Body::Entries(Entries::default());
+        let listing = vec![empty, Body::Listed(Listed::default())];
+        let listing = sandbox(listing).await.listing().await;
+        assert_eq!(listing.err().unwrap(), UNEXPECTED);
+
+        let mut endless = vec![Body::LeftOut(LeftOut::default()); MOST_PACKED + 1];
+        assert_eq!(pack(endless.clone()).await.unwrap_err(), TOO_MANY);
+        endless.push(Body::Packed(Packed::default()));
+        let counted = sandbox(endless).await.count().await;
+        assert_eq!(counted.unwrap_err(), TOO_MANY);
+    }
+
+    #[tokio::test]
+    async fn problems_from_a_sandbox_hide_nothing() {
+        let problem = Body::Problem("not \u{202e}found\n".into());
+        let seen = sandbox(vec![problem]).await.next().await;
+        assert_eq!(seen.unwrap_err(), "not [U+202E]found[U+000A]");
     }
 
     #[tokio::test(start_paused = true)]

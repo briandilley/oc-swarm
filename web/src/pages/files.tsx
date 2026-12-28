@@ -35,11 +35,12 @@ import {
   type Listing,
   readable,
   type Upload,
+  useDownload,
   useUploads,
   type View,
   WORKSPACE,
 } from "../files"
-import { Loaded, Page, size, When } from "../parts"
+import { Loaded, NotDownloaded, Page, size, When } from "../parts"
 import { DownloadFolder } from "./files-download"
 import { RunButton } from "./sandboxes"
 
@@ -334,6 +335,7 @@ function FileView({ place, entry }: { place: Place; entry: Entry }) {
     enabled: isFile,
     refetchOnWindowFocus: false,
   })
+  const download = useDownload(filesApi(sandbox.id, "/download", { path }))
   // It may be another one than when the page opened.
   const file = view.data?.file ?? entry
   if (entry.targetKind === "missing")
@@ -361,12 +363,13 @@ function FileView({ place, entry }: { place: Place; entry: Entry }) {
             <Button size="xs" variant="default" onClick={() => view.refetch()} loading={view.isRefetching}>
               Refresh
             </Button>
-            <Button size="xs" component="a" href={`/api${filesApi(sandbox.id, "/download", { path })}`}>
+            <Button size="xs" component="a" {...download.link}>
               Download
             </Button>
           </Group>
         )}
       </Group>
+      <NotDownloaded problem={download.problem} />
       {!isFile ? (
         <Text>This is neither a file nor a folder, so there is nothing to show or download.</Text>
       ) : view.error ? (
@@ -473,16 +476,18 @@ function Line({ text, parts }: { text: string; parts: Colored[number] | undefine
 
 function Uploads({ place, uploads: { uploads, answer, cancel, clear } }: { place: Place; uploads: ReturnType<typeof useUploads> }) {
   if (uploads.length === 0) return null
-  const open = uploads.some(({ state }) => ["waiting", "sending", "asks"].includes(state))
+  const isOpen = ({ state }: Upload) => ["waiting", "sending", "asks"].includes(state)
   return (
     <Paper withBorder component="section" aria-label="Uploads" p="md">
       <Group justify="space-between" mb="xs">
         <Text fw={500}>Uploads</Text>
-        <Button size="compact-xs" variant="default" onClick={clear}>
-          Clear finished
-        </Button>
+        {!uploads.every(isOpen) && (
+          <Button size="compact-xs" variant="default" onClick={clear}>
+            Clear finished
+          </Button>
+        )}
       </Group>
-      {open && (
+      {uploads.some(isOpen) && (
         <Text size="sm" c="dimmed" mb="xs">
           Uploads stop if you leave the files of this sandbox.
         </Text>

@@ -22,7 +22,8 @@ use super::{
 };
 use crate::{
     files::{
-        Files, LARGEST_UPLOAD, Listing, Progress, UPLOAD_TOO_LARGE, Uploaded, View, visible, why,
+        Files, LARGEST_UPLOAD, Listing, Progress, Start, UPLOAD_TOO_LARGE, Uploaded, View, visible,
+        why,
     },
     identity::SignedIn,
     zip::safe,
@@ -43,6 +44,7 @@ pub fn router() -> Router<App> {
             "/sandboxes/{id}/downloads/{download}/progress",
             get(progress),
         )
+        .route("/download-attempts/{attempt}", get(attempt))
         .route_layer(middleware::from_fn(only_for_our_pages))
 }
 
@@ -247,16 +249,65 @@ async fn picture(
 
 async fn download(
     State(files): State<Files>,
-    by: SignedIn,
+    by: Result<SignedIn, Problem>,
     Ids(id): Ids<Uuid>,
     Query(at): Query<At>,
+    Query(tapped): Query<Tapped>,
 ) -> Result<Response, Problem> {
-    let opened = files.open(&by, id, at.path.0).await??;
-    let (name, bytes) = (safe(&opened.entry.name), opened.entry.bytes);
-    let mut response = files.send(&by, id, opened)?.into_response();
-    protect(&mut response, "application/octet-stream", Some(bytes));
-    save_as(&mut response, &name);
-    Ok(response)
+    let answer = async |by: &SignedIn| {
+        let opened = files.open(by, id, at.path.0).await??;
+        let (name, bytes) = (safe(&opened.entry.name), opened.entry.bytes);
+        let mut response = files.send(by, id, opened)?.into_response();
+        protect(&mut response, "application/octet-stream", Some(bytes));
+        save_as(&mut response, &name);
+        Ok(response)
+    };
+    tapped.answer(&files, by, answer).await
+}
+
+/// Our pages add a number to each link, so that they can ask what became of it.
+#[derive(Deserialize)]
+struct Tapped {
+    attempt: Option<Uuid>,
+}
+
+impl Tapped {
+    /// Some browsers save whatever a link to a download answers, so a refusal must not look like
+    /// the file. The page shows the reason.
+    async fn answer(
+        self,
+        files: &Files,
+        by: Result<SignedIn, Problem>,
+        answer: impl AsyncFnOnce(&SignedIn) -> Result<Response, Problem>,
+    ) -> Result<Response, Problem> {
+        let answered = match &by {
+            Ok(by) => answer(by).await,
+            Err(_) => Err(Problem::SIGN_IN),
+        };
+        let Some(attempt) = self.attempt else {
+            return answered;
+        };
+        let started = match &answered {
+            Ok(_) => Start::Started,
+            Err(problem) => Start::Refused {
+                problem: problem.text().into(),
+            },
+        };
+        if let Ok(by) = &by {
+            files.attempted(by, attempt, started);
+        }
+        answered.or_else(|problem| {
+            let text = "This download was refused. The page where you started it says why.\n";
+            let mut response = (problem.into_response().status(), text).into_response();
+            protect(&mut response, "text/plain; charset=utf-8", None);
+            save_as(&mut response, "NOT DOWNLOADED.txt");
+            Ok(response)
+        })
+    }
+}
+
+async fn attempt(State(files): State<Files>, by: SignedIn, Ids(attempt): Ids<Uuid>) -> Json<Start> {
+    Json(files.attempt(&by, attempt))
 }
 
 /// Not even a file that says it is a page can do anything with these.
@@ -326,14 +377,18 @@ async fn prepare(
 
 async fn send(
     State(files): State<Files>,
-    by: SignedIn,
+    by: Result<SignedIn, Problem>,
     Ids((id, download)): Ids<(Uuid, Uuid)>,
+    Query(tapped): Query<Tapped>,
 ) -> Result<Response, Problem> {
-    let (name, answer) = files.send_pack(&by, id, download).await??;
-    let mut response = answer.into_response();
-    protect(&mut response, "application/zip", None);
-    save_as(&mut response, &name);
-    Ok(response)
+    let answer = async |by: &SignedIn| {
+        let (name, answer) = files.send_pack(by, id, download).await??;
+        let mut response = answer.into_response();
+        protect(&mut response, "application/zip", None);
+        save_as(&mut response, &name);
+        Ok(response)
+    };
+    tapped.answer(&files, by, answer).await
 }
 
 async fn progress(

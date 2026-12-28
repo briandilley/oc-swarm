@@ -44,6 +44,10 @@ code could do everything that the person can.
 - The size of a zip file isn't known when it starts, and not every browser notices if such
   a download was cut off. So the page also shows whether the server sent all of it. A zip
   file that was cut off can't be opened, because its list of files comes last.
+- A link to a download has the `download` attribute, so the browser stays on the page. Without
+  it, a refusal would replace the page, and WebKit ends uploads as soon as someone taps the link.
+  The page then asks the server what became of the download, and shows why if it was refused.
+  Some browsers save the refusal itself, so it is called `NOT DOWNLOADED.txt`.
 - An upload never replaces a file that the person didn't see. If it changed since then, the
   page asks again.
 

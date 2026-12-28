@@ -3,8 +3,8 @@ import { useDisclosure } from "@mantine/hooks"
 import { useMutation } from "@tanstack/react-query"
 
 import { request, useApi } from "../api"
-import type { Prepared, Progress } from "../files"
-import { size } from "../parts"
+import { type Prepared, type Progress, useDownload } from "../files"
+import { NotDownloaded, size } from "../parts"
 
 /** Says what will be in the zip file before someone downloads it, and what became of it. */
 export function DownloadFolder({ sandbox, path }: { sandbox: string; path: string }) {
@@ -65,6 +65,7 @@ function Ready(props: {
 }) {
   const { address, ready, withHidden, change, again } = props
   const progress = useApi<Progress>(`${address}/progress`, 1)
+  const download = useDownload(address)
   const count = ready.files.toLocaleString()
   const hidden =
     ready.moreHidden || ready.hidden === 0 ? "hidden files" : `${ready.hidden.toLocaleString()} hidden ${ready.hidden === 1 ? "file" : "files"}`
@@ -95,10 +96,14 @@ function Ready(props: {
         </Alert>
       ) : (
         <>
-          <Sent progress={progress.data} total={ready.bytes} />
+          {download.problem ? (
+            <NotDownloaded problem={download.problem} />
+          ) : (
+            <Sent progress={progress.data} total={ready.bytes} />
+          )}
           {progress.data?.state !== "running" && (
             // A real link, because phones only save what someone tapped.
-            <Button component="a" href={`/api${address}`}>
+            <Button component="a" {...download.link}>
               {progress.data?.state === "done" || progress.data?.state === "cutOff" ? "Download again" : "Download"}
             </Button>
           )}

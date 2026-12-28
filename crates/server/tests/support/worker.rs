@@ -1,15 +1,18 @@
 //! The real host worker program, and a stand-in that can misbehave.
 
-use std::{path::PathBuf, process::Stdio};
+use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use prost::Message;
 use serde_json::{Value, json};
 use swarm_protocol::{
-    PROTOCOL_VERSION, WORKER_PATH, proof,
+    HOST_REQUESTS, PROTOCOL_VERSION, WORKER_PATH, proof,
+    streams::{self, End, Stream, Tunnel},
     v1::{
-        ServerMessage, WorkerHello, WorkerMessage, rejected::Reason, server_message, worker_message,
+        Heartbeat, Sandbox, SandboxReport, SandboxReports, ServerMessage, WorkerHello,
+        WorkerMessage, rejected::Reason, sandbox::Wanted, sandbox_report::Status, server_message,
+        worker_message,
     },
 };
 use tempfile::TempDir;
@@ -17,7 +20,7 @@ use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
     process::{Child, Command},
-    time::timeout,
+    time::{interval, timeout},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
 
@@ -198,4 +201,57 @@ impl FakeWorker {
             other => panic!("unexpected {other:?}"),
         }
     }
+
+    /// Says that every sandbox is as the server wants it, and lets `handle` answer all requests
+    /// to them. Goes on until it is dropped or the server disconnects.
+    pub async fn serve<F>(mut self, handle: impl FnMut(Stream) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let (mut tunnel, io) = Tunnel::new();
+        let (_, requests) = streams::connect(io, End::Far(HOST_REQUESTS, 0), handle);
+        let connection = async {
+            let mut heartbeat = interval(Duration::from_secs(5));
+            loop {
+                let answer = tokio::select! {
+                    _ = heartbeat.tick() => worker_message::Body::Heartbeat(Heartbeat::default()),
+                    Some(bytes) = tunnel.leaving.recv() => worker_message::Body::Tunnel(bytes.into()),
+                    frame = self.socket.next() => {
+                        let Some(Ok(tungstenite::Message::Binary(bytes))) = frame else {
+                            return;
+                        };
+                        match ServerMessage::decode(bytes).unwrap().body {
+                            Some(server_message::Body::Tunnel(bytes)) => {
+                                let _ = tunnel.arrived.send(bytes.into());
+                                continue;
+                            }
+                            Some(server_message::Body::Sandboxes(all)) => reports(&all.sandboxes),
+                            _ => continue,
+                        }
+                    }
+                };
+                self.send(answer).await;
+            }
+        };
+        tokio::select! {
+            () = connection => {}
+            () = requests => {}
+        }
+    }
+}
+
+fn reports(all: &[Sandbox]) -> worker_message::Body {
+    let report = |one: &Sandbox| SandboxReport {
+        id: one.id.clone(),
+        status: match one.wanted() {
+            Wanted::Running => Status::Running,
+            Wanted::Deleted => Status::Gone,
+            _ => Status::Stopped,
+        }
+        .into(),
+        ..Default::default()
+    };
+    worker_message::Body::SandboxReports(SandboxReports {
+        reports: all.iter().map(report).collect(),
+    })
 }
