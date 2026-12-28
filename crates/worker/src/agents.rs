@@ -129,8 +129,9 @@ async fn run(
     out_of_memory: &mut bool,
 ) -> anyhow::Result<i32> {
     let folders = &folders_of(links, id).map_err(anyhow::Error::msg)?;
-    // An earlier daemon may have ended without ending what it started.
-    end_all(links, id).await?;
+    // An earlier daemon may have ended without ending what it started, and an earlier worker in the
+    // middle of a check.
+    copy::remove(links, id).await?;
     // Every time, because this worker may be newer than what is there.
     let (contents, _) = programs::read(find(&program.folders)?).await?;
     write(links, id, &folders.at_home(PLACE), contents.as_slice()).await?;

@@ -47,7 +47,8 @@ const TOO_LONG: &str = "The check took too long.";
 
 /// Whether a program can go on with what a daemon has, or why not, in words for administrators that
 /// say nothing about its owner's work. Fails if nobody could find that out. The daemon must not run
-/// meanwhile. If this is dropped, [`remove`] has to follow before the daemon starts again.
+/// meanwhile, and `longest` is without removing the copy. If this is dropped, [`remove`] has to
+/// follow, which each start of a daemon does.
 pub async fn fits(
     links: &Arc<Links>,
     id: &str,
@@ -60,7 +61,7 @@ pub async fn fits(
     tried.unwrap_or_else(|_| Ok(Err(TOO_LONG.into())))
 }
 
-/// Ends a check and removes the copy, if there is one.
+/// Ends all that runs for a daemon, such as a check, and removes the copy, if there is one.
 pub async fn remove(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
     end_all(links, id).await?;
     let (code, _) = run(links, id, &["rm", "-rf", COPY, PROGRAM]).await?;

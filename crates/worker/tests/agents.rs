@@ -396,6 +396,8 @@ async fn a_daemon_from_before_moves_and_keeps_its_files() {
     docker.backend.create(&before).await.unwrap();
     let inside = async |script: &str| docker.inside(&before.id, script).await;
     inside("umask 077; mkdir ~/.swarm-daemon; echo kept > ~/.swarm-daemon/login").await;
+    // A worker that was ended in the middle of a check leaves this.
+    inside("mkdir ~/.swarm-copy; touch ~/.swarm-copy/opencode.db ~/.swarm-next.mjs").await;
     docker.backend.stop(&before.id).await.unwrap();
 
     let backend = Docker::new(&docker.host, support::helpers());
@@ -429,6 +431,8 @@ async fn a_daemon_from_before_moves_and_keeps_its_files() {
     timeout(Duration::from_secs(60), answers()).await.unwrap();
     let state = "id -u; cat ~/.swarm-daemon/login";
     assert_eq!(inside(state).await, "61000\nkept");
+    let left = "ls -A ~ | grep -E 'swarm-(copy|next)'";
+    assert_eq!(inside(left).await, "");
 }
 
 /// Asks for something about signing in to Claude next to Riley's daemon.
