@@ -31,7 +31,7 @@ use rustix::{
     process::{Pid, Resource, Rlimit, Signal, getuid, kill_process, setrlimit},
     stdio::{dup2_stdin, dup2_stdout},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use swarm_protocol::{
     NORMAL_NETWORK, ONLY_PROXY, PROXY_NETWORK, READY, VM_CONNECTIONS, VM_NETWORK_CONNECTIONS,
     streams::{self, End, Opener, Stream},
@@ -103,6 +103,7 @@ pub struct Setup {
     pub start: PathBuf,
     /// What the helper does in there.
     pub work: String,
+    #[serde(deserialize_with = "read_connects")]
     pub network: Connects,
     pub disks: Vec<Disk>,
     pub cpu_millis: u32,
@@ -113,7 +114,7 @@ pub struct Setup {
 }
 
 /// How programs in a virtual machine can connect.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Connects {
     /// With the normal network.
     Normal,
@@ -121,6 +122,23 @@ pub enum Connects {
     Proxy,
     /// Not without the proxy.
     OnlyProxy,
+}
+
+/// Also reads what workers said before there were three ways. One that still runs while its program
+/// is replaced starts the new program. Whether it had the normal network was all it said.
+fn read_connects<'a, D: Deserializer<'a>>(from: D) -> Result<Connects, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Normal(bool),
+        Now(Connects),
+    }
+    Ok(match Written::deserialize(from)? {
+        Written::Normal(true) => Connects::Normal,
+        // It wouldn't take connections that programs make by themselves.
+        Written::Normal(false) => Connects::OnlyProxy,
+        Written::Now(connects) => connects,
+    })
 }
 
 /// What tests change.
@@ -880,4 +898,29 @@ pub fn check(qemu: &Path) -> anyhow::Result<()> {
     let layers = confine::try_layers(qemu)?;
     println!("{}", serde_json::to_string(&layers)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn understands_a_worker_from_before_it_was_replaced() {
+        let of = |network: &str| {
+            let setup = format!(
+                r#"{{"qemu":"/usr/bin/qemu","lock":"/a/about.json","kernel":"/a/kernel",
+                "start":"/a/start","work":"boot","network":{network},"disks":[],
+                "cpu_millis":500,"memory_mb":256,"user":70000,"for_tests":{{}}}}"#
+            );
+            let setup: Setup = serde_json::from_str(&setup).unwrap();
+            // What is written now can be read too.
+            let again: Setup =
+                serde_json::from_str(&serde_json::to_string(&setup).unwrap()).unwrap();
+            assert_eq!(again.network, setup.network);
+            setup.network
+        };
+        assert_eq!(of("true"), Connects::Normal);
+        assert_eq!(of("false"), Connects::OnlyProxy);
+        assert_eq!(of("\"Proxy\""), Connects::Proxy);
+    }
 }
