@@ -2,11 +2,17 @@
 
 mod support;
 
-use std::{collections::HashMap, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::pending,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use support::{Helper, IMAGE, PROXY, TestDocker, helpers, no_agents, spec, tools};
 use swarm_protocol::v1::{
-    Agent, Machine, Network, NetworkKind, Sandbox, Sandboxes, sandbox::Wanted,
+    Agent, Machine, Network, NetworkKind, Sandbox, SandboxReports, Sandboxes, sandbox::Wanted,
     sandbox_report::Status,
 };
 use swarm_worker::{
@@ -15,9 +21,10 @@ use swarm_worker::{
     keeper::Keeper,
     network,
 };
+use tempfile::TempDir;
 use tokio::{
-    io::AsyncWriteExt,
-    net::TcpListener,
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, UnixListener, UnixStream},
     process::Command,
     sync::watch,
     task::JoinSet,
@@ -299,8 +306,160 @@ async fn wait_for(
         }
     };
     let waited = timeout(Duration::from_secs(60), wait).await;
-    assert!(waited.is_ok(), "never {wanted:?}, but {before:?}");
+    let now = keeper.reports().borrow().clone();
+    assert!(waited.is_ok(), "never {wanted:?}, but {before:?}: {now:?}");
     before
+}
+
+/// What the server says about a machine with these sandboxes.
+fn list(wanted: Wanted, network: NetworkKind, all: &[(&Spec, Option<Agent>)]) -> Sandboxes {
+    let describe = |(spec, agent): &(&Spec, Option<Agent>)| Sandbox {
+        id: spec.id.clone(),
+        owner_id: spec.owner.clone(),
+        machine_id: spec.machine.clone(),
+        wanted: wanted.into(),
+        backend: "docker".into(),
+        image: spec.image.clone(),
+        cpu_millis: spec.cpu_millis,
+        memory_mb: spec.memory_mb,
+        agent: agent.clone(),
+        author: None,
+        has_run: false,
+    };
+    Sandboxes {
+        sandboxes: all.iter().map(describe).collect(),
+        machines: vec![Machine {
+            id: "linux".into(),
+            network: Some(Network {
+                kind: network.into(),
+                ..Default::default()
+            }),
+            limits: None,
+        }],
+        ..Default::default()
+    }
+}
+
+/// Docker, but it never answers anything about one container.
+struct StuckDocker {
+    folder: TempDir,
+    /// Its whole ID.
+    on: Arc<Mutex<Option<String>>>,
+    _work: JoinSet<()>,
+}
+
+impl StuckDocker {
+    fn new() -> Self {
+        let folder = TempDir::new().unwrap();
+        let server = UnixListener::bind(folder.path().join("docker")).unwrap();
+        let on = Arc::new(Mutex::new(None::<String>));
+        let is_about = on.clone();
+        let mut work = JoinSet::new();
+        work.spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                let (ours, _) = server.accept().await.unwrap();
+                let is_about = is_about.clone();
+                connections.spawn(async move {
+                    let docker = UnixStream::connect("/var/run/docker.sock").await.unwrap();
+                    let (mut from, mut to) = ours.into_split();
+                    let (mut answers, mut asks) = docker.into_split();
+                    let ask = async {
+                        let mut some = vec![0; 64 * 1024];
+                        while let Ok(count @ 1..) = from.read(&mut some).await {
+                            let line = some[..count].split(|&byte| byte == b'\r').next().unwrap();
+                            let line = String::from_utf8_lossy(line).into_owned();
+                            let stuck = is_about.lock().unwrap().clone();
+                            if line.contains(" HTTP/1.1")
+                                && stuck.is_some_and(|id| line.contains(&id))
+                            {
+                                return pending().await;
+                            }
+                            if asks.write_all(&some[..count]).await.is_err() {
+                                break;
+                            }
+                        }
+                        let _ = asks.shutdown().await;
+                        pending().await
+                    };
+                    // Over once Docker closes it, which ends some of its answers.
+                    tokio::select! {
+                        () = ask => {}
+                        _ = tokio::io::copy(&mut answers, &mut to) => {}
+                    }
+                });
+            }
+        });
+        Self {
+            folder,
+            on,
+            _work: work,
+        }
+    }
+
+    fn api(&self) -> bollard::Docker {
+        let socket = self.folder.path().join("docker");
+        // This also finds out which version of Docker it is, like the worker does.
+        bollard::Docker::connect_with_host(&format!("unix://{}", socket.display())).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn one_stuck_container_does_not_keep_the_others_open() {
+    let docker = TestDocker::new();
+    let stuck_docker = StuckDocker::new();
+    let backend = Docker::new(&docker.host, helpers())
+        .at(stuck_docker.api())
+        .stopping_within(Duration::from_secs(10));
+    let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, no_agents());
+    let (stuck, other) = (spec(IMAGE), spec(IMAGE));
+    let want = |network| {
+        let all = [(&stuck, None), (&other, None)];
+        keeper.want(list(Wanted::Running, network, &all));
+    };
+    want(NORMAL);
+    for sandbox in [&stuck, &other] {
+        wait_for(&keeper, &sandbox.id, (Status::Running, NORMAL)).await;
+    }
+
+    let name = format!("swarm-{}", stuck.id);
+    let whole_id = self::docker(&["inspect", "-f", "{{.Id}}", &name]).await;
+    *stuck_docker.on.lock().unwrap() = Some(whole_id);
+    want(PROXY);
+    wait_for(&keeper, &other.id, (Status::Running, PROXY)).await;
+    assert_eq!(network_of(&docker, &stuck.id).await, NORMAL);
+    // Its page says why, and the machine's page that it still has the normal network.
+    let before = wait_for(&keeper, &stuck.id, (Status::Failed, NORMAL)).await;
+    assert!(before.iter().all(|(_, network)| *network == NORMAL));
+    let reports = keeper.reports().borrow().clone();
+    let mut reports = reports.reports.iter();
+    let report = reports.find(|report| report.id == stuck.id).unwrap();
+    assert!(
+        report
+            .problem
+            .starts_with("Docker can't stop this sandbox."),
+        "{report:?}"
+    );
+    let entered = keeper.open(&stuck.id, &stuck.owner).await;
+    assert_eq!(entered.err().unwrap(), "This sandbox isn't running.");
+
+    // Measuring the others goes on, and nobody sees old numbers for this one.
+    let measured = |reports: &SandboxReports| {
+        let has = |id: &str| {
+            let mut all = reports.reports.iter();
+            all.any(|report| report.id == id && report.usage.is_some())
+        };
+        has(&other.id) && !has(&stuck.id)
+    };
+    let mut reports = keeper.reports();
+    let waited = timeout(Duration::from_secs(30), reports.wait_for(measured));
+    assert!(waited.await.is_ok(), "never measured");
+
+    // It never gave up.
+    *stuck_docker.on.lock().unwrap() = None;
+    wait_for(&keeper, &stuck.id, (Status::Running, PROXY)).await;
 }
 
 #[tokio::test]
@@ -312,34 +471,8 @@ async fn closing_a_machine_is_quick_and_opening_it_waits() {
     let keeper = Keeper::start(backends, network::Network::new(100), unlocked, no_agents());
     let (sandbox, daemon) = (spec(IMAGE), spec(IMAGE));
     let want = |wanted: Wanted, network: NetworkKind| {
-        let describe = |spec: &Spec, agent| Sandbox {
-            id: spec.id.clone(),
-            owner_id: spec.owner.clone(),
-            machine_id: spec.machine.clone(),
-            wanted: wanted.into(),
-            backend: "docker".into(),
-            image: spec.image.clone(),
-            cpu_millis: spec.cpu_millis,
-            memory_mb: spec.memory_mb,
-            agent,
-            author: None,
-            has_run: false,
-        };
-        keeper.want(Sandboxes {
-            sandboxes: vec![
-                describe(&sandbox, None),
-                describe(&daemon, Some(Agent::default())),
-            ],
-            machines: vec![Machine {
-                id: "linux".into(),
-                network: Some(Network {
-                    kind: network.into(),
-                    ..Default::default()
-                }),
-                limits: None,
-            }],
-            ..Default::default()
-        });
+        let agent = Some(Agent::default());
+        keeper.want(list(wanted, network, &[(&sandbox, None), (&daemon, agent)]));
     };
     let id = &sandbox.id;
     let none = NetworkKind::Unspecified;

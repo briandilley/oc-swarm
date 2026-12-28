@@ -283,6 +283,8 @@ message SandboxReport {
   repeated Refused refused = 5;
   // What it has now, or is just getting. Unspecified while it doesn't run.
   NetworkKind network = 6;
+  // The host can't tell right now, so what it said last still counts.
+  bool network_unknown = 7;
 }
 
 // A connection that wasn't allowed.

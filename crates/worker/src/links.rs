@@ -44,6 +44,8 @@ pub struct Links {
     server: Mutex<Option<Opener>>,
     /// Whose name each sandbox got for commits.
     authors: Mutex<HashMap<String, Option<Author>>>,
+    /// Which network each sandbox should have.
+    chosen: Mutex<HashMap<String, NetworkKind>>,
 }
 
 /// A running sandbox as its backend describes it, whatever the server says.
@@ -57,6 +59,16 @@ pub struct Running {
     pub author: Option<Author>,
     /// What it really has, which can still be another one than it should have.
     pub network: NetworkKind,
+}
+
+/// Whether a sandbox that runs with one network has to stop, because another one was chosen.
+/// Without a choice, nothing may run. Opening waits until someone stops it.
+pub fn has_to_close(has: NetworkKind, chosen: NetworkKind) -> bool {
+    match chosen {
+        NetworkKind::Unspecified => true,
+        NetworkKind::Proxy => has == NetworkKind::Normal,
+        NetworkKind::Normal => false,
+    }
 }
 
 /// Locked while connecting, so that each sandbox gets one connection.
@@ -77,6 +89,7 @@ impl Links {
             problems: Problems::default(),
             server: Mutex::default(),
             authors: Mutex::default(),
+            chosen: Mutex::default(),
         }
     }
 
@@ -125,8 +138,19 @@ impl Links {
             .note(format!("saving a name for commits in sandbox {id}"), &done);
     }
 
+    /// What each sandbox should have from now on. Nobody gets into one that still has more.
+    pub fn set_networks(&self, chosen: HashMap<String, NetworkKind>) {
+        *self.chosen.lock().unwrap_or_else(PoisonError::into_inner) = chosen;
+    }
+
+    /// Finds nothing if it has to stop because of its network, even if it hasn't yet.
     pub fn running(&self, id: &str) -> Option<Running> {
-        self.running.borrow().get(id).cloned()
+        let running = self.running.borrow().get(id).cloned()?;
+        let chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        let closes = chosen
+            .get(id)
+            .is_some_and(|&chosen| has_to_close(running.network, chosen));
+        (!closes).then_some(running)
     }
 
     /// Opens a stream to one person's running sandbox, for their agent. Boxed because

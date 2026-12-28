@@ -51,6 +51,12 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Docker finishes what it was asked for, even if the request was dropped.
 const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(10);
 const LEFTOVER_PAUSE: Duration = Duration::from_millis(100);
+/// Usually a few milliseconds.
+const MEASURE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Docker itself gives up on a kill after ten seconds, but not on every one.
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+const CANNOT_STOP: &str = "Docker can't stop this sandbox. The worker keeps trying. If that \
+     doesn't help, an administrator has to restart the host's computer.";
 /// Without any progress.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -61,6 +67,7 @@ pub struct Docker {
     network: Arc<network::Network>,
     /// Called whenever there is a sandbox with the normal network.
     guard: Box<dyn Fn() + Send + Sync>,
+    stop_timeout: Duration,
 }
 
 impl Docker {
@@ -73,6 +80,7 @@ impl Docker {
             network: network::Network::new(host, programs.clone(), network::CHECK_EVERY),
             programs,
             guard: Box::new(|| {}),
+            stop_timeout: STOP_TIMEOUT,
         }
     }
 
@@ -86,6 +94,12 @@ impl Docker {
     /// For tests, which can't wait an hour until it looks again whether sandboxes are kept apart.
     pub fn checking_every(mut self, time: Duration) -> Self {
         self.network = network::Network::new(&self.host, self.programs.clone(), time);
+        self
+    }
+
+    /// For tests of a Docker that is stuck.
+    pub fn stopping_within(mut self, time: Duration) -> Self {
+        self.stop_timeout = time;
         self
     }
 
@@ -409,16 +423,21 @@ impl Backend for Docker {
         };
         let api = self.api().await?;
         // Its programs have a few seconds left, but not to connect to anything.
-        let closed = network::disconnect(api, &container, false).await;
-        let stopped = api.stop_container(&container, Some(options)).await;
-        stopped.map_err(explain)?;
+        let closed = network::disconnect(api, &container, false);
+        let closed = timeout(self.stop_timeout, closed).await;
+        // Also tried if that didn't work. Docker can get stuck on a single container.
+        let stopped = api.stop_container(&container, Some(options));
+        let stopped = timeout(self.stop_timeout, stopped).await;
+        let stuck = |_| Failure::Explained(CANNOT_STOP.into());
+        stopped.map_err(stuck)?.map_err(explain)?;
         // Docker's list may only say so a moment later.
         let give_up = Instant::now() + LEFTOVER_TIMEOUT;
         let still_runs = |found: &Found| found.id == id && found.condition == Condition::Running;
         while self.list().await?.iter().any(still_runs) && Instant::now() < give_up {
             sleep(LEFTOVER_PAUSE).await;
         }
-        closed
+        // It has nothing to connect any more. Starting it removes what is left of its network.
+        closed.unwrap_or(Ok(()))
     }
 
     async fn delete(&self, id: &str) -> Result<(), Failure> {
@@ -507,7 +526,11 @@ impl Backend for Docker {
             };
             let running = container.state == Some(State::RUNNING);
             let activity = if running {
-                self.activity_of(id).await?
+                match timeout(MEASURE_TIMEOUT, self.activity_of(id)).await {
+                    Ok(activity) => activity?,
+                    // Unknown, but that says nothing about the others.
+                    Err(_) => return Ok(None),
+                }
             } else {
                 None
             };

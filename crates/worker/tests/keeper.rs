@@ -2,7 +2,14 @@
 
 mod support;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use support::{Helper, PROXY, TestDocker, TestSandboxes, helpers, no_agents, spec};
@@ -55,7 +62,7 @@ async fn wait_for(keeper: &Keeper, id: &str, status: Status) {
         all.any(|report| report.id == id && report.status() == status)
     };
     let mut reports = keeper.reports();
-    let waited = timeout(Duration::from_secs(30), reports.wait_for(is)).await;
+    let waited = timeout(Duration::from_secs(60), reports.wait_for(is)).await;
     assert!(waited.is_ok(), "never {status:?}");
 }
 
@@ -130,7 +137,7 @@ async fn a_locked_host_stops_everything_until_the_server_answers() {
 async fn what_the_server_does_not_name_is_kept_until_it_says_so() {
     let sandboxes = TestSandboxes::new();
     let (_lock, unlocked) = watch::channel(false);
-    let network = Network::new(100);
+    let network = network::Network::new(100);
     let keeper = Keeper::start(sandboxes.all(), network, unlocked, no_agents());
     let (known, kept) = (sandboxes.spec(), sandboxes.spec());
     let mut wanted = list(
@@ -196,8 +203,42 @@ async fn what_the_server_does_not_name_is_kept_until_it_says_so() {
     wait_for(&keeper, &known.id, Status::Running).await;
 }
 
-/// Never finishes a download.
-struct Stuck;
+/// Never finishes a download, and never stops anything.
+#[derive(Default)]
+struct Stuck {
+    found: Vec<Found>,
+    /// Then it can't even say what it has.
+    silent: AtomicBool,
+    /// Then it never answers that question.
+    hangs: AtomicBool,
+    /// How often it was asked to.
+    stops: AtomicUsize,
+}
+
+impl Stuck {
+    fn running(sandbox: &Spec) -> Arc<Self> {
+        Arc::new(Self {
+            found: vec![Found {
+                id: sandbox.id.clone(),
+                owner: sandbox.owner.clone(),
+                machine: sandbox.machine.clone(),
+                condition: Condition::Running,
+                network: sandbox.network,
+                problem: None,
+            }],
+            ..Self::default()
+        })
+    }
+}
+
+/// Why someone can't get in. Nobody can with [`Stuck`], but some get further.
+async fn enter(keeper: &Keeper, sandbox: &Spec) -> String {
+    let entered = keeper.open(&sandbox.id, &sandbox.owner).await;
+    entered.err().unwrap()
+}
+
+const GOT_IN: &str = "It got this far.";
+const STAYS_OUT: &str = "This sandbox isn't running.";
 
 #[async_trait]
 impl Backend for Stuck {
@@ -215,7 +256,13 @@ impl Backend for Stuck {
     }
 
     async fn list(&self) -> Result<Vec<Found>, Failure> {
-        Ok(Vec::new())
+        if self.hangs.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
+        if self.silent.load(Ordering::Relaxed) {
+            return Err(Failure::Explained("It isn't answering.".into()));
+        }
+        Ok(self.found.clone())
     }
 
     async fn create(&self, _: &Spec) -> Result<(), Failure> {
@@ -227,7 +274,8 @@ impl Backend for Stuck {
     }
 
     async fn stop(&self, _: &str) -> Result<(), Failure> {
-        unreachable!()
+        self.stops.fetch_add(1, Ordering::Relaxed);
+        std::future::pending().await
     }
 
     async fn delete(&self, _: &str) -> Result<(), Failure> {
@@ -235,7 +283,7 @@ impl Backend for Stuck {
     }
 
     async fn connect(&self, _: &str) -> Result<Box<dyn Io>, Failure> {
-        unreachable!()
+        Err(Failure::Explained(GOT_IN.into()))
     }
 
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
@@ -249,7 +297,7 @@ impl Backend for Stuck {
 
 #[tokio::test]
 async fn an_unwanted_sandbox_is_not_finished() {
-    let backends = HashMap::from([("stuck", Arc::new(Stuck) as Arc<dyn Backend>)]);
+    let backends = HashMap::from([("stuck", Arc::new(Stuck::default()) as Arc<dyn Backend>)]);
     let (_lock, unlocked) = watch::channel(false);
     let keeper = Keeper::start(backends, network::Network::new(100), unlocked, no_agents());
     let sandbox = spec("any");
@@ -262,6 +310,108 @@ async fn an_unwanted_sandbox_is_not_finished() {
         keeper.want(list("stuck", &[(&sandbox, wanted)]));
         wait_for(&keeper, &sandbox.id, status).await;
     }
+}
+
+/// Whatever else is wrong, nothing new starts in there, and nobody hears that it is closed.
+#[tokio::test]
+async fn a_sandbox_that_should_be_closed_is_out_of_reach_at_once() {
+    let sandbox = Spec {
+        network: NetworkKind::Normal,
+        ..spec("any")
+    };
+    let stuck = Stuck::running(&sandbox);
+    let backends: Backends = HashMap::from([("stuck", stuck.clone() as _)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let start = || {
+        Keeper::start(
+            backends.clone(),
+            network::Network::new(100),
+            unlocked.clone(),
+            no_agents(),
+        )
+    };
+    let closed = list("stuck", &[(&sandbox, Wanted::Running)]);
+    let mut open = closed.clone();
+    open.machines[0].network.as_mut().unwrap().kind = NetworkKind::Normal.into();
+    let has = |keeper: &Keeper| {
+        let report = keeper.reports().borrow().reports[0].clone();
+        (report.network(), report.network_unknown)
+    };
+
+    let keeper = start();
+    keeper.want(open);
+    wait_for(&keeper, &sandbox.id, Status::Running).await;
+    assert_eq!(enter(&keeper, &sandbox).await, GOT_IN);
+    stuck.silent.store(true, Ordering::Relaxed);
+    keeper.want(closed.clone());
+    assert_eq!(enter(&keeper, &sandbox).await, STAYS_OUT);
+    wait_for(&keeper, &sandbox.id, Status::Failed).await;
+    assert_eq!(enter(&keeper, &sandbox).await, STAYS_OUT);
+    assert_eq!(has(&keeper), (NetworkKind::Normal, false));
+    stuck.silent.store(false, Ordering::Relaxed);
+    wait_for(&keeper, &sandbox.id, Status::Preparing).await;
+    assert_eq!(enter(&keeper, &sandbox).await, STAYS_OUT);
+    assert_eq!(has(&keeper), (NetworkKind::Normal, false));
+    drop(keeper);
+
+    // A worker that just started doesn't know what it has, and says so.
+    stuck.silent.store(true, Ordering::Relaxed);
+    let keeper = start();
+    keeper.want(closed);
+    wait_for(&keeper, &sandbox.id, Status::Failed).await;
+    assert_eq!(has(&keeper), (NetworkKind::Unspecified, true));
+}
+
+#[tokio::test]
+async fn a_backend_that_never_answers_holds_up_nothing_else() {
+    let (sandbox, other_sandbox) = (spec("any"), spec("any"));
+    let (stuck, other) = (Stuck::running(&sandbox), Stuck::running(&other_sandbox));
+    let backends: Backends =
+        HashMap::from([("stuck", stuck.clone() as _), ("other", other.clone() as _)]);
+    let (lock, locked) = watch::channel(false);
+    let keeper = Keeper::start(backends, network::Network::new(100), locked, no_agents());
+    let want = |others: Wanted| {
+        let mut all = list("stuck", &[(&sandbox, Wanted::Running)]);
+        let more = list("other", &[(&other_sandbox, others)]);
+        all.sandboxes.extend(more.sandboxes);
+        keeper.want(all);
+    };
+    want(Wanted::Running);
+    for one in [&sandbox, &other_sandbox] {
+        wait_for(&keeper, &one.id, Status::Running).await;
+    }
+
+    stuck.hangs.store(true, Ordering::Relaxed);
+    want(Wanted::Stopped);
+    wait_for(&keeper, &sandbox.id, Status::Failed).await;
+    assert_eq!(other.stops.load(Ordering::Relaxed), 1);
+    let reports = keeper.reports().borrow().clone();
+    let mut reports = reports.reports.iter();
+    let report = reports.find(|report| report.id == sandbox.id).unwrap();
+    assert_eq!(report.problem, "Stuck isn't answering.");
+    // It is probably still running.
+    assert_eq!(enter(&keeper, &sandbox).await, GOT_IN);
+
+    // By now it asks again. Locking doesn't wait for that, and claims nothing.
+    sleep(Duration::from_secs(7)).await;
+    lock.send_replace(true);
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(enter(&keeper, &sandbox).await, STAYS_OUT);
+    let mut reports = keeper.reports();
+    let cleared = reports.wait_for(|reports| reports.reports.is_empty());
+    let cleared = timeout(Duration::from_secs(60), cleared).await.is_ok();
+    assert!(cleared, "never cleared");
+    assert_eq!(stuck.stops.load(Ordering::Relaxed), 0);
+
+    // It stops what it couldn't as soon as there is an answer.
+    stuck.hangs.store(false, Ordering::Relaxed);
+    let stopped = async {
+        while stuck.stops.load(Ordering::Relaxed) == 0 {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let stopped = timeout(Duration::from_secs(60), stopped).await;
+    assert!(stopped.is_ok(), "never stopped");
 }
 
 #[tokio::test]
@@ -283,7 +433,7 @@ async fn agents_use_containers_whatever_their_machine_uses() {
         keeper
     };
 
-    let mut backends: Backends = HashMap::from([("machines", Arc::new(Stuck) as _)]);
+    let mut backends: Backends = HashMap::from([("machines", Arc::new(Stuck::default()) as _)]);
     let keeper = start(backends.clone());
     wait_for(&keeper, &agent.id, Status::Failed).await;
     let reports = keeper.reports().borrow().clone();

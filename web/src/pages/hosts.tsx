@@ -787,13 +787,14 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
   )
 }
 
-function aboutNetwork({ network, publicInternet, destinations }: MachineSettings) {
+function aboutNetwork({ network, publicInternet, destinations, stillNormal }: MachineSettings) {
   if (!network) return "Nothing can run here until you choose how sandboxes connect."
   if (network === "normal") return `${NETWORKS.normal}. Sandboxes connect like any program on the host, but are kept apart from each other.`
   const count = destinations.length
-  if (publicInternet) return `${NETWORKS.proxy}. Sandboxes can connect anywhere on the public internet.`
-  if (count === 0) return `${NETWORKS.proxy}. Sandboxes can't connect anywhere. Agents still send what they read to their AI service.`
-  return `${NETWORKS.proxy}. Sandboxes can only connect to ${count} approved ${count === 1 ? "destination" : "destinations"}.`
+  const start = stillNormal === 0 ? `${NETWORKS.proxy}. Sandboxes` : "Still changing to the proxy. After that, sandboxes"
+  if (publicInternet) return `${start} can connect anywhere on the public internet.`
+  if (count === 0) return `${start} can't connect anywhere. Agents still send what they read to their AI service.`
+  return `${start} can only connect to ${count} approved ${count === 1 ? "destination" : "destinations"}.`
 }
 
 /** Until nothing has the normal network any more, as far as anyone can know. */
@@ -802,9 +803,9 @@ function StillNormal({ machine: { host, stillNormal } }: { machine: MachineSetti
   if (host.online)
     return (
       <Alert color="yellow" mb="sm">
-        {stillNormal === 1
-          ? "1 sandbox still has the normal network and is being stopped."
-          : `${stillNormal} sandboxes still have the normal network and are being stopped.`}
+        {stillNormal === 1 ? "1 sandbox still has the normal network." : `${stillNormal} sandboxes still have the normal network.`}{" "}
+        Nothing new starts there, but what already runs can connect until the host has stopped it. If this takes more than a few
+        minutes, restart the host's computer.
       </Alert>
     )
   const until = host.mayWorkUntil

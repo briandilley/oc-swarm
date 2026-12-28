@@ -92,6 +92,17 @@ A host says which network each sandbox really has. The page calls a switch to th
 only once none has the normal network any more. While a host is offline nobody can know that,
 so the page doesn't claim it.
 
+Docker can get stuck on a single container and then not stop it for a long time, or not until
+the computer restarts. We can't solve that, but nobody may think that such a sandbox is closed:
+
+- The machine's page says how many sandboxes still have the normal network, and to restart the
+  host's computer if it takes too long.
+- The worker lets no new command, prompt or terminal into a sandbox from the moment it hears
+  that the sandbox has to close. It doesn't wait for Docker's answer.
+- It tries again until it works. Each sandbox is stopped on its own, so the others don't wait.
+- If Docker can't even say what runs, what the host said last still counts.
+  Locking the host and other kinds of sandboxes don't wait for its answer for long.
+
 ## When the worker is gone
 
 A host that loses contact with the server stops its sandboxes after the outage limit. The

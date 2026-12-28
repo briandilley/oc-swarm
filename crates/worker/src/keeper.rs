@@ -20,7 +20,7 @@ use swarm_protocol::{
 use tokio::{
     sync::watch,
     task::{AbortHandle, JoinSet},
-    time::{Instant, sleep},
+    time::{Instant, sleep, timeout},
 };
 use uuid::Uuid;
 
@@ -29,7 +29,7 @@ use crate::{
     backend::{Backend, Condition, Failure, Found, Problems, Spec},
     budget::{Budget, Place},
     claude::Claude,
-    links::{Links, NOT_RUNNING, Running},
+    links::{Links, NOT_RUNNING, Running, has_to_close},
     meter::Meter,
     network::Network,
 };
@@ -37,6 +37,8 @@ use crate::{
 /// Notices sandboxes that stopped or vanished by themselves.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Longer than any backend's own limit, which can say more about what is wrong.
+const LIST_TIMEOUT: Duration = Duration::from_secs(25);
 /// Most sandboxes have saved their files long before this.
 const USUAL_STOP: Duration = Duration::from_secs(3);
 const STILL_SAVING: &str =
@@ -49,6 +51,9 @@ const NEEDS_CONTAINERS: &str =
     "This machine's host has to be able to run containers, because agents use one.";
 
 pub type Backends = HashMap<&'static str, Arc<dyn Backend>>;
+
+/// What each backend has, or why it can't say.
+type Lists = HashMap<&'static str, (Result<Vec<Found>, Failure>, Arc<dyn Backend>)>;
 
 /// Does its work in the background until dropped, whether or not the server is
 /// connected.
@@ -103,6 +108,11 @@ impl Keeper {
 
     pub fn want(&self, list: Sandboxes) {
         self.network.set_policies(&list);
+        // At once, because looking at what runs can take a while.
+        let networks = networks(&list);
+        let chosen = list.sandboxes.iter();
+        let chosen = chosen.map(|one| (one.id.clone(), network_for(one, &networks)));
+        self.links.set_networks(chosen.collect());
         self.claude.want(&list);
         self.wanted.send_replace(Some(list));
     }
@@ -197,8 +207,9 @@ struct State {
     problem: String,
     /// What it was wanted to be when it failed, and when to try that again.
     retry: Option<(Goal, Instant)>,
-    /// What it has, or may have any moment because it is just starting.
-    network: NetworkKind,
+    /// What it has, or may have any moment because it is just starting. Missing if its
+    /// backend hasn't said yet.
+    network: Option<NetworkKind>,
 }
 
 /// What a sandbox should be, and how it should connect while it runs.
@@ -285,7 +296,20 @@ impl Work {
             wanted
                 .sandboxes
                 .retain(|sandbox| Uuid::parse_str(&sandbox.id).is_ok());
-            self.look(wanted).await;
+            self.forget_unwanted(&wanted);
+            // Locking doesn't wait for a backend that is stuck.
+            let lists = tokio::select! {
+                biased;
+                changed = locked.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    locked.mark_changed();
+                    continue;
+                }
+                lists = self.lists() => lists,
+            };
+            self.look(wanted, lists);
             self.connect_running();
             reports.send_replace(self.report());
         }
@@ -304,9 +328,7 @@ impl Work {
     /// Keeps their files. Tries again at the next look if something goes wrong.
     async fn stop_all(&mut self) {
         self.states.clear();
-        for (name, backend) in self.backends.clone() {
-            let found = backend.list().await;
-            self.problems.note(listing(name), &found);
+        for (_, (found, backend)) in self.lists().await {
             // Tried again at the next look.
             for Found { id, condition, .. } in found.unwrap_or_default() {
                 if condition == Condition::Running && !self.busy.contains_key(&id) {
@@ -432,34 +454,43 @@ impl Work {
         self.states.insert(id.into(), state);
     }
 
-    fn network_now(&self, id: &str) -> NetworkKind {
-        let state = self.states.get(id);
-        state.map_or(NetworkKind::Unspecified, |state| state.network)
+    fn network_now(&self, id: &str) -> Option<NetworkKind> {
+        self.states.get(id)?.network
     }
 
     fn set_network(&mut self, id: &str, network: NetworkKind) {
         if let Some(state) = self.states.get_mut(id) {
-            state.network = network;
+            state.network = Some(network);
         }
     }
 
+    /// Asks all at once, so that a slow one doesn't hold up the others for long.
+    async fn lists(&self) -> Lists {
+        let ask = async |(&name, backend): (&&'static str, &Arc<dyn Backend>)| {
+            let list = list(&**backend).await;
+            self.problems.note(listing(name), &list);
+            (name, (list, backend.clone()))
+        };
+        join_all(self.backends.iter().map(ask))
+            .await
+            .into_iter()
+            .collect()
+    }
+
+    fn forget_unwanted(&mut self, wanted: &Sandboxes) {
+        let known = wanted.sandboxes.iter();
+        let known: HashSet<_> = known.map(|sandbox| sandbox.id.as_str()).collect();
+        self.states.retain(|id, _| known.contains(id.as_str()));
+        self.cancel_unwanted(wanted);
+    }
+
     /// Compares what exists with what is wanted, and starts closing the gap.
-    async fn look(&mut self, wanted: Sandboxes) {
+    fn look(&mut self, wanted: Sandboxes, lists: Lists) {
         let known: HashSet<_> = wanted
             .sandboxes
             .iter()
             .map(|sandbox| sandbox.id.clone())
             .collect();
-        self.states.retain(|id, _| known.contains(id));
-        self.cancel_unwanted(&wanted);
-
-        // Together, so that a slow one doesn't hold up the others for long.
-        let lists = self.backends.clone().into_iter();
-        let lists = lists.map(async |(name, backend)| (name, (backend.list().await, backend)));
-        let lists: HashMap<_, _> = join_all(lists).await.into_iter().collect();
-        for (name, (list, _)) in &lists {
-            self.problems.note(listing(name), list);
-        }
         let found = lists.values().filter_map(|(list, _)| list.as_ref().ok());
         let found: HashMap<_, _> = found
             .flatten()
@@ -488,8 +519,10 @@ impl Work {
                         problem = format!("{NEEDS_CONTAINERS} {problem}");
                     }
                     self.fail(&sandbox.id, problem, goal);
-                    // It may only be busy, so don't end what runs there.
-                    if let Some(last) = before.get(&sandbox.id) {
+                    // It may only be busy, so don't end what runs there, unless it has to end
+                    // anyway.
+                    let last = before.get(&sandbox.id);
+                    if let Some(last) = last.filter(|last| !has_to_close(last.network, network)) {
                         running.insert(sandbox.id.clone(), last.clone());
                     }
                     // Look again as soon as the backend answers.
@@ -694,7 +727,8 @@ impl Work {
                 problem: state.problem.clone(),
                 usage: self.meter.latest(id),
                 refused: fits.map(|_| refused).unwrap_or_default(),
-                network: state.network.into(),
+                network: state.network.unwrap_or_default().into(),
+                network_unknown: state.network.is_none(),
             }
         };
         SandboxReports {
@@ -702,6 +736,15 @@ impl Work {
             kept: self.kept.clone(),
         }
     }
+}
+
+/// Fails if the backend doesn't answer, which says nothing about what it has.
+async fn list(backend: &dyn Backend) -> Result<Vec<Found>, Failure> {
+    let list = timeout(LIST_TIMEOUT, backend.list()).await;
+    list.unwrap_or_else(|_| {
+        let label = backend.about().label;
+        Err(Failure::Explained(format!("{label} isn't answering.")))
+    })
 }
 
 fn listing(backend: &str) -> String {
@@ -755,9 +798,7 @@ fn next_step(sandbox: &Sandbox, network: NetworkKind, found: Option<&Found>) -> 
         // Closing doesn't wait. It starts again at the next look. Opening waits until someone
         // stops it, because that would end what runs in it.
         (Wanted::Running, Some(Condition::Running))
-            if network == NetworkKind::Unspecified
-                || network != NetworkKind::Normal
-                    && found.is_some_and(|found| found.network == NetworkKind::Normal) =>
+            if found.is_some_and(|found| has_to_close(found.network, network)) =>
         {
             Step::Stop
         }
@@ -780,7 +821,7 @@ pub async fn clear_out(backends: Backends, delete: bool) {
                 problems.note(format!("clearing {name} after an earlier host"), &result);
                 done &= result.is_ok();
             };
-            let found = match backend.list().await {
+            let found = match list(&**backend).await {
                 Ok(found) => found,
                 Err(failure) => {
                     check(Err(failure));

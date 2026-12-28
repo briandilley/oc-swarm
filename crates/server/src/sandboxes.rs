@@ -286,7 +286,8 @@ impl Sandboxes {
         let machines: Vec<Uuid> = machines.iter().map(|machine| machine.id).collect();
         let counted: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT m.id, count(*) FROM sandboxes s JOIN machines m ON m.id = machine_id
-             WHERE m.id = ANY($1) AND s.network = 'normal' AND m.network <> 'normal'
+             WHERE m.id = ANY($1) AND s.network = 'normal'
+                 AND m.network IS DISTINCT FROM 'normal'
              GROUP BY m.id",
         )
         .bind(machines)
@@ -830,17 +831,20 @@ impl Sandboxes {
             let problem: String = problem.take(300).collect();
             let network = NetworkKind::told(report.network());
             sqlx::query(
-                "UPDATE sandboxes s SET reported = $3, problem = $4, network = $5,
+                "UPDATE sandboxes s SET reported = $3, problem = $4,
+                     network = CASE WHEN $6 THEN s.network ELSE $5 END,
                      has_run = has_run OR $3 = 'running'
                  FROM machines m
                  WHERE s.id = $1 AND m.id = machine_id AND host_id = $2
-                     AND (reported, problem, s.network) IS DISTINCT FROM ($3, $4, $5)",
+                     AND (reported, problem, s.network) IS DISTINCT FROM
+                         ($3, $4, CASE WHEN $6 THEN s.network ELSE $5 END)",
             )
             .bind(id)
             .bind(host)
             .bind(reported)
             .bind(&problem)
             .bind(network)
+            .bind(report.network_unknown)
             .execute(&mut *change)
             .await?;
             sqlx::query(

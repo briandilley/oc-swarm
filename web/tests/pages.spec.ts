@@ -373,8 +373,8 @@ test("Alex opens a machine's network and closes it again", async () => {
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/network-close.png" })
   await dialog(alex).getByRole("button", { name: "Save" }).click()
-  await expect(about(/^Through the proxy\./)).toBeVisible()
-  await expect(about(/still has the normal network/)).toBeHidden({ timeout: 30_000 })
+  await expect(about(/^Through the proxy\./)).toBeVisible({ timeout: 30_000 })
+  await expect(about(/still has the normal network/)).toBeHidden()
   await expect(riley.getByText("Through the proxy, only to approved destinations")).toBeVisible({ timeout: 30_000 })
   await expect(riley.getByText("Running", { exact: true })).toBeVisible({ timeout: 15_000 })
 
@@ -388,7 +388,10 @@ test("Alex opens a machine's network and closes it again", async () => {
     await route.fulfill({ response, json: machine })
   })
   await alex.reload()
-  await expect(about("2 sandboxes still have the normal network and are being stopped.")).toBeVisible()
+  await expect(about(/^2 sandboxes still have the normal network\. .* restart the host's computer\.$/)).toBeVisible()
+  await expect(about(/^Still changing to the proxy\. After that, sandboxes can only connect/)).toBeVisible()
+  await expect(about(/^Through the proxy/)).toBeHidden()
+  await alex.screenshot({ path: "test-results/network-closing.png", fullPage: true })
   change = { online: false, mayWorkUntil: "2026-01-02T14:32:00Z" }
   await alex.reload()
   await expect(about(/^The host is offline\. Its sandboxes should have stopped by .*, but that only shows once it is back\.$/)).toBeVisible()

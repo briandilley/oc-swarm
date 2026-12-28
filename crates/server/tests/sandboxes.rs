@@ -18,7 +18,7 @@ use support::{
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
 use swarm_protocol::v1::{
-    Kept, SandboxReport, SandboxReports, sandbox_report::Status, worker_message,
+    Kept, NetworkKind, SandboxReport, SandboxReports, sandbox_report::Status, worker_message,
 };
 use tokio::time::Instant;
 
@@ -814,10 +814,38 @@ async fn a_strange_report_does_not_hold_up_the_others() {
         ..Default::default()
     });
     worker.send(reports).await;
-    let [failed, running] = sandboxes.map(|id| format!("/sandboxes/{id}"));
-    let failed = alex.wait_for(&failed, |one| one["state"] == "failed").await;
-    assert_eq!(failed["problem"], "No room");
+    let [failed, running] = sandboxes.each_ref().map(|id| format!("/sandboxes/{id}"));
+    let seen = alex.wait_for(&failed, |one| one["state"] == "failed").await;
+    assert_eq!(seen["problem"], "No room");
     assert_eq!(alex.json(&running).await["state"], "running");
+
+    // A host that can't tell what a sandbox has doesn't mean that it is closed.
+    let known = |network: NetworkKind, network_unknown, problem: &str| {
+        let report = SandboxReport {
+            network: network.into(),
+            network_unknown,
+            ..report(&sandboxes[0], Status::Failed, problem)
+        };
+        let reports = vec![report];
+        worker_message::Body::SandboxReports(SandboxReports {
+            reports,
+            ..Default::default()
+        })
+    };
+    for (network, unknown, problem, still) in [
+        (NetworkKind::Normal, false, "Stuck", 1),
+        (NetworkKind::Unspecified, true, "Silent", 1),
+        (NetworkKind::Unspecified, false, "Stopped", 0),
+    ] {
+        worker.send(known(network, unknown, problem)).await;
+        alex.wait_for(&failed, |one| one["problem"] == problem)
+            .await;
+        assert_eq!(
+            alex.json(&settings).await["stillNormal"],
+            still,
+            "{problem}"
+        );
+    }
 }
 
 #[tokio::test]
