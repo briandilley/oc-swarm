@@ -941,7 +941,8 @@ async fn sessions_from_before_keep_their_own_sandboxes() {
     assert_eq!(place.changes(&idle).await, json!(["notes.txt"]));
     assert!(riley.json(&ended).await["endedBecause"].is_string());
     done(riley.post(&format!("{working}/stop"), json!({})).await).await;
-    place.wait_for_state(&working, "idle").await;
+    let has_stopped = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    riley.wait_for(&working, has_stopped).await;
     assert_eq!(sleeping(&place, &busy).await, "0");
 
     // They stay out of the personal sandbox, and deleting one still deletes all it had.

@@ -258,7 +258,13 @@ async fn an_agent_uses_its_sandbox_until_it_has_nothing_to_do() {
     place.home.database.run(old).await;
     assert_eq!(place.uses(&sandbox).await, (false, false));
     done(riley.post(&format!("{session}/stop"), json!({})).await).await;
-    place.wait_for_state(&session, "idle").await;
+    // It shows as idle at once, but its question only ends with the agent.
+    until(&place, &session, after, |all| {
+        !of(all, "settled").is_empty()
+    })
+    .await;
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    riley.wait_for(&session, is_idle).await;
 
     // Two states that pass too quickly to see. Neither is there for anyone else.
     for state in [

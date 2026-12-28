@@ -2,8 +2,9 @@
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{FromRequest, FromRequestParts, OptionalFromRequest, Path, Request},
-    http::{HeaderMap, header, request::Parts},
+    http::{HeaderMap, StatusCode, header, request::Parts},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::de::DeserializeOwned;
@@ -180,6 +181,11 @@ impl FromRequestParts<App> for ModelAdder {
     }
 }
 
+const UNCLEAR: Problem = Problem::new(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "The server didn't understand that request.",
+);
+
 /// A JSON body.
 pub struct Body<T>(pub T);
 
@@ -189,14 +195,13 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
     async fn from_request(request: Request, state: &S) -> Result<Self, Problem> {
         match <Json<T> as FromRequest<S>>::from_request(request, state).await {
             Ok(Json(body)) => Ok(Self(body)),
-            Err(_) => Err(Problem::mistake(
-                "The server didn't understand that request.",
-            )),
+            Err(_) => Err(UNCLEAR),
         }
     }
 }
 
-/// Nothing if the request has no body. A wrong one is still a mistake.
+/// Nothing if the request has no body, also if it says that it has one, as some programs do. A wrong
+/// one is still a mistake.
 impl<T: DeserializeOwned, S: Send + Sync> OptionalFromRequest<S> for Body<T> {
     type Rejection = Problem;
 
@@ -204,6 +209,16 @@ impl<T: DeserializeOwned, S: Send + Sync> OptionalFromRequest<S> for Body<T> {
         if !request.headers().contains_key(header::CONTENT_TYPE) {
             return Ok(None);
         }
+        let (parts, body) = request.into_parts();
+        let body = Request::from_parts(parts.clone(), body);
+        // This way it is never longer than the route allows.
+        let body = Bytes::from_request(body, state)
+            .await
+            .map_err(|_| UNCLEAR)?;
+        if body.is_empty() {
+            return Ok(None);
+        }
+        let request = Request::from_parts(parts, body.into());
         let body = <Self as FromRequest<S>>::from_request(request, state).await?;
         Ok(Some(body))
     }
@@ -219,6 +234,38 @@ impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Ids<T> 
         match Path::from_request_parts(parts, state).await {
             Ok(Path(ids)) => Ok(Self(ids)),
             Err(_) => Err(Problem::NOT_FOUND),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    async fn read(kind: Option<&str>, body: &'static str) -> Result<Option<Value>, StatusCode> {
+        let mut request = Request::builder();
+        if let Some(kind) = kind {
+            request = request.header(header::CONTENT_TYPE, kind);
+        }
+        let request = request.body(body.into()).unwrap();
+        let found = <Body<Value> as OptionalFromRequest<()>>::from_request(request, &()).await;
+        found
+            .map(|body| body.map(|Body(body)| body))
+            .map_err(|problem| axum::response::IntoResponse::into_response(problem).status())
+    }
+
+    #[tokio::test]
+    async fn only_a_body_that_is_there_can_be_wrong() {
+        let json = Some("application/json");
+        assert_eq!(read(None, "").await, Ok(None));
+        assert_eq!(read(json, "").await, Ok(None));
+        let told = json!({ "byAgent": true });
+        assert_eq!(read(json, r#"{"byAgent":true}"#).await, Ok(Some(told)));
+        for (kind, body) in [(json, "{"), (Some("text/plain"), "{}")] {
+            let wrong = Err(StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(read(kind, body).await, wrong, "{body}");
         }
     }
 }
