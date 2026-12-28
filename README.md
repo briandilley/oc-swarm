@@ -568,25 +568,56 @@ such as in a virtual machine.
 
 Only root can make accounts, and the worker shouldn't be root for this. So you install a small program
 that does it for the worker, once, by hand. [Its own page](crates/accounts/README.md) says what it can do
-and what it never does. The host needs systemd and the second version of cgroups, as current systems
-have.
+and what it never does. The host needs `sudo`, systemd and the second version of cgroups, as current
+systems have. Run all of this in the folder of this project.
 
-1. Run the worker as a user without root's rights. Agents still need Docker, so this user has to be
-   allowed to use it, for example in the group `docker`. Whoever may do that can become root, so
-   nobody else should use this account.
-2. Build the program on the host and install it with its files for systemd:
+1. Give the worker a user of its own without root's rights. Agents still need Docker, so it has to be
+   allowed to use that. **Whoever may do that can become root, so nobody else should use this account.**
+   If the host also runs virtual machines, add the group `kvm` in the same way. If a worker runs there
+   already, stop it first.
+
+   ```sh
+   sudo useradd --create-home --user-group swarm
+   sudo usermod --append --groups docker swarm
+   sudo mkdir -p /var/lib/swarm-worker
+   sudo chown -R swarm: /var/lib/swarm-worker
+   ```
+
+2. Build the worker with the first three commands of [Add a host](#add-a-host), and put it where this user
+   can read it:
+
+   ```sh
+   sudo install -D -t /usr/local/lib/swarm-worker target/release/swarm-worker target/sandbox/*
+   ```
+
+   From now on, run it as this user, also when you join:
+   `sudo -u swarm /usr/local/lib/swarm-worker/swarm-worker run`. A service for it needs `User=swarm`.
+3. Build the program for accounts, and install it with its files for systemd:
 
    ```sh
    ./crates/accounts/build
-   sudo install -D -m 755 target/sandbox/swarm-accounts-$(uname -m) /usr/local/libexec/swarm-accounts
+   sudo install -D -m 755 "target/sandbox/swarm-accounts-$(uname -m)" /usr/local/libexec/swarm-accounts
    sudo install -m 644 crates/accounts/systemd/* /etc/systemd/system/
+   sudo sed -i "s/^SocketUser=.*/SocketUser=swarm/" /etc/systemd/system/swarm-accounts.socket
    ```
 
-3. Write `/etc/swarm-accounts.conf` as [described there](crates/accounts/README.md#settings). It has the
-   number of the worker's user, which `id -u` shows, how many sandboxes there can be, and what all of
-   them may use together. At most half of the computer's memory and processors is a careful choice.
-4. Write the same limits into `/etc/systemd/system/swarm-sandboxes.slice`. In `swarm-accounts.socket`, set
-   `SocketUser` to the worker's user, and `MaxConnections` to at least 10 more than `most-accounts`.
+4. Write its settings. These allow 20 sandboxes, which can use 4 GB of memory and two processors together:
+
+   ```sh
+   sudo tee /etc/swarm-accounts.conf <<END
+   worker = $(id -u swarm)
+   folder = /var/lib/swarm-sandboxes
+   most-accounts = 20
+   all-memory = 4096
+   all-processes = 4000
+   all-processors = 200
+   END
+   ```
+
+   For other limits, change the numbers here and in `/etc/systemd/system/swarm-sandboxes.slice`, which has to
+   say the same. At most half of the computer's memory and processors is a careful choice. For more than 30
+   sandboxes, also raise `MaxConnections` in `swarm-accounts.socket`, to at least 10 more than
+   `most-accounts`.
 5. If the computer gets its users from a directory service, such as LDAP, make sure that nobody there
    has a number from 70000 to 99999, also not for containers. The program can't see all of those.
 6. Start it:
@@ -600,10 +631,15 @@ The page of the host then has a part "Sandboxes directly on this host". It says 
 you turn this on after you read what it means. Then choose "Directly on the host" in the settings of a
 machine there. People see that on the page of the machine and in OpenCode.
 
-**To update**, repeat step 2, but keep your own numbers in the files for systemd. If the worker needs
-another version of the program, the page of the host says so. Sandboxes that run go on with the old one
-until they stop. They end when the worker does, so updating the worker ends what runs in them. Their
-files stay.
+**To update** the program, build and install it again. Your settings stay:
+
+```sh
+./crates/accounts/build
+sudo install -m 755 "target/sandbox/swarm-accounts-$(uname -m)" /usr/local/libexec/swarm-accounts
+```
+
+Sandboxes that run go on with the old one until they stop. To update the worker, stop it and do step 2
+again. That ends what runs in these sandboxes, but their files stay.
 
 **To stop this**, press "Turn off" on the page of the host. All of these sandboxes stop, nobody can start
 them, and their files stay until their owners delete them. That also happens by itself if the host joins

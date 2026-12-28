@@ -66,6 +66,7 @@ else
   # Sandboxes directly on a host, with a systemd of their own.
   cargo test -p swarm-accounts --test machine --locked -- --ignored --nocapture
   cargo test -p swarm-worker --test directly_on_the_host --locked -- --ignored --nocapture
+  cargo test -p swarm-server --test directly_on_a_real_host --locked -- --ignored --nocapture
   cargo test -p swarm-worker --test backends --test browse --test qemu --test terminals --locked -- --ignored --skip accounts
   # One after the other, because their services always have the same ports.
   cargo test -p swarm-worker --test virtual_network --test programs --locked -- --ignored --test-threads=1
@@ -75,7 +76,7 @@ else
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-worker \
     --test helper --test network --test keeper --test ports --locked
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-server \
-    --test files --test forwards --test ports --test previews --test sandbox_models --test sandboxes --test sessions --test terminals --locked -- --include-ignored
+    --test files --test forwards --test ports --test previews --test sandbox_models --test sandboxes --test sessions --test terminals --locked -- --include-ignored --skip directly::
   SWARM_TEST_BACKEND=qemu cargo test -p swarm-server --test git_connections --locked -- normal_network
 fi
 

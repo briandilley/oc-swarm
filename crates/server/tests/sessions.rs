@@ -9,6 +9,8 @@ mod comeback;
 mod daemons;
 #[path = "sessions/delegations.rs"]
 mod delegations;
+#[path = "sessions/directly.rs"]
+mod directly;
 #[path = "sessions/files.rs"]
 mod files;
 #[path = "sessions/isolation.rs"]
