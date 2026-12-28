@@ -38,6 +38,9 @@ _Avoid_: Account (unqualified)
 **Claude plan**: A **User**'s own subscription at Anthropic, used as an **AI connection** on the one **Host** where they signed in to Claude Code. It needs no **Administrator**.
 _Avoid_: Claude Max (one of several plans)
 
+**ChatGPT plan**: A **User**'s own subscription at OpenAI, used as an **AI connection** on the one **Host** where they signed in. It needs no **Administrator**. A **User** can have several on a **Host**, one for each **Provider account**.
+_Avoid_: Codex plan, OpenAI plan (an API key is also from OpenAI)
+
 **Usage**: What a **User**'s **Agents** used, added up for each day: tokens, an estimated cost, time and tools. The numbers come from their own **Agent daemons**, so nothing may be limited by them.
 _Avoid_: Billing, consumption
 
@@ -165,6 +168,7 @@ _Avoid_: Sub-agent, helper
 - One **Provider account** can have multiple **AI connections**. A subscription and a metered API key are separate choices even when they access the same model.
 - An **Environment** can allow several **AI connections** and **Shared local models** and designate one default across both. A **Task** receives access only to its selection.
 - A **Claude plan** has one **CLI profile** on each **Host** where its **User** signed in, and works on all **Machines** of that **Host** that they can use.
+- A **ChatGPT plan** has one login in the **Agent daemon** of its **User** on that **Host**, and works on all **Machines** of that **Host** that they can use. A **Session** uses only the one that its **User** chose.
 - One **Git connection** can serve multiple **Environments**. Each has its own **Checkout list**, but the Git host controls **Git connection scope**.
 - A **Machine** can run multiple **Agents** concurrently.
 - A **Model grant** and the **Runner** role are independent. A **Model server** can run on a host outside the **Swarm**.

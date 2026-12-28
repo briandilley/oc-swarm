@@ -332,7 +332,31 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 See [ADR 0023](adr/0023-claude-plans-stay-in-the-agent-daemon.md).
 
-Provider references: [hosted Claude Code and credential rules](https://code.claude.com/docs/en/legal-and-compliance),
+#### ChatGPT plans
+
+- Let people use their own ChatGPT plans for agents on every host where they have a machine,
+  without an administrator. They sign in on each host themselves.
+- Before they sign in, show OpenAI's own words about "a remote runtime only that user controls"
+  and about multiple accounts, with a link to its terms. Say that whoever has root on the host
+  could read the login, and that nobody asked OpenAI. Each person decides for themselves.
+- Keep each login only in the person's agent daemon on that host. Keep it out of sandboxes, the
+  server, devices, history, logs and agent context.
+- Let people have several accounts, also on one host, each with a name they choose. A session
+  uses exactly the one that its owner chose, and so do its subagents.
+- Never choose or change an account automatically. At a limit, the session says so and waits,
+  without mentioning another account or connection. It never keeps its owner from trying again.
+- Let people sign in from OpenCode, also without a browser on the same computer. Check that the
+  link leads to OpenAI and nowhere else before it is opened.
+- Signing out ends the login at OpenAI and deletes it on the host. If OpenAI doesn't confirm that,
+  delete it anyway, say so at once, and say where to end it in ChatGPT.
+- Delete a login when its owner loses access to the host's machines.
+- Count the tokens of a plan without a cost.
+
+See [ADR 0033](adr/0033-chatgpt-plans-are-each-persons-own-decision.md), and
+[what a real plan still has to show](research/chatgpt-plan-first-try.md).
+
+Provider references: [OpenAI's terms for signing in with ChatGPT](https://openai.com/policies/sign-in-with-chatgpt-terms),
+[hosted Claude Code and credential rules](https://code.claude.com/docs/en/legal-and-compliance),
 [remote login and multiple accounts](https://code.claude.com/docs/en/authentication),
 [Agent SDK restrictions](https://code.claude.com/docs/en/agent-sdk/overview#get-started),
 and [Max monthly API credits and overages](https://support.claude.com/en/articles/17154008).

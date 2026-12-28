@@ -302,6 +302,48 @@ When a daemon ends for any reason, the worker ends every Claude Code it left. To
 server first stops the work that uses the plan. Then the daemon runs `claude auth logout` and
 deletes the folder, and only after that the server forgets the plan.
 
+## How an agent uses a ChatGPT plan
+
+```mermaid
+flowchart LR
+  subgraph daemon["Riley's agent daemon"]
+    opencode["OpenCode"] -->|asks| ours["our plugin"]
+    ours --- logins[("Riley's logins, one per account")]
+  end
+  opencode -->|tools| sandbox["Riley's sandbox"]
+  ours -->|through the proxy| openai["OpenAI"]
+```
+
+1. Riley runs `/swarm-chatgpt` in OpenCode, chooses a machine, reads OpenAI's rules and names
+   the account. Riley's daemon starts there if it doesn't run yet.
+2. OpenCode waits for the browser on a free port of Riley's computer, only at `127.0.0.1`. The
+   daemon makes a link that leads back there, and keeps the secret for it. OpenCode checks the
+   link and opens it.
+3. Riley signs in at OpenAI. The browser comes back with an answer that works once. OpenCode
+   passes it to the daemon, which gets the login for it. If the browser is on another device,
+   Riley copies the address from there and pastes it into OpenCode.
+4. The daemon saves the login in a file for that account, and tells the server only its models
+   and how it is. The account then appears next to the AI connections.
+5. A prompt goes to the daemon as with any AI connection. Our plugin takes each request from
+   OpenCode before it leaves, changes what plans don't support, and sends it with the login of the
+   session's own account. OpenCode never has the login. Before that, another plugin of ours
+   refuses each request that isn't for the connection of its session. This order matters,
+   and a test fails if it changes.
+6. The daemon says when a login ended or a limit is reached. The server holds prompts back
+   while there is no login, but not at a limit, because only the next answer shows that it is over.
+
+A daemon can reach `api.openai.com` and `auth.openai.com` for a plan only while its owner has a
+login there, or signs in or out. Its requests never use WebSockets, because those would pass by our
+plugin.
+
+To sign out, the server first stops the work that uses the account. Then the daemon ends the
+login at OpenAI and deletes its file, and only after that the server forgets the account. If
+OpenAI didn't confirm the end, the server keeps the account's name and tells Riley where to end
+the login in ChatGPT, until Riley says that it's done.
+
+What plans of all services have in common is in `crates/server/src/plans.rs`. See
+[ADR 0033](adr/0033-chatgpt-plans-are-each-persons-own-decision.md).
+
 ## How `git` gets a login
 
 ```mermaid
@@ -390,7 +432,7 @@ sequenceDiagram
 ## How OpenCode connects
 
 The plugin runs in OpenCode's terminal interface, next to the user's local work. It
-starts no service and opens no port. Until the user signs in with `/swarm`, it contacts
+starts no service, and opens no port except as said below. Until the user signs in with `/swarm`, it contacts
 nothing. After that, it asks every few seconds whether an agent waits for an answer, and
 less often while the server doesn't reply. It never waits for that, so a server that is
 offline can't slow OpenCode down.
@@ -426,8 +468,13 @@ the key and the server. It sends the key once, only for services that the server
 if it looks like an API key of that service. See
 [ADR 0034](adr/0034-devices-can-add-ai-keys.md).
 
+While the user signs in to a ChatGPT account, the plugin does open a port, only on `127.0.0.1`. It
+takes one answer with the right secret, and closes after that, when the user gives up, or after
+15 minutes. It opens a link from the server only if that leads to OpenAI's own page and asks for
+exactly what agents need.
+
 The plugin only shows what it receives. It takes control sequences out of every answer, and
-never runs or opens anything because of one. Commands and changed files stay exact, with hidden
+never runs or opens anything because of one, except that link to OpenAI after its check. Commands and changed files stay exact, with hidden
 characters made visible. How entries become a conversation is the same code in the plugin and
 the web pages, in `plugin/src/conversation.ts`. So are the words for questions and changes.
 
@@ -500,6 +547,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Terminals stay in the sandbox helper](adr/0027-terminals-stay-in-the-sandbox-helper.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
+- [ChatGPT plans on a host are each person's own decision](adr/0033-chatgpt-plans-are-each-persons-own-decision.md)
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
 - [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)

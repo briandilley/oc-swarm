@@ -263,6 +263,26 @@ never goes on with another connection, or one that costs more, unless you choose
 connections** shows where you are signed in, and lets you sign out. This stops your agents that
 use the plan there, and deletes your login with everything that Claude Code kept.
 
+You can use your own ChatGPT plan too, on every machine that you may use. Run `/swarm-chatgpt` in
+[OpenCode](#connect-opencode) to sign in. Nobody has tried this with a real plan yet, only with a
+stand-in for OpenAI. Before you sign in, know that:
+
+- The account has to be your own, and only you may use it
+- OpenAI's [terms](https://openai.com/policies/sign-in-with-chatgpt-terms) only allow this on your
+  own computer or "a remote runtime only that user controls". Whoever has root on the machine's
+  host could read your login. Nobody asked OpenAI whether a host that someone else runs is
+  allowed, so decide for yourself
+- OpenAI forbids "Creating multiple accounts, splitting usage, rotating accounts, or otherwise
+  bypassing usage limits". You can add several accounts that you have anyway, but don't use one to
+  get around the limit of another
+- Everything that an agent reads for its work goes to OpenAI
+- You sign in once for each host. Your login stays in your own container there
+
+At a limit, the session says so and waits. OpenAI doesn't say until when, so send your prompt again
+later. **AI connections** shows your accounts, and lets you rename them and sign out. That stops
+your agents that use the account, ends the login at OpenAI and deletes it on the host. If OpenAI
+doesn't confirm it, the page says where to end the login in ChatGPT.
+
 Disconnecting an AI connection stops every agent that uses it. In each of those sessions you
 can choose another connection and a model, and the conversation goes on in the same sandbox.
 The new service then gets the whole conversation. If a machine is offline at that moment, an
@@ -348,6 +368,13 @@ to the server, which keeps it encrypted until you disconnect it on the web page,
 **AI connections**. The page also says which computer it came from. Your account in OpenCode stays
 as it is. Sign-ins such as a ChatGPT plan can't be copied, and OpenCode says why. For other
 services, enter a key on the web page.
+
+To use your ChatGPT plan, run `/swarm-chatgpt`. It asks for a machine, shows OpenAI's rules, asks for
+a name for the account, and opens OpenAI's page in your browser. If there is no browser on this
+computer, for example over SSH, open the link on any device and sign in there. The last page can't
+open then, which is fine: copy its address, which starts with `http://127.0.0.1`, and paste it
+into OpenCode. You have 15 minutes. Signing this computer out of the swarm doesn't end your login
+to ChatGPT.
 
 If you haven't set up a machine yet, `/swarm-new` says so and opens the web page where you do
 that. OpenCode also tells you once when there is another machine to set up. Its sessions always
