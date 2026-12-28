@@ -192,7 +192,7 @@ export class Logins {
   }
 
   /** Makes the link where the person signs in, see {@link Login.begin}. */
-  begin = async (id: string, port?: number) => this.of(id).begin(await this.hostID(), port)
+  begin = async (id: string, port?: number | null) => this.of(id).begin(await this.hostID(), port)
 
   /** Takes the address that the browser was sent to. */
   finish = (id: string, address: string): Promise<Finished> => {
@@ -270,8 +270,9 @@ class Login {
    * Makes the link where the person signs in. OpenAI then sends their browser to this port of
    * their own computer. Nothing has to listen there, because they can also copy the address.
    */
-  begin = (host: string, port = randomInt(PORTS.first, PORTS.last + 1)) =>
+  begin = (host: string, port?: number | null) =>
     this.alone(async (): Promise<{ address: string } | { problem: string }> => {
+      port ??= randomInt(PORTS.first, PORTS.last + 1)
       const { client = this.issued, tokens, asks } = this.saved
       if (tokens) return { problem: SAYS.already }
       const now = Date.now()

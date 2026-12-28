@@ -116,7 +116,7 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     shared.give(id, body as Returned)
     response.writeHead(204).end()
   } else if (kind === "chatgpt" && id && more === "begin") {
-    const { port } = body as { port?: number }
+    const { port } = body as { port?: number | null }
     send(response, 200, await chatgpt.begin(id, port))
   } else if (kind === "chatgpt" && id && more === "finish") {
     const { address } = body as { address: string }

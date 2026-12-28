@@ -673,8 +673,10 @@ async fn signing_in_can_fail_and_start_again() {
     place
         .plan(riley, &plan, |plan| plan["canSignIn"] == true)
         .await;
-    let link = place.link(riley, &plan).await;
-    let address = place.agree(&link, "riley", json!({})).await;
+    // Without a program that waits for the answer, any port will do.
+    let link = done(riley.post(&format!("{path}/link"), json!({})).await).await;
+    let link = link["address"].as_str().unwrap();
+    let address = place.agree(link, "riley", json!({})).await;
     done(place.finish(riley, &plan, &address).await).await;
     place
         .plan(riley, &plan, |plan| plan["usable"] == true)

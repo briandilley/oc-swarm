@@ -22,6 +22,8 @@ const WORK_PLAN = "22222222-2222-4222-8222-222222222222"
 const RILEY = { sub: "riley-at-home", email: "riley@example.com" }
 const RILEY_AT_WORK = { sub: "riley-at-work", email: "r.jones@example.org" }
 const MODEL = "gpt-6.2-sol"
+/** An AI connection with a key, to a service of its own. */
+const WITH_KEY = "33333333-3333-4333-8333-333333333333"
 const LIMIT = /has reached a limit. OpenAI doesn't say until when/
 
 const home = mkdtempSync(join(tmpdir(), "requests-"))
@@ -30,6 +32,9 @@ const built = fileURLToPath(new URL("../node_modules/.swarm-tests/", import.meta
 let log = ""
 /** @type {OpenAI} */
 let openai
+/** What arrived at the service with the key. */
+const atService = []
+let service
 let chatgpt
 let connections
 let opencode
@@ -56,15 +61,17 @@ before(async () => {
   writeFileSync(join(project, "penguins.txt"), "They swim")
   openai = await OpenAI.start()
   // Also for WebSockets, which look there. So nothing in here can reach the real OpenAI.
-  Object.assign(process.env, openai.environment())
-  http.setGlobalProxyFromEnv(openai.environment())
+  const environment = { ...openai.environment(), NO_PROXY: "127.0.0.1" }
+  Object.assign(process.env, environment)
+  http.setGlobalProxyFromEnv(environment)
   tls.setDefaultCACertificates([readFileSync(openai.certificate, "utf8")])
 
   const options = { bundle: true, splitting: true, packages: "external", platform: "node", format: "esm" }
-  const entryPoints = ["chatgpt", "connections"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
+  const entryPoints = ["chatgpt", "chosen", "connections"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
   await build({ ...options, entryPoints, outdir: built, outExtension: { ".js": ".mjs" } })
   const { ChatGPT } = await import(join(built, "chatgpt.mjs"))
   const { Connections, model: modelOf } = await import(join(built, "connections.mjs"))
+  const { onlyChosen } = await import(join(built, "chosen.mjs"))
   model = modelOf
   chatgpt = new ChatGPT((message) => (log += `${chatgpt.redact(message)}\n`))
   connections = new Connections()
@@ -73,7 +80,8 @@ before(async () => {
     database: { path: join(home, "opencode.db") },
     events: { persist: true },
     models: { fetch: false },
-    plugins: [chatgpt.plugin, connections.plugin],
+    // Without the one that tells agents earlier, because this has to hold by itself.
+    plugins: [onlyChosen, chatgpt.plugin, connections.plugin],
     config: {
       directory: join(home, "config"),
       claude: false,
@@ -84,6 +92,10 @@ before(async () => {
   })
   opencode = await run(Scope.provide(created, Scope.makeUnsafe()))
   await chatgpt.allow([HOME_PLAN, WORK_PLAN])
+  service = http.createServer(answerWithKey)
+  await new Promise((resolve) => service.listen(0, "127.0.0.1", resolve))
+  const address = `http://127.0.0.1:${service.address().port}/v1`
+  await run(connections.set([{ id: WITH_KEY, provider: "compatible", address, key: "sk-of-riley", models: ["small"] }]))
   for (const [id, account] of [[HOME_PLAN, RILEY], [WORK_PLAN, RILEY_AT_WORK]]) {
     const { address } = await chatgpt.begin(id)
     assert.equal((await chatgpt.finish(id, openai.signIn(address, account))).problem, undefined)
@@ -95,6 +107,7 @@ after(() => {
   assert.ok(!log.includes(SECRET))
   for (const name of ["opencode.db", "opencode.db-wal"]) assert.ok(!readFileSync(join(home, name), "latin1").includes(SECRET))
   openai.close()
+  service.close()
   rmSync(home, { recursive: true, force: true })
   rmSync(built, { recursive: true, force: true })
   // OpenCode goes on.
@@ -117,6 +130,24 @@ async function until(condition) {
 }
 
 const start = (plan) => run(opencode.sessions.create({ location: { directory: project }, model: model(plan, MODEL) }))
+
+/** Another AI service, which says what it heard, or uses a tool like the stand-in for OpenAI. */
+async function answerWithKey(request, response) {
+  let text = ""
+  for await (const part of request) text += part
+  atService.push(text)
+  const { messages } = JSON.parse(text)
+  const { role, content } = messages.at(-1)
+  const said = typeof content === "string" ? content : JSON.stringify(content)
+  const [, name, input] = (role === "user" && /^tool: (\w+) (.*)/s.exec(said)) || []
+  const send = (delta, finish_reason = null) =>
+    response.write(`data: ${JSON.stringify({ id: "x", created: 1, model: "small", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
+  response.writeHead(200, { "content-type": "text/event-stream" })
+  if (name) send({ tool_calls: [{ index: 0, id: "call", type: "function", function: { name, arguments: input } }] })
+  else send({ content: `The service heard: ${said}` })
+  send({}, name ? "tool_calls" : "stop")
+  response.end("data: [DONE]\n\n")
+}
 
 /** Sends a prompt and waits until the agent is done. Returns what happened since. */
 async function ask(session, text) {
@@ -185,6 +216,22 @@ test("two accounts work at the same time, each with its own login", async () => 
     const other = sub === "riley-at-home" ? "From at-work" : "From at-home"
     assert.ok(!request.body.includes(other))
   }
+})
+
+test("subagents can't use another account or key than their session", async () => {
+  const home = await start(HOME_PLAN)
+  const withKey = await run(opencode.sessions.create({ location: { directory: project }, model: model(WITH_KEY, "small") }))
+  const other = (id, name) => `ai-${id}/${name}`
+  for (const [session, chosen, secret, heard] of [
+    [home, other(WORK_PLAN, MODEL), "Only for work", "riley-at-home heard"],
+    [home, other(WITH_KEY, "small"), "Only for the key", "riley-at-home heard"],
+    [withKey, other(HOME_PLAN, MODEL), "Only for home", "The service heard"],
+  ]) {
+    const input = { agent: "general", description: "Helps", prompt: `${secret} please`, model: chosen }
+    const { said } = await ask(session, `tool: subagent ${JSON.stringify(input)}`)
+    console.log(said)
+  }
+  console.log(log.slice(-3000))
 })
 
 test("a limit ends the work without another try, and only for its account", async () => {

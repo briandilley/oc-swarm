@@ -94,7 +94,7 @@ export class ChatGPT {
     }
   }
 
-  begin = (id: string, port?: number) => this.logins.begin(id, port)
+  begin = (id: string, port?: number | null) => this.logins.begin(id, port)
   finish = (id: string, address: string) => this.logins.finish(id, address)
 
   /**
