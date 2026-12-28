@@ -1,7 +1,7 @@
 import pty, { type IPty } from "@lydell/node-pty"
 import xterm from "@xterm/headless"
 import { execFileSync } from "node:child_process"
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -155,8 +155,26 @@ export class Computer {
     }))
     this.open.push(terminal)
     // The model appears once OpenCode is ready to work.
-    await terminal.shows(/Build · Test Nobody/)
+    await terminal.shows(/Build · Test Nobody/).catch(async (error: Error) => {
+      throw new Error(`${error.message}\n${await this.whyNot().catch(String)}`)
+    })
     return terminal
+  }
+
+  /** What may have kept OpenCode from starting. Its log, which its service writes to too, is kept with the screens. */
+  private async whyNot() {
+    const log = await readFile(join(this.home, ".local/share/opencode/log/opencode.log"), "utf8").catch(() => "")
+    const kept = join(captures, `opencode-${Date.now()}.log`)
+    await mkdir(captures, { recursive: true })
+    await writeFile(kept, log)
+    const locks = join(this.home, ".local/state/opencode/locks")
+    const held = (await readdir(locks).catch(() => [])).map(async (name) => {
+      const { mtimeMs } = await stat(join(locks, name))
+      const by = await readFile(join(locks, name, "meta.json"), "utf8").catch(() => "nobody known")
+      return `lock ${name}, ${Math.round((Date.now() - mtimeMs) / 1000)} s old, of ${by.replace(/\s+/g, " ")}`
+    })
+    const last = log.trimEnd().split("\n").slice(-15).map((line) => line.slice(0, 300))
+    return [...(await Promise.all(held)), `The end of ${kept}:`, ...last].join("\n")
   }
 
   /** Also what a failed test left open, which would go on asking the server. */
