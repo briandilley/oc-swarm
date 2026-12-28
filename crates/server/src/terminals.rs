@@ -27,7 +27,6 @@ use uuid::Uuid;
 
 use crate::{
     commands::LOST_HOST,
-    files::NOT_ALLOWED,
     identity::SignedIn,
     lasting::Lasting,
     sandboxes::{Denied, Sandboxes},
@@ -35,8 +34,6 @@ use crate::{
 
 /// For each person, with the pages they forgot in other tabs.
 const MOST_VIEWS: usize = 16;
-/// Longer than the helper takes to end what doesn't want to.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// The helper reads what is typed at once, so its host is gone or stuck after this long.
 const LONGEST_WRITE: Duration = Duration::from_secs(10);
 
@@ -141,7 +138,7 @@ impl Terminals {
                     which: Some(which.clone()),
                     unless_busy: false,
                 });
-                ask(&sandboxes, host, sandbox, owner, request)
+                sandboxes.hosts.ask(host, sandbox, owner, request)
             }))
             .await;
         });
@@ -165,7 +162,9 @@ impl Terminals {
             sent.map_err(|_| LOST_HOST)?;
             self.views.open(by.user_id, by.id, stream)
         };
-        Ok(self.while_allowed(by, sandbox, open).await)
+        // A host that is stuck can take a while, and must not show it to them after that.
+        let shown = self.lasting.while_allowed(by, sandbox, open).await;
+        Ok(shown.map_err(Denied::Unavailable))
     }
 
     /// See [`Views::take`].
@@ -183,25 +182,9 @@ impl Terminals {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
-        let answer = ask(&self.sandboxes, host, sandbox, by.user_id, request);
-        Ok(self.while_allowed(by, sandbox, answer).await)
-    }
-
-    /// Drops `work` once the person may not use the sandbox any more, and says why. A host that is
-    /// stuck can take a while, and must not start or show a terminal for them after that.
-    async fn while_allowed<T>(
-        &self,
-        by: &SignedIn,
-        sandbox: Uuid,
-        work: impl Future<Output = Result<T, String>>,
-    ) -> Result<T, Denied> {
-        let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
-        let done = tokio::select! {
-            biased;
-            why = lost => Err(why.unwrap_or(NOT_ALLOWED.into())),
-            done = work => done,
-        };
-        done.map_err(Denied::Unavailable)
+        let answer = self.sandboxes.hosts.ask(host, sandbox, by.user_id, request);
+        let answer = self.lasting.while_allowed(by, sandbox, answer).await;
+        Ok(answer.map_err(Denied::Unavailable))
     }
 }
 
@@ -319,31 +302,6 @@ impl Drop for Shown {
 async fn send(stream: &mut Stream, request: Request) -> io::Result<()> {
     let body = Some(request);
     streams::write(stream, &HelperRequest { body }).await
-}
-
-/// Asks the helper in a sandbox something that has one answer. Otherwise says why there is none,
-/// in words to show the owner.
-async fn ask(
-    sandboxes: &Sandboxes,
-    host: Uuid,
-    sandbox: Uuid,
-    owner: Uuid,
-    request: Request,
-) -> Result<Body, String> {
-    let opened = sandboxes.hosts.open_sandbox(host, sandbox, owner, false);
-    let mut stream = opened.await?;
-    let answer = async {
-        send(&mut stream, request).await?;
-        streams::read::<HelperReply>(&mut stream).await
-    };
-    match timeout(ANSWER_TIMEOUT, answer).await {
-        Ok(Ok(HelperReply {
-            body: Some(Body::Problem(problem)),
-        })) => Err(problem.chars().take(300).collect()),
-        Ok(Ok(HelperReply { body: Some(body) })) => Ok(body),
-        Ok(_) => Err(LOST_HOST.into()),
-        Err(_) => Err("The sandbox isn't answering.".into()),
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

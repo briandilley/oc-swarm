@@ -17,8 +17,11 @@ use crate::{
 
 /// Longer than the worker takes to give up on a sandbox.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
+/// Longer than the helper takes to end what doesn't want to.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub const LOST_HOST: &str = "The connection to this machine was lost. Try again.";
+const SILENT: &str = "The sandbox isn't answering.";
 pub const LOST: &str = "The connection to the sandbox was lost, so the command was stopped.";
 
 /// A running command. Dropping it stops the command and everything it started.
@@ -143,7 +146,34 @@ impl Hosts {
             Ok(Ok(problem)) if problem.is_empty() => Ok(stream),
             Ok(Ok(problem)) => Err(problem),
             Ok(Err(_)) => Err(LOST_HOST.into()),
-            Err(_) => Err("The sandbox isn't answering.".into()),
+            Err(_) => Err(SILENT.into()),
+        }
+    }
+
+    /// Asks the helper in a person's sandbox something that has one answer. Otherwise says why
+    /// there is none, in words to show them.
+    pub async fn ask(
+        &self,
+        host: Uuid,
+        sandbox: Uuid,
+        owner: Uuid,
+        request: helper_request::Body,
+    ) -> Result<helper_reply::Body, String> {
+        let mut stream = self.open_sandbox(host, sandbox, owner, false).await?;
+        let request = HelperRequest {
+            body: Some(request),
+        };
+        let answer = async {
+            streams::write(&mut stream, &request).await?;
+            streams::read::<HelperReply>(&mut stream).await
+        };
+        match timeout(ANSWER_TIMEOUT, answer).await {
+            Ok(Ok(HelperReply { body: Some(body) })) => match body {
+                helper_reply::Body::Problem(problem) => Err(problem.chars().take(300).collect()),
+                body => Ok(body),
+            },
+            Ok(_) => Err(LOST_HOST.into()),
+            Err(_) => Err(SILENT.into()),
         }
     }
 }

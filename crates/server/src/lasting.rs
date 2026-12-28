@@ -9,6 +9,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    commands::LOST_HOST,
     identity::{Identity, SignedIn},
     sandboxes::{Denied, Sandboxes},
 };
@@ -22,6 +23,10 @@ const UNSURE_FOR: Duration = Duration::from_secs(30);
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// A connection may be dead without saying so.
 const LONGEST_CHECK: Duration = Duration::from_secs(5);
+/// How long the reason may take after a sandbox is gone.
+const FIND_OUT_WHY: Duration = Duration::from_secs(1);
+
+const NOT_ALLOWED: &str = "You are signed out, or the server couldn't check that you aren't.";
 
 #[derive(Clone)]
 pub struct Lasting {
@@ -58,6 +63,30 @@ impl Lasting {
             biased;
             () = self.identity.ended(by.id) => None,
             why = access => why,
+        }
+    }
+
+    /// Drops `work` once the person may not use the sandbox any more, and says why.
+    pub async fn while_allowed<T>(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        work: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        let lost = self.clone().sandbox_lost(by.clone(), sandbox);
+        tokio::pin!(lost);
+        let ended = tokio::select! {
+            biased;
+            why = &mut lost => return Err(why.unwrap_or(NOT_ALLOWED.into())),
+            ended = work => ended,
+        };
+        match ended {
+            // A sandbox that stops can be quicker than whoever knows why.
+            Err(problem) if problem == LOST_HOST => match timeout(FIND_OUT_WHY, lost).await {
+                Ok(Some(why)) => Err(why),
+                _ => Err(problem),
+            },
+            ended => ended,
         }
     }
 }

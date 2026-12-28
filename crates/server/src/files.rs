@@ -41,8 +41,6 @@ const SILENCE: Duration = Duration::from_secs(30);
 const LONGEST_COUNT: Duration = Duration::from_secs(120);
 /// Downloads and uploads end if their browser doesn't go on for this long.
 const STALLED: Duration = Duration::from_secs(5 * 60);
-/// How long the reason may take after a sandbox is gone.
-const FIND_OUT_WHY: Duration = Duration::from_secs(1);
 const LET_FINISH: Duration = Duration::from_secs(5);
 /// Downloads and uploads of one person at once.
 const MOST_AT_ONCE: usize = 3;
@@ -246,7 +244,6 @@ fn answered(body: Option<Body>) -> std::result::Result<Body, String> {
 }
 
 pub const UNEXPECTED: &str = "The sandbox gave an answer that makes no sense.";
-pub const NOT_ALLOWED: &str = "You are signed out, or the server couldn't check that you aren't.";
 const TOO_LARGE: &str = "A download can have up to 10 GB of files, and this folder has more. \
     Download the folders in it one by one.";
 const TOO_MANY: &str =
@@ -328,7 +325,7 @@ impl Files {
             Ok(Asked(stream))
         };
         // A host that is stuck can take a while.
-        let opened = self.while_allowed(by, sandbox, open).await;
+        let opened = self.lasting.while_allowed(by, sandbox, open).await;
         Ok(opened.map_err(Denied::Unavailable))
     }
 
@@ -419,7 +416,7 @@ impl Files {
                 }
                 Ok(())
             };
-            files.while_allowed(&by, sandbox, work).await
+            files.lasting.while_allowed(&by, sandbox, work).await
         }))
     }
 
@@ -446,7 +443,7 @@ impl Files {
             Err(denied) => return Ok(Err(denied)),
         };
         let (counted, left_out, left_out_count) =
-            match self.while_allowed(by, sandbox, asked.count()).await {
+            match self.lasting.while_allowed(by, sandbox, asked.count()).await {
                 Ok(counted) => counted,
                 Err(problem) => return Ok(Err(Denied::Unavailable(problem))),
             };
@@ -551,7 +548,7 @@ impl Files {
             let mut shown = shown;
             let progress = |bytes| shown.say(Progress::Running { bytes });
             let work = pack_all(asked, &top, pack.leaves_hidden, progress, &to);
-            let sent = files.while_allowed(&by, sandbox, work).await;
+            let sent = files.lasting.while_allowed(&by, sandbox, work).await;
             shown.last = match &sent {
                 Ok((bytes, left_out)) => Progress::Done {
                     bytes: *bytes,
@@ -584,7 +581,7 @@ impl Files {
             Err(denied) => return Ok(Err(denied)),
         };
         let work = async { answered(Some(fill(asked.0, &mut parts).await?)) };
-        let done = self.while_allowed(by, sandbox, work).await;
+        let done = self.lasting.while_allowed(by, sandbox, work).await;
         if !matches!(done, Ok(Body::Found(_))) {
             // Many browsers only look at an answer once they have sent everything.
             let rest = async { while let Some(Ok(_)) = parts.next().await {} };
@@ -596,30 +593,6 @@ impl Files {
             Ok(_) => Denied::unavailable(UNEXPECTED),
             Err(problem) => Err(Denied::Unavailable(problem)),
         })
-    }
-
-    /// Drops `work` once the person may not use the sandbox any more, and says why.
-    async fn while_allowed<T>(
-        &self,
-        by: &SignedIn,
-        sandbox: Uuid,
-        work: impl Future<Output = std::result::Result<T, String>>,
-    ) -> std::result::Result<T, String> {
-        let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
-        tokio::pin!(lost);
-        let ended = tokio::select! {
-            biased;
-            why = &mut lost => return Err(why.unwrap_or(NOT_ALLOWED.into())),
-            ended = work => ended,
-        };
-        match ended {
-            // A sandbox that stops can be quicker than whoever knows why.
-            Err(problem) if problem == LOST_HOST => match timeout(FIND_OUT_WHY, lost).await {
-                Ok(Some(why)) => Err(why),
-                _ => Err(problem),
-            },
-            ended => ended,
-        }
     }
 
     fn take_place(&self, by: &SignedIn) -> std::result::Result<Place, Denied> {
