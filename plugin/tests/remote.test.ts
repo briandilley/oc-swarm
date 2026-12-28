@@ -206,7 +206,12 @@ async function used(local: Chat, tool: string, input: object) {
 const idIn = (text: string) => text.match(/[0-9a-f]{8}-[0-9a-f-]{27}/)![0]
 const sessions = (): Promise<{ id: string; state: string }[]> => alex("GET", "/sessions")
 const state = async (id: string) => (await alex("GET", `/sessions/${id}`)).state
-const becomes = (id: string, wanted: string) => until(`${id} ${wanted}`, async () => (await state(id)) === wanted)
+/** One that was stopped is idle at once, but its agent still has to end. */
+const becomes = (id: string, wanted: string) =>
+  until(`${id} ${wanted}`, async () => {
+    const { state, stopping } = await alex("GET", `/sessions/${id}`)
+    return state === wanted && !stopping
+  })
 const startOf = (person: typeof alex, text: string, aiConnectionId = connection) =>
   person("POST", "/sessions", { machineId: machine, aiConnectionId, model: "test-model", text }).then(
     ({ id }) => id as string,
@@ -1158,7 +1163,11 @@ async function fallsAsleep(remote: string) {
     ["session_questions", "asked_at"],
   ])
     swarm.database(`UPDATE ${table} SET ${at} = ${at} - interval '2 days'`)
-  await until("asleep", async () => (await alex("GET", `/sessions/${remote}`)).sandboxState === "asleep")
+  // The agent confirms a little later that it ended.
+  await until("asleep", async () => {
+    const { sandboxState, stopping } = await alex("GET", `/sessions/${remote}`)
+    return sandboxState === "asleep" && !stopping
+  })
 }
 
 test("the answer to a prompt that wakes a sandbox up says so, and what ended there", async () => {
