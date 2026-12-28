@@ -196,18 +196,19 @@ fn stays_behind() {
         Ok("third") => {
             note(getpid());
             // Of its own session, where the first one has ended already.
-            let nap = std::process::Command::new("sleep")
+            let mut nap = std::process::Command::new("sleep")
                 .arg("600")
                 .spawn()
                 .unwrap();
             note(Pid::from_child(&nap));
-            std::thread::sleep(Duration::from_secs(600));
+            nap.wait().unwrap();
         }
         _ => next("second"),
     }
 }
 
-/// Goes on in another process, without waiting for it.
+/// Goes on in another process.
+#[expect(clippy::zombie_processes, reason = "it has to lose its parent")]
 fn next(step: &str) {
     let mut next = std::process::Command::new(current_exe().unwrap());
     next.args(["--exact", "support::stays_behind", "--ignored"])

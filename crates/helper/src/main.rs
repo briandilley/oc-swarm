@@ -14,12 +14,10 @@ mod handover;
 mod kept;
 #[cfg(target_os = "macos")]
 mod libproc;
-#[cfg(target_os = "linux")]
 mod logins;
 #[cfg(any(target_os = "linux", test))]
 mod lookups;
 mod memory;
-#[cfg(target_os = "linux")]
 mod models;
 #[cfg(target_os = "linux")]
 mod network;
@@ -102,14 +100,11 @@ fn folders() -> Folders {
 async fn main() -> ExitCode {
     let mut arguments = std::env::args_os();
     let name = arguments.next().unwrap_or_default();
-    #[cfg(target_os = "linux")]
     if Path::new(&name).ends_with(logins::GH) {
         let Err(error) = logins::gh(arguments.collect()).await;
         eprintln!("gh: {error}");
         return ExitCode::FAILURE;
     }
-    #[cfg(not(target_os = "linux"))]
-    drop(name);
     let result = match arguments.next().as_ref().and_then(|mode| mode.to_str()) {
         Some("init") => init().await,
         Some("serve") => {
@@ -146,7 +141,6 @@ async fn main() -> ExitCode {
             Ok(())
         }
         Some(commands::SUPERVISE) => commands::supervise(arguments.collect()).await,
-        #[cfg(target_os = "linux")]
         Some(logins::GIT) => logins::git(arguments.next()).await,
         Some(terminals::SUPERVISE) => {
             let is_shell = arguments
@@ -183,15 +177,9 @@ async fn main() -> ExitCode {
 }
 
 /// What commands get besides what is there already.
-#[cfg(target_os = "linux")]
 fn environment() -> Vec<(OsString, OsString)> {
     let models = (around() != Around::Others).then(models::address);
     logins::environment().into_iter().chain(models).collect()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn environment() -> Vec<(OsString, OsString)> {
-    Vec::new()
 }
 
 fn next(arguments: &mut impl Iterator<Item = OsString>) -> String {
@@ -244,7 +232,6 @@ where
 }
 
 /// Offers the shared models of the sandbox's owner. Works without the proxy too.
-#[cfg(target_os = "linux")]
 async fn models(opener: Opener) {
     listen(swarm_protocol::MODELS_PORT, |program| {
         models::pass_on(program, opener.clone())
@@ -252,14 +239,8 @@ async fn models(opener: Opener) {
     .await;
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn models(_: Opener) {
-    std::future::pending().await
-}
-
 /// The same for `git` and `gh`, which ask the server for a login. Works without the proxy, and
 /// nothing else can take its place by using the port.
-#[cfg(target_os = "linux")]
 async fn logins(opener: Opener) {
     use std::io::Write;
 
@@ -288,11 +269,6 @@ async fn logins(opener: Opener) {
         }
         sleep(Duration::from_millis(100)).await;
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn logins(_: Opener) {
-    std::future::pending().await
 }
 
 async fn connect_to_worker(mut program: impl AsyncRead + AsyncWrite + Unpin, opener: Opener) {

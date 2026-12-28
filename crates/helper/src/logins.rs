@@ -31,7 +31,8 @@ use crate::{Around, around, programs};
 pub const GIT: &str = "git-login";
 pub const GH: &str = "gh";
 
-/// Only visible in this sandbox, and not a file.
+/// Only visible in this sandbox, and not a file. Only Linux has such names. On macOS, others always
+/// share the computer, so it uses the one below.
 const SOCKET: &str = "\0swarm-logins";
 /// Everyone on a computer sees names like the one above. So a sandbox that shares it with others has
 /// a socket in a private folder of its home instead, and this tells programs where.
