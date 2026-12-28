@@ -436,7 +436,7 @@ async fn nobody_gets_a_terminal_that_opens_after_they_lost_access() {
     let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
     let sandboxes =
         json!({ "backend": "docker", "image": "alpine:3.20", "cpuMillis": 500, "memoryMb": 192 });
-    let change = json!({ "sandboxes": sandboxes });
+    let change = json!({ "sandboxes": sandboxes, "network": { "network": "proxy" } });
     done(alex.patch(&settings, change).await).await;
     set_access(&alex, &settings, &account, true).await;
     let machine = format!("/machines/{}/sandboxes", id(&settings));
