@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::{
     App, Problem, ai,
     machines::{self, MachineView},
+    prompt_files,
     request::{Body, FromDevice},
     sessions,
 };
@@ -45,8 +46,9 @@ const ASK_EVERY_SECONDS: u32 = 3;
 ///
 /// 1 is what devices spoke before they sent a number. 2 added IDs for prompts. 3 added personal
 /// sandboxes. A device that doesn't name one still gets a new sandbox for each session. 4 lets
-/// devices add AI connections.
-const VERSION: u16 = 4;
+/// devices add AI connections. 5 added files of prompts, which a device doesn't send to an
+/// older server.
+const VERSION: u16 = 5;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;
@@ -105,6 +107,8 @@ pub fn device_router() -> Router<App> {
         .route("/ai-connections", get(ai_connections).post(add_connection))
         .route("/ai-connections/{id}/models", get(ai::models))
         .merge(sessions)
+        // Only takes files, which nobody can get back from here.
+        .merge(prompt_files::router())
         .layer(middleware::from_fn(check_version))
         // Everyone can leave, however old their device is.
         .route("/sign-out", post(sign_out))

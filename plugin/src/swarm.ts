@@ -7,6 +7,7 @@ import { type Account, forget, load, prepare, save } from "./account.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import type { Answer } from "./conversation.ts"
+import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
@@ -66,8 +67,6 @@ const NOT_ANSWERED = "The connection was lost before your answer arrived, so the
 const NOT_ADDED = "The connection was lost before the key arrived, so nothing was added."
 /** What the server takes as the name of an AI connection. */
 const LONGEST_NAME = 60
-/** Isn't from the server, and won't pass by itself. */
-const NEVER_ARRIVED = 499
 
 /** What `unsure` calls the choice of another AI connection. */
 export const choiceIn = (session: string) => `${session} connection`
@@ -119,6 +118,8 @@ export class Swarm {
   private refocus = nowhere
   /** What the person typed but didn't send, by session. */
   readonly unsent = new Map<string, string>()
+  /** The files that go with that. */
+  readonly files: AddedFiles
   /** Prompts on their way, by session. */
   private readonly prompts: () => ReadonlyMap<string, Sending>
   private readonly setPrompts: (prompts: ReadonlyMap<string, Sending>) => void
@@ -148,6 +149,7 @@ export class Swarm {
 
   constructor(context: Context) {
     this.context = context
+    this.files = new AddedFiles(context)
     const [lost, setLost] = createSignal(false)
     this.lost = lost
     this.link = new Link(setLost)
@@ -365,7 +367,8 @@ export class Swarm {
   /** Starts the session that was prepared, and shows it. */
   async begin({ machine, sandbox, connection, model, repository }: Draft, text: string) {
     const place = { machineId: machine.id, sandboxId: sandbox }
-    const asked: Omit<NewSession, "promptId"> = { ...place, aiConnectionId: connection.id, model, text }
+    const files = await this.sendFiles("")
+    const asked: Omit<NewSession, "promptId"> = { ...place, aiConnectionId: connection.id, model, text, files }
     if (repository) Object.assign(asked, { repository: repository.address, branch: repository.branch })
     // Sending it twice must not start two agents.
     const promptId = this.idFor("", JSON.stringify(asked))
@@ -374,8 +377,9 @@ export class Swarm {
       async (access) => (await create(access, { ...asked, promptId })).id,
       (access) => arrived(access, promptId),
       "The connection was lost before the session started. Press enter to start it.",
-    )
+    ).catch((error) => this.refused("", files, error))
     this.tried.delete("")
+    this.files.arrived("", files)
     if (this.here()) return this.openSession(id)
     // The person went back to local work meanwhile, so leave them there.
     this.latest = id
@@ -385,15 +389,17 @@ export class Swarm {
   /** Sends a prompt to a session. Goes on if the person leaves its page. */
   prompt(session: string, text: string) {
     const send = async () => {
-      const id = this.idFor(session, text)
       try {
+        const files = await this.sendFiles(session)
+        const id = this.idFor(session, JSON.stringify([text, files]))
         await this.once(
           session,
-          async (access) => (await prompt(access, session, id, text), true),
+          async (access) => (await prompt(access, session, id, text, files), true),
           async (access) => (await arrived(access, id)) !== undefined || undefined,
           NOT_SENT,
-        )
+        ).catch((error) => this.refused(session, files, error))
         this.tried.delete(session)
+        this.files.arrived(session, files)
         if (this.unsent.get(session) === text) this.unsent.delete(session)
       } catch (error) {
         if (this.shown() !== session && !this.stopped.signal.aborted)
@@ -406,6 +412,22 @@ export class Swarm {
     const done = send()
     this.setPrompts(new Map(this.prompts()).set(session, { text, done }))
     return done
+  }
+
+  /** Sends the files that go with a prompt, before the prompt itself. */
+  private async sendFiles(session: string) {
+    try {
+      return await this.files.send(session, (request) => this.ask(request))
+    } catch (error) {
+      if (error instanceof Problem && error.status === 0) throw new Problem(NOT_SENT, NEVER_ARRIVED)
+      throw error
+    }
+  }
+
+  /** The server may have refused a prompt because it doesn't have its files any more. */
+  private refused(session: string, files: string[], error: unknown): never {
+    if (error instanceof Problem && error.status < NEVER_ARRIVED) this.files.sendAgain(session, files)
+    throw error
   }
 
   /** The prompt that is on its way to a session, if any. */
@@ -875,6 +897,7 @@ export class Swarm {
     this.latest = ""
     this.setDraft(undefined)
     this.unsent.clear()
+    this.files.forgetAll()
     this.tried.clear()
     this.toldUpdate = false
     this.setAsking([])

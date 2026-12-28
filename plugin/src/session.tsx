@@ -9,7 +9,7 @@ import { Composer, Keys, Lost, Notice, reasonOf, stateOf, useCurrent, useTone } 
 import { QuestionView } from "./question.tsx"
 import { clone, entries, Problem, session as load, stop } from "./server.ts"
 import { choiceIn, type Draft, placeOf, type Swarm } from "./swarm.ts"
-import { titleOf } from "./text.ts"
+import { inLine, titleOf } from "./text.ts"
 import { inWords, tokensOf } from "./used.ts"
 
 /** Long sessions would slow OpenCode down, and local work with it. */
@@ -63,6 +63,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
               sending="Starting…"
               text={swarm.unsent.get("") ?? ""}
               keep={(text) => swarm.unsent.set("", text)}
+              files={swarm.files.of("")}
               send={(text) => swarm.begin(draft(), text)}
               unsure={swarm.unsure().has("")}
               ready={swarm.typesHere}
@@ -74,6 +75,7 @@ export function NewSessionPage(props: { swarm: Swarm }) {
         keys={[
           ["enter", "start"],
           ["shift+enter", "new line"],
+          ["ctrl+l", "add file"],
           ["ctrl+r", "repository"],
           ["esc", "local work"],
         ]}
@@ -97,7 +99,8 @@ function StartsWith(props: { draft: Draft }) {
       fallback={
         <box flexDirection="column" marginTop={1} gap={1}>
           <text fg={context.theme.text.muted}>
-            The agent starts with an empty folder on that machine. It can't see your local files.
+            The agent starts with an empty folder on that machine. Of your local files, it only gets what you
+            add to a prompt.
           </text>
           <Show when={props.draft.local?.problem}>
             {(problem) => <text fg={context.theme.text.muted}>{problem()}</text>}
@@ -116,8 +119,8 @@ function StartsWith(props: { draft: Draft }) {
             </text>
           </box>
           <text fg={context.theme.text.muted}>
-            The agent starts with a new clone of it on that machine, and can't see your local files. The
-            repository has to be public.
+            The agent starts with a new clone of it on that machine. Of your local files, it only gets what
+            you add to a prompt. The repository has to be public.
           </text>
           <Show when={missing()}>
             {(missing) => (
@@ -414,6 +417,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             sending="Sending…"
             text={swarm.unsent.get(id) ?? ""}
             keep={(text) => swarm.unsent.set(id, text)}
+            files={swarm.files.of(id)}
             send={async (text) => {
               await swarm.prompt(id, text)
               await refresh()
@@ -426,7 +430,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
         <Keys
           keys={[
             ...(questions().length ? [["ctrl+y", "answer"] as [string, string]] : []),
-            ...(choosing() || disconnected() ? [] : [["enter", "send"] as [string, string]]),
+            ...(choosing() || disconnected() ? [] : [["enter", "send"], ["ctrl+l", "add file"]] as [string, string][]),
             ...(needsConnection() && !choosing() ? [["ctrl+o", "choose AI connection"] as [string, string]] : []),
             ...(canStop() ? [["ctrl+s", "stop"] as [string, string]] : []),
             ...(canClone() ? [["ctrl+r", "try again"] as [string, string]] : []),
@@ -462,6 +466,9 @@ function Unsent(props: { swarm: Swarm; id: string; /** Whether they can send it 
             This wasn't sent.{props.back ? " You can send it once you chose another AI connection." : ""}
           </text>
           <text fg={context.theme.text.muted} wrapMode="char">{beginning(text())}</text>
+          <For each={props.swarm.files.all(props.id)}>
+            {({ name }) => <text fg={context.theme.text.muted} wrapMode="char">+ {inLine(name)}</text>}
+          </For>
         </Notice>
       </Show>
     </Show>

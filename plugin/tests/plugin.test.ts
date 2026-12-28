@@ -1106,6 +1106,103 @@ async function through(run: (cable: Cable) => Promise<void>) {
   }
 }
 
+const PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+test("Alex gives an agent files by dropping them or by their path", () => through(async (cable) => {
+  const at = (name: string) => join(laptop.home, "project", name)
+  await writeFile(at("shot one.png"), Buffer.from(PIXEL, "base64"))
+  await writeFile(at("notes.txt"), "from-the-laptop")
+  await writeFile(at("a.log"), "a log")
+  await writeFile(at(".env"), "KEY=secret")
+  await work()
+  const terminal = await laptop.opencode()
+  await signIn(terminal, cable.url)
+  await terminal.escape()
+  await terminal.command("/swarm-new")
+  await terminal.shows(/Linux containers Linux Online/)
+  await terminal.enter()
+  await terminal.shows("Which AI connection should it use?")
+  await terminal.command("Work")
+  await terminal.shows("You can still type a model's name.")
+  // Instead of the last one, if there was any.
+  await terminal.control("u")
+  await terminal.command("test-model")
+  await terminal.shows("New remote session")
+
+  // The path becomes a file, and one key makes it text again.
+  await terminal.type("$ cat .swarm-files/*/notes.txt")
+  const dropped = at("shot one.png").replace(" ", "\\ ")
+  await terminal.paste(`${dropped} `)
+  await terminal.shows(/shot one\.png \d+ bytes The path that you pasted became a file\. Press ctrl\+t to turn it back into text\./)
+  assert.doesNotMatch(terminal.line(), /shot\\/)
+  await terminal.capture("files-pasted")
+  await terminal.control("t")
+  await terminal.hides("This file goes with your prompt")
+  await terminal.shows(/notes\.txt\S*project\/shot\\ one\.png/)
+  await terminal.type("\x7f".repeat(dropped.length + 1))
+  await terminal.shows(/cat \.swarm-files\/\*\/notes\.txt enter start/)
+  await terminal.paste(`'${at("shot one.png")}'\n'${at("notes.txt")}'`)
+  await terminal.shows("The paths that you pasted became files. Press ctrl+t to turn them back into text.")
+
+  // Anything else stays text.
+  await terminal.type("\n")
+  await terminal.paste(`I read ${at("a.log")}`)
+  await terminal.shows(/I read \S+a\.log/)
+  assert.equal(terminal.count(" bytes"), 2)
+
+  // Enter was meant for the prompt, so it doesn't give away a secret.
+  await terminal.type("\n")
+  await terminal.paste(at(".env"))
+  await terminal.shows("Does this file hold secrets?")
+  await terminal.capture("files-secret")
+  await terminal.enter()
+  await terminal.hides("Does this file hold secrets?")
+  await terminal.shows(/project\/\.env/)
+  assert.equal(terminal.count(" bytes"), 2)
+
+  await terminal.control("l")
+  await terminal.shows("Which file should go with your prompt?")
+  await terminal.command(join(laptop.home, "project"))
+  await terminal.shows("There is no file with that path. Folders can't be added.")
+  await terminal.type("/a.log")
+  await terminal.enter()
+  await terminal.shows(/\+ a\.log 5 bytes Press ctrl\+t to remove the last one\./)
+  await terminal.capture("files-added")
+
+  // The connection is lost while they are sent. What was stopped can be sent again.
+  cable.silence()
+  await terminal.enter()
+  await terminal.shows("Sending the files. Press ctrl+t to stop.")
+  await terminal.control("t")
+  await terminal.shows("You stopped this before it was sent. Press enter to send it.")
+  assert.equal(terminal.count(" bytes"), 3)
+  cable.change()
+  await terminal.enter()
+  await terminal.shows(/shot one\.png \d+ bytes · Shown to the AI notes\.txt 15 bytes a\.log 5 bytes/, 90_000)
+  assert.doesNotMatch(terminal.line(), /with your prompt/)
+  await terminal.shows("The agent wants to run this", 90_000)
+  await terminal.capture("files-sent")
+  await terminal.control("y")
+  await decide(terminal, "a")
+  await terminal.shows("from-the-laptop")
+  await terminal.shows(/● Ready/)
+
+  // They also go with a later prompt, and stay with it until it is sent.
+  await terminal.paste(at("notes.txt"))
+  await terminal.shows("became a file")
+  await terminal.enter()
+  await terminal.shows("Also write what the agent should do with the files.")
+  await terminal.escape()
+  await terminal.command("/swarm")
+  await terminal.shows("Remote sessions")
+  await terminal.enter()
+  await terminal.shows("became a file")
+  await terminal.command("Once more")
+  await terminal.shows(/Once more notes\.txt 15 bytes/)
+  await terminal.hides("became a file")
+}))
+
 const LOST = "The connection to the server was lost."
 
 /** Waits until the server says this about a session. */

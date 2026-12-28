@@ -767,6 +767,48 @@ async fn sandbox_of(by: &Browser, session: &str) -> String {
 }
 
 #[tokio::test]
+async fn a_device_sends_files_only_for_its_owners_prompts() {
+    let home = Home::new().await;
+    home.use_image("alpine:3.20").await;
+    let connection = connect_ai(&home.riley, "Work").await;
+    let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
+    let other = Device::signed_in(&home.server, &home.alex, "Alex's laptop").await;
+    let send = async |device: &Device, file: Uuid| {
+        let url = format!("{}/prompt-files/{file}?name=notes.txt", device.url);
+        let request = device.client.put(url).bearer_auth(&device.token);
+        request.body("hello").send().await.unwrap()
+    };
+    let new = |file: Uuid| {
+        json!({
+            "machineId": id(&home.machine), "aiConnectionId": connection,
+            "model": "test-model", "text": "Look", "files": [file]
+        })
+    };
+    let (mine, theirs) = (Uuid::new_v4(), Uuid::new_v4());
+    done(send(&laptop, mine).await).await;
+    done(send(&other, theirs).await).await;
+    refused(send(&other, mine).await, StatusCode::CONFLICT).await;
+    let taken = laptop.post("/sessions", new(theirs)).await;
+    refused(taken, StatusCode::CONFLICT).await;
+    // Nobody gets it back from there.
+    let path = format!("/prompt-files/{mine}");
+    let asked = laptop.get(&path).await.status();
+    assert_eq!(asked, StatusCode::NOT_FOUND);
+
+    let started = done(laptop.post("/sessions", new(mine)).await).await;
+    let session = format!("/sessions/{}", started["id"].as_str().unwrap());
+    let shown = done(laptop.get(&session).await).await;
+    let files = json!([{ "name": "notes.txt", "bytes": 5 }]);
+    assert_eq!(shown["waiting"][0]["files"], files);
+    let stranger = Device {
+        token: "none".into(),
+        ..other
+    };
+    let status = send(&stranger, Uuid::new_v4()).await.status();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn the_server_and_devices_say_which_version_they_speak() {
     let (_database, server, alex) = set_up().await;
     let laptop = Device::signed_in(&server, &alex, "laptop").await;
@@ -789,16 +831,17 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         Some("2"),
         Some("3"),
         Some("4"),
+        Some("5"),
         Some("999"),
     ] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "4");
+        assert_eq!(answer.headers()["swarm-device-version"], "5");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "4");
+            assert_eq!(answer.headers()["swarm-device-version"], "5");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }
@@ -811,6 +854,7 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         (Method::POST, format!("/sessions/{nothing}/prompts")),
         (Method::POST, format!("/sessions/{nothing}/questions/q")),
         (Method::POST, format!("/sessions/{nothing}/ai-connection")),
+        (Method::PUT, format!("/prompt-files/{nothing}?name=a")),
     ] {
         let answer = ask(method, &path, Some("0")).await;
         assert_eq!(answer.status(), StatusCode::UPGRADE_REQUIRED, "{path}");

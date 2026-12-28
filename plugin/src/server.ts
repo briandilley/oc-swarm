@@ -12,12 +12,14 @@ import type { SessionUsed } from "./used.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 4
+export const VERSION = 5
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
 /** The first one that takes AI keys from devices. Everything else works with older ones too. */
 const TAKES_KEYS = 4
+/** The first one that takes the files of prompts. */
+const TAKES_FILES = 5
 const VERSION_HEADER = "swarm-device-version"
 const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
@@ -27,6 +29,9 @@ const PATIENCE = 10_000
 const PATIENCE_FOR_MODELS = 40_000
 /** The server may have to start the agent's daemon, and then compares every file. */
 const PATIENCE_FOR_CHANGES = 120_000
+/** For a file, and how much of it a slow connection takes meanwhile. */
+const PATIENCE_FOR_FILES = 40_000
+const BYTES_IN_A_MILLISECOND = 50
 /** Far more than anything in a session. */
 const LONGEST_LINE = 4_000_000
 /** Leaves OpenCode time to draw and to read keys, however fast entries arrive. */
@@ -102,6 +107,8 @@ export type NewSession = {
   text: string
   /** Chosen here, so that sending it again starts nothing else. */
   promptId: string
+  /** The IDs of those that the server got already. */
+  files: string[]
   repository?: string
   branch?: string
 }
@@ -113,6 +120,7 @@ export type NewConnection = {
   provider: string
   key: string
 }
+export type NewFile = { id: string; name: string; contents: Uint8Array<ArrayBuffer> }
 export type Started = { code: string; secret: string; expiresInSeconds: number; askEverySeconds: number }
 export type Progress =
   | { state: "waiting" | "refused" | "gone" }
@@ -193,8 +201,15 @@ export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sess
 export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })
 /** The server takes each ID only once, however often it arrives. */
-export const prompt = (access: Access, session: string, id: string, text: string) =>
-  ask<void>(access, "POST", `${at(session)}/prompts`, { body: { id, text } })
+export const prompt = (access: Access, session: string, id: string, text: string, files: string[]) =>
+  ask<void>(access, "POST", `${at(session)}/prompts`, { body: { id, text, files } })
+/** Sends a file before the prompt that names it. Sending it again replaces it. */
+export const sendFile = (access: Access, file: NewFile, signal: AbortSignal) =>
+  ask<void>(access, "PUT", `/prompt-files/${file.id}?${new URLSearchParams({ name: file.name })}`, {
+    file: file.contents,
+    signal,
+    patience: PATIENCE_FOR_FILES + Math.ceil(file.contents.length / BYTES_IN_A_MILLISECOND),
+  })
 /** The session that has the prompt with this ID, if it arrived. */
 export const arrived = (access: Access, prompt: string) =>
   ask<{ sessionId: string }>(access, "GET", `/prompts/${encodeURIComponent(prompt)}`).then(
@@ -230,7 +245,7 @@ export async function entries(access: Access, id: string, after: number, signal:
 const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
 type To = Server & { token?: string; renewed?: AbortSignal | undefined }
-type Options = { body?: object; signal?: AbortSignal | undefined }
+type Options = { body?: object; file?: Uint8Array<ArrayBuffer>; signal?: AbortSignal | undefined }
 type Asked = Options & { patience?: number; anyVersion?: true; oldest?: number }
 
 /** The link ended this request, which only reads something, so that it is sent again. */
@@ -249,6 +264,8 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
   const tooLong = AbortSignal.timeout(options.patience ?? PATIENCE)
   const signal = options.signal ? AbortSignal.any([options.signal, tooLong]) : tooLong
   const response = await send(to, method, path, { ...options, signal })
+  if (options.file && [404, 405].includes(response.status) && versionOf(response) < TAKES_FILES)
+    throw new Problem(`${to.server} doesn't take files yet. Ask its administrator to update it, or remove the files.`, TOO_OLD)
   const answer = await read(to, response)
   if (!response.ok) throw refusal(response, answer)
   if (!options.anyVersion) checkVersion(to, response, options.oldest)
@@ -256,14 +273,16 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
 }
 
 /** The server refuses plugins that are too old for it. This is the other way around. */
-function checkVersion({ server }: To, { headers }: Response, oldest = OLDEST_SERVER) {
-  // Servers from before the first number don't send one.
-  if (Number(headers.get(VERSION_HEADER) ?? 1) >= oldest) return
+function checkVersion({ server }: To, response: Response, oldest = OLDEST_SERVER) {
+  if (versionOf(response) >= oldest) return
   const reason = "is too old for the swarm's plugin in this OpenCode. Ask its administrator to update the server."
   throw new Problem(`${server} ${reason}`, TOO_OLD)
 }
 
-async function send(to: To, method: string, path: string, { body, signal }: Options): Promise<Response> {
+/** Servers from before the first number don't send one. */
+const versionOf = ({ headers }: Response) => Number(headers.get(VERSION_HEADER) ?? 1)
+
+async function send(to: To, method: string, path: string, { body, file, signal }: Options): Promise<Response> {
   const { token, renewed } = to
   const { server, fingerprint } = whereIs(to)
   const headers: Record<string, string> = { [VERSION_HEADER]: String(VERSION) }
@@ -274,7 +293,7 @@ async function send(to: To, method: string, path: string, { body, signal }: Opti
   const init: RequestInit = {
     method,
     headers,
-    body: body && JSON.stringify(body),
+    body: file ?? (body && JSON.stringify(body)),
     // Following one could send the token somewhere else.
     redirect: "manual",
     signal: AbortSignal.any(ends),
@@ -296,7 +315,7 @@ async function send(to: To, method: string, path: string, { body, signal }: Opti
   if (!server.startsWith("http:") || !known || !isFingerprint(known)) throw unreachable(server)
   const { hostname, port } = new URL(server)
   moved.set(server, { server: `https://${hostname}:${port || 80}`, fingerprint: known })
-  return send(to, method, path, { body, signal })
+  return send(to, method, path, { body, file, signal })
 }
 
 const IMPOSTOR =

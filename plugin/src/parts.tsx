@@ -1,13 +1,15 @@
 // What our pages are made of.
 
-import type { BoxRenderable, MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import type { BoxRenderable, MouseEvent, PasteEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
+import type { Files } from "./files.ts"
 import { type Link, Pace } from "./link.ts"
 import { Problem, type Session } from "./server.ts"
 import type { Swarm } from "./swarm.ts"
+import { inLine, size } from "./text.ts"
 
 /** How long to wait at most while the server doesn't answer, in milliseconds. */
 const LONGEST_WAIT = 20_000
@@ -207,6 +209,8 @@ export function Composer(props: {
   optional?: boolean
   /** What they typed before. */
   text: string
+  /** The files that go with it, if it can have any. */
+  files?: Files
   keep: (text: string) => void
   send: (text: string) => Promise<void>
   /** One from an earlier visit that is still on its way. */
@@ -224,7 +228,11 @@ export function Composer(props: {
   let input: TextareaRenderable | undefined
   const send = () => {
     const text = input?.plainText ?? ""
-    if ((!text.trim() && !props.optional) || sending()) return
+    if (sending()) return
+    if (!text.trim() && !props.optional) {
+      if (props.files?.all().length) setProblem("Also write what the agent should do with the files.")
+      return
+    }
     void wait(text, props.send(text))
   }
   const wait = async (text: string, done: Promise<void>) => {
@@ -248,6 +256,60 @@ export function Composer(props: {
     if (props.ready) onCleanup(props.ready(focus))
     if (props.before) void wait(props.before.text, props.before.done)
   })
+
+  /** Has files take the place of their paths, which the field shows until then. */
+  const paste = ({ bytes }: PasteEvent) => {
+    const { files } = props
+    if (!files || !input) return
+    const field = input
+    const [text, cursor] = [field.plainText, field.cursorOffset]
+    queueMicrotask(async () => {
+      const pasted = field.plainText
+      const isCurrent = () => !field.isDestroyed && field.plainText === pasted
+      try {
+        if (!(await files.paste(new TextDecoder().decode(bytes), isCurrent))) return
+        setProblem()
+        field.replaceText(text)
+        field.cursorOffset = cursor
+      } catch (error) {
+        setProblem(reasonOf(error))
+      } finally {
+        focus()
+      }
+    })
+  }
+  const takeBack = () => {
+    const { files } = props
+    if (files?.sending()) return files.stop()
+    // They go with the prompt that is on its way.
+    if (!files || sending()) return
+    setProblem()
+    const pasted = files.takeBack()
+    if (pasted && input) input.insertText(pasted)
+  }
+  context.keymap.layer(() => ({
+    enabled: () => props.files !== undefined,
+    priority: 1,
+    commands: [
+      {
+        id: "oc-swarm.add-file",
+        bind: "ctrl+l",
+        title: "Add a file to the prompt",
+        description: "Have the remote agent read a file from this computer",
+        group: "Swarm",
+        palette: true,
+        run: () => void props.files?.ask().catch((error) => setProblem(reasonOf(error))).finally(focus),
+      },
+      {
+        id: "oc-swarm.take-back",
+        bind: "ctrl+t",
+        title: "Take back the file that was added last",
+        group: "Swarm",
+        enabled: (props.files?.all().length ?? 0) > 0,
+        run: takeBack,
+      },
+    ],
+  }))
   return (
     <box flexDirection="column" flexShrink={0}>
       <Show when={problem()}>{(problem) => <text fg={tone("error")}>{problem()}</text>}</Show>
@@ -260,7 +322,11 @@ export function Composer(props: {
         backgroundColor={context.theme.background.raised.base}
         paddingX={1}
         paddingY={1}
+        flexDirection="column"
       >
+        <Show when={props.files?.all().length ? props.files : undefined}>
+          {(files) => <FileList files={files()} busy={sending()} />}
+        </Show>
         <textarea
           ref={(it) => (input = it)}
           initialValue={props.text}
@@ -280,8 +346,40 @@ export function Composer(props: {
           ]}
           onContentChange={() => input && props.keep(input.plainText)}
           onSubmit={send}
+          onPaste={paste}
         />
       </box>
+    </box>
+  )
+}
+
+/** The files that go with a prompt, and how the last ones got there. */
+function FileList(props: { files: Files; busy: boolean }) {
+  const context = usePlugin()
+  const tone = useTone()
+  const last = () => props.files.all().at(-1)
+  const several = () => props.files.all().filter(({ together }) => together === last()?.together).length > 1
+  const says = () => {
+    if (props.files.sending()) return "Sending the files. Press ctrl+t to stop."
+    if (props.busy) return "Sending…"
+    if (last()?.pasted === undefined) return `Press ctrl+t to remove ${several() ? "the last ones" : "the last one"}.`
+    return several()
+      ? "The paths that you pasted became files. Press ctrl+t to turn them back into text."
+      : "The path that you pasted became a file. Press ctrl+t to turn it back into text."
+  }
+  return (
+    <box flexDirection="column" flexShrink={0} marginBottom={1}>
+      <text fg={context.theme.text.muted}>
+        {props.files.all().length > 1 ? "These files go with your prompt:" : "This file goes with your prompt:"}
+      </text>
+      <For each={props.files.all()}>
+        {({ name, contents }) => (
+          <text fg={context.theme.text.base} wrapMode="char">
+            + {inLine(name)} <span style={{ fg: context.theme.text.muted }}>{size(contents.length)}</span>
+          </text>
+        )}
+      </For>
+      <text fg={tone("info")}>{says()}</text>
     </box>
   )
 }

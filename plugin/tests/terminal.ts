@@ -228,6 +228,9 @@ export class Terminal {
     await sleep(300)
   }
 
+  /** What a terminal also does with the paths of files that are dropped on it. */
+  paste = (text: string) => this.type(`\x1b[200~${text}\x1b[201~`)
+
   enter = () => this.type("\r")
   escape = () => this.type("\x1b")
   tab = () => this.type("\t")
