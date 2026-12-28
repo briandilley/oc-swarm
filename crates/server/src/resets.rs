@@ -199,7 +199,7 @@ impl Sessions {
         };
         let new = match then {
             Then::Renew => match self.sandboxes.set_up_in(&mut change, by, machine).await? {
-                Ok((new, _)) => Some(new),
+                Ok((new, ..)) => Some(new),
                 // The sandbox itself is there, so it must be the machine.
                 Err(Denied::Missing) => {
                     return Ok(Denied::unavailable("You can't use this machine any more."));

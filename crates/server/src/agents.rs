@@ -1060,7 +1060,7 @@ impl Inner {
                  JOIN sandboxes b ON b.id = s.sandbox_id
                  JOIN ai_connections c ON c.id = s.ai_connection_id
                  LEFT JOIN plans u ON u.id = c.id
-             WHERE s.agent_id = $1 AND NOT stopping
+             WHERE s.agent_id = $1 AND NOT stopping AND waits_since IS NULL
                  AND (u.id IS NULL OR signed_in AND NOT signing_out AND u.problem = '')
                  AND coalesce(clone, 'done') = 'done'
                  AND b.wanted = 'running' AND b.reported = 'running'

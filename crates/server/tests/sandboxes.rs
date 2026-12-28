@@ -629,13 +629,6 @@ async fn sandboxes_stay_within_limits() {
     let limit = async |of: &str, limits: Value| {
         done(home.alex.patch(of, json!({ "limits": limits })).await).await;
     };
-    let refusal = async || {
-        let response = home.riley.post(&list, json!({ "name": "One more" })).await;
-        let reason = refused(response, StatusCode::CONFLICT).await;
-        // The page says so before anyone tries.
-        assert_eq!(home.riley.json(&home.machine).await["unavailable"], reason);
-        reason
-    };
     let negative = json!({ "limits": { "maxRunning": -1 } });
     let response = home.alex.patch(&home.host, negative).await;
     refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
@@ -645,16 +638,29 @@ async fn sandboxes_stay_within_limits() {
     let memory = sandboxes(IMAGE).await["memoryMb"].as_i64().unwrap();
     limit(&home.settings, json!({ "maxRunning": 2 })).await;
     assert_eq!(home.riley.json(&home.machine).await["room"], 2);
-    let one = async || {
-        home.riley
-            .post(&list, json!({ "name": "Rush" }))
-            .await
-            .status()
+    let rush = join_all((0..6).map(|_| home.create("Rush"))).await;
+    let mut stopped = Vec::new();
+    for sandbox in &rush {
+        if home.riley.json(sandbox).await["state"] == "stopped" {
+            stopped.push(sandbox);
+        }
+    }
+    assert_eq!(stopped.len(), 4);
+    for sandbox in &stopped[1..] {
+        done(home.riley.delete(sandbox).await).await;
+        home.wait_until_gone(sandbox).await;
+    }
+    let spare = stopped[0];
+    let refusal = async || {
+        let start = home.riley.patch(spare, json!({ "running": true })).await;
+        let reason = refused(start, StatusCode::CONFLICT).await;
+        // The page says so before anyone tries.
+        assert_eq!(
+            home.riley.json(&home.machine).await["full"]["reason"],
+            reason
+        );
+        reason
     };
-    let rush = tokio::join!(one(), one(), one(), one(), one(), one());
-    let rush: [StatusCode; 6] = rush.into();
-    let accepted = rush.iter().filter(|status| status.is_success()).count();
-    assert_eq!(accepted, 2, "{rush:?}");
     assert_eq!(
         refusal().await,
         "This machine has reached its running sandbox limit."
@@ -673,11 +679,12 @@ async fn sandboxes_stay_within_limits() {
         refusal().await,
         "This machine has reached its memory limit."
     );
+    // Only a new one needs storage.
     limit(&home.settings, json!({ "maxStorageMb": 0 })).await;
-    assert_eq!(
-        refusal().await,
-        "This machine has reached its storage limit."
-    );
+    let new = home.riley.post(&list, json!({ "name": "One more" })).await;
+    let reason = refused(new, StatusCode::CONFLICT).await;
+    assert_eq!(reason, "This machine has reached its storage limit.");
+    assert_eq!(home.riley.json(&home.machine).await["unavailable"], reason);
     limit(&home.settings, json!({ "maxRunning": 9 })).await;
     limit(&home.host, json!({ "maxRunning": 2 })).await;
     assert!(
@@ -685,6 +692,9 @@ async fn sandboxes_stay_within_limits() {
             .await
             .contains("computer behind this machine has reached its running")
     );
+
+    done(home.riley.delete(spare).await).await;
+    home.wait_until_gone(spare).await;
 
     // Stopping one makes room, which can be taken before it starts again.
     let all = home.riley.json(&list).await;
@@ -795,7 +805,9 @@ async fn each_person_has_a_share_of_a_machine() {
     // Stopped ones keep their slot, but not their running place.
     done(except(&theirs, 3, 2).await).await;
     home.create("Second").await;
-    let busy = refusal().await;
+    let busy = riley.json(&home.machine).await;
+    assert!(busy["unavailable"].is_null());
+    let busy = busy["full"]["reason"].as_str().unwrap();
     assert!(busy.contains("your running sandbox limit"), "{busy}");
     assert!(busy.contains("Stop one of yours"), "{busy}");
     let all = riley.json(&list).await;
@@ -951,6 +963,20 @@ async fn the_worker_keeps_everyone_to_their_share() {
 
 /// Undoes the migration that added shares, for a server that wasn't updated yet.
 const BEFORE_SHARES: &str = "
+    CREATE OR REPLACE VIEW active_sessions AS
+    SELECT s.id, agent_id, ai_connection_id, model
+    FROM sessions s LEFT JOIN sandboxes b ON b.id = sandbox_id
+    WHERE NOT lost AND agent_id IS NOT NULL AND (stopping
+        OR clone IS DISTINCT FROM 'failed'
+            AND EXISTS (SELECT 1 FROM runners r
+                WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+            AND wanted <> 'deleted'
+            AND (working OR helping OR behind OR active_at > now() - interval '15 minutes'
+                OR wanted = 'running'
+                    AND (EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
+                        OR EXISTS (
+                            SELECT 1 FROM session_questions q WHERE q.session_id = s.id))));
+    ALTER TABLE sessions DROP COLUMN waits_since, DROP COLUMN waits_for;
     DROP TABLE machine_exceptions;
     ALTER TABLE machines DROP COLUMN max_sandboxes, DROP COLUMN person_sandboxes,
         DROP COLUMN person_running;
@@ -990,18 +1016,14 @@ async fn an_update_leaves_everyone_what_they_have() {
     let exceptions = "SELECT string_agg(concat_ws(' ', username, sandboxes, running), ', ')
          FROM machine_exceptions JOIN users u ON u.id = user_id";
     assert_eq!(home.database.text(exceptions).await, "riley 3 3");
-    // Alex has a free slot now, like everyone, but the running place is taken.
-    for (person, limit) in [
-        (&home.alex, "your running sandbox limit"),
-        (&home.riley, "your sandbox limit"),
-    ] {
-        let reason = refused(
-            person.post(&list, json!({ "name": "More" })).await,
-            StatusCode::CONFLICT,
-        );
-        let reason = reason.await;
-        assert!(reason.contains(limit), "{reason}");
-    }
+    // Alex has a free slot now, like everyone, but no place to run another.
+    let more = json!({ "name": "More" });
+    let new = home.riley.post(&list, more.clone()).await;
+    let reason = refused(new, StatusCode::CONFLICT).await;
+    assert!(reason.contains("your sandbox limit"), "{reason}");
+    let new = done(home.alex.post(&list, more).await).await;
+    let new = format!("/sandboxes/{}", new["id"].as_str().unwrap());
+    assert_eq!(home.alex.json(&new).await["state"], "stopped");
 }
 
 /// Otherwise the page mixes what a host says now with what it said before, such as a sandbox

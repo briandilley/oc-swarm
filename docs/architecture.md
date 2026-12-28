@@ -75,7 +75,9 @@ everything and delete nothing. See [ADR 0030](adr/0030-back-up-restore-and-upgra
 
 A new sandbox has to fit into its owner's share of the machine, into the machine's limits and
 into the host's, and the lowest wins. The server decides that in one place, while it holds the
-host's row in the database, so two requests can't both take the last slot.
+host's row in the database, so two requests can't both take the last slot. If a prompt needs a
+sandbox or an agent daemon that can't run yet, it waits. While a host is connected, the server
+looks after each change there, and every ten seconds, whether the next one can go on.
 See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 
 ## How others reach the server

@@ -284,7 +284,7 @@ impl Sessions {
                     .await?
             }
         };
-        let (sandbox, machine) = match ready {
+        let (sandbox, machine, waits) = match ready {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -308,9 +308,11 @@ impl Sessions {
                  ON CONFLICT (host_id, owner_id) DO UPDATE SET backend = agents.backend
                  RETURNING id)
              INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id,
-                 folder, ai_connection_id, model, repository, branch, clone)
+                 folder, ai_connection_id, model, repository, branch, clone, waits_for,
+                 waits_since)
              SELECT $13, $2, id, $6, $7, $8, $14, $9, $10, $11, $12,
-                 CASE WHEN $11 IS NOT NULL THEN 'waiting' END
+                 CASE WHEN $11 IS NOT NULL THEN 'waiting' END, $15,
+                 CASE WHEN $15 IS NOT NULL THEN now() END
              FROM agent",
         )
         .bind(host)
@@ -327,6 +329,7 @@ impl Sessions {
         .bind(new.repository.as_ref().and_then(|one| one.branch.as_ref()))
         .bind(id)
         .bind(folder)
+        .bind(waits)
         .execute(&mut *change)
         .await?;
         match add_prompt(&mut change, by, id, &new.prompt).await? {
@@ -396,12 +399,16 @@ impl Sessions {
             .sandboxes
             .set_running_in(&mut change, by, sandbox, true, agent)
             .await?;
-        if let Err(denied) = started {
-            change.rollback().await?;
-            // Its owner may have just reset the sandbox, which the session can explain.
-            let row = self.find_open(by, id).await?;
-            return Ok(row.and(Err(denied)));
-        }
+        let waits = match started {
+            Ok(_) => None,
+            Err(Denied::Full(full)) => Some(full.waits),
+            Err(denied) => {
+                change.rollback().await?;
+                // Its owner may have just reset the sandbox, which the session can explain.
+                let row = self.find_open(by, id).await?;
+                return Ok(row.and(Err(denied)));
+            }
+        };
         // Disconnecting it holds this row too, so nothing starts after that.
         let connected: Option<Option<Uuid>> =
             sqlx::query_scalar("SELECT ai_connection_id FROM sessions WHERE id = $1 FOR UPDATE")
@@ -417,6 +424,16 @@ impl Sessions {
             Some(None) => return Ok(Denied::unavailable(NO_CONNECTION)),
             None => return Ok(Err(Denied::Missing)),
         }
+        // It keeps its place in the line, if it waited already.
+        sqlx::query(
+            "UPDATE sessions SET waits_for = $2,
+                 waits_since = CASE WHEN $2 IS NOT NULL THEN coalesce(waits_since, now()) END
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(waits)
+        .execute(&mut *change)
+        .await?;
         // The agent needs it for a new prompt as well.
         let again = sqlx::query(
             "UPDATE sessions SET clone = 'waiting', clone_tries = 0, clone_problem = '',
@@ -899,16 +916,31 @@ pub async fn stop_in(
     not_cloned: &str,
     keys: &Keys,
 ) -> sqlx::Result<Vec<Update>> {
-    let dropped = drop_unsent(change, id, keys, "").await?;
+    let dropped = take_back(change, id, not_cloned, "", keys).await?;
+    stop_one(change, id).await?;
+    Ok(dropped)
+}
+
+/// Takes back what the agent hasn't read, and what waits for a place. The rest is as in
+/// [`stop_in`] and [`drop_unsent`].
+pub async fn take_back(
+    change: &mut sqlx::PgConnection,
+    id: Uuid,
+    not_cloned: &str,
+    problem: &str,
+    keys: &Keys,
+) -> sqlx::Result<Vec<Update>> {
+    let dropped = drop_unsent(change, id, keys, problem).await?;
     sqlx::query(
-        "UPDATE sessions SET clone = 'failed', clone_problem = $2
-         WHERE id = $1 AND clone = 'waiting'",
+        "UPDATE sessions SET waits_since = NULL, waits_for = NULL,
+             clone_problem = CASE WHEN clone = 'waiting' THEN $2 ELSE clone_problem END,
+             clone = CASE WHEN clone = 'waiting' THEN 'failed' ELSE clone END
+         WHERE id = $1",
     )
     .bind(id)
     .bind(not_cloned)
     .execute(&mut *change)
     .await?;
-    stop_one(change, id).await?;
     Ok(dropped)
 }
 

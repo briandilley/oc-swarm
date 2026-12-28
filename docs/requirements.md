@@ -116,7 +116,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
   for single people. Everyone starts with two sandboxes, of which one may run. Slots are first
   come, first served, and every sandbox takes one until it is deleted. The lowest limit that
   applies wins, and a lower number only blocks new sandboxes. People see their own share, and
-  never who has the rest.
+  never who has the rest. Prompts wait for a running place in their order, for up to a day, and
+  say why.
   See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 - Administrators manage groups and membership, grant or revoke the Runner
   role per machine for users or groups, and drain or take machines offline.

@@ -115,6 +115,7 @@ impl From<Denied> for Problem {
         match denied {
             Denied::Missing => Self::NOT_FOUND,
             Denied::Unavailable(reason) => Self::conflict(reason),
+            Denied::Full(full) => Self::conflict(full.reason),
         }
     }
 }

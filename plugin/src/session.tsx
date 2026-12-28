@@ -390,6 +390,11 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
                   </text>
                 </Show>
                 <text fg={context.theme.text.base}>{problem()}</text>
+                <Show when={current.value?.waits?.for === "share"}>
+                  <text fg={context.theme.text.muted}>
+                    You see your sandboxes at {swarm.server}/machines/{current.value?.machineId}
+                  </text>
+                </Show>
                 <Show when={notCloned()}>
                   <text fg={context.theme.text.muted}>
                     {canClone() ? "Press ctrl+r to try again, or run" : "Run"} /swarm-new to start over.

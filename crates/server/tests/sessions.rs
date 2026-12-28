@@ -14,6 +14,8 @@ mod shared;
 mod support;
 #[path = "sessions/usage.rs"]
 mod usage;
+#[path = "sessions/waiting.rs"]
+mod waiting;
 
 use std::{
     convert::Infallible,
@@ -2309,16 +2311,15 @@ async fn a_sleeping_daemon_needs_room_but_no_key() {
     };
     limit(Some(200)).await;
     let changes = format!("{session}/changes");
-    let prompts = format!("{session}/prompts");
-    for (path, body) in [
-        (&prompts, json!({ "text": "say: Hi" })),
-        (&changes, json!({})),
-    ] {
-        let reason = refused(riley.post(path, body).await, StatusCode::CONFLICT).await;
-        assert!(reason.contains("reached its memory limit"), "{reason}");
-    }
-    assert_eq!(riley.json(&session).await["waiting"], json!([]));
+    let refusal = refused(riley.post(&changes, json!({})).await, StatusCode::CONFLICT).await;
+    assert!(refusal.contains("reached its memory limit"), "{refusal}");
+    // A prompt waits until it does.
+    place.prompt(&session, "say: Hi").await;
+    let waits = |session: &Value| session["waits"].is_object();
+    riley.wait_for(&session, waits).await;
     limit(None).await;
+    turns(&place, &session, 0, 2).await;
+    place.wait_for_state(&session, "idle").await;
 
     // Comparing files needs no AI connection.
     assert_eq!(place.disconnect(&place.connection).await, json!([]));
@@ -2695,11 +2696,11 @@ async fn containers_and_virtual_machines_share_a_hosts_limits() {
     limit(all - 1).await;
     let work = "shell: echo mine > mine.txt; uname -r; sleep 4\nsay: Done";
     let first = place.start(work).await;
-    let reason = refused(on_containers(work).await, StatusCode::CONFLICT).await;
-    assert!(reason.contains("memory limit"), "{reason}");
-    limit(all).await;
     let second = done(on_containers(work).await).await;
     let second = format!("/sessions/{}", second["id"].as_str().unwrap());
+    let waits = |session: &Value| session["waits"].is_object();
+    riley.wait_for(&second, waits).await;
+    limit(all).await;
 
     // Both work at the same time, each with its own Linux and files.
     for session in [&first, &second] {

@@ -65,8 +65,10 @@ export type Machine = {
   unavailable: string | null
   /** The person's own sandboxes there, which all their sessions share. Empty until they set
    * the machine up. */
-  personal: { id: string; unavailable: string | null }[]
+  personal: { id: string; unavailable: string | null; full?: Full | null }[]
 }
+/** Why its agent would wait for a place. Older servers don't say. */
+type Full = { for: string }
 /** One of the person's AI connections or models to choose from. */
 export type Choice = {
   id: string
@@ -104,6 +106,8 @@ export type Session = {
   stopping: boolean
   /** What keeps the agent from working right now. */
   problem: string | null
+  /** What the last prompt waits for. Older servers don't say. */
+  waits?: { for: string } | null
   /** Why the agent stopped or can't work, unless the person stopped it, and how to go on. */
   stoppedBecause: string | null
   /** Whether the person can choose another AI connection to go on. Older servers don't say. */

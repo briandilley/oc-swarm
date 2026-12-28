@@ -1,0 +1,298 @@
+//! Prompts that wait for a place on their machine, and go on by themselves.
+
+use futures_util::future::join_all;
+
+use super::*;
+use crate::support::backend::sandboxes;
+
+impl Place {
+    /// How many sandboxes each person may have on the machine, and run at once.
+    async fn share(&self, sandboxes: u32, running: u32) {
+        let change = json!({ "shares": shares(sandboxes, running) });
+        let settings = &self.home.settings;
+        done(self.home.alex.patch(settings, change).await).await;
+    }
+
+    async fn limit(&self, of: &str, limits: Value) {
+        let change = json!({ "limits": limits });
+        done(self.home.alex.patch(of, change).await).await;
+    }
+
+    async fn run(&self, sandbox: &str, running: bool) {
+        let change = json!({ "running": running });
+        done(self.home.riley.patch(sandbox, change).await).await;
+    }
+
+    /// Waits until a session waits for a place, and returns why.
+    async fn has_to_wait(&self, session: &str) -> String {
+        let waits = |session: &Value| session["waits"].is_object();
+        let shown = self.home.riley.wait_for(session, waits).await;
+        assert_eq!(shown["state"], "starting", "{shown}");
+        let why = shown["problem"].as_str().unwrap();
+        // It costs money later, when nobody looks.
+        assert!(why.ends_with("To take it back, stop the session."), "{why}");
+        why.to_owned()
+    }
+
+    /// Long enough for the server to look again a few times.
+    async fn stays_stopped(&self, sandbox: &str) {
+        for _ in 0..30 {
+            let shown = self.home.riley.json(sandbox).await;
+            let state = shown["state"].as_str().unwrap();
+            assert!(["stopping", "stopped"].contains(&state), "{shown}");
+            sleep(Duration::from_millis(400)).await;
+        }
+    }
+}
+
+fn texts(entries: &[Value]) -> Vec<&str> {
+    let texts = of(entries, "text").into_iter();
+    texts.map(|entry| entry["text"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_prompt_waits_until_its_owner_has_a_place() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    place.share(3, 1).await;
+    let personal = place.home.set_up_machine().await;
+    let first = place.start_in(&personal, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &first, 0).await);
+
+    // The page can offer to stop what is in the way.
+    let second = place.start("say: Two").await;
+    let why = place.has_to_wait(&second).await;
+    assert!(
+        why.contains("as many sandboxes on this machine as you may"),
+        "{why}"
+    );
+    let shown = riley.json(&second).await;
+    assert_eq!(shown["waits"]["for"], "share");
+    let machine = riley.json(&place.home.machine).await;
+    assert_eq!(machine["full"]["for"], "share");
+    let own = place.sandbox(&second).await;
+    assert_eq!(riley.json(&own).await["state"], "stopped");
+    // Another prompt keeps its place in the line.
+    place.prompt(&second, "say: Three").await;
+    let again = riley.json(&second).await;
+    assert_eq!(again["waits"]["since"], shown["waits"]["since"]);
+    assert_eq!(again["waiting"].as_array().unwrap().len(), 2);
+    // Their own sandbox runs already, so this needs no other place.
+    place.prompt(&first, "say: Four").await;
+    let after = last_number(&turn(&place, &first, after).await);
+
+    place.run(&personal, false).await;
+    let entries = until(&place, &second, 0, |all| texts(all).len() == 2).await;
+    assert_eq!(texts(&entries), ["Two", "Three"]);
+    assert!(riley.json(&second).await["waits"].is_null());
+
+    // Riley takes one back, and nothing starts it later.
+    place.prompt(&first, "say: Never").await;
+    place.has_to_wait(&first).await;
+    done(riley.post(&format!("{first}/stop"), json!({})).await).await;
+    let entries = until(&place, &first, after, |all| !of(all, "dropped").is_empty()).await;
+    assert_eq!(of(&entries, "prompt")[0]["text"], "say: Never");
+    let shown = place.wait_for_state(&first, "idle").await;
+    assert!(shown["waits"].is_null(), "{shown}");
+    place.run(&own, false).await;
+    place.stays_stopped(&personal).await;
+}
+
+#[tokio::test]
+async fn whoever_waits_longest_comes_first() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    place
+        .limit(&place.home.settings, json!({ "maxRunning": 1 }))
+        .await;
+    // Only one of them can have the last place.
+    let prompts = ["say: One", "say: Two", "say: Three", "say: Four"];
+    let sessions = join_all(prompts.map(|prompt| place.start(prompt))).await;
+    let order = "SELECT string_agg(id::text, ' ' ORDER BY waits_since NULLS FIRST) FROM sessions";
+    let order = place.home.database.text(order).await;
+    let order: Vec<_> = order
+        .split(' ')
+        .map(|id| format!("/sessions/{id}"))
+        .collect();
+    assert_eq!(order.len(), sessions.len());
+    turn(&place, &order[0], 0).await;
+    for waiting in &order[1..] {
+        let why = place.has_to_wait(waiting).await;
+        assert!(why.starts_with("This machine is full right now."), "{why}");
+        assert_eq!(riley.json(waiting).await["waits"]["for"], "room");
+    }
+
+    // A new sandbox is made, but doesn't go ahead. Neither does the start button.
+    let own = place.home.create("Own").await;
+    assert_eq!(riley.json(&own).await["state"], "stopped");
+    for [done_with, next] in [[0, 1], [1, 2]] {
+        let before = place.sandbox(&order[done_with]).await;
+        place.run(&before, false).await;
+        let start = riley.patch(&own, json!({ "running": true })).await;
+        refused(start, StatusCode::CONFLICT).await;
+        turn(&place, &order[next], 0).await;
+        assert!(riley.json(&order[3]).await["waits"].is_object());
+    }
+}
+
+/// A smaller sandbox on another machine may go ahead of a larger one, but not for ever.
+#[tokio::test]
+async fn a_large_sandbox_gets_its_place_in_the_end() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let mut large = sandboxes(IMAGE).await;
+    let small = large["memoryMb"].as_u64().unwrap();
+    large["memoryMb"] = (4 * small).into();
+    let settings = add_machine(alex, &place.home.host, "Large", "linux").await;
+    set_access(alex, &settings, &person(alex, "riley").await, true).await;
+    let change = json!({ "sandboxes": large, "shares": shares(9, 9) });
+    done(alex.patch(&settings, change).await).await;
+    // Beside the agent daemon.
+    let memory = async |megabytes: u64| {
+        let limits = json!({ "maxMemoryMb": 1024 + megabytes });
+        place.limit(&place.home.host, limits).await;
+    };
+    memory(3 * small).await;
+    turn(&place, &place.start("say: One").await, 0).await;
+
+    let mut new = place.new_session("say: Large");
+    new["machineId"] = id(&settings).into();
+    let added = done(riley.post("/sessions", new).await).await;
+    let waiting = format!("/sessions/{}", added["id"].as_str().unwrap());
+    place.has_to_wait(&waiting).await;
+    turn(&place, &place.start("say: Two").await, 0).await;
+
+    let long = format!(
+        "UPDATE sessions SET waits_since = now() - interval '31 minutes' WHERE id = '{}'",
+        id(&waiting)
+    );
+    place.home.database.run(&long).await;
+    // There is still room for this one.
+    let behind = place.start("say: Three").await;
+    place.has_to_wait(&behind).await;
+    memory(6 * small).await;
+    turn(&place, &waiting, 0).await;
+    place.has_to_wait(&behind).await;
+    memory(7 * small).await;
+    turn(&place, &behind, 0).await;
+}
+
+#[tokio::test]
+async fn nothing_goes_on_that_was_stopped() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let personal = place.home.set_up_machine().await;
+    let session = place.start_in(&personal, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    place.run(&personal, false).await;
+    place.home.wait_until(&personal, "stopped").await;
+    let room = async |there_is: bool| {
+        let limits = json!({ "maxRunning": if there_is { 9 } else { 0 } });
+        place.limit(&place.home.host, limits).await;
+    };
+
+    // A draining machine takes nothing, and goes on where it was once that ends.
+    room(false).await;
+    place.prompt(&session, "say: Two").await;
+    let drain = async |draining: bool| {
+        let change = json!({ "draining": draining });
+        done(alex.patch(&place.home.settings, change).await).await;
+    };
+    drain(true).await;
+    room(true).await;
+    let draining = |session: &Value| {
+        let why = session["problem"].as_str().unwrap_or_default();
+        why.contains("draining")
+    };
+    riley.wait_for(&session, draining).await;
+    place.stays_stopped(&personal).await;
+    drain(false).await;
+    let after = last_number(&turn(&place, &session, after).await);
+
+    // Alex takes Riley's access away while a prompt waits. It doesn't go on when Riley gets it
+    // back, and says that it needs them.
+    place.run(&personal, false).await;
+    room(false).await;
+    place.prompt(&session, "say: Three").await;
+    place.has_to_wait(&session).await;
+    let person = person(alex, "riley").await;
+    set_access(alex, &place.home.settings, &person, false).await;
+    assert!(riley.json(&session).await["waits"].is_null());
+    room(true).await;
+    set_access(alex, &place.home.settings, &person, true).await;
+    place.stays_stopped(&personal).await;
+    let shown = riley.json(&session).await;
+    assert!(shown["waits"].is_null(), "{shown}");
+    assert_eq!(shown["problem"], "The sandbox of this session was stopped.");
+    place.prompt(&session, "say: Four").await;
+    let entries = until(&place, &session, after, |all| texts(all).len() == 2).await;
+    assert_eq!(texts(&entries), ["Three", "Four"]);
+
+    // Riley stops the sandbox while the agent daemon has no room beside it.
+    place.wait_for_state(&session, "idle").await;
+    let daemon = place.daemon().await;
+    let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+    place.home.database.run(idle).await;
+    place
+        .limit(&place.home.host, json!({ "maxMemoryMb": 200 }))
+        .await;
+    let sleeps = async {
+        while docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await == "true" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(40), sleeps).await.unwrap();
+    place.prompt(&session, "say: Five").await;
+    place.has_to_wait(&session).await;
+    place.run(&personal, false).await;
+    place.home.wait_until(&personal, "stopped").await;
+    room(true).await;
+    place.stays_stopped(&personal).await;
+
+    // Neither does anything after Alex disconnects the host.
+    room(false).await;
+    place.prompt(&session, "say: Six").await;
+    place.has_to_wait(&session).await;
+    done(
+        alex.post(&format!("{}/revoke", place.home.host), json!({}))
+            .await,
+    )
+    .await;
+    assert!(riley.json(&session).await["waits"].is_null());
+}
+
+#[tokio::test]
+async fn a_prompt_waits_for_a_day_at_most() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    place
+        .limit(&place.home.host, json!({ "maxRunning": 0 }))
+        .await;
+    let session = place.start("say: Late").await;
+    place.has_to_wait(&session).await;
+    let late = "UPDATE sessions SET waits_since = now() - interval '23 hours'";
+    place.home.database.run(late).await;
+    sleep(Duration::from_secs(12)).await;
+    place.has_to_wait(&session).await;
+
+    let late = "UPDATE sessions SET waits_since = now() - interval '25 hours'";
+    place.home.database.run(late).await;
+    let shown = place.wait_for_state(&session, "idle").await;
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    assert!(
+        why.contains("waited a day") && why.contains("Send it again"),
+        "{why}"
+    );
+    assert_eq!(shown["waiting"], json!([]));
+    assert!(shown["waits"].is_null());
+    // Riley can still read it.
+    let entries = until(&place, &session, 0, |all| !of(all, "dropped").is_empty()).await;
+    assert_eq!(of(&entries, "prompt")[0]["text"], "say: Late");
+
+    place.limit(&place.home.host, json!({})).await;
+    place.stays_stopped(&place.sandbox(&session).await).await;
+    place.prompt(&session, "say: Now").await;
+    let after = last_number(&entries);
+    assert_eq!(texts(&turn(&place, &session, after).await), ["Now"]);
+    assert!(riley.json(&session).await["stoppedBecause"].is_null());
+}

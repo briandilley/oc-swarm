@@ -790,7 +790,7 @@ export class Swarm {
         title: "Where should the agent work?",
         placeholder: "Search machines",
         current: usable.find(({ machine }) => machine.id === earlier[0]?.machineId) ?? usable[0],
-        options: [...places, ...others.map((machine) => ({ machine, unavailable: machine.unavailable }))].map((place) => ({
+        options: [...places, ...others.map((machine) => ({ machine, unavailable: machine.unavailable, full: null }))].map((place) => ({
           title: "id" in place ? place.machine.name : `Set up ${place.machine.name}`,
           value: place,
           description: aboutMachine(place.machine),
@@ -1112,8 +1112,11 @@ const nowhere = () => {}
 const aboutMachine = ({ system, network }: Machine) =>
   [SYSTEMS[system] ?? system, network && NETWORKS[network]].filter(Boolean).join(", ")
 
-const footerOf = ({ machine: { state }, unavailable }: { machine: Machine; unavailable: string | null }) =>
-  unavailable && state === "online" ? "Can't be used" : (STATES[state] ?? state)
+const footerOf = ({ machine: { state }, unavailable, full }: Omit<Machine["personal"][number], "id"> & { machine: Machine }) => {
+  if (state !== "online") return STATES[state] ?? state
+  if (unavailable) return "Can't be used"
+  return full ? "Has to wait for a place" : STATES[state]
+}
 
 /** Says which repository and branch. */
 export const placeOf = ({ address, branch }: Repository) => (branch ? `${address}, branch ${branch}` : address)

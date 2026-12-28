@@ -1935,6 +1935,53 @@ test("an old question stays within reach, and an answer that is too late says so
   }
 })
 
+test("a prompt that waits for a place says why, and can be taken back", async () => {
+  const problem = "You already run as many sandboxes as you may. To take it back, stop the session."
+  const full = { for: "share", reason: "You run too many." }
+  const session = {
+    ...{ id: "s", title: "Later", machineId: "m", machineName: "Somewhere", model: "m", state: "starting", stopping: false },
+    ...{ problem, waits: { for: "share", since: new Date().toISOString() }, waiting: [{ id: "p", text: "Do it" }], answered: [] },
+  }
+  const stopped: string[] = []
+  const server = standIn((request, response) => {
+    const path = request.url!.replace("/api/device", "")
+    if (request.method === "POST") {
+      stopped.push(path)
+      return response.writeHead(204).end()
+    }
+    if (path === "/machines")
+      return response.end(
+        JSON.stringify([{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: [{ ...MINE[0], full }] }]),
+      )
+    if (path === "/questions") return response.end("[]")
+    if (path === "/sessions") return response.end(JSON.stringify([session]))
+    if (path === "/sessions/s") return response.end(JSON.stringify(session))
+    response.write('{"type":"ready"}\n')
+  })
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready))
+  try {
+    const { port } = server.address() as AddressInfo
+    await signedInTo(port)
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm-new")
+    await terminal.shows(/Somewhere Linux Has to wait for a place/)
+    await terminal.escape()
+    await terminal.command("/swarm")
+    await terminal.shows(/Later/)
+    await terminal.enter()
+    await terminal.shows(problem)
+    await terminal.shows(`You see your sandboxes at http://127.0.0.1:${port}/machines/m`)
+    await terminal.capture("waits-for-a-place")
+    await terminal.control("s")
+    while (!stopped.length) await sleep(50)
+    assert.deepEqual(stopped, ["/sessions/s/stop"])
+    await terminal.close()
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("only a deliberate answer counts, for the question on the screen", async () => {
   // Slow answers and two questions at once need a server that does it at the right moment.
   const session = { id: "s", title: "Two things", machineName: "Somewhere", model: "m", state: "asking", stopping: false }

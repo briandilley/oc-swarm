@@ -13,6 +13,7 @@ use crate::{
     access::Access,
     hosts::{Hosts, Machine, NetworkSettings, System},
     identity::SignedIn,
+    line::Full,
     sandboxes::{Opening, Personal, Sandboxes},
 };
 
@@ -33,8 +34,10 @@ pub struct MachineView {
     state: MachineState,
     /// The person's own personal sandboxes there. Empty until they set the machine up.
     personal: Vec<Personal>,
-    /// Why no new sandbox can run there, if so.
+    /// Why they can't have a new sandbox there, if so.
     unavailable: Option<String>,
+    /// Why a new sandbox couldn't run yet, if so. A session would wait for a place.
+    full: Option<Full>,
     /// Why no agent can work there, if so. Sandboxes may still be possible.
     no_agents: Option<String>,
     /// How many more sandboxes fit, or nothing if none can.
@@ -69,6 +72,7 @@ impl MachineView {
             state,
             personal,
             unavailable: opening.unavailable,
+            full: opening.full,
             room: opening.room,
             network: machine.network,
         }

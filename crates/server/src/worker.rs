@@ -30,13 +30,11 @@ use tokio::{
 };
 
 use crate::{
-    agents::Agents,
     database::is_away,
     git::GitConnections,
     hosts::{Admission, Hosts},
     plans::Plans,
-    repositories::Clones,
-    sandboxes::Sandboxes,
+    sessions::Sessions,
 };
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,18 +46,16 @@ const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 pub async fn connect(
     State(hosts): State<Hosts>,
-    State(sandboxes): State<Sandboxes>,
-    State(agents): State<Agents>,
     State(plans): State<Plans>,
-    State(clones): State<Clones>,
     State(git): State<GitConnections>,
+    State(sessions): State<Sessions>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, sandboxes, agents, plans, clones, git).await {
+            if let Err(error) = serve(socket, hosts, plans, git, sessions).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -68,12 +64,16 @@ pub async fn connect(
 async fn serve(
     mut socket: WebSocket,
     hosts: Hosts,
-    sandboxes: Sandboxes,
-    agents: Agents,
     plans: Plans,
-    clones: Clones,
     git: GitConnections,
+    sessions: Sessions,
 ) -> anyhow::Result<()> {
+    let Sessions {
+        sandboxes,
+        agents,
+        clones,
+        ..
+    } = &sessions;
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce)?;
     let challenge = Challenge {
@@ -244,6 +244,7 @@ async fn serve(
         end = reading => end,
         () = requests => Err(anyhow!("the worker sent something damaged")),
         never = agents.delete_late(id) => match never {},
+        never = sessions.let_in_always(id) => match never {},
     };
     tracing::info!(%host, "host offline");
     match end? {

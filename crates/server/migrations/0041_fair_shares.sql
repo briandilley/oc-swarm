@@ -27,3 +27,30 @@ FROM sandboxes s JOIN machines m ON m.id = machine_id
 WHERE wanted <> 'deleted'
 GROUP BY m.id, owner_id
 HAVING count(*) > least(person_sandboxes, person_running);
+
+-- Since when a session waits for a place on its machine, and for what. Its prompts are saved, and
+-- it goes on by itself.
+ALTER TABLE sessions
+    ADD COLUMN waits_since timestamptz,
+    ADD COLUMN waits_for text CHECK (waits_for IN ('share', 'room', 'draining')),
+    ADD CHECK ((waits_since IS NULL) = (waits_for IS NULL)),
+    DROP CONSTRAINT sessions_stopped_because_check,
+    ADD CONSTRAINT sessions_stopped_because_check
+        CHECK (stopped_because IN ('access', 'revoked', 'outage', 'restart', 'restored', 'waited'));
+
+CREATE INDEX sessions_waiting ON sessions (waits_since) WHERE waits_since IS NOT NULL;
+
+-- As before, but a session that waits for a place doesn't need its agent daemon yet.
+CREATE OR REPLACE VIEW active_sessions AS
+SELECT s.id, agent_id, ai_connection_id, model
+FROM sessions s LEFT JOIN sandboxes b ON b.id = sandbox_id
+WHERE NOT lost AND agent_id IS NOT NULL AND (stopping
+    OR clone IS DISTINCT FROM 'failed'
+        AND EXISTS (SELECT 1 FROM runners r
+            WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+        AND wanted <> 'deleted'
+        AND (working OR helping OR behind
+            OR waits_since IS NULL AND (active_at > now() - interval '15 minutes'
+                OR wanted = 'running'
+                    AND (EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
+                        OR EXISTS (SELECT 1 FROM session_questions q WHERE q.session_id = s.id)))));

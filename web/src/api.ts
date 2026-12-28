@@ -29,9 +29,12 @@ export type Status = {
   backupMadeAt: string | null
   user: { username: string; administrator: boolean } | null
 }
-export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; noAgents: string | null; room: number | null; personal: Personal[] } & NetworkSettings
+export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; personal: Personal[] } & NetworkSettings
 /** Where all of the person's sessions on a machine work, once they set it up. */
-export type Personal = { id: string; unavailable: string | null }
+export type Personal = { id: string; unavailable: string | null; full: Full | null }
+/** Why a sandbox can't run now. A session waits for a place, which may be the person's own. */
+export type Full = { for: WaitsFor; reason: string }
+export type WaitsFor = "share" | "room" | "draining"
 /** A session that can't go on without its sandbox. */
 export type Affected = {
   id: string
@@ -331,6 +334,8 @@ export type Session = {
   stopping: boolean
   /** What keeps the agent from working right now. */
   problem: string | null
+  /** What the last prompt waits for, if it does. */
+  waits: { for: WaitsFor; since: string } | null
   /** Why the agent stopped or can't work, unless its owner stopped it, and how to go on. */
   stoppedBecause: string | null
   /** Whether its owner can choose another AI connection to go on. */

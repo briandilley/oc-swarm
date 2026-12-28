@@ -21,6 +21,26 @@ something about that.
 Slots are first come, first served, and the shares of all people may add up to more than there
 are. Reserving them would leave most of a host unused, because people rarely all work at once.
 
+## Prompts wait for a place
+
+If the sandbox of a session or the agent daemon beside it can't run yet, the prompt is saved and
+the session says why it waits. It goes on by itself once there is a place. Without this, people
+would have to try again and again, and whoever tries most often would win.
+
+- Whoever has waited longest comes first. On one machine nobody goes ahead, because all of its
+  sandboxes have the same size. On another machine of the same host, a smaller sandbox may start
+  while a larger one waits. After half an hour that ends too, so that the larger one gets its
+  turn.
+- Someone who waits for their own share holds up nobody else.
+- A prompt waits for a day at most. Then it is taken back, stays readable, and the session says
+  so. An agent that starts days later would spend its owner's money when nobody expects it.
+- Nothing goes on that someone stopped. Stopping the session or its sandbox, losing access and
+  disconnecting the host end the wait. An outage or a draining machine doesn't.
+- A new sandbox gets its slot at once, even if it can't run yet. The button that starts one is
+  refused instead of waiting, because someone is there to press it again.
+- The server works out who is next each time, from what runs and who waits. It keeps no list
+  that could be wrong after a restart.
+
 ## Consequences
 
 - With one running place, a person has to stop their personal sandbox before the separate one

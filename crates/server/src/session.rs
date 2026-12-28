@@ -3,7 +3,7 @@
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{agents::Agents, hosts::Hosts, plans::Usable, stops::Because};
+use crate::{agents::Agents, hosts::Hosts, line::Waits, plans::Usable, stops::Because};
 
 pub const NO_CONNECTION: &str =
     "The AI connection of this session was disconnected. Choose another one to continue.";
@@ -35,6 +35,8 @@ pub struct Session {
     stopping: bool,
     /// What keeps the agent from working right now.
     problem: Option<String>,
+    /// What the last prompt waits for. It goes on by itself, unless its owner takes it back.
+    waits: Option<Waiting>,
     /// Why the agent stopped or can't work, unless its owner stopped it, and how to go on.
     stopped_because: Option<String>,
     /// Whether its owner can choose another AI connection to go on.
@@ -45,6 +47,13 @@ pub struct Session {
     offline: bool,
     /// The agent may have done more than the server knows about.
     behind: bool,
+}
+
+#[derive(serde::Serialize)]
+struct Waiting {
+    #[serde(with = "time::serde::rfc3339")]
+    since: OffsetDateTime,
+    r#for: Waits,
 }
 
 #[derive(serde::Serialize)]
@@ -85,6 +94,8 @@ pub struct Row {
     lost: bool,
     stopping: bool,
     stopped_because: Option<Because>,
+    waits_since: Option<OffsetDateTime>,
+    waits_for: Option<Waits>,
     usable: bool,
     waiting: bool,
     sent: bool,
@@ -209,6 +220,10 @@ impl Row {
                 "The agent stopped because its sandbox can't start again.",
                 "Send a prompt to continue once it runs.",
             ),
+            Because::Waited => (
+                "Your prompt waited a day for a free place on its machine, so it was taken back.",
+                "Send it again if you still want it.",
+            ),
         };
         let why = match (&self.stopped_because, &self.sandbox_problem) {
             (Some(Because::Sandbox), Some(problem)) if !problem.is_empty() => {
@@ -271,6 +286,7 @@ impl Row {
             _ if !online => {
                 Some("This machine is offline. The session continues once it is back.".into())
             }
+            _ if let Some(waits) = row.waits_for => Some(waits.explain()),
             _ if row.sandbox_wanted.as_deref() == Some("stopped") => {
                 Some("The sandbox of this session was stopped.".into())
             }
@@ -306,6 +322,11 @@ impl Row {
             // Without access, this would tell whether the machine is online.
             stopping: row.stopping && row.usable,
             problem,
+            waits: row
+                .waits_since
+                .zip(row.waits_for)
+                .filter(|_| row.usable)
+                .map(|(since, r#for)| Waiting { since, r#for }),
             stopped_because,
             needs_connection: ended_because.is_none() && needs_connection,
             ended_because,

@@ -51,6 +51,7 @@ impl Lasting {
             Ok(found.err().map(|denied| match denied {
                 Denied::Missing => "This sandbox was deleted.".into(),
                 Denied::Unavailable(why) => why,
+                Denied::Full(full) => full.reason,
             }))
         });
         tokio::select! {

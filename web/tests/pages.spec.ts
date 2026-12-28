@@ -265,9 +265,16 @@ test("Riley uses a sandbox", async () => {
     const section = riley.getByRole("region", { name })
     await expect(section.getByText("This machine has reached its running sandbox limit.")).toBeVisible({ timeout: 10_000 })
   }
-  await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeDisabled()
-  await expect(riley.getByRole("button", { name: "Create sandbox" })).toBeDisabled()
+  // They can still have one, but not start it.
+  await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeEnabled()
+  await press(riley, "Create sandbox")
+  await fill(riley, "Name", "Later", "Create sandbox")
+  await expect(riley.getByRole("row", { name: /Later/ }).getByText("Stopped", { exact: true })).toBeVisible()
+  await expect(riley.getByRole("button", { name: "Start Later" })).toBeDisabled()
   await riley.screenshot({ path: "test-results/full.png" })
+  await press(riley, "Delete Later")
+  await choose(dialog(riley), "Delete")
+  await expect(riley.getByRole("row", { name: /Later/ })).toHaveCount(0, { timeout: 15_000 })
   await press(alex, "Change limits")
   await dialog(alex).getByLabel("CPU").fill("8")
   await dialog(alex).getByLabel("Memory").fill("16")
@@ -1193,18 +1200,32 @@ test("Riley sets up a machine, works there and resets it", async () => {
   // One that isn't trusted gets its own. The machine is full, which the shared one survives.
   await go(riley, "Sessions")
   await riley.getByRole("link", { name: "Start session" }).click()
-  const fresh = riley.getByRole("radio", { name: "A new sandbox" })
-  await expect(fresh).toBeDisabled()
-  await expect(riley.getByText("This machine has reached its running sandbox limit.")).toBeVisible()
-  await press(alex, "Change limits")
-  await fill(alex, "Running sandboxes", "6", "Save")
-  await expect(fresh).toBeEnabled({ timeout: 10_000 })
-  await fresh.check()
+  await riley.getByRole("radio", { name: "A new sandbox" }).check()
+  await expect(riley.getByRole("alert")).toContainText("This machine has reached its running sandbox limit.")
+  await expect(riley.getByRole("alert")).toContainText("goes on by itself")
   await riley.getByRole("textbox", { name: "Prompt" }).fill("On my own.")
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/has-to-wait.png", fullPage: true })
   await press(riley, "Start")
   await expect(inside).toBeVisible()
+  const waits = riley.getByRole("log", { name: "Conversation" }).getByRole("alert")
+  await expect(waits).toContainText("This machine is full right now.")
+  // Room on the machine isn't enough for Riley, who already runs as many as they may.
+  const settings = `/api${new URL(alex.url()).pathname}`
+  const share = async (shares: object) => {
+    const headers = { "sec-fetch-site": "same-origin" }
+    expect((await alex.request.patch(settings, { data: { shares }, headers })).ok()).toBe(true)
+  }
+  await share({ ...swarm.shares, personRunning: 3 })
+  await press(alex, "Change limits")
+  await fill(alex, "Running sandboxes", "6", "Save")
+  await expect(waits).toContainText("You already run as many sandboxes on this machine as you may.", { timeout: 20_000 })
+  await expect(waits.getByRole("button", { name: "Stop Personal sandbox" })).toBeVisible()
+  await riley.screenshot({ path: "test-results/session-waits.png", fullPage: true })
+  await waits.getByRole("button", { name: /^Stop (?!Personal)/ }).first().click()
   expect(await inside.getAttribute("href")).not.toBe(old)
   await expect(riley.getByRole("article", { name: "Reply" })).toHaveText("On my own.", { timeout: 60_000 })
+  await share(swarm.shares)
 
   await go(riley, "Machines")
   await riley.getByRole("link", { name: "Linux containers" }).click()

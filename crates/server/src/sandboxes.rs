@@ -1,7 +1,7 @@
 //! The sandboxes people have on each machine. The database says what should
 //! exist. Each connected worker gets that list, makes it so and reports back.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, hash_map};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,7 @@ use crate::{
     },
     identity::SignedIn,
     limits::{Capacity, Exceptions, Limits, of_machine},
+    line::{Full, Line, Start, Waits},
     name::Name,
     people::lock_owner,
     sessions::AGENT,
@@ -148,7 +149,11 @@ impl Row {
         let stopped_because = row.stopped_because.map(|reason| match reason {
             Because::Access => "It was stopped because you lost access to its machine.",
             Because::Revoked => "It was stopped because an administrator disconnected its machine.",
-            Because::Outage | Because::Restart | Because::Owner | Because::Sandbox => {
+            Because::Outage
+            | Because::Restart
+            | Because::Owner
+            | Because::Sandbox
+            | Because::Waited => {
                 "It was stopped because its machine lost contact with the server or restarted."
             }
             Because::Restored => "It was stopped because the server was restored from a backup.",
@@ -194,6 +199,8 @@ pub struct Personal {
     id: Uuid,
     /// Why none can right now, if so.
     pub unavailable: Option<String>,
+    /// Why one would have to wait there, if so.
+    pub full: Option<Full>,
 }
 
 /// Why someone can't do something with a sandbox or a machine.
@@ -202,6 +209,8 @@ pub enum Denied {
     Missing,
     /// It isn't possible now, and this says why.
     Unavailable(String),
+    /// There is no place for it now. A prompt can wait for one.
+    Full(Full),
 }
 
 impl Denied {
@@ -330,7 +339,7 @@ impl Sandboxes {
         let created = self
             .create_in(&mut change, by, machine, name, false, None)
             .await?;
-        let (id, machine) = match created {
+        let (id, machine, _) = match created {
             Ok(created) => created,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -364,7 +373,7 @@ impl Sandboxes {
             return Ok(Ok(existing));
         }
         let created = self.set_up_in(&mut change, by, machine).await?;
-        let (id, machine) = match created {
+        let (id, machine, _) = match created {
             Ok(created) => created,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -379,7 +388,7 @@ impl Sandboxes {
         change: &mut PgConnection,
         by: &SignedIn,
         machine: Uuid,
-    ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
+    ) -> sqlx::Result<Result<Created, Denied>> {
         let name = Name::fixed(PERSONAL);
         self.create_in(change, by, machine, &name, true, None).await
     }
@@ -400,24 +409,20 @@ impl Sandboxes {
             .bind(ids)
             .fetch_all(&self.pool)
             .await?;
-        let capacity = self.capacity(machines).await?;
+        let mut lines = self.lines(machines).await?;
         let mut all: HashMap<Uuid, Vec<Personal>> = HashMap::new();
         for row in rows {
             let Some(machine) = machines.iter().find(|one| one.id == row.machine_id) else {
                 continue;
             };
-            let closed = self.why_closed(machine).map(String::from);
             // One that runs has its place already.
-            let full = || match row.wanted.as_str() {
-                "running" => None,
-                _ => {
-                    let need = need(row.cpu_millis, row.memory_mb);
-                    capacity.refusal(machine, of.user_id, &need)
-                }
-            };
+            let need = need(row.cpu_millis, row.memory_mb);
+            let need = (row.wanted != "running").then_some(need);
+            let line = lines.get_mut(&machine.host_id);
             all.entry(machine.id).or_default().push(Personal {
                 id: row.id,
-                unavailable: closed.or_else(full),
+                unavailable: self.why_closed(machine).map(String::from),
+                full: line.and_then(|line| line.why_full(machine, of.user_id, need)),
             });
         }
         Ok(all)
@@ -432,7 +437,7 @@ impl Sandboxes {
         machine: Uuid,
         id: Uuid,
         agent: Option<Need>,
-    ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
+    ) -> sqlx::Result<Result<Created, Denied>> {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
@@ -446,12 +451,18 @@ impl Sandboxes {
         if let Some(reason) = self.why_closed(&machine) {
             return Ok(Denied::unavailable(reason));
         }
-        let started = self.set_running_in(change, by, id, true, agent).await?;
-        Ok(started.map(|_| (id, machine)))
+        Ok(
+            match self.set_running_in(change, by, id, true, agent).await? {
+                Ok(_) => Ok((id, machine, None)),
+                Err(Denied::Full(full)) => Ok((id, machine, Some(full.waits))),
+                Err(denied) => Err(denied),
+            },
+        )
     }
 
     /// As part of a change that has locked the host. `agent` is what an agent daemon
-    /// needs along with it. Tell the host afterward. A second personal one fails.
+    /// needs along with it. Tell the host afterward. A second personal one fails. If there is no
+    /// place for it to run, it is there but stopped.
     pub async fn create_in(
         &self,
         change: &mut PgConnection,
@@ -460,18 +471,31 @@ impl Sandboxes {
         name: &Name,
         personal: bool,
         agent: Option<Need>,
-    ) -> sqlx::Result<Result<(Uuid, Machine), Denied>> {
+    ) -> sqlx::Result<Result<Created, Denied>> {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
-        let need = machine.sandboxes.need();
-        if let Some(reason) = self.why_not(change, by, &machine, &need, agent).await? {
+        if let Some(reason) = self.why_closed(&machine) {
+            return Ok(Denied::unavailable(reason));
+        }
+        let mut line = Line::on(change, &self.hosts, machine.host_id).await?;
+        if let Some(reason) = line.why_no_more(&machine, by.user_id) {
             return Ok(Err(Denied::Unavailable(reason)));
         }
+        let need = need(machine.sandboxes.cpu_millis, machine.sandboxes.memory_mb);
+        let start = Start {
+            owner: by.user_id,
+            sandbox: Some(need),
+            agent,
+        };
+        let full = line.join(&machine, &start).err();
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO sandboxes (machine_id, owner_id, name, personal, backend, image, cpu_millis,
-                 memory_mb)
-             SELECT id, $2, $3, $4, backend, image, cpu_millis, memory_mb FROM machines
+                 memory_mb, wanted, reported)
+             SELECT id, $2, $3, $4, backend, image, cpu_millis, memory_mb, $5,
+                 -- Its host has nothing to stop.
+                 CASE WHEN $5 = 'stopped' THEN $5 END
+             FROM machines
              WHERE id = $1 AND backend IS NOT NULL
              RETURNING id",
         )
@@ -479,6 +503,7 @@ impl Sandboxes {
         .bind(by.user_id)
         .bind(name.as_str())
         .bind(personal)
+        .bind(if full.is_none() { "running" } else { "stopped" })
         .fetch_optional(&mut *change)
         .await?;
         let Some(id) = id else {
@@ -489,26 +514,7 @@ impl Sandboxes {
             .detail(&format!("Machine {}", machine.name))
             .record(&mut *change)
             .await?;
-        Ok(Ok((id, machine)))
-    }
-
-    /// Why a sandbox of this person can't start on a machine, if so.
-    async fn why_not(
-        &self,
-        change: &mut PgConnection,
-        by: &SignedIn,
-        machine: &Machine,
-        need: &Need,
-        agent: Option<Need>,
-    ) -> sqlx::Result<Option<String>> {
-        if let Some(reason) = self.why_closed(machine) {
-            return Ok(Some(reason.into()));
-        }
-        let mut capacity = Capacity::measure(change, &self.hosts, &[machine.host_id]).await?;
-        if let Some(agent) = agent {
-            capacity.add_agent(machine.host_id, &agent);
-        }
-        Ok(capacity.refusal(machine, by.user_id, need))
+        Ok(Ok((id, machine, full.map(|full| full.waits))))
     }
 
     /// Why nothing new can run on a machine, if so, whether or not there is room.
@@ -535,21 +541,37 @@ impl Sandboxes {
         machines: &[Machine],
     ) -> sqlx::Result<Vec<Opening>> {
         let restored = self.hosts.are_closed().await?;
-        let capacity = self.capacity(machines).await?;
+        let mut lines = self.lines(machines).await?;
         let opening = |machine: &Machine| {
             let closed = restored.then_some(backup::CLOSED);
             let closed = closed.or_else(|| self.why_closed(machine));
             let closed = closed.map(String::from);
-            let full = || capacity.refusal(machine, of.user_id, &machine.sandboxes.need());
-            let unavailable = closed.or_else(full);
+            let need = need(machine.sandboxes.cpu_millis, machine.sandboxes.memory_mb);
+            let Some(line) = lines.get_mut(&machine.host_id) else {
+                return Opening::default();
+            };
+            let unavailable = closed.or_else(|| line.why_no_more(machine, of.user_id));
             Opening {
-                room: capacity
+                room: line
                     .room(machine, of.user_id)
                     .filter(|_| unavailable.is_none()),
+                full: line.why_full(machine, of.user_id, Some(need)),
                 unavailable,
             }
         };
         Ok(machines.iter().map(opening).collect())
+    }
+
+    /// Who waits on the hosts of these machines.
+    async fn lines(&self, machines: &[Machine]) -> sqlx::Result<HashMap<Uuid, Line>> {
+        let mut connection = self.pool.acquire().await?;
+        let mut lines = HashMap::new();
+        for machine in machines {
+            if let hash_map::Entry::Vacant(place) = lines.entry(machine.host_id) {
+                place.insert(Line::on(&mut connection, &self.hosts, machine.host_id).await?);
+            }
+        }
+        Ok(lines)
     }
 
     /// What is taken on these machines and on their hosts.
@@ -600,14 +622,9 @@ impl Sandboxes {
         let Some(found) = lock(change, by, id).await? else {
             return Ok(Err(Denied::Missing));
         };
-        if running && found.wanted == "running" {
-            // It has its place already, but the agent daemon beside it may have none.
-            if let Some(agent) = agent {
-                let capacity = Capacity::measure(change, &self.hosts, &[found.host_id]).await?;
-                if let Some(reason) = capacity.agent_refusal(found.host_id, &agent) {
-                    return Ok(Err(Denied::Unavailable(reason)));
-                }
-            }
+        // It has its place already, but the agent daemon beside it may have none.
+        let runs = found.wanted == "running";
+        if running && runs && agent.is_none() {
             return Ok(Ok(found.host_id));
         }
         if running {
@@ -616,13 +633,27 @@ impl Sandboxes {
             let Some(machine) = machine else {
                 return Ok(Err(Denied::Missing));
             };
-            let need = need(found.cpu_millis, found.memory_mb);
-            // Its worker would start it with that network again.
-            if found.network == Some(NetworkKind::Normal) && found.tells_networks == Some(false) {
-                return Ok(Denied::unavailable(WORKER_TOO_OLD));
+            if !runs {
+                // Its worker would start it with that network again.
+                if found.network == Some(NetworkKind::Normal) && found.tells_networks == Some(false)
+                {
+                    return Ok(Denied::unavailable(WORKER_TOO_OLD));
+                }
+                if let Some(reason) = self.why_closed(&machine) {
+                    return Ok(Denied::unavailable(reason));
+                }
             }
-            if let Some(reason) = self.why_not(change, by, &machine, &need, agent).await? {
-                return Ok(Err(Denied::Unavailable(reason)));
+            let start = Start {
+                owner: by.user_id,
+                sandbox: (!runs).then(|| need(found.cpu_millis, found.memory_mb)),
+                agent,
+            };
+            let mut line = Line::on(change, &self.hosts, found.host_id).await?;
+            if let Err(full) = line.join(&machine, &start) {
+                return Ok(Err(Denied::Full(full)));
+            }
+            if runs {
+                return Ok(Ok(found.host_id));
             }
         }
         want(change, id, if running { "running" } else { "stopped" }).await?;
@@ -984,7 +1015,7 @@ struct Found {
 }
 
 /// What a stopped sandbox takes once it runs.
-fn need(cpu_millis: i32, memory_mb: i32) -> Need {
+pub fn need(cpu_millis: i32, memory_mb: i32) -> Need {
     Need {
         cpu_millis: cpu_millis.unsigned_abs(),
         memory_mb: memory_mb.unsigned_abs(),
@@ -993,10 +1024,16 @@ fn need(cpu_millis: i32, memory_mb: i32) -> Need {
     }
 }
 
+/// A new sandbox and its machine, and what it waits for if it can't run yet.
+type Created = (Uuid, Machine, Option<Waits>);
+
 /// Whether a machine can take a new sandbox.
+#[derive(Default)]
 pub struct Opening {
     /// Why it can't, if so.
     pub unavailable: Option<String>,
+    /// Why it couldn't run yet, if so.
+    pub full: Option<Full>,
     /// How many more fit, or nothing if it can't.
     pub room: Option<u64>,
 }
@@ -1064,14 +1101,25 @@ pub async fn delete_in(
     Ok(Some(found.host_id))
 }
 
-async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
+/// Nothing that waited to run there starts it again, once someone has stopped it.
+pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = ''
          WHERE id = $1",
     )
     .bind(id)
     .bind(wanted)
-    .execute(change)
+    .execute(&mut *change)
     .await?;
+    if wanted != "running" {
+        sqlx::query(
+            "UPDATE sessions SET waits_since = NULL, waits_for = NULL WHERE id IN (
+                 SELECT id FROM sessions WHERE sandbox_id = $1 AND waits_since IS NOT NULL
+                 ORDER BY id FOR UPDATE)",
+        )
+        .bind(id)
+        .execute(change)
+        .await?;
+    }
     Ok(())
 }

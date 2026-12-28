@@ -47,6 +47,7 @@ import { usePromptFiles } from "../prompt-files"
 import { AddFiles, FileList, pasteFiles } from "./prompt-files"
 import { ChangesButton } from "./session-changes"
 import { ItemView, Prompt } from "./session-items"
+import { InTheWay } from "./sandboxes"
 import { QuestionCard } from "./session-questions"
 import { terminalsPath } from "./terminals"
 
@@ -233,8 +234,8 @@ function StartForm(props: {
   const files = usePromptFiles()
 
   /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
-  const placesOn = ({ personal, unavailable, noAgents }: Machine) =>
-    [...personal, { id: NEW, unavailable }].map(({ id, unavailable }) => ({ id, whyNot: unavailable ?? noAgents }))
+  const placesOn = ({ personal, unavailable, full, noAgents }: Machine) =>
+    [...personal, { id: NEW, unavailable, full }].map(({ unavailable, ...place }) => ({ ...place, whyNot: unavailable ?? noAgents }))
   /** Nothing if there is a place. */
   const whyNot = (machine: Machine) => {
     const reasons = placesOn(machine).map(({ whyNot }) => whyNot)
@@ -248,7 +249,9 @@ function StartForm(props: {
   const places = chosen ? placesOn(chosen) : []
   const possible = places.filter(({ whyNot }) => !whyNot)
   // Nobody who wants a new one may end up next to their other sessions.
-  const place = pick(chosenPlace === NEW ? possible.filter(({ id }) => id === NEW) : possible, chosenPlace)?.id
+  const chosenOne = pick(chosenPlace === NEW ? possible.filter(({ id }) => id === NEW) : possible, chosenPlace)
+  const place = chosenOne?.id
+  const full = chosenOne?.full
   const connections = choicesOn(machine, props.connections, plans)
   // Why some on this machine are missing, or won't answer yet.
   const noPlan = plans
@@ -360,6 +363,16 @@ function StartForm(props: {
             checked={withGit}
             onChange={(event) => setWithGit(event.currentTarget.checked)}
           />
+        )}
+        {machine && full && (
+          <Alert color="yellow" title="This session has to wait">
+            <Stack gap="sm">
+              <Text size="sm">
+                {full.reason} You can start the session now. It waits up to a day, and goes on by itself once there is a place.
+              </Text>
+              {full.for === "share" && <InTheWay machine={machine} />}
+            </Stack>
+          </Alert>
         )}
         <ConnectionFields
           description={noPlan || null}
@@ -627,7 +640,12 @@ function Talk({ session }: { session: OpenSession }) {
         {session.state === "notCloned" ? (
           <NotCloned session={session} prompt={waiting[0] ?? items.find((item) => item.kind === "prompt")} />
         ) : session.offline ? null : session.problem ? (
-          <Alert color="yellow">{session.problem}</Alert>
+          <Alert color="yellow">
+            <Stack gap="sm">
+              <Text size="sm">{session.problem}</Text>
+              {session.waits?.for === "share" && session.machineId && <InTheWay machine={session.machineId} />}
+            </Stack>
+          </Alert>
         ) : (
           (busy || (waiting.length > 0 && !stopped)) &&
           questions.length === 0 && (

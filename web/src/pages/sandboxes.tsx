@@ -149,7 +149,9 @@ function PersonalSandbox({ machine, sandboxes, setUp }: { machine: Machine; sand
         <Group>
           {setUp}
           <Text size="sm" c="dimmed">
-            {machine.unavailable ?? "You only do this once. OpenCode then offers this machine."}
+            {machine.unavailable ??
+              (machine.full && `${machine.full.reason} You can still set it up, and it starts later.`) ??
+              "You only do this once. OpenCode then offers this machine."}
           </Text>
         </Group>
       )}
@@ -176,6 +178,7 @@ function OtherSandboxes({ machine, sandboxes }: { machine: Machine; sandboxes: S
       title="Other sandboxes"
       about={
         machine.unavailable ??
+        (machine.full && `${machine.full.reason} You can still create a sandbox, and start it later.`) ??
         "A sandbox is a private place to run code. It is kept apart from everyone else's work, and only connects as this machine allows."
       }
       action={
@@ -224,10 +227,20 @@ function SandboxList({ machine, sandboxes }: { machine: Machine; sandboxes: Sand
 }
 
 function canStart(sandbox: Sandbox, machine: Machine | undefined) {
-  if (!machine) return false
-  // A personal one may still have its place on a machine where nothing new fits.
-  const personal = machine.personal.find(({ id }) => id === sandbox.id)
-  return !(personal ?? machine).unavailable
+  // It has its slot already, so it doesn't matter whether there is one for a new sandbox.
+  return machine?.state === "online" && !(machine.personal.find(({ id }) => id === sandbox.id) ?? machine).full
+}
+
+/** What the person can stop, so that something else of theirs has a place. */
+export function InTheWay({ machine }: { machine: string }) {
+  const sandboxes = useApi<Sandbox[]>(`/machines/${machine}/sandboxes`, 2)
+  const running = sandboxes.data?.filter(({ state }) => state === "starting" || state === "running")
+  return running?.map((sandbox) => (
+    <Group key={sandbox.id} gap="sm">
+      <Text size="sm">{sandbox.name}</Text>
+      <RunButton sandbox={sandbox} machine={undefined} />
+    </Group>
+  ))
 }
 
 /** Without a machine, the person lost access to it, and can only stop the sandbox. */

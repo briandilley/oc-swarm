@@ -9,7 +9,10 @@ use swarm_protocol::{
 };
 use uuid::Uuid;
 
-use crate::hosts::{Hosts, Machine};
+use crate::{
+    hosts::{Hosts, Machine},
+    line::{Full, Waits},
+};
 
 /// Nothing means no limit.
 #[derive(Clone, Copy, Default, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
@@ -316,6 +319,17 @@ impl Capacity {
         Ok(all)
     }
 
+    /// Leaves room for a sandbox that is about to start.
+    pub fn add_sandbox(&mut self, machine: &Machine, person: Uuid, sandbox: &Need) {
+        let host = self.hosts.get_mut(&machine.host_id);
+        let person = self.people.entry((machine.id, person)).or_default();
+        let on_machine = self.machines.entry(machine.id).or_default();
+        let host = host.map(|host| &mut host.taken);
+        for taken in [person, on_machine].into_iter().chain(host) {
+            taken.add(sandbox);
+        }
+    }
+
     /// Leaves room for an agent daemon on a host.
     pub fn add_agent(&mut self, host: Uuid, agent: &Need) {
         if let Some(host) = self.hosts.get_mut(&host) {
@@ -333,10 +347,44 @@ impl Capacity {
         )
     }
 
-    /// Why another sandbox of this person doesn't fit on a machine, if so.
-    pub fn refusal(&self, machine: &Machine, person: Uuid, need: &Need) -> Option<String> {
+    /// Why this person can't have another sandbox on a machine, even if it doesn't run yet.
+    pub fn why_no_more(&self, machine: &Machine, person: Uuid) -> Option<String> {
         let mut all = self.all_limits(machine, person);
-        all.find_map(|(whose, limits, taken)| Some(limits.reached(&taken, need)?.explain(whose)))
+        all.find_map(|(whose, limits, taken)| Some(limits.refuses_new(&taken)?.explain(whose)))
+    }
+
+    /// Why a sandbox of this person can't run on a machine now, or the agent daemon beside it.
+    pub fn why_full(
+        &self,
+        machine: &Machine,
+        person: Uuid,
+        sandbox: Option<&Need>,
+        agent: Option<&Need>,
+    ) -> Option<Full> {
+        let mut all = self.all_limits(machine, person);
+        all.find_map(|(whose, limits, mut taken)| {
+            let is_host = matches!(whose, Whose::Host);
+            // The daemon counts for no machine.
+            let agent = agent.filter(|_| is_host);
+            let reached = match (sandbox, agent) {
+                (Some(sandbox), agent) => {
+                    if let Some(agent) = agent {
+                        taken.add(agent);
+                    }
+                    limits.reached(&taken, sandbox)
+                }
+                (None, Some(agent)) => limits.reached(&taken, agent),
+                (None, None) => None,
+            };
+            Some(Full {
+                waits: match whose {
+                    Whose::Person => Waits::Share,
+                    Whose::Machine | Whose::Host => Waits::Room,
+                },
+                whole_host: is_host,
+                reason: reached?.explain(whose),
+            })
+        })
     }
 
     /// How many more sandboxes this person can have on a machine.

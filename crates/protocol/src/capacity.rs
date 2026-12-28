@@ -97,17 +97,32 @@ impl Limits {
     /// The limit that stops another sandbox, if any.
     pub fn reached(&self, taken: &Taken, need: &Need) -> Option<Reached> {
         let over = |limit: Option<u32>, total: u64| limit.is_some_and(|most| total > most.into());
+        if need.new
+            && let Some(reached) = self.refuses_new(taken)
+        {
+            return Some(reached);
+        }
         let mut after = *taken;
         after.add(need);
-        if need.new && over(self.sandboxes, after.sandboxes) {
-            Some(Reached::Sandboxes)
-        } else if over(self.running, after.running) {
+        if over(self.running, after.running) {
             Some(Reached::Running)
         } else if over(self.cpu_millis, after.cpu_millis) {
             Some(Reached::Cpu)
         } else if over(self.memory_mb, after.memory_mb) {
             Some(Reached::Memory)
-        } else if need.new && self.is_storage_full(taken) {
+        } else {
+            None
+        }
+    }
+
+    /// The limit that keeps another sandbox from being made, even if it doesn't run yet.
+    pub fn refuses_new(&self, taken: &Taken) -> Option<Reached> {
+        if self
+            .sandboxes
+            .is_some_and(|most| taken.sandboxes >= most.into())
+        {
+            Some(Reached::Sandboxes)
+        } else if self.is_storage_full(taken) {
             Some(Reached::Storage)
         } else {
             None

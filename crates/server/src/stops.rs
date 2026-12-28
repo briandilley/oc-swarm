@@ -35,6 +35,8 @@ pub enum Because {
     Sandbox,
     /// The server was restored from a backup.
     Restored,
+    /// A prompt waited too long for a place. Doesn't happen to sandboxes.
+    Waited,
 }
 
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the
@@ -81,10 +83,21 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     .bind(Because::Access)
     .execute(&mut *change)
     .await?;
+    // Nothing may start by itself once they have access again.
+    sqlx::query(
+        "UPDATE sessions SET waits_since = NULL, waits_for = NULL WHERE id IN (
+             SELECT id FROM sessions s WHERE waits_since IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM runners r
+                 WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
+             ORDER BY id FOR UPDATE)",
+    )
+    .execute(&mut *change)
+    .await?;
     sign_out_without_access(change).await
 }
 
-/// For a host that has stopped everything itself, or has to.
+/// For a host that has stopped everything itself, or is about to. Prompts that wait for a place
+/// still do after an outage, because nobody has started on them.
 pub async fn stop_all_on(
     change: &mut PgConnection,
     host: Uuid,
@@ -107,6 +120,8 @@ pub async fn stop_all_on(
         "UPDATE sessions s SET working = false, helping = false,
              stopping = stopping OR unfinished,
              stopped_because = CASE WHEN unfinished THEN $2 ELSE stopped_because END,
+             waits_since = CASE WHEN $2 = 'outage' THEN waits_since END,
+             waits_for = CASE WHEN $2 = 'outage' THEN waits_for END,
              active_at = least(active_at, now() - interval '1 day')
          FROM (
              SELECT id, id IN (SELECT id FROM working_sessions) AS unfinished FROM sessions
