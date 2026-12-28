@@ -2,7 +2,7 @@
 
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Query, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -213,36 +213,53 @@ async fn sign_out(
 
 /// An AI connection to choose from. Leaves out where it leads and what it uses.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Choice {
     id: Uuid,
     name: String,
     /// The only machines where it works. Missing if that is everywhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     machines: Option<Vec<Uuid>>,
+    /// The page where its person has to sign in first. No session can start with it until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wanted {
+    /// Also lists plans that need a sign-in. Older devices would offer them like any other.
+    #[serde(default)]
+    with_sign_ins: bool,
 }
 
 async fn ai_connections(
     State(connections): State<AiConnections>,
     State(plans): State<Plans>,
     by: SignedIn,
+    Query(wanted): Query<Wanted>,
 ) -> Result<Json<Vec<Choice>>, Problem> {
     let claude = plans.claude(&by).await?.into_iter();
-    let claude = claude.filter(|plan| plan.usable).map(|plan| Choice {
+    let claude = claude.filter(|plan| plan.usable || wanted.with_sign_ins && plan.needs_sign_in());
+    let claude = claude.map(|plan| Choice {
         id: plan.id,
         name: claude::NAME.into(),
         machines: Some(plan.machine_ids()),
+        sign_in_at: (!plan.usable).then(|| format!("/ai/claude/{}", plan.id)),
     });
     let chatgpt = plans.chatgpt(&by).await?.into_iter();
     let chatgpt = chatgpt.filter(|plan| plan.usable).map(|plan| Choice {
         id: plan.id,
         name: plan.name,
         machines: Some(plan.machines.iter().map(|machine| machine.id).collect()),
+        sign_in_at: None,
     });
     let all = connections.list(&by).await?.into_iter();
     let choices = all.map(|one| Choice {
         id: one.id,
         name: one.name,
         machines: None,
+        sign_in_at: None,
     });
     Ok(Json(choices.chain(claude).chain(chatgpt).collect()))
 }

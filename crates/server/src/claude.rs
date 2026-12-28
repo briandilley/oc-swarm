@@ -48,6 +48,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Whether signing in is all that it lacks.
+    pub const fn needs_sign_in(&self) -> bool {
+        !self.signed_in && !self.signing_out
+    }
+
     pub fn machine_ids(&self) -> Vec<Uuid> {
         self.machines.iter().map(|machine| machine.id).collect()
     }

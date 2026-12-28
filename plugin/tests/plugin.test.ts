@@ -1034,8 +1034,18 @@ test("Alex uses their own Claude plan", async () => {
   await terminal.command("claude: REFUSE")
   await terminal.shows(/Your Claude login on this machine has ended.*ctrl\+o choose AI connection/)
   await terminal.control("o")
+  await terminal.shows(/Your Claude plan Sign in first/)
+  await terminal.capture("claude-plan-sign-in")
+  await terminal.type("Your Claude plan")
+  await terminal.enter()
+  await terminal.shows("Your Claude plan needs you to sign in, on this page:")
+  await terminal.shows("Then come back here and go on.")
+  await terminal.enter()
+  await terminal.hides("Then come back here and go on.")
+  const [plan] = await alex("GET", "/claude-plans")
+  assert.deepEqual(await laptop.opens(), [`${swarm.url}/ai/claude/${plan.id}`])
+  await terminal.control("o")
   await terminal.shows("Which AI connection should it use?")
-  assert.doesNotMatch(terminal.line(), /Your Claude plan$/)
   await terminal.command("Instead")
   await terminal.shows("Model for Instead")
   await terminal.command("other-model")
@@ -1077,10 +1087,9 @@ test("Riley has only a Claude plan, and goes on with a key from OpenCode when th
     // The key belongs to OpenCode until the session itself says so too.
     await terminal.shows("ctrl+o choose AI connection")
     await terminal.control("o")
-    await terminal.shows("No other AI connection")
-    await terminal.shows("This session needs another one to go on.")
+    await terminal.shows(/Your Claude plan Sign in first/)
     await terminal.capture("no-other-connection")
-    await terminal.enter()
+    await terminal.command("Copy an API key")
     await chooseKey(terminal, "Work key", "Copied here")
     await terminal.command("yes")
     await terminal.shows("Model for Copied here")
@@ -2229,7 +2238,7 @@ test("a model comes from the list, and a lost answer doesn't start two agents", 
   const answers: Record<string, unknown> = {
     "/sessions": [],
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
-    "/ai-connections": [{ id: "a", name: "Work" }],
+    "/ai-connections?withSignIns=true": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "small-1", name: "Small" }, { id: "large-1", name: "Large" }],
   }
   let arrived = false
@@ -2421,7 +2430,7 @@ test("nothing about a repository leaves the laptop before Alex starts, and it ca
     "/sessions": [],
     "/questions": [],
     "/machines": [{ id: "m", name: "Somewhere", system: "linux", state: "online", unavailable: null, personal: MINE }],
-    "/ai-connections": [{ id: "a", name: "Work" }],
+    "/ai-connections?withSignIns=true": [{ id: "a", name: "Work" }],
     "/ai-connections/a/models": [{ id: "large", name: "Large" }],
   }
   const mistake = "The server says why this doesn't work."

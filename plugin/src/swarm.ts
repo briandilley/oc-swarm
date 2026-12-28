@@ -22,6 +22,7 @@ import {
   arrived,
   type Asking,
   type Choice,
+  connectionChoices,
   connectionsToExtend,
   create,
   type Machine,
@@ -84,6 +85,8 @@ export const choiceIn = (session: string) => `${session} connection`
 
 const LOOKING = "Looking at your local repository…"
 const EMPTY_FOLDER: Repository = { address: "", branch: "" }
+/** What someone without any other AI connection can choose. */
+const NEW_KEY: Choice = { id: "", name: "" }
 
 /** What the person chose for a session that has no prompt yet. Without a repository, it
  * starts with an empty folder. */
@@ -849,16 +852,24 @@ export class Swarm {
     if (!machine) return
     const id = encodeURIComponent(machine.id)
     const [one, several] = machine.setUpPage ? [`/set-up?machine=${id}`, "/set-up"] : [`/machines/${id}`, ""]
-    const page = this.server + (more.length ? several : one)
-    const open = await this.context.ui.dialog.confirm({
+    await this.openPage(more.length ? several : one, {
       title: more.length ? "Set up a machine first" : `Set up ${machine.name} first`,
-      message:
-        "You get a sandbox there that stays, and your sessions work in it. You only do that once, on this page:\n\n" +
-        `${page}\n\nThen run /swarm-new again.`,
+      why: "You get a sandbox there that stays, and your sessions work in it. You only do that once, on this page:",
+      what: "set up a machine there",
+      then: "Then run /swarm-new again.",
+    })
+  }
+
+  /** Offers a page of the server for what OpenCode can't do. */
+  private async openPage(path: string, say: { title: string; why: string; what: string; then: string }) {
+    const page = this.server + path
+    const open = await this.context.ui.dialog.confirm({
+      title: say.title,
+      message: `${say.why}\n\n${page}\n\n${say.then}`,
       label: { confirm: "Open in browser", cancel: "Cancel" },
     })
     if (open && !(await openInBrowser(page)))
-      await this.tell("The browser didn't open", `Open ${page} yourself, and set up a machine there. Then run /swarm-new again.`)
+      await this.tell("The browser didn't open", `Open ${page} yourself, and ${say.what}. ${say.then}`)
   }
 
   private async chooseConnection(
@@ -866,10 +877,13 @@ export class Swarm {
     machine: string | null,
     { preferred, except }: { preferred?: Choice; except?: string | null } = {},
   ): Promise<Choice | undefined> {
-    const all = (await this.patiently(this.ask(aiConnections))).filter(
-      ({ id, machines }) => id !== except && (!machines || (machine && machines.includes(machine))),
+    const here = (await this.patiently(this.ask(connectionChoices))).filter(
+      ({ machines }) => !machines || (machine && machines.includes(machine)),
     )
-    if (!all.length) {
+    const all = here.filter(({ id, signInAt }) => !signInAt && id !== except)
+    // Also the one that this session has, because signing in again is a way to go on.
+    const signIns = here.filter(({ signInAt }) => signInAt)
+    if (!all.length && !signIns.length) {
       const copy = await this.context.ui.dialog.confirm({
         title: except ? "No other AI connection" : "No AI connections yet",
         message:
@@ -879,12 +893,25 @@ export class Swarm {
       })
       return copy ? this.copyKey() : undefined
     }
-    return this.context.ui.dialog.select({
+    const chosen = await this.context.ui.dialog.select({
       title: "Which AI connection should it use?",
       placeholder: "Search AI connections",
       current: all.find(({ id }) => id === (preferred ?? { id: earlier[0]?.aiConnectionId }).id),
-      options: all.map((connection) => ({ title: connection.name, value: connection })),
+      options: [
+        ...all.map((connection) => ({ title: connection.name, value: connection })),
+        ...signIns.map((connection) => ({ title: connection.name, value: connection, footer: "Sign in first" })),
+        ...(all.length ? [] : [{ title: "Copy an API key from OpenCode", value: NEW_KEY }]),
+      ],
     })
+    if (chosen === NEW_KEY) return this.copyKey()
+    if (!chosen?.signInAt) return chosen
+    await this.openPage(chosen.signInAt, {
+      title: "Sign in first",
+      why: `${chosen.name} needs you to sign in, on this page:`,
+      what: "sign in there",
+      then: except === undefined ? "Then run /swarm-new again." : "Then come back here and go on.",
+    })
+    return undefined
   }
 
   private async chooseModel(connection: Choice, earlier: Session[]) {

@@ -77,6 +77,8 @@ export type Choice = {
   name: string
   /** The only machines where it works. Missing if that is everywhere. */
   machines?: string[]
+  /** The page where the person has to sign in first. */
+  signInAt?: string
 }
 /** One of the person's own ChatGPT accounts, on one host. */
 export type ChatgptPlan = {
@@ -221,6 +223,8 @@ export const signOut = (access: Access) => ask<void>(access, "POST", "/sign-out"
 export const machines = (access: Access, signal?: AbortSignal) =>
   ask<Machine[]>(access, "GET", "/machines", { signal })
 export const aiConnections = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections")
+/** Also those that need a sign-in. Older servers leave them out. */
+export const connectionChoices = (access: Access) => ask<Choice[]>(access, "GET", "/ai-connections?withSignIns=true")
 /** The same, from a server that also takes new ones. A key must never go to one that doesn't. */
 export const connectionsToExtend = (access: Access) =>
   ask<Choice[]>(access, "GET", "/ai-connections", { oldest: TAKES_KEYS })

@@ -1002,6 +1002,35 @@ async fn a_plan_that_cannot_be_used_says_why() {
     )
     .await;
     assert!(refusal.contains("Sign in"), "{refusal}");
+    // A device hears where to sign in, if it can show that.
+    let device = Browser::new(&place.home.server, "");
+    let started = done(
+        device
+            .post("/device/start", json!({ "name": "Laptop" }))
+            .await,
+    )
+    .await;
+    let approve = json!({ "code": started["code"], "approve": true });
+    done(riley.post("/device-requests/answer", approve).await).await;
+    let secret = json!({ "secret": started["secret"] });
+    let told = done(device.post("/device/token", secret).await).await;
+    let listed = async |path: &str| {
+        let ask = device
+            .client
+            .get(format!("{}/api/device{path}", device.url));
+        let ask = ask.bearer_auth(told["token"].as_str().unwrap());
+        done(ask.send().await.unwrap()).await
+    };
+    let without = listed("/ai-connections").await;
+    assert!(!without.to_string().contains(&plan), "{without}");
+    let with = listed("/ai-connections?withSignIns=true").await;
+    let with = with.as_array().unwrap();
+    let one = with.iter().find(|one| one["id"] == plan.as_str()).unwrap();
+    assert_eq!(one["signInAt"], format!("/ai/claude/{plan}"));
+    assert!(
+        with.iter()
+            .any(|one| one["id"] == work.as_str() && one["signInAt"].is_null())
+    );
     place.sign_in("login").await;
     place.plan(|plan| plan["signedIn"] == true).await;
     place.prompt(&session, "Hello again").await;

@@ -586,8 +586,10 @@ into OpenCode. You have 15 minutes. Signing this computer out of the swarm doesn
 to ChatGPT.
 
 If you haven't set up a machine yet, `/swarm-new` says so and opens the web page where you do
-that. OpenCode also tells you once when there is another machine to set up. Its sessions always
-work in your own sandbox on the machine. To start one in a new sandbox, use the web page.
+that. If a Claude plan needs you to sign in, you see that in the list of AI connections, and
+choosing it opens the right page. OpenCode also tells you once when there is another machine to
+set up. Its sessions always work in your own sandbox on the machine. To start one in a new
+sandbox, use the web page.
 
 If you work in a Git repository, `/swarm-new` offers its address and branch as the starting
 point. For a private one, [connect GitHub](#private-repositories-at-github) first. An SSH address
