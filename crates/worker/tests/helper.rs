@@ -5,15 +5,18 @@ mod support;
 use std::{panic::AssertUnwindSafe, path::Path, time::Duration};
 
 use futures_util::{FutureExt, future::join_all};
-use support::{Helper, TestDocker, TestQemu, TestSandboxes, on_qemu, prepare, reply, spec};
+use support::{
+    Elsewhere, Helper, TestDocker, TestQemu, TestSandboxes, on_qemu, prepare, reply, spec,
+};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Connect, End, FilePart, ReadFile, Remove, Resolve, Resolved, Run, StartTerminal, WriteFile,
-        helper_reply::Body, helper_request::Body as Request,
+        self, AskFolders, Connect, Done, End, FilePart, ListTerminals, ReadFile, Remove, Resolve,
+        Resolved, Run, StartTerminal, WriteFile, helper_reply::Body,
+        helper_request::Body as Request,
     },
 };
-use swarm_worker::backend::{Backend, Spec};
+use swarm_worker::backend::{Backend, Folders, Spec};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::{Instant, sleep},
@@ -607,4 +610,64 @@ async fn connects_to_programs_in_the_sandbox() {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();
     assert_eq!(answer, "hello riley\n");
+}
+
+/// What shares the host's folders can't have its own at the usual places.
+#[tokio::test]
+async fn a_sandbox_can_have_its_folders_elsewhere() {
+    let docker = TestDocker::new();
+    let elsewhere = Elsewhere::new(&docker);
+    let sandbox = spec(support::IMAGE);
+    elsewhere.create(&sandbox).await.unwrap();
+    let Folders {
+        workspace,
+        home,
+        programs,
+    } = elsewhere.folders(&sandbox.id);
+    let helper = Helper::connect(&elsewhere, &sandbox.id).await;
+
+    let told = reply(&mut helper.ask(Request::AskFolders(AskFolders {})).await).await;
+    let expected = v1::Folders {
+        workspace: workspace.clone(),
+        home: home.clone(),
+        programs: programs.clone(),
+    };
+    assert_eq!(told, Some(Body::Folders(expected)));
+
+    let script = "pwd; echo ~; which gh; echo $GIT_CONFIG_SYSTEM; echo $GIT_CONFIG_VALUE_0";
+    let expected = format!(
+        "{workspace}\n{home}\n{programs}/bin/gh\n{programs}/gitconfig\n{programs}/helper git-login\n"
+    );
+    assert_eq!(helper.shell(script).await, (expected, String::new(), 0));
+    // Looks for another one after itself, and would go on with itself if it didn't know its place.
+    let (_, problem, code) = helper.shell("gh pr list").await;
+    assert!(problem.contains("gh isn't installed"), "{problem}");
+    assert_eq!(code, 127);
+
+    let mut stream = helper.ask(write("a/file")).await;
+    send_part(&mut stream, b"text", true).await;
+    assert_eq!(reply(&mut stream).await, Some(Body::Done(Done {})));
+    assert_eq!(helper.shell("cat a/file").await.0, "text");
+    let path = "a/file".into();
+    let mut stream = helper.ask(Request::Resolve(Resolve { path })).await;
+    let path = format!("{workspace}/a/file");
+    let folder = false;
+    let expected = Body::Resolved(Resolved { path, folder });
+    assert_eq!(reply(&mut stream).await, Some(expected));
+    let start = StartTerminal {
+        id: "one".into(),
+        folder: "a".into(),
+        ..Default::default()
+    };
+    let mut stream = helper.ask(Request::StartTerminal(start)).await;
+    assert_eq!(reply(&mut stream).await, Some(Body::Done(Done {})));
+    let mut stream = helper
+        .ask(Request::ListTerminals(ListTerminals::default()))
+        .await;
+    match reply(&mut stream).await {
+        Some(Body::Terminals(all)) => {
+            assert_eq!(all.terminals[0].folder, format!("{workspace}/a"));
+        }
+        other => panic!("{other:?}"),
+    }
 }

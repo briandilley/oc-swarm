@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use support::{Helper, TestDocker, no_agents, spec};
+use support::{Elsewhere, Helper, TestDocker, no_agents, spec};
 use swarm_protocol::{
     HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, SANDBOX_MODEL_REQUESTS,
     streams::{self, End, Stream},
@@ -60,11 +60,14 @@ struct Home {
 
 impl Home {
     async fn new() -> Self {
-        make_image().await;
         let docker = TestDocker::new();
-        let helpers = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sandbox");
-        let backend = Docker::new(&docker.host, vec![helpers.into()]);
-        let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
+        let backend = Docker::new(&docker.host, support::helpers());
+        Self::with(docker, Arc::new(backend)).await
+    }
+
+    async fn with(docker: TestDocker, backend: Arc<dyn Backend>) -> Self {
+        make_image().await;
+        let backends = HashMap::from([("docker", backend)]);
         let (lock, unlocked) = watch::channel(false);
         let keeper = Keeper::start(backends, Network::new(100), unlocked, no_agents());
         let mut home = Self {
@@ -428,4 +431,23 @@ async fn ssh_works_for_the_user_of_a_sandbox() {
     assert!(seen.contains("software version stand-in"), "{seen}");
     assert!(seen.contains("file /home/agent/.ssh/id_"), "{seen}");
     assert!(seen.contains("\nSSH-2.0-OpenSSH"), "{seen}");
+}
+
+#[tokio::test]
+async fn git_finds_its_login_and_a_name_in_folders_elsewhere() {
+    let docker = TestDocker::new();
+    let elsewhere = Elsewhere::new(&docker);
+    let home = Home::with(docker, Arc::new(elsewhere)).await;
+    home.want(Some(Author {
+        name: "Riley".into(),
+        email: "riley@swarm.test".into(),
+    }));
+    home.give("ghu_first");
+    let seen = home.git("https", "github.com").await;
+    assert!(seen.contains("password=ghu_first\n"), "{seen}");
+    let folders = Elsewhere::all(&home.sandbox.id);
+    let show =
+        "for try in $(seq 50); do git config --show-origin user.name && break; sleep 0.1; done";
+    let expected = format!("file:{}/.swarm-git\tRiley\n", folders.home);
+    assert_eq!(home.run(show).await, expected);
 }

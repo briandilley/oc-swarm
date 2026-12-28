@@ -65,10 +65,11 @@ message HelperRequest {
     Upload upload = 15;
     PromptFile prompt_file = 16;
     ListPorts list_ports = 17;
+    AskFolders ask_folders = 18;
   }
 }
 
-// Paths may be relative to /workspace.
+// Paths may be relative to the workspace, which is /workspace in containers and virtual machines.
 
 message Run {
   // The program and its arguments. Nothing is added, such as a shell.
@@ -175,6 +176,18 @@ message Resolve {
   string path = 1;
 }
 
+// Answered with Folders.
+message AskFolders {}
+
+// Where things are in this sandbox. The same for as long as it exists.
+message Folders {
+  // Where commands start, and sessions work or have their folders.
+  string workspace = 1;
+  string home = 2;
+  // What the worker brings, such as `rg`.
+  string programs = 3;
+}
+
 message HelperReply {
   oneof body {
     // Any number of these, in order.
@@ -202,6 +215,7 @@ message HelperReply {
     TerminalBusy terminal_busy = 12;
     TerminalMoved terminal_moved = 13;
     Ports ports = 19;
+    Folders folders = 20;
   }
 }
 

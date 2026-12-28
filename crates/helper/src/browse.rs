@@ -39,8 +39,9 @@ use tokio::{
 };
 
 use crate::{
-    DONE, Replies, Stop, WORKSPACE,
+    DONE, Replies, Stop,
     files::{Unfinished, explain, not_a_file},
+    workspace,
 };
 
 const PART: usize = 64 * 1024;
@@ -526,7 +527,7 @@ async fn fill(
 /// Puts a file of a prompt in a folder of its own. Only the server chooses these names.
 pub async fn prompt_file(request: PromptFile, from: &mut ReadHalf<Stream>) -> Result<Body, Stop> {
     let failed = |error: io::Error| explain(&error, &request.name);
-    let top = Path::new(WORKSPACE).join(&request.folder);
+    let top = workspace().join(&request.folder);
     let folder = prompt_folder(&top, &request.prompt).map_err(failed)?;
     let (unfinished, mut file) = Unfinished::new(&folder).await.map_err(failed)?;
     fill(&mut file, from, failed).await?;
@@ -624,7 +625,7 @@ fn numbered(path: &Path, number: u32) -> PathBuf {
 }
 
 fn absolute(path: &[u8]) -> PathBuf {
-    Path::new(WORKSPACE).join(OsStr::from_bytes(path))
+    workspace().join(OsStr::from_bytes(path))
 }
 
 fn shown(path: &[u8]) -> String {

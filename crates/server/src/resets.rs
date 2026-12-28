@@ -87,7 +87,7 @@ impl Sessions {
         let mut unsaved = HashMap::new();
         if running && !sessions.is_empty() {
             let folder = |(_, _, folder): &(Uuid, String, Option<String>)| {
-                format!("/workspace/{}", folder.as_deref().unwrap_or_default())
+                folder.clone().unwrap_or_default()
             };
             let start = ["sh", "-c", SCRIPT, "unsaved"].map(String::from);
             let run = Run {

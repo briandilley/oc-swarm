@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::Context;
 use async_trait::async_trait;
-use swarm_protocol::{PROXY_PORT, v1::NetworkKind};
+use swarm_protocol::{PROXY_PORT, WORKSPACE, v1::NetworkKind};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[async_trait]
@@ -52,6 +52,12 @@ pub trait Backend: Send + Sync {
     /// Starts the helper's `serve` mode in a running sandbox and connects to its
     /// input and output. Dropping the connection ends that helper.
     async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure>;
+
+    /// Where things are inside a sandbox. Stays the same for as long as it exists, because its
+    /// sessions remember that.
+    fn folders(&self, _id: &str) -> Folders {
+        Folders::default()
+    }
 
     /// What each sandbox is doing, or nothing for those that aren't running.
     async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure>;
@@ -142,8 +148,27 @@ pub struct Activity {
     pub memory_bytes: u64,
 }
 
-/// Where programs in every sandbox keep their settings.
+/// Where programs in containers and virtual machines keep their settings.
 pub const HOME: (&str, &str) = ("HOME", "/home/agent");
+
+/// What only has these three to itself, because it shares everything else with the host, has them
+/// elsewhere. Its helper has to get the first two in its environment, and be in the third.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folders {
+    pub workspace: String,
+    pub home: String,
+    pub programs: String,
+}
+
+impl Default for Folders {
+    fn default() -> Self {
+        Self {
+            workspace: WORKSPACE.1.into(),
+            home: HOME.1.into(),
+            programs: "/.swarm".into(),
+        }
+    }
+}
 
 /// What programs in a sandbox without a network of its own find in their environment.
 /// Most use the proxy then, without being told to.

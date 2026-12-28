@@ -104,7 +104,11 @@ pub const MODELS_URL: &str = "SWARM_MODELS_URL";
 /// Git's settings for the whole system in every sandbox. The second file has the name and email
 /// for commits. Everything that people set themselves counts more than both.
 pub const GIT_SETTINGS: &str = "[include]\n\tpath = /etc/gitconfig\n\tpath = ~/.swarm-git\n";
-pub const GIT_AUTHOR: &str = "/home/agent/.swarm-git";
+/// In the home folder.
+pub const GIT_AUTHOR: &str = ".swarm-git";
+
+/// Tells the helper where the workspace is, if it isn't in the usual place.
+pub const WORKSPACE: (&str, &str) = ("SWARM_WORKSPACE", "/workspace");
 
 /// Where agent daemons listen, inside their own containers only.
 pub const AGENT_PORT: u16 = 4096;

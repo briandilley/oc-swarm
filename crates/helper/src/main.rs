@@ -24,18 +24,21 @@ mod reach;
 mod terminals;
 
 use std::{
+    env::{current_exe, var_os},
     ffi::OsString,
     io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::{Path, PathBuf},
     process::ExitCode,
+    sync::OnceLock,
     time::Duration,
 };
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    MODELS_PORT, NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, own_port,
+    MODELS_PORT, NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, WORKSPACE, own_port,
     streams::{self, End, Opener, Stream},
-    v1::{Connect, Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
+    v1::{Connect, Done, Folders, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
 use tokio::{
     io::{
@@ -48,14 +51,36 @@ use tokio::{
 };
 
 /// Where relative paths start.
-const WORKSPACE: &str = "/workspace";
+fn workspace() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| var_os(WORKSPACE.0).map_or_else(|| WORKSPACE.1.into(), PathBuf::from))
+}
+
+/// Where the worker has put this program and others.
+fn programs() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let own = current_exe().ok();
+        let folder = own.as_deref().and_then(Path::parent);
+        folder.unwrap_or(Path::new("/.swarm")).into()
+    })
+}
+
+fn folders() -> Folders {
+    let text = |folder: &Path| folder.to_string_lossy().into_owned();
+    Folders {
+        workspace: text(workspace()),
+        home: var_os("HOME").map_or_else(String::new, |home| text(Path::new(&home))),
+        programs: text(programs()),
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let mut arguments = std::env::args_os();
     let name = arguments.next().unwrap_or_default();
     #[cfg(target_os = "linux")]
-    if std::path::Path::new(&name).ends_with(logins::GH) {
+    if Path::new(&name).ends_with(logins::GH) {
         let Err(error) = logins::gh(arguments.collect()).await;
         eprintln!("gh: {error}");
         return ExitCode::FAILURE;
@@ -243,6 +268,7 @@ async fn handle(mut stream: Stream, with_proxy: bool) {
         }
         Some(Body::End(end)) => commands::end(&end.groups).await,
         Some(Body::Remove(remove)) => files::remove(&remove).await,
+        Some(Body::AskFolders(_)) => Ok(helper_reply::Body::Folders(folders())),
         Some(Body::Resolve(resolve)) => files::resolve(&resolve.path).await,
         #[cfg(target_os = "linux")]
         Some(Body::StartTerminal(start)) => terminals::start(start),

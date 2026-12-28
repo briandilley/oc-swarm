@@ -15,7 +15,7 @@ use std::{
             process::{CommandExt, ExitStatusExt},
         },
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
     sync::Arc,
     time::Duration,
@@ -43,7 +43,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{DONE, Replies, Stop, WORKSPACE, files::explain};
+use crate::{DONE, Replies, Stop, files::explain, workspace};
 
 /// How long a canceled command has to clean up.
 pub const GRACE: Duration = Duration::from_secs(2);
@@ -162,7 +162,7 @@ pub async fn run(
 
 pub fn start_in(folder: &str) -> Result<PathBuf, Stop> {
     // Without a slash at the end, because people see this.
-    let folder: PathBuf = Path::new(WORKSPACE).join(folder).components().collect();
+    let folder: PathBuf = workspace().join(folder).components().collect();
     let found =
         fs::metadata(&folder).map_err(|error| explain(&error, &folder.to_string_lossy()))?;
     if !found.is_dir() {

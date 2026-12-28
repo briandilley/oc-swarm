@@ -27,7 +27,7 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use crate::{DONE, Replies, Stop, WORKSPACE};
+use crate::{DONE, Replies, Stop, workspace};
 
 /// As many as Linux follows.
 const MOST_LINKS: usize = 40;
@@ -329,7 +329,7 @@ fn unprotect(folder: PathBuf) {
 }
 
 fn absolute(path: &str) -> PathBuf {
-    Path::new(WORKSPACE).join(path)
+    workspace().join(path)
 }
 
 pub fn not_a_file(path: &str, folder: bool) -> Stop {

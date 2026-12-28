@@ -1,6 +1,6 @@
 # Clones the repository $1 into the workspace, from the branch $2 if there is one. Runs in
-# the sandbox. If the session shares that with others, it makes the folder $3 for it. If not,
-# nothing else has happened there yet.
+# the sandbox, and starts in the workspace. If the session shares that with others, it makes
+# the folder $3 for it. If not, nothing else has happened there yet.
 
 # An earlier try may still be ending, if the connection to it was lost. In a shared sandbox,
 # others may clone at the same time, so this looks for the session at the start of the value.
@@ -18,7 +18,6 @@ while left=$(earlier) && [ -n "$left" ]; do
 done
 
 command -v git >/dev/null || exit 90
-cd /workspace || exit
 empty() { rm -rf -- ..?* .[!.]* *; }
 started=
 if [ -n "$3" ]; then
@@ -38,8 +37,10 @@ fi
 # No file may be larger than 2 GB, in blocks of 512 bytes.
 ulimit -f 4194304 2>/dev/null
 # Nothing here may run programs, ask for passwords or get anything from elsewhere. Only our own
-# helper may answer, and the server decides whether there is a login for this.
-git -c credential.helper= -c "credential.https://github.com.helper=/.swarm/helper git-login" \
+# helper may answer, and the server decides whether there is a login for this. It is next to the
+# settings that it gives to git.
+helper="${GIT_CONFIG_SYSTEM%/*}/helper"
+git -c credential.helper= -c "credential.https://github.com.helper=$helper git-login" \
   -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false \
   -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false \
   -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -c advice.detachedHead=false \

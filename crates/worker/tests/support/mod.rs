@@ -15,14 +15,15 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use swarm_protocol::{
-    SANDBOX_CONNECTIONS, SANDBOX_REQUESTS,
+    SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, WORKSPACE,
     streams::{self, End, Opener, Stream},
     v1::{HelperReply, HelperRequest, NetworkKind, Run, helper_reply::Body, helper_request},
 };
 use swarm_worker::{
     agents::Program,
-    backend::{Backend, Spec},
+    backend::{About, Activity, Backend, Failure, Folders, Found, HOME, Io, Readiness, Spec},
     claude::{Claude, Source},
     docker::Docker,
     outside::Outside,
@@ -428,4 +429,103 @@ pub async fn reply_within(stream: &mut Stream, limit: Duration) -> Option<Body> 
     let reply = timeout(limit, streams::read(stream));
     let reply: HelperReply = reply.await.unwrap().ok()?;
     reply.body
+}
+
+/// A container that has its folders elsewhere, like something that shares the host's.
+pub struct Elsewhere(Docker);
+
+impl Elsewhere {
+    pub fn new(docker: &TestDocker) -> Self {
+        Self(Docker::new(&docker.host, helpers()))
+    }
+
+    pub fn all(id: &str) -> Folders {
+        let folder = |name: &str| format!("/srv/{id}/{name}");
+        Folders {
+            workspace: folder("workspace"),
+            home: folder("home"),
+            programs: folder("programs"),
+        }
+    }
+}
+
+#[async_trait]
+impl Backend for Elsewhere {
+    fn about(&self) -> About {
+        self.0.about()
+    }
+
+    async fn readiness(&self) -> Readiness {
+        self.0.readiness().await
+    }
+
+    async fn list(&self) -> Result<Vec<Found>, Failure> {
+        self.0.list().await
+    }
+
+    async fn create(&self, sandbox: &Spec) -> Result<(), Failure> {
+        self.0.create(sandbox).await?;
+        let Folders {
+            workspace,
+            home,
+            programs,
+        } = Self::all(&sandbox.id);
+        // Without the usual ones, so that nothing can use them by mistake.
+        let script = format!(
+            "mkdir -p {workspace} {home} && chown 1000:1000 {workspace} {home} &&
+            mv /.swarm {programs} && ln -sf {programs}/helper {programs}/bin/gh &&
+            rm -r /workspace /home/agent"
+        );
+        let container = format!("swarm-{}", sandbox.id);
+        let moved = Command::new("docker")
+            .args(["exec", "--user=0", "--privileged", "--workdir=/"])
+            .args([&container, "sh", "-c", &script])
+            .output()
+            .await?;
+        assert!(moved.status.success(), "{moved:?}");
+        Ok(())
+    }
+
+    async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure> {
+        self.0.start(id, network).await
+    }
+
+    async fn stop(&self, id: &str) -> Result<(), Failure> {
+        self.0.stop(id).await
+    }
+
+    async fn delete(&self, id: &str) -> Result<(), Failure> {
+        self.0.delete(id).await
+    }
+
+    async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure> {
+        let Folders {
+            workspace,
+            home,
+            programs,
+        } = self.folders(id);
+        let mut helper = Command::new("docker")
+            .args(["exec", "--interactive", "--workdir=/"])
+            .arg(format!("--env={}={workspace}", WORKSPACE.0))
+            .arg(format!("--env={}={home}", HOME.0))
+            .args([&format!("swarm-{id}"), &format!("{programs}/helper")])
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let (stdin, stdout) = (helper.stdin.take().unwrap(), helper.stdout.take().unwrap());
+        Ok(Box::new(tokio::io::join(stdout, stdin)))
+    }
+
+    fn folders(&self, id: &str) -> Folders {
+        Self::all(id)
+    }
+
+    async fn activity(&self) -> Result<HashMap<String, Option<Activity>>, Failure> {
+        self.0.activity().await
+    }
+
+    async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
+        self.0.disk_use().await
+    }
 }

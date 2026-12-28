@@ -24,11 +24,11 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+use crate::programs;
+
 pub const GIT: &str = "git-login";
 pub const GH: &str = "gh";
 
-/// Our programs with the names of others.
-const PROGRAMS: &str = "/.swarm/bin";
 /// Only visible in this sandbox, and not a file.
 const SOCKET: &str = "\0swarm-logins";
 const GITHUB: &str = "github.com";
@@ -66,16 +66,17 @@ pub fn environment() -> Vec<(OsString, OsString)> {
         ),
         (
             format!("GIT_CONFIG_VALUE_{count}").into(),
-            format!("/.swarm/helper {GIT}").into(),
+            format!("{}/helper {GIT}", programs().display()).into(),
         ),
-        ("GIT_CONFIG_SYSTEM".into(), "/.swarm/gitconfig".into()),
+        (
+            "GIT_CONFIG_SYSTEM".into(),
+            programs().join("gitconfig").into(),
+        ),
     ];
     // Also if there is no other `gh`, because ours says how to get it.
     let path = var_os("PATH").unwrap_or_default();
     if !path.is_empty() {
-        let folders = [PathBuf::from(PROGRAMS)]
-            .into_iter()
-            .chain(split_paths(&path));
+        let folders = [instead()].into_iter().chain(split_paths(&path));
         if let Ok(path) = join_paths(folders) {
             all.push(("PATH".into(), path));
         }
@@ -83,10 +84,15 @@ pub fn environment() -> Vec<(OsString, OsString)> {
     all
 }
 
+/// Our programs with the names of others.
+fn instead() -> PathBuf {
+    programs().join("bin")
+}
+
 /// The `gh` that isn't ours.
 fn find_gh(path: &OsStr) -> Option<PathBuf> {
     split_paths(path)
-        .filter(|folder| folder != Path::new(PROGRAMS))
+        .filter(|folder| *folder != instead())
         .map(|folder| folder.join(GH))
         .find(|file| file.is_file())
 }

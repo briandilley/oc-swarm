@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use anyhow::Context;
 use swarm_protocol::{
     GIT_AUTHOR, HOST_MODEL_REQUESTS, LOGINS, MODELS, SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS,
     SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
@@ -132,13 +133,17 @@ impl Links {
         let authors = || self.authors.lock().unwrap_or_else(PoisonError::into_inner);
         // First, so that a slow sandbox isn't asked again meanwhile.
         authors().insert(id.into(), author.clone());
-        let done = match &author {
-            Some(author) => {
-                let settings = git_settings(author);
-                agents::write(self, id, GIT_AUTHOR, settings.as_bytes()).await
+        let write = async {
+            let sandbox = self.running(id).context(NOT_RUNNING)?;
+            let path = format!("{}/{GIT_AUTHOR}", sandbox.backend.folders(id).home);
+            match &author {
+                Some(author) => {
+                    agents::write(self, id, &path, git_settings(author).as_bytes()).await
+                }
+                None => agents::remove(self, id, &path).await,
             }
-            None => agents::remove(self, id, GIT_AUTHOR).await,
         };
+        let done: anyhow::Result<()> = write.await;
         // The disk may be full, for example.
         let done = done.map_err(Failure::from);
         if done.is_err() {

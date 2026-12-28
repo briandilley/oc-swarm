@@ -1,7 +1,7 @@
-# Counts what only exists in each of these folders. Prints the number of the folder, changed
-# files, commits that no remote has and stashes, once for each Git repository in there and once
-# for the files outside of them. Leaves out the files of prompts, which people have themselves.
-# Ends each folder with "done".
+# Counts what only exists in each of these folders of the workspace, where it starts. Prints the
+# number of the folder, changed files, commits that no remote has and stashes, once for each Git
+# repository in there and once for the files outside of them. Leaves out the files of prompts,
+# which people have themselves. Ends each folder with "done".
 
 command -v git >/dev/null || exit 90
 count='
@@ -12,8 +12,9 @@ count='
 }" | wc -l) ${commits:-0} $(git stash list | wc -l)"
 '
 number=0
+top=$PWD
 for folder; do
-  if cd "$folder" 2>/dev/null; then
+  if cd "$top/$folder" 2>/dev/null; then
     find . -type d -exec test -e {}/.git \; -prune -exec sh -c "$count" count $number {} \;
     others=$(find . -type d \( -exec test -e {}/.git \; -o -path './.swarm-files/msg_*' \
       -o -path './.swarm-files-[0-9]*/msg_*' \) -prune -o ! -type d \
