@@ -6,11 +6,12 @@
 // It doesn't make a folder secure: a command can change a link right after that.
 
 import type { Plugin } from "@opencode/plugin/effect/plugin"
-import { Effect } from "effect"
+import { Effect, Schedule } from "effect"
 import { posix } from "node:path"
 
 import { foldersOf, resolvePath } from "./helper"
 import { isIn, sandboxOf } from "./ids"
+import { LONGEST_ABSENCE, LOOK_EVERY } from "./present"
 
 /** What OpenCode calls leaving the folder. */
 export const LEAVE_FOLDER = "external_directory"
@@ -57,12 +58,14 @@ export const borders: Plugin = {
       const { directory, workspaceID } = context.location
       const sandbox = sandboxOf(workspaceID)
       if (!sandbox) return
-      /** Works where nothing else is, which is only certain for the workspace itself. */
-      const isAlone = Effect.promise(() =>
-        foldersOf(sandbox).then(
-          ({ workspace }) => directory === workspace,
-          () => false,
-        ),
+      /**
+       * Works where nothing else is, which is only certain for the workspace itself. The sandbox may
+       * have crashed since the agent's last request, and then this waits until it is back.
+       */
+      const isAlone = Effect.tryPromise(() => foldersOf(sandbox)).pipe(
+        Effect.retry(Schedule.spaced(LOOK_EVERY)),
+        Effect.timeout(LONGEST_ABSENCE),
+        Effect.match({ onSuccess: ({ workspace }) => directory === workspace, onFailure: () => false }),
       )
       /** Calls of commands. Their owner sees and allows each as a whole. */
       const commands = new Set<string>()

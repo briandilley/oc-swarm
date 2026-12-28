@@ -7,7 +7,7 @@ import { build } from "esbuild"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import net, { type AddressInfo, type Socket } from "node:net"
-import { after, before, test } from "node:test"
+import { after, before, mock, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import protobuf from "protobufjs"
 
@@ -126,12 +126,31 @@ for (const directory of [
     assert.deepEqual(session.asked, ["/home/agent/.ssh/*"])
   })
 
-test("nobody is alone while the sandbox can't say where its workspace is", async () => {
-  const session = await sessionIn("/workspace")
-  running = false
-  assert.equal(await session.leave(), "ask")
-  assert.equal(await session.read(LINK), "deny")
-  running = true
-  assert.equal(await session.leave(), "allow")
-  assert.equal(await session.read(LINK), "allow")
-})
+/** Connections take real time, but hardly any. */
+async function pass(seconds: number) {
+  for (let passed = 0; passed < seconds; passed += 0.5) {
+    for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate)
+    mock.timers.tick(500)
+  }
+  for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate)
+}
+
+for (const back of [true, false])
+  test(`a sandbox that crashed ${back ? "comes back before anything is decided" : "leaves the decision to its owner in the end"}`, async () => {
+    mock.timers.enable({ apis: ["Date", "setTimeout"] })
+    try {
+      const session = await sessionIn("/workspace")
+      running = false
+      const decided: string[] = []
+      const all = [session.leave(), session.read(LINK)].map((one) => one.then((effect) => decided.push(effect)))
+      await pass(100)
+      assert.deepEqual(decided, [])
+      running = back
+      await pass(back ? 1 : 25)
+      assert.deepEqual(decided.sort(), back ? ["allow", "allow"] : ["ask", "deny"].sort())
+      await Promise.all(all)
+    } finally {
+      running = true
+      mock.timers.reset()
+    }
+  })

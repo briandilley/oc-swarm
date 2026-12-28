@@ -8,11 +8,11 @@ import { Effect } from "effect"
 import { resolvePath } from "./helper"
 import { sandboxOf } from "./ids"
 
-const LOOK_EVERY = 500
+export const LOOK_EVERY = 500
 /** Someone who doesn't answer for this long counts as gone too. */
 const LONGEST_LOOK = 20_000
 /** The worker starts a sandbox again that crashed, which takes seconds. */
-const LONGEST_ABSENCE = 120_000
+export const LONGEST_ABSENCE = 120_000
 const NOT_BACK = "Its sandbox can't start again: it wasn't back after two minutes. Send a prompt to try again."
 
 /**

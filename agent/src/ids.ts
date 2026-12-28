@@ -18,7 +18,10 @@ export type Place = {
 /** Whether a path is in this folder, or the folder itself. Doesn't look at links. */
 export const isIn = (folder: string, path: string) => path === folder || path.startsWith(`${folder}/`)
 
-/** The folder in a `Place`, from where a session works. The workspace itself never has such a name. */
+/**
+ * The folder in a `Place`, from where a session works. The workspace itself never has such a name. A
+ * folder below that of a session would count as none, but no session works in one.
+ */
 export const folderOf = (directory: string) => /\/([0-9a-f-]{36})$/.exec(directory)?.[1] ?? null
 
 export const sessionID = (id: string) => Session.ID.make(SESSION + id)
