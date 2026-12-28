@@ -163,7 +163,7 @@ An administrator chooses the network of each machine, and nothing runs there bef
 ```mermaid
 flowchart LR
   subgraph proxied["Through the proxy"]
-    p1["Alex's sandbox"] -->|asks its helper| w1["worker: checks the site"]
+    p1["Alex's sandbox"] -->|"asks its helper, by proxy<br/>or like any program"| w1["worker: checks the site"]
   end
   subgraph containers["Normal network, containers"]
     c1["Alex's sandbox"] --> d["Docker's network,<br/>which keeps them apart"]
@@ -176,7 +176,12 @@ flowchart LR
   w2 --> all
 ```
 
-- Agent daemons always use the proxy, whatever their owner's machine has.
+- Programs don't have to know the proxy. Each sandbox has a network device whose other end is our
+  helper, which asks the worker by name. The worker decides the same way for both. In a virtual
+  machine, the first process makes the device. For a container, another one of ours does, which
+  lives for about half a second. See
+  [ADR 0052](adr/0052-programs-connect-without-knowing-the-proxy.md).
+- Agent daemons always use the proxy, whatever their owner's machine has, and get no device.
 - Every start sets the network anew. The worker compares what each sandbox has with what its
   machine should have. If it has to lose the normal network, the worker stops it at once and
   starts it again. If it could get it, that waits for its next start.
@@ -768,6 +773,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Each sandbox request has its own stream](adr/0013-separate-streams-for-sandbox-requests.md)
 - [Sandboxes have no network and use a proxy](adr/0014-sandboxes-have-no-network.md)
 - [Machines can have a normal network](adr/0026-machines-can-have-a-normal-network.md)
+- [Programs connect without knowing the proxy](adr/0052-programs-connect-without-knowing-the-proxy.md)
 - [The server stores data in PostgreSQL](adr/0008-postgresql-for-the-server.md)
 - [Administrators manage the swarm in web settings](adr/0010-manage-the-swarm-in-web-settings.md)
 - [The web pages use Mantine](adr/0012-mantine-for-the-web-pages.md)

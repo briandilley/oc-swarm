@@ -132,6 +132,8 @@ export type Backend = {
   /** What the host can't prevent, although it can be used. */
   warning: string
   images: string[]
+  /** Whether it makes containers. All others are virtual machines. */
+  containers: boolean
   leastMemoryMb: number
   /** Which its sandboxes can have right now. */
   networks: NetworkKind[]

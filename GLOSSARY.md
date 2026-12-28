@@ -111,7 +111,7 @@ _Avoid_: Tunnel, share
 **Normal network**: What an **Administrator** can choose for a **Machine** so that its **Sandboxes** connect like any program on the **Host**, also to the home network and the **Host**. They are still kept apart from each other.
 _Avoid_: Open network, bridge
 
-**Proxy**: What an **Administrator** can choose instead of the **Normal network**. **Sandboxes** then only reach approved sites or the public internet, never the **Host** or private networks.
+**Proxy**: What an **Administrator** can choose instead of the **Normal network**. **Sandboxes** then only reach approved sites or the public internet, never the **Host** or private networks. Programs don't have to know about it.
 
 **Effective network policy**: The outbound destinations a **Sandbox** on a **Machine** with the **Proxy** may reach after applying both the **Machine** and **Environment** restrictions and mandatory platform isolation.
 

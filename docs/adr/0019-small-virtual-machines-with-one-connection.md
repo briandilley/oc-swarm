@@ -6,8 +6,9 @@ machine puts the processor's own separation in between.
 
 Each one has only a disk, a connection to the host worker and a way to give memory back.
 It has no network card, screen or shared folder. With the normal network
-([ADR 0026](0026-machines-can-have-a-normal-network.md)), programs inside connect through that
-one connection too. Our helper is its first process, and
+([ADR 0026](0026-machines-can-have-a-normal-network.md)), and since
+[ADR 0052](0052-programs-connect-without-knowing-the-proxy.md) also with the proxy, programs inside connect
+through that one connection too. Our helper is its first process, and
 nothing else runs until the worker asks for it. It needs the processor's help through
 KVM. Without that QEMU would be many times slower, so the worker says what is missing
 instead.

@@ -19,6 +19,7 @@ import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
 import {
+  type Backend,
   client,
   type Group as PeopleGroup,
   type Host,
@@ -710,6 +711,12 @@ export function MachineSettingsPage() {
 const backendLabel = ({ backend, host }: MachineSettings) =>
   host.backends.find(({ name }) => name === backend)?.label ?? backend
 
+/** How well it protects the host. */
+const aboutBackend = ({ label, containers }: Backend) =>
+  containers
+    ? `${label} makes containers, which share the host's Linux. Virtual machines protect the host better from project code.`
+    : `${label} makes virtual machines. Each has a Linux of its own, which protects the host better than containers do.`
+
 function SandboxForm({ path, machine }: { path: string; machine: MachineSettings }) {
   const offered = machine.host.backends.filter(({ systems }) => systems.includes(machine.system))
   const first = offered.find(({ problem }) => !problem) ?? offered[0]
@@ -757,10 +764,11 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           value={backend}
           onChange={(value) => setBackend(value ?? "off")}
           description={
-            offered.length === 0 &&
-            (machine.host.backends.length === 0
+            machine.host.backends.length === 0
               ? "Connect this host first, to find out what it can use."
-              : "This host can't make sandboxes for this machine's system yet.")
+              : offered.length === 0
+                ? "This host can't make sandboxes for this machine's system yet."
+                : chosen && aboutBackend(chosen)
           }
           allowDeselect={false}
         />
@@ -882,7 +890,7 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
             <Radio
               value="proxy"
               label={NETWORKS.proxy}
-              description="Only to sites you approve or the public internet, never to your home network or the host. Some tools need extra settings."
+              description="Only to sites you approve or the public internet, never to your home network or the host. Most tools work without extra settings."
             />
           </Stack>
         </Radio.Group>
@@ -917,7 +925,7 @@ function NetworkForm({ path, machine }: { path: string; machine: MachineSettings
             {access === "approved" && (
               <Textarea
                 label="Approved destinations"
-                description="One per line, such as example.com, *.example.com or example.com:8443. Without a port, 80 and 443 are allowed."
+                description="One per line, such as example.com, *.example.com or example.com:8443. Without a port, 80 and 443 are allowed. Git over SSH needs port 22, such as github.com:22."
                 value={list}
                 onChange={(event) => setList(event.currentTarget.value)}
                 autosize

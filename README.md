@@ -449,13 +449,26 @@ Nothing can run on a new machine until you choose this on its settings page:
   router and network drives, and services on the host. Choose this only for people and projects
   you trust.
 - **Through the proxy:** only to sites you approve or the public internet, never to your home
-  network or the host. The list starts with common Git hosts and package registries. Some
-  tools need extra settings to use a proxy, and some can't.
+  network or the host. The list starts with common Git hosts and package registries. Most
+  tools connect without extra settings.
 
 Sandboxes are kept apart from each other either way, and so are the containers that hold
 people's logins. You can switch at any time, and files stay. Switching to the proxy restarts
 running sandboxes at once. Switching to the normal network waits until each is stopped and
 started.
+
+Some things to know about the proxy:
+
+- A site on the list without a port means 80 and 443. Others need theirs, such as
+  `db.example.com:5432`.
+- Git over SSH needs port 22. New machines allow it for the Git hosts on their list. On a machine
+  from before, add `github.com:22` to the approved destinations.
+- `ping` and everything that uses UDP don't work. Addresses in numbers only work if they are on the
+  list themselves, or with the public internet.
+- If programs can only connect with the proxy's settings, the page for the machine's sandboxes says
+  why. On a Linux host, `modprobe tun` usually helps.
+- Containers share the host's Linux, and virtual machines have their own. Those protect the host
+  better from project code.
 
 Some things to know about the normal network:
 

@@ -221,7 +221,7 @@ test("Alex invites Riley and gives a group access", async () => {
 
 test("Alex learns what a host needs for virtual machines", async () => {
   // Stands in for QEMU on the host, which only works on Linux.
-  const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", warning: "", images: [] as string[], leastMemoryMb: 128 }
+  const qemu = { name: "qemu", label: "QEMU", systems: ["linux"], problem: "Run this there: prepare-image", warning: "", deviceProblem: "", images: [] as string[], containers: false, leastMemoryMb: 128 }
   const isMachine = (url: URL) => /^\/api\/hosts\/.*machines\//.test(url.pathname)
   await alex.route(isMachine, async (route) => {
     const response = await route.fetch()
@@ -246,6 +246,7 @@ test("Alex learns what a host needs for virtual machines", async () => {
   await choose()
   await expect(save).toBeEnabled()
   await expect(dialog(alex).getByText("At least 0.125 GB")).toBeVisible()
+  await expect(dialog(alex).getByText("QEMU makes virtual machines")).toBeVisible()
   await dialog(alex).getByRole("combobox", { name: "Image" }).click()
   await alex.getByRole("option", { name: "tools" }).click()
   await alex.waitForTimeout(400)
@@ -258,6 +259,14 @@ test("Alex learns what a host needs for virtual machines", async () => {
   await expect(save).toBeEnabled()
   await alex.waitForTimeout(400)
   await alex.screenshot({ path: "test-results/virtual-machines-warning.png" })
+
+  // Something is wrong with sandboxes that run there, which can go on with the proxy.
+  Object.assign(qemu, { warning: "", deviceProblem: "Programs only have the proxy. Restart those sandboxes." })
+  await choose()
+  await expect(dialog(alex).getByText(qemu.deviceProblem)).toBeVisible()
+  await expect(save).toBeEnabled()
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/no-network-device.png" })
   await alex.unroute(isMachine)
   await alex.reload()
 })

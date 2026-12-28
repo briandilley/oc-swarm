@@ -4,6 +4,10 @@
 machine. Everything here is about machines whose sandboxes connect through the proxy, and
 about agent daemons.
 
+[ADR 0052](0052-programs-connect-without-knowing-the-proxy.md) gives these sandboxes a network device that only
+leads to our helper, so programs don't have to know the proxy any more. The worker's rules below count
+for both ways. Agent daemons still have only the proxy.
+
 A sandbox has no network interface. The helper inside offers an HTTP proxy on
 `127.0.0.1:3128` and passes its connections to the host worker, which decides what
 they may reach. Environment variables point programs to the proxy.
@@ -19,8 +23,8 @@ the exact address it checked, so a name can't change in between.
 
 ## Consequences
 
-- Programs must support an HTTP proxy. Git over HTTPS and most package managers do.
-  Git over SSH, Java build tools and Node's built-in `fetch` need extra settings.
+- Programs had to support an HTTP proxy. Git over SSH, Java build tools and Node's built-in `fetch`
+  needed extra settings, until ADR 0052.
 - The worker sees which hosts a sandbox connects to, but not what it sends over HTTPS.
 - An approved site can still pass data on. For example, code can be uploaded to any
   repository on an approved Git host.
@@ -38,3 +42,5 @@ the exact address it checked, so a name can't change in between.
     says what is missing.
 - When the list for new machines changes, machines that still have exactly the last one get the
   new one with the update. An administrator chose every other list, so nothing changes those.
+  Port 22 for the Git hosts is an exception. Only new machines got it, because nothing could use it
+  before, and an update shouldn't open another way out by itself.

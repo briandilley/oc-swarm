@@ -6,7 +6,9 @@ machine how its sandboxes connect:
 
 - **Normal network:** like any program on the host. Project code can then also reach other
   devices at home and services on the host.
-- **Through the proxy:** as before. Never to the home network or the host.
+- **Through the proxy:** as before. Never to the home network or the host. Since
+  [ADR 0052](0052-programs-connect-without-knowing-the-proxy.md), most tools work there without extra
+  settings too.
 
 There is no default. Nothing can run on a new machine until someone has chosen, because
 either choice surprises whoever expected the other one. Machines from before keep the

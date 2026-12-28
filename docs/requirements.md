@@ -83,7 +83,8 @@ using OpenCode on personal computers and a shared pool of machines. See the
   - **Normal network:** like any program on the host, so that most tools work without extra
     settings. Project code can then also reach devices at home and services on the host.
     Warn about that before it is chosen.
-  - **Through the proxy:** never to the host or private networks.
+  - **Through the proxy:** never to the host or private networks. Programs that don't know the
+    proxy can connect too, by the same rules. If that isn't possible on a host, say so on its page.
 - **Machine policy:** With the proxy, choose **Public internet** or **Approved destinations**,
   which restricts every sandbox on that machine to the administrator's list. Until
   environments have their own policy, it starts with **Approved destinations**.
