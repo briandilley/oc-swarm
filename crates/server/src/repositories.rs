@@ -356,7 +356,7 @@ fn explain(code: i32, said: &str, address: &str, refused: &str) -> String {
          it is prepared on the host. The README explains how. Then start over."
             .into()
     } else if code == NOT_EMPTY {
-        "There are already files in /workspace, so nothing can be cloned there. They come from \
+        "There are already files in the workspace, so nothing can be cloned there. They come from \
          this machine's image, or you added them. Start over, or ask an administrator to choose \
          another image."
             .into()

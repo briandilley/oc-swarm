@@ -70,6 +70,8 @@ export type Sandbox = {
   /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
    * never sleeps. */
   sleeps: (SleepTimes & { awakeUntil: string | null }) | null
+  /** Where commands start, and sessions work or have their folders. */
+  workspace: string
   /** Connections that weren't allowed, the latest first. */
   refused: { destination: string; reason: string; count: number; lastAt: string }[]
 }

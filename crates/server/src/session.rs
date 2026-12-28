@@ -1,5 +1,6 @@
 //! What a session looks like to its owner, from what the database and its host say.
 
+use swarm_protocol::WORKSPACE;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -144,6 +145,7 @@ pub struct Row {
     pub asleep: bool,
     ended_programs: Option<Vec<String>>,
     sandbox_problem: Option<String>,
+    workspace: Option<String>,
     plan_id: Option<Uuid>,
     #[sqlx(flatten)]
     plan: Usable,
@@ -171,7 +173,7 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         coalesce(plan_problem, '') AS plan_problem,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem,
-        asleep_since IS NOT NULL AS asleep, ended_programs
+        asleep_since IS NOT NULL AS asleep, ended_programs, workspace
     FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id
         LEFT JOIN sandboxes b ON b.id = sandbox_id
         LEFT JOIN next_models n ON n.session_id = s.id
@@ -429,9 +431,13 @@ impl Row {
             machine_name: row.machine_name,
             sandbox_id: row.sandbox_id,
             shares_sandbox: row.folder.is_some(),
-            folder: match row.folder {
-                Some(folder) => format!("/workspace/{folder}"),
-                None => "/workspace".into(),
+            folder: {
+                // Without its sandbox, nothing is there any more.
+                let workspace = row.workspace.unwrap_or_else(|| WORKSPACE.1.into());
+                match row.folder {
+                    Some(folder) => format!("{workspace}/{folder}"),
+                    None => workspace,
+                }
             },
             ai_connection_id,
             model,

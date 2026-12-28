@@ -58,8 +58,6 @@ export type Progress =
 
 type Started = { state: "waiting" | "started" } | { state: "refused"; problem: string }
 
-/** Where sessions work, and commands start. */
-export const WORKSPACE = "/workspace"
 const LARGEST_UPLOAD = 1024 ** 3
 /** In bytes, as long as Linux allows. */
 const LONGEST_NAME = 255
@@ -76,9 +74,9 @@ export function readable(part: string) {
 }
 export const inFolder = (folder: string, name: string) => `${folder === "/" ? "" : folder}/${written(name)}`
 
-/** The page with the files. A session is where the way back leads. */
-export const filesPage = (sandbox: string, path = WORKSPACE, session?: string | null) =>
-  `/sandboxes/${sandbox}/files?${new URLSearchParams({ path, ...(session ? { session } : {}) })}`
+/** The page with the files, of the workspace without a path. A session is where the way back leads. */
+export const filesPage = (sandbox: string, path?: string, session?: string | null) =>
+  `/sandboxes/${sandbox}/files?${new URLSearchParams({ ...(path ? { path } : {}), ...(session ? { session } : {}) })}`
 export const filesApi = (sandbox: string, what: "" | "/view" | "/picture" | "/download", asked: Record<string, string>) =>
   `/sandboxes/${sandbox}/files${what}?${new URLSearchParams(asked)}`
 

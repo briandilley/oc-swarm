@@ -140,6 +140,9 @@ flowchart TB
   everything it asks. The daemon finds a session's commands by the session's ID, so it never
   ends those of another.
 - Folders don't protect anything. Everything in a sandbox runs as the same user.
+- The workspace is `/workspace` in containers and virtual machines. The host's worker says where it
+  is, and the sandbox helper tells the daemon that and where the home folder is. Work that runs
+  directly on a host can't have its folders at such places, because everybody there shares them.
 - To OpenCode, a sandbox is a workspace and each folder in it a project. Its file tools ask
   before they leave the folder. The daemon first asks the sandbox helper where a path really
   leads, because OpenCode doesn't look at links.

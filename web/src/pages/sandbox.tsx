@@ -259,7 +259,7 @@ function Terminal({ sandbox, running }: { sandbox: Sandbox; running: boolean }) 
   const [text, setText] = useState("")
   const busy = commands.filter((command) => !command.end).length >= MOST_AT_ONCE
   return (
-    <Section title="Run a command" about="Commands start in /workspace. They stop if you leave this page.">
+    <Section title="Run a command" about={`Commands start in ${sandbox.workspace}. They stop if you leave this page.`}>
       <form
         onSubmit={(event) => {
           event.preventDefault()

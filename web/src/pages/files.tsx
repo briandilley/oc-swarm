@@ -38,7 +38,6 @@ import {
   useDownload,
   useUploads,
   type View,
-  WORKSPACE,
 } from "../files"
 import { Loaded, NotDownloaded, Page, size, When } from "../parts"
 import { DownloadFolder } from "./files-download"
@@ -63,8 +62,8 @@ function Files({ sandbox }: { sandbox: Sandbox }) {
   // To know their folders by more than a number.
   const sessions = useApi<Session[]>("/sessions", 30).data ?? []
   const uploads = useUploads(sandbox.id)
-  const wanted = asked.get("path") || WORKSPACE
-  const path = wanted.startsWith("/") ? wanted : `${WORKSPACE}/${wanted}`
+  const wanted = asked.get("path") || sandbox.workspace
+  const path = wanted.startsWith("/") ? wanted : `${sandbox.workspace}/${wanted}`
   const session = asked.get("session")
   const place = { sandbox, path, session, sessions }
   // Looking at something wakes it up. A page that nobody touches doesn't, because it asks for nothing.

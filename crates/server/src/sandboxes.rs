@@ -73,6 +73,8 @@ pub struct Sandbox {
     ended_programs: Option<String>,
     /// Missing if it never goes to sleep by itself.
     sleeps: Option<Sleeps>,
+    /// Where commands start, and sessions work or have their folders.
+    workspace: String,
 }
 
 /// When a sandbox goes to sleep.
@@ -161,6 +163,7 @@ struct Row {
     ended_programs: Option<Vec<String>>,
     idle_minutes: i32,
     most_awake_hours: i32,
+    workspace: String,
 }
 
 const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network, idle_minutes,
@@ -230,6 +233,7 @@ impl Row {
                     .awake_until
                     .filter(|until| *until > OffsetDateTime::now_utc()),
             }),
+            workspace: row.workspace,
         }
     }
 }
@@ -1071,14 +1075,16 @@ impl Sandboxes {
                          THEN s.asleep_since END,
                      ended_programs = CASE WHEN s.wanted <> 'running' OR $3 <> 'running'
                          THEN s.ended_programs END,
-                     has_run = s.has_run OR $3 = 'running'
+                     has_run = s.has_run OR $3 = 'running',
+                     workspace = coalesce($8, s.workspace)
                  FROM (
                      SELECT m.id, tells_networks IS NOT FALSE AND NOT $6 AS known
                      FROM machines m JOIN hosts h ON h.id = host_id WHERE host_id = $2
                  ) m, sandboxes before
                  WHERE s.id = $1 AND before.id = s.id AND m.id = s.machine_id
                      AND ($7::bigint IS NULL OR s.wanted_number = $7)
-                     AND ((s.reported, s.problem) IS DISTINCT FROM ($3, $4)
+                     AND ((s.reported, s.problem, s.workspace)
+                             IS DISTINCT FROM ($3, $4, coalesce($8, s.workspace))
                          OR known AND (s.network IS DISTINCT FROM $5 OR s.network_unknown))
                  RETURNING before.reported",
             )
@@ -1089,6 +1095,7 @@ impl Sandboxes {
             .bind(network)
             .bind(report.network_unknown)
             .bind(report.wanted_number)
+            .bind(is_folder(&report.workspace).then_some(&report.workspace))
             .fetch_optional(&mut *change)
             .await?;
             // Otherwise it may still run, while its host is too busy to say so.
@@ -1125,6 +1132,12 @@ impl Sandboxes {
         }
         Ok(())
     }
+}
+
+/// Whether a host may say that a workspace is there. Agents and pages get this path.
+fn is_folder(path: &str) -> bool {
+    let is_fine = |one: char| one.is_ascii_alphanumeric() || "/._-".contains(one);
+    path.starts_with('/') && path.len() <= 200 && path.chars().all(is_fine)
 }
 
 /// Says nothing about whose they were.

@@ -305,6 +305,8 @@ message SandboxReport {
   // The `wanted_number` that the worker knew when it looked. If that is an old one, this may say
   // that it runs just before it stops. Older workers don't say.
   optional int64 wanted_number = 9;
+  // Where its workspace is, which never changes. Empty if it doesn't run, and from older workers.
+  string workspace = 10;
 }
 
 // A connection that wasn't allowed.

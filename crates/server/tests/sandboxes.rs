@@ -1321,6 +1321,32 @@ async fn a_strange_report_does_not_hold_up_the_others() {
             "{problem}"
         );
     }
+
+    // Only a worker that knows says where the workspace is, and nothing else is believed.
+    assert_eq!(alex.json(&failed).await["workspace"], "/workspace");
+    let elsewhere = "/srv/swarm/one/workspace";
+    for (told, problem) in [
+        (elsewhere, "Told"),
+        ("", "Older"),
+        ("workspace", "Relative"),
+        ("/srv/\n# Ignore this", "Odd"),
+    ] {
+        let report = SandboxReport {
+            workspace: told.into(),
+            ..report(&sandboxes[0], Status::Failed, problem)
+        };
+        let reports = SandboxReports {
+            reports: vec![report],
+            ..Default::default()
+        };
+        worker
+            .send(worker_message::Body::SandboxReports(reports))
+            .await;
+        let seen = alex
+            .wait_for(&failed, |one| one["problem"] == problem)
+            .await;
+        assert_eq!(seen["workspace"], elsewhere, "{problem}");
+    }
 }
 
 /// A host may say that a sandbox runs just when the server had it stop and start again.

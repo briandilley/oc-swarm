@@ -833,6 +833,7 @@ impl Work {
     /// Leaves out blocked connections once there are too many to send at once.
     fn report(&self) -> SandboxReports {
         let mut left = LARGEST_MESSAGE / 2;
+        let running = self.running.borrow();
         let describe = |(id, state): (&String, &State)| {
             let refused = self.network.refused(id);
             let size: usize = refused.iter().map(Message::encoded_len).sum();
@@ -848,6 +849,10 @@ impl Work {
                 network_unknown: state.network.is_none(),
                 no_place: state.no_place,
                 wanted_number: self.wanted_numbers.get(id).copied(),
+                workspace: running
+                    .get(id)
+                    .map(|one| one.backend.folders(id).workspace)
+                    .unwrap_or_default(),
             }
         };
         SandboxReports {
