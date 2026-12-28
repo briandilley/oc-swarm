@@ -688,7 +688,9 @@ async fn counting_never_holds_up_a_deletion() {
 async fn a_restore_counts_nothing_twice() {
     let mut place = Place::new().await;
     let session = place.start("subagent: say: Helped\nsay: Before").await;
-    let before = turn(&place, &session, 0).await;
+    // What the subagent says can wake the agent for one more turn.
+    place.until_asked(&session, "</background-result>").await;
+    let before = personal::latest_in(&place, &session).await;
     place.all_is_counted().await;
     place.home.server.process.kill().await.unwrap();
     let backup = place.home.database.back_up().await;
@@ -696,7 +698,7 @@ async fn a_restore_counts_nothing_twice() {
     let (alex, host) = (&place.home.alex, &place.home.host);
     alex.wait_until_online(host, true).await;
     place.prompt(&session, "say: Since the backup").await;
-    turn(&place, &session, last_number(&before)).await;
+    turn(&place, &session, before).await;
     place.all_is_counted().await;
 
     place.home.server.process.kill().await.unwrap();
@@ -704,7 +706,7 @@ async fn a_restore_counts_nothing_twice() {
     place.home.start_server_again().await;
     place.home.open().await;
     place.prompt(&session, "say: After the restore").await;
-    let both = turns(&place, &session, last_number(&before), 2).await;
+    let both = turns(&place, &session, before, 2).await;
     let texts = of(&both, "text");
     assert_eq!(texts[0]["text"], "Since the backup");
     assert_eq!(texts[1]["text"], "After the restore");
