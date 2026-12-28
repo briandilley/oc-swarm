@@ -18,6 +18,7 @@ import {
   Setting,
   When,
 } from "../parts"
+import { SharesOf } from "./limits"
 import { UsageOfPerson } from "./usage"
 
 function PersonStatus({ person }: { person: Person }) {
@@ -176,6 +177,7 @@ function PersonDetails({ person }: { person: Person }) {
           ],
         ]}
       />
+      <SharesOf id={person.id} />
       <UsageOfPerson id={person.id} />
       <Section title="Settings">
         <Setting title="Sign-in link" about={aboutLink}>

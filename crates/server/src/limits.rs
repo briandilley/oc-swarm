@@ -193,7 +193,7 @@ impl Exceptions {
     }
 }
 
-/// What a person may have on a machine, and what they have. For themselves.
+/// What a person may have on a machine, and what they have. For themselves and administrators.
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnShare {

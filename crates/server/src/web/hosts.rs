@@ -16,9 +16,9 @@ use super::{
     request::{Administrator, Body, Ids},
 };
 use crate::{
-    access::{Access, Grant, Holder},
+    access::{Access, Grant, Holder, PersonOn},
     hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
-    limits::{Limits, NEGATIVE, Share, Shares, TakenView},
+    limits::{Limits, NEGATIVE, OwnShare, Share, Shares, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
 };
@@ -282,6 +282,16 @@ struct MachineSettings {
     machine: MachineView,
     host: Host,
     access: Vec<Grant>,
+    people: Vec<PersonView>,
+}
+
+/// Says nothing about sessions, which are private.
+#[derive(Serialize)]
+struct PersonView {
+    #[serde(flatten)]
+    person: PersonOn,
+    #[serde(flatten)]
+    share: OwnShare,
 }
 
 async fn show_machine(
@@ -295,8 +305,16 @@ async fn show_machine(
     if machine.host_id != host {
         return Err(Problem::NOT_FOUND);
     }
+    let capacity = sandboxes.capacity(std::slice::from_ref(&machine)).await?;
+    let people = access.people_on(id).await?;
+    let view = |person: PersonOn| PersonView {
+        share: capacity.own_share(&machine, person.id),
+        person,
+    };
+    let people = people.into_iter().map(view).collect();
     let mut machines = with_usage(vec![machine], &sandboxes).await?;
     Ok(Json(MachineSettings {
+        people,
         machine: machines.pop().ok_or(Problem::NOT_FOUND)?,
         host: hosts.get(host).await?.ok_or(Problem::NOT_FOUND)?,
         access: access.grants(id).await?,

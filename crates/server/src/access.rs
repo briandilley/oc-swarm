@@ -93,6 +93,14 @@ pub async fn usable_machine(
         .await
 }
 
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct PersonOn {
+    pub id: Uuid,
+    username: String,
+    /// They may have lost it, and still have sandboxes there.
+    access: bool,
+}
+
 impl Access {
     pub fn new(pool: PgPool, hosts: Hosts) -> Self {
         Self { pool, hosts }
@@ -112,6 +120,21 @@ impl Access {
     /// Finds a machine, if this person may use it.
     pub async fn machine(&self, user: Uuid, id: Uuid) -> sqlx::Result<Option<Machine>> {
         usable_machine(&self.pool, user, id).await
+    }
+
+    /// Everyone who can use a machine, has sandboxes there or isn't treated like the others.
+    pub async fn people_on(&self, machine: Uuid) -> sqlx::Result<Vec<PersonOn>> {
+        sqlx::query_as(
+            "SELECT id, username, id IN (SELECT user_id FROM runners WHERE machine_id = $1) AS access
+             FROM users WHERE id IN (
+                 SELECT user_id FROM runners WHERE machine_id = $1
+                 UNION SELECT user_id FROM machine_exceptions WHERE machine_id = $1
+                 UNION SELECT owner_id FROM sandboxes WHERE machine_id = $1 AND wanted <> 'deleted')
+             ORDER BY lower(username)",
+        )
+        .bind(machine)
+        .fetch_all(&self.pool)
+        .await
     }
 
     /// Who has the Runner role on a machine, people first.

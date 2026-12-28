@@ -879,6 +879,38 @@ async fn each_person_has_a_share_of_a_machine() {
     let change = json!({ "shares": most });
     refused(alex.patch(&home.settings, change).await, wrong).await;
 
+    // Administrators see who has how much, in both directions.
+    let on_machine = alex.json(&home.settings).await["people"].clone();
+    let shown = |of: &str| {
+        let all = on_machine.as_array().unwrap().iter();
+        all.clone().find(|one| one["id"] == id(of)).unwrap().clone()
+    };
+    let who = person(alex, "riley").await;
+    let riley_has = shown(&who);
+    assert_eq!(riley_has["username"], "riley");
+    assert_eq!(riley_has["access"], true);
+    assert_eq!(riley_has["exception"], true);
+    assert_eq!(shown(&me)["exception"], true);
+    let of_riley = alex.json(&format!("{who}/shares")).await;
+    for field in [
+        "sandboxes",
+        "running",
+        "exception",
+        "takenSandboxes",
+        "takenRunning",
+    ] {
+        assert_eq!(of_riley[0][field], riley_has[field], "{field}");
+        assert_eq!(
+            riley.json(&home.machine).await["share"][field],
+            riley_has[field]
+        );
+    }
+    assert_eq!(of_riley[0]["id"], id(&home.machine));
+    assert_eq!(
+        riley.get(&format!("{who}/shares")).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
     // Only administrators decide, and only about people that there are.
     let answer = riley.send(
         Method::PUT,

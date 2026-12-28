@@ -54,7 +54,7 @@ import {
   Setting,
   When,
 } from "../parts"
-import { Capacity } from "./limits"
+import { Capacity, People } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
   if (!host.online && host.revoked)
@@ -899,10 +899,13 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
 
       <Capacity
         limits={machine}
+        shares={machine}
         taken={machine.taken}
         path={path}
         about="How much sandboxes on this machine may take. Running ones count with everything they may use."
       />
+
+      <People people={machine.people} shares={machine} path={path} />
 
       <Section title="Who can use it" about="Being an administrator doesn't give access by itself. When someone loses access, their sandboxes here stop.">
         {machine.access.length === 0 ? (

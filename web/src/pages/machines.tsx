@@ -5,6 +5,7 @@ import { Link, useParams } from "react-router"
 import { type Machine, request, systemLabel, useApi, useChange } from "../api"
 import { describeNetwork } from "../network"
 import { Empty, Facts, List, Loaded, Online, Page } from "../parts"
+import { OwnShareText } from "./limits"
 import { LeftSandboxes, Sandboxes } from "./sandboxes"
 
 /** Whether a session could start there, in either kind of sandbox. */
@@ -43,7 +44,7 @@ export function Machines({ administrator }: { administrator: boolean }) {
               )}
             </Empty>
           ) : (
-            <List head={["Machine", "System", "Status", "Your sandbox"]} minWidth={480}>
+            <List head={["Machine", "System", "Status", "Your share", "Your sandbox"]} minWidth={640}>
               {all.map((machine) => (
                 <Table.Tr key={machine.id}>
                   <Table.Td>
@@ -54,6 +55,9 @@ export function Machines({ administrator }: { administrator: boolean }) {
                   <Table.Td>{systemLabel(machine.system)}</Table.Td>
                   <Table.Td>
                     <State state={machine.state} />
+                  </Table.Td>
+                  <Table.Td>
+                    <OwnShareText share={machine.share} />
                   </Table.Td>
                   <Table.Td>
                     {machine.personal.length > 0 ? "Set up" : machine.unavailable ? "Can't be set up now" : <SetUp machine={machine} />}
@@ -106,6 +110,7 @@ export function MachinePage() {
               ["Status", <State state={machine.state} />],
               ["System", systemLabel(machine.system)],
               ...(machine.network ? [["Network", describeNetwork(machine)] satisfies [string, ReactNode]] : []),
+              ["Your share", <OwnShareText share={machine.share} />],
               ...(machine.room === null
                 ? []
                 : [["Room", `${machine.room} more ${machine.room === 1 ? "sandbox" : "sandboxes"}`] satisfies [string, string]]),

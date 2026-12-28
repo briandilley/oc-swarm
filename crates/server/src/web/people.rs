@@ -15,15 +15,20 @@ use super::{
     request::{Administrator, Body, Ids},
 };
 use crate::{
+    access::Access,
+    hosts::Machine,
     identity::parse_username,
+    limits::OwnShare,
     name::Name,
     people::{Changed, Group, People, Person},
+    sandboxes::Sandboxes,
 };
 
 pub fn router() -> Router<App> {
     Router::new()
         .route("/people", get(list).post(add))
         .route("/people/{id}", get(show).patch(change).delete(remove))
+        .route("/people/{id}/shares", get(shares))
         .route("/people/{id}/link", post(create_link).delete(cancel_link))
         .route("/groups", get(groups).post(add_group))
         .route(
@@ -54,6 +59,34 @@ async fn show(
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<Person>, Problem> {
     Ok(Json(people.get(id).await?.ok_or(Problem::NOT_FOUND)?))
+}
+
+/// What a person may have on one of their machines, and has.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareOn {
+    id: Uuid,
+    host_id: Uuid,
+    name: String,
+    #[serde(flatten)]
+    share: OwnShare,
+}
+
+async fn shares(
+    State(access): State<Access>,
+    State(sandboxes): State<Sandboxes>,
+    Administrator(_): Administrator,
+    Ids(id): Ids<Uuid>,
+) -> Result<Json<Vec<ShareOn>>, Problem> {
+    let machines = access.machines(id).await?;
+    let capacity = sandboxes.capacity(&machines).await?;
+    let on = |machine: Machine| ShareOn {
+        share: capacity.own_share(&machine, id),
+        id: machine.id,
+        host_id: machine.host_id,
+        name: machine.name,
+    };
+    Ok(Json(machines.into_iter().map(on).collect()))
 }
 
 #[derive(Deserialize)]

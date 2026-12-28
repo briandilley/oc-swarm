@@ -83,8 +83,20 @@ export type Limits = {
   maxMemoryMb: number | null
   maxStorageMb: number | null
 }
+/** How a machine is shared. */
+export type MachineShares = {
+  /** Nothing means no limit. */
+  maxSandboxes: number | null
+  personSandboxes: number
+  personRunning: number
+  /** How many agents may work at once in one sandbox. Nothing means no limit. */
+  sandboxAgents: number | null
+}
+/** What someone has of a machine, for administrators. */
+export type PersonOn = OwnShare & { id: string; username: string; access: boolean }
 /** What sandboxes take now. Running ones count with everything they may use. */
 export type Taken = {
+  sandboxes: number
   running: number
   cpuMillis: number
   memoryMb: number
@@ -135,7 +147,8 @@ export type MachineSetup = {
   unknownNetworks: number
 } & SandboxSettings &
   NetworkSettings &
-  Limits
+  Limits &
+  MachineShares
 export type Host = {
   id: string
   name: string
@@ -165,7 +178,7 @@ export type Usage = {
 export type HostWithMachines = Host & { machines: MachineSetup[]; taken: Taken }
 /** Also what it keeps although nobody here owns it. The mark is another one for any others. */
 export type HostDetails = HostWithMachines & { unowned: { count: number; diskBytes: number; mark: string } }
-export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[] }
+export type MachineSettings = MachineSetup & { host: Host; access: { holder: string; name: string }[]; people: PersonOn[] }
 export type Person = {
   id: string
   username: string
