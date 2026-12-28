@@ -81,7 +81,9 @@ Previews have a certificate of their own, which the server makes like
 
 ## Consequences
 
-- `deploy/start` opens eight more ports, 28080 to 28087. A browser can have that many previews.
+- `deploy/start` opens eight more ports, 28080 to 28087. A browser can have that many previews. An
+  upgrade opens them too, and nobody has to set anything. If another program has one, starting and
+  upgrading say so before anything stops, because Docker itself only notices after that.
 - Workers from before protocol version 31 stay connected, but have no ports or previews. The server
   says so without asking them.
 - After a restore, there are no previews and no list of ports until an administrator opens the

@@ -1,9 +1,14 @@
 #!/bin/sh
 # Starts the server and its database, then waits until they are ready.
 # After updating the source, use ./upgrade instead. Settings are in the environment or in .env here.
+#   ./start --check
+# only says whether these settings work and nobody else has the ports for previews.
 set -eu
 cd "$(dirname "$0")"
 . ./common.sh
+
+check=
+[ "${1-}" != --check ] || check=yes
 
 make_secrets
 # Something ended ./restore or ./upgrade, and starting the database goes on with that.
@@ -11,7 +16,7 @@ if [ -d secrets/restoring ] || [ -f secrets/going-back ]; then start_database; f
 
 # Usage is added up for each day, and this says when one begins. Kept, so that it stays the same
 # if this computer travels.
-if [ -z "$(setting SWARM_TIME_ZONE)" ]; then
+if [ -z "$check" ] && [ -z "$(setting SWARM_TIME_ZONE)" ]; then
   zone=$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*/zoneinfo/||p' | grep -E '^[A-Za-z0-9_+/-]+$' || :)
   [ -z "$zone" ] || set_zone "$zone"
 fi
@@ -129,6 +134,34 @@ fi
 SWARM_PUBLISH=127.0.0.1
 [ "$open_to" = computer ] || SWARM_PUBLISH=0.0.0.0
 export SWARM_PUBLISH SWARM_URL="$url"
+
+# Docker only notices that a port is taken after it has stopped the server that runs now. So this
+# first has it open those that the server doesn't have yet, for a container that does nothing.
+check_ports() {
+  [ -n "${SWARM_PREVIEW_RANGE-}" ] || return 0
+  # Shows how far that is, which takes a while on the first start. Compose says what goes wrong.
+  docker image inspect "$database_image" >/dev/null 2>&1 || compose pull database || return 0
+  server=$(compose ps -q server 2>/dev/null) || server=
+  [ -z "$server" ] || server=$(docker port "$server" 2>/dev/null | sed 's/.*:/:/') || server=
+  all=$(echo "$SWARM_PREVIEW_PORTS" | tr , ' ')
+  set --
+  for one in $all; do
+    echo "$server" | grep -qx ":$one" || set -- "$@" -p "$SWARM_PUBLISH:$one:$one"
+  done
+  [ $# != 0 ] || return 0
+  # If something ends this, remove_leftovers finds it by these labels.
+  problem=$(docker run --rm --label "com.docker.compose.project=$project" \
+    --label com.docker.compose.oneoff=True --entrypoint true "$@" "$database_image" 2>&1) && return 0
+  echo "$problem" | grep -Eq 'already allocated|already in use|not available' || return 0
+  taken="One of the ports $first to $last"
+  for one in $all; do
+    if echo "$problem" | grep -Eq ":$one([^0-9]|\$)"; then taken="Port $one"; fi
+  done
+  fail "$taken is taken by another program. Previews of sandboxes need the ports $first to $last.
+End that program, or put the first of eight other ports in deploy/.env, such as SWARM_PREVIEW_PORT=29080."
+}
+check_ports
+[ -z "$check" ] || exit 0
 
 # Only asks this computer, and sends nothing that is secret.
 ask() {

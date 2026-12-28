@@ -78,7 +78,8 @@ impl Installation {
         let address = docker(&["port", &container.0, "5432/tcp"]).await;
         let port = free_port();
         let installation = Self {
-            url: format!("http://127.0.0.1:{port}"),
+            // Previews are at the other one.
+            url: format!("http://localhost:{port}"),
             folder,
             container,
             port,

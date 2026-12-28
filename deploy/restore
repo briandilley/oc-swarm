@@ -171,6 +171,8 @@ again, and every host has to join again."
       fail "The settings in this backup belong to a server that is on this computer and has people. Use --replace."
   fi
 
+  # Settings from the backup may need a correction first, which is easier once they are here.
+  [ -n "$new_settings" ] || ./start --check || fail "The server couldn't start here with the backup."
   echo "Loading the backup."
   # Left by something that a power cut ended.
   sql "DROP DATABASE IF EXISTS swarm_new"

@@ -148,6 +148,77 @@ async fn an_upgrade_keeps_everything_and_makes_a_backup_first() {
     );
 }
 
+const PREVIEWS: &str = "28080\n28081\n28082\n28083\n28084\n28085\n28086\n28087\n";
+
+#[tokio::test]
+async fn an_upgrade_opens_the_ports_for_previews_or_changes_nothing() {
+    let (home, alex) = Installation::with_alex().await;
+    add_host(&alex, "Tower").await;
+    assert_eq!(home.read("stand-in/ports"), PREVIEWS);
+    // Its own ports are no problem.
+    let started = home.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+
+    // As if that was a version from before previews, and something else has one of the ports.
+    home.write("stand-in/ports", "");
+    home.write("stand-in/taken", "28083");
+    let process = home.read("stand-in/process");
+    home.next_version(UPDATED);
+    for (script, arguments) in [("upgrade", &["backups"][..]), ("start", &[])] {
+        let refused = home.run(script, arguments).await;
+        assert!(!refused.worked, "{}", refused.text);
+        for words in ["Port 28083 is taken", "SWARM_PREVIEW_PORT=29080"] {
+            assert!(refused.text.contains(words), "{}", refused.text);
+        }
+        assert_eq!(home.read("stand-in/process"), process, "{script}");
+        assert!(!home.path("stand-in/images/oc-swarm-server:new").exists());
+        has_everything(&home, &alex, script).await;
+    }
+    assert!(home.backups().is_empty());
+
+    fs::remove_file(home.path("stand-in/taken")).unwrap();
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    assert_eq!(home.read("stand-in/ports"), PREVIEWS);
+    assert_eq!(alex.json("/previews").await["available"], true);
+    has_everything(&home, &alex, "the upgrade").await;
+}
+
+#[tokio::test]
+async fn a_restore_opens_the_ports_for_previews_or_says_which_is_taken() {
+    let (home, backup) = backed_up().await;
+    // In place of a server from before previews.
+    home.write("stand-in/ports", "");
+    home.write("stand-in/taken", "28087");
+    let process = home.read("stand-in/process");
+    let refused = home.run("restore", &["--replace", &backup]).await;
+    assert!(!refused.worked, "{}", refused.text);
+    for words in ["Port 28087 is taken", "Nothing was restored"] {
+        assert!(refused.text.contains(words), "{}", refused.text);
+    }
+    assert_eq!(home.read("stand-in/process"), process);
+    let alex = home.sign_in("alex").await;
+    assert_eq!(home.names_of_hosts(&alex).await, ["Later", "Tower"]);
+
+    // On an empty computer, its settings come first. Then they can be corrected.
+    let new = Installation::new().await;
+    new.write("stand-in/taken", "28087");
+    new.type_in(&home.read("deploy/secrets/encryption-key"));
+    let restored = new.run("restore", &[&backup]).await;
+    assert!(!restored.worked, "{}", restored.text);
+    for words in ["Port 28087 is taken", "is restored, but", "./deploy/start"] {
+        assert!(restored.text.contains(words), "{}", restored.text);
+    }
+    let settings = new.read("deploy/.env") + "SWARM_PREVIEW_PORT=29080\n";
+    new.write("deploy/.env", &settings);
+    let started = new.run("start", &[]).await;
+    assert!(started.worked, "{}", started.text);
+    assert!(new.read("stand-in/ports").starts_with("29080\n"));
+    let alex = new.sign_in("alex").await;
+    assert_eq!(new.names_of_hosts(&alex).await, ["Tower"]);
+    assert_eq!(alex.json("/status").await["closed"], true);
+}
+
 #[tokio::test]
 async fn a_failed_upgrade_goes_back_to_the_version_from_before() {
     let (home, alex) = Installation::with_alex().await;

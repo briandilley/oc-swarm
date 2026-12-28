@@ -36,6 +36,8 @@ image=${image:-oc-swarm-server:local}
 new=${image%:*}:new
 before=${image%:*}:before-upgrade
 files="-f compose.yaml"
+# As in compose.yaml.
+database_image=postgres:17-alpine
 
 compose() {
   # shellcheck disable=SC2086 # Several words on purpose.

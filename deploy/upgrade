@@ -17,6 +17,8 @@ docker image inspect "$image" >/dev/null 2>&1 ||
   fail "The current version's image $image is missing, so there would be no way back.
 Start the server once with ./deploy/start, from the source that it had until now."
 start_database
+# A new version can need ports that the one from before didn't.
+./start --check || fail "Nothing was changed, and the server still runs."
 
 # The new version changes a copy, so that the old one can go on if that fails.
 has=$(sql "SELECT pg_database_size('swarm') / 1024")

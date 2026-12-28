@@ -17,6 +17,12 @@ stop() {
 # Becomes what an image has, with the settings from compose.yaml.
 program() {
   image=${SWARM_IMAGE:-oc-swarm-server:local}
+  # Containers have their own ports, and here other tests run at the same time.
+  if [ -n "$previews" ]; then
+    SWARM_PREVIEW_PORTS=$(echo "$SWARM_PREVIEW_PORTS" | sed 's/[0-9][0-9]*/0/g')
+  else
+    unset SWARM_PREVIEW_PORTS
+  fi
   exec env SWARM_LISTEN="127.0.0.1:${SWARM_PORT:-8080}" SWARM_URL="${SWARM_URL:-http://localhost:8080}" \
     DATABASE_URL="$(echo "$url" | sed "s|@[^/]*/|@$database/|")" \
     DATABASE_PASSWORD_FILE=secrets/database-password \
@@ -24,6 +30,15 @@ program() {
     "$(cat "$images/$image")" "$@"
 }
 url=postgres://swarm@socket/swarm
+previews=
+
+# Like Docker, if this computer's ports aren't all free. $STAND_IN/taken has one of another program.
+taken() {
+  [ -f "$STAND_IN/taken" ] || return 1
+  port=$(cat "$STAND_IN/taken")
+  case ",$1," in *",$port,"*) ;; *) return 1 ;; esac
+  echo "Error response from daemon: Bind for 127.0.0.1:$port failed: port is already allocated" >&2
+}
 key=secrets/encryption-key
 
 case $1 in
@@ -42,9 +57,18 @@ case $1 in
     "$docker" "$@" | sed "s/ .*/ $(cat "$STAND_IN/leftovers")/"
     exit ;;
   rm) exec "$docker" "$@" ;;
+  # What `start` does to find out which ports are free.
+  run)
+    for one; do case $one in 127.0.0.1:*) all=${all-},${one##*:} ;; esac; done
+    if taken "$all"; then exit 125; fi
+    exit ;;
+  port) exec sed 's/^/x -> 127.0.0.1:/' "$STAND_IN/ports" ;;
 esac
 shift
-while :; do case $1 in -p | -f) shift 2 ;; *) break ;; esac; done
+while :; do
+  [ "$1 $2" != "-f previews.yaml" ] || previews=yes
+  case $1 in -p | -f) shift 2 ;; *) break ;; esac
+done
 command=$1
 shift
 case $command in
@@ -81,12 +105,17 @@ case $command in
       kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
     rm -f "$STAND_IN/without-socket"
+    : > "$STAND_IN/ports"
+    if [ -n "$previews" ]; then
+      if taken "$SWARM_PREVIEW_PORTS"; then exit 1; fi
+      echo "$SWARM_PREVIEW_PORTS" | tr , '\n' > "$STAND_IN/ports"
+    fi
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
     echo "${SWARM_TIME_ZONE-}" > "$STAND_IN/zone"
     echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;
   stop) stop ;;
-  restart) stop; "$0" compose up -d ;;
+  restart) stop; "$0" compose ${previews:+-f previews.yaml} up -d ;;
   logs) cat "$STAND_IN/log" ;;
 esac

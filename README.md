@@ -81,7 +81,7 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_TLS_KEY=/path/to/key.pem` | The key of your certificate |
 | `SWARM_BACKUP_FOLDER=/path/to/folder` | Where `./deploy/backup` and `./deploy/upgrade` keep backups |
 | `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
-| `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port and image |
+| `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port, ports for previews and image |
 | `SWARM_IMAGE=second:local` | Another name for the server's image |
 
 If the computer has a public address, `./deploy/start` says so and only this computer can
@@ -229,6 +229,7 @@ git pull
 This builds the new version and makes a backup while the old one runs. It then changes a copy of
 the database, so it needs room for that. If anything fails, the old version goes on with
 everything it had. The server is away for some seconds, or longer with a large database.
+A new version can need more ports. If another program has one, the upgrade says so before it starts.
 If the new version doesn't start, going back takes a minute longer.
 Agents go on as long as that is shorter than the outage limit of their host, which is 60 seconds
 unless you change it.
