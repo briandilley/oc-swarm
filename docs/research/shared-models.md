@@ -317,7 +317,9 @@ something else. The third slice needs #72.
 | `model_grants` | A model, and a person, a group or everyone. A view combines them, like `runners` does for machines |
 | `model_limits` | For one person and one model, requests at once and per minute. Empty at first |
 | `users.may_add_models` | Whether an administrator lets this person add model servers |
-| `sessions` | A shared model, as the alternative to an AI connection |
+| `ai_connections` | One of the kind `shared` for each person, without an address or a key. A session that uses it has the shared model's ID as its model |
+| `known_models` | What each person knows a model by that they chose, for when they lose it |
+| `host_model_addresses` | Which model servers a host reaches |
 
 The line of waiting requests isn't in the database, because requests end with the server anyway.
 

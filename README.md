@@ -424,20 +424,6 @@ is called `agent`. Otherwise its name stays, but its home folder becomes `/home/
 also what `HOME` says. Programs that ask for the user's home, such as `ssh`, then no longer find
 what the image keeps in the old one, such as `.ssh`. Put that in `/home/agent` in your image.
 
-### Share models that run on a host
-
-Ollama and others often only listen on their own computer. If that is one of your hosts, you don't have
-to open a port. On the host's page, under "Model servers that this host reaches", add its address,
-such as `127.0.0.1:11434`. Then add the model server under "Shared models", and choose the host under
-"Reached from".
-
-Everyone who may add model servers can use the addresses in this list, but only to ask models and
-list them. Adding or removing one shows in the audit log. If you remove an address, nobody can use
-the models there any more.
-
-If a model server listens in your network, choose the swarm server there instead. That also works
-while your hosts are offline.
-
 ### Unused sandboxes sleep
 
 A personal sandbox that nobody used for 30 minutes stops by itself, so that its place is free. Its
@@ -491,6 +477,52 @@ Agents still need Docker on the host, because they run in a container of their o
 it, the machine's page says so, and nobody can start a session there. The
 commands and files of their sessions stay in the virtual machine. When the worker
 restarts, so do its virtual machines. Their files stay.
+
+## Share models
+
+If you run vLLM, Ollama, llama.cpp or another model server yourself, others in the swarm can use its
+models. They never see its address or key. The swarm doesn't install it, or download models.
+
+1. Open **Shared models** and press **Add model server**. Enter its address, such as
+   `http://192.168.1.30:11434`, its key if it has one, and how many requests it handles at once. With
+   `http`, everyone's prompts and the key travel unencrypted through your network. A public address
+   needs `https`.
+2. The page lists the server's models. Press **Publish** next to one, or **Enter by hand** if it isn't
+   there. Check what the page couldn't find out: the protocol, the context and whether the model can
+   use tools. Agents can't work without tools, and need a context of about 64,000 tokens for coding.
+3. Choose **Everyone**, or **Only you for now** and then add people and groups on the model's page.
+   Until you publish a model, nobody else sees it.
+
+People then find it in [OpenCode](#connect-opencode), for [agents](#work-with-an-agent-1) on every
+machine, and in [programs in their sandbox](#use-shared-models-in-a-sandbox). If you hide or remove a
+model, or take someone's access away, answers that are still being written end at once.
+
+If the model runs in Ollama, set `OLLAMA_CONTEXT_LENGTH` there to at least the context that you enter.
+With Anthropic Messages, which Claude Code needs, and with OpenAI Chat Completions, Ollama cuts off
+longer prompts without saying so. For OpenCode, choose Ollama's own API.
+
+At a busy model server, people take turns, however much each of them asks. If you still want to hold
+someone back, press **Add limit** on the model's page, and enter how many requests they can have at
+once or per minute. What goes over that waits, while everyone else goes ahead. Nobody has a limit
+at first.
+
+Administrators can add model servers. To let someone else do it, open them under **People** and press
+**Allow** next to "Model servers". They can then point the swarm at addresses in your private
+network, so only choose people you trust with that.
+
+### Share models that run on a host
+
+Ollama and others often only listen on their own computer. If that is one of your hosts, you don't have
+to open a port. On the host's page, under "Model servers that this host reaches", add its address,
+such as `127.0.0.1:11434`. Then add the model server under "Shared models", and choose the host under
+"Reached from".
+
+Everyone who may add model servers can use the addresses in this list, but only to ask models and
+list them. Adding or removing one shows in the audit log. If you remove an address, nobody can use
+the models there any more.
+
+If a model server listens in your network, choose the swarm server there instead. That also works
+while your hosts are offline.
 
 ## Work with an agent
 
@@ -554,10 +586,6 @@ text as its key. Claude Code wants the address in `ANTHROPIC_BASE_URL`, any text
 `ANTHROPIC_API_KEY`, and the name of the model in both `ANTHROPIC_MODEL` and
 `ANTHROPIC_DEFAULT_HAIKU_MODEL`.
 
-If the model runs in Ollama, set `OLLAMA_CONTEXT_LENGTH` there to at least the context that you enter
-when you publish it. With Anthropic Messages, which Claude Code needs, and with OpenAI Chat
-Completions, Ollama cuts off longer prompts without saying so. For OpenCode, choose Ollama's own API.
-
 Each model only works with the one protocol that whoever shared it chose. `/v1/models` lists those
 that speak a protocol of OpenAI or Anthropic, and `/api/tags` those with Ollama's own API. If a request
 uses the wrong one, the error names the right one. What programs ask counts as yours when people
@@ -603,11 +631,13 @@ machine restarts or loses contact with the server for too long, when you lose ac
 machine, or when you disconnect its AI connection. Nothing goes on or runs again by itself.
 Send a prompt to continue.
 
-If someone in the swarm shares models with you, choose "Shared local models" as the AI connection, and
-then a model. You need no key, and everyone has this connection. It only has models that can use
-tools. The agent's requests go through the swarm to that model, and so do the files that it reads and the output of
-its commands. Whoever runs the swarm's server or the model's server could technically read all of that.
-If others use the model too, the agent waits for its turn, and the session shows its place in line. Its subagents use the same model.
+If someone in the swarm shares models with you, choose "Shared local models" as the AI connection,
+and then a model. You need no key, and everyone has this connection. It only has models that can use
+tools. The agent's requests go through the swarm to that model, and so do the files that it reads
+and the output of its commands. Whoever runs the swarm's server or the model's server could
+technically read all of that. If others use the model too, the agent waits for its turn, and the
+session shows its place in line. If there is room and only your own limit for this model holds it
+back, the session says that instead. Its subagents use the same model.
 
 If the model can't be reached, or nobody shares it with you any more, the session says so and keeps its
 work. Send a prompt to try again, or choose another model. The agent never does that for you. If a
@@ -862,13 +892,14 @@ includes the end of what the agent wrote, which goes to the AI service of that c
 agent starts by itself and sums up what came of it. If you closed OpenCode, the chat catches up when you open it there again.
 If you write to an agent yourself, the chat only hears that you did. Your local agent has to ask you before it reads that session.
 
-If someone in the swarm shares models with you, `/models` has them under "Shared local models", for
-your sessions on this computer. Choose one as you would any other. What you write then goes through the
-swarm to that model, and so do the files that the agent reads and the output of its commands. Whoever
-runs the swarm's server or the model's server could technically read all of that. If others use the model too, your request waits for its turn.
-OpenCode shows its place in line above the prompt, and Esc twice takes it out of there. That doesn't stop subagents, which OpenCode lets go on, so the
-model may stay busy until you stop them too. If the model or the swarm can't be reached, the session says so
-and keeps its work. Write "go on" later, or choose another model. Nothing changes the model for you.
+If someone in the swarm shares models with you, `/models` has them under "Shared local models", for your
+sessions on this computer. Choose one as you would any other. What you write then goes through the swarm to
+that model, and so do the files that the agent reads and the output of its commands. Whoever runs the swarm's
+server or the model's server could technically read all of that. If others use the model too, your request
+waits for its turn. OpenCode shows its place in line above the prompt, or that you reached your limit for this
+model. Esc twice takes it out of there. That doesn't stop subagents, which OpenCode lets go on, so the model
+may stay busy until you stop them too. If the model or the swarm can't be reached, the session says so and
+keeps its work. Write "go on" later, or choose another model. Nothing changes the model for you.
 
 On your phone, OpenCode Mobile does the same. Ask your local agent there which remote agents you have, and what
 to tell them.
