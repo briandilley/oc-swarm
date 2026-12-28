@@ -1,12 +1,15 @@
 //! Removes what a test leaves behind with Docker. The tests of the server use this too.
 
 use std::{
-    process::Command,
+    process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
 
 const LIMIT: Duration = Duration::from_secs(60);
+/// Docker can get stuck on one container, and then never answers about it.
+const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+const NO_ANSWER: &str = "no answer";
 
 /// Ends once nothing of a test's own host is left, no matter who removed it. Its worker may
 /// still be removing the same containers.
@@ -56,6 +59,7 @@ fn try_to_remove(host: &str) -> Result<(), String> {
                 "is already in progress",
                 "No such container",
                 "did not receive an exit event",
+                NO_ANSWER,
             ];
             docker(&remove, &normal)?;
         }
@@ -68,8 +72,27 @@ fn try_to_remove(host: &str) -> Result<(), String> {
 
 /// What it says, unless it has a problem that isn't one of the `normal` ones.
 fn docker(arguments: &[&str], normal: &[&str]) -> Result<String, String> {
-    let done = Command::new("docker").args(arguments).output();
-    let done = done.map_err(|error| format!("Docker didn't start: {error}"))?;
+    let mut command = Command::new("docker");
+    let command = command.args(arguments).stdin(Stdio::null());
+    let started = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut started = started.map_err(|error| format!("Docker didn't start: {error}"))?;
+    let start = Instant::now();
+    while matches!(started.try_wait(), Ok(None)) {
+        if start.elapsed() > ANSWER_LIMIT {
+            let _ = started.kill();
+            let _ = started.wait();
+            if normal.contains(&NO_ANSWER) {
+                return Ok(String::new());
+            }
+            return Err(format!("docker {arguments:?}: {NO_ANSWER}"));
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let done = started.wait_with_output();
+    let done = done.map_err(|error| format!("docker {arguments:?}: {error}"))?;
     let problems = String::from_utf8_lossy(&done.stderr);
     // The last line of some versions only repeats that something went wrong.
     let mut problems = problems.lines().filter(|line| line.contains("rror"));

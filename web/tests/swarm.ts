@@ -412,7 +412,7 @@ export class Swarm {
       if (left.length) {
         const ids = left.map((one) => one.slice(0, one.indexOf(" ")))
         // The last one is a kill that Docker hasn't finished after ten seconds.
-        docker(["rm", "-f", ...ids], ["is already in progress", "No such container", "did not receive an exit event"])
+        docker(["rm", "-f", ...ids], ["is already in progress", "No such container", "did not receive an exit event", NO_ANSWER])
       } else {
         // Most tests never make one.
         docker(["network", "rm", network], ["not found", "has active endpoints"])
@@ -425,9 +425,16 @@ export class Swarm {
   }
 }
 
-/** The lines that Docker prints. Fails with any problem that isn't one of the `normal` ones. */
+const NO_ANSWER = "no answer"
+
+/** The lines that Docker prints. Fails with any problem that isn't one of the `normal` ones. Docker
+ * can get stuck on one container, and then never answers about it. */
 function docker(args: string[], normal: string[] = []) {
-  const { error, status, stdout, stderr } = spawnSync("docker", args, { encoding: "utf8" })
+  const { error, status, stdout, stderr } = spawnSync("docker", args, { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" })
+  if (error && "code" in error && error.code === "ETIMEDOUT") {
+    if (normal.includes(NO_ANSWER)) return []
+    throw new Error(`docker ${args.join(" ")}: ${NO_ANSWER}`)
+  }
   if (error) throw error
   // Some versions add a line that only repeats that something went wrong.
   const problems = stderr.split("\n").filter((line) => /error/i.test(line))
