@@ -7,14 +7,22 @@ work, and took a long build or test with them. Nobody told the owner, or the age
 ## Such a command counts as work
 
 The agent daemon tells the server about all commands in the background, also those of subagents, each
-time that they change and each time that the server connects. The view `awaited_commands` says which of
+time that they change and each time that the server connects. The view `kept_commands` says which of
 them count, and it is all that decides whether the daemon and the sandbox stay. So these two can't
 differ.
 
-- A command that OpenCode moved there counts, because the agent goes on after it. For a day only,
-  or one that never ends would hold a place for ever. The server measures that, because the clock of
-  a host may be wrong.
-- One that the agent started there on purpose, such as a development server, doesn't count.
+- **A command that OpenCode moved there counts for a day,** because the agent goes on after it. One
+  that never ends would hold a place for ever. After a day, the server stops the agent like its owner
+  would, and the session names the command. An agent at work isn't interrupted: the stop waits until it
+  is done, and until no command is left that isn't that old. The stop then ends everything in that
+  session, also what the agent started on purpose.
+- **One that the agent started there on purpose,** such as a development server, counts for as long as
+  people can keep a sandbox running on that host, after the last other use. That is the same limit as for
+  an opened port: someone may come back to it, but a forgotten one holds no place for days. If an
+  administrator chose 0 hours, it doesn't count, and ends with its daemon after 15 minutes without work.
+- That limit is also for sandboxes that never sleep. There, it only ends the daemon, and the command
+  with it. If someone uses the sandbox later, the daemon doesn't start again for that.
+- The server measures all of this, because the clock of a host may be wrong.
 - People see the beginning of a command. The daemon removes keys before it cuts the rest off,
   because nobody recognizes half a key.
 

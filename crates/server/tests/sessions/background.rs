@@ -36,6 +36,17 @@ impl Place {
         timeout(Duration::from_secs(30), stopped).await.unwrap();
     }
 
+    /// Has the host let people keep a sandbox running for so many hours.
+    async fn keeps_for(&self, hours: i32) {
+        let times = json!({ "sleep": { "idleMinutes": 30, "mostAwakeHours": hours } });
+        done(self.home.alex.patch(&self.home.host, times).await).await;
+    }
+
+    async fn daemon_runs(&self) -> bool {
+        let daemon = self.daemon().await;
+        docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await == "true"
+    }
+
     async fn wait_for_commands(&self, count: usize) {
         let has = async {
             while self.commands().await.lines().count() != count {
@@ -78,7 +89,12 @@ impl Place {
     }
 
     async fn has_read(&self, session: &str, after: i64, text: &str) -> (usize, i64) {
-        let entries = until(self, session, after, |all| said(all).contains(&"Back")).await;
+        // The whole turn, or what follows could take its end for that of the next one.
+        let entries = until(self, session, after, |all| {
+            let back = all.iter().position(|entry| entry["text"] == "Back");
+            back.is_some_and(|at| !of(&all[at..], "ended").is_empty())
+        });
+        let entries = entries.await;
         let question = self.last_question();
         let count = question.matches(&format!("\\\\n{text}\\\\n")).count()
             + question.matches(&format!("\\n{text}\\n")).count();
@@ -127,6 +143,8 @@ async fn an_agent_hears_of_a_command_that_took_long() {
 async fn a_sandbox_stays_awake_for_a_command_that_its_agent_waits_for() {
     let mut place = Place::sleepy().await;
     let sandbox = place.home.set_up_machine().await;
+    // Then one on purpose keeps nothing awake.
+    place.keeps_for(0).await;
     let work = format!("slow: {WAITS}\nbackground: sleep 4246\nsay: Waiting");
     let session = place.start_in(&sandbox, &work, json!({})).await;
     let after = last_number(&allowed_turn(&place, &session, 0).await);
@@ -151,7 +169,7 @@ async fn a_sandbox_stays_awake_for_a_command_that_its_agent_waits_for() {
     assert_eq!(place.commands().await, commands);
     assert_eq!(place.home.database.text(since).await, before);
 
-    // The agent goes on without anyone there. What it started on purpose keeps nothing awake.
+    // The agent goes on without anyone there.
     let shown = place.home.riley.json(&session).await;
     let go = format!("touch {}/go", shown["folder"].as_str().unwrap());
     place.home.inside(&sandbox, &go).await;
@@ -296,4 +314,114 @@ async fn nobody_keeps_a_key_in_a_command() {
     assert!(kept.starts_with("sleep 4246 # xxx"), "{kept}");
     assert!(kept.chars().count() <= 200, "{kept}");
     assert!(!kept.contains(&KEY[..5]), "{kept}");
+}
+
+/// Such as a development server. As long as people can keep a sandbox running themselves.
+#[tokio::test]
+async fn a_command_on_purpose_keeps_its_sandbox_for_some_hours_after_the_last_use() {
+    let place = Place::sleepy().await;
+    let sandbox = place.home.set_up_machine().await;
+    place.keeps_for(3).await;
+    let work = "background: sleep 4246\nsay: Started";
+    let session = place.start_in(&sandbox, work, json!({})).await;
+    allowed_turn(&place, &session, 0).await;
+    place.wait_for_commands(1).await;
+    place.wait_for_state(&session, "idle").await;
+
+    place.an_hour_passes().await;
+    place.an_hour_passes().await;
+    place.stays(&sandbox, "running").await;
+    // Longer than the server takes to stop a daemon that nothing needs.
+    sleep(Duration::from_secs(20)).await;
+    assert!(place.daemon_runs().await);
+    let shown = place.falls_asleep(&sandbox).await;
+    let ended = shown["endedPrograms"].to_string();
+    assert!(ended.contains("sleep"), "{shown}");
+    place.wait_for_commands(0).await;
+    let shown = place.home.riley.json(&session).await;
+    assert!(shown["stoppedBecause"].is_null(), "{shown}");
+}
+
+/// A sandbox that never sleeps doesn't keep the daemon for ever.
+#[tokio::test]
+async fn a_command_that_ended_with_its_daemon_does_not_start_it_again() {
+    let place = Place::new().await;
+    let session = place.start("background: sleep 4246\nsay: Started").await;
+    let after = last_number(&allowed_turn(&place, &session, 0).await);
+    place.wait_for_commands(1).await;
+    let sandbox = place.sandbox(&session).await;
+    for _ in 0..9 {
+        place.an_hour_passes().await;
+    }
+    let stops = async {
+        while place.daemon_runs().await {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), stops).await.unwrap();
+
+    // Someone uses the sandbox again.
+    place
+        .home
+        .riley
+        .json(&format!("{sandbox}/files?path="))
+        .await;
+    assert!(place.uses(&sandbox).await.1);
+    sleep(Duration::from_secs(20)).await;
+    assert!(!place.daemon_runs().await);
+    let (count, _) = place.read(&session, after, RESTARTED).await;
+    assert_eq!(count, 1, "{}", place.last_question());
+    place.wait_for_commands(0).await;
+}
+
+#[tokio::test]
+async fn a_command_without_an_end_is_ended_after_a_day() {
+    let place = Place::sleepy().await;
+    let sandbox = place.home.set_up_machine().await;
+    let work = "slow: sleep 4246\nsay: Waiting";
+    let session = place.start_in(&sandbox, work, json!({})).await;
+    let after = last_number(&allowed_turn(&place, &session, 0).await);
+    place.wait_for_commands(1).await;
+    let a_day_passes = "UPDATE session_commands SET since = since - interval '1 day'";
+    let why = async || {
+        let shown = place.home.riley.json(&session).await;
+        shown["stoppedBecause"].as_str().map(String::from)
+    };
+
+    // An agent at work goes first.
+    place.prompt(&session, "shell: echo hello\nsay: Done").await;
+    let asks = |all: &[Value]| !of(all, "asks").is_empty();
+    let entries = until(&place, &session, after, asks).await;
+    place.home.database.run(a_day_passes).await;
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(why().await, None);
+    allow(&place, &session, of(&entries, "asks")[0]).await;
+    let entries = until(&place, &session, after, |all| said(all).contains(&"Done")).await;
+    let after = last_number(&entries);
+    let expected = "A command ran for a day without an end, so it was ended: sleep 4246. Send a \
+                    prompt to continue.";
+    assert_eq!(stopped_because(&place, &session).await, expected);
+    place.wait_for_commands(0).await;
+    let count = "ps -o args | grep -c '[s]leep 4246' || true";
+    assert_eq!(place.home.inside(&sandbox, count).await, "0");
+
+    let (count, after) = place.read(&session, after, CANCELLED).await;
+    assert_eq!(count, 1, "{}", place.last_question());
+    assert_eq!(why().await, None);
+
+    // One that isn't that old may still end, so everything stays until then.
+    let work = "slow: sleep 4246\nbackground: sleep 4247\nsay: Again";
+    place.prompt(&session, work).await;
+    allowed_turn(&place, &session, after).await;
+    place.wait_for_commands(2).await;
+    place.home.database.run(a_day_passes).await;
+    let younger = "INSERT INTO session_commands (session_id, id, command, on_purpose)
+        SELECT id, 'sh_z', 'sleep 1', false FROM sessions";
+    place.home.database.run(younger).await;
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(why().await, None);
+    let ended = "DELETE FROM session_commands WHERE id = 'sh_z'";
+    place.home.database.run(ended).await;
+    let why = stopped_because(&place, &session).await;
+    assert!(why.contains("was ended: sleep 4246 and 1 more."), "{why}");
 }

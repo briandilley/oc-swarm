@@ -21,6 +21,7 @@ about access.
 | a command that took an agent too long, for a day | the end of such a command |
 | a request to a shared model from a program there | |
 | a preview or an opened port, for some hours | |
+| a command that an agent left running on purpose, for some hours | |
 
 - Typing is only known in the sandbox, so the server asks there right before it decides. Without an
   answer, the sandbox stays awake.
@@ -28,7 +29,7 @@ about access.
   awake for ever. Neither does what programs print in a terminal.
 - A command of an agent that takes long goes on in the background, and the agent
   [waits for it](0050-agents-wait-for-commands-in-the-background.md), so it counts. One that the agent
-  started in the background on purpose doesn't.
+  started in the background on purpose counts like an opened port, see below.
 - Other programs in the background don't count, because nobody can tell a useful one from a forgotten
   one. Whoever needs one keeps the sandbox running for some hours.
 - While a host is offline, nothing is decided. After it returns, nothing falls asleep for a
@@ -101,7 +102,8 @@ it falls asleep, and shows them to its owner until it runs again. These are the 
 files, at most 20, and never their arguments, which may be secret. They are deleted once it runs.
 Older workers don't say any. Then the page only says that programs have ended.
 
-The agent daemon isn't in the sandbox. It stops by itself after 15 minutes without work, and saves its
+The agent daemon isn't in the sandbox. It stops by itself after 15 minutes without work or commands
+that [keep it](0050-agents-wait-for-commands-in-the-background.md), and saves its
 logins first, see [ADR 0033](0033-chatgpt-plans-are-each-persons-own-decision.md).
 
 ## What doesn't sleep

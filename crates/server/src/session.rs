@@ -5,8 +5,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    agent_models, agents::Agents, hosts::Hosts, line::Waits, plans::Usable, sleep::explain_ended,
-    stops::Because,
+    agent_models, agents::Agents, background::on_one_line, hosts::Hosts, line::Waits, plans::Usable,
+    sleep::explain_ended, stops::Because,
 };
 
 pub const NO_CONNECTION: &str =
@@ -141,6 +141,7 @@ pub struct Row {
     lost: bool,
     stopping: bool,
     stopped_because: Option<Because>,
+    ended_commands: Option<Vec<String>>,
     waits_since: Option<OffsetDateTime>,
     waits_for: Option<Waits>,
     /// After a restore, nobody knows yet whether the agent has read its prompt.
@@ -290,6 +291,7 @@ impl Row {
                         | Because::Unanswered
                         | Because::Silent
                         | Because::Plan
+                        | Because::Command
                 )
             )
         {
@@ -347,11 +349,28 @@ impl Row {
                 "The agent stopped because the plan ended that it was part of.",
                 "Send a prompt to continue. Its session is like any other now.",
             ),
+            Because::Command => (
+                "A command ran for a day without an end, so it was ended.",
+                "Send a prompt to continue.",
+            ),
         };
         let why = match (&self.stopped_because, &self.sandbox_problem) {
             (Some(Because::Sandbox), Some(problem)) if !problem.is_empty() => {
                 format!("The agent stopped. Its sandbox can't start again: {problem}")
             }
+            (Some(Because::Command), _) => match self.ended_commands.as_deref() {
+                None | Some([]) => why.into(),
+                Some([one]) => {
+                    let name = on_one_line(one);
+                    format!("A command ran for a day without an end, so it was ended: {name}.")
+                }
+                Some([first, others @ ..]) => format!(
+                    "A command ran for a day without an end, so everything this agent had in the \
+                     background was ended: {} and {} more.",
+                    on_one_line(first),
+                    others.len()
+                ),
+            },
             _ => why.into(),
         };
         Some(if online && !self.waiting {

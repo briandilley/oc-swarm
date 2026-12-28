@@ -11,7 +11,7 @@ import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
 import { PROVIDER as CLAUDE } from "./claude-context"
 import type { ClaudePlans } from "./claude-plans"
-import { Background, type Commands, isOfCommand, isQuiet, type Notice } from "./commands"
+import { Background, type Commands, isOfCommand, isQuiet, type Notice, type Running } from "./commands"
 import { type Connections, connectionOf, model, name } from "./connections"
 import { type Entry, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
@@ -472,8 +472,8 @@ export class Sessions {
   private end = (root: Session.ID, sandbox?: string | null) =>
     Effect.gen({ self: this }, function* () {
       const { sessions, experimental } = this.opencode
-      let tree: Session.ID[] = yield* this.tree(root)
-      const commands = this.background.ownedBy(tree)
+      let tree: Session.ID[] = [root]
+      const commands = new Map<string, Running>()
       const unread: Unread = new Map()
       const interrupt = (ids: Session.ID[]) =>
         Effect.gen(function* () {
@@ -486,6 +486,8 @@ export class Sessions {
       for (let round = 0; round < MOST_STOPS; round++) {
         tree = yield* this.tree(root)
         const jobs = yield* experimental.job.list({ sessionID: root, descendants: true, status: "running" })
+        // Each time, because OpenCode may just have moved one to the background.
+        for (const command of this.background.ownedBy(tree)) commands.set(command.id, command)
         const active = yield* sessions.active()
         const canceled = yield* this.cancelInbox(tree, unread)
         if (round > 0 && !canceled && !jobs.length && !tree.some((one) => one in active)) break
@@ -497,7 +499,7 @@ export class Sessions {
       }
       // They still have to read these, but not now.
       for (const [id, { sessionID, notice }] of unread) this.background.keep(sessionID, id, notice)
-      const canceled = commands.filter(({ id }) => !unread.has(id))
+      const canceled = [...commands.values()].filter(({ id }) => !unread.has(id))
       const readers = new Set([root, ...[...unread.values()].map(({ sessionID }) => sessionID)])
       const says = [...readers].map((reader) => this.background.sayEnded(reader, canceled, true))
       yield* Effect.all(says, { concurrency: "unbounded", discard: true })

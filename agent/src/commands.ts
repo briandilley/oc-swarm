@@ -18,7 +18,7 @@ export type Command = {
 /** All of a session and its subagents, the oldest first. */
 export type Commands = { type: "commands"; commands: Command[] }
 
-type Running = Command & {
+export type Running = Command & {
   /** The server's session that it belongs to. */
   session: string
   /** Who started it: the agent of that session, or a subagent. */

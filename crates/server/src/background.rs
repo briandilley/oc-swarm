@@ -1,16 +1,32 @@
-//! Commands that agents left in the background. See the view `awaited_commands` for those that keep
+//! Commands that agents left in the background. See the view `kept_commands` for those that keep
 //! their agent daemon and their sandbox running.
+
+use std::convert::Infallible;
 
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgPool;
+use tokio::time::sleep;
 use uuid::Uuid;
 
-use crate::history::{LONGEST_ID, lock_session};
+use crate::{
+    history::{LONGEST_ID, lock_session},
+    sessions::Sessions,
+    sleep::look_every,
+    stops::Because,
+};
 
 /// Agent daemons send no more than this.
 const MOST_COMMANDS: usize = 100;
 const LONGEST_COMMAND: usize = 200;
+
+/// Sessions `s` where a command that the agent waits for ran for a day, and nothing else goes on.
+/// Another one that isn't that old may still end by itself, and an agent at work may need them.
+const LATE: &str = "NOT stopping AND NOT behind AND NOT lost
+    AND s.id NOT IN (SELECT id FROM working_sessions)
+    AND NOT EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
+    AND (SELECT max(since) < now() - interval '1 day' FROM session_commands c
+        WHERE c.session_id = s.id AND NOT on_purpose)";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,4 +88,63 @@ pub async fn save(pool: &PgPool, session: Uuid, mut entry: Value) -> sqlx::Resul
         .await?;
     }
     change.commit().await
+}
+
+impl Sessions {
+    /// Ends commands that never end by themselves, while their host is connected. Not right after it
+    /// connects, because the server first has to hear what happened there.
+    pub async fn end_late_always(&self, host: Uuid) -> Infallible {
+        loop {
+            sleep(look_every()).await;
+            if let Err(error) = self.end_late(host).await {
+                tracing::warn!(%host, %error, "can't look for commands that run for too long");
+            }
+        }
+    }
+
+    async fn end_late(&self, host: Uuid) -> sqlx::Result<()> {
+        if self.sandboxes.hosts.are_closed().await? {
+            return Ok(());
+        }
+        let find = format!(
+            "SELECT s.id FROM sessions s JOIN agents a ON a.id = agent_id
+             WHERE host_id = $1 AND {LATE} ORDER BY s.id"
+        );
+        let late: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(find))
+            .bind(host)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut stopped = false;
+        for session in late {
+            let mut change = self.pool.begin().await?;
+            // Look again only then, or this could stop an agent that just got a prompt.
+            lock_session(&mut change, session).await?;
+            let stop = format!(
+                "UPDATE sessions s SET stopping = true, stopped_because = $2, ended_commands = (
+                     SELECT array_agg(command ORDER BY on_purpose, id) FROM session_commands c
+                     WHERE c.session_id = s.id)
+                 WHERE id = $1 AND {LATE}"
+            );
+            let done = sqlx::query(sqlx::AssertSqlSafe(stop))
+                .bind(session)
+                .bind(Because::Command)
+                .execute(&mut *change)
+                .await?;
+            change.commit().await?;
+            if done.rows_affected() > 0 {
+                tracing::info!(%session, "a command ran for a day, so its agent stops");
+                self.agents.check_shared_calls(session);
+                stopped = true;
+            }
+        }
+        if stopped {
+            self.agents.look(host).await?;
+        }
+        Ok(())
+    }
+}
+
+/// For the middle of a sentence.
+pub fn on_one_line(command: &str) -> String {
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
 }

@@ -45,6 +45,8 @@ pub enum Because {
     Silent,
     /// The plan for several agents that its session belongs to ended. The same.
     Plan,
+    /// A command that it waited for ran for too long. The same, and `ended_commands` has it.
+    Command,
 }
 
 /// Stops the sandboxes of everyone who may no longer use the machine they are on, and the

@@ -45,7 +45,7 @@ const KEPT: &str = "CASE
             WHERE s.sandbox_id = b.id AND NOT p.sent AND (s.ai_connection_id IS NOT NULL
                 OR EXISTS (SELECT 1 FROM next_models n WHERE n.session_id = s.id)))
             THEN 'a prompt waits for its agent'
-        WHEN u.in_use THEN 'an agent works there or waits for an answer'
+        WHEN u.in_use THEN 'an agent works there, waits for an answer or left a command running'
     END";
 
 /// What an administrator chooses for a host.
@@ -338,13 +338,13 @@ pub fn explain_ended(programs: Option<&[String]>) -> Option<String> {
 
 /// Tests can't wait for minutes.
 #[cfg(debug_assertions)]
-fn look_every() -> Duration {
+pub fn look_every() -> Duration {
     let seconds = std::env::var("SWARM_TEST_SLEEP_LOOKS").ok();
     let seconds = seconds.and_then(|seconds| seconds.parse().ok());
     seconds.map_or(LOOK_EVERY, Duration::from_secs)
 }
 
 #[cfg(not(debug_assertions))]
-fn look_every() -> Duration {
+pub fn look_every() -> Duration {
     LOOK_EVERY
 }
