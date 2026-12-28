@@ -505,11 +505,19 @@ impl Machine {
     }
 
     /// Why no agent can work there, if so. Agent daemons come as a container image,
-    /// whatever makes the machine's own sandboxes.
-    pub fn why_no_agents(&self) -> Option<String> {
+    /// whatever makes the machine's own sandboxes. But they work in those.
+    pub fn why_no_agents(&self, reader: &SignedIn) -> Option<String> {
         let mut fitting = self.host_backends.iter().filter(|one| one.containers);
         let problem = match fitting.clone().next() {
-            Some(_) if fitting.any(|one| one.problem.is_empty()) => return None,
+            Some(_) if fitting.any(|one| one.problem.is_empty()) => {
+                let not_set_up = if reader.administrator {
+                    "Set up sandboxes for this machine first, on its page under Hosts."
+                } else {
+                    "An administrator has to set up this machine first."
+                };
+                let is_set_up = self.sandboxes.backend.is_some();
+                return (!is_set_up).then(|| not_set_up.into());
+            }
             Some(first) => &first.problem,
             None => "",
         };

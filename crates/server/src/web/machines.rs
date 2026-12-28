@@ -62,7 +62,13 @@ enum MachineState {
 }
 
 impl MachineView {
-    fn new(machine: Machine, personal: Vec<Personal>, opening: Opening, hosts: &Hosts) -> Self {
+    fn new(
+        by: &SignedIn,
+        machine: Machine,
+        personal: Vec<Personal>,
+        opening: Opening,
+        hosts: &Hosts,
+    ) -> Self {
         let state = if !hosts.is_online(machine.host_id) {
             MachineState::Offline
         } else if !machine.takes_new_work() {
@@ -71,7 +77,7 @@ impl MachineView {
             MachineState::Online
         };
         Self {
-            no_agents: machine.why_no_agents(),
+            no_agents: machine.why_no_agents(by),
             id: machine.id,
             name: machine.name,
             system: machine.system,
@@ -108,7 +114,7 @@ pub async fn list(
     let mut personal = sandboxes.personal(&by, &machines).await?;
     let view = |(machine, opening): (Machine, Opening)| {
         let personal = personal.remove(&machine.id).unwrap_or_default();
-        MachineView::new(machine, personal, opening, &hosts)
+        MachineView::new(&by, machine, personal, opening, &hosts)
     };
     let all = machines.into_iter().zip(openings).map(view);
     Ok(Json(all.collect()))
@@ -128,7 +134,9 @@ async fn show(
     let opening = opening.ok_or(Problem::NOT_FOUND)?;
     let personal = sandboxes.personal(&by, one).await?.remove(&machine.id);
     let personal = personal.unwrap_or_default();
-    Ok(Json(MachineView::new(machine, personal, opening, &hosts)))
+    Ok(Json(MachineView::new(
+        &by, machine, personal, opening, &hosts,
+    )))
 }
 
 #[derive(Serialize)]

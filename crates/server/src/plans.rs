@@ -307,7 +307,7 @@ async fn may_sign_in(
     let Some(machine) = usable_machine(change, by.user_id, machine).await? else {
         return Ok(Err(Denied::Missing));
     };
-    Ok(match machine.why_no_agents() {
+    Ok(match machine.why_no_agents(by) {
         Some(reason) => Err(Denied::Unavailable(reason)),
         None => Ok(machine),
     })

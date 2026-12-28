@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use support::{
     Server, TestDatabase,
     browser::{
-        Browser, add, add_machine, audit, done, person, refused, set_access, set_up, set_up_with,
+        Browser, add, add_machine, audit, done, invite, person, refused, set_access, set_up,
+        set_up_with,
     },
     command,
     home::shares,
@@ -580,6 +581,89 @@ async fn a_second_claude_plan_needs_a_newer_worker() {
     ] {
         let reason = refused(refusal, StatusCode::CONFLICT).await;
         assert!(reason.contains("too old for this Claude plan"), "{reason}");
+    }
+}
+
+/// The agent that signs them in runs next to sandboxes, and nobody has chosen how to make those.
+#[tokio::test]
+async fn nobody_signs_in_to_a_plan_on_a_machine_that_is_not_set_up() {
+    let (database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Laptop").await;
+    let code = create_code(&alex, &host).await;
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    hello.backends = vec![Backend {
+        name: "docker".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into()],
+        containers: true,
+        least_memory_mb: 64,
+        ..Default::default()
+    }];
+    worker.introduce(hello).await.unwrap();
+    let _worker = tokio::spawn(worker.serve(|_| async {}));
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    for username in ["alex", "riley"] {
+        let person = person(&alex, username).await;
+        set_access(&alex, &settings, &person, true).await;
+    }
+    let machine = settings.rsplit('/').next().unwrap();
+    let kinds = ["/claude-plans", "/chatgpt-plans"];
+    let new = json!({ "machineId": machine, "name": "Own" });
+    let people = [
+        (&alex, "Set up sandboxes for this machine first"),
+        (&riley, "An administrator has to set up this machine first."),
+    ];
+    for (by, expected) in people {
+        for kind in kinds {
+            let refusal = by.post(kind, new.clone()).await;
+            let reason = refused(refusal, StatusCode::CONFLICT).await;
+            assert!(reason.contains(expected), "{reason}");
+            // So the page can say it before anyone tries.
+            let shown = by.json(&format!("/machines/{machine}")).await;
+            assert_eq!(shown["noAgents"], reason);
+            assert_eq!(by.json("/machines").await[0]["noAgents"], reason);
+        }
+    }
+    assert_eq!(database.count("agents").await, "0");
+    assert_eq!(database.count("plans").await, "0");
+
+    let with = async |backend: Value| {
+        let sandboxes =
+            json!({ "backend": backend, "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+        let change = json!({ "sandboxes": sandboxes, "network": { "network": "proxy" } });
+        done(alex.patch(&settings, change).await).await;
+    };
+    with(json!("docker")).await;
+    let mut plans = Vec::new();
+    for (kind, name) in kinds.into_iter().zip(["Claude", "ChatGPT"]) {
+        let new = json!({ "machineId": machine, "name": name });
+        let plan = done(riley.post(kind, new).await).await;
+        plans.push(format!("{kind}/{}/start", plan["id"].as_str().unwrap()));
+    }
+    let personal = format!("/machines/{machine}/set-up");
+    let personal = done(riley.post(&personal, Value::Null).await).await;
+
+    // Also once they have an agent there, if Alex takes that back.
+    with(Value::Null).await;
+    for plan in plans {
+        let refusal = riley.post(&plan, new.clone()).await;
+        let reason = refused(refusal, StatusCode::CONFLICT).await;
+        assert!(reason.contains("An administrator has to"), "{reason}");
+    }
+    let connection = json!({
+        "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": "sk"
+    });
+    let connection = done(riley.post("/ai-connections", connection).await).await;
+    for sandbox in [Value::Null, personal["id"].clone()] {
+        let session = json!({
+            "machineId": machine, "aiConnectionId": connection["id"], "model": "test-model",
+            "text": "Hello", "sandboxId": sandbox
+        });
+        let refusal = riley.post("/sessions", session).await;
+        let reason = refused(refusal, StatusCode::CONFLICT).await;
+        assert!(reason.contains("hasn't chosen how"), "{reason}");
     }
 }
 

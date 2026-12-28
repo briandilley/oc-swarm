@@ -335,7 +335,7 @@ impl Sessions {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
-        if let Some(reason) = machine.why_no_agents() {
+        if let Some(reason) = machine.why_no_agents(by) {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         if let Some(connection) = new.git_connection {

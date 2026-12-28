@@ -263,6 +263,13 @@ test("Alex learns what a host needs for virtual machines", async () => {
 })
 
 test("Riley uses a sandbox", async () => {
+  // Nobody can sign in to a plan before that, and the page says why.
+  await riley.goto("/ai/claude")
+  await expect(riley.getByText("An administrator has to set up this machine first.")).toBeVisible()
+  await expect(riley.getByRole("radio", { name: "Linux containers" })).toBeDisabled()
+  await expect(riley.getByRole("button", { name: "Continue" })).toBeDisabled()
+  await riley.screenshot({ path: "test-results/claude-sign-in-not-set-up.png" })
+
   await press(alex, "Set up sandboxes")
   await fill(alex, "Image", "alpine:3.20", "Save")
   await expect(alex.getByText("Docker, alpine:3.20.")).toBeVisible()
