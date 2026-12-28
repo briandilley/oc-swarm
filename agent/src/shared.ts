@@ -8,6 +8,7 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { type OpenCode, type Session, Tool } from "@opencode/sdk/effect"
 import { Effect } from "effect"
 import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 
 import { toolID } from "./entries"
 import { idOf, sandboxOf } from "./ids"
@@ -66,9 +67,13 @@ export class Shared {
 
   start = (opencode: OpenCode.Interface, tell: Tell) => this.work.resolve({ opencode, tell })
 
-  /** Replaces all of them. */
+  /**
+   * Replaces all of them. The server says what they are each time it connects, and mostly they are
+   * the same as before, or there are still none. Then OpenCode has nothing to load again.
+   */
   set = (tools: SharedTool[]) =>
     Effect.suspend(() => {
+      if (isDeepStrictEqual(tools, this.tools)) return Effect.void
       this.tools = tools
       return Effect.forEach([...this.reloads], (reload) => reload(), { discard: true })
     })

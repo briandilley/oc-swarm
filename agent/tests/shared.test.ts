@@ -1,0 +1,78 @@
+// When OpenCode has to load the shared tools again. A stand-in for it counts that.
+
+import type { Plugin } from "@opencode/plugin/effect/plugin"
+import { Effect } from "effect"
+import { build } from "esbuild"
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+
+/** Node can't read the daemon's files as they are, because they include those of the protocol. */
+async function load(): Promise<typeof import("../src/shared")> {
+  // In here, because it needs the packages.
+  const outfile = here("../node_modules/.cache/shared-test.mjs")
+  await build({
+    entryPoints: [here("../src/shared.ts")],
+    outfile,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    packages: "external",
+    loader: { ".proto": "text" },
+  })
+  return import(outfile)
+}
+
+const { Shared } = await load()
+
+const tool = (name: string, description = "Opens a page") => ({
+  name,
+  description,
+  input: { type: "object", properties: {} },
+  device: "laptop",
+  server: "browser",
+  tool: "open",
+})
+
+test("OpenCode only loads the tools again if they are others than before", async () => {
+  const shared = new Shared()
+  let loads = 0
+  let names: string[] = []
+  let transform: (editor: { add: (tool: { name: string }) => void }) => void = () => {}
+  const reload = () =>
+    Effect.sync(() => {
+      loads++
+      names = []
+      transform({ add: ({ name }) => names.push(name) })
+    })
+  const context = {
+    location: { workspaceID: "wrk_1" },
+    tool: { transform: (given: typeof transform) => Effect.sync(() => void (transform = given)), reload },
+  } as unknown as Parameters<Plugin["effect"]>[0]
+
+  const work = Effect.gen(function* () {
+    yield* shared.plugin.effect(context)
+    const loadsAfter = Effect.fnUntraced(function* (tools: ReturnType<typeof tool>[]) {
+      yield* shared.set(tools)
+      return loads
+    })
+    // Nobody shares anything, however often the server says so.
+    assert.equal(yield* loadsAfter([]), 0)
+    assert.equal(yield* loadsAfter([]), 0)
+
+    assert.equal(yield* loadsAfter([tool("shared_browser_open")]), 1)
+    assert.deepEqual(names, ["shared_browser_open"])
+    assert.equal(yield* loadsAfter([tool("shared_browser_open")]), 1)
+    assert.equal(yield* loadsAfter([tool("shared_browser_open", "Does something else")]), 2)
+    // The same for agents, but the calls go to another device.
+    const elsewhere = { ...tool("shared_browser_open", "Does something else"), device: "phone" }
+    assert.equal(yield* loadsAfter([elsewhere]), 3)
+
+    assert.equal(yield* loadsAfter([]), 4)
+    assert.deepEqual(names, [])
+    assert.equal(yield* loadsAfter([]), 4)
+  })
+  await Effect.runPromise(Effect.scoped(work))
+})
