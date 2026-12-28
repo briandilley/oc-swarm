@@ -47,6 +47,7 @@ done
 cargo build --workspace --locked
 ./crates/helper/build
 ./crates/accounts/build
+./crates/phones/build
 for image in alpine:3.20 node:24-alpine alpine/git:2.49.1 debian:stable-slim \
   caddy:2-alpine nginx:alpine; do
   docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"

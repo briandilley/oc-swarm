@@ -1,0 +1,17 @@
+#!/bin/sh
+# Builds the image of `deploy/phones` for tests, as swarm-phones:test. Only the keeper comes from here and not from
+# the Dockerfile, because Cargo keeps what it built before.
+set -eu
+cd "$(dirname "$0")/../.."
+
+arch=$(uname -m | sed 's/arm64/aarch64/')
+target="$arch-unknown-linux-musl"
+rustup target add "$target" 2>/dev/null
+# Rust includes everything needed to link this, so no C compiler for Linux is.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+cargo build --locked --quiet -p swarm-phones --bin swarm-phones --profile helper --target "$target" --target-dir target
+keeper=target/phones-keeper
+mkdir -p "$keeper/src/target/release"
+cp "target/$target/helper/swarm-phones" "$keeper/src/target/release/swarm-phones"
+docker build -q -t swarm-phones:test --build-context "keeper=$keeper" -f deploy/phones/Dockerfile . >/dev/null

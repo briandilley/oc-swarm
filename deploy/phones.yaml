@@ -1,0 +1,37 @@
+# Lets people use the swarm from OpenCode Mobile. Not a part of an installation unless someone adds it. The
+# container has no network and can't reach Docker. It and the server only share a socket. The tests of
+# `crates/phones` start it with exactly these settings, and read them from here.
+services:
+  server:
+    environment:
+      SWARM_PHONES: /run/phones/keeper.sock
+    volumes: ["phones-socket:/run/phones:ro"]
+
+  phones:
+    build:
+      context: ..
+      dockerfile: deploy/phones/Dockerfile
+    image: ${SWARM_PHONES_IMAGE:-oc-swarm-phones:local}
+    restart: unless-stopped
+    environment:
+      # How many people can use it at once. Without this, as many as fit into its memory.
+      SWARM_PHONES_MOST:
+    volumes: ["phones-socket:/run/phones", "phones-people:/people"]
+    init: true
+    network_mode: none
+    ipc: none
+    read_only: true
+    cap_drop: [ALL]
+    # To give each person a Linux user, and once at the start to keep these from connecting to each other.
+    cap_add: [CHOWN, SETGID, SETUID, NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/run:mode=755,size=1m"]
+    # Nothing that these users could leave for each other in Linux itself.
+    sysctls: [kernel.shmmni=0, kernel.msgmni=0, kernel.sem=0 0 0 0, fs.mqueue.queues_max=0, net.ipv6.conf.all.disable_ipv6=1]
+    mem_limit: ${SWARM_PHONES_MEMORY:-2g}
+    memswap_limit: ${SWARM_PHONES_MEMORY:-2g}
+    pids_limit: 2048
+
+volumes:
+  phones-socket:
+  phones-people:
