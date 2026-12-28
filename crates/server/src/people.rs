@@ -8,11 +8,13 @@ use crate::{
     audit::{Action, Entry, listed, sentences},
     git,
     hosts::{Hosts, Saved, deleted_sandboxes},
-    identity::{Identity, SignedIn, lock_administrators},
+    identity::{Identity, SignedIn, has_administrator, lock_administrators, new_link},
     name::{Name, name_taken},
     stops::stop_without_access,
     token::Token,
 };
+
+const LINK_HOURS: u32 = 3 * 24;
 
 #[derive(Clone)]
 pub struct People {
@@ -111,24 +113,14 @@ impl People {
         Ok(id)
     }
 
-    /// Creates a private link where the person chooses a password, replacing any
-    /// earlier one. Their current password works until they do.
+    /// Creates a private link where the person chooses how to sign in, replacing any
+    /// earlier link. What they use now works until they do.
     pub async fn create_link(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Token>> {
         let mut change = self.pool.begin().await?;
         let Some((username, _)) = lock_person(&mut change, id).await? else {
             return Ok(None);
         };
-        let link = Token::new();
-        sqlx::query(
-            "INSERT INTO setup_links (token_hash, expires_at, user_id)
-             VALUES ($1, now() + interval '3 days', $2)
-             ON CONFLICT (user_id) DO UPDATE
-             SET token_hash = excluded.token_hash, expires_at = excluded.expires_at",
-        )
-        .bind(link.hash())
-        .bind(id)
-        .execute(&mut *change)
-        .await?;
+        let link = new_link(&mut change, id, LINK_HOURS).await?;
         Entry::new(Action::LinkCreated)
             .by(&by.username)
             .about(&username)
@@ -423,12 +415,4 @@ async fn names(
     id: Uuid,
 ) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(query).bind(id).fetch_all(change).await
-}
-
-async fn has_administrator(change: &mut PgConnection) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM users JOIN able_to_sign_in USING (id) WHERE administrator)",
-    )
-    .fetch_one(change)
-    .await
 }

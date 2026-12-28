@@ -1,5 +1,5 @@
-//! What `deploy/backup`, `deploy/upgrade` and `deploy/restore` ask the server, because only it
-//! knows its key and its database. Those scripts do the rest with PostgreSQL's own programs.
+//! What the scripts in `deploy` ask the server, mostly for backups, because only it knows its key
+//! and its database. They do the rest with PostgreSQL's own programs.
 
 use std::{collections::HashMap, fs, path::Path, sync::Arc};
 
@@ -32,6 +32,9 @@ const CHECKSUMS: &str = "checksums of a backup";
 pub enum Task {
     /// Bring the database up to date, and stop
     Migrate,
+    /// Print a link for someone who can't sign in any more, such as the only administrator. It
+    /// works once, for one hour, and replaces everything that they sign in with
+    SignInLink { username: String },
     /// Describe this installation for a backup. `deploy/backup` runs this by itself
     #[command(hide = true)]
     DescribeBackup,

@@ -5,8 +5,12 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    TestDatabase,
-    browser::{Browser, PASSWORD, WRONG, audit, done, invite, refused, set_up, set_up_with},
+    Server, TestDatabase,
+    browser::{
+        Browser, PASSWORD, WRONG, add, audit, choice, create_link, done, invite, refused, set_up,
+        set_up_with, setup_path,
+    },
+    command,
     passkey::Passkey,
 };
 
@@ -425,6 +429,250 @@ async fn a_flood_of_questions_takes_little_room() {
     // Whoever is signed in keeps their question.
     let new = json!({ "name": "Phone", "credential": Passkey::new().create(&adding) });
     done(alex.post("/passkeys", new).await).await;
+}
+
+#[tokio::test]
+async fn a_server_can_do_without_any_password() {
+    let database = TestDatabase::new().await;
+    let mut server = Server::start(&database.url()).await;
+    server.wait_for_ready(200).await;
+    let link = setup_path(&server).await;
+    let alex = Browser::new(&server, "Alex's laptop");
+    let start = format!("{link}/passkey/start");
+    let bad = alex.post(&start, json!({ "username": "a b" })).await;
+    refused(bad, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let options = done(alex.post(&start, json!({ "username": "Alex" })).await).await;
+    assert_eq!(options["user"]["name"], "alex");
+    let mut laptop = Passkey::new();
+    done(alex.try_setting_up_with(&link, "Alex", &mut laptop).await).await;
+    let status = alex.json("/status").await;
+    assert_eq!(
+        status["user"],
+        json!({ "username": "alex", "administrator": true })
+    );
+    assert_eq!(alex.json("/ways-to-sign-in").await["password"], false);
+    refused(
+        alex.post(&start, json!({ "username": "eve" })).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // An invited person does the same.
+    let person = add(&alex, "/people", json!({ "username": "riley" })).await;
+    let link = create_link(&alex, &person).await;
+    let invited = alex.json(&link).await;
+    assert_eq!(invited, json!({ "username": "riley", "startsOver": false }));
+    let riley = Browser::new(&server, "Riley's phone");
+    let mut phone = Passkey::new();
+    // The username that is sent can't redirect the link to someone else.
+    done(riley.try_setting_up_with(&link, "alex", &mut phone).await).await;
+    assert_eq!(riley.json("/status").await["user"]["username"], "riley");
+    let people = alex.json("/people").await;
+    let people = people.as_array().unwrap();
+    assert!(people.iter().all(|person| person["active"] == true));
+
+    let events = audit(&alex).await;
+    let labels = events.iter().map(|[by, label, ..]| (&**by, &**label));
+    let labels: Vec<_> = labels.collect();
+    assert_eq!(
+        labels[..3],
+        [
+            ("alex", "Set up the server"),
+            ("alex", "Added a passkey"),
+            ("alex", "Signed in")
+        ]
+    );
+
+    // Still set up after a restart, and a password is never right.
+    server.process.kill().await.unwrap();
+    server.start_again(&database, &[]).await;
+    assert_eq!(alex.json("/status").await["setUp"], true);
+    let password = Browser::new(&server, "").sign_in("alex", PASSWORD).await;
+    refused(password, StatusCode::UNAUTHORIZED).await;
+    done(alex.try_signing_in_with(&mut laptop).await).await;
+}
+
+#[tokio::test]
+async fn a_new_link_replaces_every_way_to_sign_in() {
+    let (_database, server, alex) = set_up().await;
+    let (person, riley) = invite(&server, &alex, "riley").await;
+    let mut lost = riley.add_passkey("Lost phone").await;
+    let link = create_link(&alex, &person).await;
+    assert_eq!(alex.json(&link).await["startsOver"], true);
+    // Nothing ends before the link is used.
+    done(riley.try_signing_in_with(&mut lost).await).await;
+
+    let new_phone = Browser::new(&server, "Riley's new phone");
+    // A passkey for the wrong address doesn't use up the link.
+    let mut wrong = Passkey::new();
+    wrong.address = "https://swarm.example".into();
+    refused(
+        new_phone.try_setting_up_with(&link, "", &mut wrong).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let mut found = Passkey::new();
+    done(new_phone.try_setting_up_with(&link, "", &mut found).await).await;
+    assert!(!riley.is_signed_in().await);
+    let stranger = Browser::new(&server, "");
+    refused(
+        stranger.try_signing_in_with(&mut lost).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    refused(
+        stranger.sign_in("riley", PASSWORD).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(names(&new_phone).await, ["Laptop"]);
+    let events = audit(&alex).await;
+    let replaced = events
+        .iter()
+        .rev()
+        .find(|event| event[1] == "Added a passkey");
+    assert_eq!(
+        replaced.unwrap()[3],
+        "Ended their earlier: password, passkeys"
+    );
+
+    // And back to a password.
+    let link = create_link(&alex, &person).await;
+    done(new_phone.post(&link, choice("", PASSWORD)).await).await;
+    assert!(names(&new_phone).await.is_empty());
+    refused(
+        stranger.try_signing_in_with(&mut found).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    done(stranger.sign_in("riley", PASSWORD).await).await;
+}
+
+#[tokio::test]
+async fn an_answer_for_one_link_is_nothing_for_another() {
+    let (_database, server, alex) = set_up().await;
+    let riley = add(&alex, "/people", json!({ "username": "riley" })).await;
+    let sam = add(&alex, "/people", json!({ "username": "sam" })).await;
+    let (first, second) = (
+        create_link(&alex, &riley).await,
+        create_link(&alex, &sam).await,
+    );
+    let browser = Browser::new(&server, "");
+    let options = browser
+        .post(&format!("{first}/passkey/start"), json!({}))
+        .await;
+    let answer = Passkey::new().create(&done(options).await);
+    let new = json!({ "name": "Laptop", "credential": answer });
+    refused(
+        browser.post(&format!("{second}/passkey"), new).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_last_way_to_sign_in_stays() {
+    let (_database, _server, alex) = set_up().await;
+    let removed = alex.delete("/password").await;
+    let reason = refused(removed, StatusCode::CONFLICT).await;
+    assert!(reason.contains("Add another passkey first"), "{reason}");
+
+    alex.add_passkey("Laptop").await;
+    done(alex.delete("/password").await).await;
+    refused(alex.delete("/password").await, StatusCode::NOT_FOUND).await;
+    let last = audit(&alex).await.pop().unwrap();
+    assert_eq!(last, ["alex", "Removed their password", "", ""]);
+    // Removing the password doesn't end this sign-in, but the last passkey has to stay now.
+    let laptop = path(&alex, "Laptop").await;
+    refused(alex.delete(&laptop).await, StatusCode::CONFLICT).await;
+    alex.add_passkey("Phone").await;
+    let phone = path(&alex, "Phone").await;
+    // Of two that go at the same time, one stays.
+    let (one, other) = tokio::join!(alex.delete(&laptop), alex.delete(&phone));
+    let mut answers = [one.status(), other.status()];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+    assert_eq!(names(&alex).await.len(), 1);
+}
+
+/// As after a move, or a restore on another computer.
+#[tokio::test]
+async fn a_server_with_another_name_has_a_way_back() {
+    let (database, mut server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    riley.add_passkey("Phone").await;
+    done(riley.delete("/password").await).await;
+    let moved = [("SWARM_URL".to_owned(), "https://swarm.example".to_owned())];
+    let restart = async |server: &mut Server| {
+        server.process.kill().await.unwrap();
+        server.start_again(&database, &moved).await;
+    };
+    restart(&mut server).await;
+
+    let status = alex.json("/status").await;
+    assert_eq!(status["passkeysAt"], "https://swarm.example");
+    // An administrator with a password sees who needs a new link.
+    let alex = Browser::new(&server, "Alex's laptop");
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    let people = alex.json("/people").await;
+    let active = |name: &str| {
+        let mut people = people.as_array().unwrap().iter();
+        people.find(|person| person["username"] == name).unwrap()["active"].clone()
+    };
+    assert_eq!(
+        (active("alex"), active("riley")),
+        (json!(true), json!(false))
+    );
+    let ways = alex.json("/ways-to-sign-in").await;
+    assert_eq!(ways["passkeys"][0]["works"], false);
+    assert_eq!(ways["passkeys"][0]["serverName"], "localhost");
+    // Even a browser that would offer it doesn't get in.
+    laptop.address = "https://swarm.example".into();
+    refused(
+        alex.try_signing_in_with(&mut laptop).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    // One that doesn't work here is no way to sign in.
+    refused(alex.delete("/password").await, StatusCode::CONFLICT).await;
+
+    // Without any password, nobody can manage it, and the server says what to do.
+    database.run("UPDATE users SET password_hash = NULL").await;
+    restart(&mut server).await;
+    server
+        .wait_for_line("No administrator can sign in at https://swarm.example")
+        .await;
+    assert!(!server.output().contains("/setup/"));
+    let link = link_from_server(&database, "alex").await.unwrap();
+    let browser = Browser::new(&server, "Alex's laptop");
+    let mut new = Passkey::new();
+    new.address = "https://swarm.example".into();
+    new.name = "swarm.example".into();
+    done(browser.try_setting_up_with(&link, "", &mut new).await).await;
+    assert!(!alex.is_signed_in().await);
+    let events = audit(&browser).await;
+    let made = events
+        .iter()
+        .find(|event| event[3] == "On the server itself");
+    let made = made.unwrap();
+    assert_eq!(made[..3], ["", "Created a sign-in link", "alex"]);
+    assert!(link_from_server(&database, "nobody").await.is_none());
+
+    restart(&mut server).await;
+    done(browser.try_signing_in_with(&mut new).await).await;
+    assert!(!server.output().contains("No administrator"));
+}
+
+/// The path of the link that `swarm-server sign-in-link` prints.
+async fn link_from_server(database: &TestDatabase, username: &str) -> Option<String> {
+    let mut command = command(&database.url());
+    command.args(["sign-in-link", username]);
+    let output = command.output().await.unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.success(), text.contains("/setup/"));
+    let start = text.find("/setup/")?;
+    Some(text[start..].lines().next().unwrap().to_owned())
 }
 
 #[tokio::test]

@@ -205,7 +205,7 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
         | ["setup" | "sign-in" | "sign-ins" | "people" | "groups", ..]
         // A lost device may have its passkey again.
-        | ["confirm" | "passkeys", ..]
+        | ["confirm" | "passkeys" | "password", ..]
         | ["hosts", _, "code" | "revoke" | "machines"]
         | ["hosts", _, "machines", _, "access", _] => true,
         ["hosts", _] | ["hosts", _, "machines", _] => method != Method::DELETE,

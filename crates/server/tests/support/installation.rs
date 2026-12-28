@@ -124,6 +124,11 @@ impl Installation {
         (installation, alex)
     }
 
+    /// What the server says its address is, which passkeys belong to.
+    pub fn address(&self) -> String {
+        format!("http://localhost:{}", self.port)
+    }
+
     pub fn path(&self, name: &str) -> PathBuf {
         self.folder.path().join(name)
     }

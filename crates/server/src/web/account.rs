@@ -17,7 +17,7 @@ use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::{
     Address, App, Cookies, Problem,
-    passkeys::{EXPIRED, NO_PASSKEYS, asked},
+    passkeys::{self, EXPIRED, NO_PASSKEYS, asked},
     request::{Administrator, Asked, Body, Ids},
 };
 use crate::{
@@ -25,7 +25,10 @@ use crate::{
     backup::{self, CLOSED},
     database::Database,
     hosts::Hosts,
-    identity::{Attempt, Identity, Invited, SetUp, SignInSummary, SignedIn, parse_username},
+    identity::{
+        Attempt, Chosen, Identity, Invited, SetUp, SignInSummary, SignedIn, parse_username,
+    },
+    name::Name,
     password::Password,
     sharing::Sharing,
     terminals::Terminals,
@@ -45,6 +48,8 @@ pub fn router() -> Router<App> {
         .route("/status", get(status))
         .route("/open", post(open))
         .route("/setup/{link}", get(invited).post(set_up))
+        .route("/setup/{link}/passkey/start", post(ask_with_link))
+        .route("/setup/{link}/passkey", post(set_up_with_passkey))
         .route("/sign-in", post(sign_in))
         .route("/sign-in/passkey/start", post(ask_to_sign_in))
         .route("/sign-in/passkey", post(sign_in_with_passkey))
@@ -108,9 +113,12 @@ async fn open(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Invitation {
     /// Missing for the first administrator, who chooses one.
     username: Option<String>,
+    /// Whether everything that they signed in with before ends.
+    starts_over: bool,
 }
 
 async fn invited(
@@ -118,15 +126,23 @@ async fn invited(
     Path(link): Path<String>,
 ) -> Result<Json<Invitation>, Problem> {
     let invited = identity.invited(&Token::received(&link)).await?;
-    let username = match invited.ok_or(LINK_INVALID)? {
-        Invited::FirstAdministrator => None,
-        Invited::Person(username) => Some(username),
-    };
-    Ok(Json(Invitation { username }))
+    Ok(Json(match invited.ok_or(LINK_INVALID)? {
+        Invited::FirstAdministrator => Invitation {
+            username: None,
+            starts_over: false,
+        },
+        Invited::Person {
+            username,
+            starts_over,
+        } => Invitation {
+            username: Some(username),
+            starts_over,
+        },
+    }))
 }
 
 #[derive(Deserialize)]
-struct Chosen {
+struct NewPassword {
     /// Only the first administrator chooses one.
     #[serde(default)]
     username: String,
@@ -139,42 +155,96 @@ async fn set_up(
     State(terminals): State<Terminals>,
     Path(link): Path<String>,
     headers: HeaderMap,
-    Body(chosen): Body<Chosen>,
+    Body(new): Body<NewPassword>,
 ) -> Result<(CookieJar, StatusCode), Problem> {
     let link = Token::received(&link);
     // Checked again later. This keeps strangers from making us hash passwords.
     let invited = identity.invited(&link).await?.ok_or(LINK_INVALID)?;
-    if let Some(mistake) = chosen.password.problem() {
+    if let Some(mistake) = new.password.problem() {
         return Err(Problem::mistake(mistake));
     }
+    let chosen = Chosen::Password(new.password);
     let user_agent = user_agent(&headers);
-    let token = match invited {
-        Invited::Person(_) => {
-            let token = identity
-                .choose_password(&link, chosen.password, &user_agent)
-                .await?
-                .ok_or(LINK_INVALID)?;
-            // Whoever knew the old one may have left something running.
-            if let Some(person) = identity.signed_in(&token, false).await? {
-                terminals.end_later(person.user_id, Which::All(true));
-            }
-            token
-        }
+    let done = match invited {
+        Invited::Person { .. } => identity.start_over(&link, chosen, &user_agent).await?,
         Invited::FirstAdministrator => {
-            let username =
-                parse_username(&chosen.username).ok_or(Problem::mistake(USERNAME_RULES))?;
-            match identity
-                .set_up(&link, &username, chosen.password, &user_agent)
+            let username = parse_username(&new.username).ok_or(Problem::mistake(USERNAME_RULES))?;
+            identity
+                .set_up(&link, &username, chosen, &user_agent)
                 .await?
-            {
-                SetUp::Done(token) => token,
-                SetUp::LinkInvalid => return Err(LINK_INVALID),
-                SetUp::UsernameTaken => {
-                    return Err(Problem::mistake("That username is taken."));
-                }
-            }
         }
     };
+    finish_set_up(&identity, &terminals, cookies, done).await
+}
+
+#[derive(Deserialize)]
+struct Asking {
+    /// Only the first administrator chooses one.
+    #[serde(default)]
+    username: String,
+}
+
+async fn ask_with_link(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    Path(link): Path<String>,
+    Body(asking): Body<Asking>,
+) -> Result<(CookieJar, Json<Value>), Problem> {
+    let link = Token::received(&link);
+    let username = match identity.invited(&link).await?.ok_or(LINK_INVALID)? {
+        Invited::Person { username, .. } => username,
+        Invited::FirstAdministrator => {
+            parse_username(&asking.username).ok_or(Problem::mistake(USERNAME_RULES))?
+        }
+    };
+    let question = identity.ask_with_link(&link, &username).await?;
+    Ok(asked(cookies, question.or_problem()?))
+}
+
+async fn set_up_with_passkey(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    State(terminals): State<Terminals>,
+    Path(link): Path<String>,
+    headers: HeaderMap,
+    Asked(token): Asked,
+    Body(new): Body<passkeys::NewPasskey>,
+) -> Result<(CookieJar, StatusCode), Problem> {
+    let link = Token::received(&link);
+    let invited = identity.invited(&link).await?.ok_or(LINK_INVALID)?;
+    let name = Name::parse(&new.name).map_err(Problem::mistake)?;
+    let checked = identity.check_with_link(&link, &token, &new.credential);
+    let passkey = checked.await?.or_problem()?;
+    let username = passkey.owner.username.clone();
+    let chosen = Chosen::Passkey(Box::new(passkey), name);
+    let user_agent = user_agent(&headers);
+    let done = match invited {
+        Invited::Person { .. } => identity.start_over(&link, chosen, &user_agent).await?,
+        Invited::FirstAdministrator => {
+            identity
+                .set_up(&link, &username, chosen, &user_agent)
+                .await?
+        }
+    };
+    finish_set_up(&identity, &terminals, cookies, done).await
+}
+
+async fn finish_set_up(
+    identity: &Identity,
+    terminals: &Terminals,
+    cookies: Cookies,
+    done: SetUp,
+) -> Result<(CookieJar, StatusCode), Problem> {
+    let token = match done {
+        SetUp::Done(token) => token,
+        SetUp::LinkInvalid => return Err(LINK_INVALID),
+        SetUp::UsernameTaken => return Err(Problem::mistake("That username is taken.")),
+        SetUp::PasskeyTaken => return Err(passkeys::TAKEN),
+    };
+    // Whoever could sign in as them before may have left something running.
+    if let Some(person) = identity.signed_in(&token, false).await? {
+        terminals.end_later(person.user_id, Which::All(true));
+    }
     Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT))
 }
 

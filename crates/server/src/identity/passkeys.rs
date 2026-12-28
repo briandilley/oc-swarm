@@ -34,20 +34,23 @@ pub struct Passkeys {
 
 /// What an answer is for. It counts for nothing else.
 #[derive(Clone, Copy)]
-pub enum Purpose {
+pub enum Purpose<'a> {
     SignIn,
     /// Who is still there, in this sign-in.
     Confirm(Uuid),
     /// In this sign-in.
     Add(Uuid),
+    /// With this link.
+    SetUp(&'a Token),
 }
 
-impl Purpose {
+impl Purpose<'_> {
     fn text(self) -> String {
         match self {
             Self::SignIn => "sign-in".into(),
             Self::Confirm(sign_in) => format!("confirm {sign_in}"),
             Self::Add(sign_in) => format!("add {sign_in}"),
+            Self::SetUp(link) => format!("set-up {}", BASE64_URL_SAFE_NO_PAD.encode(link.hash())),
         }
     }
 }
@@ -122,7 +125,7 @@ impl Passkeys {
     /// Asks a browser to make a passkey, on a device that has none of the `known` ones.
     pub async fn ask_for_new(
         &self,
-        purpose: Purpose,
+        purpose: Purpose<'_>,
         owner: Owner,
         known: Vec<Vec<u8>>,
     ) -> anyhow::Result<Question> {
@@ -143,7 +146,7 @@ impl Passkeys {
 
     pub async fn check_new(
         &self,
-        purpose: Purpose,
+        purpose: Purpose<'_>,
         token: &Token,
         answer: &RegisterPublicKeyCredential,
     ) -> anyhow::Result<Answer<NewPasskey>> {
@@ -184,7 +187,7 @@ impl Passkeys {
 
     /// Asks a browser who is there. Without a list of what they have, this is the same for
     /// everyone, so it tells nobody who has a passkey.
-    pub async fn ask(&self, purpose: Purpose, theirs: &[Vec<u8>]) -> anyhow::Result<Question> {
+    pub async fn ask(&self, purpose: Purpose<'_>, theirs: &[Vec<u8>]) -> anyhow::Result<Question> {
         let (options, state) = self.webauthn.start_discoverable_authentication()?;
         let mut options = serde_json::to_value(options)?["publicKey"].take();
         let theirs = theirs.iter().map(|id| {
@@ -198,7 +201,7 @@ impl Passkeys {
 
     pub async fn take_question(
         &self,
-        purpose: Purpose,
+        purpose: Purpose<'_>,
         token: &Token,
     ) -> sqlx::Result<Option<DiscoverableAuthentication>> {
         self.take(purpose, token).await
@@ -248,7 +251,7 @@ impl Passkeys {
         Ok(Ok(()))
     }
 
-    async fn keep(&self, purpose: Purpose, state: &impl Serialize) -> anyhow::Result<Token> {
+    async fn keep(&self, purpose: Purpose<'_>, state: &impl Serialize) -> anyhow::Result<Token> {
         let token = Token::new();
         // Making room instead of refusing means a flood can't keep people out for long.
         sqlx::query(
@@ -275,7 +278,7 @@ impl Passkeys {
     /// Uses up the question at once, also if the answer turns out to be wrong.
     async fn take<T: DeserializeOwned + Send + Unpin + 'static>(
         &self,
-        purpose: Purpose,
+        purpose: Purpose<'_>,
         token: &Token,
     ) -> sqlx::Result<Option<T>> {
         let state: Option<Json<T>> = sqlx::query_scalar(

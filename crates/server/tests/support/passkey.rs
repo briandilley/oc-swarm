@@ -145,4 +145,17 @@ impl Browser {
         let options = self.ask("/sign-in/passkey/start").await;
         self.post("/sign-in/passkey", passkey.sign(&options)).await
     }
+
+    /// Opens a sign-in link and chooses a passkey there.
+    pub async fn try_setting_up_with(
+        &self,
+        link: &str,
+        username: &str,
+        passkey: &mut Passkey,
+    ) -> Response {
+        let start = format!("{link}/passkey/start");
+        let options = done(self.post(&start, json!({ "username": username })).await).await;
+        let new = json!({ "name": "Laptop", "credential": passkey.create(&options) });
+        self.post(&format!("{link}/passkey"), new).await
+    }
 }

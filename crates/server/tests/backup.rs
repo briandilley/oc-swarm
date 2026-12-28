@@ -7,9 +7,10 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use support::{
-    browser::{Browser, add, done},
+    browser::{Browser, PASSWORD, add, choice, done},
     home::docker,
     installation::{Container, Installation},
+    passkey::Passkey,
     worker::add_host,
 };
 use tokio::time::sleep;
@@ -984,4 +985,44 @@ async fn usage_goes_on_in_the_time_zone_of_the_restored_server() {
         .await;
     assert!(replaced.worked, "{}", replaced.text);
     assert_eq!(new.read("deploy/.env"), tokyo);
+}
+
+#[tokio::test]
+async fn someone_with_only_a_passkey_counts_and_gets_back_in() {
+    let (home, alex) = Installation::with_alex().await;
+    let options = alex.ask("/passkeys/start").await;
+    let mut laptop = Passkey::new();
+    laptop.address = home.address();
+    let new = json!({ "name": "Laptop", "credential": laptop.create(&options) });
+    done(alex.post("/passkeys", new).await).await;
+    done(alex.delete("/password").await).await;
+    let made = home.run("backup", &["backups"]).await;
+    assert!(made.worked, "{}", made.text);
+    let backup = home.backups()[0].to_str().unwrap().to_owned();
+
+    // Nobody loses a server that has people.
+    let refused = home.run("restore", &[&backup]).await;
+    assert!(
+        refused.text.contains("already has a server with people"),
+        "{}",
+        refused.text
+    );
+    let restored = home.run("restore", &["--replace", &backup]).await;
+    assert!(restored.worked, "{}", restored.text);
+    let options = alex.ask("/sign-in/passkey/start").await;
+    done(alex.post("/sign-in/passkey", laptop.sign(&options)).await).await;
+
+    // As if the passkey were lost.
+    let made = home.run("sign-in-link", &["alex"]).await;
+    assert!(made.worked, "{}", made.text);
+    let link = made.text.lines().find(|line| line.contains("/setup/"));
+    let link = link.unwrap().trim();
+    let path = link.strip_prefix(&home.address()).expect(link);
+    let browser = Browser::at(&home.url, "");
+    done(browser.post(path, choice("", PASSWORD)).await).await;
+    let status = browser.json("/status").await;
+    assert_eq!(status["user"]["administrator"], true);
+    let nobody = home.run("sign-in-link", &["nobody"]).await;
+    assert!(!nobody.worked && nobody.text.contains("nobody called nobody"));
+    assert!(!home.run("sign-in-link", &[]).await.worked);
 }

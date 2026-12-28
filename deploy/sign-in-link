@@ -1,0 +1,10 @@
+#!/bin/sh
+# Prints a link for someone who can't sign in any more, if no administrator can make one. It works
+# once, for one hour, and replaces everything that the person signs in with. The server has to run.
+set -eu
+cd "$(dirname "$0")"
+. ./common.sh
+
+[ $# = 1 ] || fail "Usage: ./deploy/sign-in-link <username>"
+# Inside the running server, which knows its own address.
+compose exec -T server /swarm-server sign-in-link "$1"

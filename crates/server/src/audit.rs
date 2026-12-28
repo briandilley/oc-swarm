@@ -66,6 +66,7 @@ actions! {
     LinkCreated "person.link_created" "Created a sign-in link"
     LinkCanceled "person.link_canceled" "Canceled a sign-in link"
     PasswordChosen "person.password_chosen" "Chose a password"
+    PasswordRemoved "person.password_removed" "Removed their password"
     PasskeyAdded "passkey.added" "Added a passkey"
     PasskeyRenamed "passkey.renamed" "Renamed a passkey"
     PasskeyRemoved "passkey.removed" "Removed a passkey"

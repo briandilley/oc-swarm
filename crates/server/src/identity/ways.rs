@@ -191,7 +191,7 @@ impl Identity {
     /// password can't lock out their passkeys too.
     async fn prove<T>(
         &self,
-        purpose: Purpose,
+        purpose: Purpose<'_>,
         token: &Token,
         answer: &PublicKeyCredential,
         only: Option<Uuid>,
@@ -356,6 +356,22 @@ impl Identity {
             return Ok(Change::Missing);
         }
         finish_removing(change, by, Action::PasskeyRemoved).await
+    }
+
+    pub async fn remove_password(&self, by: &SignedIn) -> sqlx::Result<Change> {
+        let Some(mut change) = self.begin_own(by, RECENT_MINUTES).await? else {
+            return Ok(Change::NotConfirmed);
+        };
+        let removed = sqlx::query(
+            "UPDATE users SET password_hash = NULL WHERE id = $1 AND password_hash IS NOT NULL",
+        )
+        .bind(by.user_id)
+        .execute(&mut *change)
+        .await?;
+        if removed.rows_affected() == 0 {
+            return Ok(Change::Missing);
+        }
+        finish_removing(change, by, Action::PasswordRemoved).await
     }
 
     /// Begins a change of someone's own ways in, and holds their row until it ends. Returns

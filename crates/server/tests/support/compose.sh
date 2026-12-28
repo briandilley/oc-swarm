@@ -48,6 +48,12 @@ shift
 case $command in
   build) cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}" ;;
   exec)
+    if [ "$2" = server ]; then
+      shift 3
+      # The one that runs already has its settings.
+      SWARM_URL=$(cat "$STAND_IN/url")
+      program "$@"
+    fi
     shift 2
     if [ "$1" = df ] && [ -f "$STAND_IN/df" ]; then exec cat "$STAND_IN/df"; fi
     exec "$docker" exec -i "$container" "$@" ;;
@@ -74,6 +80,7 @@ case $command in
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
     echo "${SWARM_TIME_ZONE-}" > "$STAND_IN/zone"
+    echo "${SWARM_URL:-http://localhost:${SWARM_PORT:-8080}}" > "$STAND_IN/url"
     echo "$now" > "$STAND_IN/runs" ;;
   stop) stop ;;
   restart) stop; "$0" compose up -d ;;

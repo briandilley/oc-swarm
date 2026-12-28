@@ -95,7 +95,14 @@ look_for_people() {
   there=$(sql "SELECT to_regclass('public.users') IS NOT NULL" swarm) || fail "$unknown"
   case $there in
     f) people=0 ;;
-    t) people=$(sql "SELECT count(*) FROM users WHERE password_hash IS NOT NULL" swarm) || fail "$unknown" ;;
+    t)
+      # Older servers have no passkeys.
+      case $(sql "SELECT to_regclass('public.passkeys') IS NOT NULL" swarm) in
+        t) or_passkey="OR id IN (SELECT user_id FROM passkeys)" ;;
+        f) or_passkey= ;;
+        *) fail "$unknown" ;;
+      esac
+      people=$(sql "SELECT count(*) FROM users WHERE password_hash IS NOT NULL $or_passkey" swarm) || fail "$unknown" ;;
     *) fail "$unknown" ;;
   esac
 }
@@ -268,8 +275,11 @@ Before you open it:
 2. If this computer has another address than the old one, run this on each host:
      sudo ./target/release/swarm-worker move https://the-new-address:8080
 3. What was removed after the backup is back: people, hosts, access, AI and Git connections.
-   Passwords that changed since are the old ones again.
+   Passwords that changed since are the old ones again, and passkeys that were removed work again.
 4. Hosts that joined after the backup have to join again as new hosts. Add them under "Hosts".
+
+Passkeys only work if the server has the same name as before. Otherwise, whoever has no password
+needs a new link from "People". If you can't sign in yourself, run ./deploy/sign-in-link <username>.
 
 Whoever connected GitHub has to sign in there again after that, on the page "Git connections".
 T

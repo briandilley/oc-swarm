@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::State,
     http::StatusCode,
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
@@ -33,6 +33,7 @@ pub fn router() -> Router<App> {
         .route("/confirm", post(confirm))
         .route("/confirm/passkey/start", post(ask_to_confirm))
         .route("/confirm/passkey", post(confirm_with_passkey))
+        .route("/password", delete(remove_password))
         .route("/passkeys/start", post(start))
         .route("/passkeys", post(add))
         .route("/passkeys/{id}", patch(rename).delete(remove))
@@ -47,6 +48,7 @@ pub const EXPIRED: Problem = Problem::new(
     StatusCode::CONFLICT,
     "That took too long, or was already used. Try again.",
 );
+pub const TAKEN: Problem = Problem::new(StatusCode::CONFLICT, "Someone uses that passkey already.");
 
 /// What the browser's answer to a [`Question`] has to come with.
 pub fn asked(cookies: Cookies, question: Question) -> (CookieJar, Json<Value>) {
@@ -72,7 +74,7 @@ impl<T> Change<T> {
                 "The server can't use that passkey. Try again, or use another device.",
             ),
             Self::Expired => EXPIRED,
-            Self::Taken => Problem::conflict("Someone uses that passkey already."),
+            Self::Taken => TAKEN,
         })
     }
 }
@@ -171,5 +173,13 @@ async fn remove(
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
     identity.remove_passkey(&by, id).await?.or_problem()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_password(
+    State(identity): State<Identity>,
+    by: SignedIn,
+) -> Result<StatusCode, Problem> {
+    identity.remove_password(&by).await?.or_problem()?;
     Ok(StatusCode::NO_CONTENT)
 }

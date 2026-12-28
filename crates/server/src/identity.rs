@@ -7,15 +7,21 @@ use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use uuid::Uuid;
+use webauthn_rs::prelude::RegisterPublicKeyCredential;
 
 use crate::{
-    audit::{Action, Entry},
+    audit::{Action, Entry, listed},
     backup,
     lasting::lost,
+    name::Name,
     password::Password,
     token::Token,
 };
-use passkeys::Passkeys;
+use passkeys::{Answer, NewPasskey, Owner, Passkeys, Purpose, Question};
+use ways::Change;
+
+/// Whoever can read the server's console can make another.
+const LINK_FROM_SERVER_HOURS: u32 = 1;
 
 /// Also counts one whose passkeys only work at an earlier address. Otherwise the next person to
 /// start the server elsewhere would set it up again.
@@ -77,13 +83,44 @@ pub enum Client<'a> {
 /// Who a private link is for.
 pub enum Invited {
     FirstAdministrator,
-    Person(String),
+    Person {
+        username: String,
+        /// They had a way to sign in before, which ends now.
+        starts_over: bool,
+    },
+}
+
+/// What someone with a link wants to sign in with.
+pub enum Chosen {
+    Password(Password),
+    Passkey(Box<NewPasskey>, Name),
+}
+
+struct Prepared {
+    password_hash: Option<String>,
+    passkey: Option<(Box<NewPasskey>, Name)>,
+}
+
+impl Chosen {
+    async fn prepare(self) -> anyhow::Result<Prepared> {
+        Ok(match self {
+            Self::Password(password) => Prepared {
+                password_hash: Some(password.hash().await?),
+                passkey: None,
+            },
+            Self::Passkey(new, name) => Prepared {
+                password_hash: None,
+                passkey: Some((new, name)),
+            },
+        })
+    }
 }
 
 pub enum SetUp {
     Done(Token),
     LinkInvalid,
     UsernameTaken,
+    PasskeyTaken,
 }
 
 pub enum Attempt<T = Token> {
@@ -158,36 +195,92 @@ impl Identity {
 
     /// Returns nothing if the link is wrong, used or expired.
     pub async fn invited(&self, link: &Token) -> sqlx::Result<Option<Invited>> {
-        let username: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT u.username FROM setup_links l LEFT JOIN users u ON u.id = l.user_id
+        let invited: Option<(Option<String>, bool)> = sqlx::query_as(
+            "SELECT username, password_hash IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)
+             FROM setup_links l LEFT JOIN users u ON u.id = l.user_id
              WHERE token_hash = $1 AND expires_at > now()",
         )
         .bind(link.hash())
         .fetch_optional(&self.pool)
         .await?;
-        Ok(username.map(|username| username.map_or(Invited::FirstAdministrator, Invited::Person)))
+        Ok(invited.map(|(username, starts_over)| match username {
+            None => Invited::FirstAdministrator,
+            Some(username) => Invited::Person {
+                username,
+                starts_over,
+            },
+        }))
     }
 
-    /// Uses up a person's link, sets their password and signs them in. Their
-    /// earlier sign-ins end. Returns nothing if the link no longer works.
-    pub async fn choose_password(
+    /// Asks the browser with a link for a passkey. The first administrator also chooses a
+    /// username, which nobody has yet. Returns nothing if the link no longer works.
+    pub async fn ask_with_link(
         &self,
         link: &Token,
-        password: Password,
+        username: &str,
+    ) -> anyhow::Result<Change<Question>> {
+        let Some(passkeys) = &self.passkeys else {
+            return Ok(Change::NoPasskeys);
+        };
+        let invited: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+            "SELECT u.id, username FROM setup_links l LEFT JOIN users u ON u.id = l.user_id
+             WHERE token_hash = $1 AND expires_at > now()",
+        )
+        .bind(link.hash())
+        .fetch_optional(&self.pool)
+        .await?;
+        let owner = match invited {
+            None => return Ok(Change::Missing),
+            Some((Some(id), Some(username))) => Owner { id, username },
+            Some(_) => Owner {
+                id: Uuid::new_v4(),
+                username: username.to_owned(),
+            },
+        };
+        // Their earlier ones end with the link, so the same device may make another.
+        let question = passkeys.ask_for_new(Purpose::SetUp(link), owner, Vec::new());
+        Ok(Change::Done(question.await?))
+    }
+
+    pub async fn check_with_link(
+        &self,
+        link: &Token,
+        token: &Token,
+        answer: &RegisterPublicKeyCredential,
+    ) -> anyhow::Result<Change<NewPasskey>> {
+        let Some(passkeys) = &self.passkeys else {
+            return Ok(Change::NoPasskeys);
+        };
+        let purpose = Purpose::SetUp(link);
+        Ok(match passkeys.check_new(purpose, token, answer).await? {
+            Answer::Right(new) => Change::Done(new),
+            Answer::Wrong => Change::Wrong,
+            Answer::Expired => Change::Expired,
+        })
+    }
+
+    /// Uses up a person's link and signs them in. What they chose replaces every earlier way in,
+    /// because someone else may know or have it, and their earlier sign-ins end.
+    pub async fn start_over(
+        &self,
+        link: &Token,
+        chosen: Chosen,
         user_agent: &str,
-    ) -> anyhow::Result<Option<Token>> {
-        let password_hash = password.hash().await?;
+    ) -> anyhow::Result<SetUp> {
+        let chosen = chosen.prepare().await?;
         let mut change = self.pool.begin().await?;
         // Every change holds the person's row first, so that none wait for each other.
-        let user: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT u.id, username FROM users u JOIN setup_links l ON l.user_id = u.id
+        let user: Option<(Uuid, String, bool)> = sqlx::query_as(
+            "SELECT u.id, username, password_hash IS NOT NULL
+             FROM users u JOIN setup_links l ON l.user_id = u.id
              WHERE token_hash = $1 FOR UPDATE OF u",
         )
         .bind(link.hash())
         .fetch_optional(&mut *change)
         .await?;
-        let Some((id, username)) = user else {
-            return Ok(None);
+        let Some((id, username, had_password)) = user else {
+            return Ok(SetUp::LinkInvalid);
         };
         let used =
             sqlx::query("DELETE FROM setup_links WHERE token_hash = $1 AND expires_at > now()")
@@ -195,11 +288,15 @@ impl Identity {
                 .execute(&mut *change)
                 .await?;
         if used.rows_affected() == 0 {
-            return Ok(None);
+            return Ok(SetUp::LinkInvalid);
         }
+        let passkeys = sqlx::query("DELETE FROM passkeys WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
         sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
             .bind(id)
-            .bind(password_hash)
+            .bind(&chosen.password_hash)
             .execute(&mut *change)
             .await?;
         sqlx::query("DELETE FROM sign_ins WHERE user_id = $1")
@@ -210,14 +307,28 @@ impl Identity {
             .bind(&username)
             .execute(&mut *change)
             .await?;
-        Entry::new(Action::PasswordChosen)
+        let ended = [
+            (had_password && chosen.password_hash.is_none()).then_some("password"),
+            (passkeys.rows_affected() > 0).then_some("passkeys"),
+        ];
+        let ended: Vec<String> = ended.into_iter().flatten().map(str::to_owned).collect();
+        let detail = listed("Ended their earlier", &ended);
+        let action = match chosen.password_hash {
+            Some(_) => Action::PasswordChosen,
+            None => Action::PasskeyAdded,
+        };
+        if !self.save_chosen(&mut change, id, &chosen).await? {
+            return Ok(SetUp::PasskeyTaken);
+        }
+        Entry::new(action)
             .by(&username)
+            .detail(&detail)
             .record(&mut *change)
             .await?;
         let token = start_sign_in(&mut change, id, &username, Client::Browser(user_agent)).await?;
         change.commit().await?;
         self.check_sign_ins();
-        Ok(Some(token))
+        Ok(SetUp::Done(token))
     }
 
     /// Uses up the link, creates the first administrator and signs them in.
@@ -225,10 +336,10 @@ impl Identity {
         &self,
         link: &Token,
         username: &str,
-        password: Password,
+        chosen: Chosen,
         user_agent: &str,
     ) -> anyhow::Result<SetUp> {
-        let password_hash = password.hash().await?;
+        let chosen = chosen.prepare().await?;
 
         let mut change = self.pool.begin().await?;
         lock_administrators(&mut change).await?;
@@ -240,26 +351,84 @@ impl Identity {
         if used.rows_affected() == 0 {
             return Ok(SetUp::LinkInvalid);
         }
-        let user_id: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO users (username, administrator, password_hash) VALUES ($1, true, $2)
-             ON CONFLICT (username) DO NOTHING RETURNING id",
+        // A passkey already has the ID of its owner.
+        let id = match &chosen.passkey {
+            Some((new, _)) => new.owner.id,
+            None => Uuid::new_v4(),
+        };
+        let added = sqlx::query(
+            "INSERT INTO users (id, username, administrator, password_hash)
+             VALUES ($1, $2, true, $3) ON CONFLICT (username) DO NOTHING",
         )
+        .bind(id)
         .bind(username)
-        .bind(password_hash)
-        .fetch_optional(&mut *change)
+        .bind(&chosen.password_hash)
+        .execute(&mut *change)
         .await?;
-        let Some(user_id) = user_id else {
+        if added.rows_affected() == 0 {
             // Rolls back, so the link still works.
             return Ok(SetUp::UsernameTaken);
-        };
+        }
         Entry::new(Action::InstallationSetUp)
             .by(username)
             .record(&mut *change)
             .await?;
-        let token =
-            start_sign_in(&mut change, user_id, username, Client::Browser(user_agent)).await?;
+        if chosen.passkey.is_some() {
+            if !self.save_chosen(&mut change, id, &chosen).await? {
+                return Ok(SetUp::PasskeyTaken);
+            }
+            Entry::new(Action::PasskeyAdded)
+                .by(username)
+                .record(&mut *change)
+                .await?;
+        }
+        let token = start_sign_in(&mut change, id, username, Client::Browser(user_agent)).await?;
         change.commit().await?;
         Ok(SetUp::Done(token))
+    }
+
+    /// Returns false if the passkey is someone else's already.
+    async fn save_chosen(
+        &self,
+        change: &mut sqlx::PgConnection,
+        id: Uuid,
+        chosen: &Prepared,
+    ) -> sqlx::Result<bool> {
+        match (&self.passkeys, &chosen.passkey) {
+            (Some(passkeys), Some((new, name))) if new.owner.id == id => {
+                passkeys.save(change, new, name).await
+            }
+            (_, Some(_)) => Ok(false),
+            (_, None) => Ok(true),
+        }
+    }
+
+    /// Makes a link for someone who can't sign in any more. Only for whoever runs the server
+    /// itself, and may do anything with it anyway. Returns nothing if there is no such person.
+    pub async fn offer_link(&self, username: &str) -> sqlx::Result<Option<Token>> {
+        let mut change = self.pool.begin().await?;
+        let id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE username = $1 FOR UPDATE")
+                .bind(username)
+                .fetch_optional(&mut *change)
+                .await?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let link = new_link(&mut change, id, LINK_FROM_SERVER_HOURS).await?;
+        Entry::new(Action::LinkCreated)
+            .about(username)
+            .detail("On the server itself")
+            .record(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(Some(link))
+    }
+
+    /// Whether nobody could manage the server at the address that it has now.
+    pub async fn lacks_administrator(&self) -> anyhow::Result<bool> {
+        let mut connection = self.pool.acquire().await?;
+        Ok(!has_administrator(&mut connection).await?)
     }
 
     pub async fn sign_in(
@@ -469,6 +638,36 @@ pub async fn lock_administrators(change: &mut sqlx::PgConnection) -> sqlx::Resul
         .execute(change)
         .await?;
     Ok(())
+}
+
+/// Whether someone can still manage the server.
+pub async fn has_administrator(change: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users JOIN able_to_sign_in USING (id) WHERE administrator)",
+    )
+    .fetch_one(change)
+    .await
+}
+
+/// Replaces any earlier link of this person, whose row the change holds.
+pub async fn new_link(
+    change: &mut sqlx::PgConnection,
+    person: Uuid,
+    hours: u32,
+) -> sqlx::Result<Token> {
+    let link = Token::new();
+    sqlx::query(
+        "INSERT INTO setup_links (token_hash, expires_at, user_id)
+         VALUES ($1, now() + $3 * interval '1 hour', $2)
+         ON CONFLICT (user_id) DO UPDATE
+         SET token_hash = excluded.token_hash, expires_at = excluded.expires_at",
+    )
+    .bind(link.hash())
+    .bind(person)
+    .bind(f64::from(hours))
+    .execute(change)
+    .await?;
+    Ok(link)
 }
 
 pub async fn start_sign_in(

@@ -66,7 +66,7 @@ use clap::Parser;
 use database::{Database, is_too_new};
 use git::GitConnections;
 use hosts::Hosts;
-use identity::{Identity, passkeys::Passkeys};
+use identity::{Identity, parse_username, passkeys::Passkeys};
 use listen::Listener;
 use prompt_files::PromptFiles;
 use settings::Settings;
@@ -238,6 +238,18 @@ async fn run(
 ) -> anyhow::Result<()> {
     match task {
         Task::Migrate => bring_up_to_date(database, vault).await?,
+        Task::SignInLink { username } => {
+            let identity = Identity::new(database.pool.clone(), None);
+            let name = parse_username(username).unwrap_or_default();
+            let Some(link) = identity.offer_link(&name).await? else {
+                bail!("there is nobody called {username}");
+            };
+            let link = format!("{}setup/{}", settings.url, link.reveal());
+            println!(
+                "\nOpen this link to choose how {name} signs in from now on. It works once, for \
+                 one hour,\nand ends what {name} uses now.\n\n  {link}\n"
+            );
+        }
         Task::DescribeBackup => {
             let certificate_key = settings.certificate_key_file.as_deref();
             println!(
@@ -345,6 +357,12 @@ async fn print_setup_link(identity: &Identity, url: &Url) -> anyhow::Result<()> 
             "\nSet up this server by opening the link below. It works once, for one hour.\n\
              Restart the server to get a new one.\n\n  {url}setup/{}\n",
             link.reveal()
+        );
+    } else if identity.lacks_administrator().await? {
+        println!(
+            "\nNo administrator can sign in at {url}, because passkeys only work at the address\n\
+             where they were added. Get a link for one of them: ./deploy/sign-in-link <username>\n\
+             Without Compose: swarm-server sign-in-link <username>\n"
         );
     }
     Ok(())

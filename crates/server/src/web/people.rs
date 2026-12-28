@@ -111,7 +111,7 @@ fn or_problem(changed: Changed) -> Result<StatusCode, Problem> {
     }
 }
 
-/// Where the person chooses a password. It can't be shown again.
+/// Where the person chooses how to sign in. It can't be shown again.
 #[derive(Serialize)]
 struct Link {
     link: String,
