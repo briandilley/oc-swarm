@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use sqlx::PgConnection;
 use swarm_protocol::{
-    capacity::{Need, Taken},
+    capacity::{Need, Taken, Whose},
     v1,
 };
 use uuid::Uuid;
@@ -53,6 +53,7 @@ impl From<Limits> for v1::Limits {
     fn from(limits: Limits) -> Self {
         let number = |limit: Option<i32>| limit.map(i32::unsigned_abs);
         Self {
+            sandboxes: None,
             running: number(limits.max_running),
             cpu_millis: number(limits.max_cpu_millis),
             memory_mb: number(limits.max_memory_mb),
@@ -61,10 +62,94 @@ impl From<Limits> for v1::Limits {
     }
 }
 
+/// How many sandboxes may exist on a machine, and how it is shared.
+#[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Shares {
+    /// For everybody together, running or not. Nothing means no limit.
+    pub max_sandboxes: Option<i32>,
+    /// For each person without an exception.
+    pub person_sandboxes: i32,
+    pub person_running: i32,
+}
+
+impl Shares {
+    /// What everyone gets who has no exception.
+    pub fn person(&self) -> Share {
+        Share {
+            sandboxes: self.person_sandboxes,
+            running: self.person_running,
+        }
+    }
+
+    /// Says what is wrong with them, if anything.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.max_sandboxes.is_some_and(|most| most < 0) {
+            Some(NEGATIVE)
+        } else {
+            self.person().problem()
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        let all = match self.max_sandboxes {
+            Some(most) => count(most),
+            None => "Any number of sandboxes".into(),
+        };
+        format!("{all}. Each person: {}", self.person().describe())
+    }
+}
+
+/// How many sandboxes one person may have on a machine.
+#[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    /// Running or not.
+    pub sandboxes: i32,
+    pub running: i32,
+}
+
+pub const NEGATIVE: &str = "Limits can't be less than zero.";
+
+impl Share {
+    /// Says what is wrong with it, if anything.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.running < 0 {
+            Some(NEGATIVE)
+        } else if self.running > self.sandboxes {
+            Some("A person can't run more sandboxes than they may have.")
+        } else {
+            None
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        format!("{}, {} running", count(self.sandboxes), self.running)
+    }
+}
+
+fn count(sandboxes: i32) -> String {
+    match sandboxes {
+        1 => "1 sandbox".into(),
+        many => format!("{many} sandboxes"),
+    }
+}
+
+impl From<Share> for v1::Limits {
+    fn from(share: Share) -> Self {
+        Self {
+            sandboxes: Some(share.sandboxes.unsigned_abs()),
+            running: Some(share.running.unsigned_abs()),
+            ..Default::default()
+        }
+    }
+}
+
 /// What sandboxes take, for administrators.
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TakenView {
+    sandboxes: u64,
     running: u64,
     cpu_millis: u64,
     memory_mb: u64,
@@ -76,6 +161,9 @@ pub struct TakenView {
 pub struct Capacity {
     hosts: HashMap<Uuid, OnHost>,
     machines: HashMap<Uuid, Taken>,
+    /// What each person has on a machine. The machine comes first.
+    people: HashMap<(Uuid, Uuid), Taken>,
+    exceptions: HashMap<(Uuid, Uuid), Share>,
 }
 
 #[derive(Default)]
@@ -98,6 +186,7 @@ impl Capacity {
             id: Uuid,
             machine_id: Uuid,
             host_id: Uuid,
+            owner_id: Uuid,
             running: bool,
             goes: bool,
             cpu_millis: i32,
@@ -117,7 +206,7 @@ impl Capacity {
         .fetch_all(&mut *change)
         .await?;
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT s.id, machine_id, host_id, wanted = 'running' AS running,
+            "SELECT s.id, machine_id, host_id, owner_id, wanted = 'running' AS running,
                  wanted = 'deleted' AS goes,
                  s.cpu_millis, s.memory_mb
              FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE host_id = ANY($1)",
@@ -130,6 +219,20 @@ impl Capacity {
                  AND id IN (SELECT id FROM active_agents)",
         )
         .bind(hosts)
+        .fetch_all(&mut *change)
+        .await?;
+        #[derive(sqlx::FromRow)]
+        struct Exception {
+            machine_id: Uuid,
+            user_id: Uuid,
+            #[sqlx(flatten)]
+            share: Share,
+        }
+        let exceptions: Vec<Exception> = sqlx::query_as(
+            "SELECT e.* FROM machine_exceptions e JOIN machines m ON m.id = machine_id
+             WHERE host_id = ANY($1)",
+        )
+        .bind(hosts)
         .fetch_all(change)
         .await?;
 
@@ -137,6 +240,11 @@ impl Capacity {
         let mut all = Self {
             hosts: HashMap::new(),
             machines: HashMap::new(),
+            people: HashMap::new(),
+            exceptions: exceptions
+                .into_iter()
+                .map(|one| ((one.machine_id, one.user_id), one.share))
+                .collect(),
         };
         for HostRow { id, limits } in limits {
             let from_host = connected.reported(id);
@@ -161,8 +269,11 @@ impl Capacity {
             let host = all.hosts.get_mut(&row.host_id);
             let host = host.map(|host| &mut host.taken);
             let machine = all.machines.entry(row.machine_id).or_default();
-            for taken in host.into_iter().chain([machine]) {
+            let person = (row.machine_id, row.owner_id);
+            let person = all.people.entry(person).or_default();
+            for taken in host.into_iter().chain([machine, person]) {
                 taken.storage_bytes = taken.storage_bytes.saturating_add(storage);
+                taken.sandboxes += u64::from(!row.goes);
                 if row.running {
                     taken.add(&Need {
                         cpu_millis: row.cpu_millis.unsigned_abs(),
@@ -195,28 +306,50 @@ impl Capacity {
     /// Why an agent daemon doesn't fit on a host, if so. It doesn't count for any machine.
     pub fn agent_refusal(&self, host: Uuid, agent: &Need) -> Option<String> {
         let host = self.hosts.get(&host)?;
-        Some(host.limits.reached(&host.taken, agent)?.explain(true))
+        Some(
+            host.limits
+                .reached(&host.taken, agent)?
+                .explain(Whose::Host),
+        )
     }
 
-    /// Why another sandbox doesn't fit on a machine, if so.
-    pub fn refusal(&self, machine: &Machine, need: &Need) -> Option<String> {
-        let limits: v1::Limits = machine.limits.into();
-        let taken = self.on_machine(machine.id);
-        if let Some(reached) = limits.reached(&taken, need) {
-            return Some(reached.explain(false));
-        }
-        let host = self.hosts.get(&machine.host_id)?;
-        Some(host.limits.reached(&host.taken, need)?.explain(true))
+    /// Why another sandbox of this person doesn't fit on a machine, if so.
+    pub fn refusal(&self, machine: &Machine, person: Uuid, need: &Need) -> Option<String> {
+        let mut all = self.all_limits(machine, person);
+        all.find_map(|(whose, limits, taken)| Some(limits.reached(&taken, need)?.explain(whose)))
     }
 
-    /// How many more sandboxes fit on a machine, or nothing without limits.
-    pub fn room(&self, machine: &Machine) -> Option<u64> {
+    /// How many more sandboxes this person can have on a machine.
+    pub fn room(&self, machine: &Machine, person: Uuid) -> Option<u64> {
         let need = machine.sandboxes.need();
-        let limits: v1::Limits = machine.limits.into();
-        let here = limits.room(&self.on_machine(machine.id), &need);
+        let all = self.all_limits(machine, person);
+        all.filter_map(|(_, limits, taken)| limits.room(&taken, &need))
+            .min()
+    }
+
+    /// All that a sandbox of this person has to fit in, and what is taken of it. Their own
+    /// comes first, because they can do something about that.
+    fn all_limits(
+        &self,
+        machine: &Machine,
+        person: Uuid,
+    ) -> impl Iterator<Item = (Whose, v1::Limits, Taken)> {
+        let key = (machine.id, person);
+        let share = self.exceptions.get(&key).copied();
+        let share = share.unwrap_or_else(|| machine.shares.person());
+        let theirs = self.people.get(&key).copied().unwrap_or_default();
+        let limits = v1::Limits {
+            sandboxes: machine.shares.max_sandboxes.map(i32::unsigned_abs),
+            ..machine.limits.into()
+        };
         let host = self.hosts.get(&machine.host_id);
-        let host = host.and_then(|host| host.limits.room(&host.taken, &need));
-        here.into_iter().chain(host).min()
+        let host = host.map(|host| (Whose::Host, host.limits, host.taken));
+        [
+            (Whose::Person, share.into(), theirs),
+            (Whose::Machine, limits, self.on_machine(machine.id)),
+        ]
+        .into_iter()
+        .chain(host)
     }
 
     fn on_machine(&self, id: Uuid) -> Taken {
@@ -241,6 +374,7 @@ impl Capacity {
 
 fn view(taken: Taken, online: bool) -> TakenView {
     TakenView {
+        sandboxes: taken.sandboxes,
         running: taken.running,
         cpu_millis: taken.cpu_millis,
         memory_mb: taken.memory_mb,

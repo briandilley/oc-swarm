@@ -23,7 +23,7 @@ use crate::{
     audit::{Action, Entry, listed, sentences},
     backup,
     identity::SignedIn,
-    limits::Limits,
+    limits::{Limits, Share, Shares},
     name::{Name, name_taken},
     stops::{Because, stop_all_on, stop_on_machine, stop_without_access},
     token::Token,
@@ -246,6 +246,9 @@ pub struct Machine {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub limits: Limits,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub shares: Shares,
 }
 
 /// The first version of the protocol with networks. Workers before it always start sandboxes
@@ -491,7 +494,8 @@ impl Machine {
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
         network, public_internet, destinations, h.backends AS host_backends, tells_networks,
-        m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb
+        m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb,
+        max_sandboxes, person_sandboxes, person_running
     FROM machines m JOIN hosts h ON h.id = host_id";
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -916,26 +920,120 @@ impl Hosts {
         Ok(Saved::Done)
     }
 
-    /// Leaves sandboxes that are already running alone.
+    /// Changes only what is given. Leaves all existing sandboxes alone, also if there are more
+    /// than that.
     pub async fn set_machine_limits(
         &self,
         by: &SignedIn,
         id: Uuid,
-        limits: Limits,
+        limits: Option<Limits>,
+        shares: Option<Shares>,
     ) -> sqlx::Result<Saved> {
         let mut change = self.pool.begin().await?;
         let Some(machine) = lock_machine(&mut change, id).await? else {
             return Ok(Saved::Missing);
         };
-        if machine.limits == limits {
+        let limits = limits.unwrap_or(machine.limits);
+        let shares = shares.unwrap_or(machine.shares);
+        if let (Some(running), Some(all)) = (limits.max_running, shares.max_sandboxes)
+            && running > all
+        {
+            return Ok(Saved::Refused(
+                "A machine can't run more sandboxes than may exist on it.".into(),
+            ));
+        }
+        let entry = |action| Entry::new(action).by(&by.username).about(&machine.name);
+        if machine.shares != shares {
+            // Along with the running ones, which the database compares them to.
+            sqlx::query(
+                "UPDATE machines SET max_sandboxes = $2, max_running = $3, person_sandboxes = $4,
+                     person_running = $5 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(shares.max_sandboxes)
+            .bind(limits.max_running)
+            .bind(shares.person_sandboxes)
+            .bind(shares.person_running)
+            .execute(&mut *change)
+            .await?;
+            let (new, old) = (shares.describe(), machine.shares.describe());
+            entry(Action::MachineSharesChanged)
+                .detail(&format!("{new}. Was {old}"))
+                .record(&mut *change)
+                .await?;
+        }
+        if machine.limits != limits {
+            save_limits(&mut change, "machines", id, limits).await?;
+            let (new, old) = (limits.describe(), machine.limits.describe());
+            entry(Action::MachineLimitsChanged)
+                .detail(&format!("{new}. Was {old}"))
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        self.sync(machine.host_id);
+        Ok(Saved::Done)
+    }
+
+    /// Gives a person more or less of a machine than everyone else, or the same again. Leaves
+    /// their existing sandboxes alone.
+    pub async fn set_exception(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        person: Uuid,
+        share: Option<Share>,
+    ) -> sqlx::Result<Saved> {
+        let mut change = self.pool.begin().await?;
+        let name: Option<String> =
+            sqlx::query_scalar("SELECT username FROM users WHERE id = $1 FOR SHARE")
+                .bind(person)
+                .fetch_optional(&mut *change)
+                .await?;
+        let machine = lock_machine(&mut change, id).await?;
+        let (Some(name), Some(machine)) = (name, machine) else {
+            return Ok(Saved::Missing);
+        };
+        let old: Option<Share> = sqlx::query_as(
+            "SELECT sandboxes, running FROM machine_exceptions
+             WHERE machine_id = $1 AND user_id = $2",
+        )
+        .bind(id)
+        .bind(person)
+        .fetch_optional(&mut *change)
+        .await?;
+        if old == share {
             return Ok(Saved::Done);
         }
-        save_limits(&mut change, "machines", id, limits).await?;
-        let (new, old) = (limits.describe(), machine.limits.describe());
-        Entry::new(Action::MachineLimitsChanged)
+        let query = match share {
+            Some(_) => {
+                "INSERT INTO machine_exceptions VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (machine_id, user_id)
+                 DO UPDATE SET sandboxes = excluded.sandboxes, running = excluded.running"
+            }
+            None => "DELETE FROM machine_exceptions WHERE machine_id = $1 AND user_id = $2",
+        };
+        let mut query = sqlx::query(query).bind(id).bind(person);
+        if let Some(share) = share {
+            query = query.bind(share.sandboxes).bind(share.running);
+        }
+        query.execute(&mut *change).await?;
+        let describe = |share: Option<Share>| match share {
+            Some(share) => share.describe(),
+            None => format!(
+                "the same as everyone, {}",
+                machine.shares.person().describe()
+            ),
+        };
+        Entry::new(Action::ExceptionChanged)
             .by(&by.username)
-            .about(&machine.name)
-            .detail(&format!("{new}. Was {old}"))
+            .about(&name)
+            .detail(&format!(
+                "Machine {}: {}. Was {}",
+                machine.name,
+                describe(share),
+                describe(old)
+            ))
             .record(&mut *change)
             .await?;
         change.commit().await?;

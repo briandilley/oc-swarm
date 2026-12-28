@@ -73,6 +73,11 @@ server that was restored from a backup doesn't lose what is newer. Such a server
 until an administrator opens it. Until then, only administrators can sign in, and hosts stop
 everything and delete nothing. See [ADR 0030](adr/0030-back-up-restore-and-upgrade.md).
 
+A new sandbox has to fit into its owner's share of the machine, into the machine's limits and
+into the host's, and the lowest wins. The server decides that in one place, while it holds the
+host's row in the database, so two requests can't both take the last slot.
+See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
+
 ## How others reach the server
 
 After `deploy/start`, the server is open to the local network with HTTPS, on one port. It is the
@@ -613,6 +618,7 @@ that is newer than the server is refused, so the server always goes first.
 - [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)
 - [Passkeys belong to the server's one address](adr/0040-passkeys-belong-to-one-address.md)
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
+- [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 
 ## First version
 

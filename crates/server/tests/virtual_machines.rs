@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use support::{
     browser::{done, refused},
     commands::Running,
-    home::Home,
+    home::{Home, shares},
 };
 use tokio::{net::TcpListener, task::JoinSet, time::sleep};
 
@@ -51,7 +51,7 @@ async fn riley_uses_a_virtual_machine() {
             "backend": "qemu", "image": image, "cpuMillis": 500, "memoryMb": 192
         });
         let network = json!({ "network": "proxy", "destinations": ["files.test"] });
-        json!({ "sandboxes": sandboxes, "network": network })
+        json!({ "sandboxes": sandboxes, "network": network, "shares": shares(100, 100) })
     };
 
     // The host tells Alex what is missing, and notices once it is there.

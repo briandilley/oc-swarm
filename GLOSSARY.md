@@ -71,6 +71,11 @@ _Avoid_: Host
 
 **Machine budget**: The CPU, memory, storage, and separate limits on running **Sandboxes** and active **Agents** that an **Administrator** allocates to the **Swarm** on one **Machine**.
 
+**Slot**: Room for one **Sandbox** on a **Machine**. A **Sandbox** takes it from the moment it is created until it is deleted, whether or not it runs. An **Agent daemon** takes none.
+
+**Share**: How many **Slots** a **User** may take on a **Machine**, and how many of their **Sandboxes** may run there at once. An **Administrator** sets one for everybody, and exceptions for single people.
+_Avoid_: Quota
+
 **Machine capability**: A property of a **Machine** that determines which **Environments** it can run.
 
 **Host worker**: The service responsible for managing **Sandboxes** and enforcing local limits on one **Host**.

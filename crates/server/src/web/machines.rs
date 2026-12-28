@@ -37,7 +37,7 @@ pub struct MachineView {
     unavailable: Option<String>,
     /// Why no agent can work there, if so. Sandboxes may still be possible.
     no_agents: Option<String>,
-    /// How many more sandboxes fit, or nothing without limits.
+    /// How many more sandboxes fit, or nothing if none can.
     room: Option<u64>,
     #[serde(flatten)]
     network: NetworkSettings,
@@ -91,7 +91,7 @@ pub async fn list(
     by: SignedIn,
 ) -> Result<Json<Vec<MachineView>>, Problem> {
     let machines = access.machines(by.user_id).await?;
-    let openings = sandboxes.openings(&machines).await?;
+    let openings = sandboxes.openings(&by, &machines).await?;
     let mut personal = sandboxes.personal(&by, &machines).await?;
     let view = |(machine, opening): (Machine, Opening)| {
         let personal = personal.remove(&machine.id).unwrap_or_default();
@@ -111,7 +111,7 @@ async fn show(
     let machine = access.machine(by.user_id, id).await?;
     let machine = machine.ok_or(Problem::NOT_FOUND)?;
     let one = std::slice::from_ref(&machine);
-    let opening = sandboxes.openings(one).await?.pop();
+    let opening = sandboxes.openings(&by, one).await?.pop();
     let opening = opening.ok_or(Problem::NOT_FOUND)?;
     let personal = sandboxes.personal(&by, one).await?.remove(&machine.id);
     let personal = personal.unwrap_or_default();

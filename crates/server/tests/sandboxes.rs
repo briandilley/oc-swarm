@@ -7,15 +7,15 @@ use std::time::Duration;
 
 use ed25519_dalek::SigningKey;
 use futures_util::future::join_all;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::{Connection, Executor, PgConnection};
 use support::{
     Server,
     backend::{on_qemu, sandboxes},
-    browser::{add_machine, audit, done, person, refused, set_access, set_up},
+    browser::{Browser, add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
-    home::{BEFORE_NETWORKS, Home, docker, id},
+    home::{BEFORE_NETWORKS, Home, docker, id, shares},
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
 use swarm_protocol::v1::{
@@ -639,7 +639,7 @@ async fn sandboxes_stay_within_limits() {
     let negative = json!({ "limits": { "maxRunning": -1 } });
     let response = home.alex.patch(&home.host, negative).await;
     refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
-    assert!(home.riley.json(&home.machine).await["room"].is_null());
+    assert_eq!(home.riley.json(&home.machine).await["room"], 100);
 
     // Everyone wants the last places at once. Each takes 0.5 CPU and this much memory.
     let memory = sandboxes(IMAGE).await["memoryMb"].as_i64().unwrap();
@@ -744,6 +744,221 @@ async fn sandboxes_stay_within_limits() {
     assert_eq!(changes[0], "2 running. Was No limits");
     assert_eq!(changes[1], "1.499 CPU. Was 2 running");
     assert_eq!(changes.last(), Some(&"No limits. Was 1 running"));
+}
+
+#[tokio::test]
+async fn each_person_has_a_share_of_a_machine() {
+    let home = Home::new().await;
+    let (alex, riley) = (&home.alex, &home.riley);
+    // What everyone starts with.
+    let settings = alex.json(&home.settings).await;
+    let start = ["personSandboxes", "personRunning", "maxSandboxes"].map(|name| &settings[name]);
+    assert_eq!(json!(start), json!([2, 1, null]));
+    home.use_image(IMAGE).await;
+    let share = async |shares: Value| {
+        done(
+            alex.patch(&home.settings, json!({ "shares": shares }))
+                .await,
+        )
+        .await;
+    };
+    let me = person(alex, "alex").await;
+    set_access(alex, &home.settings, &me, true).await;
+    let exception = |of: &str| {
+        let person = id(of);
+        format!("{}/exceptions/{person}", home.settings)
+    };
+    let (mine, theirs) = (exception(&me), exception(&person(alex, "riley").await));
+    let except = async |of: &str, sandboxes: i32, running: i32| {
+        let share = json!({ "sandboxes": sandboxes, "running": running });
+        alex.send(Method::PUT, of, share).await
+    };
+    let list = format!("{}/sandboxes", home.machine);
+    let create = async |by: &Browser| by.post(&list, json!({ "name": "Tests" })).await;
+    let refusal = async || {
+        let reason = refused(create(riley).await, StatusCode::CONFLICT).await;
+        assert_eq!(riley.json(&home.machine).await["unavailable"], reason);
+        reason
+    };
+
+    // Riley can't take a second one by asking often. Alex still gets one.
+    share(shares(1, 1)).await;
+    assert_eq!(riley.json(&home.machine).await["room"], 1);
+    let rush = join_all((0..6).map(|_| create(riley))).await;
+    let accepted = rush.iter().filter(|one| one.status().is_success());
+    assert_eq!(accepted.count(), 1);
+    let full = "You have reached your sandbox limit on this machine. Delete one of yours there, \
+                or ask an administrator for more.";
+    assert_eq!(refusal().await, full);
+    done(create(alex).await).await;
+
+    // Stopped ones keep their slot, but not their running place.
+    done(except(&theirs, 3, 2).await).await;
+    home.create("Second").await;
+    let busy = refusal().await;
+    assert!(busy.contains("your running sandbox limit"), "{busy}");
+    assert!(busy.contains("Stop one of yours"), "{busy}");
+    let all = riley.json(&list).await;
+    let [second, first] =
+        [0, 1].map(|at| format!("/sandboxes/{}", all[at]["id"].as_str().unwrap()));
+    home.wait_until(&first, "running").await;
+    home.wait_until(&second, "running").await;
+    let run = async |sandbox: &str, running: bool| {
+        riley.patch(sandbox, json!({ "running": running })).await
+    };
+    done(run(&first, false).await).await;
+    let third = home.create("Third").await;
+    home.wait_until(&third, "running").await;
+    done(run(&third, false).await).await;
+    assert_eq!(refusal().await, full);
+
+    // Less than they have only stops new ones. Waking one needs no slot.
+    done(alex.delete(&theirs).await).await;
+    let reason = refused(run(&third, true).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("your running sandbox limit"), "{reason}");
+    home.wait_until(&second, "running").await;
+    assert!(home.is_running(&second).await);
+    done(run(&second, false).await).await;
+    done(run(&third, true).await).await;
+    home.wait_until(&third, "running").await;
+    assert_eq!(refusal().await, full);
+
+    // Two people want the last slot of the machine, where four sandboxes are now.
+    done(except(&mine, 9, 9).await).await;
+    done(except(&theirs, 9, 9).await).await;
+    let mut most = shares(1, 1);
+    most["maxSandboxes"] = 5.into();
+    share(most.clone()).await;
+    let rush = join_all([alex, riley, alex, riley, alex, riley].map(create)).await;
+    let accepted = rush.iter().filter(|one| one.status().is_success());
+    assert_eq!(accepted.count(), 1);
+    assert_eq!(
+        refusal().await,
+        "This machine has reached its sandbox limit."
+    );
+    assert_eq!(alex.json(&home.settings).await["taken"]["sandboxes"], 5);
+
+    // Running can't be higher than slots, for a person or for everybody.
+    let wrong = StatusCode::UNPROCESSABLE_ENTITY;
+    refused(except(&theirs, 1, 2).await, wrong).await;
+    refused(except(&theirs, 1, -1).await, wrong).await;
+    for shares in [
+        shares(1, 2),
+        json!({ "maxSandboxes": -1, "personSandboxes": 1, "personRunning": 1 }),
+    ] {
+        refused(
+            alex.patch(&home.settings, json!({ "shares": shares }))
+                .await,
+            wrong,
+        )
+        .await;
+    }
+    let running = |most: u32| json!({ "limits": { "maxRunning": most } });
+    refused(alex.patch(&home.settings, running(6)).await, wrong).await;
+    done(alex.patch(&home.settings, running(5)).await).await;
+    // Both at once, in either direction.
+    for number in [9, 2] {
+        most["maxSandboxes"] = number.into();
+        let mut change = running(number);
+        change["shares"] = most.clone();
+        done(alex.patch(&home.settings, change).await).await;
+    }
+    most["maxSandboxes"] = 1.into();
+    let change = json!({ "shares": most });
+    refused(alex.patch(&home.settings, change).await, wrong).await;
+
+    // Only administrators decide, and only about people that there are.
+    let answer = riley.send(
+        Method::PUT,
+        &theirs,
+        json!({ "sandboxes": 9, "running": 9 }),
+    );
+    assert!(answer.await.status().is_client_error());
+    let nobody = exception("/people/00000000-0000-4000-8000-000000000000");
+    refused(except(&nobody, 1, 1).await, StatusCode::NOT_FOUND).await;
+
+    let events = audit(alex).await;
+    let details = |label: &str| -> Vec<_> {
+        let about = events.iter().filter(|event| event[1] == label);
+        about
+            .map(|event| [event[2].clone(), event[3].clone()])
+            .collect()
+    };
+    let machine = "Linux containers";
+    assert_eq!(
+        details("Changed how much of a machine each person gets")[2],
+        [
+            machine,
+            "5 sandboxes. Each person: 1 sandbox, 1 running. Was Any number of sandboxes. Each \
+             person: 1 sandbox, 1 running"
+        ]
+        .map(String::from)
+    );
+    let exceptions = details("Changed how much of a machine someone gets");
+    let same = "the same as everyone, 1 sandbox, 1 running";
+    assert_eq!(
+        exceptions[..2],
+        [
+            format!("Machine {machine}: 3 sandboxes, 2 running. Was {same}"),
+            format!("Machine {machine}: {same}. Was 3 sandboxes, 2 running"),
+        ]
+        .map(|detail| ["riley".into(), detail])
+    );
+}
+
+/// Undoes the migration that added shares, for a server that wasn't updated yet.
+const BEFORE_SHARES: &str = "
+    DROP TABLE machine_exceptions;
+    ALTER TABLE machines DROP COLUMN max_sandboxes, DROP COLUMN person_sandboxes,
+        DROP COLUMN person_running;
+    DELETE FROM _sqlx_migrations WHERE version = 41";
+
+#[tokio::test]
+async fn an_update_leaves_everyone_what_they_have() {
+    let mut home = Home::new().await;
+    home.use_image(IMAGE).await;
+    let me = person(&home.alex, "alex").await;
+    set_access(&home.alex, &home.settings, &me, true).await;
+    let list = format!("{}/sandboxes", home.machine);
+    done(home.alex.post(&list, json!({ "name": "Tests" })).await).await;
+    let sandboxes = [
+        home.create("One").await,
+        home.create("Two").await,
+        home.create("Three").await,
+    ];
+    for sandbox in &sandboxes {
+        home.wait_until(sandbox, "running").await;
+    }
+    let stop = |running: bool| json!({ "running": running });
+    done(home.riley.patch(&sandboxes[0], stop(false)).await).await;
+    home.wait_until(&sandboxes[0], "stopped").await;
+
+    home.server.process.kill().await.unwrap();
+    home.database.run(BEFORE_SHARES).await;
+    home.start_server_again().await;
+    home.alex.wait_until_online(&home.host, true).await;
+
+    // All of them can run, and two never stopped.
+    for sandbox in &sandboxes[1..] {
+        home.wait_until(sandbox, "running").await;
+    }
+    done(home.riley.patch(&sandboxes[0], stop(true)).await).await;
+    home.wait_until(&sandboxes[0], "running").await;
+    let exceptions = "SELECT string_agg(concat_ws(' ', username, sandboxes, running), ', ')
+         FROM machine_exceptions JOIN users u ON u.id = user_id";
+    assert_eq!(home.database.text(exceptions).await, "riley 3 3");
+    // Alex has a free slot now, like everyone, but the running place is taken.
+    for (person, limit) in [
+        (&home.alex, "your running sandbox limit"),
+        (&home.riley, "your sandbox limit"),
+    ] {
+        let reason = refused(
+            person.post(&list, json!({ "name": "More" })).await,
+            StatusCode::CONFLICT,
+        );
+        let reason = reason.await;
+        assert!(reason.contains(limit), "{reason}");
+    }
 }
 
 /// Otherwise the page mixes what a host says now with what it said before, such as a sandbox
@@ -1131,7 +1346,9 @@ async fn problems_are_explained() {
         let sandboxes = json!({
             "backend": "docker", "image": image, "cpuMillis": cpu, "memoryMb": memory
         });
-        json!({ "sandboxes": sandboxes, "network": { "network": "proxy" } })
+        json!({
+            "sandboxes": sandboxes, "network": { "network": "proxy" }, "shares": shares(100, 100)
+        })
     };
     for (image, cpu, memory) in [
         ("", 500, 128),

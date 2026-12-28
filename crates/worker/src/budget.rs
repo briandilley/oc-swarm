@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use swarm_protocol::{
-    capacity::{Need, Reached, Taken},
+    capacity::{Need, Reached, Taken, Whose},
     v1::{Limits, Sandbox, Sandboxes, sandbox::Wanted},
 };
 
@@ -102,11 +102,11 @@ impl Budget {
     pub fn take(&mut self, sandbox: &Sandbox, new: bool) -> Place {
         let need = need(sandbox, new);
         let machine = self.machines.get(&sandbox.machine_id);
-        let shares = machine.map(|share| (share, false)).into_iter();
+        let shares = machine.map(|share| (share, Whose::Machine)).into_iter();
         let mut wait = false;
-        for (share, whole_host) in shares.chain([(&self.host, true)]) {
+        for (share, whose) in shares.chain([(&self.host, Whose::Host)]) {
             if let Some(reached) = share.reached(&share.staying, &need) {
-                return Place::Refused(reached.explain(whole_host));
+                return Place::Refused(reached.explain(whose));
             }
             let unsure = new && share.limits.storage_mb.is_some() && !share.measured;
             wait |= unsure || share.reached(&share.taken, &need).is_some();

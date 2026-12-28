@@ -18,6 +18,11 @@ use super::{
     worker::{TestHost, running_host},
 };
 
+/// How many sandboxes each person may have on a machine, and run at once.
+pub fn shares(sandboxes: u32, running: u32) -> Value {
+    json!({ "personSandboxes": sandboxes, "personRunning": running })
+}
+
 /// Alex's host with a machine that Riley may use.
 pub struct Home {
     pub database: TestDatabase,
@@ -125,7 +130,8 @@ impl Home {
             !on_qemu() || images.contains(&sandboxes["image"])
         };
         self.alex.wait_for(&self.host, has_image).await;
-        let mut change = json!({ "sandboxes": sandboxes });
+        // What everyone starts with is too little for most tests.
+        let mut change = json!({ "sandboxes": sandboxes, "shares": shares(100, 100) });
         // Unless a test has chosen another one.
         if self.alex.json(settings).await["network"].is_null() {
             change["network"] = json!({ "network": "proxy" });

@@ -142,7 +142,8 @@ before(async () => {
   const { machines } = await alex("GET", `/hosts/${host}`)
   machine = machines.find(({ name }: { name: string }) => name === "Linux containers").id
   const sandboxes = await swarm.sandboxes("alpine:3.20")
-  await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network: { network: "proxy" } })
+  const network = { network: "proxy" }
+  await alex("PATCH", `/hosts/${host}/machines/${machine}`, { sandboxes, network, shares: swarm.shares })
   await alex("POST", `/machines/${machine}/set-up`)
   // Riley uses the same machine.
   const { id: other } = await alex("POST", "/people", { username: "riley" })

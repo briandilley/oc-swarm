@@ -410,7 +410,10 @@ impl Sandboxes {
             // One that runs has its place already.
             let full = || match row.wanted.as_str() {
                 "running" => None,
-                _ => capacity.refusal(machine, &need(row.cpu_millis, row.memory_mb)),
+                _ => {
+                    let need = need(row.cpu_millis, row.memory_mb);
+                    capacity.refusal(machine, of.user_id, &need)
+                }
             };
             all.entry(machine.id).or_default().push(Personal {
                 id: row.id,
@@ -462,7 +465,7 @@ impl Sandboxes {
             return Ok(Err(Denied::Missing));
         };
         let need = machine.sandboxes.need();
-        if let Some(reason) = self.why_not(change, &machine, &need, agent).await? {
+        if let Some(reason) = self.why_not(change, by, &machine, &need, agent).await? {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let id: Option<Uuid> = sqlx::query_scalar(
@@ -489,10 +492,11 @@ impl Sandboxes {
         Ok(Ok((id, machine)))
     }
 
-    /// Why a sandbox can't start on a machine, if so.
+    /// Why a sandbox of this person can't start on a machine, if so.
     async fn why_not(
         &self,
         change: &mut PgConnection,
+        by: &SignedIn,
         machine: &Machine,
         need: &Need,
         agent: Option<Need>,
@@ -504,7 +508,7 @@ impl Sandboxes {
         if let Some(agent) = agent {
             capacity.add_agent(machine.host_id, &agent);
         }
-        Ok(capacity.refusal(machine, need))
+        Ok(capacity.refusal(machine, by.user_id, need))
     }
 
     /// Why nothing new can run on a machine, if so, whether or not there is room.
@@ -524,18 +528,24 @@ impl Sandboxes {
         }
     }
 
-    /// Whether each of these machines can take a new sandbox.
-    pub async fn openings(&self, machines: &[Machine]) -> sqlx::Result<Vec<Opening>> {
+    /// Whether each of these machines can take a new sandbox of this person.
+    pub async fn openings(
+        &self,
+        of: &SignedIn,
+        machines: &[Machine],
+    ) -> sqlx::Result<Vec<Opening>> {
         let restored = self.hosts.are_closed().await?;
         let capacity = self.capacity(machines).await?;
         let opening = |machine: &Machine| {
             let closed = restored.then_some(backup::CLOSED);
             let closed = closed.or_else(|| self.why_closed(machine));
             let closed = closed.map(String::from);
-            let full = || capacity.refusal(machine, &machine.sandboxes.need());
+            let full = || capacity.refusal(machine, of.user_id, &machine.sandboxes.need());
             let unavailable = closed.or_else(full);
             Opening {
-                room: capacity.room(machine).filter(|_| unavailable.is_none()),
+                room: capacity
+                    .room(machine, of.user_id)
+                    .filter(|_| unavailable.is_none()),
                 unavailable,
             }
         };
@@ -611,7 +621,7 @@ impl Sandboxes {
             if found.network == Some(NetworkKind::Normal) && found.tells_networks == Some(false) {
                 return Ok(Denied::unavailable(WORKER_TOO_OLD));
             }
-            if let Some(reason) = self.why_not(change, &machine, &need, agent).await? {
+            if let Some(reason) = self.why_not(change, by, &machine, &need, agent).await? {
                 return Ok(Err(Denied::Unavailable(reason)));
             }
         }
@@ -974,7 +984,7 @@ fn need(cpu_millis: i32, memory_mb: i32) -> Need {
 pub struct Opening {
     /// Why it can't, if so.
     pub unavailable: Option<String>,
-    /// How many more fit, or nothing without limits.
+    /// How many more fit, or nothing if it can't.
     pub room: Option<u64>,
 }
 

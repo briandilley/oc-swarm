@@ -126,6 +126,9 @@ export class Swarm {
     this.worker = { child: this.run("swarm-worker", ["run"], env), env }
   }
 
+  /** Lets everyone have more sandboxes than they start with. */
+  readonly shares = { personSandboxes: 100, personRunning: 100 }
+
   /** Settings for sandboxes with the files of a container image. Returns once the host offers
    * it, because its worker only looks for new images every few seconds. */
   async sandboxes(image: string, cpuMillis = 500, memoryMb = 192) {

@@ -30,7 +30,7 @@ use support::{
         Browser, PASSWORD, add_machine, audit, done, person, refused, sent_file, set_access,
     },
     git::{self, GitHost},
-    home::{Home, docker, id},
+    home::{Home, docker, id, shares},
     worker::{create_code, signal},
 };
 use tokio::{
@@ -2673,7 +2673,10 @@ async fn containers_and_virtual_machines_share_a_hosts_limits() {
     done(
         alex.patch(
             &settings,
-            json!({ "sandboxes": containers, "network": { "network": "proxy" } }),
+            json!({
+                "sandboxes": containers, "network": { "network": "proxy" },
+                "shares": shares(100, 100)
+            }),
         )
         .await,
     )

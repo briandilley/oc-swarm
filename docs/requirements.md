@@ -108,14 +108,21 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - At launch, administrators add the swarm's hosts in web settings and define the
   machines each one offers, such as Linux containers and Windows VMs.
   For each machine, configure the operating system, sandbox backend, CPU, memory and storage
-  available to the swarm, the maximum running sandboxes, and the maximum
+  available to the swarm, how many sandboxes may exist and how many may run, and the maximum
   active agents. Set each host's total capacity for the swarm and reserve the
   rest for its other services. Machines on a host share that total.
+- Give each person a share of a machine: how many sandboxes they may have there, running or
+  not, and how many they may run at once. A machine has one share for everyone, and exceptions
+  for single people. Everyone starts with two sandboxes, of which one may run. Slots are first
+  come, first served, and every sandbox takes one until it is deleted. The lowest limit that
+  applies wins, and a lower number only blocks new sandboxes. People see their own share, and
+  never who has the rest.
+  See [ADR 0036](adr/0036-give-each-person-a-share-of-a-machine.md).
 - Administrators manage groups and membership, grant or revoke the Runner
   role per machine for users or groups, and drain or take machines offline.
   New members inherit the group's grants.
 - Enforce the machine budget across all users and backends on the machine,
-  alongside per-user quotas. Check and reserve capacity together so concurrent
+  alongside each user's share. Check and reserve capacity together so concurrent
   launches cannot take the last slot twice. Count delegated agents too.
 - Administrators set a machine storage budget and per-user storage caps on
   each machine. Count running, stopped, locked, and recoverable workspaces

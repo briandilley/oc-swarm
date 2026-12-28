@@ -11,6 +11,8 @@ const MB: u64 = 1024 * 1024;
 /// that they can't be promised more than there is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Taken {
+    /// That exist, running or not.
+    pub sandboxes: u64,
     pub running: u64,
     pub cpu_millis: u64,
     pub memory_mb: u64,
@@ -23,7 +25,7 @@ pub struct Taken {
 pub struct Need {
     pub cpu_millis: u32,
     pub memory_mb: u32,
-    /// It doesn't exist yet, so it also needs storage.
+    /// It doesn't exist yet, so it also needs a slot and storage.
     pub new: bool,
     /// It holds an agent daemon, which isn't counted among running sandboxes.
     pub agent: bool,
@@ -31,6 +33,7 @@ pub struct Need {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reached {
+    Sandboxes,
     Running,
     Cpu,
     Memory,
@@ -40,6 +43,7 @@ pub enum Reached {
 impl fmt::Display for Reached {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Sandboxes => "sandbox",
             Self::Running => "running sandbox",
             Self::Cpu => "CPU",
             Self::Memory => "memory",
@@ -48,19 +52,41 @@ impl fmt::Display for Reached {
     }
 }
 
+/// Whose limit it is.
+#[derive(Clone, Copy)]
+pub enum Whose {
+    /// What one person may have on a machine.
+    Person,
+    Machine,
+    Host,
+}
+
 impl Reached {
-    /// In words to show the sandbox's owner, who doesn't know about hosts.
-    pub fn explain(self, whole_host: bool) -> String {
-        if whole_host {
-            format!("The computer behind this machine has reached its {self} limit for sandboxes.")
-        } else {
-            format!("This machine has reached its {self} limit.")
+    /// In words to show the sandbox's owner, who doesn't know about hosts, and shouldn't learn
+    /// what others have.
+    pub fn explain(self, whose: Whose) -> String {
+        match whose {
+            Whose::Person => {
+                let first = match self {
+                    Self::Sandboxes => "Delete one of yours there",
+                    _ => "Stop one of yours there",
+                };
+                format!(
+                    "You have reached your {self} limit on this machine. {first}, or ask an \
+                     administrator for more."
+                )
+            }
+            Whose::Machine => format!("This machine has reached its {self} limit."),
+            Whose::Host => format!(
+                "The computer behind this machine has reached its {self} limit for sandboxes."
+            ),
         }
     }
 }
 
 impl Taken {
     pub fn add(&mut self, need: &Need) {
+        self.sandboxes += u64::from(need.new && !need.agent);
         self.running += u64::from(!need.agent);
         self.cpu_millis += u64::from(need.cpu_millis);
         self.memory_mb += u64::from(need.memory_mb);
@@ -73,7 +99,9 @@ impl Limits {
         let over = |limit: Option<u32>, total: u64| limit.is_some_and(|most| total > most.into());
         let mut after = *taken;
         after.add(need);
-        if over(self.running, after.running) {
+        if need.new && over(self.sandboxes, after.sandboxes) {
+            Some(Reached::Sandboxes)
+        } else if over(self.running, after.running) {
             Some(Reached::Running)
         } else if over(self.cpu_millis, after.cpu_millis) {
             Some(Reached::Cpu)
@@ -101,6 +129,7 @@ impl Limits {
             Some(free / u64::from(each.max(1)))
         };
         [
+            fit(self.sandboxes.filter(|_| need.new), taken.sandboxes, 1),
             fit(self.running, taken.running, 1),
             fit(self.cpu_millis, taken.cpu_millis, need.cpu_millis),
             fit(self.memory_mb, taken.memory_mb, need.memory_mb),
@@ -124,12 +153,14 @@ mod tests {
             agent: false,
         };
         let taken = Taken {
+            sandboxes: 3,
             running: 2,
             cpu_millis: 2000,
             memory_mb: 2048,
             storage_bytes: 5 * MB,
         };
         let limits = |running, cpu_millis, memory_mb, storage_mb| Limits {
+            sandboxes: None,
             running,
             cpu_millis,
             memory_mb,
@@ -173,11 +204,26 @@ mod tests {
             assert_eq!(limits.reached(&taken, &need), reached, "{limits:?}");
             assert_eq!(limits.room(&taken, &need), room, "{limits:?}");
         }
-        // Starting one that exists adds no files.
+        // Starting one that exists adds no files, and it has its slot.
         let start = Need { new: false, ..need };
         assert_eq!(
             limits(None, None, None, Some(5)).reached(&taken, &start),
             None
         );
+        for (sandboxes, reached, room) in [
+            (4, None, 1),
+            (3, Some(Reached::Sandboxes), 0),
+            (1, Some(Reached::Sandboxes), 0),
+        ] {
+            let slots = Limits {
+                sandboxes: Some(sandboxes),
+                running: Some(9),
+                ..Default::default()
+            };
+            assert_eq!(slots.reached(&taken, &need), reached);
+            assert_eq!(slots.room(&taken, &need), Some(room));
+            assert_eq!(slots.reached(&taken, &start), None);
+            assert_eq!(slots.room(&taken, &start), Some(7));
+        }
     }
 }

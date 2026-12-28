@@ -177,6 +177,8 @@ message Machine {
 // What sandboxes may take together. Missing means no limit. Running sandboxes count
 // with everything they may use, and storage counts as measured.
 message Limits {
+  // That exist, running or not. Only stops new ones.
+  optional uint32 sandboxes = 5;
   optional uint32 running = 1;
   optional uint32 cpu_millis = 2;
   optional uint32 memory_mb = 3;

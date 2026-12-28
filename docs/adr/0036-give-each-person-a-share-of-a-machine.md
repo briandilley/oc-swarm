@@ -1,0 +1,37 @@
+# Give each person a share of a machine
+
+An administrator decides for each machine how many sandboxes may exist there and how many may
+run, for everybody together and for each person. A person has the same share as everyone else,
+or an exception of their own.
+
+Everyone starts with two sandboxes, of which one may run. That leaves room for a separate
+sandbox next to the personal one, for code that they don't trust. With only one slot, such code
+would end up next to their sign-ins.
+
+A sandbox takes a slot from the moment it is created until it is deleted. That includes stopped
+ones, separate ones for code that isn't trusted, and those of people who lost access. An agent
+daemon takes no slot, but its CPU and memory count toward the limits of the host.
+
+A sandbox has to fit into its owner's share, then into the machine's limits and then into the
+host's. The lowest one wins. The person hears of their own limit first, because they can do
+something about that.
+
+## Slots aren't reserved
+
+Slots are first come, first served, and the shares of all people may add up to more than there
+are. Reserving them would leave most of a host unused, because people rarely all work at once.
+
+## Consequences
+
+- With one running place, a person has to stop their personal sandbox before the separate one
+  can start, and the other way round.
+- A lower number never stops or deletes anything. It only blocks new sandboxes, and starting
+  more than the number. Whoever has more slots than their share can still stop and start what
+  they have.
+- People see their own share. When a machine is full, they only learn that it is.
+- An exception belongs to a person and a machine, not to how they got access. It stays when
+  they lose access or change groups.
+- The server decides while it holds the row of the host in the database, so two requests can't
+  both take the last slot.
+- An update gives an exception to everyone who has more than one sandbox on a machine, so that
+  they can still run all of them.

@@ -18,15 +18,13 @@ use super::{
 use crate::{
     access::{Access, Grant, Holder},
     hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
-    limits::{Limits, TakenView},
+    limits::{Limits, NEGATIVE, Share, Shares, TakenView},
     name::Name,
     sandboxes::{MachineUsage, Networks, Sandboxes, Unowned},
 };
 
 /// In seconds. The database enforces the same range.
 const OUTAGE_LIMITS: RangeInclusive<i32> = 10..=86_400;
-
-const NEGATIVE_LIMIT: &str = "Limits can't be less than zero.";
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -45,6 +43,10 @@ pub fn router() -> Router<App> {
         .route(
             "/hosts/{id}/machines/{machine}/access/{holder}",
             put(give_access).delete(take_access),
+        )
+        .route(
+            "/hosts/{id}/machines/{machine}/exceptions/{person}",
+            put(set_exception).delete(remove_exception),
         )
 }
 
@@ -179,7 +181,7 @@ async fn change(
         ));
     }
     if change.limits.is_some_and(|limits| !limits.is_valid()) {
-        return Err(Problem::mistake(NEGATIVE_LIMIT));
+        return Err(Problem::mistake(NEGATIVE));
     }
     if let Some(text) = change.name {
         let name = name(&text)?;
@@ -309,6 +311,7 @@ struct MachineChange {
     sandboxes: Option<SandboxSettings>,
     network: Option<NetworkChange>,
     limits: Option<Limits>,
+    shares: Option<Shares>,
     draining: Option<bool>,
 }
 
@@ -329,7 +332,10 @@ async fn change_machine(
     let network = change.network.map(NetworkChange::tidy).transpose();
     let network = network.map_err(Problem::mistake)?;
     if change.limits.is_some_and(|limits| !limits.is_valid()) {
-        return Err(Problem::mistake(NEGATIVE_LIMIT));
+        return Err(Problem::mistake(NEGATIVE));
+    }
+    if let Some(problem) = change.shares.as_ref().and_then(Shares::problem) {
+        return Err(Problem::mistake(problem));
     }
     if let Some((name, system)) = description {
         let saved = hosts.change_machine(&by, id, &name, system).await?;
@@ -343,9 +349,9 @@ async fn change_machine(
         let saved = hosts.set_network(&by, id, &chosen).await?;
         saved.or_problem("machine", "")?;
     }
-    if let Some(limits) = change.limits {
-        let saved = hosts.set_machine_limits(&by, id, limits).await?;
-        saved.or_problem("machine", "")?;
+    if change.limits.is_some() || change.shares.is_some() {
+        let saved = hosts.set_machine_limits(&by, id, change.limits, change.shares);
+        saved.await?.or_problem("machine", "")?;
     }
     if let Some(draining) = change.draining {
         hosts.drain_machine(&by, id, draining).await?;
@@ -378,4 +384,26 @@ async fn take_access(
 ) -> Result<StatusCode, Problem> {
     access.set_grant(&by, machine, holder, false).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_exception(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Ids((_, machine, person)): Ids<(Uuid, Uuid, Uuid)>,
+    Body(share): Body<Share>,
+) -> Result<StatusCode, Problem> {
+    if let Some(problem) = share.problem() {
+        return Err(Problem::mistake(problem));
+    }
+    let saved = hosts.set_exception(&by, machine, person, Some(share));
+    saved.await?.or_problem("person", "")
+}
+
+async fn remove_exception(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Ids((_, machine, person)): Ids<(Uuid, Uuid, Uuid)>,
+) -> Result<StatusCode, Problem> {
+    let saved = hosts.set_exception(&by, machine, person, None);
+    saved.await?.or_problem("person", "")
 }

@@ -230,6 +230,9 @@ test("Riley uses a sandbox", async () => {
   await dialog(alex).getByRole("radio", { name: "Through the proxy" }).check()
   await dialog(alex).getByRole("button", { name: "Save" }).click()
   await expect(alex.getByText(/^Through the proxy\. Sandboxes can only connect to \d+ approved destinations\.$/)).toBeVisible()
+  const settings = `/api${new URL(alex.url()).pathname}`
+  const headers = { "sec-fetch-site": "same-origin" }
+  expect((await alex.request.patch(settings, { data: { shares: swarm.shares }, headers })).ok()).toBe(true)
 
   await riley.goto("/")
   await riley.getByRole("link", { name: "Linux containers" }).click()
