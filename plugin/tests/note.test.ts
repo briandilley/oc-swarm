@@ -23,6 +23,7 @@ const AROUND = {
   slow: false,
   told: "",
   interrupted: false,
+  server: "https://swarm.test",
 }
 const note = (now: Partial<OpenSession>, around: Partial<typeof AROUND> = {}) =>
   noteOf({ ...REST, ...now }, { ...AROUND, ...around })
@@ -43,7 +44,8 @@ test("what keeps a session from going on comes with what helps, and its reason o
   assert.deepEqual(note(failed, { told: problem }), { text: again, needed: true })
 
   const stoppedBecause = "The AI connection of this session was disconnected. Choose another one to continue."
-  const choose = "Choose one with /models, or add an account with /swarm-add-account."
+  const choose =
+    "Choose one with /models, or add an account with /swarm-add-account.\nSign in again at https://swarm.test/ai"
   for (const gone of [{ needsConnection: true }, { aiConnectionId: null }, { modelGone: true }])
     assert.deepEqual(note({ ...gone, stoppedBecause }), { text: `${stoppedBecause}\n${choose}`, needed: true })
   // A shared model that is gone is a problem, and not why it stopped.

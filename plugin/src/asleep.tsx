@@ -79,6 +79,7 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
       slow: slow(),
       told: last()?.error?.message ?? "",
       interrupted: last()?.outcome === "interrupted" || isStopped(),
+      server: swarm.server,
     })
   return (
     <Show when={note()}>

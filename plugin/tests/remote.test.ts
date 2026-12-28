@@ -2349,6 +2349,8 @@ test("the terminal says above the prompt what keeps a session from going on, and
 
   set("ai_connection_id = NULL")
   await terminal.shows(/The AI connection of this session was disconnected\. .* Choose one with \/models, or add an account/)
+  // The only place to sign in to a Claude plan again.
+  await terminal.shows(`Sign in again at ${cable.url}/ai`)
   await terminal.capture("native-no-connection")
   set(`ai_connection_id = '${connection}'`)
   await terminal.hides("The AI connection of this session was disconnected.")
