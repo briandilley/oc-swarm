@@ -71,7 +71,9 @@ The server sends each host the whole list of what should be there. A worker stop
 it made, keeps it and reports it. It deletes that only if the server says that it was removed. So a
 server that was restored from a backup doesn't lose what is newer. Such a server is also closed
 until an administrator opens it. Until then, only administrators can sign in, and hosts stop
-everything and delete nothing. See [ADR 0030](adr/0030-back-up-restore-and-upgrade.md).
+everything and delete nothing. See [ADR 0030](adr/0030-back-up-restore-and-upgrade.md). Once it is
+open, each agent daemon says which sessions it has, and those that the server doesn't know come back
+to their owner, stopped.
 
 A new sandbox has to fit into its owner's share of the machine, into the machine's limits and
 into the host's, and the lowest wins. The server decides that in one place, while it holds the
@@ -724,6 +726,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
+- [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 
 ## First version
 

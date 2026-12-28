@@ -182,6 +182,11 @@ Sandboxes that are newer than the backup stay on their hosts. Once a host is con
 theirs again, stopped and with the name "From before the restore". The page of the host says if it
 has some without an owner, for example of someone who was invited after the backup.
 
+Sessions that are newer than the backup come back too, with their history. They are stopped, and go on
+with their owner's next prompt. The page "Sessions" says if some may still be missing because a host is
+offline or its worker is too old. Someone may find a session again that they had deleted, if its host
+was offline then or if it is in the backup. They can delete it again.
+
 The server doesn't know hosts that joined after the backup. They stop their work, and have to join
 again as new hosts. Add them under "Hosts" and run what their pages say. Their earlier sandboxes stay
 there, stopped, but the server can't show them or give them back. The host's earlier ID is in

@@ -78,8 +78,8 @@ container ever started.
 
 A daemon from before a restore may have sessions that the server doesn't know. So it stays, even
 without any that the server does know, until its host or its owner is removed. If its owner already
-has another daemon on that host, the old one belongs to nobody. Showing such sessions again is a
-ticket of its own.
+has another daemon on that host, the old one belongs to nobody. The others bring their sessions back,
+see [ADR 0044](0044-hosts-bring-back-newer-sessions.md).
 
 Older workers would still delete what isn't on the list, so `OLDEST_WORKER` starts with this.
 
