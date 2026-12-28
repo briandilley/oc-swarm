@@ -581,10 +581,10 @@ function processes(): Process[] {
 }
 
 /** Below those that systems give to outgoing connections. Otherwise, one of them often takes it
- * before the program that it is for. */
+ * before the program that it is for. Above 10080, which browsers and Node refuse to connect to. */
 export async function freePort() {
   for (;;) {
-    const port = 10_000 + Math.floor(Math.random() * 18_000)
+    const port = 10_081 + Math.floor(Math.random() * 17_900)
     const isFree = await new Promise<boolean>((found) => {
       const server = createServer()
       server.once("error", () => found(false))
