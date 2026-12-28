@@ -33,8 +33,24 @@ and the server tries again an hour later. Prompts to an agent at work never wait
 neither does what agents of a plan write to each other. Where a question or a command is in the way,
 waiting wouldn't help, so nothing waits.
 
-**A daemon that couldn't change goes on with what it had.** The page says that and why. The server
-doesn't try the same program there again by itself, because each try would interrupt that person.
+**On each host, one daemon changes after the other.** If one couldn't, it goes on with what it had, and
+the server tries no others there until an administrator chooses "Try again". The page says why. So a
+mistake that only shows with real conversations interrupts one person on each host, and not all of
+them. Those that don't run at that time still try it at their next start.
+
+## Going back
+
+One click goes back to what each host was to run before, in the same way and with the same rules.
+**The older OpenCode opens the same database,** so all conversations stay, also those from after the
+update. Going back to a copy from before the update would lose them.
+
+Not every older version can do that. So the page only offers it if the program that would be left names
+that version in its label (`goesBackTo`). Each build of the agent daemon tests that with one version.
+If a host has another one, the page says before the update that there is no way back. The version of
+the swarm doesn't matter for this, only OpenCode's.
+
+A program that never worked on a host is nothing to go back to. Hosts keep the one from before, so
+that going back needs no download.
 
 ## Consequences
 
