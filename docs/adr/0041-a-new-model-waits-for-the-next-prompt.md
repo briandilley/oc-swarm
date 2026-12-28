@@ -12,6 +12,10 @@ changes the model and adds a line to the history.
 A prompt that Alex sends after the choice waits for the same moment, and the session shows that.
 Without a new choice, a prompt still reaches the agent while it works, as before.
 
+A subagent that ends has the agent start again, to read its result. The daemon says that the
+subagent is done a moment before that. So the server waits half a second then, and after a prompt
+arrived, before it changes a model. The turn that starts still belongs to the model from before.
+
 We could have sent the choice to the daemon and let that wait. Then the daemon would need two
 connections for a session, older daemons would need an update, and a choice made while the host
 is away would have nowhere to go. Now a host only sees a prompt with another model, which every
@@ -36,15 +40,42 @@ directions and back:
 - If the conversation is too long for the new model, OpenCode replaces its older part with a
   summary. If even that fails, the session says so, and Alex can choose again.
 
-So before the change, Alex reads that the older part may be summed up, and, for a Claude plan,
-that thoughts don't go along.
+## What a client does
+
+People change the model in OpenCode, with whatever fits there. That is up to the client, but it
+has to do this:
+
+1. **Read the session** with `GET /api/device/sessions/{id}`. `aiConnectionId` and `model` are what
+   the agent uses now. `next` is what the next prompt gets, with the connection's name, or `null`.
+   `choices` is how often someone chose. A server without `choices` can't do this, so offer nothing.
+2. **Offer** the person's connections from `GET /api/device/ai-connections`, which has their usable
+   plans too. Leave out those whose `machines` don't include the session's. The models of each are at
+   `/ai-connections/{id}/models`. Offer nothing while the session's ChatGPT plan is `limited` in
+   `/chatgpt-plans`, and never suggest a change because of a limit.
+3. **Say what gets lost, before the change.** From any other service to a Claude plan: the agent
+   won't know what the model before it thought. It keeps prompts, replies, results and pictures. For
+   every change: if the conversation is too long for the new model, OpenCode sums up its older part.
+4. **Send** `POST /api/device/sessions/{id}/ai-connection` with `aiConnectionId`, `model` and
+   `choices`, the number from the session that the person saw. Never leave out `choices`: without it
+   the server only replaces a connection that can't be used any more.
+5. **Read the answer.** 204: it counts from the next prompt. Say so if the agent still works. 409:
+   show the server's words and the session as it is now, and let the person choose again. Never
+   send the choice again with a newer number by itself. After a lost connection, the same request with the
+   same number is safe, unless the person chose something else since.
+6. **Show the entry** `{ "type": "model", "model", "connection" }` in the history, where the change
+   counted. `connection` is a name, which people choose, so show it as plain text.
+
+A plugin from before this change leaves the entry out, and the rest of the conversation stays as it was.
 
 ## Consequences
 
 - Only devices can do this. In a browser, people can still only replace a connection that can't
   be used any more. The web page shows the model, what comes next, and where it changed.
 - Someone else's AI connection looks like one that doesn't exist.
-- If Alex disconnects a connection that they chose but didn't use yet, the choice goes with it.
+- Everything that changes a session locks the AI connection before the session. Otherwise a new
+  model and a disconnect could wait for each other.
+- If Alex disconnects a connection that they chose but didn't use yet, the choice goes with it. The
+  same goes for a plan that ends because Alex lost access to its host, and for a lost encryption key.
   Prompts that waited for it are taken back with the reason. They never go to the connection from
   before, because they were meant for another service.
 - The daemon forgets the key of the earlier connection with the change, unless another session

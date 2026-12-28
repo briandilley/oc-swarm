@@ -229,7 +229,8 @@ sequenceDiagram
 
 If the owner chose another model or AI connection meanwhile, the next prompt waits until the agent
 and its subagents are done. Then the server changes the model, says so in the history, and hands
-on the prompt. See [ADR 0041](adr/0041-a-new-model-waits-for-the-next-prompt.md).
+on the prompt. [ADR 0041](adr/0041-a-new-model-waits-for-the-next-prompt.md) says why, and what a
+client such as our plugin has to do for that.
 
 Files are sent before their prompt, which then names their IDs. Until they are in the sandbox,
 the server keeps them encrypted. See
