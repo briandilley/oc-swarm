@@ -3,8 +3,8 @@
 // is sent. This only changes our own requests, and nothing else in OpenCode's process.
 
 import { createHash, X509Certificate } from "node:crypto"
-import { isIP } from "node:net"
-import { connect } from "node:tls"
+import { connect as connectPlain, isIP, type Socket } from "node:net"
+import { connect, type TLSSocket } from "node:tls"
 
 /** A server, and what to recognize it by if nobody else vouches for it. */
 export type Server = { server: string; fingerprint?: string | undefined }
@@ -68,6 +68,48 @@ export function lookAt(server: string, signal?: AbortSignal) {
     socket.on("close", () => failed(new Error("the server closed the connection")))
     if (signal?.aborted) return stop()
     signal?.addEventListener("abort", stop)
+  })
+}
+
+/** Connects to a server, and only succeeds once that was recognized. Nothing was sent then. Only for
+ * HTTP/1.1, because the connection may go on with something else. */
+export function connectTo({ server, fingerprint }: Server, signal: AbortSignal) {
+  return new Promise<Socket>((found, failed) => {
+    const { hostname, port, protocol } = new URL(server)
+    const host = hostname.replace(/^\[|\]$/g, "")
+    const secure = protocol === "https:"
+    const to = { host, port: Number(port || (secure ? 443 : 80)), allowHalfOpen: true }
+    const end = (settle: () => void) => {
+      signal.removeEventListener("abort", stop)
+      socket.off("error", refuse).off("close", closed)
+      settle()
+    }
+    const refuse = (error: unknown) =>
+      end(() => {
+        // It may fail again while it goes away.
+        socket.on("error", () => {})
+        socket.destroy()
+        failed(error)
+      })
+    const closed = () => refuse(new Error("the server closed the connection"))
+    const stop = () => refuse(signal.reason)
+    const recognized = () => end(() => found(socket))
+    const secured = () => {
+      const name = isIP(host) ? {} : { servername: host }
+      // Said here, because the environment could turn these checks off.
+      const checks = { rejectUnauthorized: !fingerprint, ALPNProtocols: ["http/1.1"] }
+      const socket: TLSSocket = connect({ ...to, ...name, ...checks }, () => {
+        // The other side already proved that it has the key of this certificate.
+        const { raw } = socket.getPeerCertificate()
+        if (fingerprint && (!raw || fingerprintOf(raw) !== fingerprint)) refuse(new Impostor())
+        else recognized()
+      })
+      return socket
+    }
+    const socket = secure ? secured() : connectPlain(to, recognized)
+    socket.on("error", refuse).on("close", closed)
+    signal.addEventListener("abort", stop)
+    if (signal.aborted) stop()
   })
 }
 

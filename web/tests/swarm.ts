@@ -490,7 +490,7 @@ function freePort() {
 }
 
 /** Waits for a program to print something, and returns the part that matched. */
-function printed(child: ChildProcess, pattern: RegExp) {
+export function printed(child: ChildProcess, pattern: RegExp) {
   return new Promise<string>((found, failed) => {
     let output = ""
     const tooLong = setTimeout(() => failed(new Error(`didn't print ${pattern} in a minute, only:\n${output}`)), 60_000)

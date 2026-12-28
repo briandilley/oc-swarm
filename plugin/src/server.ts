@@ -24,7 +24,7 @@ const TAKES_KEYS = 4
 const TAKES_FILES = 5
 /** The same for ChatGPT accounts. */
 const HAS_CHATGPT = 6
-const VERSION_HEADER = "swarm-device-version"
+export const VERSION_HEADER = "swarm-device-version"
 const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
 
@@ -335,7 +335,8 @@ type Asked = Options & { patience?: number; anyVersion?: true; oldest?: number; 
 /** The link ended this request, which only reads something, so that it is sent again. */
 export class Renewed extends Error {}
 
-async function ask<T>(to: To, method: string, path: string, options: Asked = {}): Promise<T> {
+/** Asks the server for something that devices can use. */
+export async function ask<T>(to: To, method: string, path: string, options: Asked = {}): Promise<T> {
   try {
     return await askOnce(to, method, path, options)
   } catch (error) {
