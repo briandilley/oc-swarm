@@ -297,7 +297,7 @@ the server keeps them encrypted. See
 - A daemon that starts again stops whatever was at work before, and tells the server.
 - Stopping ends all commands of the session, with everything they left running. It is over
   once the server has everything that the agent did.
-- Every change takes its locks in the same order: the person, hosts, AI connections,
+- Every change takes its locks in the same order: the person, plans for agents, hosts, AI connections,
   sandboxes and then sessions, several of a kind by their ID.
 - The session says why it stopped and waits for a prompt. Without an AI connection, its
   owner chooses another one first. Someone who lost a machine only learns that they can't
@@ -560,6 +560,32 @@ sequenceDiagram
 - An agent that has to stop hears nothing of its calls before the stop. An answer looks like any
   other to it, and it would take one more step.
 
+## How several agents start from one approval
+
+```mermaid
+sequenceDiagram
+  participant O as Alex's OpenCode
+  participant S as Server
+  participant P as Alex's page
+  participant W as Hosts
+  O->>S: Proposes a plan with two tasks
+  P->>S: Reads version 1
+  O->>S: Changes it, which makes version 2
+  P->>S: Approves version 1
+  S->>P: Refuses, since it was changed
+  P->>S: Reads and approves version 2
+  S->>W: Starts a session for each task
+```
+
+- The server starts the tasks from its own copy, so OpenCode can be closed by then.
+- A loop in the server starts what waits and ends what is over. It looks when a plan is approved, when a
+  host comes or goes, and every ten seconds. A task that has to wait says why.
+- A task's session is like any other, and links to its plan. While that runs, the session keeps its
+  model and only uses the shared tools in the plan.
+- When the plan ends, all of its agents stop. Changes to a plan lock the person, then the plan, then
+  hosts and everything after that. See
+  [ADR 0051](adr/0051-the-server-starts-the-agents-of-a-plan.md).
+
 ## How a preview travels
 
 ```mermaid
@@ -750,6 +776,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
 - [Each person has a share of a machine](adr/0036-give-each-person-a-share-of-a-machine.md)
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
+- [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
 - [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
 

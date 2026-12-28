@@ -177,7 +177,8 @@ _Avoid_: Subagent, which is something else
 **Subagent**: What an **Agent** starts by itself, through OpenCode, for a part of its own work. It belongs to the same **Session** and **Sandbox**, uses the same **AI connection**, and stops along with its **Agent**. This is OpenCode's word, so people see it too.
 _Avoid_: Sub-agent, helper
 
-**Delegation plan**: A **User**-approved set of **Tasks**, permitted resources, and limits for an **Orchestrator**.
+**Delegation plan**: A set of **Tasks** that an **Orchestrator** proposes and a **User** approves as a whole, with what each may use, and limits for time and messages. Each change before that is a new version. The server starts a **Session** for each **Task**, and stops them all when the plan ends. People see "Plan for 2 agents" or "plan for agents".
+_Avoid_: Plan alone, since a **Claude plan** and a **ChatGPT plan** are something else; delegation, in what people see
 
 **Task branch**: A dedicated Git branch for changes made by a single **Task**.
 
