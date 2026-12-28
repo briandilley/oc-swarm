@@ -523,6 +523,25 @@ fn last_number(entries: &[Value]) -> i64 {
 }
 
 #[tokio::test]
+async fn an_agent_hears_that_its_command_ran_out_of_memory() {
+    let place = Place::new().await;
+    let session = place
+        .start("shell: tail /dev/zero; exit 3\nsay: I need less memory")
+        .await;
+    let entries = allowed_turn(&place, &session, 0).await;
+    let reason = "The sandbox ran out of memory while this command ran";
+    let output = of(&entries, "result")[0]["text"].as_str().unwrap();
+    assert!(output.contains(reason), "{output}");
+    // The model gets it too, not only the page.
+    let asked = place.asked.all();
+    assert!(
+        asked
+            .iter()
+            .any(|(_, question)| question.to_string().contains(reason))
+    );
+}
+
+#[tokio::test]
 async fn an_agent_works_in_a_sandbox_and_keeps_its_session() {
     let place = Place::new().await;
     let (alex, riley) = (&place.home.alex, &place.home.riley);

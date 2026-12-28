@@ -240,6 +240,26 @@ async fn running_out_of_memory_ends_the_command_and_not_the_helper() {
 }
 
 #[tokio::test]
+async fn a_command_that_lost_a_part_to_a_lack_of_memory_says_so() {
+    let sandbox = Sandbox::new().await;
+    // `tail` keeps a line without an end in its memory. The shell goes on without it, as `make`
+    // does without a compiler.
+    let run = async |script: &str| sandbox.helper.shell(script).await;
+    let reason = "The sandbox ran out of memory while this command ran, so Linux ended a \
+                  program. That may be why it failed.\n";
+    let (output, errors, code) = run("tail /dev/zero; echo $?; exit 3").await;
+    assert_eq!((output.as_str(), code), ("137\n", 3));
+    assert!(errors.ends_with(reason), "{errors}");
+    // Nothing is wrong if it succeeds anyway.
+    let (output, errors, code) = run("tail /dev/zero; echo $?").await;
+    assert_eq!((output.as_str(), code), ("137\n", 0));
+    assert!(!errors.contains("memory"), "{errors}");
+    // What happened before doesn't count.
+    let failed = run("echo wrong >&2; exit 3").await;
+    assert_eq!(failed, (String::new(), "wrong\n".into(), 3));
+}
+
+#[tokio::test]
 async fn every_command_reports_its_own_exit_code() {
     let sandbox = Sandbox::new().await;
     // Many at once, because each has a supervisor of its own that says it.

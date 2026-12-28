@@ -57,6 +57,18 @@ const SOONER: i32 = 200;
 /// What a shell reports for a command that was killed.
 const KILLED: i32 = 137;
 const OUT_OF_MEMORY: &str = "The sandbox ran out of memory, so Linux ended this command.\n";
+/// For a command that failed by itself, such as a build that lost its compiler. Linux may also
+/// have ended a part of another command.
+const PART_OUT_OF_MEMORY: &str = "The sandbox ran out of memory while this command ran, so \
+    Linux ended a program. That may be why it failed.\n";
+/// Where Linux says how often it ended something for lack of memory. First for containers, in
+/// both versions of cgroups, and last for the whole computer.
+const COUNTS: [&str; 3] = [
+    "/sys/fs/cgroup/memory.events",
+    "/sys/fs/cgroup/memory/memory.oom_control",
+    WHOLE_COMPUTER,
+];
+const WHOLE_COMPUTER: &str = "/proc/vmstat";
 
 pub async fn run(
     run: Run,
@@ -68,7 +80,7 @@ pub async fn run(
     let (stdout, mut output) = pipe().map_err(cant_start)?;
     let (stderr, mut errors) = pipe().map_err(cant_start)?;
     let input = run.input.then(pipe).transpose().map_err(cant_start)?;
-    let killed_before = killed_for_memory();
+    let killed_before = killed_for_memory(&COUNTS);
     let (input, reader) = input.unzip();
     // Its supervisor gets everything through this. It must not look for anything in this
     // process, because that may belong to the next command by then.
@@ -133,11 +145,12 @@ pub async fn run(
                 }
             }
         };
+        let killed = killed_for_memory(&COUNTS);
         // Anything it left running may keep these open, so don't wait for the end.
         send_rest(&output, &mut stdout, Body::Stdout, replies).await?;
         send_rest(&errors, &mut stderr, Body::Stderr, replies).await?;
-        if code == KILLED && killed_for_memory() > killed_before {
-            replies.send(Body::Stderr(OUT_OF_MEMORY.into())).await?;
+        if let Some(reason) = about_memory(code, killed_before, killed, has_own_linux) {
+            replies.send(Body::Stderr(reason.into())).await?;
         }
         Ok(Body::Exit(code))
     };
@@ -220,21 +233,44 @@ pub fn sooner<T>(start: impl FnOnce() -> T) -> T {
     started
 }
 
-/// How often Linux ended something in this sandbox for lack of memory.
-fn killed_for_memory() -> u64 {
-    // For containers, in both versions of cgroups, and for a virtual machine. In a container,
-    // the last one counts for the whole host.
-    let places = [
-        "/sys/fs/cgroup/memory.events",
-        "/sys/fs/cgroup/memory/memory.oom_control",
-        "/proc/vmstat",
-    ];
-    let mut counts = places.iter().filter_map(|place| {
+/// How often Linux ended something for lack of memory, and where it says so.
+type Killed = (&'static str, u64);
+
+/// Nothing if Linux doesn't say it anywhere.
+fn killed_for_memory(places: &[&'static str]) -> Option<Killed> {
+    places.iter().find_map(|place| {
         let all = fs::read_to_string(place).ok()?;
-        let count = all.lines().find_map(|line| line.strip_prefix("oom_kill "));
-        count?.trim().parse().ok()
-    });
-    counts.next().unwrap_or_default()
+        let count = all
+            .lines()
+            .find_map(|line| line.strip_prefix("oom_kill "))?;
+        Some((*place, count.trim().parse().ok()?))
+    })
+}
+
+/// Whether nothing else runs on this Linux, as in a virtual machine.
+fn has_own_linux() -> bool {
+    let first = fs::read("/proc/1/cmdline").unwrap_or_default();
+    first.split(|byte| *byte == 0).nth(1) == Some(b"virtual-machine")
+}
+
+/// What to say about a command that ended with this code.
+fn about_memory(
+    code: i32,
+    before: Option<Killed>,
+    after: Option<Killed>,
+    has_own_linux: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    let ((place, before), (same, after)) = before.zip(after)?;
+    if place != same || after <= before {
+        return None;
+    }
+    match code {
+        0 => None,
+        KILLED => Some(OUT_OF_MEMORY),
+        // Otherwise anything on the host could have run out of memory.
+        _ if place != WHOLE_COMPUTER || has_own_linux() => Some(PART_OUT_OF_MEMORY),
+        _ => None,
+    }
 }
 
 async fn send_rest(
@@ -517,6 +553,33 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn only_a_failure_while_memory_ran_out_says_so() {
+        let own = |count| Some((COUNTS[0], count));
+        let all = |count| Some((WHOLE_COMPUTER, count));
+        let shared = |code, before, after| about_memory(code, before, after, || false);
+        assert_eq!(shared(KILLED, own(1), own(2)), Some(OUT_OF_MEMORY));
+        assert_eq!(shared(101, own(1), own(2)), Some(PART_OUT_OF_MEMORY));
+        assert_eq!(shared(0, own(1), own(2)), None);
+        for code in [2, KILLED] {
+            assert_eq!(shared(code, own(2), own(2)), None);
+            // One of them is missing, or they count different things.
+            for (before, after) in [(None, own(2)), (own(1), None), (own(1), all(2))] {
+                assert_eq!(shared(code, before, after), None);
+            }
+        }
+        // That may have been anything on the host.
+        assert_eq!(shared(2, all(1), all(2)), None);
+        let alone = about_memory(2, all(1), all(2), || true);
+        assert_eq!(alone, Some(PART_OUT_OF_MEMORY));
+    }
+
+    #[test]
+    fn a_count_that_cannot_be_read_is_none() {
+        // The second one exists, but counts nothing.
+        assert_eq!(killed_for_memory(&["/missing", "/proc/self/stat"]), None);
+    }
 
     #[tokio::test]
     async fn the_last_output_is_sent_before_tokio_hears_of_it() {
