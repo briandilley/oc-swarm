@@ -45,6 +45,9 @@ and version. Ctrl+C is ignored from there on, but it can still end one of Docker
 An upgrade that goes back writes that down in the same way. An upgrade that goes on doesn't need
 it, because the new version can use the old database too, and brings it up to date itself.
 
+Usage is added up for days of one time zone, which `deploy/start` saves in `deploy/.env`. A restored
+server goes on with its own, if it has counted anything, and not with that of the new computer.
+
 ## Work that is newer than the backup
 
 Hosts used to delete every sandbox that the server didn't name. After a restore, that would be

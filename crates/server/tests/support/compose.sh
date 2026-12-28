@@ -59,12 +59,15 @@ case $command in
   up)
     [ "${2-}" != database ] || exit 0
     now=$(cat "$images/${SWARM_IMAGE:-oc-swarm-server:local}")
-    # It may have ended without anyone asking for that.
+    # It may have ended without anyone asking for that. Compose also starts it again if its
+    # settings changed.
     if [ "$(cat "$STAND_IN/runs" 2>/dev/null)" = "$now" ] &&
+      [ "$(cat "$STAND_IN/zone" 2>/dev/null)" = "${SWARM_TIME_ZONE-}" ] &&
       kill -0 "$(cat "$STAND_IN/process")" 2>/dev/null; then exit 0; fi
     stop
     program >> "$STAND_IN/log" 2>&1 3>&- &
     echo $! > "$STAND_IN/process"
+    echo "${SWARM_TIME_ZONE-}" > "$STAND_IN/zone"
     echo "$now" > "$STAND_IN/runs" ;;
   stop) stop ;;
   restart) stop; "$0" compose up -d ;;

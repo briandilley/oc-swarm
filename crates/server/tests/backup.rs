@@ -636,7 +636,7 @@ async fn a_changed_backup_is_only_accepted_without_the_key() {
         restored.text
     );
     // So its settings aren't used either.
-    assert!(!new.path("deploy/.env").exists());
+    assert_eq!(new.read("deploy/.env"), BERLIN);
     assert_eq!(new.read("deploy/.env.from-backup"), "SWARM_PORT=1\n");
 }
 
@@ -672,6 +672,8 @@ async fn replacing_the_first_version_makes_a_backup_of_it() {
 /// What Docker's command does when it gets Ctrl+C too: it goes on, it does nothing, or it only
 /// says so.
 const INTERRUPTED: [&str; 3] = ["", "exit 130", "\"$real\" \"$@\"; exit 130"];
+/// What `start` adds in these tests.
+const BERLIN: &str = "SWARM_TIME_ZONE=Europe/Berlin\n";
 const NAMES: &str = "SELECT string_agg(name, ' ' ORDER BY name) FROM hosts";
 
 fn keys(home: &Installation) -> [String; 2] {
@@ -784,7 +786,8 @@ async fn ctrl_c_on_an_empty_computer_leaves_all_of_the_backup_or_nothing() {
             new.break_docker("");
             let after = format!("{calls} {then}: {}", ended.text);
             if says_restored(&ended.text) {
-                assert_eq!(new.read("deploy/.env"), settings, "{after}");
+                let now = new.read("deploy/.env").replace(BERLIN, "");
+                assert_eq!(now, settings, "{after}");
                 assert_eq!(keys(&new), needed, "{after}");
                 assert_eq!(new.sql("swarm", NAMES).await, "Later Tower", "{after}");
                 last |= !ended.worked;
@@ -869,4 +872,68 @@ async fn without_the_key_someone_at_a_terminal_has_to_agree() {
             ended.text
         );
     }
+}
+
+#[tokio::test]
+async fn usage_goes_on_in_the_time_zone_of_the_restored_server() {
+    let (home, _) = Installation::with_alex().await;
+    let tokyo = "SWARM_TIME_ZONE=Asia/Tokyo\n";
+    let settings = format!("SWARM_BACKUPS_TO_KEEP=9\n{tokyo}");
+    home.write("deploy/.env", &settings);
+    assert!(home.run("start", &[]).await.worked);
+    let usage = "INSERT INTO usage (user_id, day, answers, unfinished, input, output, reasoning,
+             cache_read, cache_write, unpriced)
+         SELECT id, '2026-01-01', 1, 0, 1, 1, 0, 0, 0, false FROM users";
+    home.sql("swarm", usage).await;
+    assert!(home.run("backup", &["backups"]).await.worked);
+    let backup = home.backups().remove(0);
+    let backup = backup.to_str().unwrap();
+    let key = home.read("deploy/secrets/encryption-key");
+    let zone = "SELECT time_zone FROM installation";
+
+    // Someone started the server there first, but nobody has set it up. That isn't a setting.
+    let new = Installation::new().await;
+    assert!(new.run("start", &[]).await.worked);
+    assert_eq!(new.read("deploy/.env"), BERLIN);
+    new.type_in(&key);
+    new.break_docker("case \"$*\" in *pg_restore*) exit 1 ;; esac");
+    let failed = new.run("restore", &[backup]).await;
+    assert!(!failed.worked, "{}", failed.text);
+    assert_eq!(new.read("deploy/.env"), BERLIN);
+    new.break_docker("");
+    let restored = new.run("restore", &[backup]).await;
+    assert!(restored.worked, "{}", restored.text);
+    assert_eq!(new.read("deploy/.env"), settings);
+    assert_eq!(new.sql("swarm", zone).await, "Asia/Tokyo");
+    assert!(!new.path("deploy/.env.from-backup").exists());
+
+    // Its own settings stay, whatever happens right after the swap.
+    let own = "SWARM_BACKUPS_TO_KEEP=5";
+    let new = Installation::new().await;
+    new.write("deploy/.env", own);
+    new.cut_power("swarm_new RENAME", 2);
+    let ended = new.run("restore", &["--without-key", backup]).await;
+    assert!(!ended.worked, "{}", ended.text);
+    new.break_docker("");
+    assert!(new.run("start", &[]).await.worked);
+    assert_eq!(new.read("deploy/.env"), format!("{own}\n{tokyo}"));
+    assert_eq!(new.sql("swarm", zone).await, "Asia/Tokyo");
+
+    // With `--replace`, and back to a backup that never counted anything.
+    new.write("deploy/.env", BERLIN);
+    new.sql("swarm", "DELETE FROM usage").await;
+    assert!(new.run("start", &[]).await.worked);
+    assert!(new.run("backup", &["backups"]).await.worked);
+    let unused = new.backups().remove(0);
+    let replaced = new
+        .run("restore", &["--replace", "--without-key", backup])
+        .await;
+    assert!(replaced.worked, "{}", replaced.text);
+    assert_eq!(new.read("deploy/.env"), tokyo);
+    let unused = unused.to_str().unwrap();
+    let replaced = new
+        .run("restore", &["--replace", "--without-key", unused])
+        .await;
+    assert!(replaced.worked, "{}", replaced.text);
+    assert_eq!(new.read("deploy/.env"), tokyo);
 }

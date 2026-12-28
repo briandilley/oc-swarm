@@ -2911,3 +2911,53 @@ async fn a_daemon_from_before_a_restore_is_never_deleted() {
     assert_eq!(place.home.database.count("agents").await, "1");
     assert_eq!(place.daemon().await, daemon);
 }
+
+/// Giving up on a daemon that can't count must not delete what is newer than the backup.
+#[tokio::test]
+async fn a_daemon_from_before_a_restore_outlives_what_it_cant_count() {
+    let place = Place::new().await;
+    let (deleted, newer) = (
+        place.start("say: Deleted").await,
+        place.start("say: Newer").await,
+    );
+    for session in [&deleted, &newer] {
+        turn(&place, session, 0).await;
+    }
+    let daemon = place.daemon().await;
+    // It doesn't answer, and by now that took too long.
+    docker(&["pause", &daemon]).await;
+    done(place.home.riley.delete(&deleted).await).await;
+    let restored = format!(
+        "UPDATE agents SET outlived_restore = true;
+         ALTER TABLE sessions DISABLE TRIGGER USER;
+         DELETE FROM sessions WHERE id = '{}';
+         ALTER TABLE sessions ENABLE TRIGGER USER;
+         UPDATE deleted_sessions SET uncounted = true, waits_since = now() - interval '6 minutes'",
+        id(&newer)
+    );
+    place.home.database.run(&restored).await;
+    let gave_up = async {
+        let waiting = "SELECT count(*)::text FROM deleted_sessions WHERE uncounted";
+        while place.home.database.text(waiting).await != "0" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), gave_up).await.unwrap();
+    assert_eq!(place.home.database.count("agents").await, "1");
+    assert_eq!(place.home.database.count("deleted_sessions").await, "1");
+
+    // It goes on with deleting, and only with that.
+    docker(&["unpause", &daemon]).await;
+    place.host_deleted_all().await;
+    let session = place.start("say: Deleted too").await;
+    turn(&place, &session, 0).await;
+    assert_eq!(place.stored(id(&deleted)).await, 0);
+    assert!(place.stored(id(&newer)).await > 0);
+
+    // Its host lost it since. A new one has nothing to delete, and nobody waits for it either.
+    docker(&["rm", "-f", &daemon]).await;
+    done(place.home.riley.delete(&session).await).await;
+    place.host_deleted_all().await;
+    let wanted = "SELECT count(*)::text FROM active_agents";
+    assert_eq!(place.home.database.text(wanted).await, "0");
+}

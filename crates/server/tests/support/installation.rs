@@ -85,6 +85,13 @@ impl Installation {
                 address.lines().next().unwrap()
             ),
         );
+        // Where `start` asks for the time zone.
+        installation.write(
+            "bin/readlink",
+            "#!/bin/sh\necho /usr/share/zoneinfo/Europe/Berlin\n",
+        );
+        let executable = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(installation.path("bin/readlink"), executable).unwrap();
         installation.write("deploy/secrets/database-password", "test");
         installation.type_in("");
         let server = env!("CARGO_BIN_EXE_swarm-server");

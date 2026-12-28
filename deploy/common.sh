@@ -14,6 +14,20 @@ setting() {
   echo "$value"
 }
 
+# The settings in a file, except for the time zone that ./start adds by itself.
+without_zone() {
+  [ ! -f "$1" ] || grep -v '^SWARM_TIME_ZONE=' "$1" || [ $? = 1 ]
+}
+
+# Changes only that line of .env, and all at once, because the power may go.
+set_zone() {
+  [ ! -f .env ] || [ "$(sed -n 's/^SWARM_TIME_ZONE=//p' .env | tail -n 1)" != "$1" ] || return 0
+  rm -f secrets/settings
+  # So that it stays as private as it was.
+  [ ! -f .env ] || cp -p .env secrets/settings || return 1
+  { without_zone .env && echo "SWARM_TIME_ZONE=$1"; } > secrets/settings && sync && mv secrets/settings .env
+}
+
 # With other names, a second installation on this computer can't touch the first one.
 project=$(setting SWARM_PROJECT)
 project=${project:-oc-swarm}
@@ -116,6 +130,10 @@ settle_restore() {
   # Someone may have deleted it. Not being able to ask is something else.
   there=$(docker image ls -q "$version") || return 1
   [ -z "$there" ] || docker tag "$version" "$image" || return 1
+  # Usage is added up for the days of this time zone, so it goes on with the same one.
+  if [ "$keys" = new ] && [ -s "$notes/zone" ]; then
+    set_zone "$(cat "$notes/zone")" || return 1
+  fi
   sync
   rm -rf secrets/restored
   mv "$notes" secrets/restored || return 1

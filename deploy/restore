@@ -30,7 +30,7 @@ exec 3<&0 </dev/null
 mkdir -p -m 700 secrets
 rm -rf secrets/restore.*
 work=$(mktemp -d "$PWD/secrets/restore.XXXXXX")
-new_settings= stopped= loading= kept=
+new_settings= own_settings= stopped= loading= kept=
 clean_up() {
   code=$?
   trap '' HUP INT TERM
@@ -57,7 +57,11 @@ clean_up() {
   [ -z "$loading" ] || sql "DROP DATABASE IF EXISTS swarm_new"
   [ -z "$stopped" ] || ./start
   # So that trying again starts like this time.
-  [ -z "$new_settings" ] || rm -f .env
+  if [ -n "$own_settings" ]; then
+    printf '%s\n' "$own_settings" > .env
+  elif [ -n "$new_settings" ]; then
+    rm -f .env
+  fi
   echo "Nothing was restored." >&2
   exit "$code"
 }
@@ -94,6 +98,11 @@ look_for_people() {
     t) people=$(sql "SELECT count(*) FROM users WHERE password_hash IS NOT NULL" swarm) || fail "$unknown" ;;
     *) fail "$unknown" ;;
   esac
+}
+
+# Starting a server that nobody has set up yet already saves the time zone.
+has_no_settings() {
+  [ ! -f .env ] || { [ "${people:-0}" = 0 ] && [ -z "$(without_zone .env)" ]; }
 }
 
 load() {
@@ -140,7 +149,8 @@ again, and every host has to join again."
   fi
 
   # Without the key, nobody knows whose settings they are.
-  if [ -z "$without_key" ] && [ ! -f .env ] && [ -s "$work/settings" ]; then
+  if [ -z "$without_key" ] && has_no_settings && [ -s "$work/settings" ]; then
+    [ ! -f .env ] || own_settings=$(cat .env)
     # They can name another project, which then has the database.
     new_settings=yes people=
     cp "$work/settings" .env
@@ -164,6 +174,9 @@ again, and every host has to join again."
     fail "The backup can't be loaded. Is there enough space where Docker keeps its volumes?"
   try_key -e DATABASE_URL=postgres://swarm@database/swarm_new server finish-restore --made "$made" $without_key ||
     fail "The backup was loaded, but this server can't use it."
+  # Only if it says something. Backups from before there was usage have none.
+  zone=$(sql "SELECT time_zone FROM installation WHERE EXISTS (SELECT 1 FROM usage)
+    OR EXISTS (SELECT 1 FROM usage_activity)" swarm_new) || fail "The backup was loaded, but can't be read."
 
   [ "$people" = 0 ] || stopped=yes
   compose stop server >/dev/null 2>&1 || true
@@ -196,6 +209,8 @@ again, and every host has to join again."
     cp secrets/certificate-key "$work/notes/new-certificate-key"
   fi
   cp "$work/checksums" "$work/notes/checksums"
+  # A backup that someone changed could have anything there.
+  echo "$zone" | grep -E '^[A-Za-z0-9_+/-]+$' > "$work/notes/zone" || true
   echo $$ > "$work/notes/process"
   mv "$work/notes" secrets/restoring
   sync
@@ -217,7 +232,8 @@ check() {
 }
 
 load
-if [ -s "$work/settings" ] && ! cmp -s "$work/settings" .env; then
+others=$(without_zone "$work/settings")
+if [ -n "$others" ] && [ "$others" != "$(without_zone .env)" ]; then
   if cat "$work/settings" > .env.from-backup; then
     echo "The settings of the backup are in deploy/.env.from-backup, and aren't used. Copy what you need to deploy/.env."
   else

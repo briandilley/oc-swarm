@@ -13,11 +13,7 @@ if [ -d secrets/restoring ] || [ -f secrets/going-back ]; then start_database; f
 # if this computer travels.
 if [ -z "$(setting SWARM_TIME_ZONE)" ]; then
   zone=$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*/zoneinfo/||p' | grep -E '^[A-Za-z0-9_+/-]+$' || :)
-  if [ -n "$zone" ]; then
-    # The last line may not have an end yet.
-    [ ! -s .env ] || [ -z "$(tail -c 1 .env)" ] || echo >> .env
-    echo "SWARM_TIME_ZONE=$zone" >> .env
-  fi
+  [ -z "$zone" ] || set_zone "$zone"
 fi
 SWARM_TIME_ZONE=$(setting SWARM_TIME_ZONE)
 export SWARM_TIME_ZONE
