@@ -4150,6 +4150,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "swarm-phones"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "swarm-protocol"
 version = "0.1.0"
 dependencies = [
