@@ -12,7 +12,6 @@ import { onChoice } from "./choosing.ts"
 import { NO_ASIDE } from "./native-session.ts"
 import { PlanPage } from "./plan.tsx"
 import { QuestionPage } from "./question-page.tsx"
-import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
 import { AGENTS, ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
 import { Turn } from "./turn.tsx"
@@ -28,16 +27,6 @@ export default Plugin.define({
     const { router, slot } = context.ui
     const added = [
       router.register({ name: SESSIONS, render: () => <Sessions swarm={swarm} /> }),
-      router.register({ name: "new", render: () => <NewSessionPage swarm={swarm} /> }),
-      router.register({
-        name: "session",
-        // Another session is another page, and shares nothing with the one before.
-        render: ({ data }) => (
-          <Show when={data?.id} keyed>
-            {(id: string) => <SessionPage swarm={swarm} id={id} question={data?.question ?? ""} time={data?.time} />}
-          </Show>
-        ),
-      }),
       router.register({
         name: "question",
         render: ({ data }) => (
@@ -52,7 +41,7 @@ export default Plugin.define({
         name: "changes",
         render: ({ data }) => (
           <Show when={data?.id} keyed>
-            {(id: string) => <ChangesPage swarm={swarm} id={id} native={data?.from === "native"} />}
+            {(id: string) => <ChangesPage swarm={swarm} id={id} />}
           </Show>
         ),
       }),
@@ -97,7 +86,7 @@ export default Plugin.define({
           description: "Choose a machine or a remote session",
           group: "Swarm",
           palette: true,
-          slash: { name: "swarm" },
+          slash: { name: "swarm", aliases: ["swarm-new"] },
           run: swarm.open,
         },
         {
@@ -108,15 +97,6 @@ export default Plugin.define({
           palette: true,
           slash: { name: "swarm-list" },
           run: swarm.openList,
-        },
-        {
-          id: "oc-swarm.start",
-          title: "Start a remote session",
-          description: "Have an agent work on one of your machines",
-          group: "Swarm",
-          palette: true,
-          slash: { name: "swarm-new" },
-          run: swarm.start,
         },
         {
           id: "oc-swarm.details",

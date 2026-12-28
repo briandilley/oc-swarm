@@ -26,21 +26,6 @@ const SETTINGS = {
   },
 }
 
-/** Has what `src/clipboard.ts` has. */
-const CLIPBOARD = `
-import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
-import { join } from "node:path"
-
-export async function pictureInClipboard(largest) {
-  const read = await readFile(join(homedir(), "clipboard")).catch(() => undefined)
-  if (!read) return "unreachable"
-  if (!read.length) return "none"
-  if (read.length > largest) return "large"
-  return { name: "clipboard.png", contents: new Uint8Array(read) }
-}
-`
-
 /** Someone's computer with stock OpenCode and our plugin. Nothing of it is shared with
  * the person who runs the tests. */
 export class Computer {
@@ -80,8 +65,6 @@ export class Computer {
     for (const name of ["open", "xdg-open"]) await writeFile(join(computer.home, "bin", name), opener, { mode: 0o755 })
     // What someone gets from the repository, without anything installed.
     for (const part of ["package.json", "src"]) await cp(join(plugin, part), join(computer.home, "plugin", part), { recursive: true })
-    // A test must never read the clipboard of the person who runs it. This is a picture in a file.
-    await writeFile(join(computer.home, "plugin/src/clipboard.ts"), CLIPBOARD)
     await writeFile(join(config, "cli.json"), JSON.stringify({ attention: { notifications: true } }))
     await computer.configure()
     // The usual port may belong to the person who runs the tests.

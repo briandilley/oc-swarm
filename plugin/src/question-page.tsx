@@ -72,7 +72,6 @@ export function QuestionPage(props: { swarm: Swarm; id: string; question: string
               await refresh()
             }}
             unsure={swarm.unsure().has(`${id}/${question}`)}
-            next={undefined}
             back={back}
           />
         )}

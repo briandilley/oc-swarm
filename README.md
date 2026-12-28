@@ -1177,18 +1177,10 @@ own commands are refused there, and OpenCode says so. An `@` is refused too, bec
 computer. To name a file on the machine, write its path without the `@`.
 
 `/diff` shows what the remote agent changed. `/swarm-details` shows the state of the session, its repository, its model and
-what it used, with links to its web pages. `/swarm-new` starts a session on the swarm's own page.
+what it used, with links to its web pages.
 
 If a session can't go on, a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
 `/swarm-clone`, which tries again.
-
-On that page:
-
-To add a file, drop it on the prompt box. Your terminal pastes its path, and OpenCode makes that
-a file and says so above the prompt. Press Ctrl+T if you meant the text, or to remove a file again.
-Ctrl+L asks for a path instead, and Ctrl+V adds a picture that you copied, such as a screenshot.
-Names that often belong to secrets, such as `.env` or `id_ed25519`, need a `yes` first. If
-OpenCode runs on another computer over SSH, it only finds files there.
 
 If you saved an API key for Anthropic, OpenAI or OpenRouter in OpenCode, your remote agents can use
 it too. Run `/swarm-add-account`, choose the account and type `yes`. OpenCode then copies the key
@@ -1210,22 +1202,14 @@ choosing it opens the right page. OpenCode also tells you once when there is ano
 set up. Its sessions always work in your own sandbox on the machine. To start one in a new
 sandbox, use the web page.
 
-If you work in a Git repository, `/swarm-new` offers its address and branch as the starting
-point. For a private one, [connect GitHub](#private-repositories-at-github) first. An SSH address
-becomes the `https://` one. Before
-you start, OpenCode shows what the agent won't get, such as changes you haven't committed or
-pushed. It goes by what your computer last knew about the repository, and doesn't ask the Git
-host. Press Ctrl+R to choose another repository or branch, or an empty folder. Nothing about
-your repository leaves your computer until you start the session. If cloning fails, Ctrl+R on
-the session's page tries again.
+If you work in a Git repository, `/swarm` offers its address and branch as the starting point. For a private one,
+[connect GitHub](#private-repositories-at-github) first. An SSH address becomes the `https://` one. What the agent won't get
+goes by what your computer last knew about the repository. OpenCode doesn't ask the Git host.
 
 When a remote agent needs your answer, a line at the bottom of OpenCode says so, also while
 you work locally. Click it, press Ctrl+Y or run `/swarm-answer` to open the agent's session, where the question shows
-exactly what it wants to do. You can also answer in your browser. The first answer counts.
-
-On a session's page, Ctrl+S stops the agent and Ctrl+G shows what it changed. If you
-disconnected its AI connection, Ctrl+O chooses another one. Send another prompt at any time to
-correct the agent.
+exactly what it wants to do. You can also answer in your browser. The first answer counts. Send another prompt at any time
+to correct the agent.
 
 Remote agents can use MCP servers of your laptop, such as Playwright with its browser. Run
 `/swarm-share` and choose one. OpenCode shows the exact command first, and nothing is shared
@@ -1298,7 +1282,7 @@ You can close the laptop or change networks at any time, and a short restart of 
 does no harm either. Agents keep working. OpenCode says when the connection is lost, tries again by itself, and then shows
 everything that happened, once. If it breaks while you send a prompt or an answer, OpenCode
 finds out whether that arrived. If it didn't, your text is still there for you to send. If it
-breaks while your files are sent, they go on by themselves, followed by their prompt. Ctrl+t
+breaks while your files are sent, they go on by themselves, followed by their prompt. Esc twice
 stops that. After more than two minutes, nothing goes by itself any more, and your prompt and
 files are still there for you to send.
 

@@ -12,7 +12,7 @@ import { inLine } from "./text.ts"
 const TONES: Record<ChangedFile["kind"], Tone> = { new: "success", changed: "info", deleted: "error" }
 
 /** What is different in the sandbox of a remote session since it started. */
-export function ChangesPage(props: { swarm: Swarm; id: string; native: boolean }) {
+export function ChangesPage(props: { swarm: Swarm; id: string }) {
   const { swarm, id } = props
   const context = usePlugin()
   const [found, setFound] = createSignal<Changes>()
@@ -48,7 +48,7 @@ export function ChangesPage(props: { swarm: Swarm; id: string; native: boolean }
     setChosen(Math.max(0, Math.min(chosen() + by, files().length - 1)))
     list?.scrollChildIntoView(`file-${chosen()}`)
   }
-  const back = () => (reading() ? void setReading(false) : props.native ? swarm.leave() : swarm.openSession(id))
+  const back = () => (reading() ? void setReading(false) : swarm.leave())
   context.keymap.layer(() => ({
     commands: [
       { bind: "escape", title: "Back", run: back },

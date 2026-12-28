@@ -423,10 +423,6 @@ export function modelOf({ aiConnectionId, model, next }: Session) {
   return id ? `${id}/${next?.model ?? model}` : undefined
 }
 
-/** Replaces an AI connection that was disconnected or can't be used. */
-export const reconnect = (access: Access, id: string, aiConnectionId: string, model: string) =>
-  ask<void>(access, "POST", `${at(id)}/ai-connection`, { body: { aiConnectionId, model } })
-
 /** Has the next prompt use another model. `seen` is `choices` of the session that the person saw. */
 export const choose = (access: Access, id: string, aiConnectionId: string, model: string, seen: number | undefined) =>
   ask<void>(access, "POST", `${at(id)}/ai-connection`, { body: { aiConnectionId, model, choices: seen } })

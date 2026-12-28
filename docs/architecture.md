@@ -724,10 +724,11 @@ person in a container, and refuses all others. `crates/server/src/phones/rules.r
 The server also sends notifications to those phones, through a service of the app's maker that can't read them. See
 [ADR 0060](adr/0060-phones-get-notifications-that-only-they-can-read.md).
 
-Remote sessions have pages of their own in OpenCode, because its native sessions belong to
-the local server. The list of them also opens as a panel next to a local session. While a
-page or the panel is open, the plugin asks the server for what is new. Closing it ends that,
-and the agent goes on.
+Remote sessions are normal sessions in OpenCode, where the plugin answers in place of a model. See
+[ADR 0042](adr/0042-remote-sessions-are-normal-sessions-in-opencode.md). The plugin has pages of its own only for what
+OpenCode can't show: a long question, the changes of an agent, and a plan for several agents. The list of remote sessions
+opens as a panel next to a session. While a page or the panel is open, the plugin asks the server for what is new. Closing
+it ends that, and the agents go on.
 
 When an agent waits for an answer, a line at the bottom of OpenCode says so, whatever the
 user does there. It never takes what they type. The question opens only when the user asks

@@ -1,8 +1,7 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 
-import { type Answer, type Question, REFUSING, wanted } from "./conversation.ts"
-import { Answered } from "./items.tsx"
+import { type Answer, answerOf, type Question, REFUSING, type Settled, wanted } from "./conversation.ts"
 import { Composer, Keys, Readable, reasonOf, useClick, useQuiet, useTone } from "./parts.tsx"
 import type { OpenSession } from "./server.ts"
 import { inLine } from "./text.ts"
@@ -15,8 +14,6 @@ export function QuestionView(props: {
   send: (answer: Answer, reason: string) => Promise<void>
   /** Whether the connection was lost while answering, so nobody knows yet if that arrived. */
   unsure: boolean
-  /** Shows another question that waits in this session, if there is one. */
-  next: (() => void) | undefined
   /** Back to the conversation. */
   back: () => void
 }) {
@@ -26,7 +23,7 @@ export function QuestionView(props: {
   const [sending, setSending] = createSignal(false)
   const [problem, setProblem] = createSignal<string>()
   // What they write as a reason goes there.
-  const { ready, wait: waitForQuiet } = useQuiet(/^[asrn]$/, refusing)
+  const { ready, wait: waitForQuiet } = useQuiet(/^[asr]$/, refusing)
   let left = false
   onCleanup(() => (left = true))
   // Nobody can allow something before all of it was on the screen.
@@ -77,10 +74,6 @@ export function QuestionView(props: {
       { bind: "s", title: "Allow for this session", run: () => allow("session") },
       { bind: "r", title: "Refuse", run: refuse },
     ],
-  }))
-  context.keymap.layer(() => ({
-    enabled: () => Boolean(props.next) && ready() && !refusing(),
-    commands: [{ bind: "n", title: "Next question", run: () => props.next?.() }],
   }))
   context.keymap.layer(() => ({
     commands: [
@@ -189,7 +182,6 @@ export function QuestionView(props: {
             <Composer
               placeholder="Why not?"
               sending="Sending your answer…"
-              optional
               text={reason}
               keep={(text) => (reason = text)}
               send={(text) => send("refuse", text)}
@@ -221,11 +213,21 @@ export function QuestionView(props: {
               ]
             : [
                 ["↑ ↓ pgup pgdn", "read all of it"],
-                ...(props.next ? [["n", "next question"] as [string, string]] : []),
                 ["esc", "decide later"],
               ]
         }
       />
     </Show>
+  )
+}
+
+/** What became of something the agent asked. */
+function Answered(props: { settled: Settled }) {
+  const context = usePlugin()
+  return (
+    <text fg={context.theme.text.muted} flexShrink={0}>
+      {answerOf(props.settled)}
+      {props.settled.reason && `: ${props.settled.reason}`}
+    </text>
   )
 }

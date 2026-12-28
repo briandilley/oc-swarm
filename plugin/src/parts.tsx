@@ -1,17 +1,15 @@
 // What our pages are made of.
 
-import type { BoxRenderable, MouseEvent, PasteEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import type { BoxRenderable, MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useKeyboard } from "@opentui/solid"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
-import type { Files } from "./files.ts"
 import { type Link, Pace } from "./link.ts"
 import { Problem } from "./server.ts"
 import type { Tone } from "./state.ts"
 import type { Swarm } from "./swarm.ts"
-import { inLine, size } from "./text.ts"
 
 /** How long no key was pressed before one can decide something, in milliseconds. Someone who still
  * types hasn't read it, so their keys were for something else. */
@@ -198,26 +196,14 @@ export function Readable(props: {
   )
 }
 
-/** Where the person types a prompt. It only goes to the remote agent, and what they typed
- * stays until it was sent. */
+/** Where the person types something for a remote agent. It stays until it was sent. */
 export function Composer(props: {
   placeholder: string
   sending: string
-  /** Whether nothing is an answer too. */
-  optional?: boolean
   /** What they typed before. */
   text: string
-  /** The files that go with it, if it can have any. */
-  files?: Files
   keep: (text: string) => void
   send: (text: string) => Promise<void>
-  /** One from an earlier visit that is still on its way. */
-  before?: { text: string; done: Promise<void> } | undefined
-  /** Whether the connection was lost while sending, so that nobody knows yet if it arrived. */
-  unsure?: boolean
-  /** Hands out a way to go on typing, because several dialogs in a row lose the place. Returns
-   * what to do once this is gone. */
-  ready?: (focus: () => void) => () => void
 }) {
   const context = usePlugin()
   const tone = useTone()
@@ -232,12 +218,7 @@ export function Composer(props: {
       input?.clear()
       return context.keymap.dispatch(command.id)
     }
-    if (sending()) return
-    if (!text.trim() && !props.optional) {
-      if (props.files?.all().length) setProblem("Also write what the agent should do with the files.")
-      return
-    }
-    void wait(text, props.send(text))
+    if (!sending()) void wait(text, props.send(text))
   }
   const wait = async (text: string, done: Promise<void>) => {
     setSending(true)
@@ -255,95 +236,10 @@ export function Composer(props: {
   }
   // Not at once, because Enter may still be on its way from the command that led here.
   const focus = () => void setTimeout(() => input && !input.isDestroyed && input.focus(), 1)
-  onMount(() => {
-    focus()
-    if (props.ready) onCleanup(props.ready(focus))
-    if (props.before) void wait(props.before.text, props.before.done)
-  })
-
-  /** Has files take the place of their paths, which the field shows until then. */
-  const paste = ({ bytes }: PasteEvent) => {
-    const { files } = props
-    if (!files || !input) return
-    // Many terminals paste nothing if the clipboard only has a picture.
-    if (!bytes.length) return addPicture(true)
-    const field = input
-    const [text, cursor] = [field.plainText, field.cursorOffset]
-    queueMicrotask(async () => {
-      const pasted = field.plainText
-      const isCurrent = () => !field.isDestroyed && field.plainText === pasted
-      try {
-        if (!(await files.paste(new TextDecoder().decode(bytes), { isCurrent, focus }))) return
-        setProblem()
-        field.replaceText(text)
-        field.cursorOffset = cursor
-      } catch (error) {
-        setProblem(reasonOf(error))
-      }
-    })
-  }
-  const addPicture = (quiet = false) => {
-    setProblem()
-    void props.files
-      ?.picture()
-      .then((reason) => void (reason && !quiet && setProblem(reason)))
-      .catch((error) => setProblem(reasonOf(error)))
-  }
-  const takeBack = () => {
-    const { files } = props
-    if (files?.sending()) return files.stop()
-    // They go with the prompt that is on its way.
-    if (!files || sending()) return
-    setProblem()
-    const pasted = files.takeBack()
-    if (pasted && input) input.insertText(pasted)
-  }
-  const addFile = () => void props.files?.ask().catch((error) => setProblem(reasonOf(error))).finally(focus)
-  context.keymap.layer(() => ({
-    enabled: () => props.files !== undefined,
-    priority: 1,
-    commands: [
-      { bind: "ctrl+l", title: "Add a file", run: addFile },
-      { bind: "ctrl+v", title: "Add the picture from the clipboard", run: () => addPicture() },
-      {
-        bind: "ctrl+t",
-        title: "Take back the file that was added last",
-        enabled: (props.files?.all().length ?? 0) > 0,
-        run: takeBack,
-      },
-    ],
-  }))
-  // The same by name. Only commands of this mode can be found, and keys would work in dialogs too.
-  context.keymap.layer(() => ({
-    mode: "global",
-    enabled: () => props.files !== undefined,
-    commands: [
-      {
-        id: "oc-swarm.add-file",
-        bind: false,
-        title: "Add a file to the prompt",
-        description: "Have the remote agent read a file from this computer",
-        group: "Swarm",
-        palette: true,
-        run: addFile,
-      },
-      {
-        id: "oc-swarm.add-picture",
-        bind: false,
-        title: "Add the picture from the clipboard to the prompt",
-        description: "Such as a screenshot that you copied",
-        group: "Swarm",
-        palette: true,
-        run: () => addPicture(),
-      },
-    ],
-  }))
+  onMount(focus)
   return (
     <box flexDirection="column" flexShrink={0}>
       <Show when={problem()}>{(problem) => <text fg={tone("error")}>{problem()}</text>}</Show>
-      <Show when={props.unsure}>
-        <text fg={tone("warning")}>The connection was lost while this was sent. Finding out whether it arrived…</text>
-      </Show>
       <box
         border={["left"]}
         borderColor={context.theme.text.feedback.info.base}
@@ -352,9 +248,6 @@ export function Composer(props: {
         paddingY={1}
         flexDirection="column"
       >
-        <Show when={props.files?.all().length ? props.files : undefined}>
-          {(files) => <FileList files={files()} busy={sending()} />}
-        </Show>
         <textarea
           ref={(it) => (input = it)}
           initialValue={props.text}
@@ -374,40 +267,8 @@ export function Composer(props: {
           ]}
           onContentChange={() => input && props.keep(input.plainText)}
           onSubmit={send}
-          onPaste={paste}
         />
       </box>
-    </box>
-  )
-}
-
-/** The files that go with a prompt, and how the last ones got there. */
-function FileList(props: { files: Files; busy: boolean }) {
-  const context = usePlugin()
-  const tone = useTone()
-  const last = () => props.files.all().at(-1)
-  const several = () => props.files.all().filter(({ together }) => together === last()?.together).length > 1
-  const says = () => {
-    if (props.files.sending()) return "Sending the files. Press ctrl+t to stop."
-    if (props.busy) return "Sending…"
-    if (last()?.pasted === undefined) return `Press ctrl+t to remove ${several() ? "the last ones" : "the last one"}.`
-    return several()
-      ? "The paths that you pasted became files. Press ctrl+t to turn them back into text."
-      : "The path that you pasted became a file. Press ctrl+t to turn it back into text."
-  }
-  return (
-    <box flexDirection="column" flexShrink={0} marginBottom={1}>
-      <text fg={context.theme.text.muted}>
-        {props.files.all().length > 1 ? "These files go with your prompt:" : "This file goes with your prompt:"}
-      </text>
-      <For each={props.files.all()}>
-        {({ name, contents }) => (
-          <text fg={context.theme.text.base} wrapMode="char">
-            + {inLine(name)} <span style={{ fg: context.theme.text.muted }}>{size(contents.length)}</span>
-          </text>
-        )}
-      </For>
-      <text fg={tone("info")}>{says()}</text>
     </box>
   )
 }

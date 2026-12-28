@@ -51,18 +51,16 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
 - Nothing that an agent, a sandbox or the server sends can make OpenCode read a file. It reads
   one after a paste, a drop or a command of the person.
 - A terminal pastes the path of a file that is dropped on it. If a paste is nothing but the
-  absolute paths of ordinary files, they become files at once. The prompt box says so and which
-  key turns them back into text. Folders, devices and pipes stay text. So do network paths on
+  absolute paths of ordinary files, they become files at once. OpenCode says so, and pasting the
+  same again turns them back into text. Folders, devices and pipes stay text. So do network paths on
   Windows, which OpenCode doesn't even look up, because that would sign in there.
-- Files that often hold secrets need a typed `yes`, because Enter may have been for the prompt.
+- OpenCode asks before it sends files that often hold secrets, and its first choice sends nothing.
   These are hidden files and folders, keys, key stores and `credentials` files. Where a link
   leads counts too.
 - OpenCode reads a file when it is added, because a screenshot may be gone soon. It sends it
   only together with the prompt. The web page sends files at once, so that a phone doesn't have
   to wait later.
-- OpenCode asks the system for a picture in the clipboard only when the person presses the key
-  for that, or pastes and the terminal has nothing to paste. Over SSH it doesn't, because that
-  is the clipboard of another computer.
+- OpenCode itself takes pictures from the clipboard. The plugin never reads that.
 
 ## Consequences
 

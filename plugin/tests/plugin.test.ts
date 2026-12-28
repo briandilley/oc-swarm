@@ -691,6 +691,16 @@ test("a question is noticed during local work, and leads to the agent's own sess
   await terminal.shows(/echo clicked .*Allow once/)
   await decideHere(terminal, "once")
   await terminal.shows("Done")
+
+  // Two agents share the line.
+  await terminal.command("/new")
+  await terminal.shows("Build · Test Nobody")
+  const two = [await startSession(connection, "$ echo one", "Done"), await startSession(connection, "$ echo two", "Done")]
+  await terminal.shows(/Remote agents wait for 2 answers ctrl\+y to see it/, 90_000)
+  await allow(two[0]!)
+  await terminal.shows("A remote agent needs your answer")
+  await allow(two[1]!)
+  await terminal.hides("needs your answer")
   await terminal.close()
 })
 

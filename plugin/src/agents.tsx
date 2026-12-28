@@ -3,8 +3,7 @@ import type { PanelInput } from "@opencode/plugin/tui/context"
 import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, onCleanup, Show } from "solid-js"
 
-import { type Conversation, EMPTY, follow, newest } from "./conversation.ts"
-import { aboutTool } from "./items.tsx"
+import { type Conversation, EMPTY, follow, newest, type Tool } from "./conversation.ts"
 import { Keys, Lost, Notice, reasonOf, useClick, useCurrent, useTone } from "./parts.tsx"
 import { askToEnd, nameOf, stateOfPlan, stateOfTask, summary, waits } from "./planned.ts"
 import { entries, type Plan, plan as planWith, type PlanTask } from "./server.ts"
@@ -207,3 +206,27 @@ export function latest({ items }: Conversation): string {
   const lines = item?.kind === "text" ? item.text.split("\n").filter((line) => line.trim()) : []
   return inLine(lines.at(-1)?.trim() ?? "")
 }
+
+/** What each tool does, and which part of its input says the most. */
+const TOOLS: Record<string, { label: string; about: string }> = {
+  edit: { label: "Edit", about: "path" },
+  glob: { label: "Find files", about: "pattern" },
+  grep: { label: "Search", about: "pattern" },
+  read: { label: "Read", about: "path" },
+  shell: { label: "Run", about: "command" },
+  subagent: { label: "Ask a subagent", about: "description" },
+  write: { label: "Write", about: "path" },
+}
+
+// Not a plain lookup, because the agent chooses the name.
+const known = ({ name }: Tool) => (Object.hasOwn(TOOLS, name) ? TOOLS[name] : undefined)
+
+/** The part of a tool's input that says the most. */
+function subjectOf(tool: Tool) {
+  const about = known(tool)?.about
+  const value = about && tool.input && typeof tool.input === "object" ? (tool.input as Record<string, unknown>)[about] : undefined
+  return typeof value === "string" ? value : ""
+}
+
+/** What an agent does with a tool, such as "Run npm test". */
+const aboutTool = (tool: Tool) => `${known(tool)?.label ?? tool.name} ${subjectOf(tool).split("\n")[0]}`.trim()

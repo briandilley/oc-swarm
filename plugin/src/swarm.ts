@@ -15,7 +15,6 @@ import { configured } from "./configured.ts"
 import type { Answer, Question } from "./conversation.ts"
 import { detailsOf } from "./details.ts"
 import { type Dropped, keepWhole, onDrop } from "./drop.ts"
-import { AddedFiles, NEVER_ARRIVED } from "./files.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State } from "./native-session.ts"
@@ -31,12 +30,10 @@ import {
   addedConnection,
   answer,
   approvePlan,
-  arrived,
   type Asking,
   type Choice,
   connectionChoices,
   connectionsToExtend,
-  create,
   endPlan,
   type Machine,
   machines,
@@ -45,16 +42,13 @@ import {
   needsApproval,
   NO_PLANS,
   type NewConnection,
-  type NewSession,
   parseAddress,
   type Plan,
   plan,
   plans,
   Problem,
   progress,
-  prompt,
   questions,
-  reconnect,
   Renewed,
   type Session,
   session,
@@ -95,43 +89,21 @@ const OPENS_WITHIN = 8_000
 const SELDOM = 60_000
 /** The same while the person waits for something. */
 const LONGEST_WAIT = 15_000
-/** How often to send a file. If it fails each time although the server answers in between, the
- * connection is too slow for it. */
-const MOST_TRIES = 3
-/** How long after the person sent it a prompt may still go by itself, if a file had to be sent again. */
-const LATEST = 2 * 60_000
 /** How often to look for machines that the person could set up. */
 const MACHINES_EVERY = 60_000
 
-const NOT_SENT = "The connection was lost before this was sent. Press enter to send it."
+/** Isn't from the server, and won't pass by itself. */
+const NEVER_ARRIVED = 499
 const NOT_ANSWERED = "The connection was lost before your answer arrived, so the agent still waits for it."
 const NO_MACHINES = ["No machines yet", "You can't use any machine yet. Ask an administrator to add you to one."] as const
 const NOT_ADDED = "The connection was lost before the key arrived, so nothing was added."
 /** What the server takes as the name of an AI connection. */
 const LONGEST_NAME = 60
 
-/** What `unsure` calls the choice of another AI connection. */
-export const choiceIn = (session: string) => `${session} connection`
-
 const LOOKING = "Looking at your local repository…"
 const EMPTY_FOLDER: Repository = { address: "", branch: "" }
 /** What someone without any other AI connection can choose. */
 const NEW_KEY: Choice = { id: "", name: "" }
-
-/** What the person chose for a session that has no prompt yet. Without a repository, it
- * starts with an empty folder. */
-export type Draft = {
-  machine: Machine
-  /** Their own one there. */
-  sandbox: string
-  connection: Choice
-  model: string
-  /** As people know it. */
-  modelName: string
-  repository: Repository | undefined
-  /** The repository that they work in here. */
-  local: Local | undefined
-}
 
 /** Where a new session can work: one of the person's sandboxes, or a machine without any. */
 type Place = { machine: Machine; id?: string; name?: string; direct?: boolean; unavailable?: string | null }
@@ -142,12 +114,7 @@ type Waiting = Started & Server & {
   shown: boolean
 }
 
-/** A prompt on its way to the server. */
-type Sending = { text: string; done: Promise<void> }
-
 export class Swarm {
-  /** Of the models that this offered. */
-  private readonly modelNames = new Map<string, string>()
   private readonly context: Context
   /** The connection to the server, and whether it was lost for longer than a moment. */
   readonly link: Link
@@ -162,23 +129,8 @@ export class Swarm {
   latest = ""
   /** Where the person is signed in. */
   server = ""
-  readonly draft: () => Draft | undefined
-  private readonly setDraft: (draft: Draft | undefined) => void
-  /** Lets the person go on typing on our page. OpenCode returns to where they were a moment
-   * after a dialog closed, and forgets the place if the next one opens before that. */
-  private refocus = nowhere
-  /** What the person typed but didn't send, by session. */
-  readonly unsent = new Map<string, string>()
-  /** The files that go with that. */
-  readonly files: AddedFiles
-  /** Prompts on their way, by session. */
-  private readonly prompts: () => ReadonlyMap<string, Sending>
-  private readonly setPrompts: (prompts: ReadonlyMap<string, Sending>) => void
-  /** What was sent last and may not have arrived, with its ID, by session. Sending exactly
-   * that again counts once. */
-  private readonly tried = new Map<string, { what: string; id: string }>()
   /** What was on its way when the connection was lost, until it is known whether it arrived:
-   * a session, a question in one, or a choice for one. */
+   * an answer to a plan or to a question. */
   readonly unsure: () => ReadonlySet<string>
   private readonly setUnsure: (unsure: ReadonlySet<string>) => void
   /** What agents wait for the person to answer. */
@@ -208,15 +160,12 @@ export class Swarm {
 
   constructor(context: Context) {
     this.context = context
-    this.files = new AddedFiles(context)
     const [lost, setLost] = createSignal(false)
     this.lost = lost
     this.link = new Link(setLost)
     ;[this.unsure, this.setUnsure] = createSignal<ReadonlySet<string>>(new Set())
-    ;[this.prompts, this.setPrompts] = createSignal<ReadonlyMap<string, Sending>>(new Map())
     ;[this.asking, this.setAsking] = createSignal<Asking[]>([])
     ;[this.onPage, this.setShown] = createSignal("")
-    ;[this.draft, this.setDraft] = createSignal<Draft>()
     this.ports = new Ports({
       context,
       link: this.link,
@@ -224,7 +173,7 @@ export class Swarm {
       load,
       request: (account, ask) => this.request(account, ask),
       ask: (request) => this.ask(request),
-      signedIn: (run) => this.signedInFirst(run).finally(() => this.refocus()),
+      signedIn: (run) => this.signedInFirst(run),
       patiently: (answer) => this.patiently(answer),
       sandboxHere: () => this.sandboxHere(),
     })
@@ -290,15 +239,6 @@ export class Swarm {
     this.leave()
   }
 
-  /** Remembers how to go on typing on a page, until that page goes away. The next one may
-   * have come before that. */
-  typesHere = (focus: () => void) => {
-    this.refocus = focus
-    return () => {
-      if (this.refocus === focus) this.refocus = nowhere
-    }
-  }
-
   /** Lets the person choose a machine or a remote session, or signs in first. */
   open = () => this.openWith(() => this.pick())
   /** Shows them in a list that stays next to the chat. */
@@ -359,7 +299,7 @@ export class Swarm {
     const looking = this.lookHere()
     const missing = await this.patiently(this.prepare(machine.name))
     if (missing) return this.openOnWeb("/sessions/new", missing)
-    const connection = await this.chooseConnection(earlier, machine.id, { preferred })
+    const connection = await this.chooseConnection(earlier, machine.id, preferred)
     const model = connection && (await this.chooseModel(connection, earlier))
     if (!connection || !model) return
     const repository = await this.confirmStart(name, await this.patiently(looking, LOOKING))
@@ -444,7 +384,7 @@ export class Swarm {
   /** Shows what the agent of the session on the screen changed. */
   showChanges = () => {
     const id = this.native()?.remote
-    if (id) return this.show("changes", { id, from: "native" })
+    if (id) return this.show("changes", { id })
     this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
   }
 
@@ -541,26 +481,6 @@ export class Swarm {
     if (!tabs.focus(sessionID)) router.navigate({ type: "session", sessionID })
   }
 
-  /** Asks what a new session needs. Its page then waits for the prompt. */
-  start = () => this.signedInFirst(() => this.prepareSession())
-
-  private async prepareSession(preferred?: Choice) {
-    // Meanwhile, because it may take a moment.
-    const looking = this.lookHere()
-    const earlier = await this.patiently(this.ask(sessions))
-    const place = await this.choosePlace(earlier)
-    const connection = place && (await this.chooseConnection(earlier, place.machine.id, { preferred }))
-    const model = connection && (await this.chooseModel(connection, earlier))
-    if (!place || !connection || !model) return
-    const local = await this.patiently(looking, LOOKING)
-    const repository = local?.repository ? await this.chooseRepository(local) : EMPTY_FOLDER
-    if (!repository) return
-    const modelName = (isSharedId(model) && this.modelNames.get(model)) || model
-    const { machine, sandbox } = place
-    this.setDraft({ machine, sandbox, connection, model, modelName, local, repository: repository.address ? repository : undefined })
-    this.show("new")
-  }
-
   /** Shows a plan for several agents, which starts nothing before the person approves it there. */
   plans = () =>
     this.signedInFirst(async () => {
@@ -629,7 +549,7 @@ export class Swarm {
         left: this.stopped.signal,
         patiently: (answer, message) => this.patiently(answer, message),
       })
-    }).finally(() => this.refocus())
+    })
 
   /** The sandbox of the remote session that is on the screen, if any. */
   private async sandboxHere() {
@@ -661,46 +581,6 @@ export class Swarm {
       }),
     )
 
-  /** Lets the person start from something else than they chose before. */
-  changeRepository = () =>
-    this.explain(async () => {
-      // They may have committed or pushed since then.
-      const local = await this.patiently(this.lookHere(), LOOKING)
-      const repository = await this.chooseRepository(local, this.draft()?.repository)
-      const draft = this.draft()
-      if (repository && draft) this.setDraft({ ...draft, local, repository: repository.address ? repository : undefined })
-    }).finally(() => this.refocus())
-
-  /** Has the person choose another AI connection for a session that can't use its own. */
-  reconnect = (id: string) =>
-    this.signedInFirst(async () => {
-      const earlier = await this.patiently(this.ask(sessions))
-      const before = await this.patiently(this.ask((access) => session(access, id)))
-      const connection = await this.chooseConnection(earlier, before.machineId, {
-        except: before.modelGone ? null : before.aiConnectionId,
-      })
-      const model = connection && (await this.chooseModel(connection, earlier))
-      if (!model) return
-      try {
-        // Another device may have chosen one too. The server takes the first.
-        const now = await this.once(
-          choiceIn(id),
-          async (access) => (await reconnect(access, id, connection.id, model), connection.id),
-          async (access) => {
-            const { aiConnectionId, modelGone } = await session(access, id)
-            // All shared models have the same connection.
-            const isNew = aiConnectionId !== before.aiConnectionId || (before.modelGone && !modelGone)
-            return aiConnectionId && isNew ? aiConnectionId : undefined
-          },
-          "The connection was lost before your choice arrived, so nothing changed.",
-        )
-        if (now !== connection.id) throw new Problem("Another one was chosen for this session meanwhile.", NEVER_ARRIVED)
-      } catch (error) {
-        if (!(error instanceof Problem) || isSignedOut(error)) throw error
-        this.context.ui.toast.show({ title: `${connection.name} wasn't chosen`, message: error.message, variant: "error" })
-      }
-    }).finally(() => this.refocus())
-
   /** Copies an API key from OpenCode to the server, where it becomes an AI connection. */
   addAccount = () =>
     this.signedInFirst(async () => {
@@ -713,11 +593,10 @@ export class Swarm {
         label: { confirm: "Start a session", cancel: "Not now" },
       })
       if (!now) return
-      if (await this.problemHere()) return this.prepareSession(added)
       const earlier = await this.patiently(this.ask(sessions))
       const place = await this.choosePlace(earlier)
       if (place) await this.startIn(place, earlier, added)
-    }).finally(() => this.refocus())
+    })
 
   /** Has the person choose an account and confirm it. Nothing reads or sends a key before. */
   private async copyKey(): Promise<Choice | undefined> {
@@ -818,109 +697,6 @@ export class Swarm {
     )
   }
 
-  /** Starts the session that was prepared, and shows it. */
-  async begin({ machine, sandbox, connection, model, repository }: Draft, text: string) {
-    const place = { machineId: machine.id, sandboxId: sandbox }
-    const files = await this.sendFiles("")
-    const asked: Omit<NewSession, "promptId"> = { ...place, aiConnectionId: connection.id, model, text }
-    if (files.length) asked.files = files
-    if (repository) Object.assign(asked, { repository: repository.address, branch: repository.branch })
-    // Sending it twice must not start two agents.
-    const promptId = this.idFor("", JSON.stringify(asked))
-    const id = await this.once(
-      "",
-      async (access) => (await create(access, { ...asked, promptId })).id,
-      (access) => arrived(access, promptId),
-      "The connection was lost before the session started. Press enter to start it.",
-    ).catch((error) => this.refused("", files, error))
-    this.tried.delete("")
-    this.files.arrived("", files)
-    if (this.here()) return this.openSession(id)
-    // The person went back to local work meanwhile, so leave them there.
-    this.latest = id
-    this.context.ui.toast.show({ message: "The remote session started. Run /swarm to see it.", variant: "success" })
-  }
-
-  /** Sends a prompt to a session. Goes on if the person leaves its page. */
-  prompt(session: string, text: string) {
-    const send = async () => {
-      try {
-        const files = await this.sendFiles(session)
-        const id = this.idFor(session, JSON.stringify([text, files]))
-        await this.once(
-          session,
-          async (access) => (await prompt(access, session, id, text, files), true),
-          async (access) => (await arrived(access, id)) !== undefined || undefined,
-          NOT_SENT,
-        ).catch((error) => this.refused(session, files, error))
-        this.tried.delete(session)
-        this.files.arrived(session, files)
-        if (this.unsent.get(session) === text) this.unsent.delete(session)
-      } catch (error) {
-        if (this.shown() !== session && !this.stopped.signal.aborted)
-          this.context.ui.toast.show({ message: "A prompt to a remote agent wasn't sent. Run /swarm to see it.", variant: "warning" })
-        throw error
-      } finally {
-        this.setPrompts(new Map([...this.prompts()].filter(([one]) => one !== session)))
-      }
-    }
-    const done = send()
-    this.setPrompts(new Map(this.prompts()).set(session, { text, done }))
-    return done
-  }
-
-  /** Sends the files that go with a prompt, before the prompt itself. Unlike a prompt, a file
-   * that arrives twice does no harm, so this goes on by itself after the connection was lost. */
-  private async sendFiles(session: string) {
-    const began = Date.now()
-    let again = false
-    // By the clock, because timers stand still while the computer sleeps.
-    const inTime = () => {
-      if (again && Date.now() - began > LATEST) throw new Problem(NOT_SENT, NEVER_ARRIVED)
-    }
-    try {
-      const files = await this.files.send(session, async (request, stop) => {
-        for (let tries = 1; ; tries++) {
-          try {
-            return await this.ask(request)
-          } catch (error) {
-            if (!(error instanceof Problem) || !error.passes || tries === MOST_TRIES) throw error
-          }
-          again = true
-          const left = AbortSignal.any([stop, this.stopped.signal])
-          const reached = this.onceReached((access) => questions(access, left), left, inTime).then(inTime)
-          await reached.catch((error) => {
-            // The next try says that the person stopped it.
-            if (!stop.aborted) throw error
-          })
-        }
-      })
-      inTime()
-      return files
-    } catch (error) {
-      if (error instanceof Problem && error.status === 0) throw new Problem(NOT_SENT, NEVER_ARRIVED)
-      throw error
-    }
-  }
-
-  /** The server may have refused a prompt because it doesn't have its files any more. */
-  private refused(session: string, files: string[], error: unknown): never {
-    if (error instanceof Problem && error.status < NEVER_ARRIVED) this.files.sendAgain(session, files)
-    throw error
-  }
-
-  /** The prompt that is on its way to a session, if any. */
-  onItsWay = (session: string) => this.prompts().get(session)
-
-  /** The ID that this had when it was sent before, or a new one. */
-  private idFor(session: string, what: string) {
-    const before = this.tried.get(session)
-    if (before?.what === what) return before.id
-    const id = randomUUID()
-    this.tried.set(session, { what, id })
-    return id
-  }
-
   /**
    * Sends something that must not count twice. If the connection breaks meanwhile, nobody
    * knows whether it arrived, so this asks the server once that can be reached. It never
@@ -948,31 +724,18 @@ export class Swarm {
     }
   }
 
-  /** Asks for something until the server answers, and less often the longer that takes. `check`
-   * throws once it isn't wanted any more. */
-  private async onceReached<T>(request: (access: Access) => Promise<T>, left: AbortSignal, check = nowhere): Promise<T> {
+  /** Asks for something until the server answers, and less often the longer that takes. */
+  private async onceReached<T>(request: (access: Access) => Promise<T>, left: AbortSignal): Promise<T> {
     const pace = new Pace(this.link, 0, LONGEST_WAIT)
     for (;;) {
       await pace.rest(false, left)
       left.throwIfAborted()
-      check()
       try {
         return await this.ask(request)
       } catch (error) {
         if (!(error instanceof Problem) || !error.passes) throw error
       }
     }
-  }
-
-  /** Shows a session, or something that its agent asks. */
-  openSession(id: string, question = "") {
-    this.latest = id
-    // The time makes it another visit, in case this question was opened before.
-    this.show("session", { id, question, time: String(Date.now()) })
-  }
-
-  openChanges(id: string) {
-    this.show("changes", { id })
   }
 
   /** What waits for an answer and isn't on the screen already. */
@@ -1001,8 +764,7 @@ export class Swarm {
     })
   }
 
-  private openQuestion({ sessionId, id }: Asking) {
-    if (this.onPage()) return this.openSession(sessionId, id)
+  private openQuestion({ sessionId }: Asking) {
     // In a session of OpenCode, the question opens by itself. Opening that again would undo a choice of a model there.
     if (this.native()?.remote !== sessionId) return this.openRemote({ id: sessionId })
   }
@@ -1290,8 +1052,8 @@ export class Swarm {
 
   private async chooseConnection(
     earlier: Session[],
-    machine: string | null,
-    { preferred, except }: { preferred?: Choice; except?: string | null } = {},
+    machine: string,
+    preferred?: Choice,
   ): Promise<Choice | undefined> {
     const everywhere = await this.patiently(this.ask(connectionChoices))
     // Not chosen, but shown, or people would wonder where they are.
@@ -1301,17 +1063,16 @@ export class Swarm {
         .map(({ why }) => ({ title: connection.name, value: { ...connection, why }, footer: "Its host needs an update" })),
     )
     const here = everywhere.filter(
-      ({ machines }) => !machines || (machine && machines.includes(machine)),
+      ({ machines }) => !machines || machines.includes(machine),
     )
-    const all = here.filter(({ id, signInAt }) => !signInAt && id !== except)
-    // Also the one that this session has, because signing in again is a way to go on.
+    const all = here.filter(({ signInAt }) => !signInAt)
     const signIns = here.filter(({ signInAt }) => signInAt)
     if (!all.length && !signIns.length && !outdated.length) {
       const copy = await this.context.ui.dialog.confirm({
-        title: except ? "No other AI connection" : "No AI connections yet",
+        title: "No AI connections yet",
         message:
-          `${except ? "This session needs another one to go on" : "Agents need an AI service"}. You can copy an API key that you saved in OpenCode. ` +
-          `Or enter one at ${this.server}/ai${except ? "" : ", or run /swarm-chatgpt to use your ChatGPT plan"}, then try again.`,
+          "Agents need an AI service. You can copy an API key that you saved in OpenCode. " +
+          `Or enter one at ${this.server}/ai, or run /swarm-chatgpt to use your ChatGPT plan, then try again.`,
         label: { confirm: "Choose a key", cancel: "Cancel" },
       })
       return copy ? this.copyKey() : undefined
@@ -1330,7 +1091,7 @@ export class Swarm {
     if (chosen === NEW_KEY) return this.copyKey()
     if (chosen?.why) {
       await this.tell("The host needs an update", chosen.why)
-      return this.chooseConnection(earlier, machine, { preferred, except })
+      return this.chooseConnection(earlier, machine, preferred)
     }
     if (!chosen?.signInAt) return chosen
     // Never what the server says, because that could lead to another site.
@@ -1338,7 +1099,7 @@ export class Swarm {
       title: "Sign in first",
       why: `${chosen.name} needs you to sign in, on this page:`,
       what: "sign in there",
-      then: except === undefined ? "Then run /swarm again." : "Then come back here and go on.",
+      then: "Then run /swarm again.",
     })
     return undefined
   }
@@ -1355,7 +1116,6 @@ export class Swarm {
       if (!(error instanceof Problem) || isSignedOut(error)) throw error
       return type(`${error.message} You can still type a model's name.`)
     }
-    for (const { id, name } of all) this.modelNames.set(id, name)
     if (!all.length) return type("The service doesn't list any. You can still type a model's name.")
     let typing = false
     const chosen = await dialog.select({
@@ -1388,7 +1148,7 @@ export class Swarm {
   }
 
   /** Has no address if the person wants an empty folder. */
-  private async chooseRepository(local: Local | undefined, now?: Repository): Promise<Repository | undefined> {
+  private async chooseRepository(local: Local | undefined): Promise<Repository | undefined> {
     const { dialog } = this.context.ui
     const here = local?.repository
     const other: Repository = { address: "", branch: "" }
@@ -1403,8 +1163,7 @@ export class Swarm {
     })
     if (chosen !== other) return chosen
 
-    const start = now ?? here
-    let typed: string | undefined = start?.address
+    let typed: string | undefined = here?.address
     let mistake = ""
     for (;;) {
       typed = await dialog.prompt({
@@ -1419,7 +1178,7 @@ export class Swarm {
         const branch = await dialog.prompt({
           title: "Which branch?",
           description: "Leave this empty for the repository's usual one.",
-          value: read.address === start?.address ? start.branch : "",
+          value: read.address === here?.address ? here.branch : "",
         })
         return branch === undefined ? undefined : { address: read.address, branch: branch.trim() }
       }
@@ -1457,10 +1216,6 @@ export class Swarm {
     void this.sharing?.signIns.endOf(accountOf(account)).catch(() => {})
     this.known = []
     this.latest = ""
-    this.setDraft(undefined)
-    this.unsent.clear()
-    this.files.forgetAll()
-    this.tried.clear()
     this.toldUpdate = false
     this.setAsking([])
     this.told.clear()
@@ -1616,8 +1371,6 @@ export class Swarm {
 
 const seenIn = ({ storage }: Context) => storage.store("machines", { initial: { ids: [] as string[] } })
 
-/** OpenCode looks after its own prompt. */
-const nowhere = () => {}
 /** The person's sandbox there may be of another kind than new ones. */
 export const aboutMachine = ({ system, network, direct: usually }: Machine, direct = usually) => {
   const where = SYSTEMS[system] ?? system
