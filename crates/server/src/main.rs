@@ -3,6 +3,7 @@ mod agent_models;
 mod agents;
 mod ai;
 mod audit;
+mod background;
 mod backup;
 mod certificate;
 mod chatgpt;

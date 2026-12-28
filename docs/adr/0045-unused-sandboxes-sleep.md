@@ -18,6 +18,7 @@ about access.
 | a repository that is being cloned | starting a terminal, and typing in one |
 | a command, an upload or a download | starting the sandbox by hand |
 | a question to its owner, for a day | opening a port |
+| a command that took an agent too long, for a day | the end of such a command |
 | a request to a shared model from a program there | |
 | a preview or an opened port, for some hours | |
 
@@ -25,8 +26,11 @@ about access.
   answer, the sandbox stays awake.
 - What an open page asks for by itself doesn't count. Otherwise a forgotten tab would keep a sandbox
   awake for ever. Neither does what programs print in a terminal.
-- Programs in the background don't count, because nobody can tell a useful one from a forgotten one.
-  Whoever needs one keeps the sandbox running for some hours.
+- A command of an agent that takes long goes on in the background, and the agent
+  [waits for it](0050-agents-wait-for-commands-in-the-background.md), so it counts. One that the agent
+  started in the background on purpose doesn't.
+- Other programs in the background don't count, because nobody can tell a useful one from a forgotten
+  one. Whoever needs one keeps the sandbox running for some hours.
 - While a host is offline, nothing is decided. After it returns, nothing falls asleep for a
   minute, and not before the server has heard what its agents did.
 - A page in a preview may load by itself, so what goes through opened ports counts only for as long as

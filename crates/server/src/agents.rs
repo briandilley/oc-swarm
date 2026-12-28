@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::{
     agent_models,
     ai::AiConnections,
-    chatgpt, claude,
+    background, chatgpt, claude,
     claude_sign_in::{Daemon, which},
     comeback,
     folders::Folders,
@@ -984,6 +984,10 @@ impl Inner {
                 if changed.rows_affected() > 0 && !helping {
                     followed.may_start(session);
                 }
+                Vec::new()
+            }
+            (None, "commands") => {
+                background::save(&self.pool, session, entry).await?;
                 Vec::new()
             }
             (None, "asks" | "settled" | "asking") => {

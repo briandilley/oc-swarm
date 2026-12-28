@@ -2,6 +2,91 @@
 
 use super::{sleeping::said, *};
 
+const RESTARTED: &str = "Command cancelled because the server restarted";
+const CANCELLED: &str = "Command cancelled";
+
+/// Goes on in the background until there is a file `go`. Without spaces after the semicolons, which
+/// would separate the steps of a subagent.
+const WAITS: &str = "until [ -e go ];do sleep 0.1;done;rm go";
+
+impl Place {
+    /// What the server has of commands in the background, in order.
+    async fn commands(&self) -> String {
+        let all =
+            "SELECT coalesce(string_agg(command || ' ' || on_purpose, E'\\n' ORDER BY id), '')
+             FROM session_commands";
+        self.home.database.text(all).await
+    }
+
+    /// Stops an agent, and waits until its daemon has done that.
+    async fn stop(&self, session: &str) {
+        done(
+            self.home
+                .riley
+                .post(&format!("{session}/stop"), json!({}))
+                .await,
+        )
+        .await;
+        let stopped = async {
+            let stopping = "SELECT count(*)::text FROM sessions WHERE stopping";
+            while self.home.database.text(stopping).await != "0" {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), stopped).await.unwrap();
+    }
+
+    async fn wait_for_commands(&self, count: usize) {
+        let has = async {
+            while self.commands().await.lines().count() != count {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let waited = timeout(Duration::from_secs(30), has).await;
+        assert!(waited.is_ok(), "{}", self.commands().await);
+    }
+
+    /// Starts a session whose subagent leaves a command running and says so. Returns the last entry.
+    async fn helped(&self, command: &str) -> (String, i64) {
+        let work = format!("subagent: slow: {command}; say: Helped\nsay: Waiting");
+        let session = self.start(&work).await;
+        let of_subagent = |all: &[Value]| {
+            let asks = of(all, "asks").into_iter().cloned();
+            asks.into_iter().find(|one| one["subagent"] == true)
+        };
+        let entries = until(self, &session, 0, |all| of_subagent(all).is_some()).await;
+        allow(self, &session, &of_subagent(&entries).unwrap()).await;
+        self.wait_for_commands(1).await;
+        // The agent reads the report in a turn of its own.
+        let entries = until(self, &session, 0, |all| {
+            let read = all.iter().position(|entry| entry["text"] == "Nothing left");
+            read.is_some_and(|at| !of(&all[at..], "ended").is_empty())
+        });
+        let entries = entries.await;
+        assert!(
+            self.last_question()
+                .contains("Background work still running")
+        );
+        self.wait_for_state(&session, "idle").await;
+        (session, last_number(&entries))
+    }
+
+    /// Has the agent do something else, and returns how often it read this by then.
+    async fn read(&self, session: &str, after: i64, text: &str) -> (usize, i64) {
+        self.prompt(session, "say: Back").await;
+        self.has_read(session, after, text).await
+    }
+
+    async fn has_read(&self, session: &str, after: i64, text: &str) -> (usize, i64) {
+        let entries = until(self, session, after, |all| said(all).contains(&"Back")).await;
+        let question = self.last_question();
+        let count = question.matches(&format!("\\\\n{text}\\\\n")).count()
+            + question.matches(&format!("\\n{text}\\n")).count();
+        self.wait_for_state(session, "idle").await;
+        (count, last_number(&entries))
+    }
+}
+
 /// OpenCode moves what takes too long to the background, and tells the agent once it ends.
 #[tokio::test]
 async fn an_agent_hears_of_a_command_that_took_long() {
@@ -36,4 +121,179 @@ async fn an_agent_hears_of_a_command_that_took_long() {
     place.home.inside(&sandbox, "touch /workspace/go").await;
     let entries = turn(&place, &session, after).await;
     assert_eq!(said(&entries), ["Went on"]);
+}
+
+#[tokio::test]
+async fn a_sandbox_stays_awake_for_a_command_that_its_agent_waits_for() {
+    let mut place = Place::sleepy().await;
+    let sandbox = place.home.set_up_machine().await;
+    let work = format!("slow: {WAITS}\nbackground: sleep 4246\nsay: Waiting");
+    let session = place.start_in(&sandbox, &work, json!({})).await;
+    let after = last_number(&allowed_turn(&place, &session, 0).await);
+    place.wait_for_commands(2).await;
+    let commands = format!("{WAITS} false\nsleep 4246 true");
+    assert_eq!(place.commands().await, commands);
+
+    place.an_hour_passes().await;
+    place.stays(&sandbox, "running").await;
+    // It still belongs to the same daemon, which says it again.
+    let since = "SELECT string_agg(since::text, ' ' ORDER BY id) FROM session_commands";
+    let before = place.home.database.text(since).await;
+    // This one can't be there, as after a restore.
+    let stale = "INSERT INTO session_commands (session_id, id, command, on_purpose)
+        SELECT id, 'sh_0', 'sleep 1', false FROM sessions";
+    place.home.database.run(stale).await;
+    place.home.restart_server().await;
+    done(place.home.riley.sign_in("riley", PASSWORD).await).await;
+    place.wait_for_state(&session, "idle").await;
+    place.an_hour_passes().await;
+    place.stays(&sandbox, "running").await;
+    assert_eq!(place.commands().await, commands);
+    assert_eq!(place.home.database.text(since).await, before);
+
+    // The agent goes on without anyone there. What it started on purpose keeps nothing awake.
+    let shown = place.home.riley.json(&session).await;
+    let go = format!("touch {}/go", shown["folder"].as_str().unwrap());
+    place.home.inside(&sandbox, &go).await;
+    turn(&place, &session, after).await;
+    place.wait_for_commands(1).await;
+    let after = last_number(&until(&place, &session, 0, |all| of(all, "ended").len() == 2).await);
+    let asked = place.asked.all().len();
+    place.falls_asleep(&sandbox).await;
+    place.wait_for_commands(0).await;
+
+    // That neither wakes the agent nor counts as use, and the agent hears of it with its next prompt.
+    place.stays(&sandbox, "asleep").await;
+    assert_eq!(place.uses(&sandbox).await, (false, false));
+    assert_eq!(place.asked.all().len(), asked);
+    let (count, _) = place.read(&session, after, CANCELLED).await;
+    assert_eq!(count, 1, "{}", place.last_question());
+}
+
+#[tokio::test]
+async fn an_agent_hears_of_a_command_of_its_subagent() {
+    let place = Place::new().await;
+    let (session, after) = place.helped(WAITS).await;
+    let sandbox = place.sandbox(&session).await;
+    let daemon = place.daemon().await;
+    let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+    place.home.database.run(idle).await;
+    sleep(Duration::from_secs(10)).await;
+    let runs = docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await;
+    assert_eq!(runs, "true");
+    // The subagent goes on, and its next report has nothing that still runs.
+    place.home.inside(&sandbox, "touch /workspace/go").await;
+    turn(&place, &session, after).await;
+    let question: Value = serde_json::from_str(&place.last_question()).unwrap();
+    // The descriptions of tools explain what these look like.
+    let messages = question["messages"].to_string();
+    let (_, last) = messages.rsplit_once("<background-result").unwrap();
+    assert!(last.contains("completed"), "{last}");
+    assert!(!last.contains("still running"), "{last}");
+    place.wait_for_commands(0).await;
+}
+
+/// Whoever ended it. OpenCode says it to the subagent only.
+#[tokio::test]
+async fn an_agent_hears_once_that_a_command_of_its_subagent_was_cancelled() {
+    let place = Place::new().await;
+    let (session, after) = place.helped("sleep 4246").await;
+    docker(&["kill", &place.daemon().await]).await;
+    place.wait_for_commands(0).await;
+    // This prompt comes from another device.
+    let laptop = shared::Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let prompt = json!({ "text": "say: Back" });
+    done(laptop.post(&format!("{session}/prompts"), prompt).await).await;
+    let (count, after) = place.has_read(&session, after, RESTARTED).await;
+    assert_eq!(count, 1, "{}", place.last_question());
+    // Neither the next prompt nor the next daemon says it again.
+    place.puts_daemon_to_sleep().await;
+    let (count, _) = place.read(&session, after, RESTARTED).await;
+    assert_eq!(count, 1, "{}", place.last_question());
+}
+
+#[tokio::test]
+async fn an_agent_hears_that_its_owner_ended_commands() {
+    let place = Place::new().await;
+    let (session, _) = place.helped("sleep 4246").await;
+    let work = "slow: sleep 4247\nsay: Waiting";
+    place.prompt(&session, work).await;
+    let waits = |all: &[Value]| said(all).iter().filter(|text| **text == "Waiting").count() == 2;
+    let entries = until(&place, &session, 0, |all| {
+        of(all, "asks").len() == 2 || waits(all)
+    });
+    let entries = entries.await;
+    allow(&place, &session, of(&entries, "asks").last().unwrap()).await;
+    let after = last_number(&until(&place, &session, 0, waits).await);
+    place.wait_for_commands(2).await;
+
+    // The second time, it hasn't read about the first yet.
+    for _ in 0..2 {
+        place.stop(&session).await;
+    }
+    place.wait_for_commands(0).await;
+    // Another daemon doesn't put it down to its own start.
+    place.puts_daemon_to_sleep().await;
+    let (count, _) = place.read(&session, after, CANCELLED).await;
+    let question = place.last_question();
+    assert_eq!(count, 2, "{question}");
+    assert!(!question.contains(RESTARTED), "{question}");
+}
+
+/// A daemon that can't save what it wants to say about a command, for as long as there is a file.
+const SPEECHLESS: &str = r#"
+{
+    const { existsSync } = process.getBuiltinModule("node:fs")
+    const { stringify } = JSON
+    JSON.stringify = (...given) => {
+        const text = stringify(...given)
+        if (text?.includes('"waits":true') && existsSync("/tmp/speechless")) throw new Error("speechless")
+        return text
+    }
+}
+"#;
+
+#[tokio::test]
+async fn an_agent_stops_and_goes_on_even_if_it_cannot_hear_of_its_command() {
+    let daemon = usage::changed_daemon(SPEECHLESS);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let session = place.start("slow: sleep 4246\nsay: Waiting").await;
+    let after = last_number(&allowed_turn(&place, &session, 0).await);
+    place.wait_for_commands(1).await;
+    let sandbox = place.sandbox(&session).await;
+    let count = "ps -o args | grep -c '[s]leep 4246' || true";
+    assert_ne!(place.home.inside(&sandbox, count).await, "0");
+
+    let daemon = place.daemon().await;
+    docker(&["exec", &daemon, "touch", "/tmp/speechless"]).await;
+    place.stop(&session).await;
+    assert_eq!(place.home.inside(&sandbox, count).await, "0");
+    let log = place.home.worker_files.log.text();
+    assert!(log.contains("can't say how a command ended"), "{log}");
+    let (count, after) = place.read(&session, after, CANCELLED).await;
+    assert_eq!(count, 0, "{}", place.last_question());
+
+    // It hears of it as soon as that works again.
+    docker(&["exec", &daemon, "rm", "/tmp/speechless"]).await;
+    let (count, _) = place.read(&session, after, CANCELLED).await;
+    assert_eq!(count, 1, "{}", place.last_question());
+}
+
+#[tokio::test]
+async fn nobody_keeps_a_key_in_a_command() {
+    let place = Place::new().await;
+    // The key begins before the place where this is cut, and ends after it.
+    let command = format!("sleep 4246 # {} {KEY}", "x".repeat(180));
+    let session = place.start(&format!("slow: {command}\nsay: Waiting")).await;
+    allowed_turn(&place, &session, 0).await;
+    place.wait_for_commands(1).await;
+    let kept = place
+        .home
+        .database
+        .text("SELECT command FROM session_commands")
+        .await;
+    assert!(kept.starts_with("sleep 4246 # xxx"), "{kept}");
+    assert!(kept.chars().count() <= 200, "{kept}");
+    assert!(!kept.contains(&KEY[..5]), "{kept}");
 }

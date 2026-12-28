@@ -124,7 +124,7 @@ impl Place {
     }
 
     /// Whether anything goes on in a sandbox, and whether something did a moment ago.
-    async fn uses(&self, sandbox: &str) -> (bool, bool) {
+    pub(super) async fn uses(&self, sandbox: &str) -> (bool, bool) {
         let uses = format!(
             "SELECT in_use || ' ' || (last_used_at > now() - interval '50 minutes')
              FROM sandbox_uses WHERE id = '{}'",
@@ -136,7 +136,7 @@ impl Place {
     }
 
     /// As if the last hour had passed without anything.
-    async fn an_hour_passes(&self) {
+    pub(super) async fn an_hour_passes(&self) {
         for (table, at) in [
             ("sandboxes", "used_at"),
             ("sessions", "active_at"),

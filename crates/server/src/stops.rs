@@ -130,6 +130,16 @@ pub async fn stop_all_on(
     .bind(because)
     .execute(&mut *change)
     .await?;
+    // Without these, their agent daemons would start again for commands that have ended.
+    sqlx::query(
+        "DELETE FROM session_commands WHERE session_id IN (
+             SELECT id FROM sessions
+             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)
+             ORDER BY id FOR UPDATE)",
+    )
+    .bind(host)
+    .execute(&mut *change)
+    .await?;
     // Their agents wait for another prompt too, instead of starting again. Those that were
     // working have to hear that, and still have to say what they did in the meantime.
     sqlx::query(

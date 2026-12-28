@@ -166,6 +166,7 @@ pub async fn lose(pool: &PgPool, session: Uuid) -> sqlx::Result<()> {
         "UPDATE sessions SET lost = true WHERE id = $1",
         "DELETE FROM session_prompts WHERE session_id = $1",
         "DELETE FROM session_questions WHERE session_id = $1",
+        "DELETE FROM session_commands WHERE session_id = $1",
     ] {
         sqlx::query(query)
             .bind(session)

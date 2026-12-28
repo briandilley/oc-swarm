@@ -2,7 +2,7 @@
 
 import type { OpenCode } from "@opencode/sdk/effect"
 import { AbsolutePath, Location, Model, type Session, SessionMessage } from "@opencode/sdk/effect"
-import { DateTime, Effect, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
+import { DateTime, Effect, Exit, Queue, Schedule, type Scope, Semaphore, Stream } from "effect"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -11,6 +11,7 @@ import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
 import { PROVIDER as CLAUDE } from "./claude-context"
 import type { ClaudePlans } from "./claude-plans"
+import { Background, type Commands, isOfCommand, isQuiet, type Notice } from "./commands"
 import { type Connections, connectionOf, model, name } from "./connections"
 import { type Entry, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
@@ -97,6 +98,8 @@ export type Line =
   | { session: string; type: "asking"; ids: string[] }
   /** Whether subagents work, which they may do longer than the agent itself. */
   | { session: string; type: "helping"; helping: boolean }
+  /** All that still run in the background, each time that this changes. */
+  | ({ session: string } & Commands)
   /** This daemon started again while the agent worked, and ended that. */
   | { session: string; type: "restarted"; outOfMemory: boolean }
   /** An agent uses a tool that its owner shares from a device. */
@@ -107,6 +110,9 @@ export type Line =
   | { session: string; type: "used" }
   /** The next prompt can come now, because this daemon has what it needs for that. */
   | { session: string; type: "copied" }
+
+/** What says to agents how commands ended, by the ID of the command. */
+type Unread = Map<string, { sessionID: Session.ID; notice: Notice }>
 
 /** What the server already has of each session. */
 export type Positions = Record<string, number>
@@ -129,6 +135,7 @@ export class Sessions {
   private readonly questions: Questions
   private readonly starts: Starts
   private readonly writing: Writing
+  private readonly background: Background
   /** Those that change right now. */
   private readonly locks = new Map<string, Semaphore.Semaphore>()
   /** In case a prompt for one is still on its way. */
@@ -154,6 +161,8 @@ export class Sessions {
     this.starts = new Starts(folder)
     this.writing = new Writing(opencode, (session, writes) => this.follower?.tell({ session, ...writes }))
     this.questions = new Questions(opencode, (session, event) => this.follower?.tell({ session, ...event }), say)
+    const tellCommands = (session: string, commands: Commands) => this.follower?.tell({ session, ...commands })
+    this.background = new Background(opencode, redact, tellCommands, say)
     shared.start(opencode, (session, call) => {
       this.follower?.tell({ session, ...call })
       return this.follower !== undefined
@@ -170,10 +179,16 @@ export class Sessions {
 
   /** Has to run all the time, or nobody hears what agents ask. */
   watch = () =>
-    Effect.all([this.questions.watch(), this.watchSubagents(), this.writing.watch(), this.watchUsage()], {
-      concurrency: "unbounded",
-      discard: true,
-    })
+    Effect.all(
+      [
+        this.questions.watch(),
+        this.watchSubagents(),
+        this.background.watch(),
+        this.writing.watch(),
+        this.watchUsage(),
+      ],
+      { concurrency: "unbounded", discard: true },
+    )
 
   /** Runs one of these at a time for each session. */
   private alone = <A, E>(id: string, work: Effect.Effect<A, E>) => {
@@ -326,6 +341,7 @@ export class Sessions {
           yield* sessions.switchModel({ sessionID: session, model: chosen })
       }
       if (this.takenBack.has(prompt.id)) return true
+      yield* this.background.sayEnded(session)
       this.interrupted.expectPrompt(id)
       yield* sessions.prompt({
         sessionID: session,
@@ -403,7 +419,8 @@ export class Sessions {
             model: model?.id ?? null,
             created: DateTime.toEpochMillis(time.created),
             updated: DateTime.toEpochMillis(time.updated),
-            working: id in active || [...this.subagents.values()].includes(id),
+            working:
+              id in active || [...this.subagents.values()].includes(id) || this.background.isAwaited(idOf(id)),
           })
         }
         const cursor = page.cursor.next
@@ -455,7 +472,9 @@ export class Sessions {
   private end = (root: Session.ID, sandbox?: string | null) =>
     Effect.gen({ self: this }, function* () {
       const { sessions, experimental } = this.opencode
-      let tree: Session.ID[] = []
+      let tree: Session.ID[] = yield* this.tree(root)
+      const commands = this.background.ownedBy(tree)
+      const unread: Unread = new Map()
       const interrupt = (ids: Session.ID[]) =>
         Effect.gen(function* () {
           for (const sessionID of ids) yield* sessions.interrupt({ sessionID })
@@ -468,14 +487,20 @@ export class Sessions {
         tree = yield* this.tree(root)
         const jobs = yield* experimental.job.list({ sessionID: root, descendants: true, status: "running" })
         const active = yield* sessions.active()
-        const canceled = yield* this.cancelInbox(tree)
+        const canceled = yield* this.cancelInbox(tree, unread)
         if (round > 0 && !canceled && !jobs.length && !tree.some((one) => one in active)) break
         for (const job of jobs) yield* experimental.job.cancel({ id: job.id, quiet: true })
         yield* interrupt(tree.slice(1).reverse())
-        yield* this.cancelInbox(tree)
+        yield* this.cancelInbox(tree, unread)
         yield* interrupt([root])
         yield* Effect.sleep("200 millis")
       }
+      // They still have to read these, but not now.
+      for (const [id, { sessionID, notice }] of unread) this.background.keep(sessionID, id, notice)
+      const canceled = commands.filter(({ id }) => !unread.has(id))
+      const readers = new Set([root, ...[...unread.values()].map(({ sessionID }) => sessionID)])
+      const says = [...readers].map((reader) => this.background.sayEnded(reader, canceled, true))
+      yield* Effect.all(says, { concurrency: "unbounded", discard: true })
       const own = sandbox ?? sandboxOf((yield* this.find(root))?.location.workspaceID)
       if (!own) return
       yield* Effect.tryPromise(() => endLeftovers(own, tree)).pipe(
@@ -486,15 +511,19 @@ export class Sessions {
       )
     })
 
-  /** Returns how many items it had. */
-  private cancelInbox = (tree: Session.ID[]) =>
+  /** Returns how many items it had. Those that say how a command ended are added to `unread`. */
+  private cancelInbox = (tree: Session.ID[], unread: Unread) =>
     Effect.gen({ self: this }, function* () {
       const { inbox } = this.opencode.sessions
       let count = 0
       for (const sessionID of tree)
-        for (const { id } of yield* inbox.list({ sessionID })) {
+        for (const item of yield* inbox.list({ sessionID })) {
+          if (isQuiet(item)) continue
           count += 1
-          yield* inbox.cancel({ sessionID, inboxID: id }).pipe(Effect.ignore)
+          const canceled = yield* Effect.exit(inbox.cancel({ sessionID, inboxID: item.id }))
+          // Otherwise the agent has just read it.
+          if (Exit.isSuccess(canceled) && isOfCommand(item))
+            unread.set(String(item.payload.metadata?.shellID), { sessionID, notice: item.payload })
         }
       return count
     })
@@ -534,6 +563,7 @@ export class Sessions {
             tell({ session, type: "asking", ids: questions.map(({ id }) => id) })
             tell({ session, ...this.writing.of(session) })
             this.tellHelping(sessionID(session))
+            tell({ session, ...this.background.of(session) })
           }
         }),
         () => Effect.sync(() => this.follower === follower && (this.follower = undefined)),
