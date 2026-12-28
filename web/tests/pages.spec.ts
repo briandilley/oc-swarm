@@ -1251,7 +1251,10 @@ test("Riley sets up a machine, works there and resets it", async () => {
     await expect(talk.getByRole("article", { name: "Reply" })).toHaveText(prompt.split("\n").at(-1)!, { timeout: 60_000 })
     return new URL(riley.url()).pathname
   }
+  swarm.title = "Shopping list"
   const notes = await start("$ echo buy fish > notes.txt\nI wrote that down.")
+  await heading(riley, "Shopping list")
+  swarm.title = "Name of the shop"
   const commit = "git -c user.name=Riley -c user.email=riley@swarm.test commit -qam Rename"
   await start(`$ echo Fish > README.md; ${commit}; touch more.txt\nI renamed the shop.`, "https://git.test/shop")
   // It shows this session's own folder, and where that is.
@@ -1264,10 +1267,19 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await riley.getByRole("link", { name: "Back to the session" }).click()
   const inside = riley.getByRole("link", { name: "Open its sandbox" })
   const old = await inside.getAttribute("href")
+  await heading(riley, "Name of the shop")
   // A terminal starts where this session works, and not next to the others.
   const folder = `/workspace/${new URL(riley.url()).pathname.split("/").at(-1)}`
   await riley.getByRole("link", { name: "Open a terminal" }).click()
   await expect(riley.getByRole("region", { name: "Terminal", exact: true })).toContainText(folder, { timeout: 15_000 })
+  swarm.title = "Opening hours"
+  const hours = await start("$ date\nWe open at nine.")
+  await heading(riley, "Opening hours")
+  swarm.title = "Checking the kernel"
+
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("On Sundays ... we stay closed.")
+  await press(riley, "Send")
+  await expect(riley.getByText("Working", { exact: true }).first()).toBeVisible()
 
   // One that isn't trusted gets its own. The machine is full, which the shared one survives.
   await go(riley, "Sessions")
@@ -1302,7 +1314,16 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await other.close()
   await expect(waits).toContainText("You already run as many sandboxes on this machine as you may.", { timeout: 20_000 })
   await expect(waits.getByRole("button", { name: "Stop Personal sandbox" })).toBeVisible()
+  // It says whose work that would interrupt.
+  await expect(waits.getByText("Opening hours, Name of the shop and 1 more")).toBeVisible()
+  await expect(waits.getByText("Agent at work")).toHaveCount(1)
+  const description = /^Opening hours, Name of the shop and 1 more ?Agent at work$/
+  await expect(waits.getByRole("button", { name: "Stop Personal sandbox" })).toHaveAccessibleDescription(description)
   await riley.screenshot({ path: "test-results/session-waits.png", fullPage: true })
+  swarm.finishReply()
+  await expect(waits.getByText("Agent at work")).toHaveCount(0, { timeout: 20_000 })
+  const deleted = await riley.request.delete(`/api${hours}`, { headers: { "sec-fetch-site": "same-origin" } })
+  expect(deleted.ok()).toBe(true)
   await waits.getByRole("button", { name: /^Stop (?!Personal)/ }).first().click()
   expect(await inside.getAttribute("href")).not.toBe(old)
   await expect(riley.getByRole("article", { name: "Reply" })).toHaveText("On my own.", { timeout: 60_000 })
@@ -1310,6 +1331,13 @@ test("Riley sets up a machine, works there and resets it", async () => {
 
   await go(riley, "Machines")
   await riley.getByRole("link", { name: "Linux containers" }).click()
+  // The machine's page says the same about each sandbox.
+  await expect(own.getByRole("row", { name: /Personal sandbox/ })).toContainText("Name of the shop and Shopping list")
+  const others = riley.getByRole("region", { name: "Other sandboxes" })
+  await expect(others.getByRole("row", { name: /Session sandbox/ }).first()).toContainText("Checking the kernel", { timeout: 20_000 })
+  await expect(riley.getByText("Agent at work")).toHaveCount(0)
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/machine-sessions.png", fullPage: true })
   // Nobody can look into it while it is stopped, but starting it helps.
   await press(riley, "Stop Personal sandbox")
   await expect(dialog(riley)).toContainText("for all your sessions in it")

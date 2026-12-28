@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { Link } from "react-router"
 
-import { type Affected, client, type Machine, request, type Sandbox, useApi, useChange } from "../api"
+import { type Affected, client, type Machine, request, type Sandbox, type Session, useApi, useChange } from "../api"
 import { bytes, confirm, Empty, Gauge, List, Loaded, NameForm, openForm, Section, Trouble, When } from "../parts"
 
 const STATES: Record<Sandbox["state"], { label: string; color: string; changing?: boolean }> = {
@@ -229,6 +229,7 @@ function SandboxList({ machine, sandboxes }: { machine: Machine; sandboxes: Sand
             <Text size="xs" c="dimmed">
               {sandbox.image}
             </Text>
+            <SessionsIn sandbox={sandbox} />
           </Table.Td>
           <Table.Td>
             <SandboxState sandbox={sandbox} offline={machine.state === "offline"} />
@@ -261,14 +262,52 @@ export function InTheWay({ machine }: { machine: string }) {
   const sandboxes = useApi<Sandbox[]>(`/machines/${machine}/sandboxes`, 2)
   const running = sandboxes.data?.filter(({ state }) => state === "starting" || state === "running")
   return running?.map((sandbox) => (
-    <Group key={sandbox.id} gap="sm">
-      <Text size="sm">{sandbox.name}</Text>
-      <RunButton sandbox={sandbox} machine={undefined} />
-    </Group>
+    <Stack key={sandbox.id} gap={4}>
+      <Group gap="sm">
+        <Text size="sm">{sandbox.name}</Text>
+        <RunButton sandbox={sandbox} machine={undefined} />
+      </Group>
+      <SessionsIn sandbox={sandbox} />
+    </Stack>
   ))
 }
 
-/** Without a machine, the person lost access to it, and can only stop the sandbox. */
+const sessionsId = (sandbox: Sandbox) => `sessions-in-${sandbox.id}`
+
+/** Which of the person's sessions work in a sandbox, so that they know what stopping it interrupts. */
+function SessionsIn({ sandbox }: { sandbox: Sandbox }) {
+  const sessions = useApi<Session[]>("/sessions", 2)
+  const inside = (sessions.data ?? []).filter(({ sandboxId }) => sandboxId === sandbox.id)
+  if (inside.length === 0) return null
+  const has = (...states: Session["state"][]) => inside.some(({ state, offline }) => !offline && states.includes(state))
+  return (
+    <Group id={sessionsId(sandbox)} gap="xs">
+      <Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+        {latest(inside)}
+      </Text>
+      {has("working", "cloning") ? (
+        <Badge variant="light" color="blue">
+          Agent at work
+        </Badge>
+      ) : (
+        has("asking") && (
+          <Badge variant="light" color="orange">
+            Needs your answer
+          </Badge>
+        )
+      )}
+    </Group>
+  )
+}
+
+/** Names the two latest sessions. The server lists those first. */
+function latest(sessions: Session[]) {
+  const names = sessions.slice(0, 2).map(({ title }) => title || "New session")
+  const more = sessions.length - names.length
+  return more > 0 ? `${names.join(", ")} and ${more} more` : names.join(" and ")
+}
+
+/** Without a machine, the person can only stop the sandbox. */
 export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Machine | undefined }) {
   const run = useChange((running: boolean) => request("PATCH", `/sandboxes/${sandbox.id}`, { running }))
   const stopped = sandbox.state === "stopped" || sandbox.state === "failed"
@@ -287,6 +326,7 @@ export function RunButton({ sandbox, machine }: { sandbox: Sandbox; machine: Mac
       variant="default"
       disabled={stopped && !canStart(sandbox, machine)}
       aria-label={`${stopped ? "Start" : "Stop"} ${sandbox.name}`}
+      aria-describedby={sessionsId(sandbox)}
       onClick={press}
     >
       {stopped ? "Start" : "Stop"}

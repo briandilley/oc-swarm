@@ -34,6 +34,8 @@ export class Swarm {
   finishReply = () => {}
   /** Whether the AI service is one that takes no pictures. */
   refusesPictures = false
+  /** What it calls every new session. */
+  title = "Checking the kernel"
   /** The host has only half of Claude Code until this is over. */
   download = Promise.resolve()
   /** Lets the Git host answer. */
@@ -208,7 +210,7 @@ export class Swarm {
       const all: string[] = (typeof content === "string" ? content : content[0].text).split("\n")
       // OpenCode writes something above what another agent should do.
       const lines = all.slice(Math.max(0, all.findIndex((line) => /^[$@] /.test(line))))
-      const line: string = tools ? (lines[done] ?? "Nothing left") : "Checking the kernel"
+      const line: string = tools ? (lines[done] ?? "Nothing left") : this.title
       const send = (delta: object, finish_reason: string | null = null) => {
         const chunk = { id: "x", created: 1, model: "test", object: "chat.completion.chunk" }
         const usage = finish_reason ? { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 } : undefined

@@ -38,7 +38,7 @@ export type OwnShare = Share & { exception: boolean; takenSandboxes: number; tak
 export type Share = { sandboxes: number; running: number }
 /** Why a sandbox can't run now. A session waits for a place, which may be the person's own. */
 export type Full = { for: WaitsFor; reason: string }
-export type WaitsFor = "share" | "room" | "draining"
+export type WaitsFor = "share" | "room" | "draining" | "agents"
 /** A session that can't go on without its sandbox. */
 export type Affected = {
   id: string
