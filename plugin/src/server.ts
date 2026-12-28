@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { CannotCheck, canCheck, fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
 import type { Changes } from "./changes.ts"
 import type { Answer, PromptFile } from "./conversation.ts"
+import type { Tool } from "./mcp.ts"
 import { safe } from "./text.ts"
 import type { SessionUsed } from "./used.ts"
 
@@ -32,6 +33,10 @@ const PATIENCE_FOR_CHANGES = 120_000
 /** For a file, and how much of it a slow connection takes meanwhile. */
 const PATIENCE_FOR_FILES = 40_000
 const BYTES_IN_A_MILLISECOND = 50
+/** The server answers after 20 seconds if there is nothing to do. */
+const PATIENCE_FOR_ORDERS = 30_000
+/** With pictures, also over a slow connection. */
+const PATIENCE_FOR_RESULTS = 60_000
 /** Far more than anything in a session. */
 const LONGEST_LINE = 4_000_000
 /** Leaves OpenCode time to draw and to read keys, however fast entries arrive. */
@@ -234,6 +239,35 @@ export const clone = (access: Access, id: string) => ask<void>(access, "POST", `
 export const changes = (access: Access, id: string) =>
   ask<Changes>(access, "POST", `${at(id)}/changes`, { patience: PATIENCE_FOR_CHANGES })
 
+/** An MCP server of this device, as agents and the server see it. Has nothing of its settings. */
+export type SharedServer = { id: string; name: string; tools: Tool[] }
+/** Something that an agent wants to do with one. */
+export type Order = {
+  id: string
+  session: string
+  server: string
+  tool: string
+  input: Record<string, unknown>
+  /** What the person answered to allow this. */
+  question: string
+  /** Whether they answered on this device. */
+  onDevice: boolean
+}
+export type Orders = { calls: Order[]; cancel: string[] }
+export type Part = { type: "text"; text: string } | { type: "image"; mime: string; data: string }
+export type Returned = { failed: boolean; content: Part[] }
+
+/** Says what this device shares from now on. `window` is this OpenCode, because only one shares. */
+export const share = (access: Access, window: string, servers: SharedServer[]) =>
+  ask<void>(access, "POST", "/sharing", { body: { window, servers } })
+/** Waits for something to do. `running` are the calls whose results the server doesn't have. */
+export const orders = (access: Access, window: string, running: string[], signal: AbortSignal) =>
+  ask<Orders>(access, "POST", "/sharing/next", { body: { window, running }, signal, patience: PATIENCE_FOR_ORDERS, exact: true })
+export const giveBack = (access: Access, call: string, body: Returned, signal: AbortSignal) =>
+  ask<void>(access, "POST", `/sharing/results/${encodeURIComponent(call)}`, { body, signal, patience: PATIENCE_FOR_RESULTS })
+export const stopSharing = (access: Access, window: string) =>
+  ask<void>(access, "POST", "/sharing/leave", { body: { window } })
+
 /** Everything in a session after an entry, and then whatever happens. */
 export async function entries(access: Access, id: string, after: number, signal: AbortSignal) {
   const response = await send(access, "GET", `${at(id)}/entries?after=${after}`, { signal })
@@ -246,7 +280,8 @@ const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
 type To = Server & { token?: string; renewed?: AbortSignal | undefined }
 type Options = { body?: object; file?: Uint8Array<ArrayBuffer>; signal?: AbortSignal | undefined }
-type Asked = Options & { patience?: number; anyVersion?: true; oldest?: number }
+/** `exact` is for what a program uses and nobody sees. */
+type Asked = Options & { patience?: number; anyVersion?: true; oldest?: number; exact?: true }
 
 /** The link ended this request, which only reads something, so that it is sent again. */
 export class Renewed extends Error {}
@@ -266,7 +301,7 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
   const response = await send(to, method, path, { ...options, signal })
   if (options.file && [404, 405].includes(response.status) && versionOf(response) < TAKES_FILES)
     throw new Problem(`${to.server} doesn't take files yet. Ask its administrator to update it, or remove the files.`, TOO_OLD)
-  const answer = await read(to, response)
+  const answer = await read(to, response, options.exact && response.ok)
   if (!response.ok) throw refusal(response, answer)
   if (!options.anyVersion) checkVersion(to, response, options.oldest)
   return answer as T
@@ -327,9 +362,11 @@ const CANNOT_CHECK =
   "made its certificate itself, and this version of OpenCode can't check that safely. Nothing was sent to it. Use the " +
   "usual version of OpenCode, or ask the server's administrator for a certificate that computers trust."
 
-async function read({ server }: To, response: Response): Promise<unknown> {
+async function read({ server }: To, response: Response, exact = false): Promise<unknown> {
   try {
-    return response.status === 204 ? undefined : safe(JSON.parse(await response.text()))
+    if (response.status === 204) return
+    const answer = JSON.parse(await response.text())
+    return exact ? answer : safe(answer)
   } catch (error) {
     if (error instanceof SyntaxError) throw new Problem(`${server} doesn't answer like a swarm server. Check the address.`)
     throw unreachable(server)
