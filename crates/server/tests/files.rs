@@ -650,8 +650,11 @@ async fn preparing_a_download_ends_when_riley_loses_access() {
     let sandboxes =
         json!({ "backend": "docker", "image": IMAGE, "cpuMillis": 500, "memoryMb": 192 });
     done(
-        alex.patch(&settings, json!({ "sandboxes": sandboxes }))
-            .await,
+        alex.patch(
+            &settings,
+            json!({ "sandboxes": sandboxes, "network": { "network": "proxy" } }),
+        )
+        .await,
     )
     .await;
     set_access(&alex, &settings, &account, true).await;
