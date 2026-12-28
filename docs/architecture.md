@@ -486,12 +486,15 @@ Remote agents use the models of their session's owner. Everyone has one AI conne
 `shared` for that, without an address or a key, so a session has such a model like any other. The server
 tells an agent daemon only the names and limits of the models that its person may use, and `shared-models.ts` in
 `agent/src` offers them to OpenCode. It sends each request through the worker's proxy to `models.swarm`,
-with the session's ID. The worker adds which daemon asks, in places of their own. `web/agent_requests.rs`
-answers only while a session that works there has exactly that model. The daemon also keeps subagents
-to the model of their own session. What agents ask counts as their owner's when people take turns. If a model is gone or doesn't answer, the
+with the session's ID, also for its subagents. The worker adds which daemon asks, in places of their own.
+`web/agent_requests.rs` answers only while that session works there with exactly that model. What agents ask counts as their owner's when people take turns. If a model is gone or doesn't answer, the
 turn ends with the reason. The next prompt goes on from there, and only the person changes the model.
 A daemon that just started takes such a prompt once it knows that connection. On a host that is too old,
 nobody can choose it. The server then names the machine, because people don't hear which host it is on.
+
+While a session waits for a model, `live.rs` keeps its place in line and tells everyone who follows the
+session. It isn't in the database, because the line isn't either. In OpenCode, the plugin's server part
+hears the place of each session on that computer, and its other part asks for it to show it above the prompt.
 
 In OpenCode, `plugin/src/shared-models.ts` adds the provider `swarm-models` with the models that the
 person may use, for every folder that isn't a machine's. OpenCode only knows an address that doesn't exist, and

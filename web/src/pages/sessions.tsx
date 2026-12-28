@@ -37,7 +37,7 @@ import {
   useApi,
   useChange,
 } from "../api"
-import { isTold, missed, type PromptFile, wordsOf } from "../../../plugin/src/conversation"
+import { inLineAt, isTold, missed, type PromptFile, wordsOf } from "../../../plugin/src/conversation"
 import { inLine } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
@@ -625,7 +625,7 @@ export function SessionPage() {
 }
 
 function Talk({ session }: { session: OpenSession }) {
-  const { items, working, ready, connected } = useConversation(session.id)
+  const { items, working, ready, place, connected } = useConversation(session.id)
   const waiting = session.waiting.filter(({ id }) => !items.some((item) => item.id === id))
   const questions = items.filter((item): item is Question => item.kind === "question" && !item.settled)
   // What the server knows about the session changed along with this.
@@ -743,7 +743,9 @@ function Talk({ session }: { session: OpenSession }) {
               <Loader size="xs" type="dots" />
               <Text size="sm" style={{ overflowWrap: "anywhere" }}>
                 {busy
-                  ? background || "Working"
+                  ? place
+                    ? inLineAt(place)
+                    : background || "Working"
                   : session.state === "cloning"
                     ? "Cloning the repository"
                     : (session.sandboxNote ?? "Getting the agent and its sandbox ready")}

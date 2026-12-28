@@ -35,7 +35,9 @@ export type Entry = { number?: number } & (
   /** Answered, or the agent doesn't wait for it any more. */
   | { type: "settled"; id: string; answer: Answer | "none"; reason?: string }
   /** All texts that are still being written, as far as they are. */
-  | { type: "writing"; texts: { id: string; text: string }[] }
+  | { type: "writing"; texts: { id: string; text: string }[]; place?: number }
+  /** The agent waits until a shared model has a free place, or 0 for no longer. 1 comes next. */
+  | { type: "line"; place: number }
   /** The next part of one of them. */
   | { type: "more"; id: string; text: string }
   /** Everything from before has arrived. */
@@ -193,9 +195,11 @@ export type Conversation = {
   working: boolean
   /** Everything from before is here. */
   ready: boolean
+  /** Where the agent waits for a shared model. 1 comes next, and 0 means that it doesn't wait. */
+  place: number
 }
 
-export const EMPTY: Conversation = { items: [], working: false, ready: false }
+export const EMPTY: Conversation = { items: [], working: false, ready: false, place: 0 }
 /** The server answers at once, and then says something at least every 15 seconds. */
 const OPENING = 10_000
 const SILENCE = 40_000
@@ -222,6 +226,7 @@ const NEEDS: Record<Entry["type"], string[]> = {
   asks: ["id", "name"],
   settled: ["id", "answer"],
   writing: [],
+  line: [],
   more: ["id", "text"],
   ready: [],
 }
@@ -297,7 +302,16 @@ export async function follow(
   }
 }
 
-const withoutWriting = (all: Conversation) => ({ ...all, items: all.items.filter((item) => !isWriting(item)) })
+const withoutWriting = (all: Conversation) => ({ ...all, place: 0, items: all.items.filter((item) => !isWriting(item)) })
+
+const placeOf = (place: unknown) => (typeof place === "number" && place > 0 ? Math.trunc(place) : 0)
+
+const TENS = ["th", "st", "nd", "rd"]
+/** What to say instead of that the agent works. */
+export const inLineAt = (place: number) => {
+  const end = place % 100 > 10 && place % 100 < 14 ? "th" : (TENS[place % 10] ?? "th")
+  return `Waiting for a free place (${place}${end})`
+}
 
 type Text = Extract<Item, { kind: "text" | "thinking" }>
 
@@ -316,7 +330,7 @@ export function newest(all: Conversation, most: number, open = ""): Conversation
 
 export function add(before: Conversation, entries: Entry[]): Conversation {
   const items = [...before.items]
-  let { working, ready } = before
+  let { working, ready, place } = before
   const find = (id: string) => items.findLastIndex((item) => item.id === id)
   const changeTool = (id: string, more: Partial<Tool>) => {
     const index = find(id)
@@ -333,6 +347,8 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
       ready = true
       continue
     }
+    if (entry.type === "line" || entry.type === "writing") place = placeOf(entry.place)
+    if (entry.type === "line") continue
     if (entry.type === "writing") {
       const texts = new Map(entry.texts.map(({ id, text }) => [id, text]))
       // The agent gave up on others, such as when it was interrupted. It writes them again.
@@ -363,6 +379,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
       case "ended": {
         working = false
+        place = 0
         // Nothing comes after this, such as the rest of a text or a result.
         for (const [index, item] of items.entries()) {
           if (isWriting(item)) items[index] = { ...item, writing: false }
@@ -449,7 +466,7 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         break
     }
   }
-  return { ...before, items, working, ready }
+  return { ...before, items, working, ready, place }
 }
 
 /** Says what became of the pictures that came since the agent last did something. */

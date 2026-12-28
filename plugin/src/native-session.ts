@@ -178,6 +178,21 @@ export const State = Rpc.define({
         additionalProperties: false,
       },
     },
+    /** Where a session is in line for a shared model, or 0 if it doesn't wait. */
+    place: {
+      input: {
+        type: "object",
+        properties: { session: { type: "string" } },
+        required: ["session"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { place: { type: "number" } },
+        required: ["place"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {},
 })

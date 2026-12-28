@@ -53,9 +53,9 @@ name another site as their origin are refused.
 
 ## Agents on a host
 
-An agent daemon gets no key either, and no address. The worker says which daemon asks. The server
-answers only if a session that works in this daemon right now has that model, and if the daemon's person
-may still use it. So someone who takes over a daemon can use the models of the sessions
+An agent daemon gets no key either, and no address. The worker says which daemon asks, and the
+daemon for which session. The server answers only if that session works in this daemon right now and has that
+model, and if the daemon's person may still use it. So someone who takes over a daemon can use the models of the sessions
 that work in it, for as long as they do, and nothing else.
 
 Everyone has one built-in AI connection for all of their shared models, which nobody can rename or

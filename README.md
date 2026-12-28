@@ -600,7 +600,7 @@ If someone in the swarm shares models with you, choose "Shared local models" as 
 then a model. You need no key, and everyone has this connection. It only has models that can use
 tools. The agent's requests go through the swarm to that model, and so do the files that it reads and the output of
 its commands. Whoever runs the swarm's server or the model's server could technically read all of that.
-If others use the model too, the agent waits for its turn. Its subagents use the same model.
+If others use the model too, the agent waits for its turn, and the session shows its place in line. Its subagents use the same model.
 
 If the model can't be reached, or nobody shares it with you any more, the session says so and keeps its
 work. Send a prompt to try again, or choose another model. The agent never does that for you. If a
@@ -857,8 +857,8 @@ If you write to an agent yourself, the chat only hears that you did. Your local 
 If someone in the swarm shares models with you, `/models` has them under "Shared local models", for
 your sessions on this computer. Choose one as you would any other. What you write then goes through the
 swarm to that model, and so do the files that the agent reads and the output of its commands. Whoever
-runs the swarm's server or the model's server could technically read all of that. If others use the model too, your request waits for its turn,
-and Esc twice takes it out of the line. That doesn't stop subagents, which OpenCode lets go on, so the
+runs the swarm's server or the model's server could technically read all of that. If others use the model too, your request waits for its turn.
+OpenCode shows its place in line above the prompt, and Esc twice takes it out of there. That doesn't stop subagents, which OpenCode lets go on, so the
 model may stay busy until you stop them too. If the model or the swarm can't be reached, the session says so
 and keeps its work. Write "go on" later, or choose another model. Nothing changes the model for you.
 

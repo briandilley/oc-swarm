@@ -1,5 +1,5 @@
-//! Where agent daemons use shared models. The worker says which daemon asks, and only the models
-//! that its owner chose for sessions there answer.
+//! Where agent daemons use shared models. The worker says which daemon asks, and the daemon for
+//! which session. Only the model answers that its owner chose for that one.
 
 use axum::{
     Router,
@@ -17,7 +17,7 @@ use super::{
 use crate::{
     model_request::Refusal,
     model_server::Protocol,
-    model_use::{By, Through},
+    model_use::{By, NOT_CHOSEN, Through},
     models::Models,
 };
 
@@ -56,12 +56,16 @@ impl From {
             .map_err(|error| told(&error.into()))?
             .ok_or_else(|| Refusal::new(403, NOT_HERE))?;
         let request = from_opencode(protocol, &self.models, person, request).await;
+        let request = request.map_err(|problem| told(&problem))?;
+        // Also for its subagents, whose own IDs nobody here knows.
+        let session = request.session.as_deref();
+        let session = session.and_then(|id| Uuid::parse_str(id.strip_prefix("ses_")?).ok());
         let through = Through::Agent {
             id: self.agent,
             host: self.host,
+            session: session.ok_or_else(|| Refusal::new(403, NOT_CHOSEN))?,
         };
         let by = By { person, through };
-        let request = request.map_err(|problem| told(&problem))?;
         Ok(framed(self.models.ask(by, request)))
     }
 }

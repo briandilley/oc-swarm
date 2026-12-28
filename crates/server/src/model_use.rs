@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     identity::Identity,
     lasting::lost,
+    live,
     model_request::{self, Refusal},
     model_server::{At, Protocol},
     models::Models,
@@ -37,7 +38,7 @@ pub const LARGEST: usize = 32 * 1024 * 1024;
 const MOST_OF_ONE: usize = 3 * LARGEST;
 const MOST_OF_ALL: usize = 8 * LARGEST;
 const LONGEST_PROBLEM: usize = 64 * 1024;
-const NOT_CHOSEN: &str = "No session here uses this shared model any more.";
+pub const NOT_CHOSEN: &str = "No session here uses this shared model any more.";
 pub const NOT_RUNNING: &str = "This sandbox isn't running any more.";
 const TOO_MANY: &str = "Too many of your requests are waiting for this model already. Wait until \
     some are done.";
@@ -54,7 +55,7 @@ pub enum Through {
     /// The person's own.
     Sandbox { id: Uuid, host: Uuid },
     /// The person's agent daemon there, for a session that has this model.
-    Agent { id: Uuid, host: Uuid },
+    Agent { id: Uuid, host: Uuid, session: Uuid },
 }
 
 /// What someone asks a model.
@@ -295,8 +296,8 @@ impl Models {
             return Err(Refusal::new(400, text).into());
         }
         // Before the model could hear of it. Below, this only ends what was allowed.
-        if let Through::Agent { id, host } = &by.through {
-            let chosen = self.is_chosen(*host, *id, model.id).await;
+        if let Through::Agent { id, host, session } = by.through {
+            let chosen = self.is_chosen(host, id, session, model.id).await;
             if !chosen.map_err(failed)? {
                 return Err(Refusal::new(403, NOT_CHOSEN).into());
             }
@@ -305,6 +306,11 @@ impl Models {
         let body = Text {
             text: checked.with_model(&body.text, &model.model),
             room: body.room,
+        };
+        // Its title says nothing about how far the agent is.
+        let shown = match by.through {
+            Through::Agent { session, .. } if !title => Some(self.live.request(session)),
+            _ => None,
         };
         let asker = Asker {
             person: by.person,
@@ -318,7 +324,7 @@ impl Models {
             biased;
             why = self.ended(&by.through, model.id) => why,
             why = self.lost(by.person, model.id) => why,
-            done = self.answer(&model, body, place, answer) => return done,
+            done = self.answer(&model, body, place, shown.as_ref(), answer) => return done,
         };
         Err(why.into())
     }
@@ -353,9 +359,9 @@ impl Models {
                     None => unknown(),
                 }
             }
-            Through::Agent { id, host } => {
+            Through::Agent { id, host, session } => {
                 let gone = lost(self.hosts.changes(), || async {
-                    let chosen = self.is_chosen(*host, *id, model).await?;
+                    let chosen = self.is_chosen(*host, *id, *session, model).await?;
                     Ok((!chosen).then_some(()))
                 });
                 match gone.await {
@@ -415,13 +421,22 @@ impl Models {
         model: &Chosen,
         body: Text,
         mut place: Place,
+        shown: Option<&live::Request>,
         answer: &mut Answer,
     ) -> Result<(), End> {
+        let show = |place| {
+            if let Some(shown) = shown {
+                shown.is_at(place);
+            }
+        };
         loop {
             match place.spot() {
-                Spot::Turn => break,
+                Spot::Turn => break show(0),
                 Spot::Gone => return Err(End::Left),
-                Spot::Waiting(turns) => answer.send(Part::Waiting(turns)).await?,
+                Spot::Waiting(turns) => {
+                    show(turns);
+                    answer.send(Part::Waiting(turns)).await?;
+                }
             }
             let _ = timeout(STILL_WAITING, place.changed()).await;
         }

@@ -10,6 +10,7 @@ import { Readable } from "node:stream"
 import { answerOf } from "../../plugin/src/frame"
 import { ollama } from "../../plugin/src/ollama"
 import { providerOf, refusal, type SharedModel } from "../../plugin/src/speaks"
+import { rootOf } from "./chosen"
 import { name } from "./connections"
 
 /** What the server says about those that sessions here use. */
@@ -82,10 +83,13 @@ export class SharedModels {
         )
         yield* context.session.hook("http.request", (event) => {
           if (!this.has(event.model.providerID)) return Effect.void
-          const answer = Effect.promise((signal) =>
-            answerTo(event.sessionID, event.kind, event.request, AbortSignal.any([signal, event.request.signal])),
-          )
-          return Effect.map(answer, (response) => void (event.response = response))
+          return Effect.gen(function* () {
+            // The server answers for the session that has this model, and shows there who is first.
+            const session = event.sessionID ? yield* rootOf(context, event.sessionID).pipe(Effect.orDie) : undefined
+            event.response = yield* Effect.promise((signal) =>
+              answerTo(session?.id, event.kind, event.request, AbortSignal.any([signal, event.request.signal])),
+            )
+          })
         })
         // The swarm has waited already, and its reason should be there at once.
         yield* context.session.hook("retry", (event) =>

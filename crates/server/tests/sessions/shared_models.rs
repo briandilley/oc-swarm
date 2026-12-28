@@ -33,6 +33,14 @@ impl Place {
         add(&self.home.alex, "/model-servers", new).await
     }
 
+    async fn places_at_once(&self, server: &str, most: u32) {
+        let change = json!({
+            "name": "Tower", "address": format!("http://{}", self.service),
+            "mostRequests": most, "hostId": null,
+        });
+        done(self.home.alex.patch(server, change).await).await;
+    }
+
     /// Shares a model of a server with everyone, or with nobody yet.
     pub async fn publish(&self, server: &str, name: &str, everyone: bool) -> Model {
         self.publish_with(server, name, everyone, true).await
@@ -101,10 +109,12 @@ impl Place {
     }
 
     /// What the agent daemon hears if it sends this to a shared model.
-    async fn asks_from_daemon(&self, path: &str, body: &Value) -> String {
+    async fn asks_from_daemon(&self, session: &str, path: &str, body: &Value) -> String {
+        let session = id(session);
         let script = format!(
             "const request = require('node:http').request(
-                 {{ host: 'models.swarm', path: '{path}', method: 'POST' }},
+                 {{ host: 'models.swarm', path: '{path}', method: 'POST',
+                    headers: {{ 'swarm-session': 'ses_{session}' }} }},
                  (answer) => answer.setEncoding('utf8').on('data', (text) => console.log(text)))
              request.on('error', (error) => console.log(error.message)).end(`{body}`)"
         );
@@ -328,14 +338,21 @@ async fn daemons_only_ask_what_their_sessions_use() {
 
     // Riley may use this one too, but no session here has it.
     let said = place
-        .asks_from_daemon(chat, &question(writer.id(), "say: No"))
+        .asks_from_daemon(&session, chat, &question(writer.id(), "say: No"))
         .await;
     assert!(said.contains("No session here uses this"), "{said}");
     assert_eq!(place.asked.all().len(), asked);
-    let said = place.asks_from_daemon("/v1/models", &json!({})).await;
+    let said = place
+        .asks_from_daemon(&session, "/v1/models", &json!({}))
+        .await;
     assert!(!said.contains("Coder"), "{said}");
     let hello = question(coder.id(), "say: Yes");
-    let said = place.asks_from_daemon(chat, &hello).await;
+    // Not for a session that isn't there either.
+    let other = format!("/sessions/{}", uuid::Uuid::new_v4());
+    let said = place.asks_from_daemon(&other, chat, &hello).await;
+    assert!(said.contains("No session here uses this"), "{said}");
+    assert_eq!(place.asked.all().len(), asked);
+    let said = place.asks_from_daemon(&session, chat, &hello).await;
     assert!(said.contains("{\"status\":200,"), "{said}");
     assert!(said.contains("Yes"), "{said}");
 
@@ -358,7 +375,8 @@ async fn daemons_only_ask_what_their_sessions_use() {
     let agent = place.home.database.text(agent).await;
     let body = hello.to_string();
     let request = format!(
-        "POST {chat} HTTP/1.0\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST {chat} HTTP/1.0\r\nSwarm-Session: ses_{}\r\nContent-Length: {}\r\n\r\n{body}",
+        id(&session),
         body.len()
     );
     let asked = place.asked.all().len();
@@ -475,6 +493,32 @@ async fn a_lost_model_keeps_the_name_from_back_then() {
     }
     place.let_riley_use(&coder, true).await;
     assert_eq!(name().await, "Plans");
+}
+
+#[tokio::test]
+async fn a_session_shows_its_place_in_line() {
+    let place = Place::new().await;
+    let tower = place.model_server(&place.service).await;
+    let coder = place.publish(&tower, "Coder", true).await;
+    place.places_at_once(&tower, 1).await;
+    place.asked.hold(true);
+    let first = place.start_on(&coder, "say: Half |an answer").await;
+    being_written(&place, &first, "Half ").await;
+
+    let second = place.start_on(&coder, "say: Here I am").await;
+    let has_place = |entries: &[Value], place: i64| {
+        let mut all = entries.iter().rev();
+        all.find_map(|one| one["place"].as_i64()) == Some(place)
+    };
+    until(&place, &second, 0, |all| has_place(all, 1)).await;
+    // Whoever opens it later hears it too, and the first one doesn't wait.
+    until(&place, &second, 0, |all| has_place(all, 1)).await;
+    until(&place, &first, 0, |all| has_place(all, 0)).await;
+
+    place.asked.hold(false);
+    let entries = turn(&place, &second, 0).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Here I am");
+    until(&place, &second, 0, |all| has_place(all, 0)).await;
 }
 
 #[tokio::test]

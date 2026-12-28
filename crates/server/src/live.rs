@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use serde_json::{Value, json};
@@ -34,6 +34,8 @@ struct Session {
     pages: broadcast::Sender<Update>,
     /// What the agent hasn't finished writing.
     texts: Vec<Text>,
+    /// Its requests to shared models, each with its place in line, or 0 once it has its turn.
+    requests: HashMap<Uuid, usize>,
 }
 
 impl Default for Session {
@@ -41,6 +43,7 @@ impl Default for Session {
         Self {
             pages: broadcast::channel(MOST_WAITING).0,
             texts: Vec::new(),
+            requests: HashMap::new(),
         }
     }
 }
@@ -53,8 +56,17 @@ impl Session {
             .collect();
         Update {
             number: None,
-            entry: json!({ "type": "writing", "texts": texts }),
+            entry: json!({ "type": "writing", "texts": texts, "place": self.place() }),
         }
+    }
+
+    /// Where the agent waits for a shared model, or 0 if any of its requests doesn't have to.
+    fn place(&self) -> usize {
+        self.requests.values().copied().min().unwrap_or_default()
+    }
+
+    fn is_over(&self) -> bool {
+        self.texts.is_empty() && self.requests.is_empty()
     }
 }
 
@@ -119,7 +131,36 @@ impl Live {
             Some("started" | "ended") => live.texts.clear(),
             _ => {}
         }
-        if live.pages.send(update).is_err() && live.texts.is_empty() {
+        if live.pages.send(update).is_err() && live.is_over() {
+            all.remove(&session);
+        }
+    }
+
+    /// Shows where a request of a session waits for a shared model, until this is dropped.
+    pub fn request(self: &Arc<Self>, session: Uuid) -> Request {
+        Request {
+            live: self.clone(),
+            session,
+            id: Uuid::new_v4(),
+        }
+    }
+
+    fn change_requests(&self, session: Uuid, change: impl FnOnce(&mut HashMap<Uuid, usize>)) {
+        let mut all = self.lock();
+        let live = all.entry(session).or_default();
+        let before = live.place();
+        change(&mut live.requests);
+        let place = live.place();
+        let entry = json!({ "type": "line", "place": place });
+        let is_new = place != before;
+        // Nobody may be there to hear it.
+        if is_new {
+            let _ = live.pages.send(Update {
+                number: None,
+                entry,
+            });
+        }
+        if live.is_over() && live.pages.receiver_count() == 0 {
             all.remove(&session);
         }
     }
@@ -160,7 +201,7 @@ impl Live {
         };
         if let Some(live) = all.get(&session)
             && live.pages.send(update).is_err()
-            && live.texts.is_empty()
+            && live.is_over()
         {
             all.remove(&session);
         }
@@ -168,5 +209,66 @@ impl Live {
 
     fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, Session>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One request of a session to a shared model.
+pub struct Request {
+    live: Arc<Live>,
+    session: Uuid,
+    id: Uuid,
+}
+
+impl Request {
+    /// 1 comes next, and 0 has its turn.
+    pub fn is_at(&self, place: usize) {
+        self.live.change_requests(self.session, |all| {
+            all.insert(self.id, place);
+        });
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        self.live.change_requests(self.session, |all| {
+            all.remove(&self.id);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_waits_only_if_all_of_its_requests_do() {
+        let live = Arc::<Live>::default();
+        let session = Uuid::from_u128(1);
+        let (_, mut updates) = live.watch(session);
+        let mut place = || {
+            updates
+                .try_recv()
+                .ok()
+                .map(|one| one.entry["place"].clone())
+        };
+        let first = live.request(session);
+        first.is_at(3);
+        assert_eq!(place(), Some(json!(3)));
+        first.is_at(3);
+        assert_eq!(place(), None);
+        // Whoever comes later hears it at once.
+        assert_eq!(live.watch(session).0.entry["place"], 3);
+        let second = live.request(session);
+        second.is_at(2);
+        assert_eq!(place(), Some(json!(2)));
+        second.is_at(0);
+        assert_eq!(place(), Some(json!(0)));
+        drop(second);
+        assert_eq!(place(), Some(json!(3)));
+        drop(first);
+        assert_eq!(place(), Some(json!(0)));
+        drop(updates);
+        live.request(session).is_at(1);
+        assert!(live.lock().is_empty());
     }
 }

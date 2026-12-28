@@ -363,7 +363,7 @@ impl Agents {
     }
 
     /// What happens in all sessions right now.
-    pub fn live(&self) -> &Live {
+    pub fn live(&self) -> &Arc<Live> {
         &self.0.live
     }
 

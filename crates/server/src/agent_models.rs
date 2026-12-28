@@ -127,19 +127,27 @@ impl Models {
         .await
     }
 
-    /// Whether a session in a daemon that is at work, or was a moment ago, has this very model.
-    pub async fn is_chosen(&self, host: Uuid, agent: Uuid, model: Uuid) -> sqlx::Result<bool> {
+    /// Whether a session in a daemon is at work, or was a moment ago, with this very model.
+    pub async fn is_chosen(
+        &self,
+        host: Uuid,
+        agent: Uuid,
+        session: Uuid,
+        model: Uuid,
+    ) -> sqlx::Result<bool> {
         if self.owner_of(host, agent).await?.is_none() {
             return Ok(false);
         }
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM active_sessions a JOIN sessions s ON s.id = a.id
                      JOIN ai_connections c ON c.id = s.ai_connection_id
-                 WHERE s.agent_id = $1 AND NOT s.stopping AND provider = $2 AND s.model = $3)",
+                 WHERE s.agent_id = $1 AND NOT s.stopping AND provider = $2 AND s.model = $3
+                     AND s.id = $4)",
         )
         .bind(agent)
         .bind(PROVIDER)
         .bind(model.to_string())
+        .bind(session)
         .fetch_one(&self.pool)
         .await
     }

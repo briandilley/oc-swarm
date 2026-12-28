@@ -1377,7 +1377,29 @@ test("Riley's agent works with a shared model", async () => {
   const replies = talk.getByRole("article", { name: "Reply" })
   await expect(replies).toHaveText("All", { timeout: 60_000 })
   await expect(riley.getByText("Coder on Linux containers")).toBeVisible()
+  // The model has only one place, so another session waits for this one.
+  const first = new URL(riley.url()).pathname
+  const second = await riley.evaluate(async (first) => {
+    const { machineId, aiConnectionId, model } = await (await fetch(`/api${first}`)).json()
+    const body = JSON.stringify({ machineId, aiConnectionId, model, text: "only answer" })
+    const headers = { "content-type": "application/json" }
+    return `/sessions/${(await (await fetch("/api/sessions", { method: "POST", headers, body })).json()).id}`
+  }, first)
+  await riley.goto(second)
+  await expect(talk.getByText("Waiting for a free place (1st)")).toBeVisible({ timeout: 60_000 })
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/session-in-line.png" })
+  // Also for someone who opens the page only now.
+  await riley.reload()
+  await expect(talk.getByText("Waiting for a free place (1st)")).toBeVisible()
   models.asked.at(-1)!.finish()
+  await expect(replies).toHaveText("All done", { timeout: 20_000 })
+  await expect(talk.getByText("Waiting for a free place")).toBeHidden()
+  await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
+  await press(riley, "Delete")
+  await dialog(riley).getByRole("button", { name: "Delete" }).click()
+  await heading(riley, "Sessions")
+  await riley.goto(first)
   await expect(replies).toHaveText("All done")
   await expect(riley.getByText("Ready", { exact: true })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-shared-model.png" })

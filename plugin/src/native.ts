@@ -28,6 +28,7 @@ import {
   wanted,
 } from "./conversation.ts"
 import { Link, Pace } from "./link.ts"
+import { InLine } from "./line.ts"
 import {
   agentOf,
   entriesAfter,
@@ -942,6 +943,7 @@ class Native {
     let { part } = bound
     let saved = Date.now()
     let conversation: Conversation = EMPTY
+    const line = new InLine([local])
     let [last, seen, begun, shown] = [0, bound.seen, false, false]
     let problem: Error | undefined
     const emit: Emit = (part) => {
@@ -959,6 +961,7 @@ class Native {
       if (over.signal.aborted || (number && number <= last)) return
       last = Math.max(last, number)
       conversation = add(conversation, [entry])
+      line.at(conversation.place)
       // The local session has this already.
       if (number && number <= seen) {
         if (entry.type === "prompt" && entry.id === prompt.entry) begun = true
@@ -1032,7 +1035,7 @@ class Native {
       new Link(() => {}),
       AbortSignal.any([over.signal, signal]),
       () => {},
-    )
+    ).finally(() => line.over())
     if (signal.aborted && part) await save().catch(() => {})
     signal.throwIfAborted()
     if (problem) throw problem

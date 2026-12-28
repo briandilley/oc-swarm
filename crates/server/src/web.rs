@@ -199,10 +199,15 @@ pub fn router(
         lasting,
         sandboxes,
         sharing: agents.sharing().clone(),
+        models: Models::new(
+            database.pool.clone(),
+            vault.clone(),
+            hosts.clone(),
+            agents.live().clone(),
+        )?,
         agents,
         access,
         ai,
-        models: Models::new(database.pool.clone(), vault.clone(), hosts.clone())?,
         sign_in_provider: SignInProvider::new(
             database.pool.clone(),
             vault,

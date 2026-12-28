@@ -121,7 +121,11 @@ async function takePlace(number: number) {
   assert.equal(response.status, 200)
   await running()
   models.asked = []
-  return () => left.abort()
+  return () => {
+    left.abort()
+    // Node ends a request as soon as nothing refers to its response any more.
+    return response
+  }
 }
 
 const placesAtOnce = (mostRequests: number) =>
@@ -243,6 +247,34 @@ test("a stopped session frees its place right away", async () => {
   leave()
   assert.equal((await second.idle()).at(-1), "All done")
   assert.deepEqual(models.asked.map(({ body }) => /answer (first|second)/.exec(body)![1]), ["second"])
+})
+
+test("OpenCode says that a session is in line, and how far", async () => {
+  await placesAtOnce(1)
+  const leave = await takePlace(0)
+  const before = await session(0)
+  try {
+    await before.send("only answer before")
+    await sleep(500)
+    const terminal = await laptop.opencode()
+    await terminal.command("/models")
+    await terminal.shows("Shared local models")
+    await terminal.type("Coder")
+    await terminal.enter()
+    await terminal.shows("Coder Shared local models")
+    await terminal.command("only answer")
+    await terminal.shows("Waiting for a free place (2nd)")
+    await terminal.capture("shared-model-in-line")
+    await before.stop()
+    await terminal.shows("Waiting for a free place (1st)")
+    leave()
+    await terminal.shows("All done")
+    await terminal.hides("Waiting for a free place")
+  } finally {
+    leave()
+    await before.stop()
+    await laptop.closeAll()
+  }
 })
 
 test("a request in line survives a lost connection, and gets to the model once", async () => {

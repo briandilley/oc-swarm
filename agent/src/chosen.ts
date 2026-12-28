@@ -12,13 +12,16 @@ const REFUSED = "This session can only use its own AI connection."
 /** All shared models are one connection, and other sessions may have chosen others of them. */
 const REFUSED_MODEL = "This session can only use its own shared model."
 
-/** What the owner of a session chose, also for subagents. Only their prompts change it. */
-const chosen = (context: Context, sessionID: string) =>
+/** The session that the server knows, also for subagents. */
+export const rootOf = (context: Context, sessionID: string) =>
   Effect.gen(function* () {
     let session = yield* context.session.get({ sessionID: Session.ID.make(sessionID) })
     while (session.parentID) session = yield* context.session.get({ sessionID: session.parentID })
-    return session.model
+    return session
   })
+
+/** What the owner of a session chose. Only their prompts change it. */
+const chosen = (context: Context, sessionID: string) => Effect.map(rootOf(context, sessionID), ({ model }) => model)
 
 /** Fails unless a request uses what its session may use. Comes right before it gets a key or a login. */
 export const checkConnection = (context: Context, sessionID: string | undefined, providerID: string, only?: string) =>

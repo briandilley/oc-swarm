@@ -12,6 +12,7 @@ use crate::{
     audit::{Action, Entry, listed, sentences},
     hosts::{Hosts, Saved, lock_host},
     identity::SignedIn,
+    live::Live,
     model_server::{At, Listing, ModelServers, OLD_WORKER, OnHost, Protocol},
     model_use::Room,
     name::{Name, name_taken},
@@ -29,6 +30,8 @@ pub struct Models {
     pub servers: Arc<ModelServers>,
     pub turns: Turns,
     pub room: Room,
+    /// Shows sessions on hosts where they are in line.
+    pub live: Arc<Live>,
 }
 
 /// As whoever manages it sees it.
@@ -193,7 +196,12 @@ const KEY_AGAIN: &str = "Enter the key again, or say that it needs none, because
 const MANAGES: &str = "($1 OR s.owner_id = $2)";
 
 impl Models {
-    pub fn new(pool: PgPool, vault: Arc<Vault>, hosts: Hosts) -> anyhow::Result<Self> {
+    pub fn new(
+        pool: PgPool,
+        vault: Arc<Vault>,
+        hosts: Hosts,
+        live: Arc<Live>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
             servers: Arc::new(ModelServers::new(pool.clone(), hosts.clone())?),
             pool,
@@ -201,6 +209,7 @@ impl Models {
             hosts,
             turns: Turns::default(),
             room: Room::default(),
+            live,
         })
     }
 

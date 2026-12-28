@@ -17,6 +17,8 @@ type Asking = {
   /** Whether the same may work later. */
   passes: (error: unknown) => boolean
   left: AbortSignal
+  /** Hears one's place in line, or 0 once it's one's turn. */
+  at?: (place: number) => void
   /** Called once the last part of the answer was read, or nobody wants more of it. */
   over: () => void
 }
@@ -25,7 +27,7 @@ type Asking = {
  * Waits for one's turn, and returns an ordinary answer. If the connection breaks while others are
  * still first, no model has seen the request yet, so it is sent again.
  */
-export async function answerOf({ ask, passes, left, over }: Asking) {
+export async function answerOf({ ask, passes, left, at, over }: Asking) {
   let inLine = false
   let heard = 0
   for (;;) {
@@ -45,6 +47,7 @@ export async function answerOf({ ask, passes, left, over }: Asking) {
         if ("status" in line)
           return new Response(rest(some, reader, over), { status: line.status, headers: { "content-type": line.type } })
         inLine = line.waiting > 0
+        at?.(line.waiting)
         heard = Date.now()
       }
     } catch (error) {

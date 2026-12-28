@@ -91,7 +91,7 @@ struct Running {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
-    /// 1 comes next.
+    /// 1 comes next. Titles don't count, because they are short and go along with a prompt.
     Waiting(usize),
     Turn,
     /// It was a title, and its session's prompt left.
@@ -262,8 +262,10 @@ impl Line {
             });
             next.says.send_replace(Spot::Turn);
         }
-        for (place, index) in self.order().into_iter().enumerate() {
-            let spot = Spot::Waiting(place + 1);
+        let mut place = 1;
+        for index in self.order() {
+            let spot = Spot::Waiting(place);
+            place += usize::from(!self.waiting[index].asker.title);
             self.waiting[index].says.send_if_modified(|old| {
                 let changed = *old != spot;
                 *old = spot;
@@ -455,7 +457,7 @@ mod tests {
         let prompt = test.ask_for(ALEX, "one", false);
         assert_eq!(prompt.spot(), Turn);
         let riley = test.ask(RILEY);
-        assert_eq!(spots([&title, &riley]), [In(1), In(2)]);
+        assert_eq!(spots([&title, &riley]), [In(1), In(1)]);
         // The next step comes before Riley's second one, as if there was no title.
         drop(prompt);
         let step = test.ask_for(ALEX, "one", false);
@@ -471,6 +473,15 @@ mod tests {
         // Without its prompt, it goes too.
         drop(step);
         assert_eq!(another.spot(), Gone);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_prompts_count_in_line() {
+        let test = Test::new(1);
+        let first = test.ask_for(ALEX, "one", false);
+        let _titles = ["one", "two", "three"].map(|session| test.ask_for(ALEX, session, true));
+        let [second, third] = ["two", "three"].map(|session| test.ask_for(ALEX, session, false));
+        assert_eq!(spots([&first, &second, &third]), [Turn, In(1), In(2)]);
     }
 
     #[tokio::test(start_paused = true)]

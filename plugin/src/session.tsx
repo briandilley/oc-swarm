@@ -3,7 +3,7 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
-import { ANSWERS, type Conversation, EMPTY, follow, isTold, missed, newest, type Question, wanted, wordsOf } from "./conversation.ts"
+import { ANSWERS, type Conversation, EMPTY, follow, inLineAt, isTold, missed, newest, type Question, wanted, wordsOf } from "./conversation.ts"
 import { ItemView, Prompt, useReplyStyle } from "./items.tsx"
 import { Composer, Keys, Lost, Notice, reasonOf, useCurrent, useTone } from "./parts.tsx"
 import { QuestionView } from "./question.tsx"
@@ -383,7 +383,9 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
               <Show when={(busy() || (waiting().length > 0 && !stopped())) && questions().length === 0 && !current.value?.offline}>
                 <text fg={context.theme.text.muted}>
                   {busy()
-                    ? (background() ?? "Working…")
+                    ? talk.place
+                      ? inLineAt(talk.place)
+                      : (background() ?? "Working…")
                     : current.value?.state === "cloning"
                       ? "Cloning the repository…"
                       : "Getting the agent and its sandbox ready…"}

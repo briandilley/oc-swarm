@@ -9,6 +9,7 @@ import { type Account, load } from "./account.ts"
 import { careful } from "./careful.ts"
 import { answerOf } from "./frame.ts"
 import { machineAt } from "./native-session.ts"
+import { InLine } from "./line.ts"
 import { ollama } from "./ollama.ts"
 import { SIGN_IN } from "./remote.ts"
 import { askModel, Problem, sharedModels } from "./server.ts"
@@ -142,6 +143,21 @@ class Shared {
       }
   }
 
+  /** People look at the session itself while a subagent waits. */
+  private async withParents(session: string) {
+    const all = [session]
+    try {
+      for (;;) {
+        const { parentID } = await this.context.session.get({ sessionID: all.at(-1)! as never })
+        if (!parentID) break
+        all.push(parentID)
+      }
+    } catch {
+      // The model answers anyway.
+    }
+    return all
+  }
+
   private async answer({ sessionID, kind, request }: { sessionID: string; kind: string; request: Request }) {
     const { pathname: path } = new URL(request.url)
     const one = { at: Date.now(), left: new AbortController() }
@@ -149,7 +165,9 @@ class Shared {
     // OpenCode goes on with the title of a session that was stopped.
     const all = kind === "title" ? undefined : (this.running.get(sessionID) ?? new Set<Running>())
     if (all) this.running.set(sessionID, all.add(one))
+    const line = kind === "title" ? undefined : new InLine(await this.withParents(sessionID))
     const over = () => {
+      line?.over()
       all?.delete(one)
       if (all?.size === 0 && this.running.get(sessionID) === all) this.running.delete(sessionID)
     }
@@ -163,7 +181,7 @@ class Shared {
         return askModel(account, path, body, headers, signal)
       }
       const passes = (error: unknown) => !(error instanceof Problem) || error.passes
-      const answer = await answerOf({ ask, passes, left: signal, over })
+      const answer = await answerOf({ ask, passes, left: signal, at: (place) => line?.at(place), over })
       // Someone may have taken the model away.
       if ([403, 404].includes(answer.status)) this.next = 0
       return answer

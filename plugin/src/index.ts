@@ -5,6 +5,7 @@
 import { Plugin } from "@opencode/plugin"
 
 import { load } from "./account.ts"
+import { placeIn } from "./line.ts"
 import { register as registerNative } from "./native.ts"
 import { State } from "./native-session.ts"
 import { register as registerShared } from "./shared-models.ts"
@@ -43,6 +44,7 @@ export default Plugin.define({
           const plan = await tools.updates.of((input as { chat: string }).chat)
           return (plan ? { plan } : {}) as never
         },
+        place: async (input) => ({ place: placeIn((input as { session: string }).session) }),
       })
     await answer().catch((error) => console.error("swarm: rpc", error))
     const timer = setInterval(async () => {
