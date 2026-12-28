@@ -130,7 +130,9 @@ first.
 
 4. Sign in as an administrator. What was removed after the backup is back, such as people,
    administrators, hosts, access and AI keys, and so are passwords that changed. Look through "People"
-   first, and remove whoever shouldn't be there or be an administrator any more.
+   first, and remove whoever shouldn't be there or be an administrator any more. Then look under
+   "Hosts" how the sandboxes of each machine connect, because one may have the
+   [normal network](#choose-how-sandboxes-connect) again although you took it away.
 5. Press "Open the server".
 
 The server is closed until then. Only administrators can sign in, nothing runs, and hosts delete

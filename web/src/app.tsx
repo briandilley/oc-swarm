@@ -143,6 +143,10 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
           shouldn't be there or be an administrator any more.
         </Text>
         <Text size="sm">
+          A machine may have the normal network again although it was taken away since. Look under{" "}
+          <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor> how the sandboxes of each machine connect.
+        </Text>
+        <Text size="sm">
           Hosts that joined after the backup are refused until they join again as new hosts. Add them under{" "}
           <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor>.
         </Text>
