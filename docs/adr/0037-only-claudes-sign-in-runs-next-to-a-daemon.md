@@ -25,8 +25,9 @@ would answer its questions for them, and an update of Claude Code could break th
 - It ends when Claude Code is done, when its owner cancels, signs out of the browser that used it
   last, gets a new password or loses access, after 15 minutes without them, and when the daemon or
   the worker ends.
-- Before a login is deleted, the terminal has ended with everything in it, by force if needed.
-  Otherwise, an approval that arrives late could write a new login after that.
+- Whenever it has to end, that happens at once and by force, with everything in it. Shells are asked
+  first, but an approval that arrives late must not count. Before a login is deleted, the terminal
+  has ended.
 - The link and the one-time code pass through the server, which doesn't log or store them. The
   finished login never does. Whoever runs the server could still read along or show another link,
   and the page says so. Before it opens a link, it shows the whole address, and warns if that isn't

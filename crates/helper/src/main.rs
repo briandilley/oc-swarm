@@ -118,7 +118,12 @@ async fn main() -> ExitCode {
         #[cfg(target_os = "linux")]
         Some(logins::GIT) => logins::git(arguments.next()).await,
         #[cfg(target_os = "linux")]
-        Some(terminals::SUPERVISE) => terminals::supervise(arguments.collect()).await,
+        Some(terminals::SUPERVISE) => {
+            let is_shell = arguments
+                .next()
+                .is_some_and(|kind| kind == terminals::SHELL);
+            terminals::supervise(is_shell, arguments.collect()).await
+        }
         #[cfg(target_os = "linux")]
         Some(terminals::ENTER) => terminals::enter(&arguments.collect::<Vec<_>>()),
         #[cfg(target_os = "linux")]

@@ -262,9 +262,10 @@ async fn end_all(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
         which: Some(Which::All(true)),
         unless_busy: false,
     };
+    // Signing in goes first, because the others may take a few seconds to end.
     for request in [
-        helper_request::Body::End(end),
         helper_request::Body::EndTerminals(terminals),
+        helper_request::Body::End(end),
     ] {
         let mut stream = ask(links, id, request).await?;
         if let Some(Body::Problem(problem)) = reply(&mut stream).await? {

@@ -403,10 +403,16 @@ pub async fn supervise(arguments: Vec<OsString>) -> io::Result<()> {
     Ok(())
 }
 
-/// Ends everything that descends from this process, and returns once nothing is left.
+/// Ends everything that descends from this process, and returns once nothing is left. Uses force
+/// after a while, or at once if there is nothing to ask with.
 pub async fn end_descendants(ask: &[Signal], mut ended: impl FnMut(Pid, WaitStatus)) {
     ask.iter().for_each(|signal| signal_all(*signal));
-    let deadline = Instant::now() + GRACE;
+    let patience = if ask.is_empty() {
+        Duration::ZERO
+    } else {
+        GRACE
+    };
+    let deadline = Instant::now() + patience;
     // Fails once there are no more children, so nothing can be left.
     while let Ok(next) = wait(WaitOptions::NOHANG) {
         if let Some((process, status)) = next {

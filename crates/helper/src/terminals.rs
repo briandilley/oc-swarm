@@ -57,6 +57,8 @@ use crate::{
 
 pub const SUPERVISE: &str = "terminal";
 pub const ENTER: &str = "enter-terminal";
+/// What comes after `SUPERVISE` if people get a shell there.
+pub const SHELL: &str = "shell";
 
 const MOST_TERMINALS: usize = 8;
 const MOST_KEPT: usize = 512 * 1024;
@@ -262,8 +264,13 @@ impl Terminal {
         if let ([shell], true) = (command, start.command.is_empty()) {
             supervisor.env("SHELL", shell);
         }
+        let kind = if start.command.is_empty() {
+            SHELL
+        } else {
+            "program"
+        };
         let supervisor = supervisor
-            .arg(SUPERVISE)
+            .args([SUPERVISE, kind])
             .args(command)
             .current_dir(&folder)
             .envs(crate::environment())
@@ -655,7 +662,7 @@ enum Said {
 
 /// Runs a shell in a terminal. Ends everything that was started there once the shell
 /// ends, or once standard input closes, which is a socket to the helper.
-pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
+pub async fn supervise(is_shell: bool, command: Vec<OsString>) -> io::Result<()> {
     // Processes whose own parents have ended become children of this one.
     set_child_subreaper(Some(getpid()))?;
     let mut child_ended = signal(SignalKind::child())?;
@@ -699,9 +706,14 @@ pub async fn supervise(command: Vec<OsString>) -> io::Result<()> {
         }
     }
     // Closing a terminal means HUP, which shells end with. Those that are paused only
-    // notice once they go on.
-    let ask = [Signal::HUP, Signal::TERM, Signal::CONT];
-    end_descendants(&ask, |process, status| {
+    // notice once they go on. Signing in must not succeed any more once it has to end, so that
+    // isn't asked.
+    let ask: &[Signal] = if is_shell {
+        &[Signal::HUP, Signal::TERM, Signal::CONT]
+    } else {
+        &[]
+    };
+    end_descendants(ask, |process, status| {
         if process == shell {
             say(Said::Ended, code(status));
         }
