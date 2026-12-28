@@ -139,6 +139,17 @@ const READY: &str = "SELECT s.id, n.ai_connection_id, EXISTS (SELECT 1 FROM sess
              AND EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id)
              AND NOT EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND sent)";
 
+/// Whether a session has a prompt that waits for its agent, to go on with another model.
+pub async fn is_waiting(pool: &PgPool, session: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM next_models n JOIN session_prompts USING (session_id)
+             WHERE session_id = $1)",
+    )
+    .bind(session)
+    .fetch_one(pool)
+    .await
+}
+
 /// Changes the model of every session in an agent daemon that is about to get its next prompt.
 /// `is_quiet` says whether one that has begun is known to do nothing, and won't start by itself
 /// in a moment. Returns what to show on open pages of each.

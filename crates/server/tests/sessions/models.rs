@@ -324,3 +324,104 @@ async fn a_new_model_and_a_disconnect_wait_for_each_other_in_order() {
     let changed = until(&place, &session, before, |all| !of(all, "ready").is_empty()).await;
     assert_eq!(of(&changed, "model").len(), 1);
 }
+
+/// Its result has the agent start again. That turn still belongs to the model from before.
+#[tokio::test]
+async fn a_new_model_waits_for_what_a_subagent_starts() {
+    let place = Place::new().await;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let work = "subagent: shell: true; say: Helped\nsay: Went on";
+    let session = place.start(work).await;
+    let first = turn(&place, &session, 0).await;
+    let question = asks(&place, &session, 0).await;
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    place.prompt(&session, "say: With the new one").await;
+    allow(&place, &session, &question).await;
+    let all = turns(&place, &session, last_number(&first), 2).await;
+    let kinds: Vec<_> = all
+        .iter()
+        .map(|entry| entry["type"].as_str().unwrap())
+        .collect();
+    let at = |kind: &str| kinds.iter().position(|one| *one == kind).unwrap();
+    assert!(
+        at("ended") < at("model") && at("model") < at("prompt"),
+        "{kinds:?}"
+    );
+    assert_eq!(of(&all, "text").last().unwrap()["text"], "With the new one");
+    // Only the last question went to the second one: not the subagent's, nor its result.
+    let asked = place.asked.by_agents();
+    let (last, others) = asked.split_last().unwrap();
+    assert_eq!(*last, pair(NEW_KEY, "other-model"));
+    assert!(
+        others.iter().all(|one| *one == pair(KEY, "test-model")),
+        "{asked:?}"
+    );
+    assert!(others.len() >= 5, "{asked:?}");
+}
+
+async fn note_times(place: &Place) {
+    let note = "
+        CREATE TABLE times (type text, at timestamptz);
+        CREATE FUNCTION note_time() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            INSERT INTO times VALUES (NEW.entry->>'type', clock_timestamp());
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER note_time AFTER INSERT ON session_entries
+            FOR EACH ROW EXECUTE FUNCTION note_time()";
+    place.home.database.run(note).await;
+}
+
+/// How long after the end of the turn before it the last new model came, in milliseconds.
+async fn waited_for_model(place: &Place) -> i64 {
+    let time = "SELECT (extract(epoch FROM max(at) FILTER (WHERE type = 'model')
+                 - max(at) FILTER (WHERE type = 'ended' AND at < (
+                     SELECT max(at) FROM times WHERE type = 'model'))) * 1000)::int::text
+             FROM times";
+    place.home.database.text(time).await.parse().unwrap()
+}
+
+/// Whatever keeps a prompt for another model waiting also says when that is over. Without that, it
+/// would wait up to two seconds more each time.
+#[tokio::test]
+async fn a_prompt_for_a_new_model_goes_on_at_once() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: Hello").await;
+    let mut before = last_number(&turn(&place, &session, 0).await);
+    note_times(&place).await;
+    let mut waited = Vec::new();
+    for round in 0..5 {
+        place.prompt(&session, "shell: true\nsay: Done").await;
+        let question = asks(&place, &session, before).await;
+        let model = format!("model-{round}");
+        done(choose(&laptop, &session, &place.connection, &model, round).await).await;
+        place.prompt(&session, "say: Next").await;
+        allow(&place, &session, &question).await;
+        before = last_number(&turns(&place, &session, before, 2).await);
+        waited.push(waited_for_model(&place).await);
+    }
+    waited.sort();
+    assert!(waited[2] < 1000, "{waited:?}");
+}
+
+/// While the server is away, the agent finishes. The server has to hear that first.
+#[tokio::test]
+async fn a_new_model_comes_after_what_the_server_missed() {
+    let mut place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    place.asked.hold(true);
+    let session = place.start("say: Half |way").await;
+    being_written(&place, &session, "Half ").await;
+    done(choose(&laptop, &session, &place.connection, "other-model", 0).await).await;
+    place.prompt(&session, "say: Next").await;
+    place.home.server.process.kill().await.unwrap();
+    place.asked.hold(false);
+    sleep(Duration::from_secs(3)).await;
+    place.home.start_server_again().await;
+    let all = turns(&place, &session, 0, 2).await;
+    assert_eq!(of(&all, "model").len(), 1);
+    assert_eq!(of(&all, "text")[1]["text"], "Next");
+    let place_of = |kind: &str| all.iter().position(|entry| entry["type"] == kind).unwrap();
+    assert!(place_of("ended") < place_of("model"));
+}

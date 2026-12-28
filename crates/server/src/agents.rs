@@ -80,6 +80,9 @@ const GIVE_UP_EVERY: Duration = Duration::from_secs(10);
 const GIVE_BACK_EVERY: Duration = Duration::from_secs(1);
 /// How long the server keeps what a shared tool returned for a daemon that is away.
 const LONGEST_LOSS: Duration = Duration::from_secs(60);
+/// How long an agent may take to start after something that has it do so. A subagent tells the
+/// server that it is done just before the agent hears that, and starts again.
+const STARTS_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
@@ -114,11 +117,36 @@ struct Followed {
     uncounted: Mutex<VecDeque<Uuid>>,
     /// There is one more of them.
     used: Notify,
+    /// The sessions whose agents may start any moment, and since when.
+    starting: Mutex<HashMap<Uuid, Instant>>,
 }
 
 impl Followed {
     fn is_synced(&self, session: Uuid) -> bool {
         lock(&self.synced).contains(&session)
+    }
+
+    /// An agent may start now, although nothing says so yet. Once that is over, prompts that wait
+    /// for another model get their turn.
+    fn may_start(&self, session: Uuid) {
+        let mut starting = lock(&self.starting);
+        starting.retain(|_, since| since.elapsed() < STARTS_WITHIN);
+        starting.insert(session, Instant::now());
+        let more = self.more.clone();
+        tokio::spawn(async move {
+            sleep(STARTS_WITHIN).await;
+            more.notify_one();
+        });
+    }
+
+    fn is_starting(&self, session: Uuid) -> bool {
+        let since = lock(&self.starting).get(&session).copied();
+        since.is_some_and(|since| since.elapsed() < STARTS_WITHIN)
+    }
+
+    /// Whether an agent does nothing, as far as anyone can know.
+    fn is_quiet(&self, session: Uuid) -> bool {
+        self.is_synced(session) && !self.is_starting(session)
     }
 
     /// Has the usage of a session counted, before that of others.
@@ -865,11 +893,14 @@ impl Inner {
         let done = ["ended", "helping", "asks"].contains(&kind);
         let added = match (number, entry["type"].as_str().unwrap_or_default()) {
             (Some(number), _) => {
-                let ended = entry["type"] == "ended";
+                let kind = entry["type"].as_str().unwrap_or_default().to_owned();
                 let added = history::store(&self.pool, session, number, entry).await?;
-                if ended {
-                    // Prompts for another model wait for that.
-                    followed.more.notify_one();
+                match &*kind {
+                    "prompt" => followed.may_start(session),
+                    // A prompt that came right at the end gets a turn of its own.
+                    "ended" if followed.is_starting(session) => followed.may_start(session),
+                    "ended" => self.wake_for_model(followed, session).await?,
+                    _ => {}
                 }
                 let waits_for = lock(&followed.stopped).get(&session).copied();
                 if waits_for.is_some_and(|last| number >= last) {
@@ -878,11 +909,15 @@ impl Inner {
                 added
             }
             (None, "helping") => {
-                sqlx::query("UPDATE sessions SET active_at = now(), helping = $2 WHERE id = $1 AND helping <> $2")
+                let helping = entry["helping"] == true;
+                let changed = sqlx::query("UPDATE sessions SET active_at = now(), helping = $2 WHERE id = $1 AND helping <> $2")
                     .bind(session)
-                    .bind(entry["helping"] == true)
+                    .bind(helping)
                     .execute(&self.pool)
                     .await?;
+                if changed.rows_affected() > 0 && !helping {
+                    followed.may_start(session);
+                }
                 Vec::new()
             }
             (None, "asks" | "settled" | "asking") => {
@@ -894,6 +929,7 @@ impl Inner {
                     .execute(&self.pool)
                     .await?;
                 lock(&followed.synced).insert(session);
+                self.wake_for_model(followed, session).await?;
                 Vec::new()
             }
             (None, "used") => {
@@ -921,6 +957,14 @@ impl Inner {
         self.live.tell(session, added);
         if done {
             self.done.send_replace(());
+        }
+        Ok(())
+    }
+
+    /// Has prompts delivered that waited until this agent was done, to go on with another model.
+    async fn wake_for_model(&self, followed: &Followed, session: Uuid) -> sqlx::Result<()> {
+        if next_model::is_waiting(&self.pool, session).await? {
+            followed.more.notify_one();
         }
         Ok(())
     }
@@ -1076,16 +1120,21 @@ impl Inner {
             waits_for_files: bool,
         }
         keys.add(self.ai.keys(agent.owner_id).await?);
-        let is_synced = |session| followed.is_synced(session);
-        for (session, added) in next_model::change_ready(&self.pool, agent.id, is_synced).await? {
-            self.live.tell(session, added);
-        }
         // First, so that an agent can't use the key of a connection that ended.
         self.send_connections(agent, followed, sent).await?;
-        if self.deliver_stops(agent, followed, keys).await? {
+        let stopped_any = self.deliver_stops(agent, followed, keys).await?;
+        // One that just stopped can go on with another model at once.
+        let is_quiet = |session| followed.is_quiet(session);
+        let changed = next_model::change_ready(&self.pool, agent.id, is_quiet).await?;
+        if stopped_any || !changed.is_empty() {
             self.send_connections(agent, followed, sent).await?;
+        }
+        if stopped_any {
             // It may have run only for this.
             self.hosts.sync(agent.host_id);
+        }
+        for (session, added) in changed {
+            self.live.tell(session, added);
         }
         self.sign_out(agent, keys).await?;
         self.deliver_answers(agent).await?;
@@ -1188,6 +1237,8 @@ impl Inner {
                 StatusCode::NOT_FOUND if with_files => {
                     self.drop_prompt(&prompt.id, prompt.session_id, NO_FILES_YET, keys)
                         .await?;
+                    // The next one may wait for another model, and so for this one.
+                    followed.more.notify_one();
                 }
                 StatusCode::PRECONDITION_REQUIRED => {
                     let ready = Ready {
