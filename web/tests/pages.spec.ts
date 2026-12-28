@@ -1836,7 +1836,8 @@ test("Alex opens the server after a restore", async () => {
   await closed.getByRole("link", { name: "People" }).click()
   await heading(alex, "People")
   await alex.setViewportSize({ width: 375, height: 700 })
-  await expect(alex.getByRole("navigation").getByRole("link", { name: "Hosts" })).not.toBeInViewport()
+  // The menu takes a moment to slide away.
+  await expect(alex.getByRole("navigation")).not.toBeInViewport()
   await alex.screenshot({ path: "test-results/closed-phone.png", fullPage: true })
   expect(await alex.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
   await alex.setViewportSize({ width: 1280, height: 720 })
