@@ -1765,7 +1765,7 @@ async fn interrupted_work_never_goes_on_by_itself() {
             "worker" => place.home.kill_worker().await,
             _ => {
                 // Only what has reached the disk outlives this.
-                place.home.inside(&sandbox, "sync").await;
+                place.home.inside(&sandbox, "sync runs.txt .").await;
                 // So that it can't react, because all of this ends at once.
                 signal(&place.home.worker, "-STOP").await;
                 docker(&["kill", &place.daemon().await]).await;

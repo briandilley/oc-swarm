@@ -148,7 +148,7 @@ async fn what_the_server_does_not_name_is_kept_until_it_says_so() {
         wait_for(&keeper, &sandbox.id, Status::Running).await;
     }
     let stream = keeper.open(&kept.id, &kept.owner).await.unwrap();
-    let (_, _, code) = Helper::finish(stream, "echo kept > file; sync").await;
+    let (_, _, code) = Helper::finish(stream, "echo kept > file; sync file .").await;
     assert_eq!(code, 0);
 
     // As after restoring a backup. Another one that was removed makes no difference.

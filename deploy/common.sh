@@ -19,13 +19,21 @@ without_zone() {
   [ ! -f "$1" ] || grep -v '^SWARM_TIME_ZONE=' "$1" || [ $? = 1 ]
 }
 
+# Waits until these files are on the disk, because the power may go. One that is new or has another
+# name now also needs its folder. Without names, sync writes out everything of this computer, and all
+# containers here may stand still meanwhile. So that is only for disks that can't do it for a folder.
+write_out() {
+  sync "$@" 2>/dev/null || sync
+}
+
 # Changes only that line of .env, and all at once, because the power may go.
 set_zone() {
   [ ! -f .env ] || [ "$(sed -n 's/^SWARM_TIME_ZONE=//p' .env | tail -n 1)" != "$1" ] || return 0
   rm -f secrets/settings
   # So that it stays as private as it was.
   [ ! -f .env ] || cp -p .env secrets/settings || return 1
-  { without_zone .env && echo "SWARM_TIME_ZONE=$1"; } > secrets/settings && sync && mv secrets/settings .env
+  { without_zone .env && echo "SWARM_TIME_ZONE=$1"; } > secrets/settings &&
+    write_out secrets/settings && mv secrets/settings .env
 }
 
 # With other names, a second installation on this computer can't touch the first one.
@@ -172,9 +180,12 @@ settle_restore() {
   if [ "$keys" = new ] && [ -s "$notes/zone" ]; then
     set_zone "$(cat "$notes/zone")" || return 1
   fi
-  sync
+  # The database and Docker write out their own part. What is in .env is there already, but not its name.
+  write_out secrets/encryption-key secrets/certificate-key secrets . || return 1
   rm -rf secrets/restored
   mv "$notes" secrets/restored || return 1
+  # Before the other databases go, because those tell how to read the notes.
+  write_out secrets || return 1
   # What is left tells ./restore that it has loaded this backup already.
   rm -f secrets/restored/*-key || true
   [ "$keys" = new ] || rm -rf secrets/restored
@@ -183,7 +194,7 @@ settle_restore() {
 
 # Gives the version from before its database again.
 undo_upgrade() {
-  echo $$ > secrets/going-back && sync || return 1
+  echo $$ > secrets/going-back && write_out secrets/going-back secrets || return 1
   compose stop server >/dev/null 2>&1 || true
   docker tag "$before" "$image" || return 1
   there=$(has_database swarm_old) || return 1

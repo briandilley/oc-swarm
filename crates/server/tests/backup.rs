@@ -888,6 +888,60 @@ async fn a_restore_survives_a_power_cut_at_every_step() {
     }
 }
 
+/// Everything of this computer would be too much, because then other containers on it stand still.
+#[tokio::test]
+async fn only_what_has_to_outlive_a_power_cut_is_written_out() {
+    let (home, backup) = backed_up().await;
+    let sync = home.path("bin/sync");
+    let log = "#!/bin/sh
+[ $# != 0 ] || echo everything >> \"$STAND_IN/synced\"
+for one; do
+  [ -e \"$one\" ] || exit 1
+  echo \"$one\" >> \"$STAND_IN/synced\"
+done
+";
+    fs::write(&sync, log).unwrap();
+    fs::set_permissions(&sync, fs::Permissions::from_mode(0o755)).unwrap();
+    // In this order. What has another name later is only found if this comes first.
+    let writes = async |script: &str, arguments: &[&str], expected: &[&str]| {
+        home.write("stand-in/synced", "");
+        let ended = home.run(script, arguments).await;
+        assert!(ended.worked, "{}", ended.text);
+        let synced = home.read("stand-in/synced");
+        assert!(!synced.contains("everything"), "{script}: {synced}");
+        let mut left = synced.lines();
+        for one in expected {
+            let found = left.any(|line| line.ends_with(one));
+            assert!(found, "{script}: no {one} at its place in {synced}");
+        }
+    };
+
+    writes("backup", &["backups"], &["/backup", "/backups"]).await;
+    fs::remove_file(home.path("deploy/.env")).unwrap();
+    writes("start", &[], &["secrets/settings"]).await;
+    let restored = [
+        "/notes/new-encryption-key",
+        "/notes/old-encryption-key",
+        "/notes",
+        // The keys of the server that was here, for its own backup.
+        "/encryption-key",
+        ".env",
+        "secrets/encryption-key",
+        "secrets",
+        // Once the server has what was restored.
+        "secrets/encryption-key",
+        "secrets",
+        "secrets",
+    ];
+    // Its backup of the server that was here needs another second.
+    sleep(Duration::from_millis(1100)).await;
+    writes("restore", &["--replace", &backup], &restored).await;
+    let version = home.runs();
+    home.write("stand-in/images/oc-swarm-server:before-upgrade", &version);
+    home.write("deploy/secrets/going-back", "");
+    writes("start", &[], &["secrets/going-back", "secrets"]).await;
+}
+
 #[tokio::test]
 async fn a_changed_backup_is_only_accepted_without_the_key() {
     let (home, backup) = backed_up().await;

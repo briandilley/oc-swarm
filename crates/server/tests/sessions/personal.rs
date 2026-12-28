@@ -764,7 +764,8 @@ async fn interruptions_end_all_work_in_a_shared_sandbox_and_nothing_else() {
             "daemon" => drop(docker(&["kill", &daemon]).await),
             "host" => {
                 // Only what has reached the disk outlives this.
-                place.home.inside(&sandbox, "sync").await;
+                let sync = "sync /workspace/*/runs.txt /workspace/* /workspace";
+                place.home.inside(&sandbox, sync).await;
                 // So that it can't react, because all of this ends at once.
                 signal(&place.home.worker, "-STOP").await;
                 docker(&["kill", &daemon]).await;

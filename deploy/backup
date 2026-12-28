@@ -76,10 +76,13 @@ mkdir "$part/again"
     (cd "$part/again" && checksums -c checksums >/dev/null) &&
     in_database pg_restore -f /dev/null < "$part/again/database"
 } || fail "The backup is damaged, so it was deleted. Is the disk of $folder full or broken?"
-sync
+# Reading it again doesn't show whether it is on the disk already.
+sync "$part/backup" || fail "$full"
 name=oc-swarm-$installation-$made.backup
 [ ! -e "$folder/$name" ] || fail "There is already a backup from this second. Try again."
 mv "$part/backup" "$folder/$name"
+# Before older ones go.
+write_out "$folder"
 
 find "$folder" -maxdepth 1 -type f -name "oc-swarm-$installation-[0-9]*.backup" | sort -r |
   tail -n "+$((keep + 1))" | while IFS= read -r old; do rm -f "$old"; done

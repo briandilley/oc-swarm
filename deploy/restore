@@ -228,8 +228,14 @@ again, you the client secret of your sign-in provider, and every host has to joi
   # A backup that someone changed could have anything there.
   echo "$zone" | grep -E '^[A-Za-z0-9_+/-]+$' > "$work/notes/zone" || true
   echo $$ > "$work/notes/process"
+  # Before they count, because an empty note would replace a key.
+  write_out "$work/notes"/* "$work/notes"
   mv "$work/notes" secrets/restoring
-  sync
+  # And all else that is new here. The database writes out its own part.
+  set -- secrets/encryption-key secrets/certificate-key secrets/database-password secrets .
+  [ ! -f .env ] || set -- .env "$@"
+  [ -z "$kept" ] || set -- "$kept"/* "$kept" "$@"
+  write_out "$@"
   # Too late for Ctrl+C now. It can still end Docker's commands, and then clean_up undoes this.
   trap '' HUP INT TERM
   swap swarm_new swarm_old
