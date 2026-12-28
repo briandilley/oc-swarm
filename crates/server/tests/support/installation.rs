@@ -34,6 +34,15 @@ pub struct Ended {
     pub text: String,
 }
 
+/// Runs a program as in a terminal. A shell that starts these tests in the background has them
+/// ignore Ctrl+C. Everything that they start would too, and no script can change that for itself.
+fn hears_ctrl_c(program: &str) -> Command {
+    let mut command = Command::new("perl");
+    let run = "$SIG{INT} = 'DEFAULT'; exec { $ARGV[0] } @ARGV or die $!";
+    command.args(["-e", run, program]);
+    command
+}
+
 impl Installation {
     /// Only its source and an empty database.
     pub async fn new() -> Self {
@@ -165,7 +174,7 @@ impl Installation {
         arguments: &[&str],
         settings: &[(&str, &str)],
     ) -> Ended {
-        let mut command = Command::new(format!("./deploy/{script}"));
+        let mut command = hears_ctrl_c(&format!("./deploy/{script}"));
         command.args(arguments);
         self.finish(command, settings).await
     }
@@ -173,7 +182,7 @@ impl Installation {
     /// Runs one with a terminal, where someone types what `type_in` got.
     pub async fn run_in_terminal(&self, script: &str, arguments: &[&str]) -> Ended {
         let script = format!("./deploy/{script}");
-        let mut command = Command::new("script");
+        let mut command = hears_ctrl_c("script");
         if cfg!(target_os = "macos") {
             command.args(["-q", "/dev/null", &script]).args(arguments);
         } else {
@@ -261,6 +270,12 @@ impl Installation {
     /// Presses Ctrl+C at that time instead. Then the command goes on, or does what is in `then`.
     pub fn interrupt(&self, from: &str, call: usize, then: &str) {
         self.at_call(from, call, &format!("trap '' INT; kill -INT 0\n{then}"));
+    }
+
+    /// Whether the last script got as far as that call. Ask before the next one runs.
+    pub fn got_to(&self, call: usize) -> bool {
+        let calls = fs::read_to_string(self.path("stand-in/calls"));
+        calls.is_ok_and(|calls| calls.trim().parse::<usize>().unwrap() >= call)
     }
 
     fn at_call(&self, from: &str, call: usize, script: &str) {

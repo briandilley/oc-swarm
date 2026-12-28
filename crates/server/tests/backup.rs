@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use support::{
     browser::{Browser, PASSWORD, add, choice, done},
     home::docker,
-    installation::{Container, Installation},
+    installation::{Container, Ended, Installation},
     passkey::Passkey,
     worker::add_host,
 };
@@ -798,6 +798,17 @@ fn says_restored(text: &str) -> bool {
     restored
 }
 
+/// Sets `last` once a restore was over before it got to this call, so nothing is left to
+/// interrupt. One that fails after that may have another reason, such as a port that is taken.
+fn is_interrupted(home: &Installation, ended: &Ended, call: usize, last: &mut bool) {
+    if !home.got_to(call) {
+        assert!(ended.worked && says_restored(&ended.text), "{}", ended.text);
+        *last = true;
+    }
+    // Or none of them heard Ctrl+C.
+    assert!(call > 1 || !says_restored(&ended.text), "{}", ended.text);
+}
+
 #[tokio::test]
 async fn ctrl_c_while_replacing_a_server_leaves_all_of_one_or_the_other() {
     let (home, first) = backed_up().await;
@@ -835,6 +846,7 @@ async fn ctrl_c_while_replacing_a_server_leaves_all_of_one_or_the_other() {
             let ended = home.run("restore", &["--replace", backup]).await;
             home.break_docker("");
             let after = format!("{calls} {then}: {}", ended.text);
+            is_interrupted(&home, &ended, calls, &mut last);
             let now = (home.sql("swarm", NAMES).await, keys(&home), image());
             if says_restored(&ended.text) {
                 assert_eq!(
@@ -842,8 +854,6 @@ async fn ctrl_c_while_replacing_a_server_leaves_all_of_one_or_the_other() {
                     ((*hosts).to_owned(), needed.clone(), new.clone()),
                     "{after}"
                 );
-                // This was while it started the server.
-                last |= !ended.worked;
                 assert!(home.run("start", &[]).await.worked, "{after}");
                 one = 1 - one;
             } else {
@@ -893,12 +903,12 @@ async fn ctrl_c_on_an_empty_computer_leaves_all_of_the_backup_or_nothing() {
             let ended = new.run("restore", &[backup]).await;
             new.break_docker("");
             let after = format!("{calls} {then}: {}", ended.text);
+            is_interrupted(&new, &ended, calls, &mut last);
             if says_restored(&ended.text) {
                 let now = new.read("deploy/.env").replace(BERLIN, "");
                 assert_eq!(now, settings, "{after}");
                 assert_eq!(keys(&new), needed, "{after}");
                 assert_eq!(new.sql("swarm", NAMES).await, "Later Tower", "{after}");
-                last |= !ended.worked;
                 assert!(new.run("start", &[]).await.worked, "{after}");
             } else {
                 assert!(!new.path("deploy/.env").exists(), "{after}");
