@@ -354,8 +354,9 @@ export class Sessions {
         if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID)
           yield* sessions.switchModel({ sessionID: session, model: chosen })
       }
-      if (this.takenBack.has(prompt.id)) return true
       yield* this.background.sayEnded(session)
+      // Last, because a stop can come while all of this happens.
+      if (this.takenBack.has(prompt.id)) return true
       this.interrupted.expectPrompt(id)
       yield* sessions.prompt({
         sessionID: session,

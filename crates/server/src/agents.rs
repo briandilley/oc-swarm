@@ -125,6 +125,8 @@ type Offered = ((usize, u64), Vec<Place>);
 struct Followed {
     /// There is more to deliver.
     more: Arc<Notify>,
+    /// Some of its agents may have to stop, also while something else is delivered.
+    stops: Notify,
     /// The sessions of which the database has everything that the daemon has.
     synced: Mutex<HashSet<Uuid>>,
     /// The AI connections whose keys it has. Nothing while that isn't certain.
@@ -526,6 +528,7 @@ impl Agents {
             let mut followed = lock(&self.0.followed);
             if let Some(followed) = followed.get(&agent.id) {
                 followed.more.notify_one();
+                followed.stops.notify_one();
                 continue;
             }
             let new = Arc::new(Followed::default());
@@ -1174,17 +1177,7 @@ impl Inner {
         followed: &Followed,
         keys: &Keys,
     ) -> anyhow::Result<bool> {
-        let stopping: Vec<Stopping> = sqlx::query_as(
-            "SELECT id, sandbox_id,
-                 ARRAY(SELECT id FROM session_prompts p WHERE p.session_id = s.id AND sent)
-                     AS prompts,
-                 coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
-                     AS last
-             FROM sessions s WHERE agent_id = $1 AND stopping AND NOT lost",
-        )
-        .bind(agent.id)
-        .fetch_all(&self.pool)
-        .await?;
+        let stopping = self.stopping(agent).await?;
         // What happened before comes first.
         let ready = stopping.iter().filter(|one| followed.is_synced(one.id));
         let stops = join_all(ready.map(|one| self.stop(agent, followed, one, keys))).await;
@@ -1209,6 +1202,69 @@ impl Inner {
         Ok(stopped_any)
     }
 
+    async fn stopping(&self, agent: &Agent) -> sqlx::Result<Vec<Stopping>> {
+        sqlx::query_as(
+            "SELECT id, sandbox_id,
+                 ARRAY(SELECT id FROM session_prompts p WHERE p.session_id = s.id AND sent)
+                     AS prompts,
+                 coalesce((SELECT max(source) FROM session_entries WHERE session_id = s.id), 0)
+                     AS last
+             FROM sessions s WHERE agent_id = $1 AND stopping AND NOT lost",
+        )
+        .bind(agent.id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Passes stops on while prompts and the rest are delivered, so that no agent works on while one of
+    /// those takes long. Ends after `is_over` does.
+    ///
+    /// The stop itself isn't over with this. A prompt may still be on its way to an agent, and an older
+    /// daemon could take it after the stop. So [`Self::deliver_stops`] asks again once nothing is on its
+    /// way any more, and until then the session gets nothing new. That is also why this waits for each
+    /// answer, or the daemon could still be busy with this when the next prompt arrives.
+    async fn stop_meanwhile(
+        &self,
+        agent: &Agent,
+        followed: &Followed,
+        mut is_over: oneshot::Receiver<()>,
+    ) {
+        let mut changes = self.hosts.access_changes();
+        let mut told = HashSet::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut is_over => return,
+                () = followed.stops.notified() => {}
+                Ok(()) = changes.changed() => {}
+            }
+            // Whatever fails is up to the next time.
+            let stopping = self.stopping(agent).await.unwrap_or_default();
+            let is_new = |one: &&Stopping| {
+                followed.is_synced(one.id)
+                    && !told.contains(&one.id)
+                    && !lock(&followed.stopped).contains_key(&one.id)
+            };
+            let new: Vec<&Stopping> = stopping.iter().filter(is_new).collect();
+            let answers = join_all(new.iter().map(|one| self.ask_to_stop(agent, one))).await;
+            for (one, answer) in new.iter().zip(answers) {
+                if answer.is_ok_and(|answer| answer.status().is_success()) {
+                    told.insert(one.id);
+                }
+            }
+        }
+    }
+
+    async fn ask_to_stop(
+        &self,
+        agent: &Agent,
+        one: &Stopping,
+    ) -> anyhow::Result<Response<Incoming>> {
+        let body = json!({ "sandbox": one.sandbox_id, "prompts": one.prompts, "after": one.last });
+        self.ask(agent, &format!("sessions/{}/stop", one.id), &body)
+            .await
+    }
+
     /// Returns whether that is over. The rest of what the agent did may still be on its way.
     async fn stop(
         &self,
@@ -1227,11 +1283,7 @@ impl Inner {
         let last = match known {
             Some(last) => last,
             None => {
-                let body = json!({
-                    "sandbox": one.sandbox_id, "prompts": one.prompts, "after": one.last
-                });
-                let path = format!("sessions/{}/stop", one.id);
-                let answer = self.ask(agent, &path, &body).await?;
+                let answer = self.ask_to_stop(agent, one).await?;
                 if !answer.status().is_success() {
                     bail!("it answered a stop with {}", answer.status());
                 }
@@ -1299,6 +1351,32 @@ impl Inner {
         keys: &mut Keys,
         sent: &mut Option<Given>,
     ) -> anyhow::Result<()> {
+        keys.add(self.ai.keys(agent.owner_id).await?);
+        let without_key = self.ai.without_key(agent.owner_id).await?;
+        // First, so that an agent can't use the key of a connection that ended.
+        self.send_connections(agent, followed, sent).await?;
+        // The daemon has none for these any more either. If it was an ordinary word, it can stay now.
+        keys.forget(&without_key);
+        let stopped_any = self.deliver_stops(agent, followed, keys).await?;
+        let (delivers, is_over) = oneshot::channel::<()>();
+        let rest = async {
+            let done = self.deliver_rest(agent, followed, keys, sent, stopped_any);
+            let done = done.await;
+            drop(delivers);
+            done
+        };
+        tokio::join!(rest, self.stop_meanwhile(agent, followed, is_over)).0
+    }
+
+    /// Everything that comes after the stops.
+    async fn deliver_rest(
+        &self,
+        agent: &Agent,
+        followed: &Followed,
+        keys: &mut Keys,
+        sent: &mut Option<Given>,
+        stopped_any: bool,
+    ) -> anyhow::Result<()> {
         #[derive(sqlx::FromRow)]
         struct Waiting {
             id: String,
@@ -1322,13 +1400,6 @@ impl Inner {
             /// Whether some of its files aren't in the sandbox yet.
             waits_for_files: bool,
         }
-        keys.add(self.ai.keys(agent.owner_id).await?);
-        let without_key = self.ai.without_key(agent.owner_id).await?;
-        // First, so that an agent can't use the key of a connection that ended.
-        self.send_connections(agent, followed, sent).await?;
-        // The daemon has none for these any more either. If it was an ordinary word, it can stay now.
-        keys.forget(&without_key);
-        let stopped_any = self.deliver_stops(agent, followed, keys).await?;
         // One that just stopped can go on with another model at once.
         let is_quiet = |session| followed.is_quiet(session);
         let changed = next_model::change_ready(&self.pool, agent.id, is_quiet).await?;

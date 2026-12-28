@@ -3328,15 +3328,15 @@ async fn a_stop_that_names_a_prompt_always_stops_it() {
     let place = Place::new().await;
     let riley = &place.home.riley;
     let session = place.start("say: Begun").await;
-    turn(&place, &session, 0).await;
+    let begun = last_number(&turn(&place, &session, 0).await);
     let (prompts, stop) = (format!("{session}/prompts"), format!("{session}/stop"));
-    // Or an agent that goes on could be done before this looks.
+    // No agent gets further than the `|`, so one that goes on can't be done before this looks.
     place.asked.hold(true);
     let mut refused = 0;
     let mut head_start = Duration::ZERO;
     for round in 0..60 {
         let id = Uuid::new_v4();
-        let prompt = riley.post(&prompts, json!({ "text": "say: Again", "id": id }));
+        let prompt = riley.post(&prompts, json!({ "text": "say: Not |this", "id": id }));
         let stop = async {
             sleep(head_start).await;
             riley.post(&stop, json!({ "lastPrompt": id })).await
@@ -3355,9 +3355,211 @@ async fn a_stop_that_names_a_prompt_always_stops_it() {
         }
         let shown = riley.json(&session).await;
         assert_eq!(shown["state"], "idle", "{round}: {sent} {shown}");
-        assert_eq!(shown["waiting"], json!([]), "{round}: {sent}");
+        // One that was on its way stays there until the daemon says what became of it.
+        is_over(&place, &session).await;
     }
     assert!((1..60).contains(&refused), "{refused} were refused");
+
+    // If the agent began with one after all, that was stopped, and it asks for nothing more.
+    let asked = place.asked.all().len();
+    place.asked.hold(false);
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(place.asked.all().len(), asked);
+    let entries = until(&place, &session, begun, |all| !of(all, "ready").is_empty()).await;
+    assert!(!of(&entries, "prompt").is_empty(), "{entries:?}");
+    all_stopped(&entries);
+}
+
+/// Nothing was said, and each turn that began was stopped.
+fn all_stopped(entries: &[Value]) {
+    assert!(of(entries, "text").is_empty(), "{entries:?}");
+    let ended = of(entries, "ended");
+    assert_eq!(of(entries, "started").len(), ended.len(), "{entries:?}");
+    assert!(ended.iter().all(|one| one["stopped"] == true), "{ended:?}");
+}
+
+/// Waits until an agent has stopped and none of its prompts is on its way any more.
+async fn is_over(place: &Place, session: &str) {
+    let is_over = |shown: &Value| shown["stopping"] == false && shown["waiting"] == json!([]);
+    place.home.riley.wait_for(session, is_over).await;
+}
+
+/// A daemon that takes no prompt of a session as long as `/tmp/late-` with its ID is there, as if it were
+/// slow. It adds `/tmp/stopped-` with the ID once it has stopped the session.
+const LATE_PROMPTS: &str = r#"
+import { existsSync as isThere, writeFileSync as note } from "node:fs"
+import { Server as LateServer } from "node:http"
+{
+    const emit = LateServer.prototype.emit
+    LateServer.prototype.emit = function (name, request, ...rest) {
+        const [, , id, more] = name === "request" ? request.url.split("/") : []
+        if (more === "stop") rest[0].once("finish", () => note(`/tmp/stopped-${id}`, ""))
+        const look = () => more?.startsWith("prompts") && isThere(`/tmp/late-${id}`)
+            ? setTimeout(look, 20)
+            : emit.call(this, name, request, ...rest)
+        look()
+        return true
+    }
+}
+"#;
+
+/// The next prompts of a session are on their way to its daemon until this goes on.
+struct Late<'a> {
+    place: &'a Place,
+    daemon: String,
+    session: &'a str,
+}
+
+impl<'a> Late<'a> {
+    async fn new(place: &'a Place, session: &'a str) -> Self {
+        let daemon = place.daemon().await;
+        let late = Self {
+            place,
+            daemon,
+            session,
+        };
+        late.run("touch").await;
+        late
+    }
+
+    async fn run(&self, what: &str) {
+        let file = format!("/tmp/late-{}", id(self.session));
+        docker(&["exec", &self.daemon, what, &file]).await;
+    }
+
+    async fn prompt(&self, text: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        let path = format!("{}/prompts", self.session);
+        let prompt = json!({ "text": text, "id": id });
+        done(self.place.home.riley.post(&path, prompt).await).await;
+        let sent = async {
+            while !self.is_on_its_way().await {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), sent).await.unwrap();
+        id
+    }
+
+    async fn is_on_its_way(&self) -> bool {
+        let sent = format!(
+            "SELECT count(*)::text FROM session_prompts WHERE sent AND session_id = '{}'",
+            id(self.session)
+        );
+        self.place.home.database.text(&sent).await == "1"
+    }
+}
+
+/// Neither behind one of another session nor behind one of its own. The server waits for the answer to
+/// those for up to 20 seconds.
+#[tokio::test]
+async fn no_stop_waits_behind_a_prompt() {
+    let daemon = usage::changed_daemon(LATE_PROMPTS);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let riley = &place.home.riley;
+    let other = place.start("say: Begun").await;
+    let begun = last_number(&turn(&place, &other, 0).await);
+    for is_own in [false, true] {
+        let session = place.start("shell: sleep 4246\nsay: Never said").await;
+        let question = asks(&place, &session, 0).await;
+        allow(&place, &session, &question).await;
+        let sandbox = place.sandbox(&session).await;
+        wait_for_sleeping(&place, &sandbox, "1").await;
+        let late = Late::new(&place, if is_own { &session } else { &other }).await;
+        let id = late.prompt("say: Late").await;
+
+        let last = is_own.then_some(id);
+        let stop = json!({ "lastPrompt": last });
+        done(riley.post(&format!("{session}/stop"), stop).await).await;
+        let stopped = wait_for_sleeping(&place, &sandbox, "0");
+        let stopped = timeout(Duration::from_secs(10), stopped).await;
+        assert!(stopped.is_ok(), "its own: {is_own}");
+        assert!(late.is_on_its_way().await, "its own: {is_own}");
+
+        late.run("rm").await;
+        is_over(&place, &session).await;
+        let entries = turn(&place, &session, 0).await;
+        assert!(of(&entries, "text").is_empty(), "{entries:?}");
+        if is_own {
+            let entries = until(&place, &session, 0, |all| !of(all, "dropped").is_empty()).await;
+            assert_eq!(of(&entries, "started").len(), 1, "{entries:?}");
+        } else {
+            let entries = turn(&place, &other, begun).await;
+            assert_eq!(of(&entries, "text")[0]["text"], "Late");
+        }
+    }
+}
+
+/// The server has sent the prompt when the stop comes, but the daemon hasn't taken it yet.
+#[tokio::test]
+async fn a_prompt_on_its_way_is_taken_back() {
+    let daemon = usage::changed_daemon(LATE_PROMPTS);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let session = place.start("say: Begun").await;
+    let begun = last_number(&turn(&place, &session, 0).await);
+    stop_on_its_way(&place, &session).await;
+    let entries = until(&place, &session, begun, |all| {
+        !of(all, "dropped").is_empty()
+    })
+    .await;
+    assert!(of(&entries, "started").is_empty(), "{entries:?}");
+    let has_asked = || {
+        let all = place.asked.all();
+        all.iter().any(|(_, one)| one.to_string().contains("Not "))
+    };
+    assert!(!has_asked());
+
+    // The agent never hears of it.
+    place.prompt(&session, "say: Straight on").await;
+    let entries = turn(&place, &session, last_number(&entries)).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Straight on");
+    assert!(!has_asked());
+}
+
+/// An older daemon could take a prompt right when the stop comes. That still ends, as it always did.
+#[tokio::test]
+async fn a_prompt_that_a_daemon_takes_after_the_stop_ends_too() {
+    let forgets = |real: String| {
+        let changed = real.replace("this.takenBack.has(", "false && this.takenBack.has(");
+        assert!(changed != real, "it checks that in another way now");
+        format!("{LATE_PROMPTS}\n{changed}")
+    };
+    let daemon = usage::daemon(forgets);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let session = place.start("say: Begun").await;
+    let begun = last_number(&turn(&place, &session, 0).await);
+    place.asked.hold(true);
+    stop_on_its_way(&place, &session).await;
+    let asked = place.asked.all().len();
+    place.asked.hold(false);
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(place.asked.all().len(), asked);
+    let entries = until(&place, &session, begun, |all| !of(all, "ready").is_empty()).await;
+    assert!(!of(&entries, "prompt").is_empty(), "{entries:?}");
+    all_stopped(&entries);
+}
+
+/// Stops a session while a prompt is on its way there. It arrives once the daemon has heard of the stop.
+async fn stop_on_its_way(place: &Place, session: &str) {
+    let late = Late::new(place, session).await;
+    let prompt = late.prompt("say: Not |this").await;
+    let riley = &place.home.riley;
+    let stop = json!({ "lastPrompt": prompt });
+    done(riley.post(&format!("{session}/stop"), stop).await).await;
+    assert_eq!(riley.json(session).await["state"], "idle");
+    let heard = format!(
+        "until [ -e /tmp/stopped-{} ]; do sleep 0.1; done",
+        id(session)
+    );
+    let heard = ["exec", &late.daemon, "sh", "-c", &heard];
+    let heard = timeout(Duration::from_secs(10), docker(&heard)).await;
+    assert!(heard.is_ok(), "the stop waits behind the prompt");
+    assert!(late.is_on_its_way().await);
+    late.run("rm").await;
+    is_over(place, session).await;
 }
 
 /// Someone loses their sandbox, and their agent only hears later that it has to stop.
