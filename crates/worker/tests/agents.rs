@@ -379,7 +379,7 @@ async fn users_of_the_host_cant_read_a_daemon() {
 }
 
 #[tokio::test]
-async fn a_daemon_from_before_keeps_its_number_and_its_files() {
+async fn a_daemon_from_before_moves_and_keeps_its_files() {
     let docker = TestDocker::new();
     let folder = tempfile::tempdir().unwrap();
     fs::write(folder.path().join("agent-daemon.mjs"), PROGRAM).unwrap();
@@ -422,7 +422,7 @@ async fn a_daemon_from_before_keeps_its_number_and_its_files() {
     };
     timeout(Duration::from_secs(60), answers()).await.unwrap();
     let state = "id -u; cat ~/.swarm-daemon/login";
-    assert_eq!(inside(state).await, "1000\nkept");
+    assert_eq!(inside(state).await, "61000\nkept");
 }
 
 /// Asks for something about signing in to Claude next to Riley's daemon.
