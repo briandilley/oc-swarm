@@ -3,7 +3,10 @@
 use super::*;
 use crate::{
     shared_models::{as_session, asks_from, question},
-    support::worker::{FakeWorker, add_host, create_code},
+    support::{
+        backend::on_qemu,
+        worker::{FakeWorker, add_host, create_code},
+    },
 };
 use base64::{Engine, prelude::BASE64_STANDARD as STANDARD};
 use ed25519_dalek::SigningKey;
@@ -11,7 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use swarm_protocol::v1::{
     LoginRequest, SandboxReport, SandboxReports, sandbox_report::Status, worker_message,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 
 /// Finds these in the names and contents of files, and in what programs show of themselves. Not in
 /// this search itself, because each has a letter in brackets.
@@ -101,6 +107,18 @@ fn connects(to: &[String]) -> String {
     asks.join("\n")
 }
 
+/// Connects to each of these as programs do that don't know about the proxy.
+fn connects_directly(to: &[String]) -> String {
+    let ask = |name: &String| {
+        let (host, port) = name.rsplit_once(':').unwrap();
+        format!(
+            "echo '> {name}'; nc -z -w 10 {host} {port} 2>/dev/null && echo open || echo closed"
+        )
+    };
+    let asks: Vec<_> = to.iter().map(ask).collect();
+    asks.join("\n")
+}
+
 /// The agent daemon of one person, as its container.
 async fn daemon_of(place: &Place, work: &Work) -> String {
     let host = format!("label=swarm.host={}", id(&place.home.host));
@@ -114,7 +132,7 @@ async fn daemon_of(place: &Place, work: &Work) -> String {
     found
 }
 
-/// The answers to [`connects`], in order.
+/// The answers to [`connects`] or [`connects_directly`], in order.
 fn answers(said: &str) -> Vec<&str> {
     let all = said.split("> ").skip(1);
     all.map(|one| one.split_once('\n').map_or("", |(_, answer)| answer.trim()))
@@ -180,9 +198,16 @@ async fn nothing_inside_leads_to_someone_elses_work() {
     assert_eq!(in_sandbox(riley, &search(&theirs, since)).await, "");
     assert_eq!(find_in_daemon(&rileys, &theirs).await, "");
 
-    // There is no way to an address, only the proxy.
+    // There is no way to an address, only the proxy. Virtual machines also have a device whose
+    // other end is the helper, see below.
     let routes = "tail -n +2 /proc/net/route";
-    assert_eq!(in_sandbox(riley, routes).await, "");
+    let found = in_sandbox(riley, routes).await;
+    if on_qemu() {
+        assert!(found.starts_with("net0\t"), "{found}");
+        assert_eq!(found.lines().count(), 1, "{found}");
+    } else {
+        assert_eq!(found, "");
+    }
     assert_eq!(in_daemon(&rileys, routes).await, "");
     let connected = docker(&["run", "--rm", IMAGE, "sh", "-c", routes]).await;
     assert!(!connected.is_empty());
@@ -211,6 +236,9 @@ async fn nothing_inside_leads_to_someone_elses_work() {
         let of = |name: &str| name.replace(":80", "");
         let unknown = said[0].replace(&of(&names[0]), &of(name));
         assert_eq!(**answer, unknown, "{name}");
+    }
+    if on_qemu() {
+        nothing_opens_without_the_proxy(riley, &allowed, &names).await;
     }
     // Each daemon reaches the sandbox of its own person, by exactly that name.
     for (own, daemon) in [(alex, &alexs), (riley, &rileys)] {
@@ -313,6 +341,28 @@ async fn nothing_inside_leads_to_someone_elses_work() {
     }
 
     another_host_has_nothing(&two).await;
+}
+
+/// Programs in virtual machines can also connect without the proxy, by the same rules.
+async fn nothing_opens_without_the_proxy(riley: &Work, allowed: &str, names: &[String]) {
+    let gateway = "{{(index .IPAM.Config 0).Gateway}}";
+    let host = docker(&["network", "inspect", "-f", gateway, "bridge"]).await;
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let on_host = format!("{}:{port}", host.trim());
+    // That server answers at this address, just not for a sandbox.
+    let (here, heard) = tokio::join!(TcpStream::connect(&on_host), listener.accept());
+    here.unwrap();
+    heard.unwrap();
+
+    let mut all = vec![allowed.to_owned(), on_host];
+    all.extend_from_slice(names);
+    let said = in_sandbox(riley, &connects_directly(&all)).await;
+    let mut expected = vec!["closed"; all.len()];
+    expected[0] = "open";
+    assert_eq!(answers(&said), expected, "{said}");
+    let heard = timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(heard.is_err(), "a sandbox reached the host");
 }
 
 /// A worker says which sandbox asks. It can only name those on its own host.
