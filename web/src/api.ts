@@ -201,7 +201,50 @@ export type Host = {
   AgentSize &
   SleepTimes
 /** The program of this server that agents run in, with OpenCode, and how far each host is with it. */
-export type HostPrograms = { openCode: string | null; program: string | null; goesBackTo: string[]; mark: string; hosts: ProgramOnHost[] }
+export type HostPrograms = {
+  openCode: string | null
+  program: string | null
+  goesBackTo: string[]
+  mark: string
+  hosts: ProgramOnHost[]
+  newer: NewerVersion
+  tries: {
+    /** Whether the server can build other versions now. */
+    builder: "missing" | "unfitting" | "ready" | "working"
+    /** Whether it is missing only because it starts again after the last try. */
+    restarts: boolean
+    running: { id: string; version: string; by: string; startedAt: string; parts: PartOfCheck[] } | null
+    last: TriedVersion | null
+  }
+}
+
+/** Whether OpenCode has a newer release than the one that the swarm was tested with. */
+export type NewerVersion = {
+  tested: string
+  /** Whether the server looks once a day. */
+  looks: boolean
+  /** When it got an answer last. */
+  lookedAt: string | null
+  /** Why it got none after that. */
+  problem: string
+  newest: { version: string; publishedAt: string; fitsClaude: boolean } | null
+}
+
+export type PartOfCheck = {
+  part: "packages" | "fits" | "basics" | "sandbox" | "claude" | "chatgpt" | "back"
+  state: "waiting" | "running" | "passed" | "failed"
+}
+
+/** A version that nobody tested with the swarm, and what came out when the server checked it. */
+export type TriedVersion = {
+  version: string
+  state: "passed" | "refused" | "unfinished" | "stopped"
+  parts: PartOfCheck[]
+  problem: string
+  endedAt: string | null
+  /** What to call it when choosing it for hosts. Null if none may have it. */
+  program: string | null
+}
 
 export type ProgramOnHost = {
   id: string

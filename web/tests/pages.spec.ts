@@ -208,7 +208,9 @@ test("Alex sees which OpenCode each host runs", async () => {
     host("workshop", "failedForSome", { openCode: "2.6.7", chosen: true, problem: neither, cantStart: neither }),
   ]
   let ways = ["2.6.4"]
-  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ways, mark: "as shown", hosts } }))
+  // What is newer than that has a test of its own, in versions.spec.ts.
+  const newer = { newer: { tested: "2.6.7", looks: false, lookedAt: null, problem: "", newest: null }, tries: { builder: "ready", running: null, last: null } }
+  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ways, mark: "as shown", hosts, ...newer } }))
   let problem: string | null = "Something changed in the meantime."
   const chosen: unknown[] = []
   await alex.route("**/api/programs/use", (route) => {
@@ -294,7 +296,7 @@ test("Alex sees which OpenCode each host runs", async () => {
     host("den", "current", { ...same, chosen: true }),
     host("hall", "ready", { openCode: "2.6.7", change: { state: "changing", percent: 0, problem: "" } }),
   ]
-  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ["2.6.4"], mark: "as shown", hosts: alike } }))
+  await alex.route("**/api/programs", (route) => route.fulfill({ json: { openCode: "2.6.7", program: "ab12", goesBackTo: ["2.6.4"], mark: "as shown", hosts: alike, ...newer } }))
   await alex.reload()
   const row = (name: string) => alex.getByRole("row", { name: new RegExp(`^${name} `) })
   await expect(row("attic")).toContainText("This server has another agent program with the same OpenCode.")

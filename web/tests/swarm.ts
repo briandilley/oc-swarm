@@ -87,6 +87,9 @@ export class Swarm {
       SWARM_TEST_GITHUB: await swarm.startGitHub(),
       SWARM_TEST_MODEL_SERVERS: await swarm.startModels(),
       SWARM_TEST_SLEEP_LOOKS: "1",
+      // Nobody answers there, so no test ever asks npm. The key is npm's own, because it needs one.
+      SWARM_TEST_REGISTRY:
+        "http://127.0.0.1:9/ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY6Ya7W++7aUPzvMTrezH6Ycx3c+HOKYCcNGybJZSCJq/fd7Qa8uuAKtdIkUQtQiEKERhAmE5lMMJhP8OkDOa2g==",
       DATABASE_URL: swarm.databaseUrl,
       SWARM_ENCRYPTION_KEY_FILE: key,
       SWARM_LISTEN: `${ip}:${port}`,

@@ -3,6 +3,7 @@ import { Link } from "react-router"
 
 import { type HostPrograms, type ProgramOnHost, request, useApi, useChange } from "../api"
 import { confirm, Empty, Loaded, Page } from "../parts"
+import { NewerVersions } from "./programs-newer"
 
 /** The next one for all hosts that take it, once it can be of use anywhere. */
 function UpdateAll({ programs: { openCode, program, goesBackTo, mark, hosts } }: { programs: HostPrograms }) {
@@ -111,6 +112,7 @@ export function Programs() {
               </Table>
             )}
             <GoBack programs={{ openCode, hosts, ...rest }} />
+            <NewerVersions programs={{ openCode, hosts, ...rest }} />
           </Stack>
         )}
       </Loaded>
