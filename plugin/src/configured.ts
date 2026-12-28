@@ -14,6 +14,17 @@ export type Configured = {
   local?: { command: string[]; environment: Record<string, string>; cwd?: string | undefined }
 }
 
+/** One at a web address. */
+export type Web = {
+  url: string
+  headers: Record<string, string>
+  /** `false` if it never wants a sign-in. */
+  oauth?: object | false | undefined
+  /** Whose sign-in OpenCode sends there. */
+  identity?: string | undefined
+  protocol?: "legacy" | "auto" | "2026-07-28" | undefined
+}
+
 /** Reads what counts in a folder. A project can replace a server that the person set up for
  * everything, so the last file with a name wins, as in OpenCode. */
 export async function configured(client: Context["client"], directory: string): Promise<Configured[]> {

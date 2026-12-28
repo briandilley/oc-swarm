@@ -17,6 +17,8 @@ const LEAVING = 3_000
 const LARGEST_MESSAGE = 32 * 1024 * 1024
 const LONGEST_COMPLAINT = 2_000
 const MOST_PAGES = 20
+/** Far more than anyone can share. */
+const MOST_TOOLS = 1_000
 
 /**
  * Ends a copy that goes on after OpenCode is gone, whatever ended that. It waits for the end
@@ -27,6 +29,24 @@ const GUARD = 'read -r _; sleep 3; kill -s TERM -- "-$1"; sleep 3; kill -s KILL 
 
 /** The MCP server said no, or isn't there any more. */
 export class Failure extends Error {}
+
+/** Asks for one page of tools after another. */
+export async function allTools(ask: (page: { cursor?: unknown }) => Promise<unknown>) {
+  const all: Tool[] = []
+  let cursor: unknown
+  for (let page = 0; page < MOST_PAGES && all.length < MOST_TOOLS; page += 1) {
+    const answer = await ask(cursor === undefined ? {} : { cursor })
+    const { tools, nextCursor } = (answer ?? {}) as { tools?: unknown; nextCursor?: unknown }
+    for (const tool of Array.isArray(tools) ? tools : []) {
+      const { name, description, inputSchema } = tool ?? {}
+      if (typeof name !== "string" || typeof inputSchema !== "object" || !inputSchema) continue
+      all.push({ name, description: typeof description === "string" ? description : "", input: inputSchema })
+    }
+    cursor = nextCursor
+    if (cursor === undefined || cursor === null) break
+  }
+  return all
+}
 
 type Waiting = { done: (result: unknown) => void; failed: (error: Error) => void }
 
@@ -97,22 +117,9 @@ export class Copy {
   }
 
   /** Everything that it can do. */
-  async tools(left: AbortSignal) {
+  tools(left: AbortSignal) {
     const signal = AbortSignal.any([left, AbortSignal.timeout(LONGEST_START)])
-    const all: Tool[] = []
-    let cursor: unknown
-    for (let page = 0; page < MOST_PAGES; page += 1) {
-      const answer = await this.ask("tools/list", cursor === undefined ? {} : { cursor }, signal)
-      const { tools, nextCursor } = (answer ?? {}) as { tools?: unknown; nextCursor?: unknown }
-      for (const tool of Array.isArray(tools) ? tools : []) {
-        const { name, description, inputSchema } = tool ?? {}
-        if (typeof name !== "string" || typeof inputSchema !== "object" || !inputSchema) continue
-        all.push({ name, description: typeof description === "string" ? description : "", input: inputSchema })
-      }
-      cursor = nextCursor
-      if (cursor === undefined || cursor === null) break
-    }
-    return all
+    return allTools((page) => this.ask("tools/list", page, signal))
   }
 
   async use(tool: string, input: unknown, left: AbortSignal) {
