@@ -36,8 +36,12 @@ A question counts for a day only. A forgotten one would hold a place for ever ot
 default people have only one. Then it is taken back, the session says so, and the next prompt goes on.
 
 The same is true for an agent of which nothing was heard for a day, such as because its daemon can't
-start. A prompt that no agent could begin with for a day is taken back too, as if it had waited for a
-place. That is also so if its host was offline, because nobody expects an agent to start days later. When a sandbox stays awake although nobody used it, the server's log says why.
+start. One that works is heard of much sooner: OpenCode moves a command to the background after 10
+minutes at most, and after every answer of an agent or a subagent, the daemon says so.
+
+A prompt that no agent could begin with for a day is taken back too, as if it had waited for a
+place. That is also so if its host was offline, because nobody expects an agent to start days later.
+When a sandbox stays awake although nobody used it, the server's log says why.
 
 ## Sleeping is stopping
 
@@ -74,9 +78,9 @@ Everything that runs in the sandbox ends, such as a development server. Files st
 program saved just before.
 
 So that nobody wonders later, the server asks the sandbox for the names of its programs right before
-it falls asleep, and shows them to its owner until it runs again. These are the names of their files, at
-most 20, and never their arguments, which may be secret. They are deleted once it runs. Workers before
-version 36 don't know this question. Then the page only says that programs have ended.
+it falls asleep, and shows them to its owner until it runs again. These are the names of their
+files, at most 20, and never their arguments, which may be secret. They are deleted once it runs.
+Older workers don't say any. Then the page only says that programs have ended.
 
 The agent daemon isn't in the sandbox. It stops by itself after 15 minutes without work, and saves its
 logins first, see [ADR 0033](0033-chatgpt-plans-are-each-persons-own-decision.md).

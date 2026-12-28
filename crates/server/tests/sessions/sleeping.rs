@@ -633,6 +633,34 @@ async fn a_title_that_comes_after_its_turn_isnt_use() {
     assert_eq!(place.uses(&sandbox).await, (false, false));
 }
 
+/// The server hears little of them, but they may work for longer than a day.
+#[tokio::test]
+async fn subagents_at_work_keep_their_sandbox_awake() {
+    let place = Place::new().await;
+    let sandbox = place.home.set_up_machine().await;
+    place.asked.hold(true);
+    let work = "subagent: shell: echo Hello; say: Helped| well\nsay: Went on";
+    let session = place.start_in(&sandbox, work, json!({})).await;
+    let entries = until(&place, &session, 0, |all| {
+        ["asks", "ended", "title"]
+            .iter()
+            .all(|kind| !of(all, kind).is_empty())
+    });
+    let question = of(&entries.await, "asks")[0].clone();
+    let long_ago = "UPDATE sessions SET active_at = now() - interval '25 hours'";
+    place.home.database.run(long_ago).await;
+    let answer = json!({ "answer": "once" });
+    let path = path(&session, &question);
+    done(place.home.riley.post(&path, answer).await).await;
+    // Its first step ends, and the second one goes on.
+    let counts = async {
+        while place.uses(&sandbox).await != (true, true) {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), counts).await.unwrap();
+}
+
 /// Such as one whose daemon can't start.
 #[tokio::test]
 async fn an_agent_that_says_nothing_for_a_day_keeps_no_sandbox_awake() {

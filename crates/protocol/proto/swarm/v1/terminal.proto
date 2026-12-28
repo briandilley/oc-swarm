@@ -76,7 +76,7 @@ message ListTerminals {
 
 message Terminals {
   repeated Terminal terminals = 1;
-  // Only if asked for. Helpers before version 36 never say this.
+  // Only if asked for. Older helpers never say this.
   Programs programs = 2;
 }
 

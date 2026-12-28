@@ -146,7 +146,7 @@ function Sleep({ sandbox, times }: { sandbox: Sandbox; times: NonNullable<Sandbo
             Keeps running until <When at={awakeUntil} />
           </>
         ) : (
-          `Goes to sleep after ${long(idleMinutes)}, which ends what runs in it. Its files stay.`
+          `Goes to sleep after ${long(idleMinutes)}, instead of running until you stop it. That ends what runs in it, but its files stay.`
         )}
       </Text>
       {runs && awakeUntil && (

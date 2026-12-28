@@ -997,6 +997,15 @@ impl Inner {
             }
             (None, "used") => {
                 followed.has_used(session);
+                // Subagents have no entries here, so this is all that tells how long they work. The
+                // last one often comes after everything ended, which isn't new work.
+                sqlx::query(
+                    "UPDATE sessions SET active_at = now() WHERE id = $1 AND (working OR helping)
+                         AND active_at < now() - interval '1 minute'",
+                )
+                .bind(session)
+                .execute(&self.pool)
+                .await?;
                 Vec::new()
             }
             (None, "copied") => {
