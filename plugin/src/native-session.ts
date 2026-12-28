@@ -64,6 +64,9 @@ export async function machineAt(directory: string) {
   return from && !from.startsWith("..") && !isAbsolute(from) ? from.split(sep)[0] : undefined
 }
 
+/** How `/swarm-stop` begins its answer if the agent was at work. */
+export const YOU_STOPPED = "You stopped the agent."
+
 const ELSEWHERE = Buffer.from("This file is on the machine. OpenCode has no copy of it here.").toString("base64")
 /** What OpenCode shows and keeps in place of a file. */
 export const instead = (name: string, mention?: object) => ({

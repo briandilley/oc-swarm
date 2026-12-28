@@ -40,6 +40,7 @@ import {
   repeated,
   sayWho,
   type Start,
+  YOU_STOPPED,
 } from "./native-session.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
@@ -447,7 +448,7 @@ class Native {
       const what = command ? `the agent and what runs in the background: ${command}` : "the agent and all that it started"
       return `${now.offline ? "The machine is offline. Once it is back, this stops there" : "This is still being stopped"}: ${what}.`
     }
-    const agent = worked ? "You stopped the agent." : "The agent was done already."
+    const agent = worked ? YOU_STOPPED : "The agent was done already."
     if (ends === undefined) return `${agent} What it left in the background ended too.`
     if (!command) return `${agent} It had no command running in the background.`
     return `${agent} This ran in the background and ended ${worked ? "too" : "now"}: ${command}. Nothing of it runs any more.`

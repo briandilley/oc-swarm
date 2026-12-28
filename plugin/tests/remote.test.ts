@@ -2095,6 +2095,15 @@ test("the terminal says above the prompt what keeps a session from going on, and
   await terminal.hides("This machine is offline.")
   await terminal.command("Two")
   await session.ends("Agent: Two")
+
+  // What the answer says already isn't there twice.
+  await terminal.command("Half ... rest")
+  await half()
+  await terminal.command("/swarm-stop")
+  // For commands of its server, OpenCode first only completes the name.
+  await terminal.enter()
+  await terminal.shows("You stopped the agent. It had no command running in the background.")
+  await terminal.neverShows("It goes on once you write to it.", sleep(7_000))
   await terminal.close()
 })
 

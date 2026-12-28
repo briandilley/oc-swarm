@@ -1,6 +1,7 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 
+import { YOU_STOPPED } from "./native-session.ts"
 import { canClone, noteOf } from "./note.ts"
 import { reasonOf, useCurrent } from "./parts.tsx"
 import { clone, session } from "./server.ts"
@@ -62,6 +63,14 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
 
   /** How the last answer here ended. */
   const last = () => context.data.session.message.list(local).findLast((one) => one.type === "idle")
+  /** Whether that was `/swarm-stop`, which says so in the answer. */
+  const isStopped = () => {
+    const asked = context.data.session.message
+      .list(local)
+      .findLast(({ type }) => type === "user" || type === "synthetic")
+    const { says } = (asked?.metadata?.swarm ?? {}) as { says?: string }
+    return Boolean(says?.startsWith(YOU_STOPPED))
+  }
   const note = () =>
     noteOf(current.value, {
       works: works(),
@@ -69,7 +78,7 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
       refused: current.problem,
       slow: slow(),
       told: last()?.error?.message ?? "",
-      interrupted: last()?.outcome === "interrupted",
+      interrupted: last()?.outcome === "interrupted" || isStopped(),
     })
   return (
     <Show when={note()}>
