@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { join } from "node:path"
 import { beforeEach, type TestContext, test } from "node:test"
 import { setImmediate as soon } from "node:timers/promises"
 
@@ -134,6 +136,14 @@ test("someone who waits for an answer gets it, also when it has to be asked for 
   swarm.link.reached()
   assert.deepEqual(await answer, [])
   assert.equal(asked, 2)
+})
+
+test("files and prompts don't take a connection from before another network", () => {
+  const plugin = join(import.meta.dirname, "..")
+  // Has OpenCode run a program instead of itself.
+  const env = { ...process.env, BUN_BE_BUN: "1" }
+  const said = execFileSync(join(plugin, "node_modules/.bin/opencode"), ["run", join(plugin, "tests/pool.ts")], { env, encoding: "utf8" })
+  assert.equal(said, "the file arrived\nthe prompt arrived\n")
 })
 
 test("a conversation that is asked for again doesn't end what works", async (context) => {

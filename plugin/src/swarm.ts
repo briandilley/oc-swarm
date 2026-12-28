@@ -65,6 +65,9 @@ const OFTEN = 5_000
 const SELDOM = 60_000
 /** The same while the person waits for something. */
 const LONGEST_WAIT = 15_000
+/** How often to send a file. If it fails each time although the server answers in between, the
+ * connection is too slow for it. */
+const MOST_TRIES = 3
 /** How often to look for machines that the person could set up. */
 const MACHINES_EVERY = 60_000
 
@@ -466,10 +469,24 @@ export class Swarm {
     return done
   }
 
-  /** Sends the files that go with a prompt, before the prompt itself. */
+  /** Sends the files that go with a prompt, before the prompt itself. Unlike a prompt, a file
+   * that arrives twice does no harm, so this goes on by itself after the connection was lost. */
   private async sendFiles(session: string) {
     try {
-      return await this.files.send(session, (request) => this.ask(request))
+      return await this.files.send(session, async (request, stop) => {
+        for (let tries = 1; ; tries++) {
+          try {
+            return await this.ask(request)
+          } catch (error) {
+            if (!(error instanceof Problem) || !error.passes || tries === MOST_TRIES) throw error
+          }
+          const left = AbortSignal.any([stop, this.stopped.signal])
+          await this.onceReached((access) => questions(access, left), left).catch((error) => {
+            // The next try says that the person stopped it.
+            if (!stop.aborted) throw error
+          })
+        }
+      })
     } catch (error) {
       if (error instanceof Problem && error.status === 0) throw new Problem(NOT_SENT, NEVER_ARRIVED)
       throw error
@@ -511,23 +528,27 @@ export class Swarm {
     } catch (error) {
       if (!(error instanceof Problem) || !error.passes) throw error
     }
-    const { signal } = this.stopped
-    const pace = new Pace(this.link, 0, LONGEST_WAIT)
     this.setUnsure(new Set([...this.unsure(), what]))
     try {
-      for (;;) {
-        await pace.rest(false, signal)
-        signal.throwIfAborted()
-        try {
-          const found = await this.ask(find)
-          if (found !== undefined) return found
-          throw new Problem(missing, NEVER_ARRIVED)
-        } catch (error) {
-          if (!(error instanceof Problem) || !error.passes) throw error
-        }
-      }
+      const found = await this.onceReached(find, this.stopped.signal)
+      if (found !== undefined) return found
+      throw new Problem(missing, NEVER_ARRIVED)
     } finally {
       this.setUnsure(new Set([...this.unsure()].filter((one) => one !== what)))
+    }
+  }
+
+  /** Asks for something until the server answers, and less often the longer that takes. */
+  private async onceReached<T>(request: (access: Access) => Promise<T>, left: AbortSignal): Promise<T> {
+    const pace = new Pace(this.link, 0, LONGEST_WAIT)
+    for (;;) {
+      await pace.rest(false, left)
+      left.throwIfAborted()
+      try {
+        return await this.ask(request)
+      } catch (error) {
+        if (!(error instanceof Problem) || !error.passes) throw error
+      }
     }
   }
 

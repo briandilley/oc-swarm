@@ -1379,6 +1379,37 @@ test("Alex gives an agent files by dropping them or by their path", () => throug
   await terminal.hides("go with your prompt")
 }))
 
+test("files go on by themselves after the connection was lost, and their prompt arrives once", () => through(async (cable) => {
+  await startSession(await work(), "Ready")
+  await writeFile(join(laptop.home, "project", "notes.txt"), "from-the-laptop")
+  const terminal = await laptop.opencode()
+  await signIn(terminal, cable.url)
+  await terminal.enter()
+  await terminal.shows(/● Ready/, 90_000)
+  await terminal.paste(join(laptop.home, "project", "notes.txt"))
+  await terminal.shows("became a file")
+  await terminal.type("Read this")
+
+  await cable.unplug()
+  const sending = "Sending the files. Press ctrl+t to stop."
+  await terminal.enter()
+  await terminal.shows(sending)
+  await sleep(3_000)
+  await terminal.shows(sending, 0)
+  // Also while it waits for the server.
+  await terminal.control("t")
+  await terminal.shows("You stopped this before it was sent. Press enter to send it.", 2_000)
+  await terminal.enter()
+  await terminal.shows(sending)
+  await terminal.neverShows("Press enter to send it", (async () => {
+    await sleep(3_000)
+    await cable.plugIn()
+    await terminal.shows(/Read this notes\.txt 15 bytes .*Ask for something else/, 60_000)
+  })())
+  await sleep(2_000)
+  assert.equal(terminal.count("notes.txt 15 bytes"), 1)
+}))
+
 const LOST = "The connection to the server was lost."
 
 /** Waits until the server says this about a session. */

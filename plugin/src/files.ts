@@ -167,7 +167,7 @@ export class AddedFiles {
   }
 
   /** Sends what the server doesn't have yet. Returns what the prompt has to name. */
-  async send(session: string, ask: (request: (access: Access) => Promise<void>) => Promise<void>) {
+  async send(session: string, ask: (request: (access: Access) => Promise<void>, stop: AbortSignal) => Promise<void>) {
     const files = this.all(session)
     const missing = files.filter(({ since }) => since === undefined || Date.now() - since > KEPT_FOR)
     if (missing.length) {
@@ -175,11 +175,11 @@ export class AddedFiles {
       this.setGoing(new Map(this.going()).set(session, stop))
       try {
         for (const file of missing) {
-          await ask((access) =>
+          const send = (access: Access) =>
             sendFile(access, file, stop.signal).catch((error) => {
               throw stop.signal.aborted ? new Problem(STOPPED, NEVER_ARRIVED) : error
-            }),
-          )
+            })
+          await ask(send, stop.signal)
           this.mark(session, [file.id], Date.now())
         }
       } finally {

@@ -376,6 +376,9 @@ async function send(to: To, method: string, path: string, { body, file, signal }
     body: file ?? (body && JSON.stringify(body)),
     // Following one could send the token somewhere else.
     redirect: "manual",
+    // An older connection may lead nowhere since the computer changed its network, and nobody hears
+    // of that. Reading can start over soon, but anything else would wait for its time limit first.
+    keepalive: method === "GET",
     signal: AbortSignal.any(ends),
   }
   const response = await fetchFrom({ server, fingerprint }, `/api/device${path}`, init).catch(async (error) => {

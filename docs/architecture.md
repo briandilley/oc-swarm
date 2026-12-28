@@ -567,8 +567,11 @@ the web pages, in `plugin/src/conversation.ts`. So are the words for questions a
   a prompt or an answer again by itself, because the person may have changed their mind.
   Choosing another AI connection works in the same way. If the session stopped, ended or lost
   its AI connection meanwhile, a prompt that didn't arrive stays on the page.
-- The files of a prompt go first, and only when the person sends it. If that breaks off, the
+- The files of a prompt go first, and only when the person sends it. A file that arrives twice
+  replaces itself, so if the connection breaks, the plugin sends it again once the server
+  answers, and then the prompt. If that breaks off three times or the person stops it, the
   prompt isn't sent, and both stay in the prompt box. The next attempt sends the missing ones.
+- Whatever isn't only read gets a new connection. Older ones may have gone silent.
 
 ## Which versions work together
 

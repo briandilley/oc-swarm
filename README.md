@@ -604,8 +604,9 @@ and sharing doesn't work on Windows yet.
 You can close the laptop or change networks at any time, and a short restart of the server
 does no harm either. Agents keep working. OpenCode says when the connection is lost, tries again by itself, and then shows
 everything that happened, once. If it breaks while you send a prompt or an answer, OpenCode
-finds out whether that arrived. If it didn't, your text is still there for you to send.
-Nothing is sent later without you.
+finds out whether that arrived. If it didn't, your text is still there for you to send. If it
+breaks while your files are sent, they go on by themselves, followed by their prompt. Ctrl+t
+stops that.
 
 To continue on another computer, connect OpenCode there in the same way. Both can stay open,
 next to your browser, and all of them show the same session.
