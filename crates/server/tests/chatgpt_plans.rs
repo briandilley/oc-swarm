@@ -957,14 +957,23 @@ async fn a_restore_keeps_newer_logins_and_ends_those_without_an_account() {
         .openai
         .wait_for("waiting", json!(["riley-kept"]))
         .await;
+    // Only Riley's, because Alex's may be stopping right now.
+    let agent = format!("SELECT agent_id::text FROM ai_connections WHERE id = '{kept}'");
+    let agent = place.home.database.text(&agent).await;
+    let daemon = docker(&[
+        "ps",
+        "-q",
+        "--filter",
+        &format!("label=swarm.sandbox={agent}"),
+    ])
+    .await;
     // It only forgets the logins after the reminders are saved.
     let gone = async {
         loop {
-            let files = place
-                .in_daemons("ls /home/agent/.swarm-daemon/chatgpt")
-                .await;
-            let left = |files: &String| files.contains(&lost) || files.contains(&told);
-            if !files.iter().any(left) {
+            let files = ["exec", &daemon, "ls", "/home/agent/.swarm-daemon/chatgpt"];
+            let files = docker(&files).await;
+            assert!(files.contains(&kept), "{files}");
+            if !files.contains(&lost) && !files.contains(&told) {
                 break;
             }
             sleep(Duration::from_millis(200)).await;
