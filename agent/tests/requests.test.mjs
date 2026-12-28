@@ -134,7 +134,9 @@ async function until(condition) {
   }
 }
 
-const start = (plan) => run(opencode.sessions.create({ location: { directory: project }, model: model(plan, MODEL) }))
+/** With a title, OpenCode asks for none. When it asks for one is up to it, and would mix with what these tests count. */
+const start = (plan, named = { title: "Penguins" }) =>
+  run(opencode.sessions.create({ location: { directory: project }, model: model(plan, MODEL), ...named }))
 
 /** Another AI service, which says what it heard, or uses a tool like the stand-in for OpenAI. */
 async function answerWithKey(request, response) {
@@ -183,7 +185,7 @@ test("nothing can leave these tests", async () => {
 })
 
 test("requests have only what a plan takes", async () => {
-  const session = await start(HOME_PLAN)
+  const session = await start(HOME_PLAN, {})
   const { said, problem } = await ask(session, `tool: read ${JSON.stringify({ path: "penguins.txt" })}`)
   assert.equal(problem, undefined)
   // The tool ran, and what it found went back.
@@ -254,7 +256,6 @@ test("subagents can't use another account or key than their session", async () =
 test("a limit ends the work without another try, and only for its account", async () => {
   const [one, two] = [await start(HOME_PLAN), await start(WORK_PLAN)]
   await ask(one, "Hello")
-  await until(() => asked().length >= 2)
   for (const how of ["now", "late"]) {
     openai.limits.set(RILEY.sub, how)
     openai.requests = []
@@ -278,7 +279,6 @@ test("a limit ends the work without another try, and only for its account", asyn
 test("an answer that began before a limit doesn't say that it is over", async () => {
   const [one, two] = [await start(HOME_PLAN), await start(HOME_PLAN)]
   for (const session of [one, two]) await ask(session, "Hello")
-  await until(() => asked().length >= 4)
   const early = ask(one, "wait")
   await until(() => openai.waiting.has(RILEY.sub))
   openai.limits.set(RILEY.sub, "now")
@@ -296,7 +296,6 @@ test("an answer that began before a limit doesn't say that it is over", async ()
 test("agents see pictures, and a limit never counts as a refused one", async () => {
   const session = await start(HOME_PLAN)
   await ask(session, "Hello")
-  await until(() => asked().length >= 2)
   const hasPicture = ({ body }) => body.includes(PICTURE)
   openai.requests = []
   assert.match((await ask(session, "Look", [{ uri: PICTURE, name: "dot.png" }])).said, /heard: Look/)
@@ -322,7 +321,6 @@ test("agents see pictures, and a limit never counts as a refused one", async () 
 test("a short outage only takes longer", async () => {
   const session = await start(HOME_PLAN)
   await ask(session, "Hello")
-  await until(() => asked().length >= 2)
   openai.refusals = [[503, "subscription_sharing_usage_unavailable"], [500, "server_error"]]
   const { said, retries } = await ask(session, "Still there?")
   assert.match(said, /heard: Still there\?/)
@@ -334,7 +332,6 @@ test("a short outage only takes longer", async () => {
 test("what OpenAI doesn't allow is said in our words, once", async () => {
   const session = await start(HOME_PLAN)
   await ask(session, "Hello")
-  await until(() => asked().length >= 2)
   const cases = [
     [[403, "subscription_sharing_user_not_eligible"], /doesn't let this ChatGPT account use its plan/],
     [[403, "chatpass_v2_scope_not_authorized"], /doesn't let this ChatGPT account use its plan/],
@@ -354,7 +351,6 @@ test("what OpenAI doesn't allow is said in our words, once", async () => {
 test("a refused login is renewed once for everyone who waits for it", async () => {
   const sessions = await Promise.all([1, 2, 3, 4].map(() => start(HOME_PLAN)))
   for (const session of sessions) await ask(session, "Hello")
-  await until(() => asked().length >= 8)
   // OpenAI refuses it, although it looks fine here.
   for (const login of openai.sessions.values()) if (login.account.sub === RILEY.sub) login.until = 0
   openai.requests = []
@@ -369,7 +365,6 @@ test("a refused login is renewed once for everyone who waits for it", async () =
 test("an ended login ends the work, and only for its account", async () => {
   const [one, two] = [await start(HOME_PLAN), await start(WORK_PLAN)]
   for (const session of [one, two]) await ask(session, "Hello")
-  await until(() => asked().length >= 4)
   // They disconnected it in ChatGPT.
   for (const login of openai.sessions.values()) if (login.account.sub === RILEY.sub) login.revoked = true
   openai.requests = []
