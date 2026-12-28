@@ -414,10 +414,12 @@ async fn a_command_without_an_end_is_ended_after_a_day() {
     place.prompt(&session, work).await;
     allowed_turn(&place, &session, after).await;
     place.wait_for_commands(2).await;
-    place.home.database.run(a_day_passes).await;
+    // First, because the server looks all the time.
     let younger = "INSERT INTO session_commands (session_id, id, command, on_purpose)
         SELECT id, 'sh_z', 'sleep 1', false FROM sessions";
     place.home.database.run(younger).await;
+    let others = format!("{a_day_passes} WHERE id <> 'sh_z'");
+    place.home.database.run(&others).await;
     sleep(Duration::from_secs(5)).await;
     assert_eq!(why().await, None);
     let ended = "DELETE FROM session_commands WHERE id = 'sh_z'";
