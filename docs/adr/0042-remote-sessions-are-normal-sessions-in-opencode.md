@@ -98,6 +98,10 @@ offline. OpenCode can only stop a session with an open answer, so this also lets
 part of the terminal says above the prompt what it waits for. Other apps can't, so the answer says it once after 20
 seconds. It ends with a problem only if somebody has to do something first.
 
+Above the prompt, only one thing shows at a time. A lost connection to the server comes first, because nothing else is
+certain then. Next comes what Alex has to do before the session can go on, with the command for it on a line of its own.
+If the answer above gave the reason already, the line only says what helps.
+
 A command from Alex's settings can run something here before there is any prompt, and no hook sees that. So the plugin
 takes the names of all commands in a machine's folder, also of those that Alex adds later, and refuses them. As long as
 there is one that it hasn't taken yet, it sends nothing.

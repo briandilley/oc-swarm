@@ -2059,6 +2059,45 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   assert.deepEqual(await copiesOf(contents), [])
 })
 
+test("the terminal says above the prompt what keeps a session from going on, and what helps", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  const set = (what: string) => swarm.database(`UPDATE sessions SET ${what} WHERE id = '${remote}'`)
+
+  set("repository = 'https://git.test/shop', clone = 'failed', clone_problem = 'The repository has no such branch.'")
+  await terminal.shows(/The repository has no such branch\. Run \/swarm-clone to clone the repository again, or \/swarm/)
+  await terminal.capture("native-not-cloned")
+  await terminal.command("/swarm-clone")
+  await terminal.hides("The repository has no such branch.")
+  set("repository = NULL, clone = NULL, clone_problem = ''")
+
+  set("ai_connection_id = NULL")
+  await terminal.shows(/The AI connection of this session was disconnected\. .* Choose one with \/models, or add an account/)
+  await terminal.capture("native-no-connection")
+  set(`ai_connection_id = '${connection}'`)
+  await terminal.hides("The AI connection of this session was disconnected.")
+
+  await cable.unplug()
+  await terminal.shows("The connection to the server was lost. Trying again. Agents keep working.")
+  await cable.plugIn()
+  await terminal.hides("The connection to the server was lost.")
+
+  await swarm.stopWorker()
+  try {
+    await terminal.shows("This machine is offline. You see everything that arrived before.")
+    await terminal.capture("native-offline")
+  } finally {
+    swarm.startWorker()
+  }
+  await terminal.hides("This machine is offline.")
+  await terminal.command("Two")
+  await session.ends("Agent: Two")
+  await terminal.close()
+})
+
 /** Lets a sandbox fall asleep. After a day, not even a question that nobody answered keeps it awake. */
 async function fallsAsleep(remote: string) {
   for (const [table, at] of [

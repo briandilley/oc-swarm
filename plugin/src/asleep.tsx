@@ -1,17 +1,17 @@
 import { usePlugin } from "@opencode/plugin/tui"
-import { createEffect, createMemo, on, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 
-import { useCurrent } from "./parts.tsx"
-import { session } from "./server.ts"
+import { canClone, noteOf } from "./note.ts"
+import { reasonOf, useCurrent } from "./parts.tsx"
+import { clone, session } from "./server.ts"
 import type { Swarm } from "./swarm.ts"
 import { inLine } from "./text.ts"
 
-/** How the server ends what it says about a prompt that waits. */
-const TAKE_BACK = / To take it back, stop the session\.$/
+/** Every prompt gets ready for a moment. Only what takes longer says so, in milliseconds. */
+const USUAL = 3_000
 
-/** Says above the prompt of a session on a machine that its sandbox is asleep, or which commands its agent left in the
- * background and what ended meanwhile. While its agent has a prompt, says what that waits for. The answer says that the
- * sandbox wakes up. */
+/** Says above the prompt of a session on a machine what keeps its agent from going on and what helps, or what it waits
+ * for. While nothing goes on, says that its sandbox is asleep, or which commands its agent left in the background. */
 export function Asleep(props: { swarm: Swarm }) {
   return (
     <Show when={props.swarm.native()?.remote} keyed>
@@ -25,22 +25,61 @@ function Sandbox({ swarm, id, local }: { swarm: Swarm; id: string; local: string
   const { current, refresh } = useCurrent(swarm.link, () => swarm.ask((access) => session(access, id)), 5)
   const works = createMemo(() => context.data.session.status(local) === "running")
   createEffect(on(works, () => void refresh(), { defer: true }))
-  const note = () => {
-    const { sandboxNote, endedPrograms, background, stoppedBecause, problem, waiting = [] } = current.value ?? {}
-    // It goes on by itself, or else the answer ends and says why.
-    if (works() && problem) return `${problem.replace(TAKE_BACK, "")} ${waiting.length ? "Esc twice takes your prompt back." : "Esc twice stops the agent."}`
-    if (works() || stoppedBecause) return ""
-    // Esc does nothing while no answer is open.
-    const runs = background && `${background}. Run /swarm-stop to end this.`
-    return [sandboxNote, endedPrograms, runs].filter(Boolean).join(" ")
+
+  const [slow, setSlow] = createSignal(false)
+  const isStarting = createMemo(() => current.value?.state === "starting")
+  createEffect(() => {
+    setSlow(false)
+    if (!isStarting()) return
+    const timer = setTimeout(() => void refresh().then(() => setSlow(true)), USUAL)
+    onCleanup(() => clearTimeout(timer))
+  })
+
+  const cloneAgain = async () => {
+    try {
+      await swarm.ask((access) => clone(access, id))
+    } catch (error) {
+      context.ui.toast.show({ title: "The repository wasn't cloned", message: reasonOf(error), variant: "error" })
+    }
+    await refresh()
   }
+  context.keymap.layer(() => ({
+    mode: "global",
+    commands: canClone(current.value)
+      ? [
+          {
+            id: "oc-swarm.clone",
+            title: "Clone the repository again",
+            description: "Try again what this session needs before it starts",
+            group: "Swarm",
+            palette: true as const,
+            slash: { name: "swarm-clone" },
+            run: () => void cloneAgain(),
+          },
+        ]
+      : [],
+  }))
+
+  /** How the last answer here ended. */
+  const last = () => context.data.session.message.list(local).findLast((one) => one.type === "idle")
+  const note = () =>
+    noteOf(current.value, {
+      works: works(),
+      lost: swarm.lost(),
+      refused: current.problem,
+      slow: slow(),
+      told: last()?.error?.message ?? "",
+      interrupted: last()?.outcome === "interrupted",
+    })
   return (
     <Show when={note()}>
-      <box paddingLeft={3} paddingRight={2} paddingBottom={1} flexShrink={0}>
-        <text fg={context.theme.text.muted} wrapMode="word">
-          {inLine(note())}
-        </text>
-      </box>
+      {(note) => (
+        <box paddingLeft={3} paddingRight={2} paddingBottom={1} flexShrink={0}>
+          <text fg={note().needed ? context.theme.text.base : context.theme.text.muted} wrapMode="word">
+            {note().text.split("\n").map(inLine).join("\n")}
+          </text>
+        </box>
+      )}
     </Show>
   )
 }

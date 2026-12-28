@@ -873,6 +873,9 @@ own commands are refused there, and OpenCode says so. An `@` is refused too, bec
 computer. To name a file on the machine, write its path without the `@`. `/diff` shows what the remote
 agent changed. `/swarm-pages` lists all your sessions on the swarm's own pages, and `/swarm-new` starts one there.
 
+If a session can't go on, a line above the prompt says why and what helps. For a repository that couldn't be cloned, that is
+`/swarm-clone`, which tries again.
+
 On that page:
 
 To add a file, drop it on the prompt box. Your terminal pastes its path, and OpenCode makes that
