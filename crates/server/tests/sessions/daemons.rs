@@ -9,6 +9,19 @@ impl Place {
         done(self.home.alex.patch(&self.home.host, change).await).await;
     }
 
+    /// Has the daemon stop because nobody had anything to do for a while.
+    pub(super) async fn puts_daemon_to_sleep(&self) {
+        let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
+        self.home.database.run(idle).await;
+        let daemon = self.daemon().await;
+        let sleeps = async {
+            while docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await == "true" {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(60), sleeps).await.unwrap();
+    }
+
     /// Waits until the daemon may use this much.
     async fn has_size(&self, cpu: u32, memory: u32) {
         let expected = format!("{} {}", u64::from(cpu) * 1_000_000, u64::from(memory) << 20);
@@ -61,15 +74,8 @@ async fn daemons_get_another_size_without_losing_work() {
     place.asked.hold(false);
     let after = last_number(&turn(&place, &session, 0).await);
 
-    let idle = "UPDATE sessions SET active_at = now() - interval '20 minutes'";
-    place.home.database.run(idle).await;
     let daemon = place.daemon().await;
-    let sleeps = async {
-        while docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await == "true" {
-            sleep(Duration::from_millis(200)).await;
-        }
-    };
-    timeout(Duration::from_secs(60), sleeps).await.unwrap();
+    place.puts_daemon_to_sleep().await;
     place.prompt(&session, "say: Two").await;
     turn(&place, &session, after).await;
     place.has_size(500, 768).await;

@@ -9,6 +9,7 @@ use support::{
     Server, TestDatabase,
     browser::{Browser, add, add_machine, audit, done, person, refused, set_access, set_up},
     command,
+    home::shares,
     worker::{FakeWorker, TestHost, add_host, create_code, running_host, signal},
 };
 use swarm_protocol::v1::{
@@ -465,6 +466,99 @@ async fn the_oldest_worker_never_gets_the_normal_network() {
         .await;
     assert_eq!(state("running").await["network"], "proxy");
     assert_eq!(alex.json(&settings).await["stillNormal"], 0);
+}
+
+/// It doesn't know everyone's share, the size of daemons or that a sandbox replaces another one.
+#[tokio::test]
+async fn the_oldest_worker_gets_nothing_that_it_does_not_know() {
+    let (_database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Old laptop").await;
+    let code = create_code(&alex, &host).await;
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&key, &code);
+    hello.protocol_version = OLDEST_WORKER;
+    hello.backends = vec![Backend {
+        name: "docker".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into()],
+        containers: true,
+        least_memory_mb: 64,
+        ..Default::default()
+    }];
+    let backends = hello.backends.clone();
+    worker.introduce(hello).await.unwrap();
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let sandboxes =
+        json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+    let change = json!({
+        "sandboxes": sandboxes, "network": { "network": "proxy" }, "shares": shares(2, 1)
+    });
+    done(alex.patch(&settings, change).await).await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let machine = format!("/machines/{}", settings.rsplit('/').next().unwrap());
+    let state = async |sandbox: &str, expected: &str| {
+        let path = format!("/sandboxes/{sandbox}");
+        alex.wait_for(&path, |sandbox| sandbox["state"] == expected)
+            .await
+    };
+    let id = |made: Value| made["id"].as_str().unwrap().to_owned();
+
+    // The server keeps to shares by itself.
+    let set_up = alex.post(&format!("{machine}/set-up"), Value::Null).await;
+    let personal = id(done(set_up).await);
+    worker
+        .follow(&personal, Wanted::Running, Status::Running)
+        .await;
+    state(&personal, "running").await;
+    let list = format!("{machine}/sandboxes");
+    let second = add(&alex, &list, json!({ "name": "Second" })).await;
+    let second = second.rsplit('/').next().unwrap();
+    state(second, "stopped").await;
+    let start = json!({ "running": true });
+    let start = alex.patch(&format!("/sandboxes/{second}"), start).await;
+    let reason = refused(start, StatusCode::CONFLICT).await;
+    assert!(reason.contains("your running sandbox limit"), "{reason}");
+    let third = alex.post(&list, json!({ "name": "Third" })).await;
+    let reason = refused(third, StatusCode::CONFLICT).await;
+    assert!(reason.contains("your sandbox limit"), "{reason}");
+
+    // It would delete a sandbox and then have no room for the next one.
+    let storage = |most: Option<u32>| json!({ "limits": { "maxStorageMb": most } });
+    let reset = format!("/sandboxes/{personal}/reset");
+    let nothing = json!({ "sessions": [] });
+    done(alex.patch(&settings, storage(Some(0))).await).await;
+    let refusal = alex.post(&reset, nothing.clone()).await;
+    let reason = refused(refusal, StatusCode::CONFLICT).await;
+    assert!(reason.contains("storage limit"), "{reason}");
+    assert!(reason.contains("updated the worker"), "{reason}");
+    state(&personal, "running").await;
+    done(alex.patch(&settings, storage(None)).await).await;
+    // One more than Alex may have is no problem.
+    done(
+        alex.patch(&settings, json!({ "shares": shares(1, 1) }))
+            .await,
+    )
+    .await;
+    let new = id(done(alex.post(&reset, nothing).await).await);
+    worker
+        .follow(&personal, Wanted::Deleted, Status::Gone)
+        .await;
+    worker.follow(&new, Wanted::Running, Status::Running).await;
+    state(&new, "running").await;
+
+    // Its daemons would keep their size.
+    let size = json!({ "agents": { "agentCpuMillis": 2000, "agentMemoryMb": 2048 } });
+    let refusal = alex.patch(&host, size.clone()).await;
+    let reason = refused(refusal, StatusCode::CONFLICT).await;
+    assert!(reason.contains("Update it first"), "{reason}");
+    assert_eq!(alex.json(&host).await["agentMemoryMb"], 1024);
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&key, "");
+    hello.backends = backends;
+    worker.introduce(hello).await.unwrap();
+    done(alex.patch(&host, size).await).await;
+    assert_eq!(alex.json(&host).await["agentMemoryMb"], 2048);
 }
 
 #[tokio::test]

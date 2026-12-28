@@ -187,6 +187,10 @@ async fn change(
     if let Some(problem) = change.agents.as_ref().and_then(AgentSizeChange::problem) {
         return Err(Problem::mistake(problem));
     }
+    if let Some(size) = change.agents {
+        let saved = hosts.set_agent_size(&by, id, size).await?;
+        saved.map_err(Problem::conflict)?;
+    }
     if let Some(text) = change.name {
         let name = name(&text)?;
         let saved = hosts.rename(&by, id, &name).await?;
@@ -200,9 +204,6 @@ async fn change(
     }
     if let Some(limits) = change.limits {
         hosts.set_host_limits(&by, id, limits).await?;
-    }
-    if let Some(size) = change.agents {
-        hosts.set_agent_size(&by, id, size).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

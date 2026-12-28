@@ -6,7 +6,7 @@ use std::{
 };
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use sqlx::{Connection as _, PgConnection, PgPool, types::Json};
+use sqlx::{Connection as _, PgConnection, PgExecutor, PgPool, types::Json};
 use swarm_protocol::{
     OLDEST_WORKER, PROTOCOL_VERSION,
     capacity::Need,
@@ -1087,15 +1087,21 @@ impl Hosts {
         by: &SignedIn,
         id: Uuid,
         size: AgentSizeChange,
-    ) -> sqlx::Result<()> {
+    ) -> sqlx::Result<Result<(), &'static str>> {
         let mut change = self.pool.begin().await?;
         let Some(name) = lock_host(&mut change, id).await? else {
-            return Ok(());
+            return Ok(Ok(()));
         };
         let old = AgentSize::on(&mut *change, id).await?;
         let size = size.onto(old);
         if old == size {
-            return Ok(());
+            return Ok(Ok(()));
+        }
+        // It says nothing about what it doesn't know, and the daemons would keep their size.
+        if has_old_worker(&mut *change, id).await? {
+            return Ok(Err(
+                "The worker on this host can't change the size of agent daemons. Update it first.",
+            ));
         }
         sqlx::query("UPDATE hosts SET agent_cpu_millis = $2, agent_memory_mb = $3 WHERE id = $1")
             .bind(id)
@@ -1120,7 +1126,7 @@ impl Hosts {
             .await?;
         change.commit().await?;
         self.sync(id);
-        Ok(())
+        Ok(Ok(()))
     }
 
     pub async fn remove_machine(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<()> {
@@ -1478,6 +1484,15 @@ async fn known_host(
     sqlx::query_as("SELECT id, name FROM hosts WHERE public_key = $1 FOR UPDATE")
         .bind(public_key)
         .fetch_optional(change)
+        .await
+}
+
+/// Whether a host's worker is older than the server, so it doesn't know everything that the
+/// server does.
+pub async fn has_old_worker(from: impl PgExecutor<'_>, host: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT needs_update IS NOT DISTINCT FROM 'worker' FROM hosts WHERE id = $1")
+        .bind(host)
+        .fetch_one(from)
         .await
 }
 

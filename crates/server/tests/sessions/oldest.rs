@@ -52,7 +52,13 @@ async fn the_oldest_agent_daemon_still_works() {
     let result = of(&shared, "result")[0];
     assert_eq!(result["failed"], true);
     assert_eq!(result["text"], "This tool isn't shared any more.");
-    done(riley.delete(&session).await).await;
+    // It sleeps and wakes up like a newer one. The stand-in forgets its sessions then.
+    place.puts_daemon_to_sleep().await;
+    let next = place.start("ls").await;
+    asks(&place, &next, 0).await;
+    for session in [&session, &next] {
+        done(riley.delete(session).await).await;
+    }
     place.host_deleted_all().await;
 
     let log = place.home.worker_files.log.text();

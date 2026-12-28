@@ -241,6 +241,10 @@ impl Line {
         self.capacity.why_no_more(machine, person)
     }
 
+    pub fn why_no_storage(&self, machine: &Machine, person: Uuid) -> Option<String> {
+        self.capacity.why_no_storage(machine, person)
+    }
+
     pub fn room(&self, machine: &Machine, person: Uuid) -> Option<u64> {
         self.capacity.room(machine, person)
     }

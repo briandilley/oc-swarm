@@ -101,5 +101,10 @@ for the daemon and 130 MB for each of them.
 - A worker from before this change ignores shares and only keeps to the limits of the machine and
   the host. The server's own check is enough then, with one small gap: a person's next sandbox may
   start while their last one is still stopping. A newer worker waits until it has stopped.
+- Such a worker also can't change the size of a daemon, and doesn't know that a sandbox replaces
+  another one. So until it is updated, a new size is refused, and so is a reset while the storage of
+  the machine or the host is full.
+- After a restore, sandboxes that only their host still knows can bring someone above their share.
+  They stay and count, and their owner can use and delete them.
 - An update gives an exception to everyone who has more than one sandbox on a machine, so that
   they can still run all of them.

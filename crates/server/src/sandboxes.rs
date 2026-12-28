@@ -20,7 +20,7 @@ use crate::{
     backup, git,
     hosts::{
         Hosts, Kept, MACHINE, MOST_KEPT, Machine, NetworkKind, Refused, Reported, SandboxUsage,
-        lock_host, lock_host_of_machine,
+        has_old_worker, lock_host, lock_host_of_machine,
     },
     identity::SignedIn,
     limits::{Capacity, Exceptions, Limits, OwnShare, of_machine},
@@ -528,10 +528,18 @@ impl Sandboxes {
         }
         let mut line = Line::on(change, &self.hosts, machine.host_id).await?;
         // Whoever has too much already must still be able to reset what they have.
-        if new != New::Again
-            && let Some(reason) = line.why_no_more(&machine, by.user_id)
+        if new != New::Again {
+            if let Some(reason) = line.why_no_more(&machine, by.user_id) {
+                return Ok(Err(Denied::Unavailable(reason)));
+            }
+        } else if let Some(reason) = line.why_no_storage(&machine, by.user_id)
+            && has_old_worker(&mut *change, machine.host_id).await?
         {
-            return Ok(Err(Denied::Unavailable(reason)));
+            // It would delete the sandbox, and then refuse to make the new one.
+            return Ok(Err(Denied::Unavailable(format!(
+                "{reason} You can reset your sandbox once there is room, or once an \
+                 administrator has updated the worker there."
+            ))));
         }
         let need = need(machine.sandboxes.cpu_millis, machine.sandboxes.memory_mb);
         let start = Start {

@@ -501,6 +501,18 @@ impl Capacity {
         all.find_map(|(whose, limits, taken)| Some(limits.refuses_new(&taken)?.explain(whose)))
     }
 
+    /// The same, but only if there is no storage left.
+    pub fn why_no_storage(&self, machine: &Machine, person: Uuid) -> Option<String> {
+        let mut all = self.all_limits(machine, person);
+        all.find_map(|(whose, limits, taken)| {
+            let storage = v1::Limits {
+                storage_mb: limits.storage_mb,
+                ..Default::default()
+            };
+            Some(storage.refuses_new(&taken)?.explain(whose))
+        })
+    }
+
     /// Why a sandbox of this person can't run on a machine now, or the agent daemon beside it.
     pub fn why_full(
         &self,
