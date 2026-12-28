@@ -25,6 +25,19 @@ let daemon
 before(async () => (openai = await OpenAI.start()))
 after(() => openai.close())
 
+/** Below those that systems give to outgoing connections, like `freePort` in `web/tests/swarm.ts`. */
+async function freePort() {
+  for (;;) {
+    const port = 10_000 + Math.floor(Math.random() * 18_000)
+    const isFree = await new Promise((found) => {
+      const server = http.createServer()
+      server.once("error", () => found(false))
+      server.listen(port, "127.0.0.1", () => server.close(() => found(true)))
+    })
+    if (isFree) return port
+  }
+}
+
 /** The real program, which the server talks to through the worker. */
 class Daemon {
   home = mkdtempSync(join(tmpdir(), "daemon-"))
@@ -33,10 +46,7 @@ class Daemon {
   plans = new Map()
 
   async start() {
-    const server = http.createServer().listen(0, "127.0.0.1")
-    await new Promise((resolve) => server.on("listening", resolve))
-    this.port = server.address().port
-    await new Promise((resolve) => server.close(resolve))
+    this.port = await freePort()
     const { PATH } = process.env
     const env = { PATH, HOME: this.home, TMPDIR: this.home, PORT: String(this.port), ...openai.environment() }
     this.process = spawn(process.execPath, [DAEMON], { env, stdio: ["ignore", "pipe", "pipe"] })
@@ -44,7 +54,8 @@ class Daemon {
     for (const stream of [this.process.stdout, this.process.stderr])
       stream.on("data", (text) => {
         this.log += text
-        isReady ||= String(text).includes("ready")
+        // Not "address already in use".
+        isReady ||= /\bready\b/.test(String(text))
       })
     await until(() => isReady, () => this.log)
     this.follow()
