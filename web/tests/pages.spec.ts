@@ -1894,7 +1894,9 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await riley.screenshot({ path: "test-results/files-asleep.png" })
   await riley.goto(notes)
   await riley.getByRole("link", { name: "Open a terminal" }).click()
-  await expect(riley.getByText("Your sandbox is waking up.")).toBeVisible()
+  // Too short to see if Docker is quick.
+  const prompted = riley.getByRole("region", { name: "Terminal", exact: true }).filter({ hasText: "/workspace/" })
+  await expect(riley.getByText("Your sandbox is waking up.").or(prompted)).toBeVisible({ timeout: 45_000 })
   await riley.screenshot({ path: "test-results/terminal-waking.png" })
   await expect(riley.getByRole("region", { name: "Terminal", exact: true })).toContainText("/workspace/", { timeout: 45_000 })
   await press(riley, "Close")
