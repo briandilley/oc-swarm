@@ -2,7 +2,7 @@ import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_pr
 import { createHash, randomUUID } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
-import { createServer as createWebServer, type Server } from "node:http"
+import { createServer as createWebServer, type Server, type ServerResponse } from "node:http"
 import { createServer as createSecureServer } from "node:https"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -45,6 +45,8 @@ export class Swarm {
   gitHubIsDown = false
   /** Where a stand-in for Ollama is, with a key. */
   modelServer = ""
+  /** Does what its models do with a request, which only gets there with the key. */
+  askModel?: (path: string, body: string, response: ServerResponse) => void
   url = ""
   port = 0
   /** Where programs find it, which don't know the names that a browser is told. */
@@ -289,7 +291,7 @@ export class Swarm {
   /** Stands in for Ollama behind something that wants a key. Returns where it listens. */
   private async startModels() {
     const cloud = { name: "big:cloud", remote_host: "https://ollama.com:443" }
-    this.models = createWebServer((request, response) => {
+    this.models = createWebServer(async (request, response) => {
       const answers: Record<string, object> = {
         "/api/version": { version: "0.40.26" },
         "/api/tags": { models: [{ name: "qwen3:30b" }, { name: "tiny:1b" }, cloud] },
@@ -297,6 +299,11 @@ export class Swarm {
       }
       const answer = answers[request.url!]
       const known = request.url === "/api/version" || request.headers.authorization === "Bearer model-secret"
+      if (known && !answer && this.askModel) {
+        let body = ""
+        for await (const part of request) body += part
+        return this.askModel(request.url!, body, response)
+      }
       response.writeHead(!known ? 401 : answer ? 200 : 404, { "content-type": "application/json" })
       response.end(JSON.stringify(known ? (answer ?? {}) : {}))
     })

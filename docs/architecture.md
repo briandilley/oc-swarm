@@ -473,7 +473,14 @@ Programs in a sandbox use the models of its owner at `http://127.0.0.1:3129`, wh
 and passes each request to the worker, which adds the sandbox's ID and has places of its own for this,
 so that `git` never waits for a model. `web/sandbox_models.rs` finds the owner, and answers with the
 plain protocol, without lines about waiting. It also answers the lists, `GET /v1/models` and
-`GET /api/tags`. Any other path is refused there. OpenCode and agents don't use shared models yet.
+`GET /api/tags`. Any other path is refused there. Remote agents don't use shared models yet.
+
+In OpenCode, `plugin/src/shared-models.ts` adds the provider `swarm-models` with the models that the
+person may use, for every folder that isn't a machine's. OpenCode only knows an address that doesn't exist, and
+no key. The plugin's hook sends each request to the server with the device's token, and `frame.ts` makes
+an ordinary answer of what comes back. OpenCode doesn't speak Ollama's own API, so `ollama.ts` does. When
+someone stops a session, the plugin ends its request, which frees the place. OpenCode never repeats a
+request to these models. The plugin does, but only if the connection broke while others were still first.
 
 [ADR 0039](adr/0039-model-requests-go-through-the-server.md) says why requests go through the server,
 and [the research](research/shared-models.md) has the design.

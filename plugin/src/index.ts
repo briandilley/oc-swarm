@@ -7,6 +7,7 @@ import { Plugin } from "@opencode/plugin"
 import { load } from "./account.ts"
 import { register as registerNative } from "./native.ts"
 import { State } from "./native-session.ts"
+import { register as registerShared } from "./shared-models.ts"
 import { Tools } from "./tools.ts"
 
 /** How often to look whether the person signed in or out in a terminal, in milliseconds. */
@@ -20,6 +21,7 @@ export default Plugin.define({
     // First, and it never fails. If anything here did, OpenCode would drop all of the plugin's hooks,
     // also those that keep what remote agents wrote away from local ones.
     const { problem, offer } = await registerNative(context, over.signal)
+    await registerShared(context, over.signal)
     let signedIn = Boolean(await load().catch(() => undefined))
     const available = () => signedIn
     await new Tools(context, over.signal).register(available).catch((error) => console.error("swarm: tools", error))

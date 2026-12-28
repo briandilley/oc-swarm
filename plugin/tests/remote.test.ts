@@ -667,6 +667,7 @@ test("whatever fails in the plugin, no local agent goes on with what a remote on
   await laptop.configure({ ...localAi, permissions: [{ action: "*", resource: "*", effect: "allow" }] })
   const source = (name: string) => join(laptop.home, "plugin/src", name)
   const [guards, start] = [await readFile(source("native.ts"), "utf8"), await readFile(source("index.ts"), "utf8")]
+  const shared = await readFile(source("shared-models.ts"), "utf8")
   const local = async (session: ReturnType<typeof native>) => {
     await api("POST", `${session.at}/agent`, { agent: "build" })
     await api("POST", `${session.at}/model`, { model: { providerID: "nobody", id: "test" } })
@@ -706,8 +707,22 @@ test("whatever fails in the plugin, no local agent goes on with what a remote on
     )
     await local(moved)
     await moved.ends(/^Problem: This session belongs to a machine/)
-    assert.equal(ai.seen.slice(seen), "", "the local AI saw something of it")
     await writeFile(source("index.ts"), start)
+
+    // Neither the provider of shared models, nor what it adds. Everything else still works.
+    const refused = async () => (await moved.story()).filter((line) => /^Problem: This session belongs/.test(line)).length
+    for (const [from, to] of [
+      ["await provider.transform(", "await (provider as any).gone("],
+      ["const models = this.kept", 'if (editor) throw new Error("broken")\n        const models = this.kept'],
+    ] as const) {
+      await breaks("shared-models.ts", from, to)
+      const before = await refused()
+      await local(moved)
+      await until("it is refused again", async () => (await refused()) > before)
+      await onMachine()
+      await writeFile(source("shared-models.ts"), shared)
+    }
+    assert.equal(ai.seen.slice(seen), "", "the local AI saw something of it")
 
     // The plugin is gone. Its folder still allows nothing.
     await laptop.configure({ ...localAi, plugins: [] })
@@ -720,6 +735,7 @@ test("whatever fails in the plugin, no local agent goes on with what a remote on
   } finally {
     await writeFile(source("native.ts"), guards)
     await writeFile(source("index.ts"), start)
+    await writeFile(source("shared-models.ts"), shared)
     await laptop.configure(localAi)
     laptop.run("service", "restart")
   }

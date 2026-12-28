@@ -244,6 +244,26 @@ export const models = (access: Access, connection: string) =>
     patience: PATIENCE_FOR_MODELS,
   })
 
+/** A model that someone shares with the person. */
+export type SharedModel = {
+  id: string
+  name: string
+  protocol: string
+  /** In tokens, as the next one. */
+  context: number
+  longestAnswer: number
+  tools: boolean
+  pictures: boolean
+}
+export const sharedModels = (access: Access, signal: AbortSignal) =>
+  ask<SharedModel[]>(access, "GET", "/shared-models", { signal })
+/** Passes a request on as it is. The answer has the form that `frame.ts` reads. */
+export async function askModel(access: Access, path: string, file: Uint8Array<ArrayBuffer>, headers: Record<string, string>, signal: AbortSignal) {
+  const response = await send(access, "POST", `/shared-models${path}`, { file, headers, signal, endless: true })
+  if (!response.ok) throw refusal(response, await read(access, response))
+  return response
+}
+
 export const chatgptPlans = (access: Access) => ask<ChatgptPlan[]>(access, "GET", "/chatgpt-plans", { oldest: HAS_CHATGPT })
 /** Gets the agent's daemon ready for signing in to another account there. */
 export const addChatgpt = (access: Access, machineId: string, name: string) =>
@@ -353,7 +373,14 @@ export async function entries(access: Access, id: string, after: number, signal:
 const at = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
 type To = Server & { token?: string; renewed?: AbortSignal | undefined }
-type Options = { body?: object; file?: Uint8Array<ArrayBuffer>; signal?: AbortSignal | undefined }
+type Options = {
+  body?: object
+  file?: Uint8Array<ArrayBuffer>
+  signal?: AbortSignal | undefined
+  headers?: Record<string, string>
+  /** For an answer in which nothing may come for minutes. */
+  endless?: true
+}
 /** `exact` is for what a program uses and nobody sees. */
 type Asked = Options & { patience?: number; anyVersion?: true; oldest?: number; exact?: true }
 
@@ -403,10 +430,11 @@ export const needsApproval = (server: string, approvedAt = 1) =>
 /** Servers from before the first number don't send one. */
 const versionOf = ({ headers }: Response) => Number(headers.get(VERSION_HEADER) ?? 1)
 
-async function send(to: To, method: string, path: string, { body, file, signal }: Options): Promise<Response> {
+async function send(to: To, method: string, path: string, options: Options): Promise<Response> {
+  const { body, file, signal, endless } = options
   const { token, renewed } = to
   const { server, fingerprint } = whereIs(to)
-  const headers: Record<string, string> = { [VERSION_HEADER]: String(VERSION) }
+  const headers: Record<string, string> = { ...options.headers, [VERSION_HEADER]: String(VERSION) }
   if (token) headers.authorization = `Bearer ${token}`
   if (body) headers["content-type"] = "application/json"
   // Only for reading. Anything else may have arrived already.
@@ -421,6 +449,8 @@ async function send(to: To, method: string, path: string, { body, file, signal }
     // of that. Reading can start over soon, but anything else would wait for its time limit first.
     keepalive: method === "GET",
     signal: AbortSignal.any(ends),
+    // Bun gives up after some minutes otherwise.
+    ...(endless && { timeout: false }),
   }
   const response = await fetchFrom({ server, fingerprint }, `/api/device${path}`, init).catch(async (error) => {
     if (error instanceof Impostor) throw new Problem(`${server} ${IMPOSTOR}`)
@@ -439,7 +469,7 @@ async function send(to: To, method: string, path: string, { body, file, signal }
   if (!server.startsWith("http:") || !known || !isFingerprint(known)) throw unreachable(server)
   const { hostname, port } = new URL(server)
   moved.set(server, { server: `https://${hostname}:${port || 80}`, fingerprint: known })
-  return send(to, method, path, { body, file, signal })
+  return send(to, method, path, options)
 }
 
 const IMPOSTOR =

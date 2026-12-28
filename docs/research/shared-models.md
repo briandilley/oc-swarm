@@ -288,7 +288,9 @@ with waits of 330 and 420 seconds:
   and the SDK for 330, and then showed the answer.
 - **Stopping while waiting** only reaches our request if the hook is written in the Effect form of OpenCode's
   plugin API, which tells it. Then the request ended within 11 ms in `opencode run` and 4 ms in the SDK. In the
-  form with promises, it stayed open, and would have kept its place in line.
+  form with promises, it stayed open, and would have kept its place in line. Our plugin uses that form. It ends
+  the request itself when OpenCode reports `session.execution.interrupted`, which took between 10 and 75 ms. With a
+  model class of our own, OpenCode doesn't end a running answer either, so the event does that too.
 - OpenCode doesn't end the request for the title when a session is stopped, in either form.
 - Programs in a sandbox get no such frame, because they expect the plain protocol. They wait
   without headers for as long as they want.
@@ -326,8 +328,9 @@ The line of waiting requests isn't in the database, because requests end with th
 - **Sandbox or agent daemon to server:** the name `models.swarm`, next to `logins.swarm`. It has places
   of its own, for each sandbox and for each host, so `git` never waits for a model.
 - **Plugin or daemon to server:** the server answers at once with the frame described above. The
-  request says which session it belongs to and whether it is for a title. Both sides use the Effect
-  form of the hook, and `headerTimeout: false` at the provider, see "Long waits".
+  request says which session it belongs to and whether it is for a title. The daemon uses the Effect
+  form of the hook, and the plugin ends requests by itself. Both have `headerTimeout: false` at the provider,
+  see "Long waits".
 - **Programs in a sandbox:** the plain protocol, at a port on `127.0.0.1` that is the same everywhere.
   `SWARM_MODELS_URL` has the address. Nothing sets `ANTHROPIC_BASE_URL` or similar, because that would
   redirect someone's own tools. `GET /v1/models` and `GET /api/tags` list what the owner may use, and

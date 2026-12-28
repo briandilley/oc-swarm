@@ -805,6 +805,13 @@ agent gets only the prompt, which says that a local agent wrote it. Questions of
 you alone. One chat can start 5 sessions, and have 3 at work at once. To forbid all of this, add a rule to
 `opencode.json`: `"permissions": [{ "action": "remote_sessions*", "resource": "*", "effect": "deny" }]`.
 
+If someone in the swarm shares models with you, `/models` has them under "Shared local models", for
+your sessions on this computer. Choose one as you would any other. What you write then goes through the
+swarm to that model. If others use the model too, your request waits for its turn,
+and Esc twice takes it out of the line. That doesn't stop subagents, which OpenCode lets go on, so the
+model may stay busy until you stop them too. If the model or the swarm can't be reached, the session says so
+and keeps its work. Write "go on" later, or choose another model. Nothing changes the model for you.
+
 On your phone, OpenCode Mobile does the same. Ask your local agent there which remote agents you have, and what
 to tell them.
 
