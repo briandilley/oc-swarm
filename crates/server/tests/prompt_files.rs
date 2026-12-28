@@ -293,6 +293,6 @@ async fn a_new_encryption_key_drops_prompts_with_files() {
     let replaced = events.iter().find(|event| event[3].contains("with files"));
     assert_eq!(
         replaced.unwrap()[3],
-        "All saved AI and Git connections and the keys of model servers were deleted, and prompts that waited with files were dropped"
+        "All saved AI and Git connections, the keys of model servers and the client secret of the sign-in provider were deleted, and prompts that waited with files were dropped"
     );
 }
