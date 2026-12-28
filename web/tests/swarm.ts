@@ -173,6 +173,16 @@ export class Swarm {
     this.worker = { child: this.run("swarm-worker", ["run"], env), env }
   }
 
+  /** Joins one more host and keeps its worker running. The others here are only about the first one. */
+  async joinAnother(id: string, code: string) {
+    const env = { ...this.worker!.env, SWARM_STATE_DIR: join(this.folder, `worker-${id}`) }
+    const joining = this.run("swarm-worker", ["join", this.url], env)
+    joining.stdin?.end(`${code}\n`)
+    const status = await new Promise((done) => joining.on("exit", done))
+    if (status !== 0) throw new Error(`swarm-worker join failed with ${status}`)
+    this.run("swarm-worker", ["run"], env)
+  }
+
   /** Lets everyone have more sandboxes than they start with. */
   readonly shares = { personSandboxes: 100, personRunning: 100 }
 

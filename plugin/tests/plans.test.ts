@@ -12,6 +12,7 @@ import { after, before, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { Swarm } from "../../web/tests/swarm.ts"
+import { add, type Conversation, EMPTY, type Entry, type Message } from "../src/conversation.ts"
 import type { Around } from "../src/plans.ts"
 import type { Plan, PlanTask, Session } from "../src/server.ts"
 
@@ -258,6 +259,52 @@ test("a plan in words is plain, also with a title that isn't", () => {
   // The note is for Alex, so a local agent would think that it did that.
   assert.match(lines[2]!, /It was stopped, and waits for a prompt\. If the person stopped it, only they can continue it/)
   assert.match(lines[3]!, /Its session was deleted\.$/)
+})
+
+test("a chat hears what lasts, and nothing of what Alex talks about with an agent", async () => {
+  const { stateNow } = await import("../src/updates.ts")
+  const now = (one: Partial<PlanTask>, conversation?: Conversation) => stateNow(planWith([one]).tasks[0]!, conversation)
+  for (const [one, key, over, passes] of [
+    [{ state: "waiting" }, "", false, undefined],
+    [{ state: "waiting", problem: "This machine is full." }, "waits", false, true],
+    [{ state: "failed", problem: "You can't use this machine any more." }, "failed", true, undefined],
+    [{}, "deleted", true, undefined],
+    [{ session: session({ state: "working" }) }, "", false, undefined],
+    [{ session: session({ state: "idle", stopping: true }) }, "", false, undefined],
+    // More may have happened there.
+    [{ session: session({ state: "idle", behind: true }) }, "", false, undefined],
+    [{ session: session({ state: "asking" }) }, "asks", false, true],
+    [{ session: session({ state: "idle", offline: true }) }, "offline", false, true],
+    [{ session: session({ state: "notCloned" }) }, "notCloned", true, undefined],
+    [{ session: session({ state: "idle", endedBecause: "Its sandbox was deleted." }) }, "ended", true, undefined],
+  ] as [Partial<PlanTask>, string, boolean, boolean | undefined][]) {
+    const found = now(one)
+    assert.deepEqual([found.key, found.over, found.passes], [key, over, passes], JSON.stringify(one))
+  }
+
+  const says = (...entries: Entry[]) => add(EMPTY, [...entries, { type: "ready" }])
+  const brief: Entry = { type: "prompt", id: "p1", text: "Test it" }
+  const done: Entry = { type: "text", id: "t1", text: `Start ${"x".repeat(3_000)} end` }
+  const idle = { session: session({ state: "idle" }) }
+  const result = now(idle, says(brief, done))
+  assert.deepEqual([result.key, result.over, result.short], ["done:p1", true, "is done"])
+  assert.match(result.text, /It wrote last:\nStart x+\n\[\d+ characters left out\]\nx+ end$/)
+  assert.ok(result.text.length < 1_200)
+  // It went on since the server was asked.
+  assert.equal(now(idle, says(brief, done, { type: "started" })).key, "")
+  assert.equal(now({ session: session({ state: "idle", stoppedNote: "You stopped this agent." }) }, says(brief)).key, "stopped:p1")
+
+  const later = (text: string, message?: Message): Entry => ({ type: "prompt", id: "p2", text, ...(message && { message }) })
+  for (const [entry, isPrivate] of [
+    [later("Written by the agent in a local OpenCode chat:\n\nMore"), false],
+    [later("[A message]", { from: "One", text: "Written elsewhere" }), false],
+    [later("Not like that"), true],
+  ] as [Entry, boolean][]) {
+    const { key, text } = now(idle, says(brief, entry, done))
+    assert.equal(key, "done:p2")
+    assert.equal(text.includes("The person wrote to this agent themselves"), isPrivate)
+    assert.equal(text.includes("It wrote last"), !isPrivate)
+  }
 })
 
 test("a server from before plans says that it needs an update", async () => {

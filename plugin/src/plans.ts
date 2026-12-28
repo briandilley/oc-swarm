@@ -45,7 +45,7 @@ export type Around = {
 }
 type Input = Record<string, unknown>
 /** What the agent hears, and the sessions that its person approved with the plan. */
-type Told = { text: string; sessions?: string[] }
+type Told = { text: string; plan: string; proposed?: true; sessions?: string[] }
 export type PlanTool = {
   name: string
   description: string
@@ -117,7 +117,9 @@ export const PLAN_TOOLS: PlanTool[] = [
       plan: PLAN,
       wait: {
         type: "integer",
-        description: `Waits up to this many seconds until no agent of the plan is at work any more, at most ${LONGEST_WAIT}`,
+        description:
+          `Waits up to this many seconds until no agent of the plan is at work any more, at most ${LONGEST_WAIT}. Only for ` +
+          "something that can't wait: this chat hears by itself what comes of the plan.",
       },
     },
     required: ["plan"],
@@ -160,11 +162,11 @@ async function propose(input: Input, { chat, folder, signal, idFor }: Around): P
   const lines = [
     `The plan for ${count(tasks.length, "agent")} waits for the person's approval. Its id is ${plan}, version ${version}. Nothing started yet.`,
     `They read and approve it with /swarm-plan in OpenCode's terminal, or at ${link}. Give them that link.`,
-    "Then use remote_plan_read with wait.",
+    "Then end your turn. This chat hears by itself what comes of it, and you go on once all of its agents are done.",
   ]
   const missing = await notPushed(folder, tasks, signal)
   if (missing) lines.push(missing)
-  return { text: lines.join("\n") }
+  return { text: lines.join("\n"), plan, proposed: true }
 }
 
 /** Finds what a task names. The agent hears which one is wrong. */
@@ -221,15 +223,16 @@ async function read(input: Input, { chat, signal }: Around): Promise<Told> {
       if (!(error instanceof Problem) || !error.passes || Date.now() >= until) throw error
     }
   }
-  return { text: marked(inWords(plan)), sessions: plan.tasks.flatMap(({ session }) => (session ? [session.id] : [])) }
+  return { text: marked(inWords(plan)), plan: id, sessions: plan.tasks.flatMap(({ session }) => (session ? [session.id] : [])) }
 }
 
 async function end(input: Input, { chat }: Around): Promise<Told> {
   const { id, approvedAt, endedAt } = await ofChat(words(input.plan), chat)
-  if (endedAt) return { text: "This plan has ended already." }
+  if (endedAt) return { text: "This plan has ended already.", plan: id }
   // Whoever approves it at the same moment is stopped too.
   await ask((access) => endPlan(access, id, { byAgent: true }))
-  return { text: approvedAt ? "The plan has ended, and its agents are stopping." : "The plan was taken back. Nothing started." }
+  const text = approvedAt ? "The plan has ended, and its agents are stopping." : "The plan was taken back. Nothing started."
+  return { text, plan: id }
 }
 
 /** A plan that this chat proposed. Any other is the same as one that doesn't exist. */

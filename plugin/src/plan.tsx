@@ -2,9 +2,9 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, onCleanup, Show } from "solid-js"
 
 import { Keys, Lost, Notice, Readable, reasonOf, useClick, useCurrent, useQuiet, useTone } from "./parts.tsx"
-import { count, nameOf, stateOfPlan, waits } from "./planned.ts"
+import { askToEnd, count, nameOf, stateOfPlan, stateOfTask, waits } from "./planned.ts"
 import { type Machine, machines, type Plan, plan, type PlanTask, type Session } from "./server.ts"
-import { stateOf, type Tone } from "./state.ts"
+import { stateOf } from "./state.ts"
 import { aboutMachine, type Swarm } from "./swarm.ts"
 import { inLine } from "./text.ts"
 
@@ -219,13 +219,7 @@ function Progress(props: Shown) {
   }
   const end = async () => {
     if (props.plan.endedAt || sending()) return
-    const sure = await context.ui.dialog.confirm({
-      title: "End this plan?",
-      message:
-        "All of its agents stop, and those that wait never start. Their sessions and files stay, and you can go on with each of them.",
-      label: { confirm: "End the plan", cancel: "Go on" },
-    })
-    if (sure) await send(() => swarm.endPlan(props.plan.id))
+    if (await askToEnd(context)) await send(() => swarm.endPlan(props.plan.id))
   }
   context.keymap.layer(() => ({
     commands: [
@@ -275,14 +269,6 @@ function Progress(props: Shown) {
       />
     </>
   )
-}
-
-/** What its agent does. Before the approval, there is nothing to say yet. */
-function stateOfTask({ session, state }: PlanTask, plan: Plan): { label: string; tone: Tone } | undefined {
-  if (session) return stateOf(session)
-  if (waits(plan)) return
-  if (state === "started") return { label: "Session deleted", tone: "muted" }
-  return state === "failed" || plan.endedAt ? { label: "Didn't start", tone: "muted" } : { label: "Waiting", tone: "warning" }
 }
 
 function Tasks(props: Shown) {

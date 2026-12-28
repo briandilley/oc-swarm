@@ -4,13 +4,14 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { Show } from "solid-js"
 
+import { Agents, AgentsPanel } from "./agents.tsx"
 import { ChangesPage } from "./changes.tsx"
 import { Asleep } from "./asleep.tsx"
 import { Banner } from "./banner.tsx"
 import { PlanPage } from "./plan.tsx"
 import { NewSessionPage, SessionPage } from "./session.tsx"
 import { Sessions } from "./sessions.tsx"
-import { ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
+import { AGENTS, ANSWER, ID, SESSIONS, Swarm } from "./swarm.ts"
 
 const FORMS_EVERY = 1_000
 
@@ -49,6 +50,18 @@ export default Plugin.define({
       }),
       slot({ append: "app", render: () => <Banner swarm={swarm} /> }),
       slot({ append: "session.composer.top", render: () => <Asleep swarm={swarm} /> }),
+      slot({
+        append: "session.composer.top",
+        render: ({ sessionID }) => <Agents swarm={swarm} chat={swarm.native() ? "" : sessionID} />,
+      }),
+      slot({
+        append: "session.panel",
+        render: (panel) => (
+          <Show when={panel.name === AGENTS}>
+            <AgentsPanel swarm={swarm} panel={panel} />
+          </Show>
+        ),
+      }),
       slot({
         append: "session.panel",
         render: (panel) => (

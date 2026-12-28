@@ -145,17 +145,22 @@ const TOOLS: Record<string, { label: string; about: string }> = {
   write: { label: "Write", about: "path" },
 }
 
+// Not a plain lookup, because the agent chooses the name.
+const known = ({ name }: Tool) => (Object.hasOwn(TOOLS, name) ? TOOLS[name] : undefined)
+
+/** The part of a tool's input that says the most. */
+function subjectOf(tool: Tool) {
+  const about = known(tool)?.about
+  const value = about && tool.input && typeof tool.input === "object" ? (tool.input as Record<string, unknown>)[about] : undefined
+  return typeof value === "string" ? value : ""
+}
+
+/** What an agent does with a tool, such as "Run npm test". */
+export const aboutTool = (tool: Tool) => `${known(tool)?.label ?? tool.name} ${subjectOf(tool).split("\n")[0]}`.trim()
+
 function ToolView(props: { tool: Tool }) {
   const context = usePlugin()
   const tone = useTone()
-  // Not a plain lookup, because the agent chooses the name.
-  const known = () => (Object.hasOwn(TOOLS, props.tool.name) ? TOOLS[props.tool.name] : undefined)
-  const subject = () => {
-    const about = known()?.about
-    const { input } = props.tool
-    const value = about && input && typeof input === "object" ? (input as Record<string, unknown>)[about] : undefined
-    return typeof value === "string" ? value : ""
-  }
   const state = (): { label: string; tone: Tone } | undefined => {
     const { asked, result, left } = props.tool
     if (asked === "waiting") return { label: "Asks first", tone: "warning" }
@@ -168,7 +173,7 @@ function ToolView(props: { tool: Tool }) {
   return (
     <Foldable text={props.tool.result?.text ?? ""} few={FEW_LINES}>
       <text fg={context.theme.text.base}>
-        <b>{known()?.label ?? props.tool.name}</b> {short(subject())}
+        <b>{known(props.tool)?.label ?? props.tool.name}</b> {short(subjectOf(props.tool))}
         <Show when={state()}>{(state) => <span style={{ fg: tone(state().tone) }}> {state().label}</span>}</Show>
       </text>
       <Show when={settled()}>{(settled) => <Answered settled={settled()} />}</Show>

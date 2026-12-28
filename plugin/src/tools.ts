@@ -10,6 +10,7 @@ import { PLAN_TOOLS, type PlanTool } from "./plans.ts"
 import { all, about, ask, begin, connectionsFor, excerpt, look, marked, nameOf, places, reach, read, send, settled, stateOf } from "./remote.ts"
 import { aiConnections, arrived, Problem, type Session, stop } from "./server.ts"
 import { inLine, titleOf, visible } from "./text.ts"
+import { FROM_AGENT, personWrote, Updates } from "./updates.ts"
 
 type Context = Plugin.Context
 type ToolContext = Parameters<Parameters<Parameters<Context["tool"]["transform"]>[0]>[0]["add"]>[0] extends {
@@ -31,9 +32,6 @@ const SENT = "sent/"
 const LIST = "list"
 const SEE_NAMES = "See the names of your machines, AI connections and remote sessions"
 
-/** So that people can tell these prompts from their own. */
-const FROM_AGENT = "Written by the agent in a local OpenCode chat:"
-
 /** What the person allowed in one chat. Only in memory, so that it ends with OpenCode at the latest. */
 type Chat = {
   allowed: Set<string>
@@ -49,10 +47,16 @@ export class Tools {
   private readonly context: Context
   private readonly chats = new Map<string, Chat>()
   private readonly left: AbortSignal
+  /** What chats hear about their plans. */
+  readonly updates: Updates
 
   constructor(context: Context, left: AbortSignal) {
     this.context = context
     this.left = left
+    this.updates = new Updates(context, left, (chat, sessions) => {
+      // After OpenCode started again, the agent has to be allowed again to know any names.
+      if (this.chats.get(chat)?.allowed.has(LIST)) for (const id of sessions) this.chat(chat).approved.add(id)
+    })
   }
 
   /** OpenCode allows whatever no rule names, so this makes it ask. A rule that forbids it wins. */
@@ -132,6 +136,7 @@ export class Tools {
         add(name, description, properties, required, (input, context) => this.plan(run, input, context))
     }))
     void this.forgetOld().catch(() => {})
+    void this.updates.begin().catch((error) => console.error("swarm: updates", error))
   }
 
   private async list(context: ToolContext) {
@@ -194,10 +199,17 @@ export class Tools {
   }
 
   private async read(input: Record<string, unknown>, context: ToolContext) {
-    const [, id] = await this.maySee(input, context)
+    const [root, id] = await this.maySee(input, context)
     const wait = Math.min(Math.max(Number(input.wait) || 0, 0), LONGEST_WAIT) * 1000
     const now = await settled(id, wait, context.signal)
-    const conversation = await read(id, context.signal)
+    let conversation = await read(id, context.signal)
+    const { started, approved, allowed } = this.chat(root)
+    // The plan doesn't cover what they talk about with its agent themselves.
+    if (approved.has(id) && !started.has(id) && !allowed.has(id) && personWrote(conversation)) {
+      await this.allow(context, id, `Read ${nameOf(titleOf(now))} on ${nameOf(now.machineName)}, where you wrote to the agent yourself`)
+      conversation = await read(id, context.signal)
+    }
+    await this.updates.heard(now, conversation).catch(() => {})
     const waiting = now.waiting.length ? "\nA prompt still waits until the agent can read it." : ""
     return marked(`${nameOf(titleOf(now))}\n${visible(stateOf(now))}${waiting}\n\n${excerpt(conversation, input.before as number | undefined)}`)
   }
@@ -215,13 +227,16 @@ export class Tools {
     await this.allow(context, LIST, SEE_NAMES)
     const root = await this.rootOf(context.sessionID)
     const { location } = await this.context.session.get({ sessionID: context.sessionID as never })
-    const { text, sessions = [] } = await run(input, {
+    const { text, plan, proposed, sessions = [] } = await run(input, {
       chat: root,
       folder: location.directory,
       signal: context.signal,
       idFor: async (what) => (await this.idFor(root, context, what)).id,
     })
     for (const id of sessions) this.chat(root).approved.add(id)
+    // Now, so that news about it reach the agent together with this, and don't start it once more.
+    if (proposed) await this.updates.follow(plan, root).catch((error) => console.error("swarm: updates", error))
+    await this.updates.look(plan)
     return text
   }
 

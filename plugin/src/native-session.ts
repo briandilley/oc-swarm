@@ -139,6 +139,16 @@ export const State = Rpc.define({
       },
       output: { type: "object", additionalProperties: false },
     },
+    /** The plan for several agents that a chat proposed, if one waits or runs. */
+    plan: {
+      input: {
+        type: "object",
+        properties: { chat: { type: "string" } },
+        required: ["chat"],
+        additionalProperties: false,
+      },
+      output: { type: "object", properties: { plan: { type: "object" } }, additionalProperties: false },
+    },
     /** Reads files that were dropped on the prompt of a session. */
     drop: {
       input: {

@@ -839,8 +839,14 @@ itself, also if you close the laptop right after. They can write to each other, 
 still ask you before they run commands. All of them stop after the hours in the plan, or once you or the local agent ends it. To
 approve other hours or another number of messages, use the web page.
 
-`/swarm-plan` also shows how a plan goes on. Press `o` to open the session of one agent and correct it, while the others
-go on, or `e` to end the plan. If you stop an agent yourself, no other agent can continue it.
+While a plan runs, a line above the prompt of that chat says how its agents are doing. `/swarm-plan` then opens them next to
+the chat, with what each one wrote or did last. Press `enter` to open the session of one agent and correct it, while the
+others go on, `v` to read the whole plan again, or `e` to end it. If you stop an agent yourself, no other agent can continue it.
+
+The chat hears by itself when an agent is done or can't go on, or when a question has waited for you for half a minute. This
+includes the end of what the agent wrote, which goes to the AI service of that chat. Once all agents are done, your local
+agent starts by itself and sums up what came of it. If you closed OpenCode, the chat catches up when you open it there again.
+If you write to an agent yourself, the chat only hears that you did. Your local agent has to ask you before it reads that session.
 
 If someone in the swarm shares models with you, `/models` has them under "Shared local models", for
 your sessions on this computer. Choose one as you would any other. What you write then goes through the

@@ -219,7 +219,7 @@ export function stateOf(session: Session): string {
 }
 
 /** Leaves the start and the end, which say the most. */
-function cut(text: string, most: number) {
+export function cut(text: string, most: number) {
   if (text.length <= most) return text
   const half = Math.floor(most / 2)
   return `${text.slice(0, half)}\n[${text.length - 2 * half} characters left out]\n${text.slice(-half)}`

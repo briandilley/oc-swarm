@@ -24,7 +24,8 @@ export default Plugin.define({
     await registerShared(context, over.signal)
     let signedIn = Boolean(await load().catch(() => undefined))
     const available = () => signedIn
-    await new Tools(context, over.signal).register(available).catch((error) => console.error("swarm: tools", error))
+    const tools = new Tools(context, over.signal)
+    await tools.register(available).catch((error) => console.error("swarm: tools", error))
     // Without this, the terminal says that this part is missing.
     const answer = async () =>
       context.rpc.register(State, {
@@ -34,6 +35,10 @@ export default Plugin.define({
           return {}
         },
         drop: async (input) => drop(input as Parameters<typeof drop>[0]),
+        plan: async (input) => {
+          const plan = await tools.updates.of((input as { chat: string }).chat)
+          return (plan ? { plan } : {}) as never
+        },
       })
     await answer().catch((error) => console.error("swarm: rpc", error))
     const timer = setInterval(async () => {

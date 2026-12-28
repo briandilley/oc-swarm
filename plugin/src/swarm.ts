@@ -19,7 +19,7 @@ import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { agentOf, firstPrompt, folderOf, prepareFolder, PROVIDER, repeated, type Start, State } from "./native-session.ts"
 import { checkPlace } from "./place.ts"
-import { choosePlan } from "./planned.ts"
+import { choosePlan, waits } from "./planned.ts"
 import { Ports } from "./ports.ts"
 import { type Local, localRepository, type Repository, webAddress } from "./repository.ts"
 import {
@@ -72,6 +72,8 @@ import { inFours, plain, titleOf } from "./text.ts"
 export const ID = "oc-swarm"
 /** The list of remote sessions, both as a page and as a panel. */
 export const SESSIONS = "oc-swarm.sessions"
+/** The panel with the agents of a plan. */
+export const AGENTS = "oc-swarm.agents"
 /** The command that shows what an agent asks. */
 export const ANSWER = "oc-swarm.answer"
 
@@ -443,13 +445,27 @@ export class Swarm {
   /** Shows a plan for several agents, which starts nothing before the person approves it there. */
   plans = () =>
     this.signedInFirst(async () => {
+      // The one of the chat on the screen, next to that chat. It has to be read on a page of its own first.
+      const route = this.context.ui.router.current()
+      const here = route.type === "session" && !this.native() ? await this.planOf(route.sessionID).catch(() => undefined) : undefined
+      if (here?.plan && waits(here.plan)) return this.readPlan(here.plan.id)
+      if (here?.plan && this.context.ui.panel.open(AGENTS)) return
       const all = await this.patiently(this.ask(plans)).catch((error) => {
         throw error instanceof Problem && error.status === 404 ? new Problem(NO_PLANS, error.status) : error
       })
       const id = await choosePlan(this.context, all)
-      // Not as `id`, which is a session on all other pages.
-      if (id) this.show("plan", { plan: id })
+      if (id) this.readPlan(id)
     })
+
+  // Not as `id`, which is a session on all other pages.
+  readPlan = (plan: string) => this.show("plan", { plan })
+
+  /** What a chat on this computer proposed, if that waits or runs. */
+  planOf = async (chat: string) => {
+    const directory = this.context.data.session.get(chat)?.location.directory
+    if (!directory) return {}
+    return (await this.stateRpc().plan({ chat }, { location: { directory } })) as { plan?: Plan }
+  }
 
   /** Has the server start exactly this version. Only once the person has read it. */
   approve = ({ id, version, hours, messages }: Plan) =>

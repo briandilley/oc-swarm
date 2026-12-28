@@ -108,3 +108,10 @@ refused them after the backup.
   person does that on a page of the plugin with `/swarm-plan`, or on the web page. On both, the brief is there in full. In the
   terminal they have to see its end first, and Enter does nothing, so that nobody approves by accident.
 - The local agent may read, stop and write to the agents of its plan without another question, because the person approved those.
+  Once the person wrote to one themselves, reading that session needs their answer, because the plan doesn't cover what they
+  talk about there.
+- The plugin compares a plan with what its chat heard last, and adds what is new. The server keeps no list of news, so a chat that
+  was closed for a while hears the newest state. The plugin notes what it told, and gives each update an ID that OpenCode
+  takes once.
+- Updates don't start the local AI while an agent is at work or waits for the person. It starts once all of them are done, and
+  not when the person ended the plan. Two agents that keep it going stop at the plan's messages and hours.
