@@ -51,8 +51,21 @@ impl Lasting {
     /// to its machine or were removed, or the sandbox was stopped or deleted. Says why, in words
     /// to show them, unless they are signed out.
     pub async fn sandbox_lost(self, by: SignedIn, sandbox: Uuid) -> Option<String> {
+        self.lost_in(by, sandbox, false).await
+    }
+
+    /// The same for something that counts as use of the sandbox for as long as it goes on.
+    pub async fn used_sandbox_lost(self, by: SignedIn, sandbox: Uuid) -> Option<String> {
+        self.lost_in(by, sandbox, true).await
+    }
+
+    async fn lost_in(self, by: SignedIn, sandbox: Uuid, uses: bool) -> Option<String> {
         let access = lost(self.sandboxes.hosts.changes(), || async {
-            let found = self.sandboxes.host_of_running(&by, sandbox).await?;
+            let found = if uses {
+                self.sandboxes.enter(&by, sandbox).await?
+            } else {
+                self.sandboxes.host_of_running(&by, sandbox).await?
+            };
             Ok(found.err().map(|denied| match denied {
                 Denied::Missing => "This sandbox was deleted.".into(),
                 Denied::Unavailable(why) => why,
@@ -83,6 +96,16 @@ impl Lasting {
         work: impl Future<Output = Result<T, String>>,
     ) -> Result<T, String> {
         work_unless(self.clone().sandbox_lost(by.clone(), sandbox), work).await
+    }
+
+    /// The same for `work` that counts as use of the sandbox.
+    pub async fn while_using<T>(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        work: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        work_unless(self.clone().used_sandbox_lost(by.clone(), sandbox), work).await
     }
 }
 

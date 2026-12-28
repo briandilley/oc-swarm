@@ -37,7 +37,7 @@ pub const GIVEN_BACK: &str = "From before the restore";
 
 #[derive(Clone)]
 pub struct Sandboxes {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     pub(crate) access: Access,
     pub(crate) hosts: Hosts,
 }
@@ -1190,7 +1190,8 @@ pub async fn delete_in(
 /// sessions for that, because whoever stops it changes the others next.
 pub async fn want(change: &mut PgConnection, id: Uuid, wanted: &str) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = ''
+        "UPDATE sandboxes SET wanted = $2, stopped_because = NULL, reported = NULL, problem = '',
+             used_at = CASE WHEN $2 = 'running' THEN now() ELSE used_at END
          WHERE id = $1",
     )
     .bind(id)

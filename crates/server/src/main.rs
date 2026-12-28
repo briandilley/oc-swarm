@@ -52,6 +52,7 @@ mod sessions;
 mod settings;
 mod shared_calls;
 mod sharing;
+mod sleep;
 mod stops;
 mod terminals;
 mod token;

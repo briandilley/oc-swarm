@@ -17,6 +17,8 @@ mod personal;
 mod private;
 #[path = "sessions/shared.rs"]
 mod shared;
+#[path = "sessions/sleeping.rs"]
+mod sleeping;
 mod support;
 #[path = "sessions/usage.rs"]
 mod usage;

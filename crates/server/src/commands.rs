@@ -63,7 +63,7 @@ impl Sandboxes {
         id: Uuid,
         command: &str,
     ) -> sqlx::Result<Result<Command, Denied>> {
-        let host = match self.host_of_running(by, id).await? {
+        let host = match self.enter(by, id).await? {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };

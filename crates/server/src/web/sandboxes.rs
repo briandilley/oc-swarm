@@ -198,7 +198,7 @@ async fn run(
         let line = format!("{line}\n");
         Some((line, (!last).then_some(command)))
     });
-    let lost = lasting.sandbox_lost(by, id);
+    let lost = lasting.used_sandbox_lost(by, id);
     Ok(as_they_happen(while_allowed(lines, lost)))
 }
 

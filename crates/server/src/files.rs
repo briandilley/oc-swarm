@@ -312,7 +312,7 @@ impl Files {
     }
 
     async fn ask(&self, by: &SignedIn, sandbox: Uuid, body: Request) -> Result<Asked> {
-        let host = match self.sandboxes.host_of_running(by, sandbox).await? {
+        let host = match self.sandboxes.enter(by, sandbox).await? {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
@@ -325,7 +325,7 @@ impl Files {
             Ok(Asked(stream))
         };
         // A host that is stuck can take a while.
-        let opened = self.lasting.while_allowed(by, sandbox, open).await;
+        let opened = self.lasting.while_using(by, sandbox, open).await;
         Ok(opened.map_err(Denied::Unavailable))
     }
 
@@ -416,7 +416,7 @@ impl Files {
                 }
                 Ok(())
             };
-            files.lasting.while_allowed(&by, sandbox, work).await
+            files.lasting.while_using(&by, sandbox, work).await
         }))
     }
 
@@ -443,7 +443,7 @@ impl Files {
             Err(denied) => return Ok(Err(denied)),
         };
         let (counted, left_out, left_out_count) =
-            match self.lasting.while_allowed(by, sandbox, asked.count()).await {
+            match self.lasting.while_using(by, sandbox, asked.count()).await {
                 Ok(counted) => counted,
                 Err(problem) => return Ok(Err(Denied::Unavailable(problem))),
             };
@@ -548,7 +548,7 @@ impl Files {
             let mut shown = shown;
             let progress = |bytes| shown.say(Progress::Running { bytes });
             let work = pack_all(asked, &top, pack.leaves_hidden, progress, &to);
-            let sent = files.lasting.while_allowed(&by, sandbox, work).await;
+            let sent = files.lasting.while_using(&by, sandbox, work).await;
             shown.last = match &sent {
                 Ok((bytes, left_out)) => Progress::Done {
                     bytes: *bytes,
@@ -581,7 +581,7 @@ impl Files {
             Err(denied) => return Ok(Err(denied)),
         };
         let work = async { answered(Some(fill(asked.0, &mut parts).await?)) };
-        let done = self.lasting.while_allowed(by, sandbox, work).await;
+        let done = self.lasting.while_using(by, sandbox, work).await;
         if !matches!(done, Ok(Body::Found(_))) {
             // Many browsers only look at an answer once they have sent everything.
             let rest = async { while let Some(Ok(_)) = parts.next().await {} };

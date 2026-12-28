@@ -107,6 +107,9 @@ impl Terminals {
         folder: String,
         size: TerminalSize,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
+        if let Err(denied) = self.sandboxes.enter(by, sandbox).await? {
+            return Ok(Err(denied));
+        }
         let id = Uuid::new_v4();
         let start = StartTerminal {
             id: id.to_string(),
