@@ -1138,7 +1138,7 @@ test("two computers and a browser show the same session, and any of them can con
     await terminal.enter()
     // It is open on both, and one answer counts for both.
     await terminal.shows(/echo first .*Allow once/)
-    await terminal.enter()
+    await terminal.answer("\r")
     await session.ends("Agent: [shell first\n] | One is done")
     assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
 
