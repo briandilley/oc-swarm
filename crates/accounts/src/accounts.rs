@@ -12,7 +12,7 @@ use nix::errno::Errno;
 use crate::{
     folders, programs,
     ranges::Ranges,
-    records::{Records, Stage},
+    records::{NOBODYS_NUMBER, Records, Stage},
     request::Id,
     settings::Settings,
 };
@@ -71,6 +71,13 @@ pub fn make(settings: &Settings, records: &Records, id: &Id) -> Result<(), Strin
             || look_up("group", &key)?.is_some()
             || look_up("group", &name)?.is_some())
     };
+    if ranges.cover(NOBODYS_NUMBER) || is_taken(NOBODYS_NUMBER)? {
+        return Err(format!(
+            "Somebody else has the number {NOBODYS_NUMBER}, by the lists of accounts or by \
+             /etc/subuid and /etc/subgid. Nobody may have it, because stopping a sandbox would end \
+             their programs."
+        ));
+    }
     let most = settings.most_accounts;
     let mut record = records.add(id, &settings.folder, most, &ranges, is_taken)?;
     let number = record.number;

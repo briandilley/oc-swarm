@@ -26,12 +26,14 @@ and ends.
 | Only follows settings that nobody but root can change | `Settings::read` in `settings.rs` |
 | Runs no shell, and only the six tools at the top of `accounts.rs`, with an empty environment | `output` in `accounts.rs` |
 | Touches no account or folder without its own record of it | `delete` in `accounts.rs` |
-| Only gives out numbers from 70000 to 99999, never one twice, and none that something else has | `Records::add` in `records.rs`, and `make` in `accounts.rs` |
+| Only gives out numbers from 70000 to 99998, never one twice, and none that something else has | `Records::add` in `records.rs`, and `make` in `accounts.rs` |
 | Leaves out numbers that somebody's containers may use, by `/etc/subuid` and `/etc/subgid`. Makes nothing if it can't read or understand these files | `Ranges` in `ranges.rs`, and `Records::add` in `records.rs` |
 | Makes no more accounts than the administrator allows | `Records::add` in `records.rs` |
 | Gives accounts no password, no shell to sign in, no other group, and no `cron` or `at` | `add_account` in `accounts.rs` |
 | Never removes an account that has our name but another number | `remove_account` in `accounts.rs` |
 | Only ends programs of that sandbox. The process that sends the signal gives up root's rights first. Then it checks its three user numbers, that the number is one of ours, and that no capability is left | `end` and `may_end` in `programs.rs` |
+| Can't be hindered by the sandbox while it ends it, and never says that it has stopped without having sent that signal | `programs.rs`, with the reasons at its top |
+| Makes nothing if somebody has the number 99999, because that signal reaches it too | `make` in `accounts.rs` |
 | Follows no link while it deletes, and never goes into something that is mounted there | `open_within` and `empty` in `folders.rs` |
 | Only uses a folder for sandboxes that nobody but root can change, all the way up | `open_parent` in `folders.rs` |
 
@@ -60,8 +62,8 @@ program at each of its calls that change something.
 
 Rootless Docker and Podman give people ranges of numbers for their containers. Whoever has a range
 with a sandbox's number could open its files. New sandboxes get other numbers. If somebody gets such a
-range later, `list` says `number-shared` after that sandbox. If it can't read the ranges, it says
-`number-unchecked`.
+range later, or one with 99999, `list` says `number-shared` after that sandbox. If it can't read the
+ranges, it says `number-unchecked`.
 
 Some computers get these ranges from a directory service instead, with a line for `subid` in
 `/etc/nsswitch.conf`. **The program doesn't see those.** Don't give out numbers from 70000 to 99999

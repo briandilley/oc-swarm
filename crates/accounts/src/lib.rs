@@ -26,7 +26,7 @@ use nix::{
 
 pub use programs::END;
 use ranges::Ranges;
-use records::{Record, Records};
+use records::{NOBODYS_NUMBER, Record, Records};
 use request::{Id, Request, VERSION};
 use settings::Settings;
 
@@ -72,6 +72,7 @@ fn work(worker: &UnixStream) -> Result<String, String> {
             let ranges = Ranges::read();
             let warning = |record: &Record| match &ranges {
                 Ok(ranges) if ranges.cover(record.number) => " number-shared",
+                Ok(ranges) if ranges.cover(NOBODYS_NUMBER) => " number-shared",
                 Ok(_) => "",
                 Err(_) => " number-unchecked",
             };

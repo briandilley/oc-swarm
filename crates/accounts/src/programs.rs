@@ -3,10 +3,27 @@
 //! Linux can send a signal to every program that the sender may reach. For an ordinary user, those
 //! are its own. For root, that is the whole computer. So this happens in a process of its own, which
 //! gives up root's rights for good, and then looks at itself before it sends anything.
+//!
+//! **Nothing escapes a signal that was sent.** Linux keeps its list of processes locked while it goes
+//! through all of them (`kill_something_info` in `kernel/signal.c`). A new process needs the same lock
+//! to get into the list. If its parent has a deadly signal by then, it isn't made (`copy_process` in
+//! `kernel/fork.c`). So each one was in the list in time, or never exists. That is the same from Linux
+//! 5.10 to 6.18.
+//!
+//! **Nothing in the account can hinder it.** Linux compares the effective number of the sender with the
+//! real and the saved one of the target (`kill_ok_by_cred` in `kernel/signal.c`). So only the effective
+//! number of this process becomes the account's. Its signal reaches the account, but the account can't
+//! end it, halt it, look into it or change it. It can only make it slower.
+//!
+//! Its real and saved number is one that nobody has, because the signal reaches that one too. If two
+//! sandboxes stop at the same time, one of these processes can end the other. Then root starts that one
+//! again. That can't go on forever, because whichever ended the other is done.
 
 use std::{
+    fmt::Display,
     fs,
-    os::unix::ffi::OsStrExt,
+    io::Read,
+    os::unix::{ffi::OsStrExt, process::ExitStatusExt},
     process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
@@ -19,39 +36,73 @@ use nix::{
 };
 
 use crate::{
-    records::{NUMBERS, Records},
+    records::{NOBODYS_NUMBER, NUMBERS, Records},
     request::Id,
 };
 
 /// The word that starts this program as the process that sends the signal.
 pub const END: &str = "end";
+/// In bytes, of what that process says if it fails.
+const MOST_SAID: u64 = 1000;
 const LONGEST_STOP: Duration = Duration::from_secs(30);
+/// How long that process may take. Usually it's a few milliseconds.
+const LONGEST_TRY: Duration = Duration::from_secs(5);
+/// How long programs may take to end after the signal, until it's sent again. Nothing new can come from
+/// them, but somebody else could start something in the account.
+const SEND_AGAIN: Duration = Duration::from_secs(1);
 
-/// Returns once nothing is left. Repeats the signal, because programs may start others meanwhile.
+/// Returns once nothing is left. It always sends the signal, because a list of processes can't say that
+/// there are none: a program that always replaces itself can be missing from it.
 pub fn stop(id: &Id, number: u32) -> Result<(), String> {
     let late = Instant::now() + LONGEST_STOP;
-    while is_running(number)? {
-        if Instant::now() >= late {
-            return Err(
-                "Something in this sandbox still runs, although it was ended. The \
-                        computer may be waiting for a disk. Try again later."
-                    .into(),
-            );
+    while Instant::now() < late {
+        if !send_signal(id)? {
+            continue;
         }
-        let done = Command::new("/proc/self/exe")
-            .args([END, &id.to_string()])
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("Can't end the sandbox's programs: {error}."))?;
-        if !done.status.success() {
-            let said = String::from_utf8_lossy(&done.stderr);
-            return Err(format!("Can't end the sandbox's programs: {}", said.trim()));
+        let again = Instant::now() + SEND_AGAIN;
+        while Instant::now() < again {
+            if !is_running(number)? {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(20));
         }
-        sleep(Duration::from_millis(20));
     }
-    Ok(())
+    let problem = "Can't end everything in this sandbox. The computer may be very busy, or waiting \
+                   for a disk. Try again later.";
+    Err(problem.into())
+}
+
+/// Starts the process that sends the signal. Says no if that was ended before it was done.
+fn send_signal(id: &Id) -> Result<bool, String> {
+    let problem = |error: &dyn Display| format!("Can't end the sandbox's programs: {error}");
+    let mut process = Command::new("/proc/self/exe")
+        .args([END, &id.to_string()])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| problem(&error))?;
+    let late = Instant::now() + LONGEST_TRY;
+    let done = loop {
+        if let Some(done) = process.try_wait().map_err(|error| problem(&error))? {
+            break done;
+        }
+        if Instant::now() >= late {
+            // This still has root's rights, so it always works.
+            let ended = process.kill().and_then(|()| process.wait());
+            break ended.map_err(|error| problem(&error))?;
+        }
+        sleep(Duration::from_millis(1));
+    };
+    if done.success() || done.signal().is_some() {
+        return Ok(done.success());
+    }
+    let mut said = String::new();
+    let from = process.stderr.take();
+    let _ = from.map(|from| from.take(MOST_SAID).read_to_string(&mut said));
+    Err(problem(&said.trim()))
 }
 
 /// What the process of its own does.
@@ -60,14 +111,14 @@ pub fn end(records: &Records, id: &Id) -> Result<(), String> {
         .get(id)?
         .ok_or("There is no record of this sandbox.")?;
     let number = record.number;
-    let give_up = || {
+    let (user, group) = (Uid::from_raw(number), Gid::from_raw(number));
+    let nobody = Uid::from_raw(NOBODYS_NUMBER);
+    let become_it = || {
         setgroups(&[])?;
-        let group = Gid::from_raw(number);
         setresgid(group, group, group)?;
-        let user = Uid::from_raw(number);
-        setresuid(user, user, user)
+        setresuid(nobody, user, nobody)
     };
-    give_up().map_err(|error| format!("Can't become the sandbox's account: {error}."))?;
+    become_it().map_err(|error| format!("Can't become the sandbox's account: {error}."))?;
 
     Myself::look()?.may_end(number)?;
     match kill(Pid::from_raw(-1), Signal::SIGKILL) {
@@ -79,10 +130,9 @@ pub fn end(records: &Records, id: &Id) -> Result<(), String> {
 
 /// Who this process is by now.
 struct Myself {
-    /// The real, the effective and the saved number.
+    /// Real, effective and saved.
     users: [u32; 3],
-    /// Special rights that it has, could take, or would pass on.
-    capabilities: Vec<u64>,
+    capabilities: [u64; 4],
 }
 
 impl Myself {
@@ -96,33 +146,34 @@ impl Myself {
         })
     }
 
-    /// The last thing before the signal. If anything is wrong, it could reach other programs.
+    /// The signal reaches whatever has the real or the effective number of this process, and with
+    /// capabilities the whole computer. Without root in any of its numbers, it can't get them back.
     fn may_end(&self, number: u32) -> Result<(), String> {
         if !NUMBERS.contains(&number) {
             return Err(format!("{number} isn't the number of a sandbox."));
         }
-        if self.users != [number; 3] {
-            return Err(format!(
-                "This runs as {:?} instead of {number}.",
-                self.users
-            ));
+        if self.users != [NOBODYS_NUMBER, number, NOBODYS_NUMBER] {
+            return Err(format!("This runs as {:?} to end {number}.", self.users));
         }
-        if self.capabilities.iter().any(|&rights| rights != 0) {
+        if self.capabilities != [0; 4] {
             return Err("This still has capabilities of root.".into());
         }
         Ok(())
     }
 }
 
-fn capabilities_of(status: &str) -> Option<Vec<u64>> {
+/// What this process has, could take, or would pass on.
+fn capabilities_of(status: &str) -> Option<[u64; 4]> {
     let read = |kind: &str| {
         let value = status.lines().find_map(|line| line.strip_prefix(kind))?;
         u64::from_str_radix(value.trim(), 16).ok()
     };
-    ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:"]
-        .map(read)
-        .into_iter()
-        .collect()
+    Some([
+        read("CapInh:")?,
+        read("CapPrm:")?,
+        read("CapEff:")?,
+        read("CapAmb:")?,
+    ])
 }
 
 /// Whether any program has this number, also as one that it could go back to.
@@ -157,32 +208,35 @@ mod tests {
 
     /// Without any of these checks, the signal could reach the whole computer.
     #[test]
-    fn only_the_account_itself_may_send_the_signal() {
-        let myself = |users, capabilities: &[u64]| Myself {
-            users,
-            capabilities: capabilities.into(),
+    fn only_sends_the_signal_to_the_account() {
+        let (us, nobody) = (70001, NOBODYS_NUMBER);
+        let right = [nobody, us, nobody];
+        let may_end = |number, users, capabilities| {
+            let myself = Myself {
+                users,
+                capabilities,
+            };
+            myself.may_end(number).is_ok()
         };
-        let us = [70001; 3];
-        assert_eq!(myself(us, &[0; 4]).may_end(70001), Ok(()));
-        for users in [
-            [0, 70001, 70001],
-            [70001, 0, 70001],
-            [70001, 70001, 0],
-            [70002; 3],
-            [0; 3],
-        ] {
-            assert!(myself(users, &[0; 4]).may_end(70001).is_err(), "{users:?}");
+        assert!(may_end(us, right, [0; 4]));
+        for at in 0..3 {
+            for other in [0, 1000, 70002] {
+                let mut users = right;
+                users[at] = other;
+                assert!(!may_end(us, users, [0; 4]), "{users:?}");
+            }
         }
-        for number in [0, 1000, 69999, 100_000, u32::MAX] {
-            assert!(
-                myself([number; 3], &[0; 4]).may_end(number).is_err(),
-                "{number}"
-            );
+        // With these, programs in the account could end it first.
+        for users in [[us; 3], [us, us, nobody], [nobody, us, us]] {
+            assert!(!may_end(us, users, [0; 4]), "{users:?}");
+        }
+        for number in [0, 1000, 69999, NOBODYS_NUMBER, 100_000, u32::MAX] {
+            assert!(!may_end(number, [nobody, number, nobody], [0; 4]));
         }
         for at in 0..4 {
             let mut capabilities = [0; 4];
             capabilities[at] = 1 << 5;
-            assert!(myself(us, &capabilities).may_end(70001).is_err(), "{at}");
+            assert!(!may_end(us, right, capabilities), "{at}");
         }
     }
 
@@ -191,7 +245,7 @@ mod tests {
         let status = "State:\tS (sleeping)\nUid:\t1500\t70001\t0\t70002\nCapInh:\t0000000000000001\n\
              CapPrm:\t00000000a80425fb\nCapEff:\t0000000000000020\nCapBnd:\tffffffffffffffff\n\
              CapAmb:\t0000000000000000\n";
-        assert_eq!(capabilities_of(status), Some(vec![1, 0xa804_25fb, 0x20, 0]));
+        assert_eq!(capabilities_of(status), Some([1, 0xa804_25fb, 0x20, 0]));
         for missing in ["CapInh", "CapPrm", "CapEff", "CapAmb"] {
             assert_eq!(capabilities_of(&status.replace(missing, "x")), None);
         }

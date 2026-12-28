@@ -359,7 +359,9 @@ fn numbers_of_containers_are_left_out() {
     let make = |number| format!("1 make {}", sandbox(number));
     let numbers = "cut -d' ' -f1 /var/lib/swarm-accounts/*-*[0-9] 2>/dev/null";
 
-    ranges("riley:65536:65536", "");
+    ranges("riley:99999:1", "");
+    computer.refuses(&make(1), "Somebody else has the number 99999");
+    ranges("riley:65536:34463", "");
     computer.refuses(&make(1), "Other people's containers may use every number");
     ranges("", "riley:7000:lots");
     computer.refuses(&make(1), "Can't understand line 1 of /etc/subgid");
@@ -379,6 +381,8 @@ fn numbers_of_containers_are_left_out() {
     let list = |state: &str| format!("1 ok\n{} {state}\n", sandbox(1));
     assert_eq!(computer.ask("1 list"), list("ready"));
     ranges("", "riley:70015:1");
+    assert_eq!(computer.ask("1 list"), list("ready number-shared"));
+    ranges("riley:99999:1", "");
     assert_eq!(computer.ask("1 list"), list("ready number-shared"));
     ranges("nonsense", "");
     assert_eq!(computer.ask("1 list"), list("ready number-unchecked"));
@@ -447,12 +451,12 @@ fn the_record_is_on_disk_before_the_account() {
     );
 }
 
-/// Which programs of these numbers run, without those that have ended.
+/// Which programs run with these as their real numbers, without those that have ended.
 fn programs(computer: &Computer, users: &str) -> String {
     let script = format!(
         "for one in /proc/[0-9]*; do
              awk '/^State:/ {{ state = $2 }} /^Uid:/ {{ user = $2 }}
-                  END {{ if (state != \"Z\") print user }}' $one/status 2>/dev/null
+                  END {{ if (state !~ /[ZX]/) print user }}' $one/status 2>/dev/null
          done | grep -E '^({users})$' | sort | uniq -c | tr -s ' '"
     );
     computer.root(&script)
@@ -485,7 +489,7 @@ fn stopping_ends_everything_and_nothing_else() {
     computer.start(0, "exec setpriv --ruid 70000 --clear-groups sleep 603");
     wait_for_programs(&computer, "1501|7000.", " 1 1501\n 6 70000\n 1 70001\n");
     // Twenty that are always replaced by a new one, so that no list of them is ever right.
-    let hop = "perl -e 'for (1..20) { next if fork; while (1) { exit if fork } }'";
+    let hop = "perl -e 'for (1..20) { next if fork; while (1) { exit if fork; select undef, undef, undef, 0.001 } }'";
     computer.start(70000, hop);
     computer.root("echo kept > /var/lib/swarm-sandboxes/70000/home/file; sleep 1");
 
@@ -502,6 +506,132 @@ fn stopping_ends_everything_and_nothing_else() {
     // Again, and for one that never existed.
     assert_eq!(computer.ask(&stop), "1 ok\n");
     assert_eq!(computer.ask(&format!("1 stop {}", sandbox(3))), "1 ok\n");
+}
+
+const NOTHING: [&str; 0] = [];
+
+/// Starts this script in the account and stops the sandbox, again and again. Says how often something
+/// was left, or how the request failed.
+fn fight(script: &str, rounds: u32) -> Vec<String> {
+    let computer = Computer::new(&["--cpus=2", "--pids-limit=300"]);
+    let alex = sandbox(1);
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    let started = "open(my $started, '>', '/tmp/started') or die; close $started;\n";
+    computer.write("/fight", &format!("{started}{script}"));
+    computer.write(
+        "/rounds",
+        &format!(
+            r#"
+for round in $(seq {rounds}); do
+  rm -f /tmp/started
+  setpriv --reuid 70000 --regid 70000 --clear-groups setsid perl /fight > /dev/null 2>&1 &
+  # Otherwise it could be so late that it only starts after everything was ended.
+  tries=0
+  until [ -e /tmp/started ] || [ $tries = 500 ]; do sleep 0.02; tries=$((tries + 1)); done
+  [ -e /tmp/started ] || echo "round $round: nothing to stop"
+  start=$(date +%s%N)
+  answer=$(timeout 60 setpriv --reuid 1500 --regid 1500 --clear-groups perl /ask "1 stop {alex}" 2>&1)
+  echo "took $((($(date +%s%N) - start) / 1000000))" >> /took
+  [ "$answer" = "1 ok" ] || echo "round $round: ${{answer:-no answer}}"
+  for look in 1 2 3 4 5; do
+    left=$(cat /proc/[0-9]*/status 2>/dev/null | awk '
+      /^State:/ {{ state = $2 }} /^Uid:/ && $2 == 70000 && state !~ /[ZX]/ {{ n++; all = all state }} END {{ print n + 0 all }}')
+    [ "$left" = 0 ] || {{
+      sleep 1; still=$(ps -eo uid,pid,ppid,stat,etimes,args | grep "^ *70000" | tr '\n' ';')
+      echo "round $round: $left left, and a second later: $still"; break; }}
+  done
+  # Whatever this is about, the next round starts with nothing left.
+  tries=0
+  while [ $tries -lt 300 ] && grep -q "^Uid:.70000" /proc/[0-9]*/status 2>/dev/null; do
+    setpriv --reuid 70000 --regid 70000 --clear-groups perl -e 'kill 9, -1'; tries=$((tries + 1))
+  done
+done
+echo "ended""#
+        ),
+    );
+    let said = computer.root("timeout 280 sh /rounds");
+    let longest = computer.root("cut -d' ' -f2 /took | sort -n | tail -1");
+    println!("the longest stop took {} ms", longest.trim());
+    let mut lines: Vec<_> = said.lines().map(str::to_owned).collect();
+    assert_eq!(lines.pop().as_deref(), Some("ended"), "{said}");
+    lines
+}
+
+/// If the process that sends the signal had the account's number like any other program in there,
+/// these would end it.
+#[test]
+fn a_sandbox_cant_end_what_ends_it() {
+    assert_eq!(fight("while (1) { kill 9, -1 }", 30), NOTHING);
+    // Several, which leave each other alone and hit whatever starts next.
+    let several = "sub newest { open(my $file, '<', '/proc/loadavg'); (split ' ', <$file>)[4] }
+         for (1..7) { fork or last }
+         select(undef, undef, undef, 0.03);
+         my $first = newest() + 1;
+         while (1) {
+             my $last = newest() + 4;
+             for my $one (($last - 8 > $first ? $last - 8 : $first)..$last) {
+                 setpriority(0, $one, 19); kill 9, $one;
+             }
+         }";
+    assert_eq!(fight(several, 30), NOTHING);
+}
+
+#[test]
+fn a_sandbox_cant_halt_what_ends_it() {
+    assert_eq!(fight("while (1) { kill 'STOP', -1 }", 10), NOTHING);
+}
+
+/// Nothing else runs in the account, so a list of processes can miss it.
+#[test]
+fn a_program_that_always_replaces_itself_ends() {
+    assert_eq!(fight("while (1) { exit if fork }", 60), NOTHING);
+}
+
+/// Held right before it sends the signal, when it has the account's number.
+#[test]
+fn a_sandbox_cant_reach_what_ends_it() {
+    let computer = Computer::new(&[]);
+    let alex = sandbox(1);
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    let hold = "strace -qq -o /dev/null -e trace=kill -e inject=kill:delay_enter=20s";
+    computer.start(0, &format!("exec {hold} /accounts end {alex}"));
+    wait_for_programs(&computer, "99999", " 1 99999\n");
+    let held = computer.root("pgrep -xf '/accounts end .*'");
+    let users = computer.root(&format!("grep ^Uid: /proc/{}/status", held.trim()));
+    assert_eq!(users, "Uid:\t99999\t70000\t99999\t70000\n");
+    // Linux decides about reading these the same way as about attaching to it.
+    let look = |process: &str| {
+        let script = format!(
+            "cd /proc/{process} && for one in environ maps exe fd/0; do
+                 head -c 1 $one > /dev/null 2>&1; [ $? = 0 ] && echo $one; done; echo looked"
+        );
+        computer.run(70000, &script)
+    };
+    assert_eq!(look(held.trim()), "looked\n");
+    for signal in ["KILL", "STOP"] {
+        let said = computer.run(70000, &format!("kill -{signal} {} 2>&1", held.trim()));
+        assert!(said.contains("not permitted"), "{said}");
+    }
+    computer.root("pkill -9 -f '/accounts end'");
+    assert_eq!(computer.ask(&format!("1 stop {alex}")), "1 ok\n");
+    computer.start(70000, "exec sleep 600");
+    wait_for_programs(&computer, "70000", " 1 70000\n");
+    // It can look into its own programs, so the above says something.
+    let own = look(computer.root("pgrep -xf 'sleep 600'").trim());
+    assert!(own.contains("environ\nmaps\n"), "{own}");
+}
+
+/// What ends one sandbox can end what ends another one, so that has to start again.
+#[test]
+fn sandboxes_can_stop_at_the_same_time() {
+    let computer = Computer::new(&[]);
+    for number in 1..=5 {
+        let made = computer.ask(&format!("1 make {}", sandbox(number)));
+        assert_eq!(made, "1 ok\n");
+    }
+    let all = "for round in $(seq 40); do for one in 1 2 3 4 5; do
+             perl /ask \"1 stop 0b1c2d3e-4f50-4a6b-8c7d-9e8f0000000$one\" & done; wait; done";
+    assert_eq!(computer.run(WORKER, all), "1 ok\n".repeat(200));
 }
 
 /// The real program, in ways that would let its signal reach others.

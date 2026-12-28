@@ -20,7 +20,9 @@ use crate::{ranges::Ranges, request::Id, settings::is_plain};
 
 /// The numbers of our accounts. People get up to 60000, and containers with numbers of their own
 /// start at 100000.
-pub const NUMBERS: RangeInclusive<u32> = 70000..=99999;
+pub const NUMBERS: RangeInclusive<u32> = 70000..=99998;
+/// Nobody may have this one, because the signal that ends a sandbox reaches it too. See `programs`.
+pub const NOBODYS_NUMBER: u32 = 99999;
 /// The next number that no account had yet.
 const NEXT: &str = "next";
 const NUMBERS_LOCK: &str = "numbers.lock";
@@ -178,7 +180,7 @@ impl Records {
             if !NUMBERS.contains(&number) {
                 return Err(if any_covered {
                     "Other people's containers may use every number that is left for accounts, \
-                     from 70000 to 99999. Change their ranges in /etc/subuid and /etc/subgid."
+                     from 70000 to 99998. Change their ranges in /etc/subuid and /etc/subgid."
                 } else {
                     "This host has used up all numbers for accounts."
                 }
@@ -334,7 +336,7 @@ mod tests {
         // Or damaged.
         fs::write(records.0.join(NEXT), "").unwrap();
         assert!(add(&records, 6).is_err());
-        fs::write(records.0.join(NEXT), "100000\n").unwrap();
+        fs::write(records.0.join(NEXT), "99999\n").unwrap();
         assert!(add(&records, 6).unwrap_err().contains("used up"));
         fs::write(records.0.join(NEXT), "0\n").unwrap();
         assert_eq!(add(&records, 6), Ok(70007));
@@ -376,6 +378,7 @@ mod tests {
             "70000 making /a",
             "0 ready /a\n",
             "1000 ready /a\n",
+            "99999 ready /a\n",
             "100000 ready /a\n",
             "70000 gone /a\n",
             "70000 ready\n",
