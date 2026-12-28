@@ -5,7 +5,7 @@
 //! people do themselves. See the view `sandbox_uses`. What they type in terminals is only known
 //! in the sandbox, so that is asked last.
 
-use std::{convert::Infallible, time::Duration};
+use std::{collections::HashMap, convert::Infallible, time::Duration};
 
 use futures_util::future::join_all;
 use tokio::time::{Instant, sleep, timeout};
@@ -27,15 +27,20 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 const LONGEST_WAKE: Duration = Duration::from_secs(45);
 const CHECK_EVERY: Duration = Duration::from_millis(300);
 
-/// What can go to sleep, as `b`. Not one with a prompt that its agent never got, because that
-/// would wait for the next one.
+/// Sandboxes that nobody used for long enough, as `b`.
 const UNUSED: &str = "FROM sandboxes b JOIN sandbox_uses u ON u.id = b.id
         JOIN machines m ON m.id = b.machine_id JOIN hosts h ON h.id = m.host_id
-    WHERE b.personal AND b.wanted = 'running' AND b.reported = 'running' AND NOT u.in_use
-        AND u.last_used_at < now() - make_interval(mins => h.idle_minutes)
-        AND (b.awake_until IS NULL OR b.awake_until < now())
-        AND NOT EXISTS (SELECT 1 FROM session_prompts p JOIN sessions s ON s.id = p.session_id
-            WHERE s.sandbox_id = b.id AND NOT p.sent)";
+    WHERE b.personal AND b.wanted = 'running' AND b.reported = 'running'
+        AND u.last_used_at < now() - make_interval(mins => h.idle_minutes)";
+
+/// Why one of them still has to stay awake, or null. Also a prompt that its agent never got,
+/// because that would wait for the next one.
+const KEPT: &str = "CASE
+        WHEN b.awake_until > now() THEN 'its owner keeps it running'
+        WHEN EXISTS (SELECT 1 FROM session_prompts p JOIN sessions s ON s.id = p.session_id
+            WHERE s.sandbox_id = b.id AND NOT p.sent) THEN 'a prompt waits for its agent'
+        WHEN u.in_use THEN 'an agent works there or waits for an answer'
+    END";
 
 /// What an administrator chooses for a host.
 #[derive(Clone, Copy, PartialEq, sqlx::FromRow, serde::Deserialize, serde::Serialize)]
@@ -65,6 +70,7 @@ struct Unused {
     id: Uuid,
     owner_id: Uuid,
     idle_minutes: i32,
+    kept: Option<String>,
 }
 
 impl Sandboxes {
@@ -176,44 +182,57 @@ impl Sandboxes {
 
     /// Puts sandboxes to sleep while their host is connected.
     pub async fn let_sleep_always(&self, host: Uuid) -> Infallible {
+        let mut kept = HashMap::new();
         loop {
             sleep(look_every()).await;
-            if let Err(error) = self.let_sleep(host).await {
+            if let Err(error) = self.let_sleep(host, &mut kept).await {
                 tracing::warn!(%host, %error, "can't look for sandboxes that nobody uses");
             }
         }
     }
 
-    async fn let_sleep(&self, host: Uuid) -> sqlx::Result<()> {
+    /// `kept` is why sandboxes stayed awake the last time, so that each reason is logged once.
+    async fn let_sleep(&self, host: Uuid, kept: &mut HashMap<Uuid, String>) -> sqlx::Result<()> {
         if self.hosts.are_closed().await? {
             return Ok(());
         }
-        let query = format!("SELECT b.id, b.owner_id, h.idle_minutes {UNUSED} AND h.id = $1");
+        let query = format!(
+            "SELECT b.id, b.owner_id, h.idle_minutes, {KEPT} AS kept {UNUSED} AND h.id = $1"
+        );
         let unused: Vec<Unused> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(host)
             .fetch_all(&self.pool)
             .await?;
         // At once, because one that is stuck takes a while to say nothing.
         let done = join_all(unused.iter().map(|one| self.let_one_sleep(host, one)));
-        done.await.into_iter().collect()
+        let before = std::mem::take(kept);
+        for (one, reason) in unused.iter().zip(done.await) {
+            let Some(reason) = reason? else { continue };
+            if before.get(&one.id) != Some(&reason) {
+                tracing::info!(sandbox = %one.id, reason, "nobody uses it, but it stays awake");
+            }
+            kept.insert(one.id, reason);
+        }
+        Ok(())
     }
 
-    async fn let_one_sleep(&self, host: Uuid, one: &Unused) -> sqlx::Result<()> {
+    /// Returns why it has to stay awake, if so.
+    async fn let_one_sleep(&self, host: Uuid, one: &Unused) -> sqlx::Result<Option<String>> {
+        if one.kept.is_some() {
+            return Ok(one.kept.clone());
+        }
         let seconds = u64::from(one.idle_minutes.unsigned_abs()) * 60;
         let programs = match are_quiet(self, host, one.id, one.owner_id, seconds).await {
             Ok(Quiet::Yes(programs)) => programs,
-            Ok(Quiet::No) => return Ok(()),
+            Ok(Quiet::No) => return Ok(Some("someone typed in a terminal".into())),
             // Someone may be at work there.
-            Err(reason) => {
-                tracing::warn!(sandbox = %one.id, reason, "can't tell whether someone uses a terminal");
-                return Ok(());
-            }
+            Err(reason) => return Ok(Some(format!("nobody knows about its terminals: {reason}"))),
         };
         if self.fall_asleep(host, one.id, programs).await? {
             tracing::info!(sandbox = %one.id, "nobody uses it, so it goes to sleep");
             self.hosts.sync_stopped(host);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Returns whether nobody has used it in the meantime.
@@ -236,7 +255,7 @@ impl Sandboxes {
         let query = format!(
             "UPDATE sandboxes SET wanted = 'stopped', stopped_because = NULL, reported = NULL,
                  problem = '', asleep_since = now(), awake_until = NULL, ended_programs = $2
-             WHERE id IN (SELECT b.id {UNUSED} AND b.id = $1)"
+             WHERE id IN (SELECT b.id {UNUSED} AND b.id = $1 AND {KEPT} IS NULL)"
         );
         let asleep = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(id)

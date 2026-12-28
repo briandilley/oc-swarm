@@ -6,6 +6,7 @@ use http_body_util::StreamBody;
 use hyper::body::Frame;
 
 use reqwest::Response;
+use tokio::time::Instant;
 
 use super::*;
 use crate::support::{
@@ -25,7 +26,23 @@ impl Place {
     /// Waits until a sandbox that nobody uses sleeps.
     async fn falls_asleep(&self, sandbox: &str) -> Value {
         self.an_hour_passes().await;
-        self.home.wait_until(sandbox, "asleep").await
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let shown = self.home.riley.json(sandbox).await;
+            if shown["state"] == "asleep" {
+                return shown;
+            }
+            if Instant::now() > deadline {
+                let look = "SELECT concat_ws(E'\\n', now(),
+                    (SELECT string_agg(row_to_json(u)::text, E'\\n') FROM sandbox_uses u),
+                    (SELECT string_agg(row_to_json(s)::text, E'\\n') FROM sessions s),
+                    (SELECT string_agg(row_to_json(e)::text, E'\\n') FROM session_entries e))";
+                let uses = self.home.database.text(look).await;
+                let log = self.home.server.log();
+                panic!("it stayed awake: {shown}\n{uses}\nThe server's log:\n{log}");
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// Long enough for the server to look a few times.
