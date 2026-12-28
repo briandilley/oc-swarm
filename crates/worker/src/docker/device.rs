@@ -32,7 +32,7 @@ use tokio::{
 };
 
 use super::{HELPER, HOST, SANDBOX, confined, explain, is_missing, network};
-use crate::backend::{Failure, Io, Programs};
+use crate::backend::{Failure, Io, Programs, System};
 
 /// On the containers that only make a device, and on their image.
 const DEVICE: &str = "swarm.device";
@@ -241,7 +241,7 @@ impl Devices {
     /// Has nothing but this worker's helper in it. Older ones go away.
     async fn image(&self, api: &Api) -> Result<String, Failure> {
         let processor = super::processor(api).await?;
-        let [helper, _] = self.programs.read(processor)?;
+        let [helper, _] = self.programs.read(System::Linux, processor)?;
         let hash = Sha256::digest(&helper).into_iter().take(6);
         let hash: String = hash.map(|byte| format!("{byte:02x}")).collect();
         let name = format!("swarm-device:{}-{hash}", self.host.to_lowercase());

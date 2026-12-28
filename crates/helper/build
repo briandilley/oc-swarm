@@ -1,31 +1,46 @@
 #!/bin/sh
-# Builds the sandbox helper for Linux, on any system, into target/sandbox. Also gets
+# Builds the sandbox helper into target/sandbox, for Linux on any system. Also gets
 # ripgrep, which agents use to search. Pass x86_64 or aarch64 to build for another
-# processor than this computer's.
+# processor than this computer's. Pass macos after that for sandboxes directly on a
+# Mac, which only works on one.
 set -eu
 cd "$(dirname "$0")/../.."
 
 arch=${1:-$(uname -m | sed 's/arm64/aarch64/')}
-target="$arch-unknown-linux-musl"
+case ${2:-linux} in
+  linux) target="$arch-unknown-linux-musl" name=$arch ;;
+  macos) target="$arch-apple-darwin" name="macos-$arch" ;;
+  *) echo "Unknown system $2. Use linux or macos." >&2; exit 1 ;;
+esac
+if [ "$name" != "$arch" ] && [ "$(uname -s)" != Darwin ]; then
+  echo "Only a Mac can build this for macOS, because that needs Apple's tools." >&2
+  exit 1
+fi
 rustup target add "$target" 2>/dev/null
 # Rust includes everything needed to link this, so no C compiler for Linux is.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 cargo build --locked --quiet -p swarm-helper --profile helper --target "$target" --target-dir target
 mkdir -p target/sandbox
-cp "target/$target/helper/swarm-helper" "target/sandbox/swarm-helper-$arch"
+# As a new file each time. macOS ends programs whose file was written again in place, because
+# it remembers the old signature.
+new="target/sandbox/.new-$name"
+cp "target/$target/helper/swarm-helper" "$new"
+mv "$new" "target/sandbox/swarm-helper-$name"
 
 # Published by its author, and checked against what we tested.
 version=16.0.0
-case $arch in
-  x86_64) sum=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0 ;;
-  aarch64) sum=374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110 ;;
+case $target in
+  x86_64-unknown-linux-musl) sum=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0 ;;
+  aarch64-unknown-linux-musl) sum=374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110 ;;
+  x86_64-apple-darwin) sum=aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa ;;
+  aarch64-apple-darwin) sum=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1 ;;
 esac
-name="ripgrep-$version-$target"
-archive="target/$name.tar.gz"
+folder="ripgrep-$version-$target"
+archive="target/$folder.tar.gz"
 if [ ! -f "$archive" ]; then
   curl -fsSL -o "$archive.part" \
-    "https://github.com/BurntSushi/ripgrep/releases/download/$version/$name.tar.gz"
+    "https://github.com/BurntSushi/ripgrep/releases/download/$version/$folder.tar.gz"
   mv "$archive.part" "$archive"
 fi
 if command -v sha256sum >/dev/null; then check=sha256sum; else check="shasum -a 256"; fi
@@ -34,4 +49,5 @@ echo "$sum  $archive" | $check -c - >/dev/null || {
   echo "The downloaded ripgrep isn't the expected one. Try again." >&2
   exit 1
 }
-tar -xzOf "$archive" "$name/rg" >"target/sandbox/rg-$arch"
+tar -xzOf "$archive" "$folder/rg" >"$new"
+mv "$new" "target/sandbox/rg-$name"

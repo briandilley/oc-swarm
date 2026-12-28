@@ -144,24 +144,43 @@ impl NormalNetwork {
     }
 }
 
-/// The programs that every sandbox gets, one of each for each kind of processor.
+/// What the programs in a sandbox run on. In a container that is always Linux, also on a Mac.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum System {
+    Linux,
+    MacOs,
+}
+
+impl System {
+    /// The host's own, for sandboxes that run directly on it.
+    pub const HOST: Self = if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else {
+        Self::Linux
+    };
+}
+
+/// The programs that every sandbox gets, one of each for each system and kind of processor.
 #[derive(Clone)]
 pub struct Programs(pub Vec<PathBuf>);
 
 impl Programs {
     /// The helper, and what agents search with, because few images have that.
-    pub fn read(&self, processor: &str) -> anyhow::Result<[Vec<u8>; 2]> {
-        let read = |name: String| {
+    pub fn read(&self, system: System, processor: &str) -> anyhow::Result<[Vec<u8>; 2]> {
+        // One folder can have those for both, because a Mac may need both.
+        let system = match system {
+            System::Linux => "",
+            System::MacOs => "macos-",
+        };
+        let read = |name: &str| {
+            let name = format!("{name}-{system}{processor}");
             let mut paths = self.0.iter().map(|folder| folder.join(&name));
             let path = paths.find(|path| path.exists()).with_context(|| {
                 format!("can't find {name}. Set SWARM_HELPER_DIR to its folder")
             })?;
             fs::read(&path).with_context(|| format!("can't read {}", path.display()))
         };
-        Ok([
-            read(format!("swarm-helper-{processor}"))?,
-            read(format!("rg-{processor}"))?,
-        ])
+        Ok([read("swarm-helper")?, read("rg")?])
     }
 }
 
@@ -339,6 +358,25 @@ mod tests {
     use anyhow::anyhow;
 
     use super::*;
+
+    #[test]
+    fn each_system_gets_its_own_programs() {
+        let folder = tempfile::tempdir().unwrap();
+        let write = |name: &str| fs::write(folder.path().join(name), name).unwrap();
+        let programs = Programs(vec!["/nowhere".into(), folder.path().into()]);
+        for name in ["swarm-helper-aarch64", "rg-aarch64", "rg-macos-aarch64"] {
+            write(name);
+        }
+        let read = |system| programs.read(system, "aarch64");
+        let linux = [&b"swarm-helper-aarch64"[..], b"rg-aarch64"];
+        assert_eq!(read(System::Linux).unwrap(), linux);
+        // Never the one for Linux instead.
+        let missing = read(System::MacOs).unwrap_err().to_string();
+        assert!(missing.contains("can't find swarm-helper-macos-aarch64"));
+        write("swarm-helper-macos-aarch64");
+        let macos = [&b"swarm-helper-macos-aarch64"[..], b"rg-macos-aarch64"];
+        assert_eq!(read(System::MacOs).unwrap(), macos);
+    }
 
     #[test]
     fn problems_are_only_said_when_they_change() {

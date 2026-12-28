@@ -34,7 +34,7 @@ use tokio::{
 use crate::{
     backend::{
         About, Activity, Backend, Condition, Failure, Folders, Found, Io, NormalNetwork, Programs,
-        Readiness, Spec,
+        Readiness, Spec, System,
     },
     links::NOT_RUNNING,
     notes::{self, Notes, made, may_have_run},
@@ -189,7 +189,7 @@ impl Accounts {
         if account.stage == Stage::Deleting {
             return Err(Failure::Explained(DELETING.into()));
         }
-        let [helper, search] = self.programs.read(PROCESSOR)?;
+        let [helper, search] = self.programs.read(System::HOST, PROCESSOR)?;
         let size = Size {
             memory_mb: made.memory_mb,
             processes: MOST_PROCESSES,

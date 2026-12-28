@@ -46,7 +46,7 @@ use tokio_util::io::StreamReader;
 
 use crate::backend::{
     About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Problems,
-    Programs, Readiness, Spec, Tried, proxy_variables,
+    Programs, Readiness, Spec, System, Tried, proxy_variables,
 };
 
 const HOST: &str = "swarm.host";
@@ -430,7 +430,7 @@ impl Docker {
     /// `fill_running` may do that while the container runs.
     async fn fill(&self, container: &str, new_for: Option<u64>) -> Result<(), Failure> {
         let processor = processor(self.api().await?).await?;
-        let [helper, search] = self.programs.read(processor)?;
+        let [helper, search] = self.programs.read(System::Linux, processor)?;
 
         let mut archive = tar::Builder::new(Vec::new());
         add(&mut archive, ".swarm/", 0, None)?;

@@ -23,20 +23,34 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+use crate::backend::System;
+
 /// The one that the version of OpenCode in `agent/package.json` expects. Change both together.
 const VERSION: &str = "2.1.301";
 const SOURCE: &str = "https://downloads.claude.ai/claude-code-releases";
-/// For Alpine Linux, like the daemon's image. From the release's own `manifest.json`.
-#[cfg(target_arch = "x86_64")]
-const PROGRAM: (&str, &str) = (
-    "linux-x64-musl",
-    "081a7219cf075e5c5d2a39796517ae2fa06610d99f3498e7ee5c577f0da687fa",
-);
-#[cfg(target_arch = "aarch64")]
-const PROGRAM: (&str, &str) = (
-    "linux-arm64-musl",
-    "d0a6b24d157d061cd5c406eb4b8f3d4016b646c8802b47babd3625c636e4433d",
-);
+
+/// Its name for a system, and the checksum. From the release's own `manifest.json`.
+const fn program(system: System) -> (&'static str, &'static str) {
+    match (system, cfg!(target_arch = "x86_64")) {
+        // For Alpine Linux, like the daemon's image.
+        (System::Linux, true) => (
+            "linux-x64-musl",
+            "081a7219cf075e5c5d2a39796517ae2fa06610d99f3498e7ee5c577f0da687fa",
+        ),
+        (System::Linux, false) => (
+            "linux-arm64-musl",
+            "d0a6b24d157d061cd5c406eb4b8f3d4016b646c8802b47babd3625c636e4433d",
+        ),
+        (System::MacOs, true) => (
+            "darwin-x64",
+            "3439427bfce962fddcf557c5a058ca914fa63e06fee894f8e12a3f10e04d1871",
+        ),
+        (System::MacOs, false) => (
+            "darwin-arm64",
+            "1f04c69e1c24e4d0a716a863af0aad8fc64d49a499334c29701f073700276b99",
+        ),
+    }
+}
 
 /// Anthropic's package for programs that use Claude Code. Needs exactly that version of it.
 const PACKAGE: &str =
@@ -76,16 +90,22 @@ pub struct Source {
 }
 
 impl Default for Source {
+    /// For daemons in containers.
     fn default() -> Self {
-        let (system, sum) = PROGRAM;
+        Self::of(System::Linux)
+    }
+}
+
+impl Source {
+    /// Goes by where the daemons run, which isn't always what the worker runs on.
+    pub fn of(system: System) -> Self {
+        let (system, sum) = program(system);
         Self {
             address: format!("{SOURCE}/{VERSION}/{system}/claude"),
             sum: sum.into(),
         }
     }
-}
 
-impl Source {
     /// Lets tests of the whole swarm use a program of their own. Takes its address and
     /// checksum. Never part of a release.
     #[cfg(debug_assertions)]
@@ -321,4 +341,18 @@ async fn is_here(file: &Checked) -> anyhow::Result<bool> {
 
 fn hex(sum: &[u8]) -> String {
     sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_system_gets_its_own_program() {
+        let [linux, macos] = [System::Linux, System::MacOs].map(Source::of);
+        assert!(linux.address.contains("/linux-") && linux.address.ends_with("-musl/claude"));
+        assert!(macos.address.contains("/darwin-"));
+        assert_ne!(linux.sum, macos.sum);
+        assert_eq!(Source::default().address, linux.address);
+    }
 }

@@ -21,7 +21,7 @@ use super::{
     virtual_machine::{Connects, Disk, ForTests, Setup, VirtualMachine, wait_until_ended},
 };
 use crate::{
-    backend::Programs,
+    backend::{Programs, System},
     notes::{create_private, is_name},
     outside::Outside,
 };
@@ -285,7 +285,7 @@ fn unpack_kernel(path: &Path) -> anyhow::Result<()> {
 /// Writes what Linux unpacks into memory first: an image's drivers, and this worker's
 /// version of the programs that every sandbox gets.
 pub fn write_start(to: &Path, drivers: &Path, programs: &Programs) -> anyhow::Result<()> {
-    let [helper, search] = programs.read(PROCESSOR)?;
+    let [helper, search] = programs.read(System::Linux, PROCESSOR)?;
     let mut start = fs::read(drivers)?;
     start.resize(start.len().next_multiple_of(4), 0);
     let none = (0, 0);

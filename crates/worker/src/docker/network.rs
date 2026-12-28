@@ -38,7 +38,7 @@ use tokio::{
 };
 
 use super::{HELPER, HOST, USER, confined, explain};
-use crate::backend::{Failure, NormalNetwork, Programs};
+use crate::backend::{Failure, NormalNetwork, Programs, System};
 
 /// How the host's names for these networks start.
 const BRIDGE_PREFIX: &str = "swarm";
@@ -493,7 +493,7 @@ impl Check<'_> {
 
     async fn make_image(&self, programs: &Programs) -> Result<(), Failure> {
         let processor = super::processor(self.api).await?;
-        let [helper, _] = programs.read(processor)?;
+        let [helper, _] = programs.read(System::Linux, processor)?;
         make_image(self.api, &helper, &image(self.host), self.host, CHECK).await
     }
 
