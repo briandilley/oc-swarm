@@ -5,6 +5,8 @@
 mod daemons;
 #[path = "sessions/files.rs"]
 mod files;
+#[path = "sessions/models.rs"]
+mod models;
 #[path = "sessions/oldest.rs"]
 mod oldest;
 #[path = "sessions/personal.rs"]
@@ -97,6 +99,14 @@ async fn answer(
     let is_refused = |one: &String| whole.contains(one) || is_title && one == TITLES;
     if refused.iter().any(is_refused) {
         let error = json!({ "error": { "message": "Could not process image" } });
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    }
+    // No conversation fits into this one, not even its summary.
+    if question["model"] == "tiny-model" {
+        let error = json!({ "error": {
+            "code": "context_length_exceeded",
+            "message": "This model's maximum context length is 10 tokens."
+        } });
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
     let messages = question["messages"].as_array().unwrap();

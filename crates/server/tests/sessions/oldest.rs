@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use swarm_protocol::OLDEST_WORKER;
 
-use super::*;
+use super::{shared::Laptop, *};
 use support::browser::sent_file;
 
 #[tokio::test]
@@ -29,6 +29,22 @@ async fn the_oldest_agent_daemon_still_works() {
     let changes = done(riley.post(&changes, json!({})).await).await;
     assert_eq!(changes["files"].as_array().unwrap().len(), 2);
     assert_eq!(changes["ignored"], 2);
+
+    // It takes another model with the next prompt, and needs no update for that.
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    done(models::choose(&laptop, &session, &second, "other-model", 0).await).await;
+    let before = last_number(&entries);
+    place.prompt(&session, "ls -a").await;
+    let question = asks(&place, &session, before).await;
+    allow(&place, &session, &question).await;
+    let entries = turn(&place, &session, before).await;
+    assert_eq!(of(&entries, "model")[0]["model"], "other-model");
+    let counted = |session: &Value| session["used"]["input"] == 2000;
+    riley.wait_for(&session, counted).await;
+    let used = "SELECT string_agg(model || ' ' || input, ', ' ORDER BY model) FROM usage";
+    let used = place.home.database.text(used).await;
+    assert_eq!(used, "other-model 1000, test-model 1000");
 
     // It still knows what a new server has to hear.
     place.home.restart_server().await;

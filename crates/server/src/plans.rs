@@ -237,14 +237,16 @@ impl Plans {
             .bind(id)
             .execute(&mut *change)
             .await?;
-        let dropped = stop_using(&mut change, id, SIGNED_OUT_FIRST, &keys).await?;
+        let (stopped, dropped) = stop_using(&mut change, id, SIGNED_OUT_FIRST, &keys).await?;
         sqlx::query("UPDATE plans SET signing_out = true WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
             .await?;
         change.commit().await?;
-        for (session, dropped) in dropped {
+        for session in stopped {
             self.clones.stop(session);
+        }
+        for (session, dropped) in dropped {
             self.agents.live().tell(session, dropped);
         }
         self.hosts.sync(host);

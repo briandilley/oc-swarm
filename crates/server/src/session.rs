@@ -23,6 +23,10 @@ pub struct Session {
     folder: String,
     ai_connection_id: Option<Uuid>,
     model: String,
+    /// What its next prompt uses instead, if its owner chose something else.
+    next: Option<Next>,
+    /// How often they did so. They can choose again by saying this number.
+    choices: i32,
     /// What it started from, unless that was an empty folder.
     repository: Option<String>,
     branch: Option<String>,
@@ -58,6 +62,15 @@ struct Waiting {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+struct Next {
+    ai_connection_id: Uuid,
+    /// The name of that.
+    connection: String,
+    model: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 enum State {
     /// A prompt waits for its machine.
     Starting,
@@ -83,6 +96,10 @@ pub struct Row {
     pub folder: Option<String>,
     ai_connection_id: Option<Uuid>,
     model: String,
+    next_connection_id: Option<Uuid>,
+    next_connection: Option<String>,
+    next_model: Option<String>,
+    choices: i32,
     repository: Option<String>,
     branch: Option<String>,
     clone: Option<String>,
@@ -121,6 +138,8 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
             WHERE q.session_id = s.id AND answer IS NULL) AS asking,
         EXISTS (SELECT 1 FROM session_entries e
             WHERE e.session_id = s.id AND source IS NOT NULL) AS begun,
+        n.ai_connection_id AS next_connection_id, n.model AS next_model,
+        (SELECT name FROM ai_connections c WHERE c.id = n.ai_connection_id) AS next_connection,
         u.id AS plan_id, coalesce(signed_in, false) AS signed_in,
         coalesce(signing_out, false) AS signing_out, limited_until,
         coalesce(limited, false) AS limited, u.provider, plan_name,
@@ -129,7 +148,9 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem
     FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id
         LEFT JOIN sandboxes b ON b.id = sandbox_id
-        LEFT JOIN usable_plans u ON u.id = ai_connection_id";
+        LEFT JOIN next_models n ON n.session_id = s.id
+        -- What counts is whether the next prompt can use it.
+        LEFT JOIN usable_plans u ON u.id = coalesce(n.ai_connection_id, s.ai_connection_id)";
 
 impl Row {
     pub fn ended_because(&self) -> Option<&'static str> {
@@ -153,6 +174,11 @@ impl Row {
         }
     }
 
+    /// Whether its next prompt has an AI connection.
+    fn has_connection(&self) -> bool {
+        self.next_connection_id.or(self.ai_connection_id).is_some()
+    }
+
     /// Why its plan can't be used right now, or won't answer, if it has one.
     fn plan_problem(&self) -> Option<String> {
         self.plan_id?;
@@ -166,10 +192,15 @@ impl Row {
     /// Its plan, if its owner can choose another AI connection instead. At a limit of a ChatGPT
     /// plan, nothing offers that, see ADR 0033. The session waits for the next prompt.
     pub fn unusable_plan(&self) -> Option<Uuid> {
-        if self.plan.limited && self.plan.problem().is_none() {
+        if self.is_at_chatgpt_limit() {
             return None;
         }
         self.plan_problem().and(self.plan_id)
+    }
+
+    /// Whether a ChatGPT plan is all that keeps it from going on.
+    pub fn is_at_chatgpt_limit(&self) -> bool {
+        self.plan.limited && self.plan.problem().is_none()
     }
 
     /// Why the agent stopped, and how it goes on. While its machine is offline, that is the
@@ -181,7 +212,7 @@ impl Row {
                        access again.";
             return Some(why.into());
         }
-        if self.ai_connection_id.is_none() {
+        if !self.has_connection() {
             return Some(NO_CONNECTION.into());
         }
         // A prompt may wait until this has passed.
@@ -278,7 +309,7 @@ impl Row {
         };
         let behind = row.is_behind(online, agents);
         let plan_problem = row.plan_problem();
-        let needs_connection = row.ai_connection_id.is_none() || row.unusable_plan().is_some();
+        let needs_connection = !row.has_connection() || row.unusable_plan().is_some();
         let clone = row.clone.as_deref();
         let state = match (row.waiting, row.working || row.helping) {
             _ if ended_because.is_some() || !row.usable => State::Idle,
@@ -322,6 +353,12 @@ impl Row {
             }
             _ => plan_problem,
         };
+        let next = row.next_connection_id.zip(row.next_model);
+        // Once the one from before is gone, only what comes next is left to show.
+        let (ai_connection_id, model, next) = match (row.ai_connection_id, next) {
+            (None, Some((connection, model))) => (Some(connection), model, None),
+            (current, next) => (current, row.model, next),
+        };
         Session {
             id: row.id,
             title: row.title,
@@ -333,8 +370,14 @@ impl Row {
                 Some(folder) => format!("/workspace/{folder}"),
                 None => "/workspace".into(),
             },
-            ai_connection_id: row.ai_connection_id,
-            model: row.model,
+            ai_connection_id,
+            model,
+            next: next.map(|(ai_connection_id, model)| Next {
+                ai_connection_id,
+                connection: row.next_connection.unwrap_or_default(),
+                model,
+            }),
+            choices: row.choices,
             repository: row.repository,
             branch: row.branch,
             created_at: row.created_at,

@@ -32,7 +32,7 @@ use crate::{
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
     live::Live,
-    plans,
+    next_model, plans,
     prompt_files::{PromptFiles, Ready},
     providers::Service,
     redact::Keys,
@@ -865,7 +865,12 @@ impl Inner {
         let done = ["ended", "helping", "asks"].contains(&kind);
         let added = match (number, entry["type"].as_str().unwrap_or_default()) {
             (Some(number), _) => {
+                let ended = entry["type"] == "ended";
                 let added = history::store(&self.pool, session, number, entry).await?;
+                if ended {
+                    // Prompts for another model wait for that.
+                    followed.more.notify_one();
+                }
                 let waits_for = lock(&followed.stopped).get(&session).copied();
                 if waits_for.is_some_and(|last| number >= last) {
                     followed.more.notify_one();
@@ -1071,6 +1076,10 @@ impl Inner {
             waits_for_files: bool,
         }
         keys.add(self.ai.keys(agent.owner_id).await?);
+        let is_synced = |session| followed.is_synced(session);
+        for (session, added) in next_model::change_ready(&self.pool, agent.id, is_synced).await? {
+            self.live.tell(session, added);
+        }
         // First, so that an agent can't use the key of a connection that ended.
         self.send_connections(agent, followed, sent).await?;
         if self.deliver_stops(agent, followed, keys).await? {
@@ -1096,6 +1105,10 @@ impl Inner {
                  AND (u.id IS NULL OR signed_in AND NOT signing_out AND u.problem = '')
                  AND coalesce(clone, 'done') = 'done'
                  AND b.wanted = 'running' AND b.reported = 'running'
+                 -- They wait for the agent to finish, and then get another model. One that may
+                 -- have arrived already keeps the model that it was sent with.
+                 AND (sent OR NOT EXISTS (
+                     SELECT 1 FROM next_models n WHERE n.session_id = s.id))
              ORDER BY p.created_at, p.id",
         )
         .bind(agent.id)
@@ -1133,11 +1146,14 @@ impl Inner {
             let still = sqlx::query(
                 "UPDATE session_prompts SET sent = sent OR NOT $3 WHERE id = $1 AND session_id IN (
                      SELECT s.id FROM sessions s JOIN active_sessions a ON a.id = s.id
-                     WHERE NOT stopping AND s.ai_connection_id = $2)",
+                     WHERE NOT stopping AND s.ai_connection_id = $2 AND s.model = $4)
+                     AND (sent OR NOT EXISTS (SELECT 1 FROM next_models n
+                         WHERE n.session_id = session_prompts.session_id))",
             )
             .bind(&prompt.id)
             .bind(prompt.ai_connection_id)
             .bind(prompt.waits_for_files)
+            .bind(&prompt.model)
             .execute(&self.pool)
             .await?;
             if still.rows_affected() == 0 {
@@ -1488,7 +1504,9 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     let services: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
         "SELECT DISTINCT s.agent_id, provider, address
          FROM active_sessions s JOIN agents a ON a.id = s.agent_id
-             JOIN ai_connections c ON c.id = ai_connection_id
+             LEFT JOIN next_models n ON n.session_id = s.id
+             -- Also what comes next, so that the host knows it before the agent needs it.
+             JOIN ai_connections c ON c.id IN (s.ai_connection_id, n.ai_connection_id)
          WHERE host_id = $1 AND c.agent_id IS NULL",
     )
     .bind(host)

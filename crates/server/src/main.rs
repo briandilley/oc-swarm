@@ -25,6 +25,7 @@ mod listen;
 mod live;
 mod logins;
 mod name;
+mod next_model;
 mod opened;
 mod own_usage;
 mod password;

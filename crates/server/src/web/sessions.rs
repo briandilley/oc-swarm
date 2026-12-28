@@ -20,6 +20,7 @@ use crate::{
     agents::Changes,
     identity::SignedIn,
     lasting::Lasting,
+    next_model::Choice,
     repositories::Repository,
     session::Session,
     sessions::{Answer, Asking, NewPrompt, NewSession, Sessions, Shown},
@@ -141,18 +142,26 @@ fn model(name: &str) -> Result<String, Problem> {
 pub struct NewConnection {
     ai_connection_id: Uuid,
     model: String,
+    /// How many choices the device saw.
+    choices: Option<i32>,
 }
 
-/// Replaces an AI connection that was disconnected.
+/// Has a session go on with another model. Only devices can do that at any time. Browsers, and
+/// devices that don't know this yet, only replace an AI connection that can't be used any more.
 pub async fn choose_connection(
     State(sessions): State<Sessions>,
     by: SignedIn,
+    device: Option<Extension<FromDevice>>,
     Ids(id): Ids<Uuid>,
     Body(new): Body<NewConnection>,
 ) -> Result<StatusCode, Problem> {
     let model = model(&new.model)?;
-    let chosen = sessions.choose_connection(&by, id, new.ai_connection_id, &model);
-    chosen.await??;
+    let chosen = Choice {
+        connection: new.ai_connection_id,
+        model: &model,
+    };
+    let seen = new.choices.filter(|_| device.is_some());
+    sessions.choose_connection(&by, id, chosen, seen).await??;
     Ok(StatusCode::NO_CONTENT)
 }
 

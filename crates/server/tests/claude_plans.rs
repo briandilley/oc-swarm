@@ -7,7 +7,7 @@ mod support;
 use std::{
     convert::Infallible,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -47,9 +47,16 @@ const CONFIG: &str = "/home/agent/.swarm-daemon/claude/config";
 /// OpenCode and the slow start of a daemon on a busy computer.
 const PATIENCE: u64 = 90;
 
-/// Another AI service, which says the same to everyone, or uses a tool that a prompt names.
-async fn answer(Json(question): Json<Value>) -> impl IntoResponse {
+/// Another AI service, which says the same to everyone, or uses a tool or thinks what a prompt
+/// names.
+async fn answer(
+    State(download): State<Arc<Download>>,
+    Json(question): Json<Value>,
+) -> impl IntoResponse {
     assert!(!question.to_string().contains(LOGIN));
+    if question["tools"].is_array() {
+        download.asked.lock().unwrap().push(question.clone());
+    }
     let chunk = |delta: Value, finish: Value| {
         let choice = json!({ "index": 0, "delta": delta, "finish_reason": finish });
         let chunk = json!({
@@ -70,6 +77,9 @@ async fn answer(Json(question): Json<Value>) -> impl IntoResponse {
         let function = json!({ "name": name, "arguments": input });
         let call = json!({ "index": 0, "id": "call", "type": "function", "function": function });
         (json!({ "tool_calls": [call] }), "tool_calls")
+    } else if let Some(thought) = text.strip_prefix("THINK ") {
+        let said = json!({ "reasoning_content": thought, "content": "Thought about it" });
+        (said, "stop")
     } else {
         (json!({ "content": "Not Claude" }), "stop")
     };
@@ -78,9 +88,11 @@ async fn answer(Json(question): Json<Value>) -> impl IntoResponse {
     ([("content-type", "text/event-stream")], body)
 }
 
-/// Where hosts get Claude Code.
+/// Where hosts get Claude Code, and what arrived at the other AI service.
 #[derive(Default)]
 struct Download {
+    /// Everything but titles and summaries.
+    asked: Mutex<Vec<Value>>,
     /// How often one of them asked for it.
     fetched: AtomicUsize,
     broken: AtomicBool,
@@ -1591,4 +1603,132 @@ async fn a_late_approval_counts_if_nobody_stopped_it() {
     place.plan(|plan| plan["signedIn"] == true).await;
     assert!(place.files().await.contains("/.credentials.json"));
     assert_eq!(riley.json(&sign_in).await, json!({ "running": false }));
+}
+
+/// The lines that weren't there before.
+fn newer(now: &str, before: &str) -> String {
+    let new = now.lines().filter(|line| !before.contains(line));
+    new.collect::<Vec<_>>().join("\n")
+}
+
+/// OpenCode has the conversation, and gives each service all of it. Only what the model of
+/// another service thought doesn't reach Claude Code. The plugin says so before the change.
+#[tokio::test]
+async fn a_conversation_goes_on_from_and_to_a_claude_plan() {
+    let (place, plan) = Place::signed_in().await;
+    let key = place.connect().await;
+    let riley = &place.home.riley;
+    let choose = async |session: &str, connection: &str, seen: i32| {
+        let chosen = json!({ "aiConnectionId": connection, "model": "opus", "choices": seen });
+        let path = format!("{session}/ai-connection");
+        done(riley.by_device(&path, chosen).await).await;
+    };
+    let dot = "R0lGODdhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=";
+    let copies = format!("cat {CONFIG}/projects/*/*.jsonl");
+    let asked = || {
+        let all = place.download.asked.lock().unwrap();
+        all.last().unwrap()["messages"].to_string()
+    };
+    for (first, second, prefix) in [(&plan, &key, "claude: "), (&key, &plan, "")] {
+        let session = place.start(first, "Remember the penguins").await;
+        place.said(&session, 1).await;
+        place
+            .prompt(&session, &format!("{prefix}THINK a planted thought"))
+            .await;
+        place.said(&session, 2).await;
+        let input = json!({ "command": "echo tool-$((40 + 2))" });
+        let tool = format!("{prefix}TOOL shell {input}");
+        place.prompt(&session, &tool).await;
+        place.allow_question(&session, 1).await;
+        place.said(&session, 3).await;
+        let picture = sent_file(riley, "dot.gif", BASE64_STANDARD.decode(dot).unwrap()).await;
+        let prompt = json!({ "text": "Look at the dot", "files": [picture] });
+        done(riley.post(&format!("{session}/prompts"), prompt).await).await;
+        place.said(&session, 4).await;
+        let earlier = place.in_daemon(&copies).await;
+
+        choose(&session, second, 0).await;
+        place.prompt(&session, "What do you know?").await;
+        let said = place.said(&session, 5).await;
+        let is_claude = second == &plan;
+        assert_eq!(said.contains("What do you know?"), is_claude, "{said}");
+        let heard = match is_claude {
+            true => newer(&place.in_daemon(&copies).await, &earlier),
+            false => asked(),
+        };
+        for known in ["Remember the penguins", "Thought about it", "tool-42", dot] {
+            assert!(heard.contains(known), "{known}: {heard}");
+        }
+        // Once in the prompt, and once more as what the model thought.
+        let thoughts = heard.matches("a planted thought").count();
+        assert_eq!(thoughts, if is_claude { 1 } else { 2 }, "{heard}");
+
+        // And back, where it also knows what happened in between.
+        place.prompt(&session, "Remember the seals").await;
+        place.said(&session, 6).await;
+        let earlier = place.in_daemon(&copies).await;
+        choose(&session, first, 1).await;
+        place.prompt(&session, "What do you know now?").await;
+        let said = place.said(&session, 7).await;
+        assert_eq!(said.contains("What do you know now?"), !is_claude, "{said}");
+        let heard = match is_claude {
+            true => asked(),
+            false => {
+                let new = newer(&place.in_daemon(&copies).await, &earlier);
+                // Its own part of the conversation is still there, so it only needs the rest.
+                assert!(!new.contains("Remember the penguins"), "{new}");
+                format!("{earlier}{new}")
+            }
+        };
+        for known in [
+            "Remember the penguins",
+            "tool-42",
+            dot,
+            "Remember the seals",
+        ] {
+            assert!(heard.contains(known), "{known}: {heard}");
+        }
+        let entries = place
+            .until(&session, |all| of(all, "ended").len() >= 7)
+            .await;
+        let changes = of(&entries, "model");
+        let changes: Vec<_> = changes.iter().map(|one| &one["connection"]).collect();
+        assert_eq!(changes.len(), 2);
+        assert!(changes.contains(&&json!("Work")), "{changes:?}");
+
+        // Each answer counts for the service that gave it.
+        let id = session.rsplit('/').next().unwrap();
+        let count = |connection: &str| {
+            format!(
+                "SELECT coalesce(sum(answers), 0)::text FROM usage WHERE session_id = '{id}'
+                     AND connection_id = '{connection}'"
+            )
+        };
+        let counted = async {
+            loop {
+                let first: i64 = place
+                    .home
+                    .database
+                    .text(&count(first))
+                    .await
+                    .parse()
+                    .unwrap();
+                let second: i64 = place
+                    .home
+                    .database
+                    .text(&count(second))
+                    .await
+                    .parse()
+                    .unwrap();
+                // One is for the tool, and OpenCode may count one for the title.
+                if first >= 6 && second == 2 {
+                    return;
+                }
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(PATIENCE), counted)
+            .await
+            .unwrap();
+    }
 }

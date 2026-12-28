@@ -1,0 +1,256 @@
+//! Changing the model or the AI connection of a session that goes on.
+
+use reqwest::Response;
+
+use super::{personal::latest_in, shared::Laptop, *};
+
+/// Like the plugin does it. `seen` is how many choices the device knows of.
+pub async fn choose(
+    device: &Laptop,
+    session: &str,
+    connection: &str,
+    model: &str,
+    seen: i32,
+) -> Response {
+    let chosen = json!({ "aiConnectionId": connection, "model": model, "choices": seen });
+    let path = format!("{session}/ai-connection");
+    device.post(&path, chosen).await
+}
+
+impl Asked {
+    /// The key and the model of every question from an agent, but not the ones for titles.
+    fn by_agents(&self) -> Vec<(String, String)> {
+        let all = self.all().into_iter();
+        let all = all.filter(|(_, question)| question["tools"].is_array());
+        all.map(|(key, question)| {
+            let model = question["model"].as_str().unwrap().into();
+            (key.replace("Bearer ", ""), model)
+        })
+        .collect()
+    }
+}
+
+fn pair(key: &str, model: &str) -> (String, String) {
+    (key.into(), model.into())
+}
+
+#[tokio::test]
+async fn a_new_model_counts_from_the_next_prompt() {
+    let mut place = Place::new().await;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("shell: echo penguins\nsay: As it began").await;
+    let question = asks(&place, &session, 0).await;
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["model"], "test-model");
+    assert_eq!(shown["aiConnectionId"], place.connection.as_str());
+    assert_eq!(
+        shown["next"],
+        json!({ "aiConnectionId": second, "connection": "Second", "model": "other-model" })
+    );
+
+    // The agent isn't done, so this waits, also while the server restarts.
+    place.prompt(&session, "say: With the new one").await;
+    place.home.restart_server().await;
+    let caught_up = |session: &Value| session["behind"] == false;
+    place.home.riley.wait_for(&session, caught_up).await;
+    sleep(Duration::from_secs(5)).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["waiting"][0]["text"], "say: With the new one");
+    assert_eq!(place.asked.by_agents(), [pair(KEY, "test-model")]);
+
+    // The rest of the turn uses the model that it began with.
+    allow(&place, &session, &question).await;
+    let all = turns(&place, &session, 0, 2).await;
+    assert_eq!(
+        place.asked.by_agents(),
+        [
+            pair(KEY, "test-model"),
+            pair(KEY, "test-model"),
+            pair(NEW_KEY, "other-model")
+        ]
+    );
+    let heard = place.last_question();
+    assert!(heard.contains("echo penguins") && heard.contains("As it began"));
+    let texts = of(&all, "text");
+    let texts: Vec<_> = texts.iter().map(|text| &text["text"]).collect();
+    assert_eq!(texts, ["As it began", "With the new one"]);
+
+    // Its history says where that was: after the first turn, and before the next prompt.
+    let place_of = |kind: &str, nth: usize| {
+        let mut places = (0..all.len()).filter(|at| all[*at]["type"] == kind);
+        places.nth(nth).unwrap()
+    };
+    let changed = place_of("model", 0);
+    assert!(place_of("ended", 0) < changed && changed < place_of("prompt", 1));
+    assert_eq!(all[changed]["model"], "other-model");
+    assert_eq!(all[changed]["connection"], "Second");
+    assert_eq!(of(&all, "model").len(), 1);
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(shown["model"], "other-model");
+    assert_eq!(shown["aiConnectionId"], second.as_str());
+    assert_eq!(shown["next"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_choice_counts_once_and_only_from_its_owners_devices() {
+    let place = Place::new().await;
+    let (alex, riley) = (&place.home.alex, &place.home.riley);
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let phone = Laptop::new(&place, riley, "Phone").await;
+    let session = place.start("say: Hello").await;
+    turn(&place, &session, 0).await;
+
+    // Browsers can't, whatever they say.
+    let chosen = json!({ "aiConnectionId": second, "model": "other-model", "choices": 0 });
+    let path = format!("{session}/ai-connection");
+    refused(riley.post(&path, chosen).await, StatusCode::CONFLICT).await;
+    // Someone else's session, connection, and one that never existed look the same.
+    let new = json!({
+        "name": "Alex's", "provider": "compatible", "address": "https://model.test/v1", "key": NEW_KEY
+    });
+    let theirs = done(alex.post("/ai-connections", new).await).await;
+    let theirs = theirs["id"].as_str().unwrap();
+    let others = Laptop::new(&place, alex, "Other").await;
+    let nothing = uuid::Uuid::new_v4().to_string();
+    let mut answers = Vec::new();
+    for (device, connection) in [(&others, theirs), (&laptop, theirs), (&laptop, &nothing)] {
+        let answer = choose(device, &session, connection, "other-model", 0).await;
+        answers.push(refused(answer, StatusCode::NOT_FOUND).await);
+    }
+    assert!(answers.iter().all(|one| *one == answers[0]), "{answers:?}");
+    let shown = riley.json(&session).await;
+    assert_eq!(
+        [&shown["next"], &shown["choices"]],
+        [&json!(null), &json!(0)]
+    );
+
+    // The answer may get lost, so the device asks again. Both arrive at the same time.
+    let same = || choose(&laptop, &session, &second, "other-model", 0);
+    let (one, other) = tokio::join!(same(), same());
+    done(one).await;
+    done(other).await;
+    assert_eq!(riley.json(&session).await["choices"], 1);
+    // Another device doesn't know that yet.
+    let late = choose(&phone, &session, &place.connection, "third-model", 0).await;
+    let late = refused(late, StatusCode::CONFLICT).await;
+    assert!(late.contains("in the meantime"), "{late}");
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["next"]["model"], "other-model");
+    // Now it does.
+    let last = choose(&phone, &session, &place.connection, "third-model", 1).await;
+    done(last).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["next"]["model"], "third-model");
+    // Back to what it was changes nothing.
+    done(choose(&phone, &session, &place.connection, "test-model", 2).await).await;
+    let shown = riley.json(&session).await;
+    assert_eq!(
+        [&shown["next"], &shown["choices"]],
+        [&json!(null), &json!(3)]
+    );
+    let before = latest_in(&place, &session).await;
+    place.prompt(&session, "say: The same as before").await;
+    let next = turn(&place, &session, before).await;
+    assert!(of(&next, "model").is_empty());
+    assert_eq!(place.asked.by_agents(), vec![pair(KEY, "test-model"); 2]);
+}
+
+#[tokio::test]
+async fn a_prompt_for_a_connection_that_is_gone_reaches_no_other() {
+    let mut place = Place::new().await;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("shell: true\nsay: Undisturbed").await;
+    let question = asks(&place, &session, 0).await;
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    place.prompt(&session, "say: Only for the second").await;
+    assert_eq!(place.disconnect(&second).await, json!([]));
+    allow(&place, &session, &question).await;
+    let all = turn(&place, &session, 0).await;
+    let dropped = of(&all, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(dropped.contains("disconnected"), "{dropped}");
+    assert_eq!(of(&all, "text")[0]["text"], "Undisturbed");
+    let shown = place.wait_for_state(&session, "idle").await;
+    assert_eq!(
+        [&shown["next"], &shown["waiting"]],
+        [&json!(null), &json!([])]
+    );
+    assert_eq!(shown["needsConnection"], false);
+
+    // The other way round, the session has what was chosen for it. Its host may be away.
+    let third = place.connect("Third").await;
+    place.home.kill_worker().await;
+    done(choose(&laptop, &session, &third, "third-model", 1).await).await;
+    place.disconnect(&place.connection).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["aiConnectionId"], third.as_str());
+    assert_eq!(shown["model"], "third-model");
+    assert_eq!(shown["needsConnection"], false);
+    place.home.start_worker_again().await;
+    let is_idle = |session: &Value| session["state"] == "idle" && session["stopping"] == false;
+    place
+        .home
+        .riley
+        .wait_within(RESTART, &session, is_idle)
+        .await;
+    let (before, asked) = (latest_in(&place, &session).await, place.asked.all().len());
+    place.prompt(&session, "say: I do").await;
+    let next = turn(&place, &session, before).await;
+    assert_eq!(of(&next, "text")[0]["text"], "I do");
+    assert_eq!(of(&next, "model")[0]["connection"], "Third");
+    assert_eq!(place.keys_since(asked), [format!("Bearer {NEW_KEY}")]);
+    let everything = format!("{:?}", place.asked.all());
+    assert!(!everything.contains("Only for the second"));
+}
+
+#[tokio::test]
+async fn a_conversation_that_is_too_long_can_go_on_with_another_model() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: Remember the penguins").await;
+    turn(&place, &session, 0).await;
+    done(choose(&laptop, &session, &place.connection, "tiny-model", 0).await).await;
+    let before = latest_in(&place, &session).await;
+    place.prompt(&session, "say: Too much").await;
+    let failed = turn(&place, &session, before).await;
+    let problem = of(&failed, "ended")[0]["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("too long for this model") && problem.contains("Choose another model"),
+        "{problem}"
+    );
+    // It isn't stuck, and nothing is missing.
+    done(choose(&laptop, &session, &place.connection, "other-model", 1).await).await;
+    let before = latest_in(&place, &session).await;
+    place.prompt(&session, "say: That fits").await;
+    let next = turn(&place, &session, before).await;
+    assert_eq!(of(&next, "text")[0]["text"], "That fits");
+    assert!(place.last_question().contains("Remember the penguins"));
+}
+
+#[tokio::test]
+async fn a_prompt_waits_for_the_end_of_a_disconnect() {
+    let place = Place::new().await;
+    let second = place.connect("Second").await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    let session = place.start("say: Hello").await;
+    turn(&place, &session, 0).await;
+    done(choose(&laptop, &session, &second, "other-model", 0).await).await;
+    // Like the server does it, but slowly.
+    let which = id(&session);
+    let remove = format!(
+        "BEGIN; SELECT 1 FROM sessions WHERE id = '{which}' FOR UPDATE; SELECT pg_sleep(3);
+         DELETE FROM next_models WHERE session_id = '{which}';
+         UPDATE sessions SET ai_connection_id = NULL WHERE id = '{which}'; COMMIT"
+    );
+    let prompt = async {
+        sleep(Duration::from_secs(1)).await;
+        let prompt = json!({ "text": "say: Only for the second" });
+        let path = format!("{session}/prompts");
+        place.home.riley.post(&path, prompt).await
+    };
+    let ((), answer) = tokio::join!(place.home.database.run(&remove), prompt);
+    refused(answer, StatusCode::CONFLICT).await;
+}

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use futures_util::{Stream, stream::unfold};
-use sqlx::{Connection, PgPool, types::Json};
+use sqlx::{Connection, PgExecutor, PgPool, types::Json};
 use swarm_protocol::capacity::Need;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -21,6 +21,7 @@ use crate::{
     limits::AgentSize,
     live::Update,
     name::Name,
+    next_model::{self, Choice},
     own_usage::{self, SessionUsage},
     people::lock_owner,
     plans,
@@ -135,23 +136,12 @@ impl Sessions {
     }
 
     async fn find(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Row>> {
-        let query = format!("{SESSION} WHERE s.id = $1 AND s.owner_id = $2");
-        sqlx::query_as(sqlx::AssertSqlSafe(query))
-            .bind(id)
-            .bind(of.user_id)
-            .fetch_optional(&self.pool)
-            .await
+        find_in(&self.pool, of, id).await
     }
 
     /// Finds one of the person's own sessions that can still go on.
     async fn find_open(&self, of: &SignedIn, id: Uuid) -> sqlx::Result<Result<Row, Denied>> {
-        let Some(row) = self.find(of, id).await? else {
-            return Ok(Err(Denied::Missing));
-        };
-        Ok(match row.ended_because() {
-            Some(reason) => Denied::unavailable(reason),
-            None => Ok(row),
-        })
+        find_open_in(&self.pool, of, id).await
     }
 
     /// Finds one of the person's own sessions, with what still has to reach the agent.
@@ -409,12 +399,16 @@ impl Sessions {
                 return Ok(row.and(Err(denied)));
             }
         };
-        // Disconnecting it holds this row too, so nothing starts after that.
-        let connected: Option<Option<Uuid>> =
-            sqlx::query_scalar("SELECT ai_connection_id FROM sessions WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *change)
-                .await?;
+        // Disconnecting it holds this row too, so nothing starts after that. What was chosen for
+        // it is only certain once that is over, so it takes a query of its own.
+        lock_session(&mut change, id).await?;
+        let connected: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT coalesce(n.ai_connection_id, s.ai_connection_id)
+             FROM sessions s LEFT JOIN next_models n ON n.session_id = s.id WHERE s.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *change)
+        .await?;
         match connected {
             Some(Some(connection)) => {
                 if let Some(reason) = plans::why_not(&mut change, connection, host).await? {
@@ -538,52 +532,47 @@ impl Sessions {
         Ok(Ok(()))
     }
 
-    /// Has a session go on with another of the person's own AI connections, after the last
-    /// one was disconnected or if it is a plan that can't be used. The agent keeps
-    /// its conversation and its sandbox, and waits for a prompt.
+    /// Has a session go on with another of the person's own AI connections, or with another
+    /// model. The agent keeps its conversation and its sandbox. What it does right now ends as it
+    /// began, and the next prompt uses the choice. `seen` is as in [`next_model::choose`].
     pub async fn choose_connection(
         &self,
         by: &SignedIn,
         id: Uuid,
-        connection: Uuid,
-        model: &str,
+        chosen: Choice<'_>,
+        seen: Option<i32>,
     ) -> sqlx::Result<Result<(), Denied>> {
-        let row = match self.find_open(by, id).await? {
-            Ok(row) => row,
-            Err(denied) => return Ok(Err(denied)),
-        };
         let mut change = self.pool.begin().await?;
         lock_owner(&mut change, by.user_id).await?;
         let theirs =
             sqlx::query("SELECT 1 FROM ai_connections WHERE id = $1 AND owner_id = $2 FOR SHARE")
-                .bind(connection)
+                .bind(chosen.connection)
                 .bind(by.user_id)
                 .fetch_optional(&mut *change)
                 .await?;
+        let row = match find_open_in(&mut *change, by, id).await? {
+            Ok(row) => row,
+            Err(denied) => return Ok(Err(denied)),
+        };
         if theirs.is_none() {
             return Ok(Err(Denied::Missing));
         }
         if let Some(host) = row.host_id
-            && let Some(reason) = plans::why_not(&mut change, connection, host).await?
+            && let Some(reason) = plans::why_not(&mut change, chosen.connection, host).await?
         {
             return Ok(Err(Denied::Unavailable(reason)));
         }
-        let changed = sqlx::query(
-            "UPDATE sessions SET ai_connection_id = $3, model = $4
-             WHERE id = $1 AND owner_id = $2
-                 AND (ai_connection_id IS NULL OR ai_connection_id = $5)",
-        )
-        .bind(id)
-        .bind(by.user_id)
-        .bind(connection)
-        .bind(model)
-        .bind(row.unusable_plan())
-        .execute(&mut *change)
-        .await?;
-        if changed.rows_affected() == 0 {
-            return Ok(Denied::unavailable("This session has an AI connection."));
-        }
+        let added = match next_model::choose(&mut change, &row, chosen, seen).await? {
+            Ok(added) => added,
+            Err(denied) => return Ok(Err(denied)),
+        };
         change.commit().await?;
+        self.agents.live().tell(id, added);
+        // Its agent daemon may have to reach another AI service soon.
+        if let Some(host) = row.host_id {
+            self.sandboxes.hosts.sync(host);
+        }
+        self.look(&row).await?;
         Ok(Ok(()))
     }
 
@@ -618,7 +607,7 @@ impl Sessions {
         if found.is_none() {
             return Ok(None);
         }
-        let dropped = stop_using(&mut change, connection, DISCONNECTED, &keys).await?;
+        let (stopped, dropped) = stop_using(&mut change, connection, DISCONNECTED, &keys).await?;
         // All of the person's daemons, because a session that used it may be deleted already.
         let holders: Vec<KeyHolder> = sqlx::query_as(
             "SELECT a.id AS agent, host_id AS host, coalesce((
@@ -646,9 +635,11 @@ impl Sessions {
             .execute(&mut *change)
             .await?;
         change.commit().await?;
-        for (id, dropped) in dropped {
+        for id in stopped {
             self.clones.stop(id);
-            self.agents.live().tell(id, dropped);
+        }
+        for (id, updates) in dropped {
+            self.agents.live().tell(id, updates);
         }
         for host in holders.iter().map(|one| one.host).collect::<HashSet<_>>() {
             self.agents.look(host).await?;
@@ -876,20 +867,50 @@ pub async fn needs_agent(
     Ok(Some(size.need()))
 }
 
-/// Ends all work that uses an AI connection, which has to be locked. `not_cloned` is as in
-/// [`stop_in`]. Returns what to show on open pages of each session.
+async fn find_in(from: impl PgExecutor<'_>, of: &SignedIn, id: Uuid) -> sqlx::Result<Option<Row>> {
+    let query = format!("{SESSION} WHERE s.id = $1 AND s.owner_id = $2");
+    sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .bind(of.user_id)
+        .fetch_optional(from)
+        .await
+}
+
+async fn find_open_in(
+    from: impl PgExecutor<'_>,
+    of: &SignedIn,
+    id: Uuid,
+) -> sqlx::Result<Result<Row, Denied>> {
+    let Some(row) = find_in(from, of, id).await? else {
+        return Ok(Err(Denied::Missing));
+    };
+    Ok(match row.ended_because() {
+        Some(reason) => Denied::unavailable(reason),
+        None => Ok(row),
+    })
+}
+
+/// The sessions whose work ended, and what to show on open pages of each that changed.
+type Ended = (Vec<Uuid>, Vec<(Uuid, Vec<Update>)>);
+
+/// Ends all work that uses an AI connection, which has to be locked, and forgets where it was
+/// chosen for later. `not_cloned` is as in [`stop_in`].
 pub async fn stop_using(
     change: &mut sqlx::PgConnection,
     connection: Uuid,
     not_cloned: &str,
     keys: &Keys,
-) -> sqlx::Result<Vec<(Uuid, Vec<Update>)>> {
+) -> sqlx::Result<Ended> {
     // All of them, because deleting it changes all. Only then look at their prompts, or one
     // that arrives right now would be missed.
-    sqlx::query("SELECT 1 FROM sessions WHERE ai_connection_id = $1 ORDER BY id FOR UPDATE")
-        .bind(connection)
-        .execute(&mut *change)
-        .await?;
+    sqlx::query(
+        "SELECT 1 FROM sessions WHERE ai_connection_id = $1
+             OR id IN (SELECT session_id FROM next_models WHERE ai_connection_id = $1)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(connection)
+    .execute(&mut *change)
+    .await?;
     let using: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sessions s WHERE ai_connection_id = $1
              AND (id IN (SELECT id FROM active_sessions UNION SELECT id FROM open_sessions)
@@ -899,11 +920,11 @@ pub async fn stop_using(
     .bind(connection)
     .fetch_all(&mut *change)
     .await?;
-    let mut dropped = Vec::new();
-    for id in using {
-        dropped.push((id, stop_in(change, id, not_cloned, keys).await?));
+    let mut dropped = next_model::forget(change, connection, keys).await?;
+    for id in &using {
+        dropped.push((*id, stop_in(change, *id, not_cloned, keys).await?));
     }
-    Ok(dropped)
+    Ok((using, dropped))
 }
 
 /// Takes back what no agent has read yet, with its files. `problem` says why, if its owner

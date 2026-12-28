@@ -151,6 +151,12 @@ let stopWaiting = () => {}
 
 const usage = { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
 
+/** How a part of a reply begins, before its text arrives. */
+const started = (block) => {
+  if (block.type === "text") return { type: "text", text: "" }
+  return block.type === "thinking" ? { type: "thinking", thinking: "", signature: "" } : { ...block, input: {} }
+}
+
 /** One reply of the model. */
 function reply(content, stop) {
   const id = `msg_${randomUUID()}`
@@ -158,8 +164,9 @@ function reply(content, stop) {
   event({ type: "message_start", message: { id, type: "message", role: "assistant", model, content: [], usage } })
   const uuid = randomUUID()
   content.forEach((block, index) => {
-    event({ type: "content_block_start", index, content_block: block.type === "text" ? { type: "text", text: "" } : { ...block, input: {} } })
+    event({ type: "content_block_start", index, content_block: started(block) })
     if (block.type === "text") event({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } })
+    if (block.type === "thinking") event({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: block.thinking } })
   })
   const message = { id, type: "message", role: "assistant", model, content, stop_reason: stop, usage }
   tell({ type: "assistant", uuid, parent_tool_use_id: null, message })
@@ -276,6 +283,9 @@ async function answer(text) {
       const result = await useTool(name, JSON.parse(input))
       return isOver() ? undefined : say(`The tool said: ${result}`)
     }
+    case "THINK":
+      reply([{ type: "thinking", thinking: rest, signature: "signed" }, { type: "text", text: "Thought about it" }], "end_turn")
+      return end({ result: "Thought about it" })
     case "WAIT":
       return new Promise((resolve) => (stopWaiting = resolve))
     case "FILL":

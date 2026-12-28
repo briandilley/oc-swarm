@@ -27,7 +27,7 @@ const AT_ONCE: Duration = Duration::from_secs(3);
 const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /// OpenCode on someone's computer, which shares an MCP server.
-struct Laptop {
+pub struct Laptop {
     client: Client,
     url: String,
     token: String,
@@ -36,7 +36,7 @@ struct Laptop {
 }
 
 impl Laptop {
-    async fn new(place: &Place, by: &Browser, name: &str) -> Self {
+    pub async fn new(place: &Place, by: &Browser, name: &str) -> Self {
         let mut laptop = Self {
             client: Client::new(),
             url: format!("{}/api/device", place.home.server.url),
@@ -53,7 +53,7 @@ impl Laptop {
         laptop
     }
 
-    async fn post(&self, path: &str, body: Value) -> Response {
+    pub async fn post(&self, path: &str, body: Value) -> Response {
         let request = self.client.post(format!("{}{path}", self.url)).json(&body);
         request.bearer_auth(&self.token).send().await.unwrap()
     }

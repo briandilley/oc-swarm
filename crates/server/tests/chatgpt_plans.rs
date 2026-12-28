@@ -531,6 +531,13 @@ async fn one_person_has_several_accounts_on_a_host() {
     let choose = format!("{one}/ai-connection");
     let answer = riley.post(&choose, chosen.clone()).await;
     refused(answer, StatusCode::CONFLICT).await;
+    // From a device, people can change the model at any other time.
+    let mut by_device = chosen.clone();
+    by_device["choices"] = json!(0);
+    let answer = riley.by_device(&choose, by_device).await;
+    let why = refused(answer, StatusCode::CONFLICT).await;
+    assert!(why.contains("has reached a limit"), "{why}");
+    assert_eq!(riley.json(&one).await["next"], Value::Null);
     let of_work = place.plan(riley, &work, |_| true).await;
     assert_eq!(of_work["limited"], false);
     openai.limit("riley-private", Value::Null).await;

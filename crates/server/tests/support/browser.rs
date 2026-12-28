@@ -46,6 +46,23 @@ impl Browser {
         request.send().await.unwrap()
     }
 
+    /// Asks like the plugin does, from a new device that this person approves first.
+    pub async fn by_device(&self, path: &str, body: Value) -> Response {
+        let client = Client::new();
+        let post = |path: &str, body: Value| {
+            let url = format!("{}/api/device{path}", self.url);
+            client.post(url).json(&body)
+        };
+        let started = post("/start", json!({ "name": "Laptop" })).send().await;
+        let started = done(started.unwrap()).await;
+        let answer = json!({ "code": started["code"], "approve": true });
+        done(self.post("/device-requests/answer", answer).await).await;
+        let secret = json!({ "secret": started["secret"] });
+        let told = done(post("/token", secret).send().await.unwrap()).await;
+        let request = post(path, body).bearer_auth(told["token"].as_str().unwrap());
+        request.send().await.unwrap()
+    }
+
     pub async fn get(&self, path: &str) -> Response {
         let request = self.client.get(format!("{}/api{path}", self.url));
         request.send().await.unwrap()
