@@ -7,6 +7,7 @@ use std::{
     io::{self, Read},
     os::fd::{AsFd, OwnedFd},
     path::Path,
+    time::Instant,
 };
 
 use nix::{
@@ -15,9 +16,12 @@ use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, openat, openat2, renameat},
     libc::{S_IWGRP, S_IWOTH},
-    sys::stat::{Mode, fchmod, fstat, fstatat, mkdirat},
+    sys::stat::{Mode, SFlag, fchmod, fstat, fstatat, mkdirat},
     unistd::{Gid, Uid, UnlinkatFlags, fchown, fsync, symlinkat, unlinkat},
 };
+
+/// How many folders in each other `measure` keeps open, two files for each. Linux allows 1024.
+const DEEPEST: usize = 400;
 
 /// Opens a folder that has root's folders all the way up, so that nobody can put another one in its
 /// place. Makes the last one if asked to.
@@ -142,6 +146,63 @@ pub fn mounted_below(folder: &Path) -> Result<Option<String>, String> {
         .map(Into::into))
 }
 
+/// What a folder takes on disk.
+#[derive(Debug, PartialEq)]
+pub struct Used {
+    pub bytes: u64,
+    /// Otherwise there was no time for the rest, or some of it is nested too deep.
+    pub is_all: bool,
+}
+
+/// Counts everything in a folder, without following a link or going into what is mounted there. Returns
+/// nothing if there is no such folder. The sandbox can go on and change everything meanwhile.
+pub fn measure(within: &OwnedFd, name: &str, late: Instant) -> nix::Result<Option<Used>> {
+    let look = |folder: OwnedFd| Ok((names(&folder)?, folder));
+    let name = CString::new(name).map_err(|_| Errno::EINVAL)?;
+    let top = match open_within(within, &name).and_then(look) {
+        Ok(top) => top,
+        Err(Errno::ENOENT) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (mut open, mut used) = (vec![top], 0);
+    let mut is_all = true;
+    while let Some((names, folder)) = open.last_mut() {
+        if Instant::now() >= late {
+            is_all = false;
+            break;
+        }
+        let Some(name) = names.next() else {
+            open.pop();
+            continue;
+        };
+        let name = name?;
+        let about = match fstatat(&*folder, &*name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(about) => about,
+            Err(Errno::ENOENT) => continue,
+            Err(error) => return Err(error),
+        };
+        // Linux always counts in blocks of this size.
+        let bytes = about.st_blocks.unsigned_abs() * 512;
+        if SFlag::from_bits_truncate(about.st_mode) & SFlag::S_IFMT != SFlag::S_IFDIR {
+            // One that has several names comes up once for each.
+            used += bytes / (about.st_nlink as u64).max(1);
+            continue;
+        }
+        match open_within(folder, &name).and_then(look) {
+            Ok(_) if open.len() == DEEPEST => is_all = false,
+            Ok(inner) => {
+                used += bytes;
+                open.push(inner);
+            }
+            // Something else is there by now, or something is mounted there.
+            Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP | Errno::EXDEV) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let bytes = used;
+    Ok(Some(Used { bytes, is_all }))
+}
+
 /// Deletes a folder with everything in it, whoever that belongs to. What has another name somewhere
 /// else stays there.
 pub fn remove(within: &OwnedFd, name: &str) -> nix::Result<()> {
@@ -246,5 +307,26 @@ fn move_up(folder: &OwnedFd, name: &CStr, top: &OwnedFd, moved: &mut u64) -> nix
             Err(Errno::EEXIST | Errno::ENOTEMPTY | Errno::ENOTDIR) => {}
             result => return result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{os::fd::OwnedFd, time::Duration};
+
+    use super::*;
+
+    #[test]
+    fn measuring_ends_in_time() {
+        let parent = tempfile::tempdir().unwrap();
+        fs::create_dir_all(parent.path().join("own/folder")).unwrap();
+        fs::write(parent.path().join("own/folder/file"), [1; 100_000]).unwrap();
+        let parent = OwnedFd::from(File::open(parent.path()).unwrap());
+        let measure = |name, longest| measure(&parent, name, Instant::now() + longest).unwrap();
+        let used = measure("own", Duration::from_secs(60)).unwrap();
+        assert!(used.bytes >= 100_000 && used.is_all, "{used:?}");
+        let used = measure("own", Duration::ZERO).unwrap();
+        assert!(used.bytes < 100_000 && !used.is_all, "{used:?}");
+        assert_eq!(measure("other", Duration::ZERO), None);
     }
 }

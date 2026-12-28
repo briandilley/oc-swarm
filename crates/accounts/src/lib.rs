@@ -127,6 +127,14 @@ fn work(worker: &UnixStream) -> Result<Done, String> {
             });
             lines.chain([format!("{END_OF_LIST}\n")]).collect()
         }
+        Request::Measure => {
+            let all = accounts::measure(&records)?.into_iter();
+            let lines = all.map(|(id, used)| {
+                let more = if used.is_all { "" } else { " incomplete" };
+                format!("{id} {}{more}\n", used.bytes)
+            });
+            lines.chain([format!("{END_OF_LIST}\n")]).collect()
+        }
         Request::Make(id) => accounts::make(&settings, &records, &id).map(|()| String::new())?,
         Request::Stop(id) => accounts::stop(&records, &id).map(|()| String::new())?,
         Request::Delete(id) => accounts::delete(&records, &id).map(|()| String::new())?,

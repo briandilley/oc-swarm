@@ -378,6 +378,80 @@ fn deleting_never_leaves_the_folder() {
     assert_eq!(computer.root(shared), "kept\nkept\n1\nothers\n");
 }
 
+/// What `measure` says about the first sandbox.
+fn measured(computer: &Computer) -> (u64, bool) {
+    let said = computer.ask("1 measure");
+    let line = said
+        .strip_prefix(&format!("1 ok\n{} ", sandbox(1)))
+        .and_then(|rest| rest.strip_suffix("\nend\n"));
+    let line = line.unwrap_or_else(|| panic!("{said}"));
+    let bytes = line.strip_suffix(" incomplete");
+    (bytes.unwrap_or(line).parse().unwrap(), bytes.is_none())
+}
+
+#[test]
+fn measuring_never_leaves_the_folder() {
+    let computer = Computer::new(&[]);
+    assert_eq!(computer.ask("1 measure"), "1 ok\nend\n");
+    assert_eq!(computer.ask(&format!("1 make {}", sandbox(1))), "1 ok\n");
+    let (empty, is_all) = measured(&computer);
+    assert!(empty < 100_000 && is_all, "{empty}");
+    computer.root(
+        "mkdir -m 755 /srv/shared; head -c 50000000 /dev/zero > /srv/shared/large
+         chmod 644 /srv/shared/large; echo x > /srv/shared/small",
+    );
+    let files = "cd /var/lib/swarm-sandboxes/70000/workspace || exit 1
+         ln -s /srv/shared to-folder; ln -s /srv/shared/large to-file; ln -s ../../.. up
+         ln -s . itself; mkfifo pipe; mkdir -p a/b closed; head -c 3000000 /dev/zero > a/b/one
+         ln a/b/one two; ln a/b/one ../home/three; truncate -s 900G sparse
+         head -c 1000000 /dev/zero > closed/file; chmod 0 closed/file closed; echo done";
+    assert_eq!(computer.run(70000, files), "done\n");
+    let (used, is_all) = measured(&computer);
+    let added = used - empty;
+    assert!((4_000_000..4_100_000).contains(&added) && is_all, "{added}");
+    // What `du` says, which also counts a file with several names once.
+    let du = computer.root("du -s --block-size=1 /var/lib/swarm-sandboxes/70000 | cut -f1");
+    assert!(
+        du.trim().parse::<u64>().unwrap().abs_diff(used) < 10_000,
+        "{du}"
+    );
+
+    let deep = "cd ~ && perl -e 'for (1..3500) { mkdir \"d\"; chdir \"d\" or die \"$_ $!\" }' && echo done";
+    let home = "export HOME=/var/lib/swarm-sandboxes/70000/home";
+    assert_eq!(computer.run(70000, &format!("{home}; {deep}")), "done\n");
+    let (deep, is_all) = measured(&computer);
+    // Folders take nothing on some disks.
+    assert!(deep >= used && !is_all, "{deep}, {is_all}");
+}
+
+/// Held right in the middle of measuring.
+#[test]
+fn measuring_holds_up_nothing() {
+    let computer = Computer::new(&[]);
+    let alex = sandbox(1);
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    let hold = "strace -qq -o /dev/null -e trace=openat2 -e inject=openat2:delay_enter=15s";
+    computer.write("/program", &format!("{hold} /accounts"));
+    computer.start(WORKER, "perl /ask '1 measure' > /tmp/measured");
+    let begin = Instant::now();
+    computer.root("sleep 1; until pgrep -x accounts; do sleep 0.1; done");
+    computer.write("/program", "/accounts");
+    computer.start(70000, "exec sleep 600");
+    for request in ["list", "stop ID", "make ID", "delete ID"] {
+        let answer = computer.ask(&format!("1 {}", request.replace("ID", &alex)));
+        assert!(answer.starts_with("1 ok\n"), "{request}: {answer}");
+    }
+    let took = begin.elapsed();
+    assert_eq!(
+        computer.root("pgrep -cx accounts; cat /tmp/measured"),
+        "1\n"
+    );
+    assert!(took < Duration::from_secs(12), "{took:?}");
+    // It was deleted meanwhile.
+    computer.root("while pgrep -x accounts; do sleep 0.1; done; sleep 0.2");
+    assert_eq!(computer.root("cat /tmp/measured"), "1 ok\nend\n");
+}
+
 /// Somebody whose containers may use one of our numbers could open that sandbox's files.
 #[test]
 fn numbers_of_containers_are_left_out() {
@@ -723,8 +797,11 @@ fn deleting_stops_at_what_is_mounted() {
     let record = format!("/var/lib/swarm-accounts/{alex}");
     computer.root(&format!(
         "echo 70050 ready /srv > {record}
-         echo kept | tee {below}/disk/file {below}/part/file /srv/70050/top/file /srv/70050/file"
+         echo kept | tee {below}/disk/file {below}/part/file /srv/70050/top/file /srv/70050/file
+         head -c 5000000 /dev/zero | tee {below}/disk/large {below}/part/large > /srv/70050/top/large"
     ));
+    let (used, is_all) = measured(&computer);
+    assert!(used < 100_000 && is_all, "{used}");
     computer.refuses(&format!("1 delete {alex}"), "mounted at /srv/70050/");
     let kept = format!("cat {below}/*/file /srv/70050/top/file /srv/70050/file {record}");
     assert_eq!(

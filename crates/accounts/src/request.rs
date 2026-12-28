@@ -23,6 +23,7 @@ const LONGEST_UPLOAD: Duration = Duration::from_secs(30);
 pub enum Request {
     Check,
     List,
+    Measure,
     Make(Id),
     /// The files come after the line, with these lengths.
     Start(Id, Size, [u64; FILES.len()]),
@@ -59,6 +60,7 @@ impl Request {
         match request {
             ["check"] => Ok(Self::Check),
             ["list"] => Ok(Self::List),
+            ["measure"] => Ok(Self::Measure),
             ["make", id] => Ok(Self::Make(Id::parse(id)?)),
             ["start", id, memory, processes, processors, lengths @ ..] => {
                 let size = Size {
@@ -186,6 +188,7 @@ mod tests {
         for (line, request) in [
             ("1 check".into(), Request::Check),
             ("1 list".into(), Request::List),
+            ("1 measure".into(), Request::Measure),
             (format!("1 make {ID}"), Request::Make(id())),
             (
                 format!("1 start {ID} 512 100 50 7 8 9"),
@@ -213,6 +216,7 @@ mod tests {
             "2 list",
             "1 list all",
             "1 check all",
+            "1 measure /etc",
             "1  list",
             "1 List",
             "1 make",

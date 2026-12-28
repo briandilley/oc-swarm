@@ -8,12 +8,14 @@ use std::{
         unix::{ffi::OsStrExt, net::UnixStream},
     },
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use nix::errno::Errno;
 
 use crate::{
-    folders, programs,
+    folders::{self, Used},
+    programs,
     ranges::Ranges,
     records::{NOBODYS_NUMBER, Records, Stage},
     request::{Id, Size, Upload},
@@ -32,6 +34,8 @@ const USERMOD: &str = "/usr/sbin/usermod";
 /// In bytes. The helper's socket for logins is in there, and Linux has room for 107 bytes, but macOS
 /// only for 103.
 const LONGEST_HOME: usize = 103 - "/.swarm-logins/socket".len();
+/// For all sandboxes together.
+const LONGEST_MEASURE: Duration = Duration::from_secs(300);
 /// What the worker brings along for a sandbox, in this order, and the rights of each.
 pub const FILES: [(&str, u32); 3] = [("helper", 0o750), ("rg", 0o750), ("gitconfig", 0o640)];
 /// Where `cron`, `at` and mail keep files of accounts. Depends on the computer.
@@ -176,6 +180,31 @@ pub fn start(
         let _ = unit::stop(number);
     }
     started
+}
+
+/// How much each sandbox takes on disk. Leaves out those that it can't look into. Takes no lock, so that
+/// every other request goes on meanwhile, even `delete`.
+pub fn measure(records: &Records) -> Result<Vec<(Id, Used)>, String> {
+    let all = records.all()?;
+    let (mut left, late) = (all.len() as u32, Instant::now() + LONGEST_MEASURE);
+    let mut measured = Vec::new();
+    for (id, record) in all {
+        // So that one with very many files doesn't take the time of the others.
+        let now = Instant::now();
+        let share = late.saturating_duration_since(now) / left;
+        left -= 1;
+        let used = folders::open_parent(&record.parent, false).and_then(|parent| {
+            let used = folders::measure(&parent, &record.number.to_string(), now + share);
+            used.map_err(|error| format!("Can't measure the sandbox {id}: {error}."))
+        });
+        match used {
+            Ok(Some(used)) => measured.push((id, used)),
+            // It isn't complete, or it was deleted meanwhile.
+            Ok(None) => {}
+            Err(problem) => eprintln!("{problem}"),
+        }
+    }
+    Ok(measured)
 }
 
 /// Ends everything that runs in a sandbox, and keeps its files.

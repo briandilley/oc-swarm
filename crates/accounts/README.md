@@ -13,6 +13,7 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | --- | --- |
 | `check` | Says whether `make` and `start` could work now, and what all sandboxes may use together. For that, it runs itself for a moment in a unit with these limits |
 | `list` | Says which sandboxes there are, where their folders are, whether they are complete, and whether somebody's containers may use their number by now |
+| `measure` | Says how much each sandbox takes on disk |
 | `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
 | `start`, an ID, three limits, and the helper with two more files | Runs the worker's helper in the account. The connection is then the helper's input and output, and when it ends, so does everything in the sandbox |
 | `stop` and an ID | Ends everything that runs in its account, and keeps its files |
@@ -42,7 +43,8 @@ and ends. Only after `start`, it stays until the sandbox ends.
 | Only ends programs of that sandbox. The process that sends the signal gives up root's rights first. Then it checks its three user numbers, that the number is one of ours, and that no capability is left | `end` and `may_end` in `programs.rs` |
 | Can't be hindered by the sandbox while it ends it, and never says that it has stopped without having sent that signal | `programs.rs`, with the reasons at its top |
 | Makes nothing if somebody has the number 99999, because that signal reaches it too | `make` in `accounts.rs` |
-| Follows no link while it deletes, and never goes into something that is mounted there | `open_within` and `empty` in `folders.rs` |
+| Follows no link while it deletes or measures, and never goes into something that is mounted there | `open_within`, `empty` and `measure` in `folders.rs` |
+| Takes at most 5 minutes to measure, and holds up no other request meanwhile | `measure` in `accounts.rs` |
 | Only uses a folder for sandboxes that nobody but root can change, all the way up | `open_parent` in `folders.rs` |
 
 It contains no `unsafe` code. Its only dependency is `nix`, for calls to Linux.
