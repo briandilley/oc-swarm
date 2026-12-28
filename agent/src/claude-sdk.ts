@@ -4,7 +4,7 @@
 
 import { createRequire } from "node:module"
 
-import { SDK } from "./claude-files"
+import { SDK } from "./claude-programs"
 
 const load = createRequire(import.meta.url)
 const original =

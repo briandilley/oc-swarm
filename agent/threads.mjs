@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 
-const FILES = { "swarm:photon-worker": "src/photon-worker.ts" }
+const FILES = { "swarm:photon-worker": "src/photon-worker.ts", "swarm:claude-copies": "src/claude-copies.ts" }
 
 /** Anthropic's license doesn't let us pass its package on, see that file. */
 export const alias = { "@anthropic-ai/claude-agent-sdk": here("src/claude-sdk.ts") }

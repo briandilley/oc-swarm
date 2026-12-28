@@ -10,8 +10,9 @@ import { join } from "node:path"
 import { borders, LEAVE_FOLDER } from "./borders"
 import { ChatGPT, type ChatGPTPlan } from "./chatgpt"
 import { onlyChosen, subagents } from "./chosen"
-import { Claude, type Plan } from "./claude"
-import { signIn } from "./claude-files"
+import type { Plan } from "./claude"
+import { addThread, Folder } from "./claude-files"
+import { ClaudePlans } from "./claude-plans"
 import { type Connection, Connections } from "./connections"
 import { addResizer, Files } from "./files"
 import { Guidances } from "./guidance"
@@ -38,9 +39,11 @@ const LONGEST_BODY = 16 * 1024 * 1024
 
 // Signing in to a Claude plan is `claude auth login` from Claude Code itself, which a
 // person has to see and answer. This runs it where the agents here find the login.
-if (process.argv[2] === "claude") process.exit(await signIn(process.argv.slice(3)))
+if (process.argv[2] === "claude") process.exit(await new Folder().signIn(process.argv.slice(3)))
+if (process.argv[2] === "claude-plan") process.exit(await new Folder(process.argv[3] ?? "").signIn(process.argv.slice(4)))
 
 addResizer()
+addThread()
 const connections = new Connections()
 const data = join(homedir(), ".swarm-daemon")
 const guidances = new Guidances(join(data, "guidance"))
@@ -49,7 +52,7 @@ const refusals = new Refusals()
 /** Keeps keys and logins out of whatever leaves this daemon or its memory. */
 const redact = (text: string): string => chatgpt.redact(connections.redact(text))
 const say = (message: string) => console.error(redact(message))
-const claude = new Claude(say, refusals.byClaude)
+const claude = new ClaudePlans(say, refusals.byClaude)
 const chatgpt = new ChatGPT(say)
 const usage = new Usage()
 const shared = new Shared()
@@ -103,6 +106,15 @@ const opencode = OpenCode.create({
   },
 })
 
+/** What agents here may use. */
+type Connected = {
+  services: Connection[]
+  plan: boolean
+  claude?: string[]
+  chatgpt?: string[]
+  shared?: Given | null
+}
+
 let isEnding = false
 
 async function serve(sessions: Sessions, request: http.IncomingMessage, response: http.ServerResponse) {
@@ -117,21 +129,19 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   // As if it had stopped already. The server asks the next daemon again.
   if (isEnding) return void response.destroy()
   if (kind === "connections") {
-    const { services, plan, chatgpt: plans, shared } = body as {
-      services: Connection[]
-      plan: boolean
-      chatgpt?: string[]
-      shared?: Given | null
-    }
+    // Older servers only know one Claude plan, which has no ID here.
+    const { services, plan, claude: claudes, chatgpt: plans, shared } = body as Connected
     await Effect.runPromise(connections.set(services))
     await Effect.runPromise(sharedModels.set(shared))
-    await claude.allow(plan)
+    await claude.allow(plan, claudes ?? [])
     await chatgpt.allow(plans ?? [])
     response.writeHead(204).end()
   } else if (kind === "logins") {
-    send(response, 200, { claude: claude.isSaved(), chatgpt: await chatgpt.saved() })
+    send(response, 200, { ...(await claude.saved()), chatgpt: await chatgpt.saved() })
   } else if (kind === "plan" && id === "sign-out") {
     response.writeHead((await claude.signOut()) ? TAKEN.taken : TAKEN.later).end()
+  } else if (kind === "claude" && id && more === "sign-out") {
+    response.writeHead((await claude.signOut(id)) ? TAKEN.taken : TAKEN.later).end()
   } else if (kind === "tools") {
     await Effect.runPromise(shared.set((body as { tools: Parameters<typeof shared.set>[0] }).tools))
     response.writeHead(204).end()

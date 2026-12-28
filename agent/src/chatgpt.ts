@@ -13,7 +13,7 @@ import { CAUTIOUS, connectionOf, name, PLACEHOLDER } from "./connections"
 /** What the server hears of a plan. Never anything about the login itself. */
 export type ChatGPTPlan = {
   type: "plan"
-  /** The server's ID. The Claude plan has none here, because there is only one. */
+  /** The server's ID. */
   id: string
   signedIn: boolean
   login: boolean

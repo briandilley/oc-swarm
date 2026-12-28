@@ -1,5 +1,6 @@
-// A person's own Claude plan, used through the unmodified Claude Code in this daemon. It
-// only answers. The tools it asks for are OpenCode's, which work in the sandbox.
+// One of a person's own Claude plans, used through the unmodified Claude Code in this daemon. It
+// only answers. The tools it asks for are OpenCode's, which work in the sandbox. All of their
+// plans are in `claude-plans.ts`.
 //
 // OpenCode can do this by itself, but not for sessions in sandboxes. So this puts its parts
 // together. They aren't documented, so an update of OpenCode may change them, and the tests
@@ -15,15 +16,16 @@ import { ClaudeStatus } from "@opencode/core/plugin/provider/claude-agent/claude
 import { ClaudeInstructions } from "@opencode/core/plugin/provider/claude-agent/instructions"
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
 import { ClaudeSessionHooks } from "@opencode/core/plugin/provider/claude-agent/session"
-import type { Context, Plugin } from "@opencode/plugin/effect/plugin"
+import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Session } from "@opencode/sdk/effect"
 import { Effect, Option, Schedule, Stream } from "effect"
 
 import { checkConnection } from "./chosen"
-import * as files from "./claude-files"
+import { contextOf, PROVIDER } from "./claude-context"
+import { Folder } from "./claude-files"
+import { isInstalled, PROGRAM } from "./claude-programs"
+import { name } from "./connections"
 import * as memory from "./memory"
-
-export const PROVIDER = ClaudeProvider.ID
 
 /** Where OpenCode names the session of every request. */
 const SESSION = "x-opencode-session-id"
@@ -34,6 +36,8 @@ type Model = { doStream: Answer; doGenerate: Answer }
 /** What the server hears of the plan. Never anything about the login itself. */
 export type Plan = {
   type: "plan"
+  /** The server's ID. Missing for the plan from before people could have several. */
+  id?: string
   /** Whether it can be used. Missing while Claude Code doesn't answer, like the next one. */
   signedIn: boolean | null
   /** Whether there is any login, also one that isn't a plan or that Anthropic refuses. */
@@ -70,7 +74,7 @@ const limitReached = (until: number | null) => {
   const when = until && `${new Date(until * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
   return (
     `Your Claude plan has reached its limit${when ? ` until ${when}` : ""}. ` +
-    `Send your prompt again ${when ? "then" : "later"}, or choose another AI connection for this session.`
+    `Send your prompt again ${when ? "then" : "later"}, or choose an API key or a ChatGPT plan for this session.`
   )
 }
 
@@ -108,25 +112,36 @@ export class Claude {
   private readonly attached = new Set<Attached>()
   /** What Claude Code answers right now, with a way to end each. */
   private readonly answering = new Set<{ id: string | undefined; end: () => void }>()
-  private readonly storage = Promise.withResolvers<Context["storage"]>()
   /** Copies that no conversation says it has yet. */
   private readonly forks = new Set<string>()
+  private readonly folder: Folder
+  readonly provider: string
 
   constructor(
+    /** Missing for the plan from before people could have several. */
+    readonly id: string | undefined,
+    /** Has a context of each, as OpenCode gives them to plugins. */
+    private readonly anyContext: Promise<Context>,
+    /** Waits for its turn to start Claude Code only to ask about a login. */
+    private readonly inTurn: <T>(ask: () => Promise<T>) => Promise<T>,
     private readonly say: (message: string) => void,
     /** Hears of each session where Anthropic refused what was asked, not who asked. */
     private readonly refusedRequest: (session: Session.ID) => void,
   ) {
+    this.folder = new Folder(id)
+    this.provider = id === undefined ? PROVIDER : name(id)
     setInterval(() => void this.look(), LOOK_EVERY)
   }
 
   private readonly io: ClaudeIO.Interface = {
     ...ClaudeIO.real,
-    which: () => (this.allowed && this.installed ? files.PROGRAM : undefined),
-    env: files.environment,
-    spawn: files.start,
-    fork: async (...from) => {
-      const fork = await ClaudeIO.real.fork(...from)
+    which: () => (this.allowed && this.installed ? PROGRAM : undefined),
+    env: () => this.folder.environment(),
+    spawn: (start: Parameters<Folder["start"]>[0]) => this.folder.start(start),
+    sessionExists: (id) => this.folder.hasCopy(id),
+    remove: (id) => this.folder.remove(id),
+    fork: async (id, upTo) => {
+      const fork = await this.folder.fork(id, upTo)
       if (fork) this.forks.add(fork.sessionID)
       return fork
     },
@@ -142,11 +157,13 @@ export class Claude {
     this.problem = null
     this.told = ""
     await Effect.runPromise(this.registry.close())
-    await files.endAll()
+    await this.folder.endAll()
   }
 
-  /** Whether anything is saved for a plan here, also if the server doesn't want one. */
-  isSaved = () => files.hasAnything()
+  /** Whether anything is saved for it here, also if the server doesn't want it. */
+  isSaved = () => this.folder.hasAnything()
+
+  isAllowed = () => this.allowed
 
   /** Whether prompts can go to it. Otherwise they have to wait. */
   isReady = () => this.allowed && this.isSignedIn()
@@ -164,6 +181,7 @@ export class Claude {
     const paid = !!probe?.account.apiKeySource
     return {
       type: "plan",
+      ...(this.id === undefined ? {} : { id: this.id }),
       signedIn: probe ? signedIn : null,
       login: probe ? this.hasLogin || paid || ClaudeProbe.isLoggedIn(probe.account) : null,
       models: models.filter(({ value }) => value !== "default").map((one) => ({ id: one.value, name: one.displayName })),
@@ -177,9 +195,6 @@ export class Claude {
     this.tell = tell
     this.told = ""
     this.changed()
-    return () => {
-      if (this.tell === tell) this.tell = undefined
-    }
   }
 
   private changed = () => {
@@ -197,16 +212,18 @@ export class Claude {
   private lookNow = async () => {
     if (!this.allowed) return
     if (this.limitedUntil && this.limitedUntil * 1000 < Date.now()) this.limitedUntil = null
-    this.installed = await files.isInstalled()
-    const seen = await files.look()
-    if (this.installed && seen !== this.seen && Date.now() >= this.retryAt) await this.ask(seen)
+    this.installed = await isInstalled()
+    const seen = await this.folder.look()
+    if (this.installed && seen !== this.seen && Date.now() >= this.retryAt) await this.inTurn(() => this.ask(seen))
     this.changed()
   }
 
   /** Asks Claude Code about its login and models. Costs nothing, but takes some seconds. */
   private ask = async (seen: string) => {
-    await files.prepare()
-    const probe = ClaudeProbe.run(ClaudeQueryOptions.base({ executable: files.PROGRAM, io: this.io }))
+    // It may have been signed out while this waited.
+    if (!this.allowed) return
+    await this.folder.prepare()
+    const probe = ClaudeProbe.run(ClaudeQueryOptions.base({ executable: PROGRAM, io: this.io }))
     const result = await Effect.runPromise(Effect.result(probe))
     if (!this.allowed) return
     if (result._tag === "Failure") {
@@ -221,7 +238,7 @@ export class Claude {
     this.problem = null
     this.probe = result.success
     this.seen = seen
-    this.hasLogin = await files.hasLogin()
+    this.hasLogin = this.folder.hasLogin()
     for (const { status } of this.attached) await Effect.runPromise(this.report(status))
     // Nothing goes on with what an ended daemon left unfinished.
     await this.forgetCopies().catch((error) => this.say(`can't delete old copies: ${error}`))
@@ -250,19 +267,21 @@ export class Claude {
     this.refused = undefined
     this.limitedUntil = null
     await Effect.runPromise(this.registry.close())
-    if (await files.isInstalled()) {
+    if (await isInstalled()) {
       const timeout = new Promise<"late">((resolve) => setTimeout(resolve, LONGEST_SIGN_OUT, "late"))
-      const code = await Promise.race([files.byHand(["auth", "logout"], "ignore"), timeout])
+      const code = await Promise.race([this.folder.byHand(["auth", "logout"], "ignore"), timeout])
       if (code !== 0) this.say(`Claude Code didn't sign out by itself: ${code}`)
     }
-    await files.deleteAll()
-    const storage = await this.storage.promise
+    await this.folder.deleteAll()
+    const storage = await this.storage()
     for (const key of await this.records(storage)) await Effect.runPromise(storage.remove(key))
+    // The one without an ID gets its next login with the same name for what it saved.
+    if (this.id !== undefined) await Effect.runPromise(storage.remove(MODELS))
   }
 
   /** Forgets sessions and deletes Claude Code's copies of them. */
   forget = async (sessionIDs: Session.ID[]) => {
-    const storage = await this.storage.promise
+    const storage = await this.storage()
     // They share what runs, so any of them can end it.
     const [any] = this.attached
     if (any) for (const id of sessionIDs) await Effect.runPromise(any.sessions.remove(id))
@@ -271,6 +290,11 @@ export class Claude {
         await Effect.runPromise(storage.remove(key))
     await this.forgetCopies()
   }
+
+  /** What OpenCode's parts and this save, only for this plan. */
+  private storage = async () => this.own(await this.anyContext).storage
+
+  private own = (context: Context) => (this.id === undefined ? context : contextOf(context, this.id, this.provider))
 
   private records = async (storage: Context["storage"]) => {
     const keys: string[] = []
@@ -284,13 +308,13 @@ export class Claude {
   }
 
   private forgetCopies = async () => {
-    const storage = await this.storage.promise
+    const storage = await this.storage()
     const known = new Set(this.forks)
     for (const key of await this.records(storage)) {
       const record = (await Effect.runPromise(storage.get(key))) as { claudeSessionID?: string } | undefined
       if (record?.claudeSessionID) known.add(record.claudeSessionID)
     }
-    await files.deleteCopies(known)
+    await this.folder.deleteCopies(known)
   }
 
   /**
@@ -319,7 +343,7 @@ export class Claude {
             for (const way of ["doStream", "doGenerate"] as const) {
               const answer = model[way].bind(model)
               model[way] = async (options) => {
-                await Effect.runPromise(checkConnection(context, options.headers?.[SESSION], PROVIDER))
+                await Effect.runPromise(checkConnection(context, options.headers?.[SESSION], this.provider))
                 return answer(options)
               }
             }
@@ -370,74 +394,78 @@ export class Claude {
     return { ...request, emit }
   }
 
-  readonly plugin: Plugin = {
-    id: "swarm-claude",
-    effect: (context) =>
-      Effect.gen({ self: this }, function* () {
-        this.storage.resolve(context.storage)
-        if (!context.location.workspaceID) return
-        const { io } = this
-        const status = {
-          ...(yield* ClaudeStatus.make(io, () => Effect.succeed({}))),
-          // One question is enough for all sandboxes.
-          refresh: () => Effect.void,
-        }
-        const { directory } = context.location
-        const sessions = yield* this.registry.attach({ io, status, storage: context.storage, directory })
-        const attached = { sessions, status }
-        yield* Effect.acquireRelease(
-          Effect.sync(() => this.attached.add(attached)),
-          () => Effect.sync(() => this.attached.delete(attached)),
-        )
-        yield* context.event
-          .subscribe({
-            types: ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
-          })
-          .pipe(
-            Stream.runForEach((event) => {
-              const { sessionID } = event.data
-              if (event.type === "session.execution.interrupted")
-                for (const { id, end } of [...this.answering]) if (id === sessionID) end()
-              return sessions.idle(sessionID)
-            }),
-            Effect.forkScoped({ startImmediately: true }),
-          )
-        // A subagent that is done rarely gets more to do, so don't keep Claude Code for it.
-        yield* context.session.hook("experimental.idle", ({ sessionID, background }) =>
-          Effect.gen(function* () {
-            if (background.length > 0) return
-            const session = yield* context.session.get({ sessionID }).pipe(Effect.option)
-            if (Option.isSome(session) && session.value.parentID) yield* sessions.retire(sessionID)
-          }),
-        )
-        yield* ClaudeProvider.register(context, status, io)
-        yield* ClaudeAISDK.register(context, {
-          ...sessions,
-          run: (request) =>
-            sessions.run(this.watch(request)).pipe(
-              Effect.raceFirst(this.untilStopped(request.sessionID ?? request.sourceID)),
-              Effect.mapError(explain),
-            ),
+  /** Sets it up in one sandbox, until the scope ends. */
+  attach = (shared: Context) =>
+    Effect.gen({ self: this }, function* () {
+      const context = this.own(shared)
+      const { io } = this
+      const status = {
+        ...(yield* ClaudeStatus.make(io, () => Effect.succeed({}))),
+        // One question is enough for all sandboxes.
+        refresh: () => Effect.void,
+      }
+      const { directory } = context.location
+      const sessions = yield* this.registry.attach({ io, status, storage: context.storage, directory })
+      const attached = { sessions, status }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => this.attached.add(attached)),
+        () => Effect.sync(() => this.attached.delete(attached)),
+      )
+      yield* context.event
+        .subscribe({
+          types: ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
         })
-        yield* this.onlyWhereChosen(context)
-        yield* ClaudeSessionHooks.register(context).pipe(
-          // It only looks for a limit to the length of answers there.
-          Effect.provideService(Config.Service, { entries: () => Effect.succeed([]) } as never),
+        .pipe(
+          Stream.runForEach((event) => {
+            const { sessionID } = event.data
+            if (event.type === "session.execution.interrupted")
+              for (const { id, end } of [...this.answering]) if (id === sessionID) end()
+            return sessions.idle(sessionID)
+          }),
+          Effect.forkScoped({ startImmediately: true }),
         )
-        yield* ClaudeInstructions.register(context)
-        if (!this.isReady()) return
-        // The first prompt has to find the models.
-        yield* this.report(status)
-        yield* context.storage.get(MODELS).pipe(
-          Effect.flatMap((models) => (models ? Effect.void : Effect.fail("missing"))),
-          Effect.retry({ schedule: Schedule.spaced("50 millis") }),
-          Effect.timeoutOption(LONGEST_MODELS),
-          Effect.ignore,
-        )
-      }),
-  }
+      // Its owner chose another plan for it, so don't keep the Claude Code of this one either.
+      yield* context.event.subscribe({ types: ["session.step.started"] }).pipe(
+        Stream.runForEach(({ data }) =>
+          data.model.providerID === this.provider ? Effect.void : sessions.retire(data.sessionID),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      // A subagent that is done rarely gets more to do, so don't keep Claude Code for it.
+      yield* context.session.hook("experimental.idle", ({ sessionID, background }) =>
+        Effect.gen(function* () {
+          if (background.length > 0) return
+          const session = yield* context.session.get({ sessionID }).pipe(Effect.option)
+          if (Option.isSome(session) && session.value.parentID) yield* sessions.retire(sessionID)
+        }),
+      )
+      yield* ClaudeProvider.register(context, status, io)
+      yield* ClaudeAISDK.register(context, {
+        ...sessions,
+        run: (request) =>
+          sessions.run(this.watch(request)).pipe(
+            Effect.raceFirst(this.untilStopped(request.sessionID ?? request.sourceID)),
+            Effect.mapError(explain),
+          ),
+      })
+      yield* this.onlyWhereChosen(context)
+      yield* ClaudeSessionHooks.register(context).pipe(
+        // It only looks for a limit to the length of answers there.
+        Effect.provideService(Config.Service, { entries: () => Effect.succeed([]) } as never),
+      )
+      yield* ClaudeInstructions.register(context)
+      if (!this.isReady()) return
+      // The first prompt has to find the models.
+      yield* this.report(status)
+      yield* context.storage.get(MODELS).pipe(
+        Effect.flatMap((models) => (models ? Effect.void : Effect.fail("missing"))),
+        Effect.retry({ schedule: Schedule.spaced("50 millis") }),
+        Effect.timeoutOption(LONGEST_MODELS),
+        Effect.ignore,
+      )
+    })
 }
 
-/** Where OpenCode's parts keep what they know, in this plugin's storage. */
+/** Where OpenCode's parts keep what they know, in the storage of this plan. */
 const RECORDS = "sessions/"
 const MODELS = "models"

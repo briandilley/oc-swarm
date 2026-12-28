@@ -7,7 +7,7 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import type { Model, OpenCode, Session } from "@opencode/sdk/effect"
 import { Effect, Semaphore, Stream } from "effect"
 
-import { PROVIDER as CLAUDE } from "./claude"
+import { PROVIDER as CLAUDE } from "./claude-context"
 import { connectionOf } from "./connections"
 import { rootOf } from "./questions"
 

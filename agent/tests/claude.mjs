@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import http from "node:http"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 
 const VERSION = "2.1.301"
@@ -23,6 +23,11 @@ const MODELS = [
 const config = process.env.CLAUDE_CONFIG_DIR
 if (!config) throw new Error("CLAUDE_CONFIG_DIR is missing")
 const credentials = join(config, ".credentials.json")
+// Nothing of a plan may be where another one finds it. The real one also uses these outside of
+// its folder, and names its copies after the folder it runs in.
+for (const folder of [process.env.HOME, process.cwd(), process.env.TMPDIR ?? process.env.HOME])
+  if (dirname(folder) !== dirname(config)) throw new Error(`${folder} doesn't belong to this plan`)
+if (config.includes("/claude-plans/") && !process.env.TMPDIR) throw new Error("other plans use the same /tmp")
 /** Where the login of an account that pays for each use goes. */
 const settings = join(config, ".claude.json")
 /** Makes it never answer, like one that is too slow. */
@@ -37,19 +42,20 @@ const blind = join(config, "blind")
 const args = process.argv.slice(2)
 if (args[0] === "auth") {
   // Only a terminal has someone to ask.
-  if (args[1] === "login" && process.stdin.isTTY) await askForCode()
+  const person = args[1] === "login" && process.stdin.isTTY ? await askForCode() : "alex"
   if (args[1] === "login" || args[1] === "logout") for (const file of [credentials, settings]) rmSync(file, { force: true })
   if (args[1] === "login") {
     // Also if someone deleted the folder in the meantime.
     mkdirSync(config, { recursive: true, mode: 0o700 })
-    writeFileSync(args[2] === "--console" ? settings : credentials, JSON.stringify({ login: LOGIN }), { mode: 0o600 })
+    writeFileSync(args[2] === "--console" ? settings : credentials, JSON.stringify({ login: LOGIN, person }), { mode: 0o600 })
   }
   console.log(existsSync(credentials) || existsSync(settings) ? "Signed in." : "Signed out.")
   process.exit(0)
 }
 
 /** Shows a link and waits for the code that its page gives. One with "right" is right. One with
- * "late" is approved some seconds later, and nothing but force stops that. */
+ * "late" is approved some seconds later, and nothing but force stops that. Returns whose account
+ * it is, which can come after "right-". */
 async function askForCode() {
   const kind = args[2]?.slice(2) ?? "plan"
   const site = kind === "console" ? "platform.claude.com" : "claude.ai"
@@ -66,6 +72,7 @@ async function askForCode() {
   }
   console.log("Checking the code")
   if (code.includes("late")) await new Promise((resolve) => setTimeout(resolve, 5_000))
+  return /right-(\w+)/.exec(code)?.[1] ?? "alex"
 }
 
 if (existsSync(broken)) process.exit(1)
@@ -80,10 +87,12 @@ const option = (name) => {
 if (option("--tools") !== "" || option("--permission-mode") !== "dontAsk") throw new Error("its own tools are on")
 
 const login = () => existsSync(credentials)
+/** Whose login this uses. */
+const person = () => (login() ? JSON.parse(readFileSync(credentials, "utf8")).person : undefined)
 const account = () => {
   if (!login() && !existsSync(settings)) return { tokenSource: "none", apiProvider: "firstParty" }
   if (!login()) return { tokenSource: "none", apiKeySource: "/login managed key", apiProvider: "firstParty" }
-  return { tokenSource: "claude.ai", subscriptionType: "max", email: "alex@example.com", apiProvider: "firstParty" }
+  return { tokenSource: "claude.ai", subscriptionType: "max", email: `${person()}@example.com`, apiProvider: "firstParty" }
 }
 
 const session = option("--resume") ?? option("--session-id") ?? randomUUID()
@@ -303,6 +312,13 @@ async function answer(text) {
     }
     case "REFUSE":
       return fail("authentication_failed", `Invalid login ${LOGIN} · Please run /login`, 401)
+    case "WHO":
+      return say(`${person()} heard: ${heard.join(" | ")}`)
+    case "EFFORT":
+      return say(String(option("--effort")))
+    case "UNTIL":
+      await exists(rest)
+      return say("It is there")
     case "REACH":
       return say(`${rest}: ${await reach(rest)}`)
     case "RECALL":

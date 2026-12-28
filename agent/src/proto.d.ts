@@ -3,6 +3,11 @@ declare module "*.proto" {
   export default text
 }
 
+declare module "swarm:claude-copies" {
+  const text: string
+  export default text
+}
+
 declare module "swarm:photon-worker" {
   const text: string
   export default text

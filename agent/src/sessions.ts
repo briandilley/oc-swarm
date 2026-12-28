@@ -9,7 +9,8 @@ import { join } from "node:path"
 
 import { type Changes, Starts } from "./changes"
 import type { ChatGPT } from "./chatgpt"
-import { type Claude, PROVIDER as CLAUDE } from "./claude"
+import { PROVIDER as CLAUDE } from "./claude-context"
+import type { ClaudePlans } from "./claude-plans"
 import { type Connections, connectionOf, model, name } from "./connections"
 import { type Entry, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
@@ -32,7 +33,7 @@ export type Prompt = Place & {
   files: PromptFile[] | null
   connection: string
   model: string
-  /** Whether it uses the person's own Claude plan instead of a connection with a key. */
+  /** Whether it uses the Claude plan from before people could have several, which has no ID here. */
   plan: boolean
   /** Whether the server has nothing of this session yet. */
   first: boolean
@@ -67,7 +68,7 @@ export type Known = {
   sandbox: string | null
   folder: string | null
   connection: string | null
-  /** Whether it used the person's own Claude plan. */
+  /** Whether it used the Claude plan without an ID. */
   plan: boolean
   model: string | null
   /** Both in milliseconds since 1970. */
@@ -142,7 +143,7 @@ export class Sessions {
     private readonly interrupted: Interrupted,
     private readonly connections: Connections,
     private readonly sharedModels: SharedModels,
-    private readonly claude: Claude,
+    private readonly claude: ClaudePlans,
     private readonly chatgpt: ChatGPT,
     private readonly used: Usage,
     private readonly files: Files,
@@ -252,11 +253,11 @@ export class Sessions {
   prompt = (id: string, prompt: Prompt): Effect.Effect<"taken" | "gone" | "later" | "files", unknown> =>
     Effect.gen({ self: this }, function* () {
       if (yield* this.interrupted.hasToWait(id)) return "later"
-      if (prompt.plan && !this.claude.isReady()) return "later"
+      if (this.claude.isPending(prompt.plan ? undefined : prompt.connection)) return "later"
       if (this.chatgpt.isPending(prompt.connection)) return "later"
       // It may be meant for the daemon before this one, which had it. The server only gives it to
       // this one once it notices, and until then the agent would fail.
-      const isPlan = prompt.plan || this.chatgpt.has(prompt.connection)
+      const isPlan = prompt.plan || this.claude.has(prompt.connection) || this.chatgpt.has(prompt.connection)
       // If only the model is missing, its owner lost it, and the server's answer says so.
       const isShared = this.sharedModels.has(name(prompt.connection))
       if (!isPlan && !isShared && !this.connections.has(prompt.connection, prompt.model)) return "later"

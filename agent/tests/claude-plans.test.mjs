@@ -1,0 +1,318 @@
+// Several Claude plans in one daemon, with the real OpenCode, Anthropic's package and a stand-in
+// for Claude Code, which refuses to run if anything of a plan is where another one finds it. The
+// server's tests have the rest, with sandboxes.
+
+import assert from "node:assert/strict"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import net from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, afterEach, before, test } from "node:test"
+import { fileURLToPath } from "node:url"
+
+import { build } from "esbuild"
+
+import { alias, settings, threads } from "../threads.mjs"
+import { getPackage } from "./anthropic.mjs"
+
+const HOME_PLAN = "11111111-1111-4111-8111-111111111111"
+const WORK_PLAN = "22222222-2222-4222-8222-222222222222"
+const here = (path) => fileURLToPath(new URL(path, import.meta.url))
+const built = here("../node_modules/.swarm-claude-tests/")
+const home = realpathSync(mkdtempSync(join(tmpdir(), "claude-plans-")))
+const project = join(home, "project")
+const data = join(home, ".swarm-daemon")
+const programs = join(home, ".swarm-claude")
+let log = ""
+let swarm
+let claude
+let connections
+let usage
+let opencode
+/** What the server heard last, by plan. The one without an ID is "first". */
+const plans = new Map()
+const { promise: context, resolve } = Promise.withResolvers()
+/** Has the context that OpenCode gives to plugins, for a second daemon with the same files. */
+const borrow = { id: "swarm-claude-context", effect: (context) => swarm.Effect.sync(() => resolve(context)) }
+const run = (effect) => swarm.Effect.runPromise(effect)
+
+// OpenCode runs in here, so this ends whatever it sends before anything leaves this computer.
+const left = []
+const { connect } = net.Socket.prototype
+function block() {
+  net.Socket.prototype.connect = function (...given) {
+    const [{ host = "localhost", path }] = Array.isArray(given[0]) ? given[0] : net._normalizeArgs(given)
+    if (path || ["127.0.0.1", "::1", "localhost"].includes(host)) return connect.apply(this, given)
+    left.push(host)
+    return this.destroy(new Error(`Tests can't connect to ${host}`))
+  }
+}
+
+const ENTRY = `
+  export { NodeServices } from "@effect/platform-node"
+  export { Model, OpenCode, Workspace, WorkspaceDriver } from "@opencode/sdk/effect"
+  export { Effect, Scope, Stream } from "effect"
+  export { ChildProcessSpawner } from "effect/process"
+  export { addThread, Folder } from "./src/claude-files"
+  export { ClaudePlans } from "./src/claude-plans"
+  export { onlyChosen, subagents } from "./src/chosen"
+  export { Connections, model } from "./src/connections"
+  export { Usage } from "./src/usage"`
+
+before(async () => {
+  const sdk = await getPackage()
+  block()
+  // Before anything reads it. The daemon keeps its files there.
+  process.env.HOME = home
+  for (const name of ["DATA", "CONFIG", "CACHE", "STATE"]) process.env[`XDG_${name}_HOME`] = join(home, name)
+  mkdirSync(project)
+  mkdirSync(programs)
+  copyFileSync(here("claude.mjs"), join(programs, "claude"))
+  chmodSync(join(programs, "claude"), 0o755)
+  copyFileSync(sdk, join(programs, "sdk.mjs"))
+  await build({
+    ...settings,
+    minify: false,
+    stdin: { contents: ENTRY, resolveDir: here("..") },
+    outfile: join(built, "swarm.mjs"),
+    format: "esm",
+    loader: { ".proto": "text", ".node": "copy" },
+    alias,
+    plugins: [threads],
+    banner: { js: 'import{createRequire as __cr}from"node:module";const require=__cr(import.meta.url);' },
+  })
+  swarm = await import(join(built, "swarm.mjs"))
+  swarm.addThread()
+  claude = new swarm.ClaudePlans((message) => (log += `${message}\n`), () => {})
+  claude.follow((plan) => plans.set(plan.id ?? "first", plan))
+  connections = new swarm.Connections()
+  usage = new swarm.Usage()
+  const spawner = await run(swarm.ChildProcessSpawner.ChildProcessSpawner.pipe(swarm.Effect.provide(swarm.NodeServices.layer)))
+  // Works in a folder of this computer, but is a sandbox to OpenCode.
+  const sandbox = swarm.WorkspaceDriver.make({
+    options: { shell: "/bin/sh", home: swarm.Effect.succeed(home), rg: swarm.Effect.succeed("rg") },
+    create: () => swarm.Effect.die("only attached"),
+    connect: () => swarm.Effect.succeed({ spawner }),
+    suspendForIdle: () => swarm.Effect.void,
+    destroy: () => swarm.Effect.void,
+  })
+  const created = swarm.OpenCode.create({
+    database: { path: join(home, "opencode.db") },
+    events: { persist: true },
+    models: { fetch: false },
+    plugins: [swarm.onlyChosen, connections.plugin, claude.plugin, borrow, usage.plugin, swarm.subagents],
+    workspaceProviders: { sandbox },
+    config: {
+      directory: join(home, "config"),
+      claude: false,
+      project: false,
+      content: JSON.stringify({ update: "disable", permissions: [{ action: "*", resource: "*", effect: "allow" }] }),
+    },
+    instructions: { claude: false },
+    log: { level: "warn", emit: (line) => (log += `${JSON.stringify(line)}\n`) },
+  })
+  opencode = await run(swarm.Scope.provide(created, swarm.Scope.makeUnsafe()))
+  // The daemon does this too, so that plugins can clean up before anyone sends a prompt.
+  mkdirSync(data)
+  await run(opencode.plugin.list({ location: { directory: data } }))
+  // Both come while this sandbox is open already.
+  await claude.allow(true, [])
+  await signIn(undefined, "alex")
+  await ask(await start(undefined), "Hello")
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN])
+  await signIn(HOME_PLAN, "home")
+  await signIn(WORK_PLAN, "work")
+})
+
+after(() => {
+  // OpenCode goes on, and so does the rest if it couldn't start.
+  setTimeout(() => process.exit(), 100).unref()
+  rmSync(built, { recursive: true, force: true })
+  rmSync(home, { recursive: true, force: true })
+})
+
+afterEach(() => assert.deepEqual(left, []))
+
+async function until(condition, what) {
+  const end = Date.now() + 30_000
+  while (!(await condition())) {
+    if (Date.now() > end) throw new Error(`waited too long for ${what}\n${log.slice(-5000)}`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
+const folderOf = (plan) => (plan ? join(data, "claude-plans", plan) : join(data, "claude"))
+const heard = (plan) => plans.get(plan ?? "first")
+
+/** What the real one leaves behind once someone signed in. */
+async function signIn(plan, person) {
+  await new swarm.Folder(plan).prepare()
+  writeFileSync(join(folderOf(plan), "config", ".credentials.json"), JSON.stringify({ person }))
+  await until(() => heard(plan)?.signedIn && !claude.isPending(plan), `the sign-in of ${person}`)
+}
+
+const modelOf = (plan, id = "opus") => (plan ? swarm.model(plan, id) : swarm.Model.Ref.make({ providerID: "claude-agent", id }))
+
+async function start(plan, more = {}) {
+  const workspaceID = await run(
+    opencode.workspace.attach({ id: swarm.Workspace.ID.make("wrk_one"), provider: "sandbox", binding: {} }),
+  )
+  return run(opencode.sessions.create({ location: { directory: project, workspaceID }, model: { ...modelOf(plan), ...more } }))
+}
+
+const change = (session, plan) => run(opencode.sessions.switchModel({ sessionID: session.id, model: modelOf(plan) }))
+
+const events = async (session) => [
+  ...(await run(swarm.Stream.runCollect(opencode.experimental.session.log({ sessionID: session.id, follow: false })))),
+]
+
+/** Sends a prompt and waits until the agent is done. Returns what happened since. */
+async function ask(session, text) {
+  const before = (await events(session)).length
+  await run(opencode.sessions.prompt({ sessionID: session.id, text, files: [] }))
+  let since
+  const isOver = ({ type }) => ["session.execution.succeeded", "session.execution.failed"].includes(type)
+  await until(async () => (since = (await events(session)).slice(before)).some(isOver), `an answer to ${text}`)
+  const of = (type) => since.filter((event) => event.type === type).map(({ data }) => data)
+  return {
+    said: of("session.text.ended").map(({ text }) => text).join("\n"),
+    problem: of("session.execution.failed")[0]?.error.message,
+  }
+}
+
+const copies = (plan) =>
+  readdirSync(join(folderOf(plan), "config"), { recursive: true })
+    .filter((path) => path.endsWith(".jsonl"))
+    .map((path) => readFileSync(join(folderOf(plan), "config", path), "utf8"))
+
+test("each session works with the login of its plan, also at the same time", async () => {
+  const people = [[undefined, "alex"], [HOME_PLAN, "home"], [WORK_PLAN, "work"]]
+  const work = async ([plan, person]) => {
+    const session = await start(plan)
+    for (let i = 0; i < 5; i++) assert.equal((await ask(session, `From ${person}`)).problem, undefined)
+    assert.equal((await ask(session, "claude: WHO")).said, `${person} heard: ${`From ${person} | `.repeat(5)}claude: WHO`)
+  }
+  await Promise.all([...people, ...people].map(work))
+  for (const [plan, person] of people)
+    for (const copy of copies(plan)) assert.doesNotMatch(copy, new RegExp(`From (?!${person})`))
+})
+
+test("the plan from before stays where it was", async () => {
+  assert.equal(heard(undefined).id, undefined)
+  assert.ok(existsSync(join(data, "claude", "config", ".credentials.json")))
+  assert.deepEqual(await claude.saved(), { claude: true, claudePlans: [HOME_PLAN, WORK_PLAN] })
+})
+
+test("Claude Code hears how hard to think with every plan", async () => {
+  for (const plan of [undefined, WORK_PLAN]) {
+    const { said } = await ask(await start(plan, { variant: "high" }), "claude: EFFORT")
+    assert.equal(said, "high")
+  }
+})
+
+test("subagents can't use another plan than their session", async () => {
+  const session = await start(HOME_PLAN)
+  const input = { agent: "general", description: "Helps", prompt: "Not at work", model: `ai-${WORK_PLAN}/opus` }
+  const { said } = await ask(session, `claude: TOOL subagent ${JSON.stringify(input)}`)
+  assert.match(said, /This session can only use its own AI connection/)
+  assert.ok(!copies(WORK_PLAN).some((copy) => copy.includes("Not at work")))
+})
+
+test("a limit or an ended login changes nothing about other plans", async () => {
+  const [one, two] = [await start(HOME_PLAN), await start(WORK_PLAN)]
+  const others = () => JSON.stringify([heard(undefined), heard(HOME_PLAN)])
+  const before = others()
+  const limit = await ask(two, "claude: LIMIT 3600")
+  assert.match(limit.problem, /has reached its limit until .* UTC\. .* choose an API key or a ChatGPT plan/)
+  assert.ok(heard(WORK_PLAN).limitedUntil)
+  assert.equal(others(), before)
+  await ask(two, "claude: REFUSE")
+  assert.ok(claude.isPending(WORK_PLAN) && !heard(WORK_PLAN).signedIn)
+  assert.equal(others(), before)
+  assert.match((await ask(one, "claude: WHO")).said, /^home heard/)
+  await signIn(WORK_PLAN, "work")
+  assert.match((await ask(two, "claude: WHO")).said, /^work heard/)
+})
+
+test("a session can go on with another plan and come back", async () => {
+  const session = await start(undefined)
+  await ask(session, "One penguin")
+  const has = (plan, ...texts) => copies(plan).some((copy) => texts.every((text) => copy.includes(text)))
+  await change(session, WORK_PLAN)
+  assert.match((await ask(session, "claude: WHO")).said, /^work heard/)
+  await ask(session, "Two seals")
+  assert.ok(has(WORK_PLAN, "One penguin", "Two seals"))
+  await change(session, undefined)
+  assert.match((await ask(session, "claude: WHO")).said, /^alex heard/)
+  assert.ok(has(undefined, "One penguin", "Two seals"))
+  const { used } = await run(usage.read(opencode, [session.id], {}))
+  const by = (plan) => used.filter(({ connection }) => connection === plan)
+  assert.ok(by(WORK_PLAN).length >= 2 && by(null).length >= 2)
+  assert.ok(by(null).every(({ plan }) => plan))
+  assert.ok(used.every(({ cost }) => cost === 0))
+})
+
+test("forgetting a session deletes the copies of every plan that it used", async () => {
+  const session = await start(HOME_PLAN)
+  await ask(session, "Forget this penguin")
+  await change(session, WORK_PLAN)
+  await ask(session, "And this one")
+  const left = () => [HOME_PLAN, WORK_PLAN].filter((plan) => copies(plan).some((copy) => copy.includes("Forget this penguin")))
+  assert.deepEqual(left(), [HOME_PLAN, WORK_PLAN])
+  await claude.forget([session.id])
+  assert.deepEqual(left(), [])
+})
+
+test("a daemon that starts deletes copies before it hears of any plan", async () => {
+  const session = await start(WORK_PLAN)
+  await ask(session, "Forget this seal")
+  const again = new swarm.ClaudePlans((message) => (log += `${message}\n`), () => {})
+  await run(again.plugin.effect(await context).pipe(swarm.Effect.scoped))
+  await again.forget([session.id])
+  assert.ok(!copies(WORK_PLAN).some((copy) => copy.includes("Forget this seal")))
+})
+
+test("a copy of a session goes on with every plan", async () => {
+  for (const plan of [undefined, WORK_PLAN]) {
+    const session = await start(plan)
+    for (const text of ["First", "Second"]) await ask(session, text)
+    const fork = await run(opencode.sessions.fork({ sessionID: session.id }))
+    const { said, problem } = await ask(fork, "claude: WHO")
+    assert.equal(problem, undefined)
+    // It has a copy of its own, or all of this would be one long prompt.
+    assert.match(said, / heard: First \| Second \| claude: WHO$/)
+  }
+  assert.doesNotMatch(log, /thread for copies/)
+})
+
+test("only IDs of plans become folders", () => {
+  for (const id of ["", "..", `${HOME_PLAN}/..`, `../${HOME_PLAN}`, "claude"]) assert.throws(() => new swarm.Folder(id), /no ID/)
+})
+
+test("signing out of one plan ends nothing of the others", async () => {
+  const [busy, done, idle] = [await start(HOME_PLAN), await start(HOME_PLAN), await start(WORK_PLAN)]
+  for (const session of [done, idle]) await ask(session, "Hello")
+  const file = join(project, "go-on")
+  const working = ask(busy, `claude: UNTIL ${file}`)
+  await until(() => copies(HOME_PLAN).some((copy) => copy.includes(file)), "the other work")
+  // In this order, as the server does it.
+  await claude.allow(true, [HOME_PLAN])
+  await until(() => claude.signOut(WORK_PLAN), "the sign-out")
+  assert.ok(!existsSync(folderOf(WORK_PLAN)))
+  assert.ok(!claude.has(WORK_PLAN))
+  assert.match((await ask(idle, "More")).problem, /Claude Code isn't ready on this machine/)
+  writeFileSync(file, "")
+  assert.equal((await working).said, "It is there")
+  assert.deepEqual(await claude.saved(), { claude: true, claudePlans: [HOME_PLAN] })
+  // Its sessions still find their copies once every Claude Code has started again.
+  await claude.allow(true, [])
+  await claude.allow(true, [HOME_PLAN])
+  await until(() => !claude.isPending(HOME_PLAN), "the other plan")
+  assert.equal((await ask(done, "claude: WHO")).said, "home heard: Hello | claude: WHO")
+  // The same plan can come back, and one that nobody knows here can go.
+  await claude.allow(true, [HOME_PLAN, WORK_PLAN])
+  await signIn(WORK_PLAN, "again")
+  assert.match((await ask(await start(WORK_PLAN), "claude: WHO")).said, /^again heard/)
+  await until(() => claude.signOut(), "the sign-out of the one from before")
+  assert.match((await ask(await start(HOME_PLAN), "claude: WHO")).said, /^home heard/)
+})
