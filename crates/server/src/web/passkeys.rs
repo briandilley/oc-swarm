@@ -10,7 +10,7 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
-use webauthn_rs::prelude::RegisterPublicKeyCredential;
+use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use super::{
     App, Cookies, Problem,
@@ -31,6 +31,8 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/ways-to-sign-in", get(ways))
         .route("/confirm", post(confirm))
+        .route("/confirm/passkey/start", post(ask_to_confirm))
+        .route("/confirm/passkey", post(confirm_with_passkey))
         .route("/passkeys/start", post(start))
         .route("/passkeys", post(add))
         .route("/passkeys/{id}", patch(rename).delete(remove))
@@ -92,6 +94,29 @@ async fn confirm(
     let attempt = identity.confirm_with_password(&by, proof.password).await?;
     // Not the status for someone who has to sign in.
     or_problem(attempt, Problem::mistake("That isn't your password."))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ask_to_confirm(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    by: SignedIn,
+) -> Result<(CookieJar, Json<Value>), Problem> {
+    let question = identity.ask_to_confirm(&by).await?.ok_or(NO_PASSKEYS)?;
+    Ok(asked(cookies, question))
+}
+
+async fn confirm_with_passkey(
+    State(identity): State<Identity>,
+    by: SignedIn,
+    Asked(token): Asked,
+    Body(answer): Body<PublicKeyCredential>,
+) -> Result<StatusCode, Problem> {
+    let attempt = identity.confirm_with_passkey(&by, &token, &answer).await?;
+    or_problem(
+        attempt,
+        Problem::mistake("That isn't one of your passkeys."),
+    )?;
     Ok(StatusCode::NO_CONTENT)
 }
 

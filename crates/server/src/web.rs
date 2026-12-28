@@ -203,7 +203,9 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
     }
     match parts[..] {
         ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
-        | ["setup" | "sign-ins" | "people" | "groups", ..]
+        | ["setup" | "sign-in" | "sign-ins" | "people" | "groups", ..]
+        // A lost device may have its passkey again.
+        | ["confirm" | "passkeys", ..]
         | ["hosts", _, "code" | "revoke" | "machines"]
         | ["hosts", _, "machines", _, "access", _] => true,
         ["hosts", _] | ["hosts", _, "machines", _] => method != Method::DELETE,
@@ -298,6 +300,9 @@ mod tests {
     fn a_closed_server_only_lets_administrators_correct_things() {
         for (method, path, works) in [
             (Method::POST, "/open", true),
+            (Method::POST, "/sign-in/passkey", true),
+            (Method::POST, "/confirm/passkey/start", true),
+            (Method::DELETE, "/passkeys/1", true),
             (Method::DELETE, "/people/1", true),
             (Method::PUT, "/groups/1/members/2", true),
             (Method::POST, "/hosts/1/code", true),

@@ -16,6 +16,7 @@ const PRESENT: u8 = 0x01;
 const UNLOCKED: u8 = 0x04;
 const HAS_KEY: u8 = 0x40;
 
+#[derive(Clone)]
 pub struct Passkey {
     key: SigningKey,
     id: [u8; 32],
@@ -46,6 +47,13 @@ impl Passkey {
             address: ADDRESS.into(),
             name: "localhost".into(),
             unlocked: true,
+        }
+    }
+
+    pub fn with_another_key(&self) -> Self {
+        Self {
+            key: Self::new().key,
+            ..self.clone()
         }
     }
 
@@ -131,5 +139,10 @@ impl Browser {
         let mut passkey = Passkey::new();
         done(self.try_adding(&mut passkey, name).await).await;
         passkey
+    }
+
+    pub async fn try_signing_in_with(&self, passkey: &mut Passkey) -> Response {
+        let options = self.ask("/sign-in/passkey/start").await;
+        self.post("/sign-in/passkey", passkey.sign(&options)).await
     }
 }

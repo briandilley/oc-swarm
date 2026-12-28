@@ -4,13 +4,15 @@
 
 use std::{sync::Arc, time::Duration};
 
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, types::Json};
 use url::Url;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    Passkey, PasskeyRegistration, RegisterPublicKeyCredential, Webauthn, WebauthnBuilder,
+    DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
+    RegisterPublicKeyCredential, Webauthn, WebauthnBuilder, WebauthnError,
 };
 
 use crate::{name::Name, token::Token};
@@ -33,6 +35,9 @@ pub struct Passkeys {
 /// What an answer is for. It counts for nothing else.
 #[derive(Clone, Copy)]
 pub enum Purpose {
+    SignIn,
+    /// Who is still there, in this sign-in.
+    Confirm(Uuid),
     /// In this sign-in.
     Add(Uuid),
 }
@@ -40,6 +45,8 @@ pub enum Purpose {
 impl Purpose {
     fn text(self) -> String {
         match self {
+            Self::SignIn => "sign-in".into(),
+            Self::Confirm(sign_in) => format!("confirm {sign_in}"),
             Self::Add(sign_in) => format!("add {sign_in}"),
         }
     }
@@ -56,6 +63,13 @@ pub enum Answer<T> {
     Wrong,
     /// Already used, too old, or from another browser.
     Expired,
+}
+
+/// Why an answer with a known passkey isn't right.
+pub enum Refusal {
+    Wrong,
+    /// Someone else may have the same passkey.
+    Copied,
 }
 
 /// Whose passkey it will be.
@@ -166,6 +180,72 @@ impl Passkeys {
         .execute(change)
         .await?;
         Ok(saved.rows_affected() == 1)
+    }
+
+    /// Asks a browser who is there. Without a list of what they have, this is the same for
+    /// everyone, so it tells nobody who has a passkey.
+    pub async fn ask(&self, purpose: Purpose, theirs: &[Vec<u8>]) -> anyhow::Result<Question> {
+        let (options, state) = self.webauthn.start_discoverable_authentication()?;
+        let mut options = serde_json::to_value(options)?["publicKey"].take();
+        let theirs = theirs.iter().map(|id| {
+            let id = BASE64_URL_SAFE_NO_PAD.encode(id);
+            json!({ "type": "public-key", "id": id })
+        });
+        options["allowCredentials"] = theirs.collect();
+        let token = self.keep(purpose, &state).await?;
+        Ok(Question { token, options })
+    }
+
+    pub async fn take_question(
+        &self,
+        purpose: Purpose,
+        token: &Token,
+    ) -> sqlx::Result<Option<DiscoverableAuthentication>> {
+        self.take(purpose, token).await
+    }
+
+    /// Checks an answer with a passkey whose owner's row this change holds, and saves how often
+    /// it was used. A lower number than last time means that there is a copy of it.
+    pub async fn check(
+        &self,
+        change: &mut PgConnection,
+        id: Uuid,
+        question: DiscoverableAuthentication,
+        answer: &PublicKeyCredential,
+    ) -> sqlx::Result<Result<(), Refusal>> {
+        let found: Option<(Uuid, Json<Passkey>)> =
+            sqlx::query_as("SELECT user_id, credential FROM passkeys WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *change)
+                .await?;
+        let Some((owner, Json(mut passkey))) = found else {
+            return Ok(Err(Refusal::Wrong));
+        };
+        // Devices may leave this out if they were asked for certain passkeys.
+        let named = answer.get_user_unique_id();
+        if named.is_some_and(|named| named != owner.as_bytes()) {
+            return Ok(Err(Refusal::Wrong));
+        }
+        let checked = self
+            .webauthn
+            .finish_discoverable_authentication_v2(answer, question, &passkey);
+        let result = match checked {
+            Ok(result) => result,
+            Err(WebauthnError::CredentialPossibleCompromise) => {
+                return Ok(Err(Refusal::Copied));
+            }
+            Err(error) => {
+                tracing::info!(%error, "refused a passkey");
+                return Ok(Err(Refusal::Wrong));
+            }
+        };
+        passkey.update_credential(&result);
+        sqlx::query("UPDATE passkeys SET credential = $2, last_used_at = now() WHERE id = $1")
+            .bind(id)
+            .bind(Json(&passkey))
+            .execute(change)
+            .await?;
+        Ok(Ok(()))
     }
 
     async fn keep(&self, purpose: Purpose, state: &impl Serialize) -> anyhow::Result<Token> {

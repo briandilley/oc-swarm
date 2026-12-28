@@ -9,13 +9,16 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use swarm_protocol::v1::end_terminals::Which;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::{
     Address, App, Cookies, Problem,
-    request::{Administrator, Body, Ids},
+    passkeys::{EXPIRED, NO_PASSKEYS, asked},
+    request::{Administrator, Asked, Body, Ids},
 };
 use crate::{
     audit::{self, Event},
@@ -43,6 +46,8 @@ pub fn router() -> Router<App> {
         .route("/open", post(open))
         .route("/setup/{link}", get(invited).post(set_up))
         .route("/sign-in", post(sign_in))
+        .route("/sign-in/passkey/start", post(ask_to_sign_in))
+        .route("/sign-in/passkey", post(sign_in_with_passkey))
         .route("/sign-out", post(sign_out))
         .route("/sign-ins", get(sign_ins))
         .route("/sign-ins/{id}", delete(end_sign_in))
@@ -213,7 +218,37 @@ pub fn or_problem<T>(attempt: Attempt<T>, wrong: Problem) -> Result<T, Problem> 
             StatusCode::TOO_MANY_REQUESTS,
             "Too many attempts. Wait a minute, then try again.",
         )),
+        Attempt::Expired => Err(EXPIRED),
     }
+}
+
+/// The same for everyone, whether or not they have a passkey.
+async fn ask_to_sign_in(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+) -> Result<(CookieJar, Json<Value>), Problem> {
+    let question = identity.ask_to_sign_in().await?.ok_or(NO_PASSKEYS)?;
+    Ok(asked(cookies, question))
+}
+
+async fn sign_in_with_passkey(
+    State(identity): State<Identity>,
+    State(cookies): State<Cookies>,
+    headers: HeaderMap,
+    Asked(token): Asked,
+    Body(answer): Body<PublicKeyCredential>,
+) -> Result<(CookieJar, StatusCode), Problem> {
+    let user_agent = user_agent(&headers);
+    let attempt = identity
+        .sign_in_with_passkey(&token, &answer, &user_agent)
+        .await?;
+    let wrong = Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "This server doesn't accept that passkey. Use another way to sign in, or ask an \
+         administrator for a new link.",
+    );
+    let token = or_problem(attempt, wrong)?;
+    Ok((cookies.signed_in(&token), StatusCode::NO_CONTENT))
 }
 
 fn user_agent(headers: &HeaderMap) -> String {

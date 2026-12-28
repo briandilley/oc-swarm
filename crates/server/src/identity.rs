@@ -92,6 +92,8 @@ pub enum Attempt<T = Token> {
     /// Only administrators can sign in until one of them opens the server.
     Closed,
     TooManyAttempts,
+    /// They took too long with their passkey, or it isn't the browser that was asked.
+    Expired,
 }
 
 /// Whether someone knows a password.

@@ -75,6 +75,11 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
+use tracing_subscriber::{
+    filter::{LevelFilter, Targets},
+    layer::SubscriberExt,
+    util::SubscriberInitExt,
+};
 use url::Url;
 use vault::Vault;
 
@@ -94,13 +99,24 @@ const TOO_NEW: &str = "a newer version of the server has used this database. Use
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let settings = Settings::parse();
+    // Anyone can send wrong passkeys, and this library reports every step of each one as an error.
+    // We say once why we refused it.
+    let wanted = Targets::new()
+        .with_default(LevelFilter::INFO)
+        .with_target("webauthn_rs_core", LevelFilter::OFF);
     let log = tracing_subscriber::fmt().with_target(false);
     match settings.task {
-        None => log.with_ansi(stdout().is_terminal()).init(),
+        None => log
+            .with_ansi(stdout().is_terminal())
+            .finish()
+            .with(wanted)
+            .init(),
         // Scripts read the rest of what these print.
         Some(_) => log
             .with_ansi(stderr().is_terminal())
             .with_writer(stderr)
+            .finish()
+            .with(wanted)
             .init(),
     }
     let vault = Arc::new(Vault::open(settings.encryption_key_file.as_deref())?);

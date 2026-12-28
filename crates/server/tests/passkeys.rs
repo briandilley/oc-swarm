@@ -5,6 +5,7 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
+    TestDatabase,
     browser::{Browser, PASSWORD, WRONG, audit, done, invite, refused, set_up, set_up_with},
     passkey::Passkey,
 };
@@ -187,10 +188,252 @@ async fn new_passkeys_are_checked() {
 }
 
 #[tokio::test]
+async fn a_passkey_signs_in_without_a_username() {
+    let (_database, server, alex) = set_up().await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    let browser = Browser::new(&server, "Alex's phone");
+    let options = browser.ask("/sign-in/passkey/start").await;
+    // Nothing here says who has a passkey.
+    assert_eq!(options["allowCredentials"], json!([]));
+    assert_eq!(options["userVerification"], "required");
+    assert_eq!(options["rpId"], "localhost");
+
+    // Whoever guesses Alex's password can't keep them out.
+    for _ in 0..6 {
+        browser.sign_in("alex", WRONG).await;
+    }
+    let password = browser.sign_in("alex", PASSWORD).await;
+    refused(password, StatusCode::TOO_MANY_REQUESTS).await;
+    for _ in 0..7 {
+        done(browser.try_signing_in_with(&mut laptop).await).await;
+    }
+    let status = browser.json("/status").await;
+    assert_eq!(
+        status["user"],
+        json!({ "username": "alex", "administrator": true })
+    );
+    let ways = browser.json("/ways-to-sign-in").await;
+    assert_eq!(ways["confirmed"], true);
+    assert_ne!(ways["passkeys"][0]["lastUsedAt"], Value::Null);
+    let last = audit(&alex).await.pop().unwrap();
+    assert_eq!(last, ["alex", "Signed in", "", ""]);
+}
+
+#[tokio::test]
+async fn wrong_passkeys_reveal_nothing_and_are_slowed() {
+    let (database, server, alex) = set_up().await;
+    let browser = Browser::new(&server, "");
+    let mut laptop = alex.add_passkey("Laptop").await;
+    let mut unknown = Passkey::new();
+    let refusal = refused(
+        browser.try_signing_in_with(&mut unknown).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    // Another key that claims to be this passkey.
+    let mut forged = laptop.with_another_key();
+    let forgery = browser.try_signing_in_with(&mut forged).await;
+    assert_eq!(refused(forgery, StatusCode::UNAUTHORIZED).await, refusal);
+    let wrong: [fn(&mut Passkey); 3] = [
+        |passkey| passkey.address = "http://localhost:3000".into(),
+        |passkey| passkey.name = "swarm.example".into(),
+        |passkey| passkey.unlocked = false,
+    ];
+    for change in wrong {
+        let mut passkey = laptop.clone();
+        change(&mut passkey);
+        let answer = browser.try_signing_in_with(&mut passkey).await;
+        assert_eq!(refused(answer, StatusCode::UNAUTHORIZED).await, refusal);
+    }
+    // One more try, and then even the right one has to wait.
+    let mut forged = laptop.with_another_key();
+    browser.try_signing_in_with(&mut forged).await;
+    let early = browser.try_signing_in_with(&mut laptop).await;
+    refused(early, StatusCode::TOO_MANY_REQUESTS).await;
+    assert!(!browser.is_signed_in().await);
+    done(browser.sign_in("alex", PASSWORD).await).await;
+    done(browser.post("/sign-out", Value::Null).await).await;
+    let wait_over = "UPDATE sign_in_attempts SET retry_at = now()";
+    database.run(wait_over).await;
+    done(browser.try_signing_in_with(&mut laptop).await).await;
+
+    // Strangers can't fill the log, and it still says what was wrong.
+    let output = server.output();
+    assert!(!output.contains("ERROR"), "{output}");
+    assert_eq!(output.matches("refused a passkey").count(), 5, "{output}");
+
+    let events = audit(&alex).await;
+    let failed = |detail: &str| {
+        let events = events.iter();
+        events
+            .filter(|event| event[1] == "Failed to sign in" && event[3] == detail)
+            .map(|event| event[2].as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(failed("Unknown passkey"), [""]);
+    assert_eq!(failed("With a passkey"), ["alex"; 5]);
+    assert_eq!(failed("Too many attempts"), ["alex"]);
+}
+
+#[tokio::test]
+async fn an_answer_counts_once_and_only_for_its_question() {
+    let (database, server, alex) = set_up().await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    let browser = Browser::new(&server, "");
+    let nobody = browser.post("/sign-in/passkey", laptop.sign(&Value::Null));
+    refused(nobody.await, StatusCode::CONFLICT).await;
+
+    // Someone who sees an answer can't use it, neither before nor after its own browser.
+    let options = browser.ask("/sign-in/passkey/start").await;
+    let answer = laptop.sign(&options);
+    let thief = Browser::new(&server, "");
+    thief.ask("/sign-in/passkey/start").await;
+    refused(
+        thief.post("/sign-in/passkey", answer.clone()).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    done(browser.post("/sign-in/passkey", answer.clone()).await).await;
+    refused(
+        browser.post("/sign-in/passkey", answer).await,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    // What someone signed to sign in confirms nothing, or the other way around.
+    let options = alex.ask("/sign-in/passkey/start").await;
+    let answer = alex.post("/confirm/passkey", laptop.sign(&options)).await;
+    refused(answer, StatusCode::CONFLICT).await;
+    let options = alex.ask("/confirm/passkey/start").await;
+    let answer = alex.post("/sign-in/passkey", laptop.sign(&options)).await;
+    refused(answer, StatusCode::CONFLICT).await;
+
+    let options = browser.ask("/sign-in/passkey/start").await;
+    let late = "UPDATE passkey_questions SET expires_at = now()";
+    database.run(late).await;
+    let answer = browser
+        .post("/sign-in/passkey", laptop.sign(&options))
+        .await;
+    refused(answer, StatusCode::CONFLICT).await;
+}
+
+#[tokio::test]
+async fn a_copied_passkey_is_noticed() {
+    let (_database, server, alex) = set_up().await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    let mut copy = laptop.clone();
+    let browser = Browser::new(&server, "");
+    done(browser.try_signing_in_with(&mut laptop).await).await;
+    done(browser.post("/sign-out", Value::Null).await).await;
+    // The copy doesn't know that the other one was used.
+    let answer = browser.try_signing_in_with(&mut copy).await;
+    refused(answer, StatusCode::UNAUTHORIZED).await;
+    let last = audit(&alex).await.pop().unwrap();
+    assert_eq!(
+        last,
+        [
+            "",
+            "Failed to sign in",
+            "alex",
+            "Someone may have a copy of their passkey"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_removed_passkey_stops_working() {
+    let (_database, server, alex) = set_up().await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    let browser = Browser::new(&server, "");
+    let options = browser.ask("/sign-in/passkey/start").await;
+    done(alex.delete(&path(&alex, "Laptop").await).await).await;
+    let answer = browser
+        .post("/sign-in/passkey", laptop.sign(&options))
+        .await;
+    refused(answer, StatusCode::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
+async fn people_confirm_with_their_own_passkey() {
+    let (database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    let mut other = riley.add_passkey("Laptop").await;
+    database.run(LONG_AGO).await;
+    let options = alex.ask("/confirm/passkey/start").await;
+    assert_eq!(options["allowCredentials"].as_array().unwrap().len(), 1);
+    let answer = alex.post("/confirm/passkey", other.sign(&options)).await;
+    refused(answer, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let start = alex.post("/passkeys/start", Value::Null).await;
+    refused(start, StatusCode::FORBIDDEN).await;
+
+    let options = alex.ask("/confirm/passkey/start").await;
+    done(alex.post("/confirm/passkey", laptop.sign(&options)).await).await;
+    alex.ask("/passkeys/start").await;
+    // Only in this browser.
+    let start = riley.post("/passkeys/start", Value::Null).await;
+    refused(start, StatusCode::FORBIDDEN).await;
+}
+
+#[tokio::test]
+async fn a_restored_server_lets_in_only_the_passkeys_of_administrators() {
+    let (database, mut server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    alex.add_passkey("Lost phone").await;
+    let mut other = riley.add_passkey("Laptop").await;
+    let asked_before = alex.ask("/sign-in/passkey/start").await;
+    server.process.kill().await.unwrap();
+    database.finish_restore().await;
+    server.start_again(&database, &[]).await;
+
+    let answer = alex.post("/sign-in/passkey", laptop.sign(&asked_before));
+    refused(answer.await, StatusCode::CONFLICT).await;
+    let answer = riley.try_signing_in_with(&mut other).await;
+    let reason = refused(answer, StatusCode::FORBIDDEN).await;
+    assert!(
+        reason.contains("until an administrator opens it"),
+        "{reason}"
+    );
+    assert!(!riley.is_signed_in().await);
+    done(alex.try_signing_in_with(&mut laptop).await).await;
+    // What was removed after the backup is back.
+    done(alex.delete(&path(&alex, "Lost phone").await).await).await;
+    done(alex.post("/open", Value::Null).await).await;
+    done(riley.try_signing_in_with(&mut other).await).await;
+}
+
+#[tokio::test]
+async fn a_flood_of_questions_takes_little_room() {
+    let (database, server, alex) = set_up().await;
+    let mut laptop = alex.add_passkey("Laptop").await;
+    let adding = alex.ask("/passkeys/start").await;
+    let flood = async |database: &TestDatabase| {
+        database
+            .run(
+                "INSERT INTO passkey_questions (token_hash, purpose, state, expires_at)
+                 SELECT decode(md5(random()::text), 'hex'), 'sign-in', '{}', now() + interval '1 hour'
+                 FROM generate_series(1, 1500)",
+            )
+            .await;
+    };
+    flood(&database).await;
+    let browser = Browser::new(&server, "");
+    done(browser.try_signing_in_with(&mut laptop).await).await;
+    let asked = "passkey_questions WHERE purpose = 'sign-in'";
+    assert_eq!(database.count(asked).await, "999");
+    // Whoever is signed in keeps their question.
+    let new = json!({ "name": "Phone", "credential": Passkey::new().create(&adding) });
+    done(alex.post("/passkeys", new).await).await;
+}
+
+#[tokio::test]
 async fn a_bare_address_allows_no_passkeys() {
     let (_database, _server, alex) = set_up_with(&[("SWARM_URL", "http://127.0.0.1:8080")]).await;
     assert_eq!(alex.json("/status").await["passkeysAt"], Value::Null);
-    let start = alex.post("/passkeys/start", Value::Null).await;
-    let reason = refused(start, StatusCode::CONFLICT).await;
-    assert!(reason.contains("need a name"), "{reason}");
+    for path in ["/passkeys/start", "/sign-in/passkey/start"] {
+        let start = alex.post(path, Value::Null).await;
+        let reason = refused(start, StatusCode::CONFLICT).await;
+        assert!(reason.contains("need a name"), "{reason}");
+    }
 }

@@ -4,14 +4,16 @@
 use sqlx::{Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use webauthn_rs::prelude::RegisterPublicKeyCredential;
+use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use super::{
-    Attempt, Checked, Identity, SignedIn,
-    passkeys::{ANSWER_WITHIN_MINUTES, Answer, Owner, Purpose, Question},
+    Attempt, Checked, Client, Identity, SignedIn,
+    passkeys::{ANSWER_WITHIN_MINUTES, Answer, Owner, Purpose, Question, Refusal},
+    start_sign_in,
 };
 use crate::{
     audit::{Action, Entry},
+    backup,
     name::Name,
     password::Password,
     token::Token,
@@ -62,6 +64,14 @@ pub enum Change<T = ()> {
     Taken,
 }
 
+/// Someone who proved with a passkey who they are, in a change that holds their row.
+struct Proven {
+    change: Transaction<'static, Postgres>,
+    user_id: Uuid,
+    username: String,
+    administrator: bool,
+}
+
 impl Identity {
     pub async fn ways(&self, by: &SignedIn) -> sqlx::Result<Ways> {
         let (password, confirmed) = sqlx::query_as(
@@ -106,6 +116,144 @@ impl Identity {
         confirm(&mut change, by).await?;
         change.commit().await?;
         Ok(Attempt::Done(()))
+    }
+
+    /// Asks any browser that can sign in for a passkey, or nothing if none work here.
+    pub async fn ask_to_sign_in(&self) -> anyhow::Result<Option<Question>> {
+        Ok(match &self.passkeys {
+            Some(passkeys) => Some(passkeys.ask(Purpose::SignIn, &[]).await?),
+            None => None,
+        })
+    }
+
+    pub async fn sign_in_with_passkey(
+        &self,
+        token: &Token,
+        answer: &PublicKeyCredential,
+        user_agent: &str,
+    ) -> anyhow::Result<Attempt> {
+        let proof = self.prove(Purpose::SignIn, token, answer, None).await?;
+        let mut proven = match proof {
+            Ok(proven) => proven,
+            Err(refused) => return Ok(refused),
+        };
+        if !proven.administrator && backup::closed_for(&mut *proven.change).await?.is_some() {
+            // Still remembers that the passkey was used.
+            proven.change.commit().await?;
+            return Ok(Attempt::Closed);
+        }
+        let started = start_sign_in(
+            &mut proven.change,
+            proven.user_id,
+            &proven.username,
+            Client::Browser(user_agent),
+        );
+        let token = started.await?;
+        proven.change.commit().await?;
+        Ok(Attempt::Done(token))
+    }
+
+    /// Asks for one of the person's own passkeys.
+    pub async fn ask_to_confirm(&self, by: &SignedIn) -> anyhow::Result<Option<Question>> {
+        let Some(passkeys) = &self.passkeys else {
+            return Ok(None);
+        };
+        let theirs: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT credential_id FROM passkeys WHERE user_id = $1 AND server_name = $2 ORDER BY id",
+        )
+        .bind(by.user_id)
+        .bind(&passkeys.name)
+        .fetch_all(&self.pool)
+        .await?;
+        let question = passkeys.ask(Purpose::Confirm(by.id), &theirs).await?;
+        Ok(Some(question))
+    }
+
+    pub async fn confirm_with_passkey(
+        &self,
+        by: &SignedIn,
+        token: &Token,
+        answer: &PublicKeyCredential,
+    ) -> anyhow::Result<Attempt<()>> {
+        let purpose = Purpose::Confirm(by.id);
+        let proof = self.prove(purpose, token, answer, Some(by.user_id)).await?;
+        let mut proven = match proof {
+            Ok(proven) => proven,
+            Err(refused) => return Ok(refused),
+        };
+        confirm(&mut proven.change, by).await?;
+        proven.change.commit().await?;
+        Ok(Attempt::Done(()))
+    }
+
+    /// Finds out whose passkey answered. Every refusal looks the same from outside, so that nobody
+    /// learns which passkeys exist. Wrong passwords don't count here, so whoever guesses someone's
+    /// password can't lock out their passkeys too.
+    async fn prove<T>(
+        &self,
+        purpose: Purpose,
+        token: &Token,
+        answer: &PublicKeyCredential,
+        only: Option<Uuid>,
+    ) -> anyhow::Result<Result<Proven, Attempt<T>>> {
+        let Some(passkeys) = &self.passkeys else {
+            return Ok(Err(Attempt::Expired));
+        };
+        let Some(question) = passkeys.take_question(purpose, token).await? else {
+            return Ok(Err(Attempt::Expired));
+        };
+        let failed = Entry::new(Action::SignInFailed);
+        let known: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+            "SELECT p.id, u.id, username FROM passkeys p JOIN users u ON u.id = user_id
+             WHERE credential_id = $1 AND server_name = $2 AND ($3 IS NULL OR u.id = $3)",
+        )
+        .bind(answer.get_credential_id())
+        .bind(&passkeys.name)
+        .bind(only)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((id, user_id, username)) = known else {
+            let entry = failed.detail("Unknown passkey");
+            entry.record_occasionally(&self.pool).await?;
+            return Ok(Err(Attempt::Wrong));
+        };
+        // No username has a space.
+        let counted = format!("passkey {id}");
+        if !self.may_attempt(&counted).await? {
+            let entry = failed.about(&username).detail("Too many attempts");
+            entry.record_occasionally(&self.pool).await?;
+            return Ok(Err(Attempt::TooManyAttempts));
+        }
+        let mut change = self.pool.begin().await?;
+        let administrator: Option<bool> =
+            sqlx::query_scalar("SELECT administrator FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user_id)
+                .fetch_optional(&mut *change)
+                .await?;
+        let Some(administrator) = administrator else {
+            return Ok(Err(Attempt::Wrong));
+        };
+        let checked = passkeys.check(&mut change, id, question, answer).await?;
+        if let Err(refusal) = checked {
+            let detail = match refusal {
+                Refusal::Wrong => "With a passkey",
+                Refusal::Copied => "Someone may have a copy of their passkey",
+            };
+            let entry = failed.about(&username).detail(detail);
+            entry.record(&mut *change).await?;
+            change.commit().await?;
+            return Ok(Err(Attempt::Wrong));
+        }
+        sqlx::query("DELETE FROM sign_in_attempts WHERE username = $1")
+            .bind(&counted)
+            .execute(&mut *change)
+            .await?;
+        Ok(Ok(Proven {
+            change,
+            user_id,
+            username,
+            administrator,
+        }))
     }
 
     pub async fn start_passkey(&self, by: &SignedIn) -> anyhow::Result<Change<Question>> {

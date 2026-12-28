@@ -205,6 +205,7 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
     }
     for query in [
         "DELETE FROM device_requests",
+        "DELETE FROM passkey_questions",
         // Also ends what people allowed for the tools of a device, which they may have taken back.
         "DELETE FROM sign_ins",
         "DELETE FROM setup_links",
