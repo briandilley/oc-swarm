@@ -1,6 +1,7 @@
 //! Sends people to the sign-in provider and finds out which account they came back with. Then they
 //! are signed in, have proved again who they are, or can link that account.
 
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use sqlx::{PgConnection, types::Json};
 use url::Url;
 use uuid::Uuid;
@@ -28,6 +29,7 @@ pub const ANSWER_WITHIN_MINUTES: u32 = 10;
 const AGREE_WITHIN_MINUTES: u32 = 5;
 const VERIFIER: &str = "sign-in provider's question";
 const SIGN_IN: &str = "sign-in";
+const SET_UP: &str = "set-up ";
 /// Anyone who reaches the server can ask, so this keeps them from filling the database.
 const MOST_WAITING: i64 = 1000;
 
@@ -39,6 +41,8 @@ pub enum Purpose {
     Confirm(Uuid),
     /// Linking an account, in this sign-in.
     Link(Uuid),
+    /// Using a sign-in link with this hash. The browser doesn't need the link itself afterward.
+    SetUp([u8; 32]),
 }
 
 impl Purpose {
@@ -47,7 +51,15 @@ impl Purpose {
             Self::SignIn => SIGN_IN.into(),
             Self::Confirm(sign_in) => format!("confirm {sign_in}"),
             Self::Link(sign_in) => format!("link {sign_in}"),
+            Self::SetUp(link) => format!("{SET_UP}{}", BASE64_URL_SAFE_NO_PAD.encode(link)),
         }
+    }
+
+    /// Only for a link, because the other ones depend on who is there.
+    fn of_link(text: &str) -> Option<Self> {
+        let link = text.strip_prefix(SET_UP)?;
+        let link = BASE64_URL_SAFE_NO_PAD.decode(link).ok()?;
+        Some(Self::SetUp(link.try_into().ok()?))
     }
 }
 
@@ -95,9 +107,27 @@ pub enum Came {
     WithAccount,
 }
 
+/// Where someone had left from.
+#[derive(Clone, Copy)]
+pub enum Page {
+    SignIn,
+    Ways,
+    /// For whoever uses a sign-in link.
+    SetUp,
+}
+
+impl Page {
+    /// The best guess if nobody knows what they had left for.
+    pub fn without_question(by: Option<&SignedIn>) -> Self {
+        match by {
+            Some(_) => Self::Ways,
+            None => Self::SignIn,
+        }
+    }
+}
+
 pub struct Back {
-    /// They wanted to sign in. Otherwise, they changed how they do that.
-    pub to_sign_in: bool,
+    pub page: Page,
     pub outcome: Result<Came, Trouble>,
 }
 
@@ -127,9 +157,23 @@ pub struct OwnAccount {
 
 /// The account that someone came back with.
 #[derive(sqlx::FromRow, serde::Serialize)]
-pub struct Found {
+pub struct FoundAccount {
     provider: String,
     name: Option<String>,
+}
+
+/// How linking a found account ended.
+pub enum Found {
+    Linked(Provider),
+    Expired,
+    /// It belongs to someone else here.
+    Taken,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Provider {
+    pub id: Uuid,
+    pub name: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -198,7 +242,7 @@ impl SignInProvider {
                     .described(provider.id, &address, &certificates);
                 described.await?
             }
-            Purpose::Confirm(_) | Purpose::Link(_) => {
+            Purpose::Confirm(_) | Purpose::Link(_) | Purpose::SetUp(_) => {
                 let asker = Asker::SignedIn;
                 let described = self.requests.describe(asker, &address, &certificates);
                 described.await?
@@ -236,8 +280,8 @@ impl SignInProvider {
                 .append_pair("prompt", "login")
                 .append_pair("max_age", "0");
         }
-        // Everyone who is signed in has one for each purpose. Making room for strangers instead of
-        // refusing them means that a flood can't keep people out for long.
+        // Everyone who is signed in or has a link has one for each purpose. Making room for strangers
+        // instead of refusing them means that a flood can't keep people out for long.
         sqlx::query(
             "DELETE FROM provider_questions WHERE expires_at <= now()
                  OR (purpose = $1 AND purpose <> $2)
@@ -279,19 +323,35 @@ impl SignInProvider {
     ) -> anyhow::Result<Back> {
         let Some((purpose, question)) = self.take(by, token, &answer.state).await? else {
             return Ok(Back {
-                to_sign_in: by.is_none(),
+                page: Page::without_question(by),
                 outcome: Err(Trouble::Expired),
             });
         };
-        let outcome = match (purpose, by) {
-            (Purpose::Confirm(_), Some(by)) => self.confirm(by, question, answer).await?,
-            (Purpose::Link(_), Some(by)) => self.find(by, token, question, answer).await?,
-            _ => self.sign_in(question, answer, user_agent).await?,
+        let (page, outcome) = match (purpose, by) {
+            (Purpose::Confirm(_), Some(by)) => {
+                (Page::Ways, self.confirm(by, question, answer).await?)
+            }
+            (Purpose::Confirm(_), None) => (Page::SignIn, Err(Trouble::Expired)),
+            (Purpose::Link(_), _) => {
+                // Comes before anything uses the code.
+                let closed = backup::closed_for(&self.pool).await?.is_some();
+                let outcome = if closed {
+                    Err(Trouble::Closed)
+                } else {
+                    self.find(purpose, token, question, answer).await?
+                };
+                (Page::Ways, outcome)
+            }
+            (Purpose::SetUp(_), _) => {
+                let outcome = self.find(purpose, token, question, answer).await?;
+                (Page::SetUp, outcome)
+            }
+            (Purpose::SignIn, _) => {
+                let outcome = self.sign_in(question, answer, user_agent).await?;
+                (Page::SignIn, outcome)
+            }
         };
-        Ok(Back {
-            to_sign_in: matches!(purpose, Purpose::SignIn),
-            outcome,
-        })
+        Ok(Back { page, outcome })
     }
 
     /// Uses up the question at once, also if the answer turns out to be wrong. One with another
@@ -309,17 +369,21 @@ impl SignInProvider {
         let texts: Vec<String> = purposes.iter().map(|purpose| purpose.text()).collect();
         let asked: Option<Asked> = sqlx::query_as(
             "DELETE FROM provider_questions
-             WHERE token_hash = $1 AND state_hash = $2 AND purpose = ANY($3) AND expires_at > now()
+             WHERE token_hash = $1 AND state_hash = $2 AND expires_at > now()
+                 AND (purpose = ANY($3) OR starts_with(purpose, $4))
              RETURNING purpose, provider_id, nonce_hash, verifier, places",
         )
         .bind(token.hash())
         .bind(Token::received(state).hash())
         .bind(texts)
+        .bind(SET_UP)
         .fetch_optional(&self.pool)
         .await?;
         Ok(asked.and_then(|asked| {
-            let purpose = purposes.into_iter().find(|one| one.text() == asked.purpose);
-            Some((purpose?, asked))
+            let mut purposes = purposes.into_iter();
+            let purpose = purposes.find(|one| one.text() == asked.purpose);
+            let purpose = purpose.or_else(|| Purpose::of_link(&asked.purpose))?;
+            Some((purpose, asked))
         }))
     }
 
@@ -442,16 +506,11 @@ impl SignInProvider {
     /// Finds out which account someone came back with to link it, and keeps that until they agree.
     async fn find(
         &self,
-        by: &SignedIn,
+        purpose: Purpose,
         token: &Token,
         question: Asked,
         answer: &Returned,
     ) -> anyhow::Result<Result<Came, Trouble>> {
-        // Comes before anything uses the code.
-        if backup::closed_for(&self.pool).await?.is_some() {
-            return Ok(Err(Trouble::Closed));
-        }
-        let purpose = Purpose::Link(by.id);
         let found = self.account(Asker::SignedIn, question, answer).await?;
         let (provider, account) = match found {
             Ok(found) => found,
@@ -594,7 +653,7 @@ impl SignInProvider {
     }
 
     /// The account that this browser came back with, to ask whether it's the right one.
-    pub async fn found(&self, by: &SignedIn, token: &Token) -> sqlx::Result<Option<Found>> {
+    pub async fn found(&self, by: &SignedIn, token: &Token) -> sqlx::Result<Option<FoundAccount>> {
         sqlx::query_as(
             "SELECT p.name AS provider, f.name FROM found_accounts f
                  JOIN sign_in_provider p ON p.id = provider_id
@@ -606,19 +665,41 @@ impl SignInProvider {
         .await
     }
 
+    /// Sends someone with a sign-in link to the provider. Asks it for a new sign-in, like linking.
+    pub async fn start_setting_up(
+        &self,
+        link: &Token,
+    ) -> anyhow::Result<Option<Result<Question, Trouble>>> {
+        self.ask(Purpose::SetUp(link.digest())).await
+    }
+
+    /// The account that this browser came back with, and the hash of the link that it left with.
+    pub async fn found_with_link(
+        &self,
+        token: &Token,
+    ) -> sqlx::Result<Option<([u8; 32], FoundAccount)>> {
+        let found: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT purpose, p.name, f.name FROM found_accounts f
+                 JOIN sign_in_provider p ON p.id = provider_id
+             WHERE token_hash = $1 AND expires_at > now()",
+        )
+        .bind(token.hash())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.and_then(
+            |(purpose, provider, name)| match Purpose::of_link(&purpose)? {
+                Purpose::SetUp(link) => Some((link, FoundAccount { provider, name })),
+                _ => None,
+            },
+        ))
+    }
+
     /// Links the account that this browser came back with.
     pub async fn link(&self, by: &SignedIn, token: &Token) -> sqlx::Result<Linked> {
         // They had confirmed when they left.
         let within = RECENT_MINUTES + ANSWER_WITHIN_MINUTES + AGREE_WITHIN_MINUTES;
         let Some(mut change) = self.identity.begin_own(by, within).await? else {
             return Ok(Linked::NotConfirmed);
-        };
-        let provider: Option<(Uuid, String)> =
-            sqlx::query_as("SELECT id, name FROM sign_in_provider FOR SHARE")
-                .fetch_optional(&mut *change)
-                .await?;
-        let Some((id, name)) = provider else {
-            return Ok(Linked::Expired);
         };
         let has_one = sqlx::query("SELECT 1 FROM linked_accounts WHERE user_id = $1")
             .bind(by.user_id)
@@ -627,35 +708,15 @@ impl SignInProvider {
         if has_one.is_some() {
             return Ok(Linked::HasOne);
         }
-        let found: Option<(String, Option<String>)> = sqlx::query_as(
-            "DELETE FROM found_accounts
-             WHERE token_hash = $1 AND provider_id = $2 AND purpose = $3 AND expires_at > now()
-             RETURNING subject, name",
-        )
-        .bind(token.hash())
-        .bind(id)
-        .bind(Purpose::Link(by.id).text())
-        .fetch_optional(&mut *change)
-        .await?;
-        let Some((subject, account)) = found else {
-            return Ok(Linked::Expired);
+        let purpose = Purpose::Link(by.id);
+        let provider = match link_found(&mut change, token, purpose, by.user_id).await? {
+            Found::Linked(provider) => provider,
+            Found::Expired => return Ok(Linked::Expired),
+            Found::Taken => return Ok(Linked::Taken),
         };
-        let linked = sqlx::query(
-            "INSERT INTO linked_accounts (provider_id, subject, user_id, name)
-             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-        )
-        .bind(id)
-        .bind(subject)
-        .bind(by.user_id)
-        .bind(account)
-        .execute(&mut *change)
-        .await?;
-        if linked.rows_affected() == 0 {
-            return Ok(Linked::Taken);
-        }
         Entry::new(Action::AccountLinked)
             .by(&by.username)
-            .detail(&format!("At {name}"))
+            .detail(&format!("At {}", provider.name))
             .record(&mut *change)
             .await?;
         change.commit().await?;
@@ -689,6 +750,51 @@ impl SignInProvider {
         self.identity.check_sign_ins();
         Ok(removed.map(|()| ended))
     }
+}
+
+/// Links the account that a browser came back with, if that was for this purpose. The change holds
+/// the person's row, and they have no other account any more.
+pub async fn link_found(
+    change: &mut PgConnection,
+    token: &Token,
+    purpose: Purpose,
+    person: Uuid,
+) -> sqlx::Result<Found> {
+    let provider: Option<Provider> =
+        sqlx::query_as("SELECT id, name FROM sign_in_provider FOR SHARE")
+            .fetch_optional(&mut *change)
+            .await?;
+    let Some(provider) = provider else {
+        return Ok(Found::Expired);
+    };
+    let found: Option<(String, Option<String>)> = sqlx::query_as(
+        "DELETE FROM found_accounts
+         WHERE token_hash = $1 AND provider_id = $2 AND purpose = $3 AND expires_at > now()
+         RETURNING subject, name",
+    )
+    .bind(token.hash())
+    .bind(provider.id)
+    .bind(purpose.text())
+    .fetch_optional(&mut *change)
+    .await?;
+    let Some((subject, name)) = found else {
+        return Ok(Found::Expired);
+    };
+    let linked = sqlx::query(
+        "INSERT INTO linked_accounts (provider_id, subject, user_id, name)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(provider.id)
+    .bind(subject)
+    .bind(person)
+    .bind(name)
+    .execute(change)
+    .await?;
+    Ok(if linked.rows_affected() == 1 {
+        Found::Linked(provider)
+    } else {
+        Found::Taken
+    })
 }
 
 /// Whether the account still belongs to this person, whose row the change holds. Keeps it that way

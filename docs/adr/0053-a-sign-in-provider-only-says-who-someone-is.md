@@ -133,12 +133,26 @@ asked for (`prompt=login`) is left, and nobody can tell whether the provider obe
 people who have no password or passkey, because otherwise they could never change anything without a
 new sign-in link. Everyone else confirms with what they have here.
 
+### With a sign-in link
+
+Alex invites people with a sign-in link, as before. Riley can use it to choose a password, a passkey or
+the account at the provider. This is the only other way to link one, and it needs nothing new: whoever
+has the link could take over the account here anyway.
+
+- It works like linking, with the same checks and the same question whether the account is Riley's. The
+  database remembers only the hash of the link that Riley left with, so the link itself is in no address
+  on the way back.
+- The link is used up only when Riley agrees. Until then, nothing ends, and after a mistake or a
+  problem at the provider it still works for a password or passkey.
+- It ends everything from before, like for a password.
+- The last administrator with a password or passkey can't replace it like this.
+
 ### Strangers
 
 Everyone who reaches the server can press the button and make up answers.
 
 - They have their own places for requests to the provider. However many wait there, people who are
-  signed in confirm and link as usual.
+  signed in confirm and link as usual. So do people with a sign-in link, because nobody can guess one.
 - Everything that one of them causes there ends after 5 seconds, so nobody can hold a place for long.
   Someone who waits for a place does so for 8 seconds, which is long enough for the ones before.
 - **Someone who sends a lot can still slow down this way in, or keep it busy.** Passwords, passkeys and

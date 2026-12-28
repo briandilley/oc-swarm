@@ -27,6 +27,10 @@ impl Token {
 
     /// A fast hash is enough, because the token is too random to guess.
     pub fn hash(&self) -> Vec<u8> {
-        Sha256::digest(&self.0).to_vec()
+        self.digest().to_vec()
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        Sha256::digest(&self.0).into()
     }
 }

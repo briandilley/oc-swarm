@@ -10,11 +10,12 @@ use uuid::Uuid;
 use webauthn_rs::prelude::RegisterPublicKeyCredential;
 
 use crate::{
-    audit::{Action, Entry, listed},
+    audit::{Action, Entry, listed, sentences},
     backup,
     lasting::lost,
     name::Name,
     password::Password,
+    sign_in_provider::accounts::{self, Found, link_found},
     token::Token,
 };
 use passkeys::{Answer, NewPasskey, Owner, Passkeys, Purpose, Question};
@@ -106,23 +107,35 @@ pub enum Invited {
 pub enum Chosen {
     Password(Password),
     Passkey(Box<NewPasskey>, Name),
+    /// The account at the sign-in provider that the browser with this token came back with.
+    Account(Token),
 }
 
 struct Prepared {
     password_hash: Option<String>,
     passkey: Option<(Box<NewPasskey>, Name)>,
+    account: Option<Token>,
 }
 
 impl Chosen {
     async fn prepare(self) -> anyhow::Result<Prepared> {
+        let nothing = Prepared {
+            password_hash: None,
+            passkey: None,
+            account: None,
+        };
         Ok(match self {
             Self::Password(password) => Prepared {
                 password_hash: Some(password.hash().await?),
-                passkey: None,
+                ..nothing
             },
             Self::Passkey(new, name) => Prepared {
-                password_hash: None,
                 passkey: Some((new, name)),
+                ..nothing
+            },
+            Self::Account(token) => Prepared {
+                account: Some(token),
+                ..nothing
             },
         })
     }
@@ -133,6 +146,12 @@ pub enum SetUp {
     LinkInvalid,
     UsernameTaken,
     PasskeyTaken,
+    /// They took too long to say that the account is theirs.
+    AccountExpired,
+    /// Someone else here has linked it.
+    AccountTaken,
+    /// No administrator would have a password or passkey any more.
+    LastAdministrator,
 }
 
 pub enum Attempt<T = Token> {
@@ -207,6 +226,11 @@ impl Identity {
 
     /// Returns nothing if the link is wrong, used or expired.
     pub async fn invited(&self, link: &Token) -> sqlx::Result<Option<Invited>> {
+        self.invited_with(link.digest()).await
+    }
+
+    /// The same for a link of which only the hash is known.
+    pub async fn invited_with(&self, link: [u8; 32]) -> sqlx::Result<Option<Invited>> {
         let invited: Option<(Option<String>, bool)> = sqlx::query_as(
             "SELECT username, password_hash IS NOT NULL
                  OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)
@@ -214,7 +238,7 @@ impl Identity {
              FROM setup_links l LEFT JOIN users u ON u.id = l.user_id
              WHERE token_hash = $1 AND expires_at > now()",
         )
-        .bind(link.hash())
+        .bind(&link[..])
         .fetch_optional(&self.pool)
         .await?;
         Ok(invited.map(|(username, starts_over)| match username {
@@ -277,19 +301,22 @@ impl Identity {
     /// because someone else may know or have it, and their earlier sign-ins end.
     pub async fn start_over(
         &self,
-        link: &Token,
+        link: [u8; 32],
         chosen: Chosen,
         user_agent: &str,
     ) -> anyhow::Result<SetUp> {
         let chosen = chosen.prepare().await?;
         let mut change = self.pool.begin().await?;
+        if chosen.account.is_some() {
+            lock_administrators(&mut change).await?;
+        }
         // Every change holds the person's row first, so that none wait for each other.
         let user: Option<(Uuid, String, bool)> = sqlx::query_as(
             "SELECT u.id, username, password_hash IS NOT NULL
              FROM users u JOIN setup_links l ON l.user_id = u.id
              WHERE token_hash = $1 FOR UPDATE OF u",
         )
-        .bind(link.hash())
+        .bind(&link[..])
         .fetch_optional(&mut *change)
         .await?;
         let Some((id, username, had_password)) = user else {
@@ -297,11 +324,17 @@ impl Identity {
         };
         let used =
             sqlx::query("DELETE FROM setup_links WHERE token_hash = $1 AND expires_at > now()")
-                .bind(link.hash())
+                .bind(&link[..])
                 .execute(&mut *change)
                 .await?;
         if used.rows_affected() == 0 {
             return Ok(SetUp::LinkInvalid);
+        }
+        let managed = has_administrator(&mut change).await?;
+        if chosen.account.is_some() {
+            sqlx::query("SELECT 1 FROM sign_in_provider FOR SHARE")
+                .execute(&mut *change)
+                .await?;
         }
         let passkeys = sqlx::query("DELETE FROM passkeys WHERE user_id = $1")
             .bind(id)
@@ -330,10 +363,33 @@ impl Identity {
             (linked.rows_affected() > 0).then_some("linked account"),
         ];
         let ended: Vec<String> = ended.into_iter().flatten().map(str::to_owned).collect();
-        let detail = listed("Ended their earlier", &ended);
-        let action = match chosen.password_hash {
-            Some(_) => Action::PasswordChosen,
-            None => Action::PasskeyAdded,
+        let mut detail = listed("Ended their earlier", &ended);
+        let mut client = Client::Browser(user_agent);
+        let provider;
+        let action = if let Some(token) = &chosen.account {
+            let purpose = accounts::Purpose::SetUp(link);
+            provider = match link_found(&mut change, token, purpose, id).await? {
+                Found::Linked(provider) => provider,
+                Found::Expired => return Ok(SetUp::AccountExpired),
+                Found::Taken => return Ok(SetUp::AccountTaken),
+            };
+            // One who only comes through the provider can't be the last one, because it may break.
+            if managed && !has_administrator(&mut change).await? {
+                return Ok(SetUp::LastAdministrator);
+            }
+            detail = sentences([format!("At {}", provider.name), detail]);
+            client = Client::Through {
+                user_agent,
+                provider: provider.id,
+                name: &provider.name,
+                // The link proves as much as for a new password.
+                proved_at: Some(OffsetDateTime::now_utc()),
+            };
+            Action::AccountLinked
+        } else if chosen.password_hash.is_some() {
+            Action::PasswordChosen
+        } else {
+            Action::PasskeyAdded
         };
         if !self.save_chosen(&mut change, id, &chosen).await? {
             return Ok(SetUp::PasskeyTaken);
@@ -343,7 +399,7 @@ impl Identity {
             .detail(&detail)
             .record(&mut *change)
             .await?;
-        let token = start_sign_in(&mut change, id, &username, Client::Browser(user_agent)).await?;
+        let token = start_sign_in(&mut change, id, &username, client).await?;
         change.commit().await?;
         self.check_sign_ins();
         Ok(SetUp::Done(token))

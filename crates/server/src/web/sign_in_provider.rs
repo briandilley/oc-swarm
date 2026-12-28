@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use axum::{
     Json, Router,
-    extract::{Query, State, rejection::QueryRejection},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     response::Redirect,
     routing::{get, post},
@@ -17,19 +17,20 @@ use uuid::Uuid;
 
 use super::{
     App, Cookies, Problem,
-    account::user_agent,
+    account::{LINK_INVALID, finish_set_up, user_agent},
     passkeys::EXPIRED,
     request::{Administrator, Body, Sent},
 };
 use crate::{
-    identity::SignedIn,
+    identity::{Chosen, Identity, Invited, SignedIn},
     name::Name,
     sign_in_provider::{
         Certificates, Connected, Removed, Settings, SignInProvider,
-        accounts::{Back, Came, Found, Linked, Question, Returned, Trouble},
+        accounts::{Back, Came, FoundAccount, Linked, Page, Question, Returned, Trouble},
         parse_address,
     },
     terminals::Terminals,
+    token::Token,
     vault::Secret,
 };
 
@@ -44,6 +45,8 @@ pub fn router() -> Router<App> {
         )
         .route("/sign-in/provider/start", post(start_signing_in))
         .route("/confirm/provider/start", post(start_confirming))
+        .route("/setup/{link}/provider/start", post(start_setting_up))
+        .route("/setup-account", get(found_with_link).post(set_up))
         .route("/linked-account/start", post(start_linking))
         .route("/linked-account", get(found).post(link).delete(unlink))
 }
@@ -164,6 +167,11 @@ async fn remove(
     }
 }
 
+pub const TAKEN: Problem = Problem::new(
+    StatusCode::CONFLICT,
+    "Someone else here has linked that account. Sign in at the provider with your own, or ask an \
+     administrator.",
+);
 const SILENT: Problem = Problem::new(
     StatusCode::BAD_GATEWAY,
     "The sign-in provider doesn't answer as it should. Try again later, or ask an administrator to \
@@ -188,6 +196,21 @@ async fn start_signing_in(
     State(cookies): State<Cookies>,
 ) -> Result<(CookieJar, Json<SignInAt>), Problem> {
     let asked = provider.start_signing_in().await?;
+    send(cookies, asked.ok_or(Problem::NOT_FOUND)?)
+}
+
+/// Only for people, because no provider is there before the first administrator.
+async fn start_setting_up(
+    State(identity): State<Identity>,
+    State(provider): State<SignInProvider>,
+    State(cookies): State<Cookies>,
+    Path(link): Path<String>,
+) -> Result<(CookieJar, Json<SignInAt>), Problem> {
+    let link = Token::received(&link);
+    let Some(Invited::Person { .. }) = identity.invited(&link).await? else {
+        return Err(LINK_INVALID);
+    };
+    let asked = provider.start_setting_up(&link).await?;
     send(cookies, asked.ok_or(Problem::NOT_FOUND)?)
 }
 
@@ -220,8 +243,9 @@ async fn returned(
     answer: Result<Query<Returned>, QueryRejection>,
 ) -> (CookieJar, Redirect) {
     let by = by.ok();
+    let usual = Page::without_question(by.as_ref());
     let expired = Back {
-        to_sign_in: by.is_none(),
+        page: usual,
         outcome: Err(Trouble::Expired),
     };
     let returned = match (sent, answer) {
@@ -232,11 +256,8 @@ async fn returned(
         }
         _ => Ok(expired),
     };
-    let (to_sign_in, what) = match returned {
-        Ok(Back {
-            to_sign_in,
-            outcome,
-        }) => {
+    let (page, what) = match returned {
+        Ok(Back { page, outcome }) => {
             let what = match outcome {
                 Ok(Came::In(token)) => return (cookies.signed_in(&token), Redirect::to("/")),
                 Ok(Came::Confirmed) => "account=confirmed",
@@ -250,19 +271,19 @@ async fn returned(
                 Err(Trouble::Another) => "problem=another",
                 Err(Trouble::NotAgain) => "problem=not-again",
             };
-            (to_sign_in, what)
+            (page, what)
         }
         Err(error) => {
             let error = format!("{error:#}");
             tracing::error!(error, "can't take someone back from the sign-in provider");
-            (by.is_none(), "problem=unclear")
+            (usual, "problem=unclear")
         }
     };
     // The page explains it.
-    let page = if to_sign_in {
-        "/sign-in"
-    } else {
-        "/ways-to-sign-in"
+    let page = match page {
+        Page::SignIn => "/sign-in",
+        Page::Ways => "/ways-to-sign-in",
+        Page::SetUp => "/setup",
     };
     (CookieJar::new(), Redirect::to(&format!("{page}?{what}")))
 }
@@ -271,7 +292,7 @@ async fn found(
     State(provider): State<SignInProvider>,
     by: SignedIn,
     Sent(token): Sent,
-) -> Result<Json<Found>, Problem> {
+) -> Result<Json<FoundAccount>, Problem> {
     let found = provider.found(&by, &token).await?;
     Ok(Json(found.ok_or(EXPIRED)?))
 }
@@ -284,14 +305,59 @@ async fn link(
     match provider.link(&by, &token).await? {
         Linked::Done => Ok(StatusCode::NO_CONTENT),
         Linked::NotConfirmed | Linked::Expired => Err(EXPIRED),
-        Linked::Taken => Err(Problem::conflict(
-            "Someone else here has linked that account. Sign in at the provider with your own, or \
-             ask an administrator.",
-        )),
+        Linked::Taken => Err(TAKEN),
         Linked::HasOne => Err(Problem::conflict(
             "You have already linked an account. Unlink that one first.",
         )),
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FoundWithLink {
+    /// Who the link is for.
+    username: String,
+    /// Whether everything that they signed in with before ends.
+    starts_over: bool,
+    #[serde(flatten)]
+    account: FoundAccount,
+}
+
+/// The browser doesn't have to know the link any more. The cookie shows that it had one.
+async fn found_with_link(
+    State(identity): State<Identity>,
+    State(provider): State<SignInProvider>,
+    Sent(token): Sent,
+) -> Result<Json<FoundWithLink>, Problem> {
+    let (link, account) = provider.found_with_link(&token).await?.ok_or(EXPIRED)?;
+    let invited = identity.invited_with(link).await?;
+    let Some(Invited::Person {
+        username,
+        starts_over,
+    }) = invited
+    else {
+        return Err(LINK_INVALID);
+    };
+    Ok(Json(FoundWithLink {
+        username,
+        starts_over,
+        account,
+    }))
+}
+
+async fn set_up(
+    State(identity): State<Identity>,
+    State(provider): State<SignInProvider>,
+    State(cookies): State<Cookies>,
+    State(terminals): State<Terminals>,
+    headers: HeaderMap,
+    Sent(token): Sent,
+) -> Result<(CookieJar, StatusCode), Problem> {
+    let (link, _) = provider.found_with_link(&token).await?.ok_or(EXPIRED)?;
+    let chosen = Chosen::Account(token);
+    let user_agent = user_agent(&headers);
+    let done = identity.start_over(link, chosen, &user_agent).await?;
+    finish_set_up(&identity, &terminals, cookies, done).await
 }
 
 async fn unlink(

@@ -19,6 +19,7 @@ use super::{
     Address, App, Cookies, Problem,
     passkeys::{self, EXPIRED, NO_PASSKEYS, asked},
     request::{Administrator, Asked, Body, Ids},
+    sign_in_provider,
 };
 use crate::{
     audit::{self, Event},
@@ -38,7 +39,7 @@ use crate::{
 
 pub const USERNAME_RULES: &str =
     "Start the username with a letter, and use only letters, numbers and hyphens, up to 32.";
-const LINK_INVALID: Problem = Problem::new(
+pub const LINK_INVALID: Problem = Problem::new(
     StatusCode::NOT_FOUND,
     "This link is wrong, already used or too old. If you've used it, sign in. Otherwise, ask an \
      administrator for a new one. If the server isn't set up yet, restart it to print another.",
@@ -184,7 +185,11 @@ async fn set_up(
     let chosen = Chosen::Password(new.password);
     let user_agent = user_agent(&headers);
     let done = match invited {
-        Invited::Person { .. } => identity.start_over(&link, chosen, &user_agent).await?,
+        Invited::Person { .. } => {
+            identity
+                .start_over(link.digest(), chosen, &user_agent)
+                .await?
+        }
         Invited::FirstAdministrator => {
             let username = parse_username(&new.username).ok_or(Problem::mistake(USERNAME_RULES))?;
             identity
@@ -237,7 +242,11 @@ async fn set_up_with_passkey(
     let chosen = Chosen::Passkey(Box::new(passkey), name);
     let user_agent = user_agent(&headers);
     let done = match invited {
-        Invited::Person { .. } => identity.start_over(&link, chosen, &user_agent).await?,
+        Invited::Person { .. } => {
+            identity
+                .start_over(link.digest(), chosen, &user_agent)
+                .await?
+        }
         Invited::FirstAdministrator => {
             identity
                 .set_up(&link, &username, chosen, &user_agent)
@@ -247,7 +256,7 @@ async fn set_up_with_passkey(
     finish_set_up(&identity, &terminals, cookies, done).await
 }
 
-async fn finish_set_up(
+pub async fn finish_set_up(
     identity: &Identity,
     terminals: &Terminals,
     cookies: Cookies,
@@ -258,6 +267,15 @@ async fn finish_set_up(
         SetUp::LinkInvalid => return Err(LINK_INVALID),
         SetUp::UsernameTaken => return Err(Problem::mistake("That username is taken.")),
         SetUp::PasskeyTaken => return Err(passkeys::TAKEN),
+        SetUp::AccountExpired => return Err(EXPIRED),
+        SetUp::AccountTaken => return Err(sign_in_provider::TAKEN),
+        SetUp::LastAdministrator => {
+            return Err(Problem::conflict(
+                "One administrator always has to have a password or passkey, for when the sign-in \
+                 provider doesn't work. Nobody else has one, so choose one of those. You can link \
+                 your account afterward.",
+            ));
+        }
     };
     // Whoever could sign in as them before may have left something running.
     if let Some(person) = identity.signed_in(&token, false).await? {

@@ -327,6 +327,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
         // One that was removed since the backup is back, and could let people in.
         | ["sign-in-provider"]
+        // For whoever uses a new sign-in link.
+        | ["setup-account"]
         | [
             "setup" | "sign-in" | "sign-ins" | "people" | "groups" | "model-servers",
             ..,
@@ -492,6 +494,8 @@ mod tests {
             (Method::PUT, "/password", true),
             (Method::POST, "/sign-in/provider/start", true),
             (Method::POST, "/confirm/provider/start", true),
+            (Method::POST, "/setup/link/provider/start", true),
+            (Method::POST, "/setup-account", true),
             (Method::DELETE, "/people/1", true),
             (Method::PUT, "/groups/1/members/2", true),
             (Method::POST, "/hosts/1/code", true),

@@ -8,7 +8,10 @@ use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
     PATIENCE, Server, TestDatabase,
-    browser::{Browser, PASSWORD, audit, cookie, done, invite, refused, set_up},
+    browser::{
+        Browser, PASSWORD, add, audit, choice, cookie, create_link, done, invite, person, refused,
+        set_up,
+    },
     provider::{Does, Provider, Signs},
 };
 use time::OffsetDateTime;
@@ -19,6 +22,8 @@ use tokio::{
 
 const START: &str = "/sign-in/provider/start";
 const CONFIRM: &str = "/confirm/provider/start";
+const ACCOUNT: &str = "/setup-account";
+const FOUND: &str = "/setup?account=found";
 const UNKNOWN: &str = "/sign-in?problem=unknown";
 const CONFIRMED: &str = "/ways-to-sign-in?account=confirmed";
 const NOT_AGAIN: &str = "/ways-to-sign-in?problem=not-again";
@@ -74,6 +79,13 @@ impl Home {
         assert!(Provider::asks_again(&address));
         let back = self.provider.sign_in(&address, account);
         self.riley.open(&back).await
+    }
+
+    /// Someone uses a sign-in link with this account at the provider. They still have to agree.
+    async fn use_link(&self, by: &Browser, link: &str, account: &str) -> String {
+        let address = leave(by, &format!("{link}/provider/start")).await;
+        assert!(Provider::asks_again(&address));
+        by.open(&self.provider.sign_in(&address, account)).await
     }
 
     async fn last_problem(&self) -> String {
@@ -455,4 +467,169 @@ async fn only_administrators_come_through_it_after_a_restore() {
     let status = phone.json("/status").await;
     assert_eq!(status["closed"], true);
     assert_eq!(status["user"]["username"], "alex");
+    // A new sign-in link works, but lets Riley in only once the server is open, like for a password.
+    let link = create_link(&phone, &home.riley_path).await;
+    let riley = home.stranger();
+    assert_eq!(home.use_link(&riley, &link, "riley-1").await, FOUND);
+    done(riley.post(ACCOUNT, Value::Null).await).await;
+    assert!(!riley.is_signed_in().await);
+    done(phone.post("/open", Value::Null).await).await;
+    assert!(riley.is_signed_in().await);
+}
+
+#[tokio::test]
+async fn riley_starts_with_a_sign_in_link_and_the_provider() {
+    let home = home().await;
+    // Alex invites Riley anew.
+    done(home.alex.delete(&home.riley_path).await).await;
+    let riley = add(&home.alex, "/people", json!({ "username": "riley" })).await;
+    let link = create_link(&home.alex, &riley).await;
+    let phone = home.stranger();
+    home.provider
+        .claims(json!({ "name": "Alex", "preferred_username": "riley.home" }));
+    assert_eq!(home.use_link(&phone, &link, "riley-1").await, FOUND);
+    let found = phone.json(ACCOUNT).await;
+    assert_eq!(
+        found,
+        json!({
+            "username": "riley", "startsOver": false,
+            "provider": "Authentik", "name": "riley.home"
+        })
+    );
+
+    // Not before they agree, and only in this browser.
+    let linked = "linked_accounts WHERE subject = 'riley-1'";
+    assert_eq!(home.database.count(linked).await, "0");
+    assert!(!phone.is_signed_in().await);
+    let other = home.stranger();
+    assert!(!other.get(ACCOUNT).await.status().is_success());
+    assert!(!other.post(ACCOUNT, Value::Null).await.status().is_success());
+    // What came back for a link can't be linked by someone who is signed in.
+    done(phone.sign_in("alex", PASSWORD).await).await;
+    let mine = phone.post("/linked-account", Value::Null).await;
+    refused(mine, StatusCode::CONFLICT).await;
+
+    done(phone.post(ACCOUNT, Value::Null).await).await;
+    let user = &phone.json("/status").await["user"];
+    assert_eq!(user["username"], "riley");
+    assert_eq!(user["administrator"], false);
+    assert_eq!(home.database.count(linked).await, "1");
+    // The link is used up, and proved as much as for a new password.
+    refused(phone.get(&link).await, StatusCode::NOT_FOUND).await;
+    assert!(!phone.post(ACCOUNT, Value::Null).await.status().is_success());
+    assert!(is_confirmed(&phone).await);
+    assert_eq!(home.come(&other, "riley-1").await, "/");
+
+    let events = audit(&home.alex).await;
+    let label = "Linked their account at the sign-in provider";
+    let expected = ["riley", label, "", "At Authentik"];
+    assert!(events.iter().any(|event| event == &expected), "{events:?}");
+    // It came through the provider, so it ends together with the link. The password signs out the
+    // other browser, which has to come back first.
+    done(phone.choose_password(PASSWORD).await).await;
+    assert_eq!(home.come(&other, "riley-1").await, "/");
+    done(other.delete("/linked-account").await).await;
+    assert!(!phone.is_signed_in().await);
+}
+
+#[tokio::test]
+async fn a_sign_in_link_with_the_provider_ends_everything_from_before() {
+    let home = home().await;
+    // The same account as before, and then another.
+    for account in ["riley-1", "riley-2"] {
+        let before = home.stranger();
+        let password = "UPDATE users SET password_hash =
+            (SELECT password_hash FROM users WHERE username = 'alex') WHERE username = 'riley'";
+        home.database.run(password).await;
+        done(before.sign_in("riley", PASSWORD).await).await;
+
+        let link = create_link(&home.alex, &home.riley_path).await;
+        let phone = home.stranger();
+        assert_eq!(home.use_link(&phone, &link, account).await, FOUND);
+        assert_eq!(phone.json(ACCOUNT).await["startsOver"], true);
+        assert!(before.is_signed_in().await);
+        done(phone.post(ACCOUNT, Value::Null).await).await;
+
+        assert!(phone.is_signed_in().await);
+        assert!(!before.is_signed_in().await);
+        let old = home.stranger().sign_in("riley", PASSWORD).await;
+        assert!(!old.status().is_success());
+        let theirs = "SELECT string_agg(subject, ',') FROM linked_accounts
+            JOIN users u ON u.id = user_id WHERE username = 'riley'";
+        assert_eq!(home.database.text(theirs).await, account);
+    }
+    assert_eq!(home.come(&home.stranger(), "riley-1").await, UNKNOWN);
+    let events = audit(&home.alex).await;
+    let ended = events.iter().find(|event| event[3].contains("earlier"));
+    let detail = &ended.expect("nothing about what ended")[3];
+    assert!(detail.starts_with("At Authentik. Ended their earlier: "));
+    assert!(detail.contains("password") && detail.contains("linked account"));
+}
+
+#[tokio::test]
+async fn a_sign_in_link_stays_until_it_worked() {
+    let home = home().await;
+    let Home {
+        provider,
+        alex,
+        riley,
+        riley_path,
+        ..
+    } = &home;
+    let phone = home.stranger();
+    let wrong = phone.post("/setup/wrong/provider/start", Value::Null).await;
+    refused(wrong, StatusCode::NOT_FOUND).await;
+
+    let link = create_link(alex, riley_path).await;
+    let start = format!("{link}/provider/start");
+    let back = provider.sign_in(&leave(&phone, &start).await, "riley-1");
+    let state = back.split_once("&state=").unwrap().1;
+    let canceled = format!("/sign-in/provider?error=access_denied&state={state}");
+    assert_eq!(phone.open(&canceled).await, "/setup?problem=canceled");
+    provider.signs(Signs::WithTheSecret);
+    let forged = home.use_link(&phone, &link, "riley-1").await;
+    assert_eq!(forged, "/setup?problem=wrong");
+    provider.signs(Signs::Well);
+    // An account of someone else here.
+    assert_eq!(home.use_link(&phone, &link, "alex-1").await, FOUND);
+    let taken = phone.post(ACCOUNT, Value::Null).await;
+    let reason = refused(taken, StatusCode::CONFLICT).await;
+    assert!(reason.contains("Someone else here"), "{reason}");
+    // Nothing ended by that.
+    assert!(riley.is_signed_in().await);
+    done(home.stranger().sign_in("riley", PASSWORD).await).await;
+    assert_eq!(home.come(&home.stranger(), "riley-1").await, "/");
+
+    // A new link ends the one before, also for someone who is already back.
+    assert_eq!(home.use_link(&phone, &link, "riley-2").await, FOUND);
+    let new = create_link(alex, riley_path).await;
+    refused(phone.get(ACCOUNT).await, StatusCode::NOT_FOUND).await;
+    let old = phone.post(ACCOUNT, Value::Null).await;
+    refused(old, StatusCode::NOT_FOUND).await;
+    // The same if someone used it for something else meanwhile.
+    assert_eq!(home.use_link(&phone, &new, "riley-2").await, FOUND);
+    done(riley.post(&new, choice("", PASSWORD)).await).await;
+    let used = phone.post(ACCOUNT, Value::Null).await;
+    refused(used, StatusCode::NOT_FOUND).await;
+    assert!(!phone.is_signed_in().await);
+}
+
+#[tokio::test]
+async fn the_last_password_of_an_administrator_stays() {
+    let home = home().await;
+    let me = person(&home.alex, "alex").await;
+    let link = create_link(&home.alex, &me).await;
+    let phone = home.stranger();
+    assert_eq!(home.use_link(&phone, &link, "alex-1").await, FOUND);
+    let only = phone.post(ACCOUNT, Value::Null).await;
+    let reason = refused(only, StatusCode::CONFLICT).await;
+    assert!(reason.contains("password or passkey"), "{reason}");
+    assert!(home.alex.is_signed_in().await);
+    done(home.stranger().sign_in("alex", PASSWORD).await).await;
+
+    // It works as soon as Riley can step in, without going to the provider again.
+    let role = json!({ "administrator": true });
+    done(home.alex.patch(&home.riley_path, role).await).await;
+    done(phone.post(ACCOUNT, Value::Null).await).await;
+    assert!(phone.is_signed_in().await && !home.alex.is_signed_in().await);
 }

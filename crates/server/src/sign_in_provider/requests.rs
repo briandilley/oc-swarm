@@ -93,7 +93,8 @@ type Told<T> = Result<T, String>;
 
 pub struct Requests {
     pool: PgPool,
-    /// Strangers have places of their own, so that people who are signed in never wait for them.
+    /// Strangers have places of their own, so that people who are signed in or have a sign-in link
+    /// never wait for them.
     signed_in: Semaphore,
     strangers: Semaphore,
     /// One stranger asks, and the others wait for the same answer.
@@ -104,6 +105,7 @@ pub struct Requests {
 /// Who causes a request.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Asker {
+    /// Someone who is signed in, or has a sign-in link.
     SignedIn,
     /// Anyone who reaches the server.
     Stranger,
