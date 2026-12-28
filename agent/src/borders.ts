@@ -23,11 +23,30 @@ function pathsOf({ action, resources, metadata }: { action: string; resources: r
   return []
 }
 
+const HOME = /^~(?=\/|$)/
+
+/** The same path without the short name for the home folder. */
+const withHome = async (sandbox: string, path: string) =>
+  HOME.test(path) ? path.replace(HOME, (await foldersOf(sandbox)).home) : path
+
+/**
+ * What a tool gets, with the full names of home folders. OpenCode knows some of these only while
+ * it is connected, so not after a restart, or after another session started in the sandbox.
+ */
+async function withHomes(sandbox: string, input: unknown) {
+  if (typeof input !== "object" || input === null) return input
+  const isShort = ([name, path]: [string, unknown]) =>
+    ["path", "workdir"].includes(name) && typeof path === "string" && HOME.test(path)
+  const short = Object.entries(input).filter(isShort)
+  // OpenCode remembers things about this very object.
+  if (!short.length) return input
+  const full = short.map(async ([name, path]) => [name, await withHome(sandbox, path)] as const)
+  return { ...input, ...Object.fromEntries(await Promise.all(full)) }
+}
+
 /** Which place a path names, and where that really is. */
 async function follow(sandbox: string, directory: string, path: string) {
-  const home = /^~(?=\/|$)/
-  const full = home.test(path) ? path.replace(home, (await foldersOf(sandbox)).home) : path
-  const named = posix.resolve(directory, full)
+  const named = posix.resolve(directory, await withHome(sandbox, path))
   return { named, real: await resolvePath(sandbox, named) }
 }
 
@@ -42,8 +61,12 @@ export const borders: Plugin = {
       const alone = !folderOf(directory)
       /** Calls of commands. Their owner sees and allows each as a whole. */
       const commands = new Set<string>()
-      yield* context.tool.hook("execute.before", ({ tool, messageID, id }) =>
-        Effect.sync(() => void (tool === "shell" && commands.add(`${messageID} ${id}`))),
+      yield* context.tool.hook("execute.before", (event) =>
+        Effect.promise(async () => {
+          if (event.tool === "shell") commands.add(`${event.messageID} ${event.id}`)
+          // Without an answer, the tool fails too, and says why.
+          event.input = await withHomes(sandbox, event.input).catch(() => event.input)
+        }),
       )
       yield* context.tool.hook("execute.after", ({ messageID, id }) =>
         Effect.sync(() => void commands.delete(`${messageID} ${id}`)),

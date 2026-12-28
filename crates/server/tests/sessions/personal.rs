@@ -954,6 +954,21 @@ async fn sessions_from_before_keep_their_own_sandboxes() {
     assert_eq!(place.home.inside(&sandbox, "ls -A /workspace").await, "");
 }
 
+/// OpenCode has to know where that is before anything in the sandbox has told it.
+#[tokio::test]
+async fn an_agent_finds_the_home_folder_right_after_its_daemon_restarted() {
+    let place = Place::new().await;
+    let session = place.start("say: Ready").await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    let sandbox = place.sandbox(&session).await;
+    place.home.inside(&sandbox, "echo at home > ~/note").await;
+    docker(&["kill", &place.daemon().await]).await;
+    place.prompt(&session, "read: ~/note\nsay: Read").await;
+    let entries = turn(&place, &session, after).await;
+    let result = of(&entries, "result")[0]["text"].as_str().unwrap();
+    assert!(result.contains("at home"), "{result}");
+}
+
 #[tokio::test]
 async fn people_work_in_a_terminal_next_to_their_agents() {
     let place = Place::new().await;
