@@ -232,25 +232,26 @@ async fn containers_reach_the_host_but_not_what_only_it_should_reach() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn everyday_tools_need_no_settings_in_containers() {
-    tools::make_image();
+    let image = tools::make_image();
     let docker = TestDocker::new();
     let sandbox = Spec {
         network: NORMAL,
         cpu_millis: 2000,
         memory_mb: 512,
-        ..spec(tools::IMAGE)
+        ..spec(&image)
     };
     docker.backend.create(&sandbox).await.unwrap();
     let format = "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}";
     let name = format!("swarm-{}", sandbox.id);
     let host = self::docker(&["inspect", "-f", format, &name]).await;
-    let _services = tools::Services::start(host.parse().unwrap()).await;
+    let _services = tools::Services::start(&image, host.parse().unwrap()).await;
     let known = format!(
         "printf '2001:db8::1 {0}\\n{host} {0}\\n' >> /etc/hosts",
         tools::NAME
     );
     self::docker(&["exec", "-u", "0", &name, "sh", "-c", &known]).await;
-    tools::work(&Helper::connect(&docker.backend, &sandbox.id).await).await;
+    let helper = Helper::connect(&docker.backend, &sandbox.id).await;
+    tools::work(&helper, Duration::from_secs(2)).await;
 }
 
 #[tokio::test]

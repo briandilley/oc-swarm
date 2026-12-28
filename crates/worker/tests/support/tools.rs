@@ -1,18 +1,20 @@
 //! Everyday tools that need a network, and a container with what they connect to.
 
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Write,
     net::Ipv4Addr,
     process::{Command, Stdio},
 };
 
 use tokio::{
     net::TcpStream,
-    time::{Duration, sleep},
+    time::{Duration, Instant, sleep},
 };
 
 use super::Helper;
 
-pub const IMAGE: &str = "swarm-test-tools";
+const DOCKERFILE: &str = include_str!("tools.Dockerfile");
 /// Has two addresses, but only the one for IPv4 leads somewhere.
 pub const NAME: &str = "both.test";
 const SSH: u16 = 17022;
@@ -24,7 +26,7 @@ pub struct Services(String);
 
 impl Services {
     /// Listens on one of this computer's addresses.
-    pub async fn start(address: Ipv4Addr) -> Self {
+    pub async fn start(image: &str, address: Ipv4Addr) -> Self {
         let services = Self(format!("swarm-test-tools-{}", uuid::Uuid::new_v4()));
         let script = format!(
             "/usr/sbin/sshd -p {SSH} -o ListenAddress={address}
@@ -40,7 +42,7 @@ impl Services {
             "--name",
             &services.0,
         ];
-        docker(&[&run[..], &[IMAGE, "sh", "-c", &script]].concat());
+        docker(&[&run[..], &[image, "sh", "-c", &script]].concat());
         for port in [SSH, DATABASE, WEB] {
             let mut tries = 0;
             while TcpStream::connect((address, port)).await.is_err() {
@@ -60,17 +62,23 @@ impl Drop for Services {
     }
 }
 
-pub fn make_image() {
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/tools.Dockerfile"
-    );
+/// Returns its name. That says what it was made from, because another version of this project
+/// may make its own at the same time.
+pub fn make_image() -> String {
+    let mut version = DefaultHasher::new();
+    DOCKERFILE.hash(&mut version);
+    let name = format!("swarm-test-tools:{:016x}", version.finish());
     let build = Command::new("docker")
-        .args(["build", "-q", "-t", IMAGE, "-"])
-        .stdin(std::fs::File::open(file).unwrap())
+        .args(["build", "-q", "-t", &name, "-"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .status();
-    assert!(build.unwrap().success());
+        .spawn();
+    let mut build = build.unwrap();
+    let mut file = build.stdin.take().unwrap();
+    file.write_all(DOCKERFILE.as_bytes()).unwrap();
+    drop(file);
+    assert!(build.wait().unwrap().success());
+    name
 }
 
 fn docker(arguments: &[&str]) {
@@ -78,24 +86,25 @@ fn docker(arguments: &[&str]) {
     assert!(done.status.success(), "{done:?}");
 }
 
-/// None of them is told anything about the network.
-pub async fn work(helper: &Helper) {
+/// None of them is told anything about the network. Each has to be done before `limit`.
+pub async fn work(helper: &Helper, limit: Duration) {
     let database = format!("psql -At -h {NAME} -p {DATABASE} -U postgres -c 'select 40 + 2'");
     let clone = format!("git clone -q ssh://git@{NAME}:{SSH}/home/git/shop; cat shop/page.txt");
+    // Node only gives each address of a name 250 ms, which can be too short on a busy computer.
+    // With more, it also has to notice at once that the other one leads nowhere.
     let fetch = format!(
-        "node -e \"fetch('http://{NAME}:{WEB}').then((answer) => answer.text()).then(console.log)\""
+        "node --network-family-autoselection-attempt-timeout=5000 -e \"fetch('http://{NAME}:{WEB}').then((answer) => answer.text()).then(console.log)\""
     );
     for (script, expected) in [
         (database, "42\n"),
         (clone, "cloned\n"),
         (fetch, "fetched\n"),
     ] {
-        let timed =
-            format!("cd /workspace; start=$(date +%s); {script}; echo $(($(date +%s) - start))");
-        let (said, errors, _) = helper.shell(&timed).await;
-        let (said, seconds) = said.trim_end().rsplit_once('\n').unwrap_or_default();
-        assert_eq!(format!("{said}\n"), expected, "{script}: {errors}");
+        let start = Instant::now();
+        let (said, errors, _) = helper.shell(&format!("cd /workspace; {script}")).await;
+        let took = start.elapsed();
+        assert_eq!(said, expected, "{script}: {errors}");
         // Programs don't wait for an address that leads nowhere.
-        assert!(seconds.parse::<u32>().unwrap() < 3, "{script}: {seconds} s");
+        assert!(took < limit, "{script}: {took:?}, not {limit:?}");
     }
 }

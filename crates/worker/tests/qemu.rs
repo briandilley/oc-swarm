@@ -471,6 +471,7 @@ async fn prepare_slowly(speed: u64) -> std::process::Output {
     prepare
         .args(["prepare-image", "--name", "large", "--files"])
         .arg(&archive);
+    prepare.env("SWARM_TEST_DOWNLOADS", support::downloads());
     prepare.env("SWARM_TEST_DISK_SPEED", speed.to_string());
     prepare.env("SWARM_TEST_START_SECONDS", "6");
     prepare.output().await.unwrap()

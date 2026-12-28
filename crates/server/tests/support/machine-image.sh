@@ -8,14 +8,14 @@ target=$top/target
 state=$target/qemu-sessions
 made=$(cat "$top/crates/worker/src/qemu/image.rs" "$top/crates/helper/src/boot.rs" | cksum | cut -d " " -f 1)
 name=test-$(docker image inspect -f '{{.Id}}' "$1" | cut -d : -f 2 | cut -c 1-12)-$made
-mkdir -p "$state"
+mkdir -p "$state" "$target/downloads"
 exec 9>"$state/lock"
 flock 9
 if ! [ -d "$state/qemu/images/$name" ]; then
   container=$(docker create "$1" true)
   docker export "$container" | gzip -1 >"$state/files.tar.gz"
   docker rm "$container" >/dev/null
-  "$target/debug/swarm-worker" --state-dir "$state" prepare-image \
+  SWARM_TEST_DOWNLOADS=$target/downloads "$target/debug/swarm-worker" --state-dir "$state" prepare-image \
     --name "$name" --files "$state/files.tar.gz" --disk-gb 2 >&2
   rm "$state/files.tar.gz"
 fi

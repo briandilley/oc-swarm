@@ -64,6 +64,9 @@ async fn riley_uses_a_virtual_machine() {
     let reason = refused(response, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert_eq!(reason, problem);
     let mut prepare = home.worker_files.command();
+    let downloads = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/downloads");
+    fs::create_dir_all(downloads).unwrap();
+    prepare.env("SWARM_TEST_DOWNLOADS", downloads);
     let prepared = prepare.arg("prepare-image").output().await.unwrap();
     assert!(prepared.status.success(), "{prepared:?}");
     let ready = |host: &Value| {

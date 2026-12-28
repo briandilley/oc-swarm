@@ -309,12 +309,20 @@ impl TestSandboxes {
     }
 }
 
+/// Where tests keep what `prepare-image` downloads. It still checks each file.
+pub fn downloads() -> PathBuf {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/downloads");
+    fs::create_dir_all(folder).unwrap();
+    folder.into()
+}
+
 /// Makes an image the way an administrator does.
 pub fn prepare(more: &[&str]) {
     let made = std::process::Command::new(env!("CARGO_BIN_EXE_swarm-worker"))
         .args(&more[..2])
         .arg("prepare-image")
         .args(&more[2..])
+        .env("SWARM_TEST_DOWNLOADS", downloads())
         .output()
         .unwrap();
     assert!(made.status.success(), "{made:?}");

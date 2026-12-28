@@ -8,6 +8,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::Path,
     process::Command,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -28,6 +29,8 @@ use tokio::{
 const NORMAL: NetworkKind = NetworkKind::Normal;
 /// Only for documentation, so no real network has it.
 const HERE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+/// Taken by whoever uses an address.
+const TAKEN: u16 = 7000;
 const SENDS: u16 = 7001;
 const COUNTS: u16 = 7002;
 const ECHOES: u16 = 7003;
@@ -41,6 +44,9 @@ const NOBODY: u16 = 7999;
 const CLIENT: &str = r#"
 const net = require('net'), dgram = require('dgram'), dns = require('dns'), crypto = require('crypto')
 const HERE = '198.51.100.1'
+// Its usual 250 ms for each address of a name can be too short on a busy computer. With more, it also
+// has to notice at once that the other one leads nowhere.
+net.setDefaultAutoSelectFamilyAttemptTimeout(5000)
 const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const open = (port, host = HERE) => new Promise((done, fail) => {
   const socket = net.connect({ port, host, allowHalfOpen: true }, () => done(socket))
@@ -57,9 +63,10 @@ const todo = {
     socket.end()
     return String(await rest(socket))
   },
-  // Each side ends on its own, and what comes back has to be the same.
+  // Each side ends on its own, and what comes back has to be the same. Says when each is done, so
+  // that only waiting too long for the next one counts as stuck.
   async echo(count, bytes) {
-    const one = async () => { const socket = await open(7003), sent = crypto.randomBytes(bytes); socket.end(sent); return sum(await rest(socket)) === sum(sent) }
+    const one = async () => { const socket = await open(7003), sent = crypto.randomBytes(bytes); socket.end(sent); const same = sum(await rest(socket)) === sum(sent); console.log(); return same }
     const all = await Promise.allSettled(Array.from({ length: count }, one))
     return all.filter(({ value }) => value).length
   },
@@ -165,29 +172,41 @@ async fn run(helper: &Helper, what: &str) -> String {
 
 /// The time in milliseconds that comes last.
 fn split_time(answer: &str) -> (&str, u64) {
-    let (answer, time) = answer.rsplit_once(' ').unwrap();
-    (answer, time.parse().unwrap())
+    let split = answer.rsplit_once(' ');
+    let split = split.and_then(|(answer, time)| Some((answer, time.parse().ok()?)));
+    split.unwrap_or_else(|| panic!("{answer}"))
 }
+
+/// One of this computer's many own addresses, which no other run of these tests has. So all can
+/// use the same ports, which programs in the sandbox know.
+static OWN: LazyLock<(Ipv4Addr, std::net::TcpListener)> = LazyLock::new(|| {
+    loop {
+        let [a, b, c, ..] = uuid::Uuid::new_v4().into_bytes();
+        let address = Ipv4Addr::new(127, a.max(1), b, c.clamp(1, 254));
+        match std::net::TcpListener::bind((address, TAKEN)) {
+            Ok(taken) => return (address, taken),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse),
+        }
+    }
+});
 
 /// Leads to this computer, but only from the one address.
 fn outside() -> Outside {
-    let leads_to = |address| (address == HERE).then_some(Ipv4Addr::LOCALHOST);
+    let leads_to = |address| (address == HERE).then(|| OWN.0);
     Outside::with_rules(4096, leads_to, || {
         // The first never answers.
         [NOBODY, NAMES]
-            .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .map(|port| SocketAddr::from((OWN.0, port)))
             .into()
     })
 }
 
-/// Every other side that these tests need. They run one after the other, because the ports are
-/// always the same.
+/// Every other side that these tests need. Those of one run go one after the other, because they
+/// share an address.
 async fn serve() -> JoinSet<()> {
     let mut all = JoinSet::new();
     let mut each = async |port, run: fn(TcpStream) -> _| {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap();
+        let listener = TcpListener::bind((OWN.0, port)).await.unwrap();
         all.spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -244,7 +263,7 @@ async fn serve() -> JoinSet<()> {
     each(ECHOES, echoes).await;
     each(READS_LATE, reads_late).await;
     each(CUTS_OFF, cuts_off).await;
-    let bind = async |port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let bind = async |port| UdpSocket::bind((OWN.0, port)).await.unwrap();
     let (datagrams, names) = (bind(DATAGRAMS).await, bind(NAMES).await);
     let silent = bind(NOBODY).await;
     all.spawn(async move {
@@ -314,8 +333,10 @@ async fn virtual_machines_can_have_the_normal_network() {
     assert_eq!(run(&helper, "receive 50000000").await, "50000000");
     assert_eq!(run(&helper, "send 50000000").await, "50000000");
     assert_eq!(run(&helper, "echo 100 200000").await, "100");
-    // More than fit wait for their turn.
-    assert_eq!(run(&helper, "echo 600 1000").await, "600");
+    // More than fit wait for their turn. Linux asks again after 1, 3, 7 and then 15 seconds.
+    let more = VM_NETWORK_CONNECTIONS + 100;
+    let all = run(&helper, &format!("echo {more} 1000")).await;
+    assert_eq!(all, more.to_string());
     assert_eq!(run(&helper, "cut").await, "ECONNRESET");
     let refused = run(&helper, "refused").await;
     let (refused, time) = split_time(&refused);
@@ -366,12 +387,17 @@ async fn virtual_machines_can_have_the_normal_network() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs QEMU and KVM. ./check runs it where it can"]
 async fn everyday_tools_need_no_settings_in_virtual_machines() {
-    tools::make_image();
-    let place = Place::with(tools::IMAGE, outside());
+    let image = tools::make_image();
+    let place = Place::with(&image, outside());
     let _names = serve().await;
-    let _services = tools::Services::start(Ipv4Addr::LOCALHOST).await;
+    let _services = tools::Services::start(&image, OWN.0).await;
     let (_, helper) = place.sandbox().await;
-    tools::work(&helper).await;
+    // Only the first question waits for the silent name server. So each tool has to be faster
+    // than that, or it waits for something too.
+    let first = run(&helper, "name").await;
+    let (_, waited) = split_time(&first);
+    assert!(waited >= 2000, "{waited} ms");
+    tools::work(&helper, Duration::from_secs(2)).await;
 }
 
 /// A container with the normal network can't reach them either.
@@ -494,7 +520,7 @@ async fn a_busy_network_holds_up_nothing_else() {
     // though the other side never says that it is done.
     let ended = Instant::now();
     let all = "timeout 10 node /tmp/client.js echo 200 1000";
-    while helper.shell(all).await.0 != "200\n" {
+    while helper.shell(all).await.0.trim() != "200" {
         assert!(ended.elapsed() < Duration::from_secs(180), "still taken");
         sleep(Duration::from_secs(5)).await;
     }

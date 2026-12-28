@@ -206,6 +206,14 @@ pub async fn prepare(
 }
 
 async fn download(path: &str, sum: &str, to: &Path) -> anyhow::Result<()> {
+    // Tests keep them in a folder, because each makes images of its own.
+    let kept = std::env::var_os("SWARM_TEST_DOWNLOADS").filter(|_| cfg!(debug_assertions));
+    let kept = kept.map(|folder| Path::new(&folder).join(sum));
+    if let Some(contents) = kept.as_ref().and_then(|kept| fs::read(kept).ok())
+        && check(&contents, sum).is_ok()
+    {
+        return Ok(fs::write(to, contents)?);
+    }
     println!("Downloading {path}");
     let address = format!("{SOURCE}/{path}");
     let client = reqwest::Client::builder()
@@ -218,7 +226,14 @@ async fn download(path: &str, sum: &str, to: &Path) -> anyhow::Result<()> {
     };
     fetch
         .await
-        .with_context(|| format!("can't download {address}"))
+        .with_context(|| format!("can't download {address}"))?;
+    if let Some(kept) = kept {
+        // Others may read it meanwhile, so it gets its name once it's whole.
+        let new = kept.with_extension(std::process::id().to_string());
+        fs::copy(to, &new)?;
+        fs::rename(new, kept)?;
+    }
+    Ok(())
 }
 
 /// Saves a file, unless it isn't exactly the one that was expected.
@@ -230,12 +245,17 @@ pub async fn save(mut answer: reqwest::Response, sum: &str, to: &Path) -> anyhow
         }
         contents.extend(part);
     }
-    let found = Sha256::digest(&contents);
+    check(&contents, sum)?;
+    Ok(fs::write(to, contents)?)
+}
+
+fn check(contents: &[u8], sum: &str) -> anyhow::Result<()> {
+    let found = Sha256::digest(contents);
     let found: String = found.iter().map(|byte| format!("{byte:02x}")).collect();
     if found != sum {
         bail!("it isn't the expected file. Its SHA-256 is {found} instead of {sum}");
     }
-    Ok(fs::write(to, contents)?)
+    Ok(())
 }
 
 /// Some versions of Linux come in a program that unpacks them, which older versions of
