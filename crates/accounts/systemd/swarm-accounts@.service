@@ -1,0 +1,13 @@
+# Runs once for each connection. Goes to /etc/systemd/system.
+
+[Unit]
+Description=Accounts for sandboxes, request %i
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/libexec/swarm-accounts
+# The connection. What it says about problems goes to the computer's logs.
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes

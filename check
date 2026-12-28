@@ -63,6 +63,8 @@ elif ! command -v mkfs.ext4 >/dev/null && ! [ -x /usr/sbin/mkfs.ext4 ]; then
 elif ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
   no_machines="/dev/kvm is missing or not allowed"
 else
+  # Sandboxes directly on a host, with a systemd of their own.
+  cargo test -p swarm-accounts --test machine --locked -- --ignored --nocapture
   cargo test -p swarm-worker --test backends --test browse --test qemu --test terminals --locked -- --ignored
   # One after the other, because their services always have the same ports.
   cargo test -p swarm-worker --test virtual_network --test programs --locked -- --ignored --test-threads=1

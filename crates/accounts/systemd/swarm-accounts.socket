@@ -1,0 +1,19 @@
+# Where the worker asks for accounts. Goes to /etc/systemd/system.
+
+[Unit]
+Description=Accounts for sandboxes directly on this host
+
+[Socket]
+ListenStream=/run/swarm-accounts.sock
+# Only the user that runs the worker, as in /etc/swarm-accounts.conf.
+SocketUser=1000
+SocketMode=0600
+Accept=yes
+# Each running sandbox keeps one. At least 10 more than `most-accounts`, so that there is always room
+# to stop one.
+MaxConnections=40
+# Otherwise many requests in a short time would turn it off for good.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

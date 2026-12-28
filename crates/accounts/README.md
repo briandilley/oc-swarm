@@ -85,6 +85,17 @@ all-processes = 4000
 all-processors = 200
 ```
 
+## Installing
+
+1. Put the program at `/usr/local/libexec/swarm-accounts`, owned by root, with the rights 755.
+2. Write the settings above.
+3. Copy the three files in [`systemd`](systemd) to `/etc/systemd/system`. In `swarm-accounts.socket`,
+   `SocketUser` is the user that runs the worker, and `MaxConnections` is at least 10 more than
+   `most-accounts`.
+4. Run `systemctl daemon-reload` and `systemctl enable --now swarm-accounts.socket`.
+
+It needs systemd and the second version of cgroups, as current systems have.
+
 ## Limits for all sandboxes together
 
 systemd limits them, with [`swarm-sandboxes.slice`](systemd/swarm-sandboxes.slice). It belongs into
