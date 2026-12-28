@@ -2172,7 +2172,7 @@ const sumOf = (contents: Buffer) => createHash("sha256").update(contents).digest
 async function allow(session: ReturnType<typeof native>) {
   const form = await until("the question", async () => {
     const found = (await api("GET", `${session.at}/form`)).body.data[0]
-    return found?.title === "The remote agent asks" && found
+    return found?.title.startsWith("The remote agent asks") && found
   })
   await api("POST", `${session.at}/form/${form.id}/reply`, { answer: { answer: "once" } })
 }
@@ -2387,6 +2387,27 @@ test("OpenCode's list of models has a new one as soon as Alex opens it", async (
   } finally {
     await alex("DELETE", shed)
   }
+})
+
+test("esc refuses what a remote agent asks, and the question says so", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await session.send("$ echo ran\nAfter")
+  await session.form()
+  const remote = await session.remote()
+  await terminal.shows(/esc refuses.* echo ran .*Allow once/)
+  await terminal.capture("native-esc-refuses")
+  // A key doesn't count before anyone can have read the question.
+  await sleep(1_500)
+  await terminal.escape()
+  await until("the refusal", async () =>
+    swarm.database(
+      `SELECT entry->>'answer' FROM session_entries WHERE session_id = '${remote}' AND entry->>'type' = 'settled'`,
+    ) === "refuse",
+  )
+  await becomes(remote, "idle")
+  assert.doesNotMatch((await session.story()).join("\n"), /\[shell ran/)
+  await terminal.close()
 })
 
 test("an answer that got lost on its way is asked for again, and one that arrived counts once", async () => {
