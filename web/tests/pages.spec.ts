@@ -1280,7 +1280,8 @@ test("Riley works with an agent", async () => {
     await riley.unroute("**/api/sessions/*")
     await riley.route("**/api/sessions/*", async (route) => {
       const session = await (await route.fetch()).json()
-      await route.fulfill({ json: { ...session, state, background } })
+      // Riley stopped it above, which ends all commands.
+      await route.fulfill({ json: { ...session, state, background, stoppedNote: null } })
     })
     await expect(talk.getByText(background, { exact: true })).toBeVisible({ timeout: 10_000 })
     await expect(stop).toBeVisible()
@@ -1302,7 +1303,7 @@ test("Riley works with an agent", async () => {
   await stop.click()
   expect((await (await asksToStop).response())?.ok()).toBe(true)
   await riley.unroute("**/api/sessions/*")
-  await expect(talk.getByRole("note")).toHaveCount(0, { timeout: 10_000 })
+  await expect(talk.getByText(long)).toHaveCount(0, { timeout: 10_000 })
   await expect(stop).toBeHidden()
 
   await press(riley, "Show changes")
