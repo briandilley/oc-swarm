@@ -182,6 +182,19 @@ pub async fn stop_those_in(change: &mut PgConnection, place: Uuid) -> sqlx::Resu
     .fetch_all(&mut *change)
     .await?;
     let ids: Vec<Uuid> = stopped.iter().map(|(id, _)| *id).collect();
+    // At once, also those that wait, which change below. Nobody can start one meanwhile.
+    sqlx::query(
+        "SELECT 1 FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
+             JOIN machines m ON m.id = b.machine_id
+         WHERE $1 IN (host_id, m.id) AND b.backend = $2
+             AND (b.id = ANY($3) OR waits_since IS NOT NULL)
+         ORDER BY s.id FOR UPDATE OF s",
+    )
+    .bind(place)
+    .bind(ACCOUNTS)
+    .bind(&ids)
+    .execute(&mut *change)
+    .await?;
     stop_in_sandboxes(change, &ids, Because::Direct).await?;
     // Nothing may start by itself once they are on again.
     sqlx::query(
@@ -190,8 +203,7 @@ pub async fn stop_those_in(change: &mut PgConnection, place: Uuid) -> sqlx::Resu
          WHERE id IN (
              SELECT s.id FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
                  JOIN machines m ON m.id = b.machine_id
-             WHERE $1 IN (host_id, m.id) AND b.backend = $2 AND waits_since IS NOT NULL
-             ORDER BY s.id FOR UPDATE OF s)",
+             WHERE $1 IN (host_id, m.id) AND b.backend = $2 AND waits_since IS NOT NULL)",
     )
     .bind(place)
     .bind(ACCOUNTS)

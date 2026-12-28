@@ -20,11 +20,11 @@ use support::{
 use swarm_protocol::{
     ACCOUNTS, OLDEST_WORKER, PROTOCOL_VERSION, boot_id,
     v1::{
-        Backend, Backends, Limits, NetworkKind, sandbox::Wanted, sandbox_report::Status,
-        worker_message,
+        Backend, Backends, Limits, NetworkKind, SandboxReport, SandboxReports, sandbox::Wanted,
+        sandbox_report::Status, worker_message,
     },
 };
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 /// What an honest worker says about them.
 fn accounts(problem: &str) -> Backend {
@@ -581,4 +581,125 @@ async fn older_workers_go_on_without_them() {
         worker.follow(&sandbox, wanted, status).await;
         tower.state(&sandbox, "running").await;
     }
+}
+
+/// Riley's agent daemon ends, and the server notes that in all of its sessions. At the same moment, a
+/// change stops some of them, and then has something to do with the first one. Nobody may lose what they
+/// may no longer have only until PostgreSQL ends that change, because it found it waiting for the other.
+/// `first` is what the first session has.
+async fn goes_through(first: &str, change: impl AsyncFnOnce(&Tower) -> Response) -> Tower {
+    let tower = Tower::new().await;
+    let mut worker = tower
+        .connect(1, "another", vec![docker(), accounts("")])
+        .await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    let sandbox = tower.create("Direct").await;
+    let follow = worker.follow_with(&sandbox, Wanted::Running, Status::Running, NORMAL);
+    follow.await;
+    tower.state(&sandbox, "running").await;
+    let [agent, one, two, three] =
+        [9, 1, 2, 3].map(|n| format!("{n}0000000-0000-4000-8000-000000000000"));
+    // Nothing gets a place on a host that drains, so the first one goes on waiting.
+    let database = &tower.database;
+    let work = format!(
+        "UPDATE hosts SET draining = true;
+         INSERT INTO agents (id, host_id, owner_id, backend, reported)
+             SELECT '{agent}', host_id, owner_id, 'docker', 'preparing'
+             FROM sandboxes s JOIN machines m ON m.id = machine_id;
+         INSERT INTO sessions (id, owner_id, agent_id, machine_id, machine_name, sandbox_id, model, working)
+             SELECT new.id::uuid, owner_id, '{agent}', machine_id, 'Linux', s.id, 'small', new.id <> '{one}'
+             FROM sandboxes s, (VALUES ('{one}'), ('{two}'), ('{three}')) AS new (id);
+         UPDATE sessions SET {first} WHERE id = '{one}'"
+    );
+    database.run(&work).await;
+    let hold = async |session: &str| {
+        let hold = format!("SELECT 1 FROM sessions WHERE id = '{session}' FOR UPDATE");
+        database.hold(&hold).await
+    };
+    let waits = async |what: &str, query: &str| {
+        let waiting = format!(
+            "SELECT count(*)::text FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock' AND {query}"
+        );
+        let waits = async {
+            while database.text(&waiting).await == "0" {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let waited = timeout(Duration::from_secs(20), waits).await;
+        waited.unwrap_or_else(|_| panic!("{what} never waited"));
+    };
+
+    // The server comes to the first one, and the change to the last.
+    let held = (hold(&one).await, hold(&three).await);
+    let report = SandboxReport {
+        id: agent,
+        status: Status::Stopped.into(),
+        ..Default::default()
+    };
+    let reports = SandboxReports {
+        reports: vec![report],
+        ..Default::default()
+    };
+    worker
+        .send(worker_message::Body::SandboxReports(reports))
+        .await;
+    let all = "LIKE '%FROM sessions WHERE agent_id = $1 ORDER BY id FOR UPDATE%'";
+    waits("the server", &format!("query {all}")).await;
+    let both = async {
+        // Not by how it ends, because PostgreSQL only shows how a long one begins.
+        let other = format!("query LIKE '%sessions%' AND query NOT {all}");
+        waits("the change", &other).await;
+        let (first, last) = held;
+        drop(first);
+        // PostgreSQL looks once whether someone who waits holds up others, after a second. After that, it
+        // would be the change that finds out, and ends.
+        sleep(Duration::from_secs(2)).await;
+        drop(last);
+    };
+    let (answer, ()) = tokio::join!(change(&tower), both);
+    done(answer).await;
+    let stopping =
+        "SELECT string_agg(left(id::text, 1), '' ORDER BY id) FROM sessions WHERE stopping";
+    assert_eq!(database.text(stopping).await, "23");
+    tower
+}
+
+const WAITS: &str = "waits_since = now(), waits_for = 'draining'";
+const WAITING: &str = "SELECT count(*)::text FROM sessions WHERE waits_since IS NOT NULL";
+
+#[tokio::test]
+async fn they_can_be_turned_off_while_an_agent_daemon_ends() {
+    let tower = goes_through(WAITS, async |tower| {
+        tower.alex.delete(&format!("{}/direct", tower.host)).await
+    })
+    .await;
+    assert_eq!(tower.is_on().await, false);
+    assert_eq!(tower.database.text(WAITING).await, "0");
+}
+
+#[tokio::test]
+async fn access_can_be_taken_away_while_an_agent_daemon_ends() {
+    let tower = goes_through(WAITS, async |tower| {
+        let riley = person(&tower.alex, "riley").await;
+        let riley = riley.replace("/people/", "person-");
+        let path = format!("{}/access/{riley}", tower.settings);
+        tower.alex.delete(&path).await
+    })
+    .await;
+    assert_eq!(tower.database.text(WAITING).await, "0");
+    let status = tower.riley.get(&tower.machine).await.status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_host_can_be_disconnected_while_an_agent_daemon_ends() {
+    let tower = goes_through("lost = true", async |tower| {
+        let path = format!("{}/revoke", tower.host);
+        tower.alex.post(&path, json!({})).await
+    })
+    .await;
+    assert_eq!(tower.alex.json(&tower.host).await["revoked"], true);
 }

@@ -104,16 +104,11 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
     .bind(Because::Access)
     .fetch_all(&mut *change)
     .await?;
-    let ended = note_commands("$2");
-    let stop = format!(
-        "UPDATE sessions s SET working = false, helping = false, stopping = true,
-             stopped_because = CASE WHEN unfinished THEN coalesce(stopped_because, $2)
-                 ELSE stopped_because END,
-             {ended}
-         FROM (
-             SELECT id, id IN (SELECT id FROM unfinished_sessions) AS unfinished
-             FROM sessions one
-             WHERE NOT stopping AND NOT lost AND agent_id IS NOT NULL
+    // All that this changes, at once and in this order. With some of them later, this and someone
+    // else could wait for each other.
+    let sessions: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM sessions one
+         WHERE NOT stopping AND NOT lost AND agent_id IS NOT NULL
                  AND (sandbox_id = ANY($1) AND id IN (SELECT id FROM open_sessions)
                      OR id IN (SELECT id FROM working_sessions)
                          AND (NOT EXISTS (
@@ -122,23 +117,42 @@ pub async fn stop_without_access(change: &mut PgConnection) -> sqlx::Result<()> 
                              OR NOT EXISTS (
                                  SELECT 1 FROM sandboxes b
                                  WHERE b.id = one.sandbox_id AND wanted <> 'deleted')))
-             ORDER BY id FOR UPDATE
+             OR waits_since IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM runners r
+                 WHERE r.machine_id = one.machine_id AND r.user_id = one.owner_id)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(&stopped)
+    .fetch_all(&mut *change)
+    .await?;
+    let ended = note_commands("$2");
+    let stop = format!(
+        "UPDATE sessions s SET working = false, helping = false, stopping = true,
+             stopped_because = CASE WHEN unfinished THEN coalesce(stopped_because, $2)
+                 ELSE stopped_because END,
+             {ended}
+         FROM (
+             SELECT id, id IN (SELECT id FROM unfinished_sessions) AS unfinished FROM sessions
+             WHERE id = ANY($3) AND NOT stopping AND NOT lost AND agent_id IS NOT NULL
+                 AND (id IN (SELECT id FROM working_sessions)
+                     OR sandbox_id = ANY($1) AND id IN (SELECT id FROM open_sessions))
          ) found
          WHERE found.id = s.id",
     );
     sqlx::query(sqlx::AssertSqlSafe(stop))
-        .bind(stopped)
+        .bind(&stopped)
         .bind(Because::Access)
+        .bind(&sessions)
         .execute(&mut *change)
         .await?;
     // Nothing may start by itself once they have access again.
     sqlx::query(
-        "UPDATE sessions SET waits_since = NULL, waits_for = NULL WHERE id IN (
-             SELECT id FROM sessions s WHERE waits_since IS NOT NULL AND NOT EXISTS (
-                 SELECT 1 FROM runners r
-                 WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)
-             ORDER BY id FOR UPDATE)",
+        "UPDATE sessions s SET waits_since = NULL, waits_for = NULL
+         WHERE id = ANY($1) AND waits_since IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM runners r
+             WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id)",
     )
+    .bind(&sessions)
     .execute(&mut *change)
     .await?;
     fail_without_access(change).await?;
@@ -167,6 +181,14 @@ pub async fn stop_all_on(
     .bind(because)
     .execute(&mut *change)
     .await?;
+    // At once, also the lost ones, whose commands go below.
+    sqlx::query(
+        "SELECT 1 FROM sessions WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(host)
+    .execute(&mut *change)
+    .await?;
     // Their agents wait for another prompt too, instead of starting again. Those that were
     // working have to hear that, and still have to say what they did in the meantime. Nobody can
     // know which commands still ran when a backup was made.
@@ -187,7 +209,6 @@ pub async fn stop_all_on(
                  id IN (SELECT id FROM unfinished_sessions) AS unfinished
              FROM sessions
              WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1) AND NOT lost
-             ORDER BY id FOR UPDATE
          ) found
          WHERE found.id = s.id"
     );
@@ -200,8 +221,7 @@ pub async fn stop_all_on(
     sqlx::query(
         "DELETE FROM session_commands WHERE session_id IN (
              SELECT id FROM sessions
-             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1)
-             ORDER BY id FOR UPDATE)",
+             WHERE agent_id IN (SELECT id FROM agents WHERE host_id = $1))",
     )
     .bind(host)
     .execute(change)
