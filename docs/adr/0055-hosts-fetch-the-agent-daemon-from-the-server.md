@@ -54,6 +54,27 @@ The daemon now can be newer or older than its worker, so one number for both isn
 - A host whose worker came with the same daemon has nothing to fetch. Two builds of the same source
   can differ by some bytes, so this compares what they were built from (`source`), and not the file.
 
+## Trying it on a copy first
+
+Each host tries a program once in an empty container. That doesn't show whether it can go on with
+sessions that another version of OpenCode wrote. A daemon that starts and then fails with the next
+prompt would be worse than an old one. So before a daemon changes, the worker stops it and lets the
+new program answer a prompt in a copy of its sessions. The daemon's own files change only after that.
+
+- **The copy stays in the daemon's container,** so nobody else can read it. It has no logins and no
+  long outputs of commands. It is removed whatever comes out, and once more at each start of a
+  daemon, in case the worker was ended in the middle.
+- **Copying and checking take 2.5 minutes at most,** because prompts wait meanwhile. After that, it
+  counts as failed. With one CPU and 1 GB of memory, a database of 3.3 GB took 19 seconds to copy and
+  12 to check.
+- **It needs disk space** for the copy, for changing its whole database once, and 256 MB more. With
+  less, nothing is copied, and the page says why the daemon didn't change.
+- **Nobody reads about someone's work there.** The page and the worker's log only have the step that
+  failed, and the log the exit code. What OpenCode says about a problem can quote a conversation, so
+  it is dropped. That makes failures harder to understand.
+- The check could run while the old daemon goes on working. Then what people do meanwhile wouldn't be
+  in the copy, so it could miss what breaks the new one.
+
 ## Consequences
 
 - The server's image and its database are some megabytes larger. So are backups.
