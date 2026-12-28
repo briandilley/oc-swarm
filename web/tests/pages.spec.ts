@@ -1010,6 +1010,64 @@ test("Riley adds an AI connection that nobody else sees", async () => {
   await riley.screenshot({ path: "test-results/ai-connections-empty.png", fullPage: true })
 })
 
+test("Riley adds AI services that need no key", async () => {
+  const add = async (name: string) => {
+    await press(riley, "Add connection")
+    await dialog(riley).getByRole("combobox", { name: "Service" }).click()
+    await riley.getByRole("option", { name: "Other" }).click()
+    await dialog(riley).getByLabel("Address").fill("https://localhost/v1")
+    await dialog(riley).getByRole("textbox", { name: "Name" }).fill(name)
+  }
+  await add("Ollama")
+  const key = dialog(riley).getByRole("textbox", { name: "API key" })
+  const warning = dialog(riley).getByRole("status")
+  // Too short to be removed, a real one, and an ordinary word.
+  for (const [typed, looks] of [["none", 0], ["sk-proj-9f3kQ27xLm81", 0], ["password", 1], ["no-key-needed", 1]] as const) {
+    await key.fill(typed)
+    await expect(warning).toHaveCount(looks)
+  }
+  await expect(warning).toContainText("looks like an ordinary word")
+  await riley.waitForTimeout(400) // The dialog fades in.
+  await riley.screenshot({ path: "test-results/connection-word-as-key.png" })
+  await dialog(riley).getByRole("switch", { name: "It needs no key" }).click()
+  await expect(warning).toHaveCount(0)
+  await expect(key).toBeDisabled()
+  await dialog(riley).getByRole("button", { name: "Add and check" }).click()
+  const row = riley.getByRole("row", { name: /Ollama/ })
+  await expect(row.getByText("Needs no key")).toBeVisible()
+  await press(riley, "More for Ollama")
+  await expect(riley.getByRole("menuitem", { name: "Disconnect" })).toBeVisible()
+  await expect(riley.getByRole("menuitem", { name: "It needs no key" })).toHaveCount(0)
+  await riley.keyboard.press("Escape")
+
+  // A word still works, and Riley can say so later.
+  await add("Tower")
+  await key.fill("password")
+  await expect(warning).toBeVisible()
+  await dialog(riley).getByRole("button", { name: "Add and check" }).click()
+  await expect(dialog(riley)).toHaveCount(0)
+  const later = riley.getByRole("row", { name: /Tower/ })
+  await expect(later.getByText("on a private network")).toBeVisible()
+  await expect(later.getByText("Needs no key")).toHaveCount(0)
+  await press(riley, "More for Tower")
+  await riley.getByRole("menuitem", { name: "It needs no key" }).click()
+  await expect(dialog(riley)).toContainText("your agents go on without it")
+  await riley.waitForTimeout(400)
+  await riley.screenshot({ path: "test-results/connection-drop-key.png" })
+  await dialog(riley).getByRole("button", { name: "Delete the key" }).click()
+  await expect(later.getByText("Needs no key")).toBeVisible()
+  await expect(dialog(riley)).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/connections-without-key.png" })
+
+  for (const name of ["Ollama", "Tower"]) {
+    await press(riley, `More for ${name}`)
+    await riley.getByRole("menuitem", { name: "Disconnect" }).click()
+    await dialog(riley).getByRole("button", { name: "Disconnect" }).click()
+    await expect(riley.getByRole("cell", { name, exact: true })).toHaveCount(0)
+  }
+  await expect(riley.getByText("No connections yet.")).toBeVisible()
+})
+
 test("Alex shares models of their own server", async () => {
   const before = alex.url()
   await go(alex, "Shared models")

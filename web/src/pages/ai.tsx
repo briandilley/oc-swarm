@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Code, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Table, Text, TextInput } from "@mantine/core"
+import { Alert, Anchor, Badge, Button, Code, Group, List as MantineList, Loader, Menu, PasswordInput, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { IconDots } from "@tabler/icons-react"
 import { useMutation } from "@tanstack/react-query"
@@ -25,6 +25,14 @@ const PROVIDERS: { value: Provider; label: string; keys?: string }[] = [
   { value: "openrouter", label: "OpenRouter", keys: "openrouter.ai" },
   { value: "compatible", label: "Other, compatible with OpenAI" },
 ]
+
+/** The swarm leaves shorter keys in chats, because they would match too much. */
+const SHORTEST_REMOVED = 8
+/** Only letters, maybe in several parts and with a short number at the end. Keys of services have more digits. */
+const WORD = /^[a-z]+(?:[-_.][a-z]+)*[-_.]?\d{0,4}$/i
+const LONGEST_WORD = 30
+const looksLikeAWord = (key: string) => key.length >= SHORTEST_REMOVED && key.length <= LONGEST_WORD && WORD.test(key)
+
 const find = (provider: Provider) => PROVIDERS.find(({ value }) => value === provider)
 
 export function AiConnections() {
@@ -376,7 +384,7 @@ export function SignOutOfClaude({ plan }: { plan: ClaudePlan }) {
 }
 
 function Connection({ connection, isNew }: { connection: AiConnection; isNew: boolean }) {
-  const { name, provider, address, device } = connection
+  const { name, provider, address, hasKey, device } = connection
   const path = `/ai-connections/${connection.id}`
   const check = useMutation<{ works: boolean; message: string }, Error>({
     mutationFn: () => request("POST", `${path}/check`),
@@ -390,14 +398,16 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
           title: `${name} may still be in use`,
           children: (
             <Text size="sm" role="alert">
-              Nothing new can use it, but the key may still be on: {maybeOn.join(", ")}. An agent there may use it until the
-              server reaches it again, or until it stops because it can't reach the server. To end that now, {revoke}. The
-              server may keep an encrypted copy until then, only to take the key out of what the agent still has to say.
+              Nothing new can use it, but {hasKey ? "the key" : "it"} may still be on: {maybeOn.join(", ")}. An agent there
+              may use it until the server reaches it again, or until it stops because it can't reach the server.
+              {hasKey &&
+                ` To end that now, ${revoke}. The server may keep an encrypted copy until then, only to take the key out of what the agent still has to say.`}
             </Text>
           ),
         })
     },
   })
+  const dropKey = useChange(() => request("DELETE", `${path}/key`), { done: () => check.reset() })
   const checked = useRef(false)
   useEffect(() => {
     if (isNew && !checked.current) check.mutate()
@@ -417,6 +427,7 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
         )}
       </Table.Td>
       <Table.Td maw={260}>
+        {!hasKey && <Text size="sm">Needs no key</Text>}
         <Result check={check} />
       </Table.Td>
       <Table.Td>
@@ -432,18 +443,32 @@ function Connection({ connection, isNew }: { connection: AiConnection; isNew: bo
           </Button>
           <Menu position="bottom-end">
             <Menu.Target>
-              <Button size="xs" variant="default" px={8} aria-label={`More for ${name}`} loading={disconnect.isPending}>
+              <Button size="xs" variant="default" px={8} aria-label={`More for ${name}`} loading={disconnect.isPending || dropKey.isPending}>
                 <IconDots size={16} />
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Item onClick={() => rename(connection)}>Rename</Menu.Item>
+              {hasKey && provider === "compatible" && (
+                <Menu.Item
+                  onClick={() =>
+                    confirm({
+                      title: `Use ${name} without a key?`,
+                      text: `This deletes the key here, and your agents go on without it. From then on, the swarm doesn't take it out of your chats any more. If it was a real key, first ${revoke}. Older chats stay as they are.`,
+                      action: "Delete the key",
+                      run: () => dropKey.mutate(),
+                    })
+                  }
+                >
+                  It needs no key
+                </Menu.Item>
+              )}
               <Menu.Item
                 color="red"
                 onClick={() =>
                   confirm({
                     title: `Disconnect ${name}?`,
-                    text: `Agents that use it stop, and what they were doing isn't finished. You can choose another connection for their sessions. This deletes the key here. It keeps working elsewhere until you also ${revoke}.`,
+                    text: `Agents that use it stop, and what they were doing isn't finished. You can choose another connection for their sessions.${hasKey ? ` This deletes the key here. It keeps working elsewhere until you also ${revoke}.` : ""}`,
                     action: "Disconnect",
                     run: () => disconnect.mutate(),
                   })
@@ -486,8 +511,10 @@ function AddForm({ added }: { added: (id: string) => void }) {
   const [name, setName] = useState("")
   const [address, setAddress] = useState("")
   const [key, setKey] = useState("")
+  const [noKey, setNoKey] = useState(false)
+  const needsNoKey = provider === "compatible" && noKey
   const save = useChange(
-    () => request<{ id: string }>("POST", "/ai-connections", { name, provider, address, key }),
+    () => request<{ id: string }>("POST", "/ai-connections", { name, provider, address, key: needsNoKey ? "" : key, needsNoKey }),
     {
       quiet: true,
       done: ({ id }) => {
@@ -547,12 +574,30 @@ function AddForm({ added }: { added: (id: string) => void }) {
           description={about}
           value={key}
           onChange={(event) => setKey(event.currentTarget.value)}
-          required
+          required={!needsNoKey}
+          disabled={needsNoKey}
           // Password managers would offer to save it, or fill in the wrong one.
           autoComplete="off"
           data-1p-ignore
           data-lpignore="true"
         />
+        {provider === "compatible" && (
+          <Switch
+            label="It needs no key"
+            description="Many services that people run themselves need none."
+            checked={noKey}
+            onChange={(event) => setNoKey(event.currentTarget.checked)}
+          />
+        )}
+        {!needsNoKey && looksLikeAWord(key.trim()) && (
+          <Alert color="yellow" role="status" title="This key looks like an ordinary word">
+            It works, but the swarm takes keys out of your chats. Wherever an agent writes this word, you see "[key
+            removed]" instead, and shared tools refuse it.{" "}
+            {provider === "compatible"
+              ? 'If the service takes any key, turn on "It needs no key".'
+              : "Check that you copied the whole key."}
+          </Alert>
+        )}
         <Group justify="flex-end">
           <Button type="submit" loading={save.isPending}>
             Add and check

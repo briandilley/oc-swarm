@@ -310,6 +310,8 @@ export type AiConnection = {
   name: string
   provider: Provider
   address: string | null
+  /** Only compatible services may need none. */
+  hasKey: boolean
   /** What the device called itself that added it, or null for a browser. */
   device: string | null
   createdAt: string
