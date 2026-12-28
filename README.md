@@ -137,6 +137,7 @@ Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
 | `SWARM_PHONES=on` | Lets people use the swarm from OpenCode Mobile. See [OpenCode Mobile](#opencode-mobile) |
 | `SWARM_PHONES_PORT=29088` | Another port for phones, if you have no domain. Usually 28088 |
 | `SWARM_PHONES_MEMORY=4g` | How much memory that may use. Usually 2 GB, enough for six people at the same moment |
+| `SWARM_BUILDER_MEMORY=6g` | How much memory trying another version of OpenCode may use, for some minutes. Usually 4 GB. Without that, it waits with about 40 MB |
 | `SWARM_BACKUP_FOLDER=/path/to/folder` | Where `./deploy/backup` and `./deploy/upgrade` keep backups |
 | `SWARM_BACKUPS_TO_KEEP=14` | How many backups stay there |
 | `SWARM_PROJECT=second` | Another name in Docker, for a second server on this computer. It also needs its own copy of the source, port, ports for previews and image |

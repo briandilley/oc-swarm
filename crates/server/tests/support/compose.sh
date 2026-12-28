@@ -89,7 +89,8 @@ shift
 case $command in
   build)
     cp "$STAND_IN/next" "$images/${SWARM_IMAGE:-oc-swarm-server:local}"
-    # The container for phones only says which version it is from.
+    # The containers beside the server only say which version they are from.
+    case " $* " in *" builder "*) cp "$STAND_IN/next" "$images/$SWARM_BUILDER_IMAGE" ;; esac
     case " $* " in *" phones "*) cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE" ;; esac ;;
   exec)
     if [ "$2" = server ]; then
@@ -115,6 +116,11 @@ case $command in
   ps) [ ! -f "$STAND_IN/process" ] || echo server ;;
   up)
     [ "${2-}" != database ] || exit 0
+    if [ "${2-}" = builder ]; then
+      [ ! -f "$STAND_IN/no-builder" ] || { echo "Error response from daemon: no space left" >&2; exit 1; }
+      [ -f "$images/$SWARM_BUILDER_IMAGE" ] || cp "$STAND_IN/next" "$images/$SWARM_BUILDER_IMAGE"
+      exec cp "$images/$SWARM_BUILDER_IMAGE" "$STAND_IN/builder"
+    fi
     if [ "${2-}" = phones ]; then
       [ ! -f "$STAND_IN/no-phones" ] || { echo "Error response from daemon: no such sysctl" >&2; exit 1; }
       [ -f "$images/$SWARM_PHONES_IMAGE" ] || cp "$STAND_IN/next" "$images/$SWARM_PHONES_IMAGE"

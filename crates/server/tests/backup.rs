@@ -331,6 +331,46 @@ async fn phones_come_with_a_setting_and_go_along_with_upgrades_and_restores() {
     assert!(!home.path(before).exists());
 }
 
+/// The server only gives work to one of its own version.
+#[tokio::test]
+async fn the_builder_goes_along_with_upgrades_and_restores() {
+    let home = Installation::new().await;
+    let start = async |home: &Installation| {
+        let started = home.run("start", &[]).await;
+        assert!(started.worked, "{}", started.text);
+        started.text
+    };
+    home.write("stand-in/no-builder", "");
+    assert!(start(&home).await.contains("Nobody can try other versions"));
+    fs::remove_file(home.path("stand-in/no-builder")).unwrap();
+    assert!(!start(&home).await.contains("Nobody can try other versions"));
+    let old = home.runs();
+    let runs = |home: &Installation| [home.runs(), home.read("stand-in/builder")];
+    assert_eq!(runs(&home), [&*old, &*old]);
+
+    home.next_version("exit 1");
+    let failed = home.run("upgrade", &["backups"]).await;
+    assert!(!failed.worked && failed.text.contains("version from before runs again"));
+    assert_eq!(runs(&home), [&*old, &*old]);
+
+    home.next_version("");
+    let upgraded = home.run("upgrade", &["backups"]).await;
+    assert!(upgraded.worked, "{}", upgraded.text);
+    let new = home.runs();
+    assert_ne!(new, old);
+    assert_eq!(runs(&home), [&*new, &*new]);
+    let image = |version: &str| format!("stand-in/images/oc-swarm-server-builder:{version}");
+    assert!(!home.path(&image("new")).exists());
+    assert_eq!(home.read(&image("before-upgrade")), old);
+
+    let other = Installation::new().await;
+    other.type_in(&home.read("deploy/secrets/encryption-key"));
+    let backup = home.backups().pop().unwrap();
+    let restored = other.run("restore", &[backup.to_str().unwrap()]).await;
+    assert!(restored.worked, "{}", restored.text);
+    assert_eq!(other.read("stand-in/builder"), other.runs());
+}
+
 #[tokio::test]
 async fn a_restore_opens_the_ports_for_previews_or_says_which_is_taken() {
     let (home, backup) = backed_up().await;
@@ -443,7 +483,7 @@ async fn an_upgrade_that_cant_go_back_says_where_everything_is() {
     home.next_version("sql 'CREATE TABLE from_the_next_version ()'");
     // The new version doesn't start.
     home.break_docker(&format!(
-        "{NO_WAY_BACK}\ncase \"$*\" in *' up -d') exit 1 ;; esac"
+        "{NO_WAY_BACK}\ncase \"$*\" in *' up -d server database') exit 1 ;; esac"
     ));
     let failed = home.run("upgrade", &["backups"]).await;
     assert!(!failed.worked, "{}", failed.text);
@@ -525,7 +565,7 @@ async fn going_back_survives_a_power_cut_at_every_step() {
         // The new version never starts, and then the power goes while this goes back.
         home.cut_power(" up -d", calls);
         home.also_break_docker(&format!(
-            "case \"$*\" in *' up -d') {never} || exit 1 ;; esac"
+            "case \"$*\" in *' up -d server database') {never} || exit 1 ;; esac"
         ));
         let ended = home.run("upgrade", &["backups"]).await;
         home.break_docker("");

@@ -17,11 +17,12 @@ services:
       # Without names, the server makes no certificate. ./start knows them.
       SWARM_CERTIFICATE_NAMES:
       SWARM_CERTIFICATE_KEY_FILE: /run/secrets/certificate-key
+      SWARM_BUILDER: /run/builder/server.sock
     secrets: [database-password, encryption-key, certificate-key]
     # Only this computer can connect, unless ./start opens it to the network with HTTPS.
     ports: ["${SWARM_PUBLISH:-127.0.0.1}:${SWARM_PORT:-8080}:8080"]
     networks: [web]
-    volumes: ["database-socket:/run/database:ro"]
+    volumes: ["database-socket:/run/database:ro", "builder-socket:/run/builder"]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -41,12 +42,41 @@ services:
       - database:/var/lib/postgresql/data
       - database-socket:/var/run/postgresql
 
+  # Builds the agent daemon with another version of OpenCode if an administrator wants to try one, and
+  # waits until then. That runs code which nobody here has tested, so it has no network, no secret and
+  # nothing to write to but memory. All it can reach is a socket of the server. The tests read these
+  # settings from here.
+  builder:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: builder
+    image: ${SWARM_BUILDER_IMAGE:-oc-swarm-server-builder:local}
+    # It ends after each version, so that the next one finds nothing.
+    restart: unless-stopped
+    volumes: ["builder-socket:/run/builder:ro"]
+    network_mode: none
+    ipc: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/work:exec,mode=1777,size=3g"]
+    # Files count as memory too.
+    mem_limit: ${SWARM_BUILDER_MEMORY:-4g}
+    memswap_limit: ${SWARM_BUILDER_MEMORY:-4g}
+    pids_limit: 1024
+    # Up to four processors, also on a computer with fewer, and after everything else here.
+    cpu_period: 100000
+    cpu_quota: 400000
+    cpu_shares: 128
+
 networks:
   web:
 
 volumes:
   database:
   database-socket:
+  builder-socket:
 
 secrets:
   database-password:

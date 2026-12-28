@@ -33,9 +33,35 @@ COPY agent/package-lock.json agent/
 COPY --from=pages /src/web/dist web/dist
 RUN cargo build --release --locked -p swarm-server
 
+# What the container `builder` needs: the source and the tests of the agent daemon, and the program
+# from above. The daemon's packages come later, for whichever version someone tries.
+FROM agent AS builder-source
+# Anthropic's license doesn't let anyone pass this on. So each installation gets its own from npm.
+RUN node -e 'import("./tests/anthropic.mjs").then((all) => all.getPackage())' && \
+  mv node_modules/.cache ../claude && rm -rf node_modules
+
+FROM node:24-alpine AS builder-files
+RUN apk add --no-cache git openssl
+COPY --from=builder-source /src /swarm
+# Nobody can read this program, only run it. Then Linux also keeps everything else in the container out
+# of the process that it runs in. See `agent/builder.mjs`.
+RUN chmod 711 /usr/local/bin/node && chmod -R a+rX /swarm && node /swarm/agent/builder.mjs check && \
+  mkdir /run/builder && chown 65532:65532 /run/builder
+
+# Everything in one layer, or it would have Node twice.
+FROM scratch AS builder
+COPY --from=builder-files / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WORKDIR /work
+USER 65532:65532
+CMD ["node", "--disable-sigusr1", "/swarm/agent/builder.mjs"]
+
+# The last one is the server.
 FROM scratch
 COPY --from=build /src/target/release/swarm-server /swarm-server
 COPY --from=agent /agent-daemon.mjs.gz /agent-daemon.mjs.gz
+# A new volume gets the owner of this folder, and the server makes a socket there.
+COPY --from=builder-files --chown=65532:65532 /run/builder /run/builder
 ENV SWARM_AGENT_PROGRAM=/agent-daemon.mjs.gz
 USER 65532:65532
 ENTRYPOINT ["/swarm-server"]

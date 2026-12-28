@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the images that ./deploy/start and ./deploy/upgrade build, and removes them again. The tests
-# of those scripts have a stand-in for Docker, so only this notices if an image lacks a file.
+# of those scripts have a stand-in for Docker, so only this notices if an image lacks a file. Then it
+# has the container `builder` build and try the older OpenCode, which takes some minutes.
 # ./check runs it once at its end.
 set -eu
 cd "$(dirname "$0")"
@@ -13,17 +14,43 @@ fi
 
 # Names of their own, so that a server on this computer keeps its images, and so does a second check.
 name=swarm-check-images-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
-export SWARM_IMAGE=$name:server SWARM_PHONES_IMAGE=$name:phones
-trap 'docker image rm "$SWARM_IMAGE" "$SWARM_PHONES_IMAGE" >/dev/null 2>&1 || true' EXIT
+export SWARM_IMAGE=$name:server SWARM_PHONES_IMAGE=$name:phones SWARM_BUILDER_IMAGE=$name:builder
+folder=$(mktemp -d)
+trap 'docker rm -fv "$name" >/dev/null 2>&1 || true
+  docker volume rm "$name" >/dev/null 2>&1 || true
+  docker image rm "$SWARM_IMAGE" "$SWARM_PHONES_IMAGE" "$SWARM_BUILDER_IMAGE" >/dev/null 2>&1 || true
+  rm -rf "$folder"' EXIT
 trap 'exit 1' HUP INT TERM
 
 if docker compose version >/dev/null 2>&1; then
-  docker compose -p "$name" -f deploy/compose.yaml -f deploy/phones.yaml build server phones
+  docker compose -p "$name" -f deploy/compose.yaml -f deploy/phones.yaml build server builder phones
 else
   # The same files. Not every computer that runs the tests has Compose.
   docker build -t "$SWARM_IMAGE" -f deploy/Dockerfile .
+  docker build -t "$SWARM_BUILDER_IMAGE" --target builder -f deploy/Dockerfile .
   docker build -t "$SWARM_PHONES_IMAGE" -f deploy/phones/Dockerfile .
 fi
 docker run --rm "$SWARM_IMAGE" --version
 docker image inspect "$SWARM_PHONES_IMAGE" >/dev/null
 echo "The images of deploy/ can be built."
+
+# Whichever of the two gets the new volume first, the server has to be able to make its socket there.
+for image in "$SWARM_IMAGE" "$SWARM_BUILDER_IMAGE"; do
+  docker create --name "$name" -v "$name:/run/builder" "$image" >/dev/null
+  docker rm "$name" >/dev/null
+  docker run --rm --network none -v "$name:/run/builder" "$SWARM_BUILDER_IMAGE" touch /run/builder/socket
+  docker volume rm "$name" >/dev/null
+done
+
+if [ "$(uname)" != Linux ]; then
+  echo "SKIPPED: building another version of OpenCode, because a container can't use a socket of a Mac."
+  exit
+fi
+# The real packages of the older OpenCode, for the kind of Linux that the container has. The registry
+# that the test gives the server has them from npm's cache.
+cp agent/older/package.json agent/older/package-lock.json "$folder"
+npm ci --prefix "$folder" --os=linux --libc=musl --ignore-scripts --no-audit --no-fund --loglevel=error
+SWARM_TEST_PACKAGES=$(npm config get cache)/_cacache/content-v2/sha512
+export SWARM_TEST_PACKAGES
+cargo test -p swarm-server --bin swarm-server --locked -- --ignored --nocapture --test-threads=1 \
+  builder::tests::container

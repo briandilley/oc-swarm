@@ -273,7 +273,7 @@ fn previews_can_have_a_name_of_their_own() {
     let check = asked.iter().position(|one| *one == check).unwrap();
     let up = asked
         .iter()
-        .position(|one| *one == format!("{files} up -d"));
+        .position(|one| *one == format!("{files} up -d server database"));
     assert!(check < up.unwrap());
     let moved = home.start(&[URL, NAME, ("SWARM_PREVIEW_PORT", "30000")]);
     assert!(moved.settings.contains("SWARM_PREVIEW_PORTS=30000,30001,"));
@@ -287,7 +287,7 @@ fn previews_can_have_a_name_of_their_own() {
     own.has("SWARM_PREVIEW_RANGE", "28080-28087");
     own.has("SWARM_PREVIEW_PORTS", ports);
     let files = "-f compose.yaml -f own-certificate.yaml -f previews.yaml -f preview-name.yaml";
-    let up = format!("compose -p oc-swarm {files} up -d");
+    let up = format!("compose -p oc-swarm {files} up -d server database");
     assert!(home.asked().contains(&up));
 
     let alone = home.start(&[NAME]);
@@ -324,11 +324,37 @@ fn a_wrong_name_stops_nothing() {
         old.text
     );
     assert!(!old.settings.contains("PREVIEW"), "{}", old.settings);
-    let up = "compose -p oc-swarm -f compose.yaml up -d";
+    let up = "compose -p oc-swarm -f compose.yaml up -d server database";
     assert!(home.asked().iter().any(|one| one == up));
 }
 
 const PHONES: (&str, &str) = ("SWARM_PHONES", "on");
+
+/// What builds agent programs is always there. If it can't start, everyone goes on without it.
+#[test]
+fn the_builder_comes_after_the_server() {
+    let home = Computer::with(&[("eth0", "192.168.1.20")]);
+    let started = home.start(&[("SWARM_IMAGE", "second:local")]);
+    started.has("SWARM_BUILDER_IMAGE", "second-builder:local");
+    assert!(!started.text.contains("Nobody can try"), "{}", started.text);
+    let asked = home.asked();
+    let at = |what: &str| {
+        asked
+            .iter()
+            .position(|one| one.ends_with(what))
+            .expect(what)
+    };
+    assert!(at(" up -d server database") < at(" up -d builder"));
+
+    home.program("docker", "case $* in *'up -d builder') exit 1 ;; esac");
+    let without = home.start(&[]);
+    assert!(without.worked && without.text.contains("is ready at"));
+    assert!(
+        without
+            .text
+            .contains("Nobody can try other versions of OpenCode")
+    );
+}
 
 #[test]
 fn phones_only_come_if_someone_wants_them() {
@@ -460,7 +486,7 @@ fn an_upgrade_without_a_name_changes_nothing_about_previews() {
         "docker",
         r#"echo "$*" >> ../compose
         case $* in
-          *' up -d') env | grep ^SWARM_ | sort > ../settings ;;
+          *' up -d server database') env | grep ^SWARM_ | sort > ../settings ;;
           *pg_database_size*) echo 1024 ;;
           *'df -Pk'*) printf 'Filesystem\n/dev/x 9 9 9999999 9%% /\n' ;;
           *'SELECT count'*) echo 0 ;;
@@ -485,7 +511,7 @@ fn an_upgrade_without_a_name_changes_nothing_about_previews() {
     ] {
         let before = home.start(settings);
         assert!(before.worked, "{}", before.text);
-        let up = format!("compose -p oc-swarm {files} up -d");
+        let up = format!("compose -p oc-swarm {files} up -d server database");
         assert!(home.asked().contains(&up));
         let upgraded = home.run("upgrade", &["/backups"], settings);
         assert!(upgraded.worked, "{}", upgraded.text);

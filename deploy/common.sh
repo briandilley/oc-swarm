@@ -44,8 +44,14 @@ image=${image:-oc-swarm-server:local}
 new=${image%:*}:new
 before=${image%:*}:before-upgrade
 files="-f compose.yaml"
-# The container for OpenCode Mobile, if someone turned it on. It belongs to the server's version, so
-# their images are built and changed together.
+# The containers beside the server belong to its version, so their images are built and changed
+# together. This one builds agent programs with other versions of OpenCode.
+builder_of() {
+  echo "${1%:*}-builder:${1##*:}"
+}
+SWARM_BUILDER_IMAGE=$(builder_of "$image")
+export SWARM_BUILDER_IMAGE
+# The one for OpenCode Mobile only exists if someone turned it on.
 phones=$(setting SWARM_PHONES)
 [ "$phones" != off ] || phones=
 phones_of() {
@@ -68,23 +74,28 @@ compose() {
 
 # Runs something with the version of this source, which was built but isn't in use yet.
 with_new() {
-  (export SWARM_IMAGE="$new" SWARM_PHONES_IMAGE="$(phones_of "$new")" && "$@")
+  (export SWARM_IMAGE="$new" SWARM_BUILDER_IMAGE="$(builder_of "$new")" \
+    SWARM_PHONES_IMAGE="$(phones_of "$new")" && "$@")
 }
 
 build() {
-  compose ${phones:+-f phones.yaml} build server ${phones:+phones}
+  compose ${phones:+-f phones.yaml} build server builder ${phones:+phones}
 }
 
-# Gives one version of the server another name, and the container for phones too if it is there.
+# Gives one version of the server another name, and the containers beside it too if they are there.
 tag() {
   docker tag "$1" "$2" || return 1
-  [ -n "$phones" ] && docker image inspect "$(phones_of "$1")" >/dev/null 2>&1 || return 0
-  docker tag "$(phones_of "$1")" "$(phones_of "$2")"
+  tag_beside "$(builder_of "$1")" "$(builder_of "$2")" || return 1
+  [ -z "$phones" ] || tag_beside "$(phones_of "$1")" "$(phones_of "$2")"
+}
+tag_beside() {
+  if docker image inspect "$1" >/dev/null 2>&1; then docker tag "$1" "$2"; fi
 }
 
 # Both have another name by now, or nobody needs them.
 remove_new() {
   docker image rm "$new" >/dev/null 2>&1 || true
+  docker image rm "$(builder_of "$new")" >/dev/null 2>&1 || true
   [ -z "$phones" ] || docker image rm "$(phones_of "$new")" >/dev/null 2>&1 || true
 }
 

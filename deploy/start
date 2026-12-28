@@ -252,11 +252,10 @@ wait_until_ready() {
   done
 }
 
-# Phones come last and by themselves, so that a problem there never keeps the server from starting.
-if [ -n "$phones" ]; then
-  files="$files -f phones.yaml"
-  [ $# != 0 ] || set -- server database
-fi
+# What is beside the server comes last and by itself, so that a problem there never keeps the server
+# from starting.
+[ -z "$phones" ] || files="$files -f phones.yaml"
+[ $# != 0 ] || set -- server database
 compose up -d "$@"
 wait_until_ready
 status=$(ask /api/status) || fail "The server doesn't answer at $local. See: docker compose -p $project -f deploy/compose.yaml logs"
@@ -268,6 +267,12 @@ case $status in
     compose logs --no-log-prefix server | grep -B3 "/setup/" | tail -n 4
     ;;
 esac
+
+# It waits until an administrator tries another version of OpenCode, and then the page says whether
+# the server can reach it.
+builder_note=
+compose up -d builder || builder_note="Nobody can try other versions of OpenCode, because the container for that doesn't start. Everything
+else works. ./deploy/start tries it again."
 
 # The server asks the container for phones, because nobody else can reach that.
 start_phones() {
@@ -324,7 +329,7 @@ if [ -n "$fingerprint" ] && [ "$open_to" != computer ]; then
   echo
   echo "  $fingerprint" | sed 's/[0-9a-f]\{4\}/& /g'
 fi
-for one in "$note" "$phones_note"; do
+for one in "$note" "$builder_note" "$phones_note"; do
   if [ -n "$one" ]; then
     echo
     echo "$one"
