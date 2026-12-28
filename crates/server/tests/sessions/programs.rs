@@ -23,12 +23,12 @@ use support::{
     worker::{TestHost, add_host, running_host},
 };
 
-const SETTING: &str = "SWARM_AGENT_PROGRAM";
+pub(super) const SETTING: &str = "SWARM_AGENT_PROGRAM";
 /// Seconds. Fetching takes few of them, but Docker may have a lot to do before the check starts.
 const ARRIVES: u64 = 120;
 
 /// A program as the server's image has it.
-struct Program {
+pub(super) struct Program {
     contents: Vec<u8>,
     packed: NamedTempFile,
 }
@@ -42,7 +42,7 @@ impl Program {
     }
 
     /// The one that this project builds, which is also the worker's own.
-    fn own() -> Self {
+    pub(super) fn own() -> Self {
         let server = PathBuf::from(env!("CARGO_BIN_EXE_swarm-server"));
         let built = server.with_file_name("../sandbox/agent-daemon.mjs");
         Self::new(fs::read(built).unwrap())
@@ -68,7 +68,7 @@ impl Program {
         Self::new([&newer[..end], fails].concat())
     }
 
-    fn file(&self) -> &str {
+    pub(super) fn file(&self) -> &str {
         self.packed.path().to_str().unwrap()
     }
 

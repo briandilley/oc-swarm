@@ -8,7 +8,7 @@ use hyper::body::Frame;
 use reqwest::Response;
 use tokio::time::Instant;
 
-use super::*;
+use super::{programs::Program, *};
 use crate::support::{
     commands::Running,
     terminals::{Page, start},
@@ -696,7 +696,13 @@ async fn people_and_administrators_choose_when_sandboxes_sleep() {
 /// The server first has to hear what happened there.
 #[tokio::test]
 async fn nothing_falls_asleep_right_after_an_outage() {
-    let settings = [("SWARM_TEST_SLEEP_LOOKS", "12")];
+    // As in its image. Without a program, the server never says what daemons should run, and a worker that
+    // just started waits a while for that.
+    let program = Program::own();
+    let settings = [
+        ("SWARM_TEST_SLEEP_LOOKS", "12"),
+        (programs::SETTING, program.file()),
+    ];
     let mut place = Place::with_both("", &[], &settings).await;
     let sandbox = place.home.set_up_machine().await;
     let session = place.start_in(&sandbox, "say: One", json!({})).await;
