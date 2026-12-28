@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { isUntrusted } from "./certificate.ts"
 import type { Web } from "./configured.ts"
-import { direct } from "./direct.ts"
+import { exactly } from "./direct.ts"
 import { allTools, Failure, type Result, type Tool } from "./mcp.ts"
 
 const MODERN = "2026-07-28"
@@ -24,9 +24,12 @@ const LONGEST_PROBE = 10_000
 /** The swarm's server gives up before. */
 const LONGEST_CALL = 150_000
 const LONGEST_GOODBYE = 5_000
+/** Before it is worth renewing a sign-in again that it refused although it was new. */
+const PATIENCE = 60_000
 /** Unpacked, for everything that arrives for one request. */
 const LARGEST_ANSWER = 32 * 1024 * 1024
 const LARGEST_REFUSAL = 64 * 1024
+const LONGEST_CHALLENGE = 8 * 1024
 const MOST_EVENTS = 10_000
 /** For one connection. */
 const MOST_DECLINED = 100
@@ -41,7 +44,7 @@ const NOTHING = "Nothing happened."
 const NOBODY_KNOWS = "Nobody knows whether this happened, so check that before you try again."
 
 /** Something went wrong here. `happened` says whether a call may have done something anyway. */
-class Trouble extends Error {
+export class Trouble extends Error {
   readonly happened: "no" | "maybe"
   constructor(what: string, happened: "no" | "maybe" = "maybe") {
     super(what)
@@ -59,7 +62,23 @@ class Refusal extends Failure {
   }
 }
 /** It wants to know who asks. */
-export class NeedsSignIn extends Failure {}
+export class NeedsSignIn extends Failure {
+  /** What it says about that, if this device has no sign-in for it yet. */
+  readonly wants: Wants
+  constructor(message: string, wants: Wants = {}) {
+    super(message)
+    this.wants = wants
+  }
+}
+export type Wants = { metadata?: string | undefined; scope?: string | undefined }
+
+/** The sign-in of the person, for one MCP server. */
+export type Credentials = {
+  /** Renews it before, if it is about to end. */
+  token: () => Promise<string>
+  /** The MCP server didn't accept this one, so this gets another one, or fails. */
+  renew: (refused: string) => Promise<string>
+}
 
 type Problem = { message?: unknown; code?: unknown; data?: unknown }
 type Message = { id?: unknown; method?: unknown; result?: unknown; error?: Problem | null }
@@ -68,6 +87,7 @@ export class WebCopy {
   /** Once nobody can use this any more. */
   readonly ended: Promise<void>
   private readonly web: Web
+  private readonly credentials: Credentials | undefined
   private readonly over = new AbortController()
   private address: string
   private isReady = false
@@ -77,18 +97,23 @@ export class WebCopy {
   private session: string | undefined
   private asked = 0
   private declined = 0
+  /** A token that was renewed because it refused the one before, and that it hasn't accepted yet. */
+  private fresh: { token: string; at: number } | undefined
+  /** The token that it got last. */
+  private last: string | undefined
   /** Which parts of a tool's input also go in headers. */
   private readonly mirrored = new Map<string, Mirrored>()
 
-  private constructor(web: Web) {
+  private constructor(web: Web, credentials?: Credentials) {
     this.web = web
+    this.credentials = credentials
     this.address = new URL(web.url).href
     this.ended = new Promise((ended) => this.over.signal.addEventListener("abort", () => ended()))
   }
 
   /** Finds out what it speaks. */
-  static async start(web: Web, left: AbortSignal) {
-    const copy = new WebCopy(web)
+  static async start(web: Web, left: AbortSignal, credentials?: Credentials) {
+    const copy = new WebCopy(web, credentials)
     const signal = AbortSignal.any([left, AbortSignal.timeout(LONGEST_START)])
     try {
       await copy.connect(signal)
@@ -196,7 +221,8 @@ export class WebCopy {
     const { method, params } = message
     const body = JSON.stringify({ jsonrpc: "2.0", ...message, ...(isModern ? { params: { ...params, _meta: META } } : {}) })
     const headers = { "content-type": "application/json", ...(isModern && method ? { "mcp-method": method, ...more } : {}) }
-    let response = await this.request("POST", headers, body, signal)
+    const isCall = method === "tools/call"
+    let response = await this.request("POST", headers, body, signal, isCall)
     const { status } = response
     if (!this.isReady && isRedirect(status) && this.onlyAddsSlash(response)) {
       drop(response)
@@ -210,22 +236,35 @@ export class WebCopy {
     return this.refusedBy(response)
   }
 
-  private async request(method: string, more: Record<string, string>, body: string | undefined, signal: AbortSignal) {
+  /** `once` is for what must not be sent again, even if it was refused before. */
+  private async request(method: string, more: Record<string, string>, body: string | undefined, signal: AbortSignal, once = false): Promise<Response> {
     const headers = new Headers(this.web.headers)
     const own = { accept: "application/json, text/event-stream", ...more }
     for (const [name, value] of Object.entries(own)) headers.set(name, value)
     if (this.version) headers.set("mcp-protocol-version", this.version)
     if (this.session) headers.set("mcp-session-id", this.session)
-    // Its own connection, because one from before may be gone, which would leave open whether
-    // this arrived. `tls` is there because the environment could turn these checks off.
-    const how = { method, headers, redirect: "manual", keepalive: false, signal, tls: { rejectUnauthorized: true } } as const
-    try {
-      return await (this.address.startsWith("http:") ? direct : fetch)(this.address, body === undefined ? how : { ...how, body })
-    } catch (error) {
+    // Saying goodbye isn't worth a new one, and the person may have ended it already.
+    const isBye = method === "DELETE"
+    const token = isBye ? this.last : await this.credentials?.token()
+    this.last = token
+    if (token !== undefined) headers.set("authorization", `Bearer ${token}`)
+    const how = { method, headers, signal }
+    const response = await exactly(this.address, body === undefined ? how : { ...how, body }).catch((error) => {
       if (isUntrusted(error)) throw new Trouble("This device doesn't trust the certificate of this MCP server.", "no")
       if (neverArrived(error)) throw new Trouble("The device can't reach this MCP server.", "no")
       throw error
+    })
+    if (response.status !== 401 || isBye) {
+      this.fresh = undefined
+      return response
     }
+    drop(response)
+    if (token === undefined) throw new NeedsSignIn(`This MCP server didn't accept the sign-in of the device. ${NOTHING}`, wantsIn(response))
+    // It may have ended early. If the next one doesn't work either, nothing does for a while.
+    if (token === this.fresh?.token && Date.now() - this.fresh.at < PATIENCE) throw new Trouble("This MCP server doesn't accept the sign-in of the device.", "no")
+    this.fresh = { token: await this.credentials!.renew(token), at: Date.now() }
+    if (once) throw new Trouble("The sign-in for this MCP server had ended, and the device renewed it.", "no")
+    return this.request(method, more, body, signal)
   }
 
   /** Many only answer at `/mcp/` and not at `/mcp`. Any other address is one that the person
@@ -249,9 +288,9 @@ export class WebCopy {
       const happened = status === 307 || status === 308 ? "no" : "maybe"
       throw new Trouble(`This MCP server leads to another address${where}, and nothing is sent there.`, happened)
     }
-    if (status === 401) {
+    if (status === 403 && /\berror="?insufficient_scope\b/.test(challengeOf(response))) {
       drop(response)
-      throw new NeedsSignIn(`This MCP server didn't accept the sign-in of the device. ${NOTHING}`)
+      throw new Failure(`The sign-in of the person you work for doesn't allow this here. ${NOTHING}`)
     }
     if (status === 404 && this.session) {
       drop(response)
@@ -340,8 +379,18 @@ function neverArrived(error: unknown) {
 
 const typeOf = ({ headers }: Response) => headers.get("content-type")?.split(";")[0]!.trim().toLowerCase()
 
+const challengeOf = ({ headers }: Response) => (headers.get("www-authenticate") ?? "").slice(0, LONGEST_CHALLENGE)
+
+/** What it says about signing in: https://datatracker.ietf.org/doc/html/rfc9728#section-5.1 */
+function wantsIn(response: Response): Wants {
+  const said = new Map<string, string>()
+  for (const [, name, quoted, plain] of challengeOf(response).matchAll(/\b(resource_metadata|scope)=(?:"([^"\\]*)"|([^\s,"]+))/g))
+    said.set(name!, quoted ?? plain ?? "")
+  return { metadata: said.get("resource_metadata"), scope: said.get("scope") }
+}
+
 /** Closes the connection of an answer that nobody reads. */
-const drop = ({ body }: Response) => void body?.cancel().catch(() => {})
+export const drop = ({ body }: Response) => void body?.cancel().catch(() => {})
 
 function parsed(text: string): Message | undefined {
   try {
@@ -377,7 +426,7 @@ async function* partsOf(response: Response, seen: { size: number }, most: number
   }
 }
 
-async function textOf(response: Response, most: number) {
+export async function textOf(response: Response, most: number) {
   const all: string[] = []
   for await (const part of partsOf(response, { size: 0 }, most)) all.push(part)
   return all.join("")

@@ -10,12 +10,21 @@ import { isThisComputer } from "./server.ts"
 
 /** One that OpenCode starts on this computer. */
 export type Local = { command: string[]; environment: Record<string, string>; cwd?: string | undefined }
+/** What people can say about a sign-in. Most need none of it. */
+export type OAuth = {
+  client_id?: string | undefined
+  client_secret?: string | undefined
+  scope?: string | undefined
+  callback_port?: number | undefined
+  redirect_uri?: string | undefined
+  auth_server_metadata_url?: string | undefined
+}
 /** One at a web address. */
 export type Web = {
   url: string
   headers: Record<string, string>
-  /** `false` if it never wants a sign-in. */
-  oauth?: object | false | undefined
+  /** How to sign in there, or `false` if it never wants that. */
+  oauth?: OAuth | false | undefined
   /** Whose sign-in OpenCode sends there. */
   identity?: string | undefined
   protocol?: "legacy" | "auto" | "2026-07-28" | undefined
@@ -59,14 +68,21 @@ const sorted = (all: object) => Object.entries(all).sort(([a], [b]) => (a < b ? 
 /** Where it starts. */
 export const folderOf = ({ cwd }: Local, directory: string) => resolve(directory, cwd ?? "")
 
+/** Whether there is no other sign-in than what is in the settings. */
+export const signsInItself = ({ headers, oauth }: Web) =>
+  oauth === false || Object.keys(headers).some((name) => name.toLowerCase() === "authorization")
+
 /** Why remote agents can't use a web address, if so. */
-export function problemWith({ url, headers, identity }: Web) {
+export function problemWith({ url, headers, identity, oauth }: Web) {
   if (!URL.canParse(url)) return "Its address in the settings isn't a web address."
   const { protocol, username, password } = new URL(url)
   if (protocol !== "https:" && !(protocol === "http:" && isThisComputer(url)))
     return "Its address doesn't start with https://, so others could read and change what goes there. Only an MCP server on this computer can do without."
   if (username || password) return "Its address has a name or a password in it. Put that in a header in OpenCode's settings instead."
   if (identity !== undefined) return "It uses one of your identities in OpenCode, and only OpenCode has the sign-in for that."
+  const { redirect_uri: back } = oauth || {}
+  if (back !== undefined && !(isThisComputer(back) && back.startsWith("http://")))
+    return "Its redirect_uri in OpenCode's settings doesn't lead back to this computer."
   try {
     new Headers(headers)
   } catch {
@@ -147,7 +163,8 @@ export function secretsOf(is: Local | Web, inherited = process.env) {
     // Also without the "Bearer" in front.
     const sent = Object.values(is.headers).flatMap((value) => [value, value.replace(/^\S+\s+/, "")])
     const keys = keysIn(is.url).flatMap((key) => [key, encodeURIComponent(key)])
-    return longEnough([...sent, ...keys])
+    const { client_secret: secret = "" } = is.oauth || {}
+    return longEnough([...sent, ...keys, secret])
   }
   const { command, environment } = is
   const all = Object.values(environment)
@@ -164,8 +181,8 @@ export function secretsOf(is: Local | Web, inherited = process.env) {
   return longEnough(all)
 }
 
-/** The longest first, in case one is part of another. */
-const longEnough = (all: string[]) =>
+/** What to take out of something. The longest first, in case one is part of another. */
+export const longEnough = (all: string[]) =>
   [...new Set(all)].filter((one) => one.length >= SHORTEST_SECRET).sort((a, b) => b.length - a.length)
 
 /** Takes the secrets out of something that leaves this computer. */

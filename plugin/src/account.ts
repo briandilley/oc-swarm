@@ -56,11 +56,11 @@ export async function save(account: Account) {
 }
 
 /** Makes the private folder, or fails if someone else controls it. */
-export async function prepare() {
-  await mkdir(folder, { recursive: true, mode: 0o700 })
-  const found = await lstat(folder)
-  if (!found.isDirectory() || found.uid !== process.getuid?.()) throw new Error(`${folder} isn't your own folder`)
-  await chmod(folder, 0o700)
+export async function prepare(here = folder) {
+  await mkdir(here, { recursive: true, mode: 0o700 })
+  const found = await lstat(here)
+  if (!found.isDirectory() || found.uid !== process.getuid?.()) throw new Error(`${here} isn't your own folder`)
+  await chmod(here, 0o700)
 }
 
 /** Forgets this account, unless another OpenCode has signed in again since. Says whether it

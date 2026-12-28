@@ -7,7 +7,12 @@ import { createServer as createSecureServer } from "node:https"
 import type { AddressInfo } from "node:net"
 import { setTimeout as sleep } from "node:timers/promises"
 
+import type { Login } from "./login.ts"
+
 const MODERN = "2026-07-28"
+/** What newer ones say in each result, and in those that a client may keep. */
+const DONE = { resultType: "complete" }
+const FOR_NOW = { ttlMs: 0, cacheScope: "private" }
 
 type Got = { method: string; path: string; headers: IncomingHttpHeaders; body: Message }
 type Message = { id?: number | string; method?: string; params?: Record<string, any>; result?: unknown; error?: unknown }
@@ -23,6 +28,12 @@ export class Elsewhere {
   isNew = true
   /** The header that it wants, if any. */
   key: string | undefined
+  /** Where people have to sign in, if they do. */
+  login: Login | undefined
+  /** Changes what it says about that. */
+  signsIn: Record<string, unknown> = {}
+  /** Changes what it says to someone who isn't signed in. */
+  challenge: string | undefined
   /** What its tools say about themselves. */
   about = "Does it"
   readonly sessions = new Set<string>()
@@ -72,8 +83,17 @@ export class Elsewhere {
       this.instead.delete(name)
       return instead(response, body, request)
     }
-    if (path.split("?")[0] !== new URL(this.url).pathname) return response.writeHead(404).end()
+    const { origin, pathname } = new URL(this.url)
+    if (this.login && path === `/.well-known/oauth-protected-resource${pathname}`)
+      return response.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ resource: this.url, authorization_servers: [this.login.url], scopes_supported: ["read"], ...this.signsIn }),
+      )
+    if (path.split("?")[0] !== pathname) return response.writeHead(404).end()
     if (this.key && headers["x-key"] !== this.key) return response.writeHead(401, { "www-authenticate": "Bearer" }).end()
+    if (this.login && !this.login.accepts(headers.authorization, this.url)) {
+      const challenge = this.challenge ?? `Bearer error="invalid_token", resource_metadata="${origin}/.well-known/oauth-protected-resource${pathname}"`
+      return response.writeHead(401, { "www-authenticate": challenge }).end()
+    }
     return this.isNew ? this.answerNew(headers, body, response) : this.answerOld(method, headers, body, response)
   }
 
@@ -92,11 +112,11 @@ export class Elsewhere {
       decoded(headers["mcp-param-region"]) === (typeof region === "string" ? region : undefined)
     if (!fits) return wrong(-32020)
     if (method === "server/discover")
-      return json(response, { id, result: { resultType: "complete", supportedVersions: [MODERN], capabilities: { tools: {} } } })
-    if (method === "tools/list") return json(response, { id, result: { resultType: "complete", ...this.page(params!) } })
+      return json(response, { id, result: { ...DONE, ...FOR_NOW, supportedVersions: [MODERN], capabilities: { tools: {} } } })
+    if (method === "tools/list") return json(response, { id, result: { ...DONE, ...FOR_NOW, ...this.page(params) } })
     if (method !== "tools/call") return wrong(-32601, 404)
     response.on("close", () => response.writableFinished || this.uses.push("stopped"))
-    json(response, { id, result: { resultType: "complete", ...(await this.use(params!, headers)) } })
+    json(response, { id, result: { ...DONE, ...(await this.use(params!, headers)) } })
   }
 
   private async answerOld(http: string, headers: IncomingHttpHeaders, message: Message, response: ServerResponse) {
@@ -119,7 +139,7 @@ export class Elsewhere {
     // Nothing is kept for anyone who comes back, unless a test does that.
     if (http === "GET") return response.writeHead(405).end()
     if (id === undefined || !method) return response.writeHead(202).end()
-    if (method === "tools/list") return json(response, { id, result: this.page(params!) })
+    if (method === "tools/list") return json(response, { id, result: this.page(params) })
     if (method !== "tools/call") return json(response, { id, error: { code: -32601, message: "Unknown" } })
     // With all that may come before a result.
     stream(response, ": hello\r\n\r\nid: 1\r\ndata:\r\n\r\n")
@@ -129,7 +149,7 @@ export class Elsewhere {
   }
 
   /** On two pages. */
-  private page = ({ cursor }: Record<string, unknown>) =>
+  private page = ({ cursor }: Record<string, unknown> = {}) =>
     cursor ? { tools: this.tools().slice(2) } : { tools: this.tools().slice(0, 2), nextCursor: "more" }
 
   async use({ name, arguments: input }: Record<string, any>, headers: IncomingHttpHeaders) {
