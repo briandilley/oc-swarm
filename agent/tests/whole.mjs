@@ -61,6 +61,10 @@ export class Whole {
   /** What it says to each request of an agent. */
   answer = says
   log = ""
+  /** What the agents asked the person. */
+  asks = []
+  /** Set while the worker lets nobody into the sandbox. */
+  isGone = false
   /** Which requests the helper got. */
   used = new Set()
   /** What this worker doesn't know. A real one would skip fields and say nothing. */
@@ -109,6 +113,7 @@ export class Whole {
   /** Like the sandbox's helper, as far as these tests need it. */
   async serve(socket) {
     socket.on("error", () => {})
+    if (this.isGone) return void socket.destroy()
     let buffer = Buffer.alloc(0)
     const parts = socket[Symbol.asyncIterator]()
     const more = async () => {
@@ -239,7 +244,10 @@ export class Whole {
   }
 
   hear(line) {
-    if (line.type === "asks") void this.allow(line)
+    if (line.type === "asks") {
+      this.asks.push(line)
+      void this.allow(line)
+    }
     if (line.n) this.entries.get(line.session).push(line)
   }
 
@@ -281,12 +289,13 @@ export function says({ messages }) {
   return tool ? { tool, input } : { text: `Heard ${messages.length} messages` }
 }
 
-async function reply(response, { text, tool, input, hangs, used = 10 }) {
+async function reply(response, { text, tool, input, hangs, refused, used = 10 }) {
   const send = (delta, finish_reason = null) => {
     const usage = finish_reason ? { prompt_tokens: used, completion_tokens: 1, total_tokens: used + 1 } : undefined
     const choices = [{ index: 0, delta, finish_reason }]
     response.write(`data: ${JSON.stringify({ id: "x", created: 1, model: "small", object: "chat.completion.chunk", choices, usage })}\n\n`)
   }
+  if (refused) return void response.writeHead(refused, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: text } }))
   response.writeHead(200, { "content-type": "text/event-stream" })
   if (hangs) return
   if (tool) send({ tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function", function: { name: tool, arguments: input } }] })
