@@ -8,6 +8,7 @@ pub mod git;
 pub mod github;
 pub mod home;
 pub mod installation;
+pub mod keeper;
 #[path = "../../../worker/tests/support/left.rs"]
 pub mod left;
 pub mod link;

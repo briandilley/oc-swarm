@@ -21,6 +21,8 @@ mod models;
 mod oldest;
 #[path = "sessions/personal.rs"]
 mod personal;
+#[path = "sessions/phones.rs"]
+mod phones;
 #[path = "sessions/private.rs"]
 mod private;
 #[path = "sessions/shared.rs"]

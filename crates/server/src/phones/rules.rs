@@ -416,6 +416,9 @@ mod tests {
             json!({ "uri": "/etc/hosts" }),
             json!({ "uri": "https://swarm.example/" }),
             json!({ "uri": " data:," }),
+            // What an OpenCode kept from an earlier prompt. 2.6.7 never gives out such an address, so
+            // the app has none to send.
+            json!({ "uri": format!("media:{}", "0a".repeat(32)) }),
             json!({ "uri": "data:,", "source": { "type": "file", "path": "/etc/hosts" } }),
             json!({ "uri": ["data:,"] }),
             json!({ "name": "hosts" }),

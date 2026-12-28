@@ -22,7 +22,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::support::PATIENCE;
+use super::PATIENCE;
 
 pub const VERSION: &str = "2.6.7";
 pub const PASSWORD: &str = "only the server knows this";
@@ -187,13 +187,17 @@ impl Keeper {
     /// Sends one request like that plugin, and returns the status and the answer. The status is 0 if
     /// the server ended the connection instead.
     pub async fn ask_server(&self, person: Uuid, method: &str, path: &str) -> (u16, String) {
-        let mut stream = self.plugin(person).await;
-        let request = format!(
-            "{method} /api/device{path} HTTP/1.1\r\nhost: swarm\r\nconnection: close\r\n\
-             content-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}"
-        );
-        // The server may have ended this already.
-        let _ = stream.write_all(request.as_bytes()).await;
+        self.send_server(person, method, path, &json!({})).await
+    }
+
+    pub async fn send_server(
+        &self,
+        person: Uuid,
+        method: &str,
+        path: &str,
+        body: &Value,
+    ) -> (u16, String) {
+        let mut stream = self.begin(person, method, path, body).await;
         let mut answer = String::new();
         let _ = timeout(PATIENCE, stream.read_to_string(&mut answer)).await;
         let status = answer
@@ -201,6 +205,20 @@ impl Keeper {
             .nth(1)
             .and_then(|status| status.parse().ok());
         (status.unwrap_or(0), answer)
+    }
+
+    /// Sends one request like that plugin, and leaves the answer to the caller.
+    pub async fn begin(&self, person: Uuid, method: &str, path: &str, body: &Value) -> UnixStream {
+        let mut stream = self.plugin(person).await;
+        let body = body.to_string();
+        let request = format!(
+            "{method} /api/device{path} HTTP/1.1\r\nhost: swarm\r\nconnection: close\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        // The server may have ended this already.
+        let _ = stream.write_all(request.as_bytes()).await;
+        stream
     }
 
     /// Starts a stock OpenCode for a person, with a folder for each machine.
@@ -296,6 +314,17 @@ impl OpenCode {
         let answer = request.basic_auth("opencode", Some(PASSWORD)).send().await;
         let answer = answer.ok().filter(|answer| answer.status().is_success())?;
         answer.json().await.ok()
+    }
+
+    /// Changes something there directly, which no phone may.
+    pub async fn post(&self, path: &str, body: &Value) -> Value {
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let request = reqwest::Client::new().post(url).json(body);
+        let request = request.basic_auth("opencode", Some(PASSWORD));
+        let answer = request.send().await.unwrap();
+        let (status, text) = (answer.status(), answer.text().await.unwrap());
+        assert!(status.is_success(), "{path}: {status} {text}");
+        serde_json::from_str(&text).unwrap()
     }
 
     /// Puts a session there, as the plugin does with a remote one.

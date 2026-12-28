@@ -3,14 +3,12 @@
 
 mod support;
 
-#[path = "phones/keeper.rs"]
-mod keeper;
 #[path = "phones/routes.rs"]
 mod routes;
 
 use std::{collections::BTreeSet, time::Duration};
 
-use keeper::{Keeper, OpenCode, PASSWORD as INNER, VERSION, about};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 use support::{
@@ -19,6 +17,7 @@ use support::{
         Browser, PASSWORD, add_machine, audit, done, invite, person, refused, set_access, set_up,
         set_up_with, sign_in_device,
     },
+    keeper::{Keeper, OpenCode, PASSWORD as INNER, VERSION, about},
     worker::add_host,
 };
 use swarm_phones::Why;
@@ -501,6 +500,96 @@ async fn two_people_at_the_same_moment_each_see_their_own_sessions() {
     let all = projects.as_array().unwrap().iter();
     let all: Vec<_> = all.map(|one| one["canonical"].as_str().unwrap()).collect();
     assert_eq!(all, [swarm.keeper.folder(id, MACHINES[0])]);
+}
+
+/// These are the requests that the app's source makes, field by field.
+#[tokio::test]
+async fn open_code_understands_what_is_left_of_the_apps_requests() {
+    let swarm = Swarm::new().await;
+    let id = swarm.id_of("alex").await;
+    let open_code = swarm.open_code_of("alex", &["Fish"]).await;
+    let phone = Phone::added(&swarm.server, &swarm.alex).await;
+    let said = async |method: Method, path: &str, body: Value| -> Value {
+        let answer = phone.send(method, path, &body).await;
+        let (status, text) = (answer.status(), answer.text().await.unwrap());
+        assert!(status.is_success(), "{path} {body}: {status} {text}");
+        serde_json::from_str(&text).unwrap_or_default()
+    };
+
+    // A lost answer has the app send it again, and that makes no second session.
+    let folder = swarm.keeper.folder(id, MACHINES[1]);
+    let new = json!({ "id": "ses_fromphone000000000000001", "location": { "directory": folder } });
+    for _ in 0..2 {
+        let made = said(Method::POST, "/api/session", new.clone()).await;
+        assert_eq!(made["data"]["id"], new["id"]);
+        assert_eq!(made["data"]["location"]["directory"], folder.as_str());
+    }
+    let all = open_code.get("/api/session").await.unwrap();
+    assert_eq!(all["data"].as_array().unwrap().len(), 2);
+    let session = "/api/session/ses_fromphone000000000000001";
+
+    // With a picture, and with what the app would like to remember about it.
+    let picture = b"not really a picture";
+    let uri = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(picture));
+    let prompt = json!({
+        "id": "msg_fromphone000000000000001", "text": "What is this?", "delivery": "steer",
+        "files": [{ "uri": uri, "name": "fish.png" }],
+        "metadata": { "displayText": "What is this?", "comments": [],
+            "notification": { "callbackURL": "https://relay.example/v2/notify/x" } },
+    });
+    let path = format!("{session}/prompt");
+    for _ in 0..2 {
+        let sent = said(Method::POST, &path, prompt.clone()).await;
+        assert_eq!(sent["data"]["id"], prompt["id"]);
+        assert!(!sent.to_string().contains("relay.example"), "{sent}");
+    }
+    let next =
+        json!({ "id": "msg_fromphone000000000000002", "text": "And now?", "delivery": "queue" });
+    said(Method::POST, &path, next).await;
+
+    for change in [json!({ "title": "Fishing" }), json!({ "archived": true })] {
+        said(Method::PATCH, session, change).await;
+    }
+    let changed = open_code.get(session).await.unwrap();
+    assert_eq!(changed["data"]["title"], "Fishing");
+    assert!(changed["data"]["time"]["archived"].is_number(), "{changed}");
+    said(
+        Method::POST,
+        &format!("{session}/view"),
+        json!({ "idle": 1 }),
+    )
+    .await;
+    let stopped = phone.request(Method::POST, &format!("{session}/interrupt?resume=true"));
+    // The app needs this field, or it says that stopping failed.
+    let stopped = done(stopped.send().await.unwrap()).await;
+    assert!(stopped["interrupted"].is_boolean(), "{stopped}");
+
+    // A question as our plugin asks it, once answered and once put away.
+    let form = json!({ "title": "The remote agent asks", "fields": [
+        { "key": "answer", "type": "string", "title": "Which one?" },
+        { "key": "all", "type": "multiselect", "options": [{ "value": "a", "label": "A" }] },
+        { "key": "sure", "type": "boolean" },
+    ] });
+    let forms = format!("{session}/form");
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let made = open_code.post(&forms, &form).await;
+        asked.push(format!("{forms}/{}", made["data"]["id"].as_str().unwrap()));
+    }
+    let shown = phone.json(&forms).await;
+    assert_eq!(shown["data"].as_array().unwrap().len(), 2);
+    let answer = json!({ "answer": "The blue one", "all": ["a"], "sure": true });
+    let reply = json!({ "answer": answer });
+    said(Method::POST, &format!("{}/reply", asked[0]), reply).await;
+    let state = phone.json(&asked[0]).await["data"]["state"].take();
+    assert_eq!(state, json!({ "status": "answered", "answer": answer }));
+    let away = phone.request(Method::DELETE, &format!("{}?message=Not%20now", asked[1]));
+    assert!(away.send().await.unwrap().status().is_success());
+    let state = phone.json(&asked[1]).await["data"]["state"].take();
+    assert_eq!(
+        state,
+        json!({ "status": "cancelled", "message": "Not now" })
+    );
 }
 
 /// OpenCode copied them just now, and would say that all of them are from then.
