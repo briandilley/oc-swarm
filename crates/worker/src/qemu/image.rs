@@ -17,10 +17,14 @@ use swarm_protocol::archive;
 use tokio::process::Command;
 
 use super::{
-    PROCESSOR, create_private, find, hardware_problem, user_for,
+    PROCESSOR, find, hardware_problem, user_for,
     virtual_machine::{Connects, Disk, ForTests, Setup, VirtualMachine, wait_until_ended},
 };
-use crate::{backend::Programs, outside::Outside};
+use crate::{
+    backend::Programs,
+    notes::{create_private, is_name},
+    outside::Outside,
+};
 
 pub const NAME: &str = "alpine-3.25.1";
 pub const KERNEL: &str = "kernel";
@@ -90,7 +94,7 @@ pub async fn prepare(
     files: Option<&Path>,
     disk_gb: u32,
 ) -> anyhow::Result<()> {
-    if !super::is_name(name) {
+    if !is_name(name) {
         bail!("an image's name can only have letters, digits, dots, dashes and underscores");
     }
     if let Some(problem) = hardware_problem() {
@@ -306,7 +310,7 @@ pub fn list(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder.join("images")).into_iter().flatten();
     let names = entries.flatten().map(|entry| entry.file_name());
     let mut names: Vec<_> = names.filter_map(|name| name.into_string().ok()).collect();
-    names.retain(|name| super::is_name(name));
+    names.retain(|name| is_name(name));
     names.sort();
     names
 }

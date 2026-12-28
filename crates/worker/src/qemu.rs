@@ -7,19 +7,17 @@ mod virtual_machine;
 
 use std::{
     collections::HashMap,
-    fs::{self, DirBuilder, File, OpenOptions},
-    io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    fs::{self, File, OpenOptions},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread::available_parallelism,
 };
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use async_trait::async_trait;
 pub use confine::Layers;
 use rustix::process::getuid;
-use serde::{Deserialize, Serialize};
 use swarm_protocol::{
     NO_PROXY,
     streams::{self, CantOpen, Stream},
@@ -34,6 +32,7 @@ use crate::{
         About, Activity, Backend, Condition, Failure, Found, HOME, Io, NormalNetwork, Programs,
         Readiness, Spec, proxy_variables,
     },
+    notes::{self, ABOUT, Notes, made, may_have_run},
     outside::Outside,
 };
 
@@ -49,11 +48,8 @@ const PROCESSOR: &str = "aarch64";
 const QEMU: &str = "qemu-system-x86_64";
 #[cfg(not(target_arch = "x86_64"))]
 const QEMU: &str = "qemu-system-aarch64";
-const ABOUT: &str = "about.json";
 /// Everything that is different from the image.
 const CHANGES: &str = "changes";
-/// Exists from just before the sandbox first runs. Without it, nobody can have used it.
-const READY: &str = "ready";
 /// Exists if the sandbox ended too early the last time, for as long as it runs again.
 const LOST: &str = "lost";
 /// What its owner then reads.
@@ -63,22 +59,13 @@ const MAY_BE_LOST: &str = "This sandbox ended before it had saved everything. Fi
 pub struct Qemu {
     /// Holds the images, and the sandboxes of every host that this computer has been.
     folder: PathBuf,
-    host: String,
+    notes: Notes,
     /// This worker's own program, which also looks after each virtual machine.
     worker: PathBuf,
     programs: Programs,
     running: Mutex<HashMap<String, Arc<VirtualMachine>>>,
     pub for_tests: ForTests,
     outside: Arc<Outside>,
-}
-
-/// What a sandbox was made with.
-#[derive(Serialize, Deserialize)]
-struct Made {
-    owner: String,
-    machine: String,
-    cpu_millis: u32,
-    memory_mb: u32,
 }
 
 impl Qemu {
@@ -92,33 +79,18 @@ impl Qemu {
         outside: Arc<Outside>,
     ) -> Self {
         let qemu = Self {
+            notes: Notes::new(folder.clone(), host),
             folder,
-            host: host.into(),
             worker,
             programs: Programs(helpers),
             running: Mutex::default(),
             for_tests: ForTests::from_environment(),
             outside,
         };
-        if let Err(error) = qemu.finish_removing() {
+        if let Err(error) = qemu.notes.finish_removing() {
             tracing::warn!(%error, "can't remove what is left of old sandboxes");
         }
         qemu
-    }
-
-    /// An earlier worker may have been interrupted.
-    fn finish_removing(&self) -> anyhow::Result<()> {
-        let folder = self.sandboxes()?;
-        if !folder.exists() {
-            return Ok(());
-        }
-        for entry in fs::read_dir(folder)? {
-            let entry = entry?;
-            if entry.file_name().as_encoded_bytes().starts_with(b".") {
-                fs::remove_dir_all(entry.path())?;
-            }
-        }
-        Ok(())
     }
 
     fn running(&self) -> MutexGuard<'_, HashMap<String, Arc<VirtualMachine>>> {
@@ -140,28 +112,6 @@ impl Qemu {
         let mut all = running.values();
         all.any(|one| one.has_device_problem && !one.has_ended())
             .then(|| PROBLEM.into())
-    }
-
-    fn sandboxes(&self) -> anyhow::Result<PathBuf> {
-        if !is_name(&self.host) {
-            bail!("this host has an unusable ID");
-        }
-        Ok(self.folder.join("sandboxes").join(&self.host))
-    }
-
-    fn sandbox(&self, id: &str) -> anyhow::Result<PathBuf> {
-        if !is_name(id) {
-            bail!("a sandbox has an unusable ID");
-        }
-        Ok(self.sandboxes()?.join(id))
-    }
-
-    fn existing(&self, id: &str) -> anyhow::Result<PathBuf> {
-        let folder = self.sandbox(id)?;
-        if !folder.exists() {
-            bail!("sandbox {id} doesn't exist");
-        }
-        Ok(folder)
     }
 
     /// What a virtual machine that took control of QEMU could reach here, and how to prevent
@@ -305,21 +255,9 @@ impl Backend for Qemu {
     }
 
     async fn list(&self) -> Result<Vec<Found>, Failure> {
-        let entries = match fs::read_dir(self.sandboxes()?) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
         let mut all = Vec::new();
-        for entry in entries {
-            let Ok(id) = entry?.file_name().into_string() else {
-                continue;
-            };
-            // Others are only just being made or removed.
-            if !is_name(&id) {
-                continue;
-            }
-            let folder = self.sandbox(&id)?;
+        for id in self.notes.ids()? {
+            let folder = self.notes.of(&id)?;
             let made = made(&folder)?;
             let has = |name: &str| folder.join(name).exists();
             let running = self.virtual_machine(&id);
@@ -331,7 +269,7 @@ impl Backend for Qemu {
             };
             let (condition, lost) = if running.is_some() {
                 (Condition::Running, has(LOST))
-            } else if !has(READY) {
+            } else if !may_have_run(&folder) {
                 (Condition::Incomplete, false)
             } else if is_in_use(&folder.join(ABOUT)) {
                 // Perhaps left behind by an earlier worker.
@@ -362,20 +300,7 @@ impl Backend for Qemu {
                 sandbox.image
             )));
         };
-        let folder = self.sandbox(&sandbox.id)?;
-        let new = unlisted(&folder);
-        create_private(&new)?;
-        let made = Made {
-            owner: sandbox.owner.clone(),
-            machine: sandbox.machine.clone(),
-            cpu_millis: sandbox.cpu_millis,
-            memory_mb: sandbox.memory_mb,
-        };
-        let mut about = File::create(new.join(ABOUT))?;
-        about.write_all(&serde_json::to_vec(&made)?)?;
-        about.sync_all()?;
-        // From now on it is listed.
-        fs::rename(new, &folder)?;
+        let folder = self.notes.add(sandbox)?;
         // Links, so that the image can be replaced or removed.
         for part in [image::KERNEL, image::DRIVERS, image::DISK] {
             fs::hard_link(image.join(part), folder.join(part))?;
@@ -396,18 +321,14 @@ impl Backend for Qemu {
         // From here on it is kept, also after a power cut. So the disk first has everything that
         // it needs to start again.
         File::open(folder.join(CHANGES))?.sync_all()?;
-        let mut first = FirstStart(Some(folder.join(READY)));
-        File::create(folder.join(READY))?;
-        for changed in [Some(folder.as_path()), folder.parent()] {
-            File::open(changed.context("no folder")?)?.sync_all()?;
-        }
+        let first = notes::first_start(&folder)?;
         self.run(&sandbox.id, &folder, sandbox.network).await?;
-        first.0 = None;
+        first.succeeded();
         Ok(())
     }
 
     async fn start(&self, id: &str, network: NetworkKind) -> Result<(), Failure> {
-        let folder = self.existing(id)?;
+        let folder = self.notes.existing(id)?;
         if self.virtual_machine(id).is_some() {
             return Ok(());
         }
@@ -418,7 +339,7 @@ impl Backend for Qemu {
     }
 
     async fn stop(&self, id: &str) -> Result<(), Failure> {
-        let folder = self.existing(id)?;
+        let folder = self.notes.existing(id)?;
         self.running().remove(id);
         if wait_until_ended(&folder.join(ABOUT)).await {
             Ok(())
@@ -428,7 +349,7 @@ impl Backend for Qemu {
     }
 
     async fn delete(&self, id: &str) -> Result<(), Failure> {
-        let Ok(folder) = self.existing(id) else {
+        let Ok(folder) = self.notes.existing(id) else {
             return Ok(());
         };
         if let Some(running) = self.virtual_machine(id) {
@@ -440,14 +361,11 @@ impl Backend for Qemu {
             _ => {}
         }
         self.stop(id).await?;
-        // At once, because half of it couldn't be listed any more.
-        let old = unlisted(&folder);
-        fs::rename(folder, &old)?;
-        Ok(fs::remove_dir_all(old)?)
+        Ok(notes::remove(&folder)?)
     }
 
     async fn connect(&self, id: &str) -> Result<Box<dyn Io>, Failure> {
-        self.existing(id)?;
+        self.notes.existing(id)?;
         let Some(running) = self.virtual_machine(id) else {
             return Err(Failure::Explained("This sandbox isn't running.".into()));
         };
@@ -502,7 +420,7 @@ impl Backend for Qemu {
     async fn disk_use(&self) -> Result<HashMap<String, u64>, Failure> {
         let mut all = HashMap::new();
         for Found { id, .. } in self.list().await? {
-            let changes = fs::metadata(self.sandbox(&id)?.join(CHANGES))?;
+            let changes = fs::metadata(self.notes.of(&id)?.join(CHANGES))?;
             all.insert(id, changes.blocks() * 512);
         }
         Ok(all)
@@ -528,41 +446,6 @@ pub async fn wait_until_saved(folder: &Path) {
     for lock in locks {
         wait_until_ended(&lock).await;
     }
-}
-
-fn made(folder: &Path) -> anyhow::Result<Made> {
-    let made = fs::read(folder.join(ABOUT)).context("can't read about a sandbox")?;
-    serde_json::from_slice(&made).context("a sandbox's description is damaged")
-}
-
-/// Forgets that a sandbox may have run, if its first start fails or is canceled.
-struct FirstStart(Option<PathBuf>);
-
-impl Drop for FirstStart {
-    fn drop(&mut self) {
-        if let Some(ready) = &self.0 {
-            let _ = fs::remove_file(ready);
-        }
-    }
-}
-
-/// Where a sandbox is while it is being made or removed.
-fn unlisted(folder: &Path) -> PathBuf {
-    let mut name = std::ffi::OsString::from(".");
-    name.push(folder.file_name().unwrap_or_default());
-    folder.with_file_name(name)
-}
-
-/// Whether something can be the name of a folder here.
-fn is_name(name: &str) -> bool {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-    let starts_well = name.starts_with(|c: char| c.is_ascii_alphanumeric());
-    starts_well && name.len() <= 60 && name.chars().all(allowed)
-}
-
-fn create_private(folder: &Path) -> anyhow::Result<()> {
-    let created = DirBuilder::new().recursive(true).mode(0o700).create(folder);
-    created.with_context(|| format!("can't create {}", folder.display()))
 }
 
 /// A user that nothing else on this computer is likely to be, and different for each virtual
