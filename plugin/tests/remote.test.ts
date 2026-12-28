@@ -3569,7 +3569,8 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   for (const [command, answer] of [
     ["/undo", "The remote agent can't undo yet."],
     ["/compact", "The remote agent shortens its own memory"],
-    ["/btw what is this", "A side question can't reach the remote agent yet."],
+    // Only what is on its first line.
+    ["/btw what is this", "A side question can't reach"],
     ["/fork", "A remote session can't be copied yet."],
     ["/cd ..", "This session stays on its machine."],
     ["/terminal", "A terminal would open on this computer"],
