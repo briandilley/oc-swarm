@@ -13,6 +13,7 @@ use std::{
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::{process::Command, time::sleep};
+use uuid::Uuid;
 
 use super::{
     browser::{Browser, PASSWORD, choice, done},
@@ -66,8 +67,7 @@ impl Installation {
         .await;
         let container = Container(container);
         let address = docker(&["port", &container.0, "5432/tcp"]).await;
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
-        let port = port.unwrap().port();
+        let port = free_port();
         let installation = Self {
             url: format!("http://127.0.0.1:{port}"),
             folder,
@@ -335,6 +335,15 @@ impl Installation {
         .await;
         browser
     }
+}
+
+/// Its server is stopped and started many times. Computers give ports above these to outgoing
+/// connections, and one of those could take it in between.
+fn free_port() -> u16 {
+    let mut ports = std::iter::repeat_with(|| 10_000 + Uuid::new_v4().as_fields().1 % 20_000);
+    ports
+        .find(|&port| TcpListener::bind(("127.0.0.1", port)).is_ok())
+        .unwrap()
 }
 
 async fn quiet(arguments: &[&str]) -> bool {
