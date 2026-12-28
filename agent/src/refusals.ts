@@ -7,9 +7,13 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import type { Session } from "@opencode/sdk/effect"
 import { Effect } from "effect"
 
+import { isShared } from "./shared"
+
 const REFUSED = ["provider.invalid-request", "provider.content-filter"]
-const INSTEAD =
-  "[A picture was here. The AI service refused a request with it, so it isn't shown. Its file is still there. Tell the person if that matters.]"
+const REFUSED_IT = "A picture was here. The AI service refused a request with it, so it isn't shown."
+const INSTEAD = `[${REFUSED_IT} Its file is still there. Tell the person if that matters.]`
+/** For what a shared tool returned, which never was in the sandbox. */
+const INSTEAD_OF_SHARED = `[${REFUSED_IT} It came from a shared tool, so the sandbox has no file of it. Tell the person if that matters.]`
 export const WITHOUT =
   "The AI service refused a request with pictures, so the agent went on without them. It said: "
 
@@ -109,9 +113,10 @@ function without(messages: SessionRequestMessage[], hidden: Set<string>) {
         return { type: "text" as const, text: INSTEAD }
       }
       if (part.type !== "tool-result" || part.result.type !== "content") return part
+      const text = isShared(part.name) ? INSTEAD_OF_SHARED : INSTEAD
       const value = part.result.value.map((item) =>
         item.type === "file" && item.mime.startsWith("image/") && isHidden(nameOf(item.uri), index)
-          ? { type: "text" as const, text: INSTEAD }
+          ? { type: "text" as const, text }
           : item,
       )
       return { ...part, result: { ...part.result, value } }

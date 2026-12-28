@@ -120,6 +120,9 @@ call that never reached the device certainly didn't happen, and the agent hears 
   session and 8 for a device. All results together take up to 64 MB of the server's memory,
   and those of one person 16 MB. The server gives up on a result when nothing of it arrives for 30
   seconds, or when nobody waits for its call any more.
+- The daemon makes pictures of these tools smaller in the same queue as all others
+  ([ADR 0032](0032-files-of-a-prompt-wait-on-the-server.md)). They aren't files in the sandbox. If the AI
+  service refuses one, the agent hears that, and has to use the tool again to get another.
 - A question that nobody answers ends after a day. Claude Code would give up on the tool after about
   28 hours. We measured that it has no shorter limit for tools that OpenCode gives it.
 - The audit log says that a person started or stopped sharing, but not what. It can't say more,

@@ -1,6 +1,7 @@
 //! Tools that people share from their devices. The device is ours, and does by hand what the
 //! plugin does. Everything else is real.
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::{
@@ -11,9 +12,11 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    Place, allow, asks, id, last_number, of, path,
+    Place, allow, asks,
+    files::{arrived, pictures, png},
+    id, last_number, of, path,
     support::{
-        browser::{Browser, audit, done, person, refused, set_access},
+        browser::{Browser, audit, done, person, refused, sent_file, set_access},
         home::docker,
     },
     turn, until,
@@ -270,6 +273,97 @@ async fn agents_use_tools_that_their_person_shares() {
         json!([{ "name": "Browser", "tools": ["open", "shot"] }])
     );
     assert_eq!(alex.json("/shared-tools").await[0]["name"], "Alex's laptop");
+}
+
+fn picture(png: &[u8]) -> Value {
+    json!([{ "type": "image", "mime": "image/png", "data": BASE64_STANDARD.encode(png) }])
+}
+
+/// The other pictures of a session are files in the sandbox, but not these.
+#[tokio::test]
+async fn a_refused_picture_of_a_shared_tool_has_no_file() {
+    let place = Place::new().await;
+    let laptop = Laptop::new(&place, &place.home.riley, "Laptop").await;
+    laptop.share().await;
+    let bad = png(64, 48, 99);
+    let refused = BASE64_STANDARD.encode(&bad);
+    place.asked.3.lock().unwrap().push(refused);
+
+    let session = place.start("shared_browser_shot: {}\nsay: Went on").await;
+    let question = asks(&place, &session, 0).await;
+    allow(&place, &session, &question).await;
+    let call = laptop.call().await;
+    done(laptop.give(&call, picture(&bad)).await).await;
+    let entries = turn(&place, &session, 0).await;
+    let retries = of(&entries, "retry");
+    assert_eq!(retries.len(), 1, "{entries:?}");
+    assert_eq!(retries[0]["pictures"], true);
+    assert_eq!(of(&entries, "text")[0]["text"], "Went on");
+    assert!(pictures(&place).is_empty());
+    let asked = place.last_question();
+    assert!(asked.contains("the sandbox has no file of it"), "{asked}");
+    assert!(!asked.contains("Its file is still there"), "{asked}");
+}
+
+/// They would take too much of the daemon's memory at the same time. See `large_pictures_take_turns`.
+#[tokio::test]
+async fn large_pictures_of_shared_tools_take_turns_too() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    laptop.share().await;
+    let large = [10, 20, 30].map(|shade| png(5000, 5000, shade));
+    let file = sent_file(riley, "large.png", large[2].clone()).await;
+    let prompted = place.start("say: Ready").await;
+    let after = last_number(&turn(&place, &prompted, 0).await);
+
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let session = place.start("shared_browser_shot: {}\nsay: Done").await;
+        let question = asks(&place, &session, 0).await;
+        allow(&place, &session, &question).await;
+        sessions.push((session, 0));
+    }
+    let mut calls: Vec<Value> = Vec::new();
+    while calls.len() < 2 {
+        let running: Vec<_> = calls.iter().map(|call| &call["id"]).collect();
+        let next = laptop.next(&running).await;
+        calls.extend(next["calls"].as_array().unwrap().iter().cloned());
+    }
+    let daemon = place.daemon().await;
+    let started = ["inspect", "-f", "{{.State.StartedAt}}", &daemon];
+    let before = docker(&started).await;
+
+    let files = [file];
+    let (one, two, ()) = tokio::join!(
+        laptop.give(&calls[0], picture(&large[0])),
+        laptop.give(&calls[1], picture(&large[1])),
+        place.prompt_with(&prompted, "say: Done", &files),
+    );
+    done(one).await;
+    done(two).await;
+    sessions.push((prompted, after));
+    for (session, after) in &sessions {
+        let entries = turn(&place, session, *after).await;
+        assert_eq!(of(&entries, "text")[0]["text"], "Done", "{entries:?}");
+        assert!(
+            results(&entries).iter().all(|text| text == "[image]"),
+            "{entries:?}"
+        );
+    }
+    // Without memory it would have ended, and started again by itself.
+    let events = ["exec", &daemon, "cat", "/sys/fs/cgroup/memory.events"];
+    let events = docker(&events).await;
+    assert!(events.contains("oom_kill 0"), "{events}");
+    assert_eq!(docker(&started).await, before);
+
+    // The service only got smaller ones.
+    let asked = place.asked.all();
+    let asked: Vec<_> = asked.iter().map(|(_, one)| one.to_string()).collect();
+    assert_eq!(arrived(&place), (3, 1));
+    for original in large.map(|png| BASE64_STANDARD.encode(png)) {
+        assert!(!asked.iter().any(|one| one.contains(&original)));
+    }
 }
 
 #[tokio::test]

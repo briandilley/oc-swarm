@@ -16,6 +16,9 @@ import { rootOf } from "./questions"
 /** OpenCode doesn't ask about these, because the server does. */
 export const SHARED = "shared"
 
+/** Also for tools that nobody shares any more. The server gives all of them such names. */
+export const isShared = (tool: string) => tool.startsWith("shared_")
+
 type SharedTool = {
   /** What agents call it. Always different from the daemon's own tools. */
   name: string
