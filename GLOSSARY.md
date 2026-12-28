@@ -131,6 +131,8 @@ _Avoid_: Shared sandbox, home
 
 **Session transcript**: The record of prompts, replies, and tool output in a **Session**. The **Host** has the original and the server a copy, which only the **Session**'s owner can read or delete.
 
+**Prompt file**: A file that a **User** adds to a prompt. The **Agent** gets it in its **Sandbox**, and the AI is also shown pictures. The server has its contents only until then. People see "files" of a prompt.
+
 **Remote session**: A **Session** with an **Agent** on a selected remote **Machine**.
 
 **Delegation**: Assignment of a **Task** from an existing conversation to another **Agent**, with progress and results returned to that conversation.

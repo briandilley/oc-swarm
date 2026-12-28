@@ -197,6 +197,10 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - The owner of a sandbox can also look through its files on the web page,
   download files and folders, and upload files such as a screenshot or test
   data. See [ADR 0029](adr/0029-files-pass-through-the-server.md).
+- They can also add files of up to 20 MB to a prompt, on the web page and in
+  OpenCode. The agent gets them as files in its sandbox, and the AI is shown
+  pictures. Only the person can choose which files. See
+  [ADR 0032](adr/0032-files-of-a-prompt-wait-on-the-server.md).
 - Files from a sandbox never run or open as a page on the server's address.
 - Hidden files can contain saved logins. Leave them out until the owner asks
   for them, and say so.

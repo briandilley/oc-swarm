@@ -233,6 +233,14 @@ Send another prompt while the agent works to correct it. It reads that before it
 step. **Stop** ends what it does, with every command it started. **Show changes** compares
 the session's files with how they were when it started.
 
+**Add files** sends files along with a prompt, such as a screenshot or a log. You can also drop
+them anywhere on the page or paste them. A prompt can have up to 10 files with 20 MB together.
+The agent finds them in the `.swarm-files` folder of its session, which Git and **Show changes**
+leave out. The AI also sees PNG, JPEG, GIF and WebP pictures, if its model can. The conversation
+says whether it did. On an iPhone, choose **Pictures** for photos, because **Any files** gives the
+agent a format that the AI can't see. Larger files go through **Files**. The server keeps files
+encrypted until the agent has them, and then deletes them.
+
 If an agent is interrupted, its session says why and waits for you. That happens when its
 machine restarts or loses contact with the server for too long, when you lose access to the
 machine, or when you disconnect its AI connection. Nothing goes on or runs again by itself.
@@ -326,7 +334,13 @@ sessions with their state, next to the local session you have open.
 `/swarm-new` starts a remote session. Choose a machine that you set up, an AI connection and
 a model, then type what the agent should do. Its reply and the tools it uses appear as they happen. Press
 Esc to go back to your local work, which goes on in the same OpenCode, and run `/swarm` to
-return. Remote agents can't see your local files.
+return. Remote agents can't see your local files, except those that you add to a prompt.
+
+To add a file, drop it on the prompt box. Your terminal pastes its path, and OpenCode makes that
+a file and says so above the prompt. Press Ctrl+T if you meant the text, or to remove a file again.
+Ctrl+L asks for a path instead, and Ctrl+V adds a picture that you copied, such as a screenshot.
+Names that often belong to secrets, such as `.env` or `id_ed25519`, need a `yes` first. If
+OpenCode runs on another computer over SSH, it only finds files there.
 
 If you saved an API key for Anthropic, OpenAI or OpenRouter in OpenCode, your remote agents can use
 it too. Run `/swarm-add-account`, choose the account and type `yes`. OpenCode then copies the key

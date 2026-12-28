@@ -153,6 +153,8 @@ sequenceDiagram
    needs. The worker creates or starts them.
 2. Once both run, the server gives the daemon the AI key and the prompt. Each prompt has
    an ID, so sending it again after a lost connection does no harm.
+   If it has files, the server first has the sandbox helper write them to the session's
+   folder. The daemon then reads the pictures from there and shows them to the model.
 3. The daemon calls the model and runs its tools in the sandbox through the worker.
 4. The server follows the daemon's log. It saves every numbered entry, then passes it on
    to open pages. A page that reconnects asks for what comes after its last entry.
@@ -161,6 +163,10 @@ sequenceDiagram
 6. The daemon stops when none of the user's sessions there were active for 15 minutes. It
    keeps the sessions, and the next prompt starts it again. It stays while an agent or one
    of its subagents works or waits for an answer.
+
+Files are sent before their prompt, which then names their IDs. Until they are in the sandbox,
+the server keeps them encrypted. See
+[ADR 0032](adr/0032-files-of-a-prompt-wait-on-the-server.md).
 
 ## How the server's copy stays complete
 
@@ -417,6 +423,8 @@ the web pages, in `plugin/src/conversation.ts`. So are the words for questions a
   a prompt or an answer again by itself, because the person may have changed their mind.
   Choosing another AI connection works in the same way. If the session stopped, ended or lost
   its AI connection meanwhile, a prompt that didn't arrive stays on the page.
+- The files of a prompt go first, and only when the person sends it. If that breaks off, the
+  prompt isn't sent, and both stay in the prompt box. The next attempt sends the missing ones.
 
 ## Which versions work together
 
@@ -464,6 +472,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
 - [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
+- [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
 
 ## First version
 
