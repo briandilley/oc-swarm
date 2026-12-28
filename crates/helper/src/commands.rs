@@ -237,8 +237,10 @@ async fn send_rest(
     replies: &mut Replies,
 ) -> Result<(), Stop> {
     let mut sent = 0;
+    // Asks Linux itself. Tokio may not have heard of the last output yet when the command has
+    // already ended, and its `try_read` would then find nothing.
     while sent < MOST_LEFT
-        && let Ok(length @ 1..) = pipe.try_read(buffer)
+        && let Ok(length @ 1..) = rustix::io::read(pipe, &mut *buffer)
     {
         replies.send(kind(buffer[..length].into())).await?;
         sent += length;
@@ -486,4 +488,41 @@ fn parent_and_group(process: i32) -> Option<(i32, i32)> {
     let (_, fields) = status.rsplit_once(')')?;
     let mut fields = fields.split_whitespace().skip(1);
     Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use swarm_protocol::{
+        streams::{End, connect, refuse},
+        v1::HelperReply,
+    };
+    use tokio::{
+        io::{copy, duplex, split},
+        time::timeout,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_last_output_is_sent_before_tokio_hears_of_it() {
+        let echo = async |stream| {
+            let (mut from, mut to) = split(stream);
+            let _ = copy(&mut from, &mut to).await;
+        };
+        let (near, far) = duplex(1024);
+        let (opener, work) = connect(near, End::Near(1, 0), refuse);
+        tokio::spawn(work);
+        tokio::spawn(connect(far, End::Far(1, 0), echo).1);
+        let (mut sent, to) = split(opener.open().await.unwrap());
+        let mut replies = Replies(to);
+
+        // Tokio only looks for news while this waits for something, which it doesn't in between.
+        let (command, output) = pipe().unwrap();
+        rustix::io::write(&command, b"last").unwrap();
+        let rest = send_rest(&output, &mut [0; 8], Body::Stdout, &mut replies).await;
+        assert!(rest.is_ok());
+        let reply = timeout(Duration::from_secs(5), streams::read(&mut sent)).await;
+        let reply: HelperReply = reply.expect("the output is lost").unwrap();
+        assert_eq!(reply.body, Some(Body::Stdout(b"last".into())));
+    }
 }
