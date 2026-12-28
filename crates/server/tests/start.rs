@@ -1,5 +1,7 @@
 mod support;
 
+use std::fs;
+
 use support::{PATIENCE, Server, TestDatabase, command, link::Link};
 use tokio::time::timeout;
 
@@ -180,5 +182,52 @@ async fn refuses_a_name_for_previews_that_isnt_separate() {
         let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
         assert!(!output.status.success(), "{name} should be refused");
         assert!(text.contains(reason), "{name}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn previews_at_a_name_need_a_certificate_for_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    let database = TestDatabase::new().await;
+    let start = |names: &[&str]| {
+        let names: Vec<_> = names.iter().map(|name| (*name).to_owned()).collect();
+        let made = rcgen::generate_simple_self_signed(names).unwrap();
+        fs::write(path("cert.pem"), made.cert.pem()).unwrap();
+        fs::write(path("key.pem"), made.signing_key.serialize_pem()).unwrap();
+        let mut command = command(&database.url());
+        command
+            .env("SWARM_URL", "https://swarm.example.com")
+            .env("SWARM_PREVIEW_NAME", "Previews.example.net")
+            .env("SWARM_PREVIEW_PORTS", "0,0")
+            .env("SWARM_TLS_CERT", path("cert.pem"))
+            .env("SWARM_TLS_KEY", path("key.pem"));
+        command
+    };
+    for names in [
+        &["swarm.example.com"][..],
+        &["swarm.example.com", "*.example.net", "example.net"],
+    ] {
+        let mut command = start(names);
+        if names.len() > 1 {
+            // A wildcard only stands for one part of a name.
+            command.env("SWARM_PREVIEW_NAME", "a.previews.example.net");
+        }
+        let output = timeout(PATIENCE, command.output()).await.unwrap().unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(!output.status.success());
+        assert!(
+            text.contains("isn't for") && text.contains("Get one for both names"),
+            "{text}"
+        );
+    }
+    for names in [
+        ["swarm.example.com", "previews.example.net"],
+        ["swarm.example.com", "*.example.net"],
+    ] {
+        let server = Server::run(start(&names)).await;
+        server.wait_for_line("database is ready").await;
+        assert!(server.log().contains("previews"));
+        server.stop().await;
     }
 }

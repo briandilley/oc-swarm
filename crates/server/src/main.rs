@@ -69,7 +69,7 @@ use std::{
     future::pending,
     io::{self, IsTerminal, read_to_string, stderr, stdin, stdout},
     net::{SocketAddr, TcpListener},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -155,6 +155,11 @@ async fn main() -> anyhow::Result<()> {
     }
     let addresses = settings.addresses();
     let second = settings.second()?;
+    let also = second.as_ref().map(|second| second.name.clone());
+    let has_name = also.is_some();
+    if has_name && settings.tls_cert.is_none() {
+        bail!("SWARM_PREVIEW_NAME needs SWARM_TLS_CERT and SWARM_TLS_KEY");
+    }
     let own = match &settings.certificate_key_file {
         Some(key) if !settings.certificate_names.is_empty() => {
             Some(OwnCertificate::open(key, &settings.certificate_names)?)
@@ -171,19 +176,19 @@ async fn main() -> anyhow::Result<()> {
     }
     // Another certificate, so that hosts and devices never take a preview for the server.
     let preview_tls = match &own {
-        Some(own) => {
-            let own = own_tls(own.for_previews()?)?;
-            Some(Listener::new(own, settings.url.clone(), None))
-        }
+        Some(own) => Some(own_tls(own.for_previews()?)?),
         None => None,
     };
     let passkeys = Passkeys::at(database.pool.clone(), &settings.url, own.is_some())?;
     let identity = Identity::new(database.pool.clone(), passkeys);
     let tls = match (own, settings.tls_cert, settings.tls_key) {
         (Some(own), ..) => Some(own_tls(own)?),
-        (None, Some(cert), Some(key)) => Some(tls(cert, key).await?),
+        (None, Some(cert), Some(key)) => Some(tls(cert, key, also).await?),
         _ => None,
     };
+    // One from someone else has the names of both, and that is how others recognize the server.
+    let preview_tls = preview_tls.or_else(|| tls.clone().filter(|_| has_name));
+    let preview_tls = preview_tls.map(|tls| Listener::new(tls, settings.url.clone(), None));
     let tls = tls.map(|tls| Listener::new(tls, settings.url.clone(), fingerprint.clone()));
     let previews = settings.preview_ports.iter();
     let previews = previews.map(|port| listen_on((settings.listen.ip(), *port).into()));
@@ -361,16 +366,29 @@ async fn serve(
     }
 }
 
-async fn tls(cert: PathBuf, key: PathBuf) -> anyhow::Result<RustlsConfig> {
+/// The certificate may need another name `also`.
+async fn tls(cert: PathBuf, key: PathBuf, also: Option<String>) -> anyhow::Result<RustlsConfig> {
+    let lacks = move |cert: &Path| match &also {
+        Some(name) if !certificate::is_for(cert, name)? => anyhow::Ok(Some(format!(
+            "the certificate in SWARM_TLS_CERT isn't for {name}. Get one for both names, or browsers \
+             refuse previews"
+        ))),
+        _ => Ok(None),
+    };
     let config = RustlsConfig::from_pem_file(&cert, &key)
         .await
         .context("can't use SWARM_TLS_CERT and SWARM_TLS_KEY")?;
+    if let Some(problem) = lacks(&cert)? {
+        bail!(problem);
+    }
     let reload = config.clone();
     tokio::spawn(async move {
         loop {
             sleep(RELOAD_CERTIFICATE_EVERY).await;
             if let Err(error) = reload.reload_from_pem_file(&cert, &key).await {
                 tracing::warn!(%error, "can't reload the certificate, keeping the old one");
+            } else if let Ok(Some(problem)) = lacks(&cert) {
+                tracing::warn!("{problem}");
             }
         }
     });

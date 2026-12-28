@@ -20,10 +20,13 @@ pub struct Cookies {
 }
 
 impl Cookies {
+    /// The names of all of them with HTTPS.
+    pub const SECURE: [&str; 2] = ["__Host-sign-in", "__Host-passkey"];
+
     /// The prefix makes browsers refuse a cookie set by another subdomain.
     fn name(self) -> &'static str {
         if self.secure {
-            "__Host-sign-in"
+            Self::SECURE[0]
         } else {
             "sign-in"
         }
@@ -56,7 +59,7 @@ impl Cookies {
 
     fn asked_name(self) -> &'static str {
         if self.secure {
-            "__Host-passkey"
+            Self::SECURE[1]
         } else {
             "passkey"
         }

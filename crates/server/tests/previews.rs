@@ -217,6 +217,17 @@ async fn riley_opens_a_preview_and_the_program_sees_a_local_browser() {
         ("origin", preview.origin.clone()),
         ("referer", format!("{}/page", preview.origin)),
         ("sec-fetch-site", "same-origin".into()),
+        // From a proxy in front of the server.
+        ("forwarded", "host=proxy.test".into()),
+        ("via", "1.1 proxy.test".into()),
+        ("x-forwarded-host", "proxy.test".into()),
+        ("x-forwarded-for", "192.168.1.77, proxy.test".into()),
+        ("x-real-ip", "proxy.test".into()),
+        // Never belongs here, but would open the swarm.
+        (
+            "cookie",
+            "c=3; __Host-sign-in=proxy.test; __HOST-passkey=proxy.test".into(),
+        ),
     ];
     let own: Vec<_> = own.iter().map(|(name, value)| (*name, &**value)).collect();
     let answer = preview.get("/a%20b?c=d", &own).await;
@@ -227,10 +238,11 @@ async fn riley_opens_a_preview_and_the_program_sees_a_local_browser() {
         "host: localhost:3000",
         "origin: http://localhost:3000",
         "referer: http://localhost:3000/page",
-        "cookie: a=1; b=2",
+        "cookie: a=1; b=2; c=3",
     ] {
         assert!(seen.lines().any(|one| one == line), "no {line} in\n{seen}");
     }
+    assert!(!seen.contains("proxy.test"), "{seen}");
     let secret = preview.cookie.to_lowercase();
     assert!(!seen.contains(secret.split_once('=').unwrap().1), "{seen}");
     preview.echoing().await;

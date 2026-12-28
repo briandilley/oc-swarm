@@ -20,9 +20,10 @@ use rcgen::{
 };
 use rustls::{
     ServerConfig,
+    client::verify_server_name,
     crypto::aws_lc_rs,
-    pki_types::{PrivatePkcs8KeyDer, ServerName},
-    server::{ClientHello, ResolvesServerCert},
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, pem::PemObject},
+    server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
 };
 use sha2::{Digest, Sha256};
@@ -151,6 +152,14 @@ impl OwnCertificate {
         let key = aws_lc_rs::sign::any_ecdsa_type(&key.into())?;
         Ok(Arc::new(CertifiedKey::new(vec![made.into()], key)))
     }
+}
+
+/// Whether browsers accept a certificate from someone else for this name.
+pub fn is_for(certificate: &Path, name: &str) -> anyhow::Result<bool> {
+    let first = CertificateDer::from_pem_file(certificate);
+    let first = first.map_err(|error| anyhow!("can't read {}: {error}", certificate.display()))?;
+    let first = ParsedCertificate::try_from(&first)?;
+    Ok(verify_server_name(&first, &ServerName::try_from(name)?).is_ok())
 }
 
 /// From when until when the certificate of this time works.

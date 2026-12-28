@@ -28,12 +28,12 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{Body, Ids},
+    request::{Body, Cookies, Ids},
 };
 use crate::{
     identity::SignedIn,
     opened::NoConnection,
-    previews::{Now, OPEN, Previews, Target, address_of_preview},
+    previews::{Now, OPEN, Previews, Second, Target, address_of_preview},
 };
 
 const ENTER: &str = "/.swarm-preview/enter/";
@@ -48,6 +48,10 @@ const FOR_ONE_CONNECTION: [HeaderName; 8] = [
     header::TRANSFER_ENCODING,
     header::UPGRADE,
 ];
+
+/// What a proxy in front of the server adds. A program would believe it instead of the address that
+/// we tell it, and learn where the person is.
+const FROM_A_PROXY: [&str; 4] = ["forwarded", "via", "x-client-ip", "x-real-ip"];
 
 /// Not for devices, because a browser has to keep the cookie.
 pub fn router() -> Router<App> {
@@ -135,9 +139,12 @@ impl Place {
         let scheme = if secure { "https" } else { "http" };
         let origin = format!("{scheme}://{host}");
         let url = Url::parse(&origin).ok()?;
-        address_of_preview(&url)?;
+        let is_theirs = match &self.previews.addresses.second {
+            Some(second) => url.host_str() == Some(&second.name),
+            None => address_of_preview(&url).is_some(),
+        };
         let own = self.previews.addresses.ports[self.n];
-        (url.port_or_known_default() == Some(own)).then_some(origin)
+        (is_theirs && url.port_or_known_default() == Some(own)).then_some(origin)
     }
 }
 
@@ -152,6 +159,11 @@ async fn prepare(
     if place.origin(&request).is_none() {
         return elsewhere();
     }
+    if let Some(second) = &place.previews.addresses.second
+        && let Err(why) = is_kept_apart(request.headers(), second)
+    {
+        return say(StatusCode::FORBIDDEN, &why, None);
+    }
     let cookie = cookies.get(place.cookie_name()).map(Cookie::value);
     let Some(forget) = place.previews.look_at_link(place.n, &link, cookie) else {
         return say(StatusCode::GONE, LINK_USED, None);
@@ -165,6 +177,28 @@ async fn prepare(
     let headers = answer.headers_mut();
     headers.insert("clear-site-data", HeaderValue::from_static(forget));
     answer
+}
+
+/// Whether this browser takes previews for another site than the swarm. Our page led here, so the
+/// browser says so itself. Its list of sites may be newer than ours.
+fn is_kept_apart(headers: &HeaderMap, second: &Second) -> Result<(), String> {
+    let name = &second.name;
+    Err(match text(headers, "sec-fetch-site") {
+        "cross-site" => return Ok(()),
+        "none" => {
+            "Open the preview with the button on the sandbox's page, not by its address.".into()
+        }
+        "" => format!(
+            "This preview stays closed, because your browser didn't say whether it keeps {name} \
+             apart from the swarm. Update your browser. If it is new, a proxy in front of the \
+             server may leave out the header Sec-Fetch-Site."
+        ),
+        _ => format!(
+            "This preview stays closed, because your browser takes {name} and the swarm for the \
+             same site. A hostile page here could sign you out. An administrator has to choose a \
+             name under another domain for previews."
+        ),
+    })
 }
 
 async fn enter(State(place): State<Place>, Path(link): Path<String>, request: Request) -> Response {
@@ -286,13 +320,25 @@ fn for_program(
     if let Ok(host) = host.parse() {
         headers.insert(header::HOST, host);
     }
-    // Whoever has our cookie could open the preview, also from elsewhere.
+    let from_a_proxy = |name: &HeaderName| {
+        FROM_A_PROXY.contains(&name.as_str()) || name.as_str().starts_with("x-forwarded-")
+    };
+    let added: Vec<_> = headers
+        .keys()
+        .filter(|name| from_a_proxy(name))
+        .cloned()
+        .collect();
+    for name in added {
+        headers.remove(name);
+    }
+    // Whoever has our cookie could open the preview, also from elsewhere. Those of the swarm itself
+    // never belong here. But a proxy with wrong settings could show the swarm at this host.
     let others: Vec<_> = headers
         .get_all(header::COOKIE)
         .iter()
         .flat_map(|cookies| cookies.as_bytes().split(|byte| *byte == b';'))
         .map(<[u8]>::trim_ascii)
-        .filter(|cookie| !cookie.is_empty() && !is_ours(cookie, place))
+        .filter(|cookie| !cookie.is_empty() && !is_ours(cookie, place) && !is_the_swarms(cookie))
         .collect();
     let others = HeaderValue::from_bytes(&others.join(&b"; "[..]));
     headers.remove(header::COOKIE);
@@ -361,10 +407,18 @@ fn is_program(url: &Url, target: Target) -> bool {
 }
 
 fn is_ours(cookie: &[u8], place: &Place) -> bool {
+    is_called(cookie, place.cookie_name())
+}
+
+fn is_the_swarms(cookie: &[u8]) -> bool {
+    Cookies::SECURE.iter().any(|name| is_called(cookie, name))
+}
+
+fn is_called(cookie: &[u8], expected: &str) -> bool {
     let name = cookie.split(|byte| *byte == b'=').next();
     let name = name.unwrap_or_default().trim_ascii();
     // Names with this prefix are the same for browsers, however they are written.
-    name.eq_ignore_ascii_case(place.cookie_name().as_bytes())
+    name.eq_ignore_ascii_case(expected.as_bytes())
 }
 
 fn remove_for_one_connection(headers: &mut HeaderMap) {
