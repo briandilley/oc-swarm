@@ -56,6 +56,8 @@ pub struct SignedIn {
     pub username: String,
     /// Never for a device, whoever it belongs to.
     pub administrator: bool,
+    /// Whether they may add model servers. Administrators may, and devices never.
+    pub may_add_models: bool,
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -552,7 +554,8 @@ impl Identity {
     /// administrators get in.
     pub async fn signed_in(&self, token: &Token, device: bool) -> sqlx::Result<Option<SignedIn>> {
         let signed_in: Option<SignedIn> = sqlx::query_as(
-            "SELECT s.id, s.user_id, u.username, u.administrator AND device IS NULL AS administrator
+            "SELECT s.id, s.user_id, u.username, u.administrator AND device IS NULL AS administrator,
+                 (u.administrator OR u.may_add_models) AND device IS NULL AS may_add_models
              FROM current_sign_ins s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND (device IS NOT NULL) = $2
                  AND (u.administrator AND device IS NULL

@@ -257,48 +257,45 @@ using OpenCode on personal computers and a shared pool of machines. See the
 
 ### Shared local models
 
-- At launch, administrators register existing self-hosted model servers
-  using their endpoints and any required credentials. Administrators choose
-  which models to publish. The model server handles downloads, loading,
-  unloading, and hardware management.
-- Support OpenAI-compatible endpoints, Anthropic Messages-compatible
-  endpoints, and the native Ollama API at launch.
-- Refresh the list of available models for administrators. Allow manual
-  model IDs for servers without discovery. Keep newly discovered models
-  hidden from users until an administrator publishes them and grants access.
-- Grant access per published model to everyone in the installation, specific
-  users, or groups. Enforce usage limits per user. Model grants and the Runner
-  role are independent. A model server can run on a computer that never
-  joins the swarm as a host.
-- Automatically show granted models under “Shared local models” beside the
-  user's personal AI connections. Require no personal credentials or endpoint
-  setup. New grants leave existing environments unchanged. The owner chooses
-  allowed models per environment and can set one as the default.
+Agreed on 27 December 2026. See [ADR 0039](adr/0039-model-requests-go-through-the-server.md) and
+the [research with the design](research/shared-models.md).
+
+- Administrators add existing self-hosted model servers, such as vLLM, Ollama or llama.cpp, and so
+  can people whom an administrator allows to. Giving that right says that they can point the swarm at
+  addresses in the private network. They manage what they added, and administrators everything.
+- A model server has an address, an optional key, and where it is reached from: the swarm's server
+  or one of the hosts. From a host, one that only listens on that computer works too, without opening
+  a port. It can also run on a computer that never joins the swarm.
+- The model server is somebody else's work. The swarm doesn't install it, or download or load models.
+- Support OpenAI Chat Completions, Anthropic Messages, OpenAI Responses and Ollama's own API. Each
+  published model uses one of them. Requests and answers pass through unchanged, also while they
+  stream. The swarm never translates.
+- List the models of a server, and let people enter one by hand. New models stay hidden until
+  somebody publishes them, for everyone, certain people or groups. Neither the Runner role nor being
+  an administrator gives access to a model.
+- Where a server doesn't say how much context a model has, or whether it handles tools and
+  pictures, whoever publishes it enters that. Warn if the context is too small for coding.
+- Requests always go through the swarm's server, from OpenCode, agents and sandboxes. It checks
+  access and limits, and never shows the address or key to anyone who uses the model. Only the known
+  paths of the four protocols pass, and redirects aren't followed.
+- Show models that a person may use under “Shared local models” in OpenCode's own `/models`, for
+  local and remote sessions. Selecting one leaves the agent, its files and its machine in place.
+  They need no key and no setup.
   [Try the model picker and simulate an outage](concepts.html#ai).
-- Show eligible shared models in OpenCode's native `/models` picker.
-  Selecting a model changes inference for the session. It leaves the agent,
-  workspace, and execution machine in place. Use the agent panel to open
-  remote sessions and the machine picker to place new work.
-- Allow the agent to use its selected shared local model through the platform
-  even when sandbox internet access is blocked. Keep the model server address
-  and credentials private. Give the sandbox no direct LAN access. Require
-  separate environment permission for shell commands, tests, or other project
-  code to make inference requests. Apply the same model grant and usage limits.
-- Administrators set a concurrent request limit per model server and may
-  set a lower limit per published model. A request needs capacity under both
-  limits. These limits count inference requests independently of agent slots.
-- At launch, allow optional per-user limits on concurrent requests and
-  requests per minute for each shared local model. Leave daily and monthly
-  token budgets out of scope.
-- Allocate free inference slots in turn among users with eligible queued requests.
-  Group all of a user's agents and scripts together. A lone user may fill
-  available slots within their limits. When another user joins the queue,
-  let active requests finish and give the newcomer the next eligible turn
-  ahead of the first user's backlog.
-- If the selected model goes offline, pause the task and preserve its
-  session and sandbox. Let the user retry or explicitly choose another
-  permitted model or connection. Never forward the prompt to a fallback
-  automatically or suggest switching to a paid API.
+- Agents can use their model even if their sandbox has no internet access. Neither agents nor
+  sandboxes get any other way into the private network.
+- Every sandbox has a local address for the models that its owner may use, without a key. It is on
+  from the start, for all programs there. Their requests count for the owner.
+- Whoever adds a server sets how many requests it handles at once, and can set a lower number for a
+  model. This is separate from the limits for sandboxes.
+- Waiting people take turns, however many requests each has waiting. Someone new comes next, and
+  running requests finish. One person may use every free place while nobody else waits.
+- Allow limits for one person and model, for requests at once and per minute. They are empty at
+  first. Leave daily and monthly token budgets out of scope.
+- When access ends, a model is hidden or a server is removed, running requests end and new ones are
+  refused, everywhere.
+- If a model isn't available, the session pauses and keeps its work. Its owner tries again or picks
+  another model. Nothing switches by itself, and nothing suggests a paid service.
 
 ### AI connections
 

@@ -109,8 +109,10 @@ async fn add(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PersonChange {
-    administrator: bool,
+    administrator: Option<bool>,
+    may_add_models: Option<bool>,
 }
 
 async fn change(
@@ -119,10 +121,13 @@ async fn change(
     Ids(id): Ids<Uuid>,
     Body(change): Body<PersonChange>,
 ) -> Result<StatusCode, Problem> {
-    let changed = people
-        .set_administrator(&by, id, change.administrator)
-        .await?;
-    or_problem(changed)
+    if let Some(administrator) = change.administrator {
+        or_problem(people.set_administrator(&by, id, administrator).await?)?;
+    }
+    if let Some(may) = change.may_add_models {
+        or_problem(people.set_may_add_models(&by, id, may).await?)?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove(

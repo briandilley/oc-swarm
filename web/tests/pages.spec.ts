@@ -789,6 +789,89 @@ test("Riley adds an AI connection that nobody else sees", async () => {
   await riley.screenshot({ path: "test-results/ai-connections-empty.png", fullPage: true })
 })
 
+test("Alex shares models of their own server", async () => {
+  await go(alex, "Shared models")
+  await expect(alex.getByText("No model servers yet.")).toBeVisible()
+  await press(alex, "Add model server")
+  const form = dialog(alex)
+  await form.getByRole("textbox", { name: "Name" }).fill("Tower")
+  await form.getByLabel("Address").fill("tower:11434")
+  await choose(form, "Add model server")
+  await expect(form.getByRole("alert")).toContainText("full address")
+  await form.getByLabel("Address").fill(`${swarm.modelServer}/v1`)
+  await expect(form.getByText("travel unencrypted through your network")).toBeVisible()
+  await form.getByRole("textbox", { name: "Key" }).fill("wrong")
+  await alex.waitForTimeout(400) // The dialog fades in.
+  await alex.screenshot({ path: "test-results/model-server-add.png" })
+  await choose(form, "Add model server")
+
+  await heading(alex, "Tower")
+  const models = alex.getByRole("region", { name: "Models" })
+  await expect(models.getByRole("alert")).toContainText("doesn't accept this key")
+  await press(alex, "Change")
+  await form.getByRole("textbox", { name: "Key" }).fill("model-secret")
+  await choose(form, "Save")
+  await expect(models.getByRole("row", { name: /qwen3:30b Up to 262,144 tokens/ })).toBeVisible()
+  await expect(models.getByText("Really runs at https://ollama.com:443")).toBeVisible()
+  await press(alex, "Publish big:cloud")
+  await expect(form.getByText("This model isn't local")).toBeVisible()
+  await alex.keyboard.press("Escape")
+
+  await press(alex, "Publish qwen3:30b")
+  await expect(form.getByRole("combobox", { name: "Protocol" })).toHaveValue("Ollama's own API")
+  await expect(form.getByRole("switch", { name: "It can use tools" })).toBeChecked()
+  await form.getByRole("textbox", { name: "Name" }).fill("Coder")
+  await form.getByRole("textbox", { name: "Context" }).fill("32000")
+  await expect(form.getByRole("status")).toContainText("That is little for coding")
+  await form.getByRole("textbox", { name: "Context" }).fill("65536")
+  await expect(form.getByRole("status")).toHaveCount(0)
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/model-publish.png" })
+  await choose(form, "Publish")
+  await expect(models.getByRole("row", { name: /Coder 65,536 tokens alex Published/ })).toBeVisible()
+  await alex.screenshot({ path: "test-results/model-server.png", fullPage: true })
+
+  await alex.getByRole("link", { name: "Coder" }).click()
+  await heading(alex, "Coder")
+  await alex.getByRole("combobox", { name: "Person or group" }).click()
+  await alex.getByRole("option", { name: "Family" }).click()
+  await press(alex, "Give access")
+  await expect(alex.getByRole("button", { name: "Remove Family" })).toBeVisible()
+  await alex.screenshot({ path: "test-results/model.png", fullPage: true })
+  const usable = () => riley.evaluate(async () => (await fetch("/api/shared-models")).text())
+  expect(await usable()).toContain("Coder")
+  await press(alex, "Hide")
+  await expect(alex.getByText("Hidden", { exact: true })).toBeVisible()
+  expect(await usable()).toBe("[]")
+  await press(alex, "Publish")
+  await expect(alex.getByText("Published", { exact: true })).toBeVisible()
+  // Nobody who only uses it learns where it is.
+  expect(await usable()).not.toMatch(/127\.0\.0\.1|qwen3|Tower/)
+})
+
+test("Alex lets Riley add model servers", async () => {
+  await expect(riley.getByRole("navigation").getByRole("link", { name: "Shared models" })).toHaveCount(0)
+  await go(alex, "People")
+  await alex.getByRole("link", { name: "riley", exact: true }).click()
+  await press(alex, "Allow")
+  await expect(dialog(alex)).toContainText("point the swarm at addresses in your private network")
+  await alex.waitForTimeout(400)
+  await alex.screenshot({ path: "test-results/model-right.png" })
+  await dialog(alex).getByRole("button", { name: "Allow" }).click()
+  await expect(alex.getByRole("button", { name: "Stop" })).toBeVisible()
+
+  await riley.reload()
+  await go(riley, "Shared models")
+  // Nothing of Alex's.
+  await expect(riley.getByText("You haven't added a model server yet.")).toBeVisible()
+  await press(alex, "Stop")
+  await dialog(alex).getByRole("button", { name: "Stop" }).click()
+  await expect(alex.getByRole("button", { name: "Allow" })).toBeVisible()
+  await riley.goto("/shared-models")
+  await heading(riley, "Page not found")
+  await riley.goto("/ai")
+})
+
 test("Riley works with an agent", async () => {
   await go(riley, "Sessions")
   await expect(riley.getByText("No sessions yet.")).toBeVisible()
@@ -2263,9 +2346,15 @@ test("everyone can read what happens with their data, also before they sign in",
 })
 
 test("every page fits a phone, in light and dark mode", async () => {
-  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/usage", "/hosts", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
-  await alex.goto("/hosts")
-  pages.push(new URL(await alex.getByRole("link", { name: "Home server" }).evaluate((link: HTMLAnchorElement) => link.href)).pathname)
+  const pages = ["/", "/set-up", "/sessions", "/sessions/new", "/usage", "/hosts", "/shared-models", "/people", "/people/usage", "/audit", "/ai", "/ai/claude", "/git", "/sign-ins", "/ways-to-sign-in", "/device", "/privacy/chatgpt"]
+  let on = "/hosts"
+  for (const name of ["Home server", "Tower", "Coder"]) {
+    if (name === "Tower") on = "/shared-models"
+    await alex.goto(on)
+    const link = alex.getByRole("link", { name, exact: true })
+    on = new URL(await link.evaluate((link: HTMLAnchorElement) => link.href)).pathname
+    pages.push(on)
+  }
   await alex.setViewportSize({ width: 375, height: 700 })
   const backgrounds = new Set<string>()
   for (const colorScheme of ["light", "dark"] as const) {

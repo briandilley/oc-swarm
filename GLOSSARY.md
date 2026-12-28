@@ -172,9 +172,9 @@ _Avoid_: Sub-agent, helper
 
 ### Models
 
-**Model server**: A self-hosted service that loads models and runs inference.
+**Model server**: A self-hosted service that loads models and runs inference, such as vLLM or Ollama. An **Administrator**, or a **User** whom one allows to, adds it to the installation.
 
-**Shared local model**: A model an **Administrator** publishes from a registered **Model server** for authorized **Users**.
+**Shared local model**: A model that whoever manages its **Model server** published for certain **Users**. Until then, nobody else sees it.
 
 **Model grant**: Permission for a **User**, a **Group**, or everyone in the installation to use a particular **Shared local model**.
 

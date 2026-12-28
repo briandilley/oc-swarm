@@ -443,6 +443,16 @@ flowchart LR
 4. If Riley takes it away, the server gets a new login for the others. That ends the old one,
    also where someone copied it.
 
+## How models are shared
+
+An administrator, or someone they allow to, adds a self-hosted model server under "Shared models" and
+publishes some of its models for everyone, people or groups. The server keeps its address and key,
+and checks each address before it connects. So far it lists models and knows who may use them. Using
+them from OpenCode, agents and sandboxes comes next.
+
+[ADR 0039](adr/0039-model-requests-go-through-the-server.md) says why requests go through the server,
+and [the research](research/shared-models.md) has the design.
+
 ## How an approval travels
 
 1. OpenCode asks before it runs a command. The daemon tells the server exactly what would
@@ -687,6 +697,7 @@ Claude, npm or `gh` from the page, which says so before anything opens there.
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)
 - [ChatGPT plans on a host are each person's own decision](adr/0033-chatgpt-plans-are-each-persons-own-decision.md)
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
+- [Requests to shared models go through the server](adr/0039-model-requests-go-through-the-server.md)
 - [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
 - [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)

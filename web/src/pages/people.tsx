@@ -143,6 +143,7 @@ function PersonDetails({ person }: { person: Person }) {
   })
   const cancelLink = useChange(() => request("DELETE", `${path}/link`))
   const setAdministrator = useChange((administrator: boolean) => request("PATCH", path, { administrator }))
+  const setMayAddModels = useChange((mayAddModels: boolean) => request("PATCH", path, { mayAddModels }))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate("/people") })
 
   let aboutLink
@@ -222,6 +223,41 @@ function PersonDetails({ person }: { person: Person }) {
           </Button>
         </Setting>
         <Divider />
+        <Setting
+          title="Model servers"
+          about={
+            person.administrator
+              ? "Administrators can always add model servers and share their models."
+              : person.mayAddModels
+                ? "They can add self-hosted model servers and choose who uses the models. That lets them point the swarm at addresses in your private network."
+                : "They can't add self-hosted model servers."
+          }
+        >
+          {!person.administrator && (
+            <Button
+              size="xs"
+              variant="default"
+              onClick={() =>
+                person.mayAddModels
+                  ? confirm({
+                      title: `Stop ${person.username} from adding model servers?`,
+                      text: "Those they added stay, with everyone's access. From then on, only administrators can change or remove them.",
+                      action: "Stop",
+                      run: () => setMayAddModels.mutate(false),
+                    })
+                  : confirm({
+                      title: `Let ${person.username} add model servers?`,
+                      text: "They will be able to point the swarm at addresses in your private network, and it sends requests there from the swarm server. To share models, they also see everyone's username and the names of all groups.",
+                      action: "Allow",
+                      run: () => setMayAddModels.mutate(true),
+                    })
+              }
+            >
+              {person.mayAddModels ? "Stop" : "Allow"}
+            </Button>
+          )}
+        </Setting>
+        <Divider />
         <Setting title="Remove" about="This signs them out everywhere and removes their access and sandboxes.">
           <Button
             size="xs"
@@ -230,7 +266,7 @@ function PersonDetails({ person }: { person: Person }) {
             onClick={() =>
               confirm({
                 title: `Remove ${person.username}?`,
-                text: "This also deletes their sandboxes and all files in them, and can't be undone. If you invite them again, they start from nothing.",
+                text: "This also deletes their sandboxes and all files in them, and can't be undone. If you invite them again, they start from nothing. Model servers that they added stay, and you can remove them under Shared models.",
                 action: "Remove",
                 run: remove.mutate,
               })

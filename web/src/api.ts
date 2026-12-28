@@ -27,7 +27,7 @@ export type Status = {
   closed: boolean
   /** Only administrators hear when that backup was made. */
   backupMadeAt: string | null
-  user: { username: string; administrator: boolean } | null
+  user: { username: string; administrator: boolean; mayAddModels: boolean } | null
 }
 export type Machine = { id: string; name: string; system: System; state: "online" | "draining" | "offline"; unavailable: string | null; full: Full | null; noAgents: string | null; room: number | null; share: OwnShare; personal: Personal[] } & NetworkSettings
 /** Where all of the person's sessions on a machine work, once they set it up. */
@@ -186,6 +186,8 @@ export type Person = {
   id: string
   username: string
   administrator: boolean
+  /** Can add model servers without being an administrator. */
+  mayAddModels: boolean
   active: boolean
   linkExpiresAt: string | null
 }
@@ -332,6 +334,51 @@ export type ChatgptPlan = {
 export type UnconfirmedSignOut = { id: string; name: string; at: string }
 /** One that an agent could use. */
 export type Model = { id: string; name: string }
+/** What a model server speaks. */
+export type Protocol = "chat-completions" | "messages" | "responses" | "ollama"
+/** A model of a server that people can use once it is published. */
+export type SharedModel = {
+  id: string
+  /** What its server calls it. */
+  model: string
+  name: string
+  protocol: Protocol
+  /** In tokens, like the next one. */
+  context: number
+  longestAnswer: number
+  tools: boolean
+  pictures: boolean
+  published: boolean
+  /** Fewer at once than its server handles, if set. */
+  mostRequests: number | null
+  access: { holder: string; name: string }[]
+}
+/** A self-hosted service that runs AI models. The server never sends its key back. */
+export type ModelServer = {
+  id: string
+  name: string
+  address: string
+  hasKey: boolean
+  /** Missing if they were removed. */
+  owner: string | null
+  mostRequests: number
+  createdAt: string
+  models: SharedModel[]
+}
+/** What a model server says about its models. Missing parts are unknown. */
+export type FoundModels = {
+  protocol: Protocol
+  models: {
+    model: string
+    context: number | null
+    /** What it could have at most, if the server uses less. */
+    mostContext: number | null
+    tools: boolean | null
+    pictures: boolean | null
+    /** Another service that really runs it. */
+    runsAt: string | null
+  }[]
+}
 /** The person's own conversation with an agent. */
 export type Session = {
   id: string

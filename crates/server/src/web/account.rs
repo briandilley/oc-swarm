@@ -77,9 +77,11 @@ struct Status {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct User {
     username: String,
     administrator: bool,
+    may_add_models: bool,
 }
 
 async fn status(
@@ -99,6 +101,7 @@ async fn status(
         user: signed_in.ok().map(|signed_in| User {
             username: signed_in.username,
             administrator: signed_in.administrator,
+            may_add_models: signed_in.may_add_models,
         }),
     }))
 }

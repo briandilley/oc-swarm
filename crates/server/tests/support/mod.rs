@@ -11,6 +11,7 @@ pub mod installation;
 #[path = "../../../worker/tests/support/left.rs"]
 pub mod left;
 pub mod link;
+pub mod models;
 pub mod passkey;
 pub mod terminals;
 pub mod worker;

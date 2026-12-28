@@ -147,14 +147,15 @@ impl Vault {
             "DELETE FROM git_connections",
             // Nobody can end these at their Git hosts any more, except their owners.
             "DELETE FROM ended_git_connections",
+            "UPDATE model_servers SET api_key = NULL",
         ] {
             sqlx::query(query).execute(&mut *change).await?;
         }
         prompt_files::lose_all(&mut change).await?;
         Entry::new(Action::EncryptionKeyReplaced)
             .detail(
-                "All saved AI and Git connections were deleted, and prompts that waited with \
-                 files were dropped",
+                "All saved AI and Git connections and the keys of model servers were deleted, and \
+                 prompts that waited with files were dropped",
             )
             .record(&mut *change)
             .await?;

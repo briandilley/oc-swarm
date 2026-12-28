@@ -18,6 +18,7 @@ import { useDisclosure } from "@mantine/hooks"
 import {
   IconChartBar,
   IconChevronDown,
+  IconCpu,
   IconDevices,
   IconFingerprint,
   IconGitBranch,
@@ -45,6 +46,7 @@ import { GitConnections } from "./pages/git"
 import { HostPage, Hosts, MachineSettingsPage } from "./pages/hosts"
 import { LoginPage } from "./pages/logins"
 import { MachinePage, Machines } from "./pages/machines"
+import { ModelServerPage, ModelServers, SharedModelPage } from "./pages/models"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
@@ -102,6 +104,13 @@ export function App() {
         <Route path="/ways-to-sign-in" element={<WaysToSignIn username={user.username} passkeysAt={passkeysAt} />} />
         <Route path="/sign-ins" element={<SignIns />} />
         <Route path="/device" element={<ConnectDevice />} />
+        {user.mayAddModels && (
+          <>
+            <Route path="/shared-models" element={<ModelServers administrator={user.administrator} />} />
+            <Route path="/shared-models/:id" element={<ModelServerPage />} />
+            <Route path="/shared-models/:server/models/:id" element={<SharedModelPage />} />
+          </>
+        )}
         {user.administrator && (
           <>
             <Route path="/hosts" element={<Hosts />} />
@@ -127,6 +136,7 @@ const LINKS = [
   { to: "/sessions", label: "Sessions", icon: IconMessages },
   { to: "/usage", label: "Usage", icon: IconChartBar },
   { to: "/hosts", label: "Hosts", icon: IconServer, administrator: true },
+  { to: "/shared-models", label: "Shared models", icon: IconCpu, addsModels: true },
   { to: "/people", label: "People", icon: IconUsers, administrator: true },
   { to: "/audit", label: "Audit log", icon: IconHistory, administrator: true },
 ]
@@ -154,7 +164,9 @@ function Closed({ backupMadeAt }: { backupMadeAt: string | null }) {
         </Text>
         <Text size="sm">
           A machine may have the normal network again although it was taken away since. Look under{" "}
-          <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor> how the sandboxes of each machine connect.
+          <Anchor component={Link} to="/hosts" size="sm">Hosts</Anchor> how the sandboxes of each machine connect. Access
+          to models and removed model servers are back too, under{" "}
+          <Anchor component={Link} to="/shared-models" size="sm">Shared models</Anchor>.
         </Text>
         <Text size="sm">
           Hosts that joined after the backup are refused until they join again as new hosts. Add them under{" "}
@@ -241,7 +253,9 @@ function Shell({ user, children }: { user: NonNullable<Status["user"]>; children
         </Group>
       </AppShell.Header>
       <AppShell.Navbar p="sm">
-        {LINKS.filter((link) => !link.administrator || user.administrator).map(({ to, label, icon: Icon }) => (
+        {LINKS.filter(
+          (link) => (!link.administrator || user.administrator) && (!link.addsModels || user.mayAddModels),
+        ).map(({ to, label, icon: Icon }) => (
           <NavLink
             key={to}
             component={Link}

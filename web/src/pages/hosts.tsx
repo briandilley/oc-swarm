@@ -54,6 +54,7 @@ import {
   Setting,
   When,
 } from "../parts"
+import { WhoCanUse } from "./access"
 import { AgentDaemons, Capacity, People } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
@@ -859,27 +860,11 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
   const navigate = useNavigate()
   const people = useApi<Person[]>("/people")
   const groups = useApi<PeopleGroup[]>("/groups")
-  const [chosen, setChosen] = useState<string | null>(null)
-  const give = useChange((holder: string) => request("PUT", `${path}/access/${holder}`), {
-    done: () => setChosen(null),
-  })
-  const take = useChange((holder: string) => request("DELETE", `${path}/access/${holder}`))
   const change = useChange((draining: boolean) => request("PATCH", path, { draining }))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate(`/hosts/${host.id}`) })
-  const without = (holder: string) => !machine.access.some((grant) => grant.holder === holder)
   const choices = [
-    {
-      group: "People",
-      items: (people.data ?? [])
-        .map((person) => ({ value: `person-${person.id}`, label: person.username }))
-        .filter((choice) => without(choice.value)),
-    },
-    {
-      group: "Groups",
-      items: (groups.data ?? [])
-        .map((group) => ({ value: `group-${group.id}`, label: group.name }))
-        .filter((choice) => without(choice.value)),
-    },
+    ...(people.data ?? []).map(({ id, username }) => ({ holder: `person-${id}`, name: username })),
+    ...(groups.data ?? []).map(({ id, name }) => ({ holder: `group-${id}`, name })),
   ]
 
   return (
@@ -909,45 +894,12 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
 
       <People people={machine.people} shares={machine} path={path} />
 
-      <Section title="Who can use it" about="Being an administrator doesn't give access by itself. When someone loses access, their sandboxes here stop.">
-        {machine.access.length === 0 ? (
-          <Empty>Nobody yet.</Empty>
-        ) : (
-          <List head={["Name", "Type", ""]}>
-            {machine.access.map(({ holder, name }) => (
-              <Table.Tr key={holder}>
-                <Table.Td>{name}</Table.Td>
-                <Table.Td>{holder.startsWith("group") ? "Group" : "Person"}</Table.Td>
-                <Table.Td ta="right">
-                  <Button
-                    size="xs"
-                    variant="default"
-                    aria-label={`Remove ${name}`}
-                    onClick={() => take.mutate(holder)}
-                  >
-                    Remove
-                  </Button>
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </List>
-        )}
-        <Group align="end" mt="md">
-          <Select
-            label="Person or group"
-            placeholder="Choose who to add"
-            data={choices}
-            value={chosen}
-            onChange={setChosen}
-            searchable
-            nothingFoundMessage="Nobody else to add"
-            style={{ flex: 1 }}
-          />
-          <Button disabled={!chosen} loading={give.isPending} onClick={() => chosen && give.mutate(chosen)}>
-            Give access
-          </Button>
-        </Group>
-      </Section>
+      <WhoCanUse
+        path={path}
+        about="Being an administrator doesn't give access by itself. When someone loses access, their sandboxes here stop."
+        access={machine.access}
+        choices={choices}
+      />
 
       <Section title="Settings">
         <Setting

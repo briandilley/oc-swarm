@@ -82,6 +82,17 @@ actions! {
     MemberRemoved "group.member_removed" "Removed someone from a group"
     RunnerGiven "runner.given" "Gave access to a machine"
     RunnerTaken "runner.taken" "Removed access to a machine"
+    AddingModelsAllowed "model_servers.allowed" "Let someone add model servers"
+    AddingModelsStopped "model_servers.stopped" "Stopped someone from adding model servers"
+    ModelServerAdded "model_server.added" "Added a model server"
+    ModelServerChanged "model_server.changed" "Changed a model server"
+    ModelServerRemoved "model_server.removed" "Removed a model server"
+    ModelPublished "model.published" "Published a model"
+    ModelHidden "model.hidden" "Stopped sharing a model"
+    ModelChanged "model.changed" "Changed a shared model"
+    ModelRemoved "model.removed" "Removed a shared model"
+    ModelGiven "model.given" "Gave access to a model"
+    ModelTaken "model.taken" "Removed access to a model"
 }
 
 /// What nobody can do any more, but older entries are about.

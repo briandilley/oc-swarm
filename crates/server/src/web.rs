@@ -12,6 +12,7 @@ mod forwards;
 mod git;
 mod hosts;
 mod machines;
+mod models;
 mod passkeys;
 mod people;
 mod ports;
@@ -24,6 +25,8 @@ mod sessions;
 mod sharing;
 mod terminals;
 mod usage;
+
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -50,6 +53,8 @@ use crate::{
     hosts::Hosts,
     identity::Identity,
     lasting::Lasting,
+    model_server,
+    models::Models,
     opened::OpenedPorts,
     people::People,
     plans::Plans,
@@ -61,6 +66,7 @@ use crate::{
     sessions::Sessions,
     sharing::Sharing,
     terminals::{Terminals, Views},
+    vault::Vault,
     worker,
 };
 use problem::Problem;
@@ -96,6 +102,7 @@ struct App {
     hosts: Hosts,
     identity: Identity,
     lasting: Lasting,
+    models: Models,
     people: People,
     ports: Ports,
     previews: Previews,
@@ -119,9 +126,10 @@ pub fn router(
     hosts: Hosts,
     ai: AiConnections,
     git: GitConnections,
-    prompt_files: PromptFiles,
+    vault: Arc<Vault>,
     address: Address,
-) -> Apps {
+) -> anyhow::Result<Apps> {
+    let prompt_files = PromptFiles::new(database.pool.clone(), vault.clone());
     let access = Access::new(database.pool.clone(), hosts.clone());
     let sandboxes = Sandboxes::new(database.pool.clone(), access.clone(), hosts.clone());
     let agents = Agents::new(
@@ -175,6 +183,7 @@ pub fn router(
         agents,
         access,
         ai,
+        models: Models::new(database.pool.clone(), vault)?,
         devices: Devices::new(database.pool.clone()),
         people: People::new(database.pool.clone(), hosts.clone(), identity.clone()),
         cookies: Cookies {
@@ -198,6 +207,7 @@ pub fn router(
         .merge(git::router())
         .merge(hosts::router())
         .merge(machines::router())
+        .merge(models::router())
         .merge(passkeys::router())
         .merge(people::router())
         .merge(ports::router())
@@ -222,12 +232,12 @@ pub fn router(
         .route("/ready", get(ready))
         .with_state(app);
     let places = 0..previews.addresses.ports.len();
-    Apps {
+    Ok(Apps {
         swarm,
         previews: places
             .map(|n| previews::place(previews.clone(), n))
             .collect(),
-    }
+    })
 }
 
 async fn ready(State(database): State<Database>) -> (StatusCode, &'static str) {
@@ -264,11 +274,16 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             // Asks a host.
             | ["sandboxes", _, "ports"]
             | ["device", "sandboxes", _, "ports"]
+            // Asks a model server.
+            | ["model-servers", _, "found"]
         );
     }
     match parts[..] {
         ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
-        | ["setup" | "sign-in" | "sign-ins" | "people" | "groups", ..]
+        | [
+            "setup" | "sign-in" | "sign-ins" | "people" | "groups" | "model-servers",
+            ..,
+        ]
         // A lost device may have its passkey again.
         | ["confirm" | "passkeys" | "password", ..]
         | ["hosts", _, "code" | "revoke" | "machines"]
@@ -289,7 +304,9 @@ async fn protect(
     // Devices never send where a request came from. They don't use cookies either, which
     // are what another site could misuse.
     let from_device = request.uri().path().starts_with(DEVICE_PATH);
-    let mut response = if !cookies.secure && !to_this_computer(&request) {
+    let mut response = if request.headers().contains_key(model_server::MARK) {
+        Problem::IS_THE_SWARM.into_response()
+    } else if !cookies.secure && !to_this_computer(&request) {
         Problem::NEEDS_HTTPS.into_response()
     } else if let Some(swarm) = where_previews_are(&request, &previews.addresses) {
         swarm
@@ -415,6 +432,12 @@ mod tests {
             (Method::POST, "/hosts/1/code", true),
             (Method::PATCH, "/hosts/1/machines/2", true),
             (Method::DELETE, "/hosts/1/machines/2/access/person-3", true),
+            (Method::DELETE, "/model-servers/1", true),
+            (
+                Method::DELETE,
+                "/model-servers/1/models/2/access/everyone",
+                true,
+            ),
             // Final on the host.
             (Method::DELETE, "/hosts/1", false),
             (Method::DELETE, "/hosts/1/", false),
@@ -444,6 +467,7 @@ mod tests {
             (Method::GET, "/device/sandboxes/1/ports", false),
             (Method::POST, "/device/sandboxes/1/forwards", false),
             (Method::GET, "/sandboxes/1", true),
+            (Method::GET, "/model-servers/1/found", false),
             (Method::GET, "/git-connections", true),
             (Method::GET, "/sessions/1/entries", true),
             // Whatever comes later has to be allowed first.

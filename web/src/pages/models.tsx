@@ -1,0 +1,549 @@
+import {
+  Alert,
+  Anchor,
+  Badge,
+  Button,
+  Divider,
+  Group,
+  NumberInput,
+  PasswordInput,
+  Radio,
+  Select,
+  Stack,
+  Switch,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core"
+import { modals } from "@mantine/modals"
+import { type ReactNode, useState } from "react"
+import { Link, useNavigate, useParams } from "react-router"
+
+import { type FoundModels, type ModelServer, type Protocol, request, type SharedModel, useApi, useChange } from "../api"
+import { confirm, Empty, Facts, List, Loaded, openForm, Page, Section, Setting, When } from "../parts"
+import { type Grant, WhoCanUse } from "./access"
+
+const PROTOCOLS: { value: Protocol; label: string }[] = [
+  { value: "chat-completions", label: "OpenAI Chat Completions" },
+  { value: "messages", label: "Anthropic Messages" },
+  { value: "responses", label: "OpenAI Responses" },
+  { value: "ollama", label: "Ollama's own API" },
+]
+const protocolLabel = (protocol: Protocol) => PROTOCOLS.find(({ value }) => value === protocol)?.label
+/** Agents read a lot of code. */
+const ENOUGH_FOR_CODING = 64_000
+const tokens = (count: number) => `${count.toLocaleString()} tokens`
+const EVERYONE: Grant = { holder: "everyone", name: "Everyone" }
+
+const Published = ({ model }: { model: SharedModel }) =>
+  model.published ? (
+    <Badge variant="light" color="green">
+      Published
+    </Badge>
+  ) : (
+    <Badge variant="light" color="gray">
+      Hidden
+    </Badge>
+  )
+
+/** The usual way of a form in a dialog: says what the server objects to, and closes when done. */
+function Form({ button, save, children }: { button: string; save: () => Promise<unknown>; children: ReactNode }) {
+  const saving = useChange(save, { quiet: true, done: () => modals.closeAll() })
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        saving.mutate()
+      }}
+    >
+      <Stack>
+        {children}
+        {saving.error && (
+          <Alert color="red" role="alert">
+            {saving.error.message}
+          </Alert>
+        )}
+        <Group justify="flex-end">
+          <Button type="submit" loading={saving.isPending}>
+            {button}
+          </Button>
+        </Group>
+      </Stack>
+    </form>
+  )
+}
+
+export function ModelServers({ administrator }: { administrator: boolean }) {
+  const servers = useApi<ModelServer[]>("/model-servers")
+  const navigate = useNavigate()
+  return (
+    <Page
+      title="Shared models"
+      about="Add a model server that you run yourself, such as vLLM, Ollama or llama.cpp, and choose who can use its models. They never see its address or key."
+      action={
+        <Button onClick={() => openForm("Add a model server", <ServerForm added={(id) => navigate(`/shared-models/${id}`)} />)}>
+          Add model server
+        </Button>
+      }
+    >
+      <Loaded query={servers}>
+        {(all) =>
+          all.length === 0 ? (
+            <Empty>{administrator ? "No model servers yet." : "You haven't added a model server yet."}</Empty>
+          ) : (
+            <List head={["Model server", "Address", "Added by", "Published models"]} minWidth={640}>
+              {all.map((server) => (
+                <Table.Tr key={server.id}>
+                  <Table.Td>
+                    <Anchor component={Link} to={`/shared-models/${server.id}`} style={{ overflowWrap: "anywhere" }}>
+                      {server.name}
+                    </Anchor>
+                  </Table.Td>
+                  <Table.Td style={{ overflowWrap: "anywhere" }}>{server.address}</Table.Td>
+                  <Table.Td>{server.owner ?? "Someone who was removed"}</Table.Td>
+                  <Table.Td>
+                    {server.models
+                      .filter(({ published }) => published)
+                      .map(({ name }) => name)
+                      .join(", ") || "None"}
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </List>
+          )
+        }
+      </Loaded>
+    </Page>
+  )
+}
+
+function ServerForm({ server, added }: { server?: ModelServer; added?: (id: string) => void }) {
+  const [name, setName] = useState(server?.name ?? "")
+  const [address, setAddress] = useState(server?.address ?? "")
+  const [key, setKey] = useState("")
+  const [noKey, setNoKey] = useState(false)
+  const [mostRequests, setMostRequests] = useState<number | string>(server?.mostRequests ?? 1)
+  const keeps = server?.hasKey && !key && !noKey
+  return (
+    <Form
+      button={server ? "Save" : "Add model server"}
+      save={async () => {
+        const entered = { name, address, mostRequests: Number(mostRequests), ...(keeps ? {} : { key: noKey ? "" : key }) }
+        if (server) return request("PATCH", `/model-servers/${server.id}`, entered)
+        added?.((await request<{ id: string }>("POST", "/model-servers", entered)).id)
+      }}
+    >
+      <TextInput
+        label="Name"
+        description="Only you and administrators see it."
+        value={name}
+        onChange={(event) => setName(event.currentTarget.value)}
+        required
+        maxLength={60}
+        autoComplete="off"
+        data-autofocus
+      />
+      <TextInput
+        label="Address"
+        description="As the swarm server reaches it, with its port. A model server that only listens on its own computer doesn't work yet."
+        placeholder="http://192.168.1.20:11434"
+        value={address}
+        onChange={(event) => setAddress(event.currentTarget.value)}
+        required
+        inputMode="url"
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+      />
+      {address.trim().startsWith("http://") && (
+        <Text size="sm">Without https, everyone's prompts and the key travel unencrypted through your network.</Text>
+      )}
+      {address.trim().startsWith("https://") && (
+        <Text size="sm">This is for model servers of your own. Don't share your personal key of an AI service with others here.</Text>
+      )}
+      <PasswordInput
+        label="Key"
+        description={
+          server?.hasKey
+            ? "One is saved. Leave this empty to keep it."
+            : "Only if the model server needs one. It is encrypted and never shown again."
+        }
+        value={key}
+        onChange={(event) => setKey(event.currentTarget.value)}
+        disabled={noKey}
+        // Password managers would offer to save it, or fill in the wrong one.
+        autoComplete="off"
+        data-1p-ignore
+        data-lpignore="true"
+      />
+      {server?.hasKey && (
+        <Switch label="It needs no key any more" checked={noKey} onChange={(event) => setNoKey(event.currentTarget.checked)} />
+      )}
+      <NumberInput
+        label="Requests at once"
+        description="How many it handles at the same time. Others wait for their turn. Ollama handles one unless you set OLLAMA_NUM_PARALLEL."
+        value={mostRequests}
+        onChange={setMostRequests}
+        min={1}
+        max={1000}
+        allowDecimal={false}
+        required
+      />
+    </Form>
+  )
+}
+
+export function ModelServerPage() {
+  const server = useApi<ModelServer>(`/model-servers/${useParams().id}`)
+  return <Loaded query={server}>{(server) => <ModelServerDetails server={server} />}</Loaded>
+}
+
+type Found = FoundModels["models"][number]
+
+function ModelServerDetails({ server }: { server: ModelServer }) {
+  const path = `/model-servers/${server.id}`
+  const navigate = useNavigate()
+  // Only when someone looks, because it asks the model server.
+  const found = useApi<FoundModels>(`${path}/found`, 3600)
+  const remove = useChange(() => request("DELETE", path), { done: () => navigate("/shared-models") })
+  const protocol = found.data?.protocol ?? "chat-completions"
+  const listed = found.error ? [] : (found.data?.models ?? [])
+  const others = listed.filter(({ model }) => !server.models.some((one) => one.model === model))
+  const publish = (one?: Found) =>
+    openForm(one ? `Publish ${one.model}` : "Publish a model", <ModelForm server={server} found={one} protocol={protocol} />)
+  return (
+    <Page title={server.name} up={[{ to: "/shared-models", label: "Shared models" }]}>
+      <Facts
+        facts={[
+          ["Address", server.address],
+          ["Key", server.hasKey ? "Saved" : "None"],
+          ["Requests at once", server.mostRequests],
+          ["Added", <><When at={server.createdAt} /> by {server.owner ?? "someone who was removed"}</>],
+        ]}
+      />
+      <Section
+        title="Models"
+        about="Nobody else sees a model before you publish it. That also goes for new ones on this server."
+        action={
+          <Group gap="xs">
+            <Button size="xs" variant="default" loading={found.isFetching} onClick={() => found.refetch()}>
+              Look again
+            </Button>
+            <Button size="xs" variant="default" onClick={() => publish()}>
+              Enter by hand
+            </Button>
+          </Group>
+        }
+      >
+        {found.error && (
+          <Alert color="yellow" role="alert" mb="sm">
+            {found.error.message}
+          </Alert>
+        )}
+        {server.models.length + others.length === 0 ? (
+          <Empty>{found.isPending ? "Asking the model server." : "No models yet."}</Empty>
+        ) : (
+          <List head={["Model", "Context", "Who can use it", "Status", ""]} minWidth={640}>
+            {server.models.map((model) => (
+              <Table.Tr key={model.id}>
+                <Table.Td style={{ overflowWrap: "anywhere" }}>
+                  <Anchor component={Link} to={`/shared-models/${server.id}/models/${model.id}`}>
+                    {model.name}
+                  </Anchor>
+                </Table.Td>
+                <Table.Td>{tokens(model.context)}</Table.Td>
+                <Table.Td>{model.access.map(({ name }) => name).join(", ") || "Nobody yet"}</Table.Td>
+                <Table.Td>
+                  <Published model={model} />
+                </Table.Td>
+                <Table.Td />
+              </Table.Tr>
+            ))}
+            {others.map((one) => (
+              <Table.Tr key={one.model}>
+                <Table.Td style={{ overflowWrap: "anywhere" }}>
+                  {one.model}
+                  {one.runsAt && (
+                    <Text size="sm" c="dimmed">
+                      Really runs at {one.runsAt}
+                    </Text>
+                  )}
+                </Table.Td>
+                <Table.Td>{one.context ? tokens(one.context) : one.mostContext ? `Up to ${tokens(one.mostContext)}` : "Unknown"}</Table.Td>
+                <Table.Td />
+                <Table.Td />
+                <Table.Td ta="right">
+                  <Button size="xs" variant="default" aria-label={`Publish ${one.model}`} onClick={() => publish(one)}>
+                    Publish
+                  </Button>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </List>
+        )}
+      </Section>
+      <Section title="Settings">
+        <Setting title="Connection" about="Its name, address and key, and how many requests it handles at once.">
+          <Button size="xs" variant="default" onClick={() => openForm(`Change ${server.name}`, <ServerForm server={server} />)}>
+            Change
+          </Button>
+        </Setting>
+        <Divider />
+        <Setting title="Remove" about="Nobody can use its models any more. The model server itself isn't changed.">
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            onClick={() =>
+              confirm({
+                title: `Remove ${server.name}?`,
+                text: "Nobody can use its models any more, and you would have to choose again who may. The model server itself isn't changed.",
+                action: "Remove",
+                run: remove.mutate,
+              })
+            }
+          >
+            Remove
+          </Button>
+        </Setting>
+      </Section>
+    </Page>
+  )
+}
+
+/** For a new model, or one that is in the list already. */
+function ModelForm(props: { server: ModelServer; found?: Found; protocol: Protocol; saved?: SharedModel }) {
+  const { server, found, saved } = props
+  const [model, setModel] = useState(found?.model ?? "")
+  const [name, setName] = useState(saved?.name ?? found?.model.slice(0, 60) ?? "")
+  const [protocol, setProtocol] = useState(saved?.protocol ?? props.protocol)
+  const [context, setContext] = useState<number | string>(saved?.context ?? found?.context ?? "")
+  const [longest, setLongest] = useState<number | string>(saved?.longestAnswer ?? "")
+  const [tools, setTools] = useState(saved?.tools ?? found?.tools ?? false)
+  const [pictures, setPictures] = useState(saved?.pictures ?? found?.pictures ?? false)
+  const [mostRequests, setMostRequests] = useState<number | string>(saved?.mostRequests ?? "")
+  const [who, setWho] = useState("me")
+  // Leaves most of it for what the model reads.
+  const usual = Math.max(1, Math.min(32_000, Math.floor(Number(context) / 4)))
+  const isOllama = props.protocol === "ollama"
+  const path = `/model-servers/${server.id}/models`
+  return (
+    <Form
+      button={saved ? "Save" : "Publish"}
+      save={() =>
+        request(saved ? "PATCH" : "POST", saved ? `${path}/${saved.id}` : path, {
+          model,
+          name,
+          protocol,
+          context: Number(context),
+          longestAnswer: longest === "" ? usual : Number(longest),
+          tools,
+          pictures,
+          mostRequests: mostRequests === "" ? null : Number(mostRequests),
+          everyone: who === "everyone",
+        })
+      }
+    >
+      {found?.runsAt && (
+        <Alert color="yellow" title="This model isn't local">
+          Ollama sends its prompts to {found.runsAt}. Everything that people and their agents read with it leaves your network.
+        </Alert>
+      )}
+      {!saved && !found && (
+        <TextInput
+          label="Model"
+          description="Exactly as the model server calls it."
+          value={model}
+          onChange={(event) => setModel(event.currentTarget.value)}
+          required
+          maxLength={200}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          data-autofocus
+        />
+      )}
+      <TextInput
+        label="Name"
+        description="What people see in OpenCode."
+        value={name}
+        onChange={(event) => setName(event.currentTarget.value)}
+        required
+        maxLength={60}
+        autoComplete="off"
+      />
+      <Select
+        label="Protocol"
+        description="What the model server speaks. Nothing is translated."
+        data={PROTOCOLS}
+        value={protocol}
+        onChange={(value) => value && setProtocol(value as Protocol)}
+        allowDeselect={false}
+      />
+      {isOllama && protocol !== "ollama" && (
+        <Text size="sm">
+          Ollama cuts off long prompts without saying so, unless you choose its own API. An agent would forget its task.
+        </Text>
+      )}
+      <NumberInput
+        label="Context"
+        description={`In tokens, for one request.${
+          found?.mostContext ? ` This model can have ${found.mostContext.toLocaleString()} at most, but more needs more memory.` : ""
+        }`}
+        value={context}
+        onChange={setContext}
+        min={1}
+        allowDecimal={false}
+        thousandSeparator
+        required
+      />
+      {isOllama && (
+        <Text size="sm">
+          Set OLLAMA_CONTEXT_LENGTH to the same number where Ollama runs. Otherwise it may load the model again each time another
+          program uses it.
+        </Text>
+      )}
+      {Number(context) > 0 && Number(context) < ENOUGH_FOR_CODING && (
+        <Text size="sm" role="status">
+          That is little for coding. Agents work better with {tokens(ENOUGH_FOR_CODING)} or more.
+        </Text>
+      )}
+      <NumberInput
+        label="Longest answer"
+        description="In tokens. It takes its part of the context."
+        placeholder={context ? usual.toLocaleString() : undefined}
+        value={longest}
+        onChange={setLongest}
+        min={1}
+        allowDecimal={false}
+        thousandSeparator
+      />
+      <Switch
+        label="It can use tools"
+        description={found && found.tools === null ? "The model server doesn't say. Agents can't work without tools." : "Agents can't work without tools."}
+        checked={tools}
+        onChange={(event) => setTools(event.currentTarget.checked)}
+      />
+      <Switch
+        label="It understands pictures"
+        description={found && found.pictures === null ? "The model server doesn't say." : undefined}
+        checked={pictures}
+        onChange={(event) => setPictures(event.currentTarget.checked)}
+      />
+      <NumberInput
+        label="Requests at once"
+        description={`Leave this empty for as many as the server handles, which is ${server.mostRequests}.`}
+        value={mostRequests}
+        onChange={setMostRequests}
+        min={1}
+        max={1000}
+        allowDecimal={false}
+      />
+      {!saved && (
+        <Radio.Group label="Who can use it" value={who} onChange={setWho}>
+          <Stack gap="xs" mt="xs">
+            <Radio value="me" label="Only you for now" description="You can add people and groups afterward." />
+            <Radio value="everyone" label="Everyone" description="Also people who join later." />
+          </Stack>
+        </Radio.Group>
+      )}
+    </Form>
+  )
+}
+
+export function SharedModelPage() {
+  const { server: id, id: model } = useParams()
+  const server = useApi<ModelServer>(`/model-servers/${id}`)
+  return (
+    <Loaded query={server}>
+      {(server) => {
+        const found = server.models.find((one) => one.id === model)
+        return found ? <SharedModelDetails server={server} model={found} /> : <Gone server={server} />
+      }}
+    </Loaded>
+  )
+}
+
+const Gone = ({ server }: { server: ModelServer }) => (
+  <Page title="This model was removed" up={[{ to: `/shared-models/${server.id}`, label: server.name }]}>
+    <Empty>Nobody can use it any more.</Empty>
+  </Page>
+)
+
+function SharedModelDetails({ server, model }: { server: ModelServer; model: SharedModel }) {
+  const path = `/model-servers/${server.id}/models/${model.id}`
+  const navigate = useNavigate()
+  const audiences = useApi<Grant[]>("/model-audiences")
+  const setPublished = useChange((published: boolean) => request(published ? "PUT" : "DELETE", `${path}/published`))
+  const remove = useChange(() => request("DELETE", path), { done: () => navigate(`/shared-models/${server.id}`) })
+  return (
+    <Page
+      title={model.name}
+      up={[
+        { to: "/shared-models", label: "Shared models" },
+        { to: `/shared-models/${server.id}`, label: server.name },
+      ]}
+    >
+      <Facts
+        facts={[
+          ["Status", <Published model={model} />],
+          ["On the server", model.model],
+          ["Protocol", protocolLabel(model.protocol)],
+          ["Context", tokens(model.context)],
+          ["Longest answer", tokens(model.longestAnswer)],
+          ["Tools", model.tools ? "Yes" : "No, so agents can't work with it"],
+          ["Pictures", model.pictures ? "Yes" : "No"],
+          ["Requests at once", model.mostRequests ?? `As many as the server handles, which is ${server.mostRequests}`],
+        ]}
+      />
+      <WhoCanUse
+        path={path}
+        about="Neither administrators nor you can use it without being in this list."
+        access={model.access}
+        choices={[EVERYONE, ...(audiences.data ?? [])]}
+      />
+      <Section title="Settings">
+        <Setting title="Model" about="Its name, protocol and context, and what it can do.">
+          <Button
+            size="xs"
+            variant="default"
+            onClick={() => openForm(`Change ${model.name}`, <ModelForm server={server} saved={model} protocol={model.protocol} />)}
+          >
+            Change
+          </Button>
+        </Setting>
+        <Divider />
+        <Setting
+          title={model.published ? "Hide" : "Publish"}
+          about={
+            model.published
+              ? "Nobody can use it until you publish it again. Its settings and who can use it stay."
+              : "Those who can use it see it again."
+          }
+        >
+          <Button size="xs" variant="default" loading={setPublished.isPending} onClick={() => setPublished.mutate(!model.published)}>
+            {model.published ? "Hide" : "Publish"}
+          </Button>
+        </Setting>
+        <Divider />
+        <Setting title="Remove" about="Nobody can use it any more. It stays on the model server.">
+          <Button
+            size="xs"
+            color="red"
+            variant="light"
+            onClick={() =>
+              confirm({
+                title: `Remove ${model.name}?`,
+                text: "Nobody can use it any more, and you would have to choose again who may. It stays on the model server.",
+                action: "Remove",
+                run: remove.mutate,
+              })
+            }
+          >
+            Remove
+          </Button>
+        </Setting>
+      </Section>
+    </Page>
+  )
+}

@@ -36,7 +36,7 @@ impl From<Holder> for String {
 }
 
 impl Holder {
-    fn ids(self) -> (Option<Uuid>, Option<Uuid>) {
+    pub fn ids(self) -> (Option<Uuid>, Option<Uuid>) {
         match self {
             Self::Person(id) => (Some(id), None),
             Self::Group(id) => (None, Some(id)),

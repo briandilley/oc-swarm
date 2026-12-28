@@ -127,6 +127,22 @@ impl FromRequestParts<App> for Administrator {
     }
 }
 
+/// Someone who may add model servers, which administrators always may.
+pub struct ModelAdder(pub SignedIn);
+
+impl FromRequestParts<App> for ModelAdder {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Problem> {
+        let signed_in = SignedIn::from_request_parts(parts, app).await?;
+        if signed_in.may_add_models {
+            Ok(Self(signed_in))
+        } else {
+            Err(Problem::MAY_NOT_ADD_MODELS)
+        }
+    }
+}
+
 /// A JSON body.
 pub struct Body<T>(pub T);
 

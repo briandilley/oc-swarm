@@ -25,6 +25,8 @@ mod line;
 mod listen;
 mod live;
 mod logins;
+mod model_server;
+mod models;
 mod name;
 mod next_model;
 mod opened;
@@ -80,7 +82,6 @@ use hosts::Hosts;
 use identity::{Identity, parse_username, passkeys::Passkeys};
 use listen::Listener;
 use previews::Addresses;
-use prompt_files::PromptFiles;
 use settings::Settings;
 use socket2::{SockRef, TcpKeepalive};
 use time::OffsetDateTime;
@@ -107,8 +108,8 @@ const RELOAD_CERTIFICATE_EVERY: Duration = Duration::from_secs(60 * 60);
 const WRONG_KEY: &str = "SWARM_ENCRYPTION_KEY_FILE has a different key than the one that \
     protects this server's saved secrets. Put the original key back, for example from your \
     password manager. If it is lost, so are the secrets. Then run the server once with \
-    --replace-encryption-key, which deletes all saved AI and Git connections and drops prompts \
-    that wait with files";
+    --replace-encryption-key, which deletes all saved AI and Git connections and the keys of \
+    model servers, and drops prompts that wait with files";
 const TOO_NEW: &str = "a newer version of the server has used this database. Use that version, or \
     restore the backup from before you upgraded";
 
@@ -218,8 +219,7 @@ async fn main() -> anyhow::Result<()> {
         fingerprint,
         previews: preview_addresses,
     };
-    let files = PromptFiles::new(database.pool.clone(), vault);
-    let app = web::router(database.clone(), identity, hosts, ai, git, files, address);
+    let app = web::router(database.clone(), identity, hosts, ai, git, vault, address)?;
     let mut all = vec![(listener, tls, app.swarm)];
     for (listener, app) in previews.into_iter().zip(app.previews) {
         all.push((listener, preview_tls.clone(), app));

@@ -27,6 +27,7 @@ export class Swarm {
   private gitHost?: Server
   private gitHub?: Server
   private openai?: { control: string }
+  private models?: Server
   private worker?: { child: ChildProcess; env: Record<string, string> }
   private server?: { child: ChildProcess; env: Record<string, string> }
   private databaseUrl = process.env.TEST_PAGES_DATABASE!
@@ -42,6 +43,8 @@ export class Swarm {
   finishClone = () => {}
   /** Whether GitHub isn't answering. */
   gitHubIsDown = false
+  /** Where a stand-in for Ollama is, with a key. */
+  modelServer = ""
   url = ""
   setupLink = ""
 
@@ -66,6 +69,7 @@ export class Swarm {
     await writeFile(certificateKey, "c7".repeat(32))
     const env = {
       SWARM_TEST_GITHUB: await swarm.startGitHub(),
+      SWARM_TEST_MODEL_SERVERS: await swarm.startModels(),
       DATABASE_URL: swarm.databaseUrl,
       SWARM_ENCRYPTION_KEY_FILE: key,
       SWARM_LISTEN: `${ip}:${port}`,
@@ -252,6 +256,26 @@ export class Swarm {
     return (this.service.address() as AddressInfo).port
   }
 
+  /** Stands in for Ollama behind something that wants a key. Returns where it listens. */
+  private async startModels() {
+    const cloud = { name: "big:cloud", remote_host: "https://ollama.com:443" }
+    this.models = createWebServer((request, response) => {
+      const answers: Record<string, object> = {
+        "/api/version": { version: "0.40.26" },
+        "/api/tags": { models: [{ name: "qwen3:30b" }, { name: "tiny:1b" }, cloud] },
+        "/api/show": { capabilities: ["completion", "tools"], model_info: { "general.architecture": "qwen3", "qwen3.context_length": 262144 } },
+      }
+      const answer = answers[request.url!]
+      const known = request.url === "/api/version" || request.headers.authorization === "Bearer model-secret"
+      response.writeHead(!known ? 401 : answer ? 200 : 404, { "content-type": "application/json" })
+      response.end(JSON.stringify(known ? (answer ?? {}) : {}))
+    })
+    await new Promise<void>((ready) => this.models?.listen(0, "127.0.0.1", ready))
+    const at = `127.0.0.1:${(this.models.address() as AddressInfo).port}`
+    this.modelServer = `http://${at}`
+    return at
+  }
+
   /** Signs in or out in someone's agent daemon with Claude Code itself, without its page. */
   async claude(owner: string, command: string) {
     const filters = [`label=swarm.host=${this.host}`, `label=swarm.owner=${owner}`, "ancestor=node:24-alpine"]
@@ -407,6 +431,8 @@ export class Swarm {
     this.gitHost?.close()
     this.gitHub?.closeAllConnections()
     this.gitHub?.close()
+    this.models?.closeAllConnections()
+    this.models?.close()
     for (const child of this.running) child.kill()
     // A failed test may leave sandboxes behind.
     await this.removeAll()

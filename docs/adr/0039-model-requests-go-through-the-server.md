@@ -1,0 +1,67 @@
+# Requests to shared models go through the server
+
+Alex runs vLLM, Ollama or llama.cpp at home, and wants Riley to use its models from OpenCode, from
+remote agents, and from programs in a sandbox. Riley shouldn't learn where the model server is or
+what its key is, and shouldn't get any other way into Alex's network.
+
+So every request goes through the swarm's server. It checks each time who asks and whether they may
+use that model, waits until the model server has a free place, and adds the key. This is different
+from AI connections, whose keys go to the agent daemon
+([ADR 0009](0009-send-ai-credentials-to-the-agent-daemon.md)): those belong to the person who uses
+them, and these don't.
+
+| | Address and key stay hidden | Losing access counts at once | People take turns |
+| --- | --- | --- | --- |
+| **Through the server** | Yes | Yes | Yes |
+| Straight from the agent daemon | No, the host has them | Only if the daemon obeys | No |
+| A gateway that someone installs, such as LiteLLM | Yes | Needs its own accounts | Depends on it |
+
+It costs a detour. That matters little next to the time that a model takes for each word.
+
+## Nothing is translated
+
+A model has one of four protocols: Chat Completions, Anthropic Messages, OpenAI Responses or
+Ollama's own API. Whoever uses it has to speak the same. The server reads each request, because some
+could do more than use the model, and refuses those. It doesn't change what is left, except for the
+model's name if people know it by another one. [What a request may
+contain](../research/shared-models.md#what-a-request-may-contain) has the list, and why.
+
+## Who can add a model server
+
+Administrators, and people whom an administrator allows to. This is a real power: whoever has it
+decides where the swarm's server sends requests, also in the private network. The page says so before
+an administrator gives it.
+
+- People manage what they added, and administrators everything. If someone loses the right or is
+  removed, their model servers stay and administrators manage them. Others may work with those models.
+- To share a model, they see everyone's username and the names of all groups.
+- A key is encrypted for one model server at one address. With another address, someone has to
+  enter it again. Otherwise an administrator, or whoever took over their browser, could have
+  somebody's key sent to themselves.
+- Publishing a model and giving access to it go to the audit log. Its address doesn't, because the
+  page has it.
+
+## Where the server connects
+
+It looks up a name for each connection, checks every address that it finds, and connects to
+exactly those. It never follows a redirect. It refuses:
+
+- itself: loopback, and any address on which it could listen
+- its database
+- link-local addresses and the other places where rented computers get credentials, multicast,
+  and everything else that isn't an ordinary public or private address
+- public addresses without HTTPS
+
+Every request to a model server has a header that says so, and our server answers no request that
+has it. So a model server can't be the swarm itself, whichever name or proxy leads there.
+
+The page warns that prompts and the key travel unencrypted with `http`, and that this isn't meant for
+sharing a personal key of an AI service.
+
+## What we accept
+
+- Whoever runs the model server can read all prompts, and so can the swarm's server on their way.
+- Somebody with the right can find out which addresses in the private network answer, from how
+  the page explains a failure. They could have the swarm send requests there anyway.
+- `https` needs a certificate that browsers accept. For others, `http` in the private network
+  remains.

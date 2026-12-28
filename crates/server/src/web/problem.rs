@@ -20,9 +20,18 @@ impl Problem {
     pub const SIGN_IN: Self = Self::new(StatusCode::UNAUTHORIZED, "Sign in first.");
     pub const NOT_ALLOWED: Self =
         Self::new(StatusCode::FORBIDDEN, "Only administrators can do this.");
+    pub const MAY_NOT_ADD_MODELS: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "Ask an administrator to let you add model servers.",
+    );
     pub const OTHER_SITE: Self = Self::new(
         StatusCode::FORBIDDEN,
         "This request came from another site.",
+    );
+    /// Someone entered the swarm's own address as that of a model server.
+    pub const IS_THE_SWARM: Self = Self::new(
+        StatusCode::LOOP_DETECTED,
+        "This is the swarm itself, and not a model server.",
     );
     pub const NEEDS_HTTPS: Self = Self::new(
         StatusCode::MISDIRECTED_REQUEST,

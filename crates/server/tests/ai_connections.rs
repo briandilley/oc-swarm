@@ -155,6 +155,13 @@ async fn the_server_needs_its_own_encryption_key() {
         )
         .await;
 
+    database
+        .run(
+            "INSERT INTO model_servers (id, name, address, api_key, most_requests)
+             VALUES (gen_random_uuid(), 'Tower', 'http://tower/', '', 1)",
+        )
+        .await;
+
     fails(with_key(&other), "--replace-encryption-key").await;
     assert_eq!(database.count("ai_connections").await, "1");
     // The original key still works after someone tried another.
@@ -172,6 +179,8 @@ async fn the_server_needs_its_own_encryption_key() {
     assert_eq!(database.count("ai_connections").await, "0");
     assert_eq!(database.count("ended_ai_keys").await, "0");
     assert_eq!(database.count("git_connections").await, "0");
+    let without_key = "model_servers WHERE api_key IS NULL";
+    assert_eq!(database.count(without_key).await, "1");
     let server = Server::run(with_key(&other)).await;
     server.wait_for_ready(200).await;
     server.stop().await;

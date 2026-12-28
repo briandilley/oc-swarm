@@ -29,6 +29,8 @@ pub struct Person {
     pub id: Uuid,
     pub username: String,
     pub administrator: bool,
+    /// May add model servers without being an administrator.
+    pub may_add_models: bool,
     /// Can sign in at the address that the server has now.
     pub active: bool,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -57,7 +59,7 @@ pub enum Changed {
     LastAdministrator,
 }
 
-const PERSON: &str = "SELECT u.id, username, administrator,
+const PERSON: &str = "SELECT u.id, username, administrator, may_add_models,
         u.id IN (SELECT id FROM able_to_sign_in) AS active,
         l.expires_at AS link_expires_at
     FROM users u LEFT JOIN setup_links l ON l.user_id = u.id AND l.expires_at > now()";
@@ -185,6 +187,41 @@ impl People {
         Ok(Changed::Done)
     }
 
+    /// Lets someone add model servers, or stops that. What they added before stays, and
+    /// administrators manage it.
+    pub async fn set_may_add_models(
+        &self,
+        by: &SignedIn,
+        id: Uuid,
+        may: bool,
+    ) -> sqlx::Result<Changed> {
+        let mut change = self.pool.begin().await?;
+        let Some((username, _)) = lock_person(&mut change, id).await? else {
+            return Ok(Changed::Missing);
+        };
+        let changed = sqlx::query(
+            "UPDATE users SET may_add_models = $2 WHERE id = $1 AND may_add_models <> $2",
+        )
+        .bind(id)
+        .bind(may)
+        .execute(&mut *change)
+        .await?;
+        if changed.rows_affected() == 1 {
+            let action = if may {
+                Action::AddingModelsAllowed
+            } else {
+                Action::AddingModelsStopped
+            };
+            Entry::new(action)
+                .by(&by.username)
+                .about(&username)
+                .record(&mut *change)
+                .await?;
+        }
+        change.commit().await?;
+        Ok(Changed::Done)
+    }
+
     /// Removes a person along with their sign-ins, access and sandboxes.
     pub async fn remove(&self, by: &SignedIn, id: Uuid) -> sqlx::Result<Changed> {
         let mut change = self.pool.begin().await?;
@@ -203,6 +240,12 @@ impl People {
             &mut change,
             "SELECT name FROM machines JOIN runner_grants ON machine_id = id
              WHERE user_id = $1 ORDER BY lower(name)",
+            id,
+        )
+        .await?;
+        let model_servers = names(
+            &mut change,
+            "SELECT name FROM model_servers WHERE owner_id = $1 ORDER BY lower(name)",
             id,
         )
         .await?;
@@ -234,6 +277,7 @@ impl People {
                 role.into(),
                 listed("Groups", &groups),
                 listed("Machines", &machines),
+                listed("Model servers, which stay", &model_servers),
                 sandboxes,
             ]))
             .record(&mut *change)
@@ -322,6 +366,13 @@ impl People {
             id,
         )
         .await?;
+        let models = names(
+            &mut change,
+            "SELECT name FROM shared_models JOIN model_grants ON model_id = id
+             WHERE group_id = $1 ORDER BY lower(name)",
+            id,
+        )
+        .await?;
         sqlx::query("DELETE FROM groups WHERE id = $1")
             .bind(id)
             .execute(&mut *change)
@@ -332,6 +383,7 @@ impl People {
             .detail(&sentences([
                 listed("Members", &members),
                 listed("Machines", &machines),
+                listed("Models", &models),
             ]))
             .record(&mut *change)
             .await?;

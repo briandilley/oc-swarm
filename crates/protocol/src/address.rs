@@ -40,6 +40,29 @@ pub fn is_public(address: IpAddr) -> bool {
     }
 }
 
+/// Whether a self-hosted model server may be there: on the internet or in a private network. Never
+/// where cloud providers keep the credentials of their machines, or where many hear a request.
+/// Whoever connects also has to refuse its own addresses.
+pub fn may_have_model_server(address: IpAddr) -> bool {
+    let address = address.to_canonical();
+    is_public(address)
+        || match address {
+            IpAddr::V4(address) => {
+                let [a, b, ..] = address.octets();
+                address.is_private()
+                    // Tailscale, except for what Alibaba has there.
+                    || (a == 100
+                        && (64..128).contains(&b)
+                        && address != Ipv4Addr::new(100, 100, 100, 200))
+            }
+            IpAddr::V6(address) => {
+                let [a, b, ..] = address.segments();
+                // Amazon's is among the private ones.
+                address.is_unique_local() && (a, b) != (0xfd00, 0x0ec2)
+            }
+        }
+}
+
 fn is_public_v4(address: Ipv4Addr) -> bool {
     let [a, b, c, _] = address.octets();
     !(address.is_private()
@@ -112,6 +135,48 @@ mod tests {
             "ff02::1",
         ] {
             assert!(!is_public(address.parse().unwrap()), "{address}");
+        }
+    }
+    #[test]
+    fn model_servers_are_never_at_special_addresses() {
+        for address in [
+            "1.1.1.1",
+            "10.1.2.3",
+            "100.101.102.103",
+            "172.17.0.1",
+            "192.168.86.159",
+            "::ffff:192.168.86.159",
+            "2606:4700::1111",
+            "fd12:3456::1",
+        ] {
+            assert!(may_have_model_server(address.parse().unwrap()), "{address}");
+        }
+        for address in [
+            "0.0.0.0",
+            "100.100.100.200",
+            "127.0.0.1",
+            "168.63.129.16",
+            "169.254.169.254",
+            "169.254.170.2",
+            "192.0.0.192",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::10.1.2.3",
+            "64:ff9b::a9fe:a9fe",
+            "2002:a9fe:a9fe::",
+            "fd00:ec2::254",
+            "fe80::1",
+            "ff02::1",
+        ] {
+            assert!(
+                !may_have_model_server(address.parse().unwrap()),
+                "{address}"
+            );
         }
     }
 }
