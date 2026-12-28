@@ -161,6 +161,64 @@ export type OpenSession = Session & {
   waiting: { id: string; text: string; message?: Message | null; files?: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
 }
+/** What one agent of a plan does. Names stay after what they belong to is gone. */
+export type PlanTask = {
+  title: string
+  /** The first prompt of its session. */
+  brief: string
+  machineName: string
+  /** Missing if it gets a new one. */
+  sandboxName: string | null
+  /** Whether its sandbox has the person's Git connection right now. */
+  git: boolean
+  connectionName: string
+  model: string
+  repository: string | null
+  branch: string | null
+  /** MCP servers on the person's devices. */
+  tools: { device: string; name: string }[]
+  state: "waiting" | "started" | "failed"
+  /** Why it waits, failed or can't be approved. */
+  problem: string
+  /** Missing until it started, and after the person deleted it. */
+  session: Session | null
+}
+/** Work for several agents that the person approves as a whole. The server calls it a delegation. */
+export type Plan = {
+  id: string
+  /** The local chat that proposed it. */
+  chat: string
+  /** The one that runs or ran, or the newest. */
+  version: number
+  hours: number
+  messages: number
+  messagesSent: number
+  approvedAt: string | null
+  endsAt: string | null
+  endedAt: string | null
+  endedBecause: "refused" | "expired" | "owner" | "agent" | "time" | "restored" | null
+  tasks: PlanTask[]
+}
+export type NewPlan = {
+  /** Chosen here, so that sending it again proposes nothing else. */
+  id: string
+  /** The plan that this changes, unless it is a new one. */
+  delegationId?: string
+  chat: string
+  hours?: number
+  messages?: number
+  tasks: {
+    title: string
+    brief: string
+    machineId: string
+    /** Without one, it gets a new sandbox. */
+    sandboxId?: string
+    aiConnectionId: string
+    model: string
+    repository?: string
+    branch?: string
+  }[]
+}
 /** Something that an agent waits for the person to answer. */
 export type Asking = { id: string; sessionId: string; title: string; machineName: string }
 export type NewSession = {
@@ -373,6 +431,14 @@ export const giveBack = (access: Access, call: string, body: Returned, signal: A
   ask<void>(access, "POST", `/sharing/results/${encodeURIComponent(call)}`, { body, signal, patience: PATIENCE_FOR_RESULTS })
 export const stopSharing = (access: Access, window: string) =>
   ask<void>(access, "POST", "/sharing/leave", { body: { window } })
+
+/** Starts nothing. The person has to approve it first. */
+export const proposePlan = (access: Access, body: NewPlan) =>
+  ask<{ id: string; version: number }>(access, "POST", "/delegations", { body })
+export const plan = (access: Access, id: string) => ask<Plan>(access, "GET", planAt(id))
+/** Stops all of its agents, or takes it back if nobody approved it yet. */
+export const endPlan = (access: Access, id: string, who?: Who) => ask<void>(access, "POST", `${planAt(id)}/end`, { body: who })
+const planAt = (id: string) => `/delegations/${encodeURIComponent(id)}`
 
 /** Everything in a session after an entry, and then whatever happens. */
 export async function entries(access: Access, id: string, after: number, signal: AbortSignal) {
