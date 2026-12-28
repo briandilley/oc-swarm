@@ -5,10 +5,10 @@ server's certificate. PostgreSQL's own `pg_dump` reads the database at one momen
 server runs. The file gets its name only after all of it was read again, because a list of its
 contents looks good even if half of the file is missing.
 
-The encryption key is never in there. Without it, the AI keys in a backup can't be read. The
-certificate's key is encrypted with it too, because whoever has that can pretend to be the
-server. So there is one secret to keep apart, and it never changes. Each backup says by a short
-number which key it needs.
+The encryption key is never in there. Without it, nobody can read the AI keys in a backup, or the
+files of prompts that still waited for their agent. The certificate's key is encrypted with it
+too, because whoever has that can pretend to be the server. So there is one secret to keep apart,
+and it never changes. Each backup says by a short number which key it needs.
 
 The rest of a backup can be read without the key: conversations, hashes of passwords and `.env`.
 We could have encrypted all of it. Then losing the key would lose everything, instead of only the
