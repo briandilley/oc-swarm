@@ -298,7 +298,9 @@ async fn relay(keeper: Arc<Keeper>, mut request: streams::Stream) {
     };
     let opened = async {
         let (id, owner) = (&open.sandbox_id, &open.owner_id);
-        if open.agent {
+        if let Some(asked) = open.claude_sign_in {
+            keeper.sign_in_to_claude(id, owner, asked).await
+        } else if open.agent {
             keeper.open_agent(id, owner).await
         } else {
             keeper.open(id, owner).await

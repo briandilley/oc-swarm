@@ -102,6 +102,7 @@ impl Terminals {
             folder,
             size: Some(size),
             sign_in: by.id.to_string(),
+            ..Default::default()
         };
         let started = self.ask(by, sandbox, Request::StartTerminal(start)).await?;
         Ok(started.map(|_| id))

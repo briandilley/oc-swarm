@@ -136,6 +136,7 @@ impl Hosts {
             sandbox_id: id.to_string(),
             owner_id: owner.to_string(),
             agent,
+            claude_sign_in: None,
         };
         let start = async {
             streams::write(&mut stream, &open).await?;

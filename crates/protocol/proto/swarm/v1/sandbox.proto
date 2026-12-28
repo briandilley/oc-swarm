@@ -22,6 +22,9 @@ message OpenSandbox {
   // Connects to the agent daemon in there instead of the helper. The stream then
   // carries HTTP.
   bool agent = 3;
+  // Asks for this next to the agent daemon in there. The stream then goes on as after the
+  // same request to a helper, and takes no other one.
+  ClaudeSignIn claude_sign_in = 4;
 }
 
 message Opened {

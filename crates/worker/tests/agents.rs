@@ -13,8 +13,16 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use support::{PROXY, TestDocker, spec};
-use swarm_protocol::v1::{Agent, Machine, Network, Sandbox, Sandboxes, sandbox::Wanted};
+use support::{PROXY, TestDocker, reply, spec};
+use swarm_protocol::{
+    streams::{self, Stream},
+    v1::{
+        Agent, ClaudeAccount, ClaudeSignIn, EndTerminals, HelperRequest, ListTerminals, Machine,
+        Network, Run, Sandbox, Sandboxes, ShowTerminal, StartClaudeSignIn,
+        claude_sign_in::Body as Asked, end_terminals::Which, helper_reply::Body, helper_request,
+        sandbox::Wanted,
+    },
+};
 use swarm_worker::{
     agents::{self, Program},
     backend::{Backend, Spec},
@@ -37,6 +45,11 @@ const PROGRAM: &str = r#"
 import { execFile, spawn } from "node:child_process"
 import { existsSync, statSync } from "node:fs"
 import http from "node:http"
+if (process.argv[2] === "claude") {
+  console.log(`${process.argv.slice(2).join(" ")}, a terminal: ${process.stdin.isTTY}`)
+  process.stdin.resume()
+  await new Promise(() => {})
+}
 const started = Date.now()
 http.createServer((request, response) => {
   if (request.url === "/started") return response.end(String(started))
@@ -271,6 +284,175 @@ async fn a_daemon_from_before_keeps_its_number_and_its_files() {
     timeout(Duration::from_secs(60), answers()).await.unwrap();
     let state = "id -u; cat ~/.swarm-daemon/login";
     assert_eq!(inside(state).await, "1000\nkept");
+}
+
+/// Asks for something about signing in to Claude next to Riley's daemon.
+async fn sign_in(keeper: &Keeper, id: &str, asked: Asked) -> Stream {
+    let asked = ClaudeSignIn { body: Some(asked) };
+    let asked = keeper.sign_in_to_claude(id, "riley", asked);
+    asked.await.unwrap()
+}
+
+fn start(account: ClaudeAccount) -> Asked {
+    Asked::Start(StartClaudeSignIn {
+        id: "plan".into(),
+        account: account.into(),
+        ..Default::default()
+    })
+}
+
+/// Everything that signing in shows, until it says this.
+async fn shows(stream: &mut Stream, text: &str) -> String {
+    let mut shown = String::new();
+    let read = async {
+        while !shown.contains(text) {
+            match reply(stream).await.unwrap() {
+                Body::Stdout(bytes) => shown += &String::from_utf8_lossy(&bytes),
+                Body::TerminalShown(_) => {}
+                other => panic!("{other:?} after {shown}"),
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), read).await.unwrap();
+    shown
+}
+
+#[tokio::test]
+async fn only_signing_in_to_claude_runs_next_to_a_daemon() {
+    let docker = TestDocker::new();
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("agent-daemon.mjs"), PROGRAM).unwrap();
+    let backend = Docker::new(&docker.host, support::helpers());
+    let backends = HashMap::from([("docker", Arc::new(backend) as Arc<dyn Backend>)]);
+    let (_lock, unlocked) = watch::channel(false);
+    let program = Program {
+        folders: vec![folder.path().into()],
+        claude: support::no_claude(),
+    };
+    let keeper = Keeper::start(backends, network::Network::new(100), unlocked, program);
+    let of = |agent: Option<Agent>| {
+        let spec = spec(support::IMAGE);
+        Sandbox {
+            id: spec.id,
+            owner_id: "riley".into(),
+            machine_id: agent.as_ref().map_or(spec.machine, |_| String::new()),
+            wanted: Wanted::Running.into(),
+            backend: "docker".into(),
+            image: agent.as_ref().map_or(spec.image, |_| String::new()),
+            cpu_millis: 500,
+            memory_mb: 256,
+            agent,
+            ..Default::default()
+        }
+    };
+    let (agent, own) = (of(Some(Agent::default())), of(None));
+    keeper.want(Sandboxes {
+        sandboxes: vec![agent.clone(), own.clone()],
+        machines: vec![Machine {
+            id: "linux".into(),
+            network: Some(Network {
+                kind: PROXY.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let running = async {
+        while keeper.open_agent(&agent.id, "riley").await.is_err()
+            || keeper.open(&own.id, "riley").await.is_err()
+        {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), running).await.unwrap();
+
+    let list = async || {
+        let asked = Asked::List(ListTerminals {});
+        match reply(&mut sign_in(&keeper, &agent.id, asked).await).await {
+            Some(Body::Terminals(all)) => all.terminals.len(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let end = async || {
+        let which = Some(Which::Id("plan".into()));
+        let asked = Asked::End(EndTerminals {
+            which,
+            unless_busy: false,
+        });
+        let ended = reply(&mut sign_in(&keeper, &agent.id, asked).await).await;
+        assert!(matches!(ended, Some(Body::Done(_))), "{ended:?}");
+    };
+    let show = async || {
+        let show = ShowTerminal {
+            id: "plan".into(),
+            ..Default::default()
+        };
+        sign_in(&keeper, &agent.id, Asked::Show(show)).await
+    };
+    for (account, expected) in [
+        (ClaudeAccount::Plan, "claude auth login, a terminal: true"),
+        (
+            ClaudeAccount::Sso,
+            "claude auth login --sso, a terminal: true",
+        ),
+        (
+            ClaudeAccount::Console,
+            "claude auth login --console, a terminal: true",
+        ),
+    ] {
+        let mut stream = sign_in(&keeper, &agent.id, start(account)).await;
+        // A stream takes one request. What a server writes after it does nothing.
+        let run = Run {
+            command: ["touch", "/tmp/broken-out"].map(String::from).into(),
+            ..Default::default()
+        };
+        let body = Some(helper_request::Body::Run(run));
+        let _ = streams::write(&mut stream, &HelperRequest { body }).await;
+        let started = reply(&mut stream).await;
+        assert!(matches!(started, Some(Body::Done(_))), "{started:?}");
+        assert!(shows(&mut show().await, "\r\n").await.starts_with(expected));
+        assert_eq!(list().await, 1);
+        end().await;
+        assert_eq!(list().await, 0);
+    }
+    let broken_out = "ls /tmp/broken-out 2>/dev/null | wc -l";
+    assert_eq!(docker.inside(&agent.id, broken_out).await.trim(), "0");
+
+    // Nothing else, not even for an account of a newer server.
+    let newer = StartClaudeSignIn {
+        account: 9,
+        ..Default::default()
+    };
+    for asked in [
+        Some(start(ClaudeAccount::Unspecified)),
+        Some(Asked::Start(newer)),
+        None,
+    ] {
+        let asked = ClaudeSignIn { body: asked };
+        let refused = keeper.sign_in_to_claude(&agent.id, "riley", asked).await;
+        assert_eq!(refused.err().unwrap(), "This machine is too old for that.");
+    }
+    // Nor for anyone else, or in a sandbox.
+    for (id, owner) in [(&agent.id, "alex"), (&own.id, "riley")] {
+        for asked in [Asked::List(ListTerminals {}), start(ClaudeAccount::Plan)] {
+            let asked = ClaudeSignIn { body: Some(asked) };
+            let refused = keeper.sign_in_to_claude(id, owner, asked).await;
+            assert_eq!(refused.err().unwrap(), "This sandbox isn't running.");
+        }
+    }
+
+    // It ends with the daemon, which starts again without it.
+    sign_in(&keeper, &agent.id, start(ClaudeAccount::Plan)).await;
+    let mut page = show().await;
+    shows(&mut page, "\r\n").await;
+    let mut stream = keeper.open_agent(&agent.id, "riley").await.unwrap();
+    let crash = b"GET /crash HTTP/1.1\r\nHost: agent\r\n\r\n";
+    stream.write_all(crash).await.unwrap();
+    stream.flush().await.unwrap();
+    let last = timeout(Duration::from_secs(20), reply(&mut page)).await;
+    assert!(matches!(last, Ok(Some(Body::Exit(_)))), "{last:?}");
+    assert_eq!(list().await, 0);
 }
 
 const CLAUDE: &str = "#!/bin/sh\necho stand-in\n";

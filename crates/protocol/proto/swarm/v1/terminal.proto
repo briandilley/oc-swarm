@@ -5,7 +5,8 @@ package swarm.v1;
 // Terminals that people open in their sandboxes. The helper there keeps each one, so it
 // goes on while nobody looks. Nothing in these messages may be logged or stored.
 
-// Starts a shell in a new terminal. The answer is Done.
+// Starts a shell in a new terminal. Does nothing if there is one with this ID. The answer is
+// Done.
 message StartTerminal {
   // Chosen by the server.
   string id = 1;
@@ -13,6 +14,10 @@ message StartTerminal {
   TerminalSize size = 3;
   // The sign-in that this is for.
   string sign_in = 4;
+  // Runs this program with its arguments instead of a shell. The terminal ends with it.
+  repeated string command = 5;
+  // Ends once no person used it for this long. Nothing means a day.
+  uint32 forgotten_after_seconds = 6;
 }
 
 message TerminalSize {
@@ -93,3 +98,33 @@ message EndTerminals {
 }
 
 message TerminalBusy {}
+
+// All that the server can ask for next to an agent daemon, where people's logins are. The
+// worker makes the command, so the server can't run anything else there or read a file.
+message ClaudeSignIn {
+  oneof body {
+    StartClaudeSignIn start = 1;
+    ShowTerminal show = 2;
+    ListTerminals list = 3;
+    EndTerminals end = 4;
+  }
+}
+
+message StartClaudeSignIn {
+  // Of its terminal. The server uses the ID of the plan, so each has one at most.
+  string id = 1;
+  ClaudeAccount account = 2;
+  TerminalSize size = 3;
+  // The sign-in to the server that this is for.
+  string sign_in = 4;
+}
+
+// The ways that Claude Code offers to sign in.
+enum ClaudeAccount {
+  CLAUDE_ACCOUNT_UNSPECIFIED = 0;
+  CLAUDE_ACCOUNT_PLAN = 1;
+  // Through the single sign-on of an organization.
+  CLAUDE_ACCOUNT_SSO = 2;
+  // Pays for each use.
+  CLAUDE_ACCOUNT_CONSOLE = 3;
+}

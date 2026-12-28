@@ -13,8 +13,8 @@ use swarm_protocol::{
     LARGEST_MESSAGE,
     streams::{Opener, Stream},
     v1::{
-        ClaudeCode, Kept, NetworkKind, Sandbox, SandboxReport, SandboxReports, Sandboxes,
-        sandbox::Wanted, sandbox_report::Status,
+        ClaudeCode, ClaudeSignIn, Kept, NetworkKind, Sandbox, SandboxReport, SandboxReports,
+        Sandboxes, claude_sign_in, sandbox::Wanted, sandbox_report::Status,
     },
 };
 use tokio::{
@@ -43,6 +43,9 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(25);
 const LONGEST_RESIZE: Duration = Duration::from_secs(20);
 /// Most sandboxes have saved their files long before this.
 const USUAL_STOP: Duration = Duration::from_secs(3);
+/// How long a container takes until this notices that it runs.
+const LONGEST_START: Duration = Duration::from_secs(15);
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 const STILL_SAVING: &str =
     "It is still saving its files. That can take a few minutes if there is much to save.";
 
@@ -130,6 +133,27 @@ impl Keeper {
     pub async fn open_agent(&self, id: &str, owner: &str) -> Result<Stream, String> {
         self.check(id, owner, true)?;
         agents::connect(&self.links, id).await
+    }
+
+    /// Asks for something about signing in to Claude next to one person's agent daemon. The
+    /// answer and what follows come through the stream.
+    pub async fn sign_in_to_claude(
+        &self,
+        id: &str,
+        owner: &str,
+        asked: ClaudeSignIn,
+    ) -> Result<Stream, String> {
+        if let Some(claude_sign_in::Body::Start(_)) = asked.body {
+            // The daemon may only just start, for example after someone canceled and tries again.
+            // It first ends whatever ran before it, so nothing can start until it answers.
+            let deadline = Instant::now() + LONGEST_START;
+            while self.check(id, owner, true).is_err() && Instant::now() < deadline {
+                sleep(LOOK_AGAIN_AFTER).await;
+            }
+            self.open_agent(id, owner).await?;
+        }
+        self.check(id, owner, true)?;
+        agents::sign_in_to_claude(&self.links, id, asked).await
     }
 
     /// Sandboxes can ask for logins through this until it closes.

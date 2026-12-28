@@ -3,7 +3,7 @@
 //! the one page that shows it.
 //!
 //! Each terminal has a supervisor, like a command. Unlike there, everything that was started
-//! in a terminal ends with its shell.
+//! in a terminal ends with its shell. The worker can start a program in place of the shell.
 
 use std::{
     collections::VecDeque,
@@ -66,12 +66,12 @@ const MOST_WAITING: usize = 1024 * 1024;
 const PART: usize = 32 * 1024;
 /// A page that shows nothing of what it got for this long is gone.
 const SILENCE: Duration = Duration::from_secs(15);
-/// A terminal that no person used for this long ends.
+/// A terminal that no person used for this long ends, unless its start says otherwise.
 const FORGOTTEN: Duration = Duration::from_secs(24 * 60 * 60);
 /// Programs that didn't notice one change of the size may notice two.
 const BETWEEN_SIZES: Duration = Duration::from_millis(50);
 const GONE: &str =
-    "This terminal isn't running any more. The sandbox or its host may have restarted.";
+    "This terminal isn't running any more. It ends when its sandbox or its host restarts.";
 
 static ALL: Mutex<Vec<Arc<Terminal>>> = Mutex::new(Vec::new());
 /// Endless output leaves the processor and the connection to others, even while nobody looks.
@@ -104,6 +104,8 @@ struct State {
     views: u64,
     /// When a person last did something here.
     used: Instant,
+    /// It ends once no person used it for this long.
+    forgotten_after: Duration,
     /// Who wants to know whether more than the shell runs, and who waits for the answer.
     asking: Vec<oneshot::Sender<bool>>,
     asked: Vec<oneshot::Sender<bool>>,
@@ -124,12 +126,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn start(start: StartTerminal) -> Result<Body, Stop> {
     let folder = start_in(&start.folder)?;
-    let Some(shell) = shell() else {
-        let problem = "The image of this sandbox has no shell, so there is no terminal.";
-        return Err(Stop::Problem(problem.into()));
+    let command = if start.command.is_empty() {
+        let Some(shell) = shell() else {
+            let problem = "The image of this sandbox has no shell, so there is no terminal.";
+            return Err(Stop::Problem(problem.into()));
+        };
+        vec![shell.into()]
+    } else {
+        start.command.iter().map(OsString::from).collect()
     };
     // Held until the end, so that two don't take the same place.
     let mut all = lock(&ALL);
+    if all.iter().any(|one| one.id == start.id) {
+        return Ok(DONE);
+    }
     if all.len() >= MOST_TERMINALS {
         return Err(Stop::Problem(format!(
             "This sandbox has {MOST_TERMINALS} terminals already. Close one first."
@@ -137,7 +147,7 @@ pub fn start(start: StartTerminal) -> Result<Body, Stop> {
     }
     let is_free = |number: &u32| all.iter().all(|one| one.number != *number);
     let number = (1..).find(is_free).unwrap_or_default();
-    let started = Terminal::start(start, number, folder, shell);
+    let started = Terminal::start(start, number, folder, &command);
     let (terminal, control, supervisor) =
         started.map_err(|error| Stop::Problem(format!("The terminal can't start: {error}.")))?;
     all.push(terminal.clone());
@@ -231,7 +241,7 @@ impl Terminal {
         start: StartTerminal,
         number: u32,
         folder: PathBuf,
-        shell: PathBuf,
+        command: &[OsString],
     ) -> io::Result<(Arc<Self>, tokio::net::UnixStream, Child)> {
         let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
         let screen = openpt(flags)?;
@@ -244,12 +254,15 @@ impl Terminal {
         let (control, its_control) = UnixStream::pair()?;
         send_file(&control, Some(inside))?;
         control.set_nonblocking(true)?;
-        let supervisor = tokio::process::Command::new("/proc/self/exe")
+        let mut supervisor = tokio::process::Command::new("/proc/self/exe");
+        if let ([shell], true) = (command, start.command.is_empty()) {
+            supervisor.env("SHELL", shell);
+        }
+        let supervisor = supervisor
             .arg(SUPERVISE)
-            .arg(&shell)
+            .args(command)
             .current_dir(&folder)
             .envs(crate::environment())
-            .env("SHELL", &shell)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             // It ends everything once the other end closes, however that happens.
@@ -277,6 +290,10 @@ impl Terminal {
                 view: None,
                 views: 0,
                 used: Instant::now(),
+                forgotten_after: match start.forgotten_after_seconds {
+                    0 => FORGOTTEN,
+                    seconds => Duration::from_secs(seconds.into()),
+                },
                 asking: Vec::new(),
                 asked: Vec::new(),
                 ending: false,
@@ -479,10 +496,10 @@ impl State {
         let end = self.kept.end();
         let silent = |view: &View| view.shown < end && now >= view.progress + SILENCE;
         let left = self.view.take_if(|view| silent(view)).is_some();
-        self.ending |= now >= self.used + FORGOTTEN;
+        let forgotten_at = self.used + self.forgotten_after;
+        self.ending |= now >= forgotten_at;
         let waiting = self.view.as_ref().filter(|view| view.shown < end);
         let silent_at = waiting.map(|view| view.progress + SILENCE);
-        let forgotten_at = self.used + FORGOTTEN;
         let ask = !self.asking.is_empty();
         self.asked.append(&mut self.asking);
         Next {
@@ -714,6 +731,7 @@ mod tests {
             view: None,
             views: 0,
             used: now,
+            forgotten_after: FORGOTTEN,
             asking: Vec::new(),
             asked: Vec::new(),
             ending: false,

@@ -70,6 +70,7 @@ impl Sandbox {
             folder: folder.into(),
             size: size(80, 24),
             sign_in: "laptop".into(),
+            ..Default::default()
         };
         self.answer(Request::StartTerminal(start)).await
     }
@@ -247,6 +248,7 @@ in_both! {
     a_page_hears_how_much_it_typed
     endless_output_waits_for_its_page
     only_so_many_and_only_for_their_sign_in
+    a_program_can_take_the_place_of_the_shell
     everything_ends_with_the_helper
     running_out_of_memory_ends_only_what_used_it
 }
@@ -590,6 +592,54 @@ async fn only_so_many_and_only_for_their_sign_in(sandbox: Sandbox) {
         Body::Done(_)
     ));
     assert!(sandbox.list().await.is_empty());
+}
+
+async fn a_program_can_take_the_place_of_the_shell(sandbox: Sandbox) {
+    let script = "echo $SHELL.$1; sleep 1001 & read line; echo got $line; exit 5";
+    let start = async |id: &str, seconds: u32| {
+        let start = StartTerminal {
+            id: id.into(),
+            size: size(80, 24),
+            sign_in: "laptop".into(),
+            command: ["sh", "-c", script, "sh", "a b; exit"]
+                .map(String::from)
+                .into(),
+            forgotten_after_seconds: seconds,
+            ..Default::default()
+        };
+        let started = sandbox.answer(Request::StartTerminal(start)).await;
+        assert!(matches!(started, Body::Done(_)), "{started:?}");
+    };
+    // Twice, as after an answer that got lost. There is still only one.
+    start("one", 0).await;
+    let mut page = sandbox.show(show("one", "page")).await.unwrap();
+    page.until(".a b; exit\r\n").await;
+    start("one", 0).await;
+    assert_eq!(sandbox.list().await.len(), 1);
+    sandbox.wait_until_sleeping("1001 ").await;
+    // No shell is left once it ends, or anything it started.
+    page.type_in("hello\r").await;
+    page.until("got hello\r\n").await;
+    assert_eq!(page.end().await, Body::Exit(5));
+    assert_eq!(sandbox.sleeping().await, "");
+    assert!(sandbox.list().await.is_empty());
+
+    // It can't be left alone for long, although a page shows it. Coming back counts as using it.
+    start("two", 4).await;
+    let mut page = sandbox.show(show("two", "page")).await.unwrap();
+    page.until("exit\r\n").await;
+    sleep(Duration::from_secs(3)).await;
+    page.tell(TerminalInput {
+        active: true,
+        ..Default::default()
+    })
+    .await;
+    let used = Instant::now();
+    assert!(matches!(page.end().await, Body::Exit(_)));
+    let took = used.elapsed();
+    assert!(took > Duration::from_secs(3), "{took:?}");
+    assert!(took < Duration::from_secs(9), "{took:?}");
+    assert_eq!(sandbox.sleeping().await, "");
 }
 
 async fn everything_ends_with_the_helper(mut sandbox: Sandbox) {

@@ -8,8 +8,9 @@ use swarm_protocol::{
     AGENT_PORT,
     streams::{self, Stream},
     v1::{
-        Connect, End, FilePart, HelperReply, HelperRequest, Remove, Run, WriteFile,
-        helper_reply::Body, helper_request,
+        ClaudeAccount, ClaudeSignIn, Connect, End, EndTerminals, FilePart, HelperReply,
+        HelperRequest, Remove, Run, StartClaudeSignIn, StartTerminal, WriteFile, claude_sign_in,
+        end_terminals::Which, helper_reply::Body, helper_request,
     },
 };
 use tokio::{
@@ -44,7 +45,10 @@ const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
 const NODE_IS_FULL: &str = "JavaScript heap out of memory";
 /// How a program ends that Linux killed.
 const KILLED: i32 = 128 + 9;
+/// How long signing in to Claude waits for its person, in seconds.
+const SIGN_IN_WAITS: u32 = 15 * 60;
 const PART: usize = 256 * 1024;
+const TOO_OLD: &str = "This machine is too old for that.";
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Includes the time a daemon takes to start.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(40);
@@ -218,16 +222,68 @@ async fn run_briefly(links: &Arc<Links>, id: &str, command: Vec<String>) -> anyh
     }
 }
 
-/// Ends whatever a daemon started, such as Claude Code.
+/// Ends whatever a daemon started, such as Claude Code, and signing in next to it.
 async fn end_all(links: &Arc<Links>, id: &str) -> anyhow::Result<()> {
     let end = End {
         groups: vec![GROUP.into()],
     };
-    let mut stream = ask(links, id, helper_request::Body::End(end)).await?;
-    match reply(&mut stream).await? {
-        Some(Body::Problem(problem)) => anyhow::bail!(problem),
-        _ => Ok(()),
+    let terminals = EndTerminals {
+        which: Some(Which::All(true)),
+        unless_busy: false,
+    };
+    for request in [
+        helper_request::Body::End(end),
+        helper_request::Body::EndTerminals(terminals),
+    ] {
+        let mut stream = ask(links, id, request).await?;
+        if let Some(Body::Problem(problem)) = reply(&mut stream).await? {
+            anyhow::bail!(problem);
+        }
     }
+    Ok(())
+}
+
+/// Lets a person sign in to Claude Code itself, which has to run unchanged and be shown to them
+/// as it is. This is all that anyone can start next to a daemon. There is no shell, because
+/// people's logins and keys are there. The server only says which kind of account it is for.
+pub async fn sign_in_to_claude(
+    links: &Arc<Links>,
+    id: &str,
+    asked: ClaudeSignIn,
+) -> Result<Stream, String> {
+    use claude_sign_in::Body as Asked;
+    let request = match asked.body {
+        Some(Asked::Start(start)) => {
+            helper_request::Body::StartTerminal(sign_in(start).ok_or(TOO_OLD)?)
+        }
+        Some(Asked::Show(show)) => helper_request::Body::ShowTerminal(show),
+        Some(Asked::List(list)) => helper_request::Body::ListTerminals(list),
+        Some(Asked::End(end)) => helper_request::Body::EndTerminals(end),
+        None => return Err(TOO_OLD.into()),
+    };
+    let mut stream = links.open(id).await?;
+    let body = Some(request);
+    let sent = streams::write(&mut stream, &HelperRequest { body }).await;
+    sent.map(|()| stream)
+        .map_err(|_| "Your agent on this machine isn't answering.".into())
+}
+
+fn sign_in(start: StartClaudeSignIn) -> Option<StartTerminal> {
+    let mut command = vec!["node", PLACE, "claude", "auth", "login"];
+    match start.account() {
+        ClaudeAccount::Plan => {}
+        ClaudeAccount::Sso => command.push("--sso"),
+        ClaudeAccount::Console => command.push("--console"),
+        ClaudeAccount::Unspecified => return None,
+    }
+    Some(StartTerminal {
+        id: start.id,
+        folder: "/home/agent".into(),
+        size: start.size,
+        sign_in: start.sign_in,
+        command: command.into_iter().map(String::from).collect(),
+        forgotten_after_seconds: SIGN_IN_WAITS,
+    })
 }
 
 pub async fn write(
