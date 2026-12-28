@@ -9,7 +9,7 @@ import { providers } from "./sandbox"
 import { SHARED } from "./shared"
 
 /** Everything else is refused, including tools that newer versions add. */
-const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
+export const TOOLS = ["edit", "glob", "grep", "read", "skill", "subagent", "write"]
 /** Its owner decides each time. Even in a sandbox, commands can send files elsewhere. */
 const ASK_FIRST = "shell"
 

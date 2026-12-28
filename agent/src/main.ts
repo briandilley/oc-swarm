@@ -8,12 +8,12 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { borders } from "./borders"
-import { ChatGPT, type ChatGPTPlan } from "./chatgpt"
+import { ChatGPT } from "./chatgpt"
 import { check, checkIn } from "./check"
 import { onlyChosen, subagents } from "./chosen"
-import type { Plan } from "./claude"
 import { addThread, deleteUnfinished, Folder } from "./claude-files"
 import { ClaudePlans } from "./claude-plans"
+import { Cleaning, type Said } from "./cleaning"
 import { type Connection, Connections } from "./connections"
 import { endBySignal } from "./ending"
 import { addResizer, Files } from "./files"
@@ -24,7 +24,7 @@ import { Interrupted } from "./interrupted"
 import { present } from "./present"
 import type { Reply } from "./questions"
 import { Refusals } from "./refusals"
-import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
+import { type Count, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
 import { settings } from "./settings"
 import { type Returned, Shared } from "./shared"
 import { type Given, SharedModels } from "./shared-models"
@@ -56,10 +56,11 @@ const refusals = new Refusals()
 /** Keeps keys and logins out of whatever leaves this daemon or its memory. */
 const redact = (text: string): string => chatgpt.redact(connections.redact(text))
 const say = (message: string) => console.error(redact(message))
+const cleaning = new Cleaning(redact, connections.isModel)
 const claude = new ClaudePlans(say, refusals.byClaude)
 const chatgpt = new ChatGPT(say)
 const usage = new Usage()
-const shared = new Shared()
+const shared = new Shared(cleaning.finds)
 const sharedModels = new SharedModels()
 const titles = new Titles()
 
@@ -176,15 +177,10 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
   }
 }
 
-/**
- * Everything that the server hears goes through here, except a link to sign in. Models can write
- * half a character, and cutting a text can leave one. JSON has a form for that, which the server
- * can't read. So this is `toWellFormed()` for the JSON, where it also reaches the names of fields.
- */
-const toText = (body: object) =>
-  redact(JSON.stringify(body).replace(/\\(?:u(d[89a-f]..)|.)/g, (escaped, half) => (half ? "\ufffd" : escaped)))
+/** Everything that the server hears goes through here, except a link to sign in. */
+const toText = (body: Said) => JSON.stringify(cleaning.clean(body))
 
-const send = (response: http.ServerResponse, status: number, body: object) => sendText(response, status, toText(body))
+const send = (response: http.ServerResponse, status: number, body: Said) => sendText(response, status, toText(body))
 
 const sendText = (response: http.ServerResponse, status: number, json: string) =>
   response.writeHead(status, { "content-type": "application/json" }).end(json)
@@ -192,8 +188,8 @@ const sendText = (response: http.ServerResponse, status: number, json: string) =
 /** Answers with one line of JSON for each entry, until the server leaves. */
 async function follow(sessions: Sessions, after: Positions, response: http.ServerResponse) {
   response.writeHead(200, { "content-type": "application/x-ndjson" }).flushHeaders()
-  const write = (line: Line | Plan | ChatGPTPlan | { type: "alive" }) => response.write(`${toText(line)}\n`)
-  const send = (line: Line) =>
+  const write = (line: Said) => response.write(`${toText(line)}\n`)
+  const send = (line: Said) =>
     Effect.suspend(() => {
       if (write(line) || response.destroyed) return Effect.void
       return Effect.callback<void>((resume) => {

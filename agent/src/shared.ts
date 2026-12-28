@@ -58,6 +58,10 @@ type Tell = (session: string, call: Call) => boolean
 /** For each session. The server ignores any more. */
 const MOST_CALLS = 4
 const TOO_MANY = "Too many shared tools at once, so nothing happened. Wait for the others first."
+const HAS_KEY =
+  "Nothing happened, because this has an AI key or another login in it, and those can't go to other tools or agents. " +
+  "Leave it out and try again. If it is an ordinary word, someone saved it as the key of an AI service. The person you " +
+  "work for can say on the swarm's web page, under AI connections, that this service needs no key."
 const AWAY = "The swarm's server is away right now, so nothing happened. Try again later."
 
 export class Shared {
@@ -67,6 +71,11 @@ export class Shared {
   /** The calls that wait for the server. */
   private readonly waiting = new Map<string, { session: string; give: (returned: Returned) => void }>()
   private readonly work = Promise.withResolvers<{ opencode: OpenCode.Interface; tell: Tell }>()
+
+  constructor(
+    /** Whether something has a key or a login in it. */
+    private readonly hasKey: (input: unknown) => boolean,
+  ) {}
 
   start = (opencode: OpenCode.Interface, tell: Tell) => this.work.resolve({ opencode, tell })
 
@@ -89,6 +98,8 @@ export class Shared {
 
   private use = ({ name, device, server, tool }: SharedTool, input: unknown, context: Tool.Context) =>
     Effect.gen({ self: this }, function* () {
+      // Taking it out would have the tool do something else than the agent wanted, and nobody would know.
+      if (this.hasKey(input)) return yield* new Tool.Error({ message: HAS_KEY })
       const { opencode, tell } = yield* Effect.promise(() => this.work.promise)
       const root = yield* rootOf(opencode, context.sessionID)
       const session = idOf(root)

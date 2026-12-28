@@ -51,9 +51,14 @@ export class Connections {
   /** Whether agents can use this connection here with this model. */
   has = (id: string, model: string) => !!this.all.get(name(id))?.models.includes(model)
 
+  /** Whether the server named this model for any of them. */
+  isModel = (id: string) => [...this.all.values()].some(({ models }) => models.includes(id))
+
   /** Removes keys from a text, in case a service repeats one in an error. */
   redact = (text: string) => {
-    const keys = [...this.all.values()].map(({ key }) => key).filter(({ length }) => length >= SHORTEST_SECRET)
+    const secrets = [...this.all.values()].map(({ key }) => key).filter(({ length }) => length >= SHORTEST_SECRET)
+    // Also as they are in a text that is JSON itself.
+    const keys = secrets.flatMap((key) => [key, JSON.stringify(key).slice(1, -1)])
     // The longest first, in case it starts with another one.
     for (const key of keys.sort((a, b) => b.length - a.length)) text = text.replaceAll(key, "[key removed]")
     return text.replace(LOGIN, "[login removed]")

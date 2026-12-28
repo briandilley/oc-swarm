@@ -41,7 +41,7 @@ async function loading(
   location: { workspaceID: string; directory?: string },
   check: (loadsAfter: (tools: object[]) => Effect.Effect<number>, names: () => string[]) => Effect.Effect<void>,
 ) {
-  const shared = new Shared()
+  const shared = new Shared(() => false)
   let loads = 0
   let names: string[] = []
   let transform: (editor: { add: (tool: { name: string }) => void }) => void = () => {}
@@ -104,4 +104,29 @@ test("only sessions of a plan get the tools for writing to its other agents", as
       assert.equal(yield* loadsAfter(tools), 1)
       assert.deepEqual(names(), has ? ["shared_browser_open", "team_send"] : ["shared_browser_open"])
     }))
+})
+
+test("a call with a key in it goes nowhere, and the agent hears why", async () => {
+  const asked: unknown[] = []
+  const shared = new Shared((input) => {
+    asked.push(input)
+    return true
+  })
+  type Added = { execute: (input: unknown, context: object) => Effect.Effect<unknown, Error> }
+  let added: Added | undefined
+  const context = {
+    location: { workspaceID: "wrk_1" },
+    tool: {
+      transform: (change: (editor: { add: (tool: Added) => void }) => void) => Effect.sync(() => change({ add: (tool) => (added = tool) })),
+      reload: () => Effect.void,
+    },
+  } as unknown as Parameters<Plugin["effect"]>[0]
+  await Effect.runPromise(shared.set([tool("shared_browser_open")]))
+  await Effect.runPromise(Effect.scoped(shared.plugin.effect(context)))
+  assert.ok(added)
+  // Nobody has started it, so it would wait for ever if it went on.
+  const error = await Effect.runPromise(Effect.flip(added.execute({ text: "password" }, {})))
+  assert.deepEqual(asked, [{ text: "password" }])
+  assert.match(error.message, /^Nothing happened, because this has an AI key .* Leave it out and try again\./)
+  assert.deepEqual(shared.calls(), [])
 })
