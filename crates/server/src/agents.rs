@@ -17,7 +17,7 @@ use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use swarm_protocol::v1::{self, sandbox::Wanted};
+use swarm_protocol::v1::{self, end_terminals::Which, sandbox::Wanted};
 use tokio::{
     sync::{Notify, watch},
     time::{Instant, interval, sleep, sleep_until, timeout},
@@ -1195,6 +1195,8 @@ impl Inner {
         if unchecked != Some(true) {
             return Ok(true);
         }
+        // Someone may have been signing in to Claude, and could finish that after this looked.
+        self.end_claude_sign_in(agent, Which::All(true)).await?;
         let answer = self.ask(agent, "logins", &()).await?;
         if !answer.status().is_success() {
             bail!("it answered with {}", answer.status());
@@ -1207,6 +1209,16 @@ impl Inner {
             self.hosts.sync(agent.host_id);
         }
         Ok(all)
+    }
+
+    async fn end_claude_sign_in(&self, agent: &Agent, which: Which) -> anyhow::Result<()> {
+        let daemon = Daemon {
+            host_id: agent.host_id,
+            agent_id: agent.id,
+            owner_id: agent.owner_id,
+        };
+        let ended = self.hosts.end_claude_sign_in(daemon, which).await;
+        ended.map_err(|error| anyhow!("can't end signing in to Claude: {error}"))
     }
 
     /// Has a daemon delete those of its owner's logins that it has to.
@@ -1229,13 +1241,7 @@ impl Inner {
         };
         if provider == plans::CLAUDE {
             // First, or it could still write a login after everything was deleted.
-            let daemon = Daemon {
-                host_id: agent.host_id,
-                agent_id: agent.id,
-                owner_id: agent.owner_id,
-            };
-            let ended = self.hosts.end_claude_sign_in(daemon, which(plan)).await;
-            ended.map_err(|error| anyhow!("can't end signing in to Claude: {error}"))?;
+            self.end_claude_sign_in(agent, which(plan)).await?;
         }
         let answer = self.ask(agent, &path, &()).await?;
         let status = answer.status();

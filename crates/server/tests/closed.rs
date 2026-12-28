@@ -165,7 +165,17 @@ async fn nothing_starts_and_nothing_is_deleted_until_the_server_is_open() {
     assert!(reason.contains(CLOSED), "{reason}");
     let new = json!({ "name": "New" });
     let terminals = format!("{kept}/terminals");
-    for path in [&sandboxes, &terminals, "/device/ai-connections"] {
+    let tool = format!("{kept}/logins/npm");
+    let claude = format!("/claude-plans/{}/sign-in", id(&kept));
+    for path in [
+        &sandboxes,
+        &terminals,
+        "/device/ai-connections",
+        &tool,
+        "/claude-plans",
+        &claude,
+        "/chatgpt-plans",
+    ] {
         let reason = refused(alex.post(path, new.clone()).await, StatusCode::CONFLICT).await;
         assert!(reason.contains(CLOSED), "{reason}");
     }
