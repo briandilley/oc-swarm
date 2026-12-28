@@ -163,7 +163,7 @@ function Connection({ connection }: { connection: GitConnection }) {
         <Alert color="yellow" title={account ? "Sign in to GitHub again" : "You haven't finished"}>
           <Stack gap="sm" align="flex-start">
             {account
-              ? "GitHub ended the login, so your sandboxes can't use it right now."
+              ? "The login has ended, so your sandboxes can't use it right now."
               : "The app exists, but it may not act for you yet."}
             <Button size="xs" loading={signIn.isPending || signIn.isSuccess} onClick={() => signIn.mutate()}>
               Sign in to GitHub

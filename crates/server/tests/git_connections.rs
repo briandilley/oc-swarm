@@ -813,3 +813,76 @@ async fn disconnecting_ends_everything() {
     done(alex.delete(&riley).await).await;
     place.until_refused(&login).await;
 }
+
+#[tokio::test]
+async fn nobody_comes_back_from_github_while_the_server_is_closed() {
+    let github = GitHub::new().await;
+    let settings = [("SWARM_TEST_GITHUB", github.address.as_str())];
+    let (database, _server, alex) = support::browser::set_up_with(&settings).await;
+    let close = async |closed: bool| {
+        let time = if closed { "now()" } else { "NULL" };
+        let change = format!("UPDATE installation SET closed_for_backup = {time}");
+        database.run(&change).await;
+    };
+    let unclear = "/git?problem=unclear";
+    let form = done(alex.post(LIST, json!({ "personal": true })).await).await;
+    let created = github.create(&form);
+    close(true).await;
+    assert_eq!(alex.open(&created).await, unclear);
+    // Each code and state works only once, and both still do.
+    close(false).await;
+    let allowed = github.allow(&alex.open(&created).await);
+    close(true).await;
+    assert_eq!(alex.open(&allowed).await, unclear);
+    close(false).await;
+    let next = alex.open(&allowed).await;
+    assert!(next.ends_with("/installations/new"), "{next}");
+}
+
+#[tokio::test]
+async fn a_restored_server_leaves_logins_alone_until_it_is_open() {
+    let github = GitHub::new().await;
+    let settings = [("SWARM_TEST_GITHUB", github.address.as_str())];
+    let (database, mut server, alex) = support::browser::set_up_with(&settings).await;
+    let (_, riley) = support::browser::invite(&server, &alex, "riley").await;
+    let connection = github.connect(&alex, true).await;
+    let ended = github.connect(&riley, true).await;
+    assert_eq!(github.working(), 2);
+    github.set_down(true);
+    done(riley.delete(&ended).await).await;
+    server.process.kill().await.unwrap();
+    // The server would do both of these at once.
+    for change in [
+        "UPDATE ended_git_connections SET try_at = now()",
+        "UPDATE git_connections SET renewed_at = now() - interval '31 days'",
+    ] {
+        database.run(change).await;
+    }
+    github.set_down(false);
+    database.finish_restore().await;
+    let settings = settings.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    server.start_again(&database, &settings).await;
+    done(alex.sign_in("alex", PASSWORD).await).await;
+    let repositories = format!("{connection}/repositories");
+    let reason = refused(alex.get(&repositories).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("closed until"), "{reason}");
+    assert_eq!(alex.json(LIST).await[0]["signedIn"], false);
+    // It looks every 5 seconds.
+    sleep(Duration::from_secs(7)).await;
+    assert_eq!((github.given(), github.working()), (2, 2));
+
+    done(alex.post("/open", Value::Null).await).await;
+    let gone = async {
+        while github.working() != 1 {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), gone).await.unwrap();
+    // The server that was backed up may still use the other one, so it was neither ended nor renewed.
+    assert_eq!(github.given(), 1);
+    let path = format!("{connection}/sign-in");
+    let answer = done(alex.post(&path, json!({})).await).await;
+    let allowed = github.allow(answer["address"].as_str().unwrap());
+    assert_eq!(alex.open(&allowed).await, "/git");
+    done(alex.get(&repositories).await).await;
+}

@@ -194,6 +194,11 @@ impl GitConnections {
         })))
     }
 
+    /// Whether nothing may change at Git hosts, because this server was restored.
+    pub async fn is_closed(&self) -> sqlx::Result<bool> {
+        self.0.hosts.are_closed().await
+    }
+
     /// Where our pages may send a form.
     pub fn origin(&self) -> String {
         self.0.github.origin()
@@ -1216,6 +1221,10 @@ impl Inner {
         self: Arc<Self>,
         later: &mut HashMap<Uuid, Instant>,
     ) -> anyhow::Result<()> {
+        // It may be the wrong backup.
+        if self.hosts.are_closed().await? {
+            return Ok(());
+        }
         // One that nobody uses for half a year would end.
         let old: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM git_connections WHERE renewed_at < now() - interval '30 days'",

@@ -267,7 +267,9 @@ Before you open it:
    certificate, so hosts could connect to either one and stop and start work each time.
 2. If this computer has another address than the old one, run this on each host:
      sudo swarm-worker move https://the-new-address:8080
-3. What was removed after the backup is back: people, hosts, access and AI connections. Passwords
-   that changed since are the old ones again.
+3. What was removed after the backup is back: people, hosts, access, AI and Git connections.
+   Passwords that changed since are the old ones again.
 4. Hosts that joined after the backup have to join again as new hosts. Add them under "Hosts".
+
+Whoever connected GitHub has to sign in there again after that, on the page "Git connections".
 T

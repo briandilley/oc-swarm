@@ -163,8 +163,12 @@ async fn nothing_starts_and_nothing_is_deleted_until_the_server_is_open() {
     let machine = alex.json(&home.machine).await;
     let reason = machine["unavailable"].as_str().unwrap();
     assert!(reason.contains(CLOSED), "{reason}");
-    let new = alex.post(&sandboxes, json!({ "name": "New" })).await;
-    refused(new, StatusCode::CONFLICT).await;
+    let new = json!({ "name": "New" });
+    let terminals = format!("{kept}/terminals");
+    for path in [&sandboxes, &terminals, "/device/ai-connections"] {
+        let reason = refused(alex.post(path, new.clone()).await, StatusCode::CONFLICT).await;
+        assert!(reason.contains(CLOSED), "{reason}");
+    }
     // Hosts hear what they should have again and again.
     sleep(Duration::from_secs(12)).await;
     for sandbox in [&kept, &deleted, &unknown] {

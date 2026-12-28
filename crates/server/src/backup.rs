@@ -204,6 +204,10 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         "DELETE FROM sign_ins",
         "DELETE FROM setup_links",
         "DELETE FROM host_codes",
+        // The server may have used up these logins since. Using one again could end the current one.
+        "UPDATE git_connections SET access_token = NULL, access_ends_at = NULL,
+             renewal_token = NULL, renewed_at = NULL",
+        "DELETE FROM git_given",
         "UPDATE agents SET outlived_restore = true",
     ] {
         sqlx::query(query).execute(&mut *change).await?;

@@ -95,6 +95,9 @@ async fn created(
     by: Result<SignedIn, Problem>,
     returned: Result<Query<Returned>, QueryRejection>,
 ) -> Redirect {
+    if let Some(back) = while_closed(&git).await {
+        return back;
+    }
     let (Ok(by), Ok(Query(returned))) = (by, returned) else {
         return back(Trouble::Expired);
     };
@@ -111,6 +114,9 @@ async fn allowed(
     by: Result<SignedIn, Problem>,
     returned: Result<Query<Returned>, QueryRejection>,
 ) -> Redirect {
+    if let Some(back) = while_closed(&git).await {
+        return back;
+    }
     let (Ok(by), Ok(Query(returned))) = (by, returned) else {
         return back(Trouble::Expired);
     };
@@ -119,6 +125,16 @@ async fn allowed(
         Ok(Ok(next)) => Redirect::to(next.as_ref().map_or(PAGE, Url::as_str)),
         Ok(Err(trouble)) => back(trouble),
         Err(error) => failed(&error),
+    }
+}
+
+/// Where they go if the server is closed after a restore. Has to come before anything uses the
+/// code.
+async fn while_closed(git: &GitConnections) -> Option<Redirect> {
+    match git.is_closed().await {
+        Ok(false) => None,
+        Ok(true) => Some(back(Trouble::Unclear)),
+        Err(error) => Some(failed(&error.into())),
     }
 }
 

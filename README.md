@@ -134,8 +134,9 @@ first.
 
 The server is closed until then. Only administrators can sign in, nothing runs, and hosts delete
 nothing. So if it was the wrong backup, you can still restore another one with `--replace`. Once the
-server is open, everyone signs in again, and connects OpenCode again. Stopped sandboxes and agents wait
-until someone starts them.
+server is open, everyone signs in again, and connects OpenCode again. Whoever connected GitHub also
+signs in there again, on the page "Git connections". Stopped sandboxes and agents wait until someone
+starts them.
 
 Sandboxes that are newer than the backup stay on their hosts. Once a host is connected, people find
 theirs again, stopped and with the name "From before the restore". The page of the host says if it

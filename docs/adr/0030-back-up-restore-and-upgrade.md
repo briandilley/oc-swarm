@@ -102,6 +102,14 @@ Until then:
 - Administrators can change people, groups, access and machines, and have hosts join again. Everything
   else is refused. A new kind of request is refused too, until someone allows it in `web.rs`.
 
+- The server doesn't get or end logins at GitHub. The ones from the backup are deleted, because each
+  one works only until the next, and trying an old one could end the login that works now. So
+  everyone who connected GitHub signs in there again. Connections that people had already ended are
+  ended at GitHub once the server is open.
+
+Reading is always allowed, except for what changes something on the way. `web.rs` lists that, and
+the way back from GitHub looks by itself, because it isn't under `/api`.
+
 Someone who was an administrator at the time of the backup can sign in and open the server too. We
 can't prevent that, because the server knows no more than the backup. So `deploy/restore` names all
 administrators at the end, before anyone else hears that the server is back.

@@ -177,10 +177,10 @@ async fn ready(State(database): State<Database>) -> (StatusCode, &'static str) {
     }
 }
 
-/// Refuses nearly all changes while the server is closed after a restore.
+/// Refuses nearly all changes while the server is closed after a restore. What is outside of
+/// `/api` has to look by itself, such as the way back from GitHub.
 async fn while_closed(State(database): State<Database>, request: Request, next: Next) -> Response {
-    let reads = [Method::GET, Method::HEAD].contains(request.method());
-    if !reads && !works_while_closed(request.method(), request.uri().path()) {
+    if !works_while_closed(request.method(), request.uri().path()) {
         match backup::closed_for(&database.pool).await {
             Ok(None) => {}
             Ok(Some(_)) => return Problem::conflict(backup::CLOSED).into_response(),
@@ -195,6 +195,10 @@ async fn while_closed(State(database): State<Database>, request: Request, next: 
 /// still know it.
 fn works_while_closed(method: &Method, path: &str) -> bool {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if [Method::GET, Method::HEAD].contains(method) {
+        // Reads that change something: this one may need a new login from GitHub.
+        return !matches!(parts[..], ["git-connections", _, "repositories"]);
+    }
     match parts[..] {
         ["open" | "sign-in" | "sign-out" | "people" | "groups" | "hosts"]
         | ["setup" | "sign-ins" | "people" | "groups", ..]
@@ -307,7 +311,16 @@ mod tests {
             // Work.
             (Method::POST, "/sessions", false),
             (Method::PATCH, "/sandboxes/1", false),
+            (Method::POST, "/sandboxes/1/terminals", false),
+            (Method::POST, "/sandboxes/1/terminals/2/show", false),
+            (Method::POST, "/terminal-input/1", false),
             (Method::POST, "/device/sessions", false),
+            // Reaches others outside.
+            (Method::POST, "/device/ai-connections", false),
+            (Method::POST, "/git-connections", false),
+            (Method::GET, "/git-connections/1/repositories", false),
+            (Method::GET, "/git-connections", true),
+            (Method::GET, "/sessions/1/entries", true),
             // Whatever comes later has to be allowed first.
             (Method::POST, "/something-new", false),
         ] {
