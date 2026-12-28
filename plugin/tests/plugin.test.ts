@@ -2460,6 +2460,24 @@ test("an agent opens a page in the browser of the laptop, and only until Alex cl
     await terminal.capture("share-far")
     await terminal.escape()
 
+    // Their own profile needs another confirmation, and pressing enter there shares nothing.
+    await chooseToShare(terminal, "playwright")
+    await terminal.shows("Is this the “playwright” that you mean?")
+    await terminal.enter()
+    await terminal.shows("Its tools work outside the sandbox")
+    await terminal.enter()
+    await terminal.shows("Which browser profile may agents use?")
+    await terminal.type("\x1b[B")
+    await terminal.enter()
+    await terminal.shows("Let agents act as you?")
+    await terminal.capture("share-own-profile")
+    await terminal.enter()
+    await terminal.shows(/Share it with your own profile\? .*Don't share .*Share it with my profile/)
+    await terminal.enter()
+    await terminal.hides("Share it with your own profile?")
+    await sleep(3_000)
+    assert.deepEqual(await sharedNow(), [])
+
     // Alex sees the exact command, where it comes from, and what sharing means.
     await terminal.command("/swarm-share")
     await terminal.shows(/Which MCP server should your remote agents use\? .*Can't be shared yet/)
