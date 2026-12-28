@@ -616,6 +616,11 @@ function Talk({ session }: { session: OpenSession }) {
               </Anchor>
             </>
           )}
+          {session.next && (
+            <div style={{ overflowWrap: "anywhere" }}>
+              From the next prompt on: {session.next.model} from “{inLine(session.next.connection)}”
+            </div>
+          )}
           {tokensOf(session.used) > 0 && <div>Used so far: {inWords(session.used)}.</div>}
         </>
       }

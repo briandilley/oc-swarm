@@ -73,6 +73,12 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
           Stopped
         </Text>
       )
+    case "model":
+      return (
+        <Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          From here on with {inLine(item.model)} from “{inLine(item.connection)}”
+        </Text>
+      )
   }
 })
 

@@ -19,6 +19,8 @@ export type Entry = { number?: number } & (
   | { type: "tool"; id: string; name: string }
   | { type: "input"; id: string; input: unknown }
   | { type: "result"; id: string; failed: boolean; text: string }
+  /** The agent uses this from here on, because its owner chose it. The connection by its name. */
+  | { type: "model"; model: string; connection: string }
   /** The agent never read this prompt. Without a problem, because it stopped before. */
   | { type: "dropped"; id: string; problem?: string }
   /** One of a kind that isn't known here needs more than allowing or refusing what it shows. */
@@ -167,6 +169,7 @@ export type Item =
   | Question
   | { kind: "retry"; id: string; problem: string; pictures: boolean }
   | { kind: "ended"; id: string; problem?: string }
+  | { kind: "model"; id: string; model: string; connection: string }
 
 export type Conversation = {
   items: Item[]
@@ -197,6 +200,7 @@ const NEEDS: Record<Entry["type"], string[]> = {
   tool: ["id", "name"],
   input: ["id"],
   result: ["id", "text"],
+  model: ["model", "connection"],
   dropped: ["id"],
   asks: ["id", "name"],
   settled: ["id", "answer"],
@@ -362,6 +366,9 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
           problem: entry.problem,
           pictures: entry.pictures ?? false,
         })
+        break
+      case "model":
+        items.push({ kind: "model", id: `model-${entry.number}`, model: entry.model, connection: entry.connection })
         break
       case "text":
       case "thinking": {

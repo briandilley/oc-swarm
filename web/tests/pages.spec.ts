@@ -1703,6 +1703,17 @@ test("Riley disconnects an AI connection while agents use it", async () => {
   await expect(talk.getByRole("article", { name: "Reply" })).toHaveText("It is still here.", { timeout: 60_000 })
   await expect(talk.getByRole("alert")).toHaveCount(0)
   await expect(riley.getByText("other-model on Linux containers")).toBeVisible()
+  await expect(talk.getByText("From here on with other-model from “Work”")).toBeVisible()
+
+  // In OpenCode, Riley can choose again at any time. Here they only see that.
+  const session = pathname.split("/").at(-1)
+  swarm.database(
+    `INSERT INTO next_models SELECT id, ai_connection_id, 'third-model' FROM sessions WHERE id = '${session}'`,
+  )
+  await expect(riley.getByText("From the next prompt on: third-model from “Work”")).toBeVisible()
+  await expect(riley.getByText("other-model on Linux containers")).toBeVisible()
+  await expect(riley.getByRole("combobox")).toHaveCount(0)
+  await riley.screenshot({ path: "test-results/session-next-model.png" })
 
   // Nobody can tell a machine that is offline. This one has no room for more.
   await press(riley, "Delete")

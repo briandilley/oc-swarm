@@ -346,6 +346,8 @@ export type Session = {
   folder: string
   aiConnectionId: string | null
   model: string
+  /** What its next prompt uses instead, if its owner chose something else in OpenCode. */
+  next: { aiConnectionId: string; connection: string; model: string } | null
   /** What it started from, unless that was an empty folder. */
   repository: string | null
   branch: string | null
