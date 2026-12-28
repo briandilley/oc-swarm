@@ -2332,6 +2332,32 @@ test("a lost connection sends a file and its prompt once or not at all", async (
   assert.deepEqual(await copiesOf(contents), [])
 })
 
+/** The smallest picture there is. */
+const DOT =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+test("a session says when the AI service has a problem, and when it refuses a picture", async () => {
+  const session = await onMachine()
+  swarm.failures = 2
+  await session.send("Works again")
+  const busy = await session.ends(/Works again$/)
+  assert.equal(swarm.failures, 0)
+  // Once, also if it tries more often for the same reason.
+  assert.equal(busy.join("\n").split("The AI service had a problem.").length, 2, busy.join("\n"))
+  assert.match(busy.at(-1)!, /Trying again\. It said: .*Too busy right now/)
+
+  swarm.refusesPictures = true
+  try {
+    await session.send("Look at this", { files: [{ uri: `data:image/png;base64,${DOT}`, name: "dot.png" }] })
+    const lines = await session.ends(/Look at this$/)
+    const page = `${cable.url}/sessions/${await session.remote()}`
+    const says = `The AI service refused a picture, so the agent went on without it. See ${page} for details.`
+    assert.equal(lines.join("\n").split(says).length, 2, lines.join("\n"))
+  } finally {
+    swarm.refusesPictures = false
+  }
+})
+
 test("the terminal says above the prompt what keeps a session from going on, and what helps", async () => {
   const session = await onMachine()
   await session.send("One")

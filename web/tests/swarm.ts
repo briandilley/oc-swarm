@@ -36,6 +36,8 @@ export class Swarm {
   finishReply = () => {}
   /** Whether the AI service is one that takes no pictures. */
   refusesPictures = false
+  /** How many of the next requests the AI service can't answer. */
+  failures = 0
   /** What it calls every new session. */
   title = "Checking the kernel"
   /** The host has only half of Claude Code until this is over. */
@@ -262,6 +264,11 @@ export class Swarm {
       if (this.refusesPictures && body.includes("image_url")) {
         response.writeHead(400, { "content-type": "application/json" })
         return void response.end(JSON.stringify({ error: { message: "This model can't see" } }))
+      }
+      if (tools && this.failures > 0) {
+        this.failures -= 1
+        response.writeHead(503, { "content-type": "application/json" })
+        return void response.end(JSON.stringify({ error: { message: "Too busy right now" } }))
       }
       type Message = { role: string; content: unknown }
       // Pictures that a tool returned come right after its result, as if the person had sent them.

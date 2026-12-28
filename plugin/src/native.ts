@@ -23,6 +23,7 @@ import {
   type Entry,
   follow,
   type Item,
+  NO_PICTURES,
   type Question,
   REFUSING,
   wanted,
@@ -1359,7 +1360,7 @@ class Native {
         return finish(number)
       }
       for (const item of conversation.items) {
-        if (item.kind !== "question") partOf(item, written, open, emit)
+        if (item.kind !== "question") partOf(item, written, open, emit, `${account.server}/sessions/${bound.remote}`)
         else if (item.settled) forms.get(item.id)?.abort()
         else if (!forms.has(item.id)) {
           const settled = new AbortController()
@@ -1516,7 +1517,7 @@ function say(emit: Emit, text: string, id = "swarm") {
 }
 
 /** What is new in a part of the conversation. */
-function partOf(item: Item, written: Map<string, number>, open: Set<string>, emit: Emit) {
+function partOf(item: Item, written: Map<string, number>, open: Set<string>, emit: Emit, page: string) {
   const before = written.get(item.id)
   if (item.kind === "text" || item.kind === "thinking") {
     const kind = item.kind === "text" ? "text" : "reasoning"
@@ -1530,6 +1531,17 @@ function partOf(item: Item, written: Map<string, number>, open: Set<string>, emi
       emit({ type: `${kind}-delta`, id: item.id, delta: item.text.slice(before ?? 0) })
     if (!item.writing) emit({ type: `${kind}-end`, id: item.id })
     written.set(item.id, item.writing ? item.text.length : Infinity)
+  } else if (item.kind === "retry") {
+    // It can try many times in one answer, and usually for the same reason.
+    const id = item.pictures ? item.id : `retry-${item.problem}`
+    if (written.has(item.id) || written.has(id)) return
+    const why = inLine(item.problem)
+    say(
+      emit,
+      item.pictures ? `${NO_PICTURES} See ${page} for details.` : `The AI service had a problem. Trying again.${why && ` It said: ${why}`}`,
+      item.id,
+    )
+    for (const one of [id, item.id]) written.set(one, Infinity)
   } else if (item.kind === "model" && before === undefined) {
     say(emit, `Now with ${inLine(item.model)} (${inLine(item.connection)}).`, item.id)
     written.set(item.id, Infinity)
