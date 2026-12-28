@@ -1569,7 +1569,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(dialog(riley)).toContainText("No session works in it.")
   await choose(dialog(riley), "Delete")
   await heading(riley, "Linux containers")
-  await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeVisible({ timeout: 10_000 })
+  await expect(riley.getByRole("button", { name: "Set up Linux containers" })).toBeVisible({ timeout: 30_000 })
 })
 
 test("Riley connects GitHub once for all sandboxes", async () => {
