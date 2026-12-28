@@ -600,13 +600,15 @@ async fn a_lost_call_waits_until_its_session_is_known() {
     laptop.call().await;
     let asked = place.asked.by_agents().len();
     place.answers("nonsense").await;
-    place.home.kill_worker().await;
+    // Its host comes back once the server is open. A new worker would start the daemon again, and
+    // then nothing waits for the call any more.
+    signal(&place.home.worker, "-STOP").await;
     place.restore(backup).await;
     let Home { alex, riley, .. } = &place.home;
     done(alex.sign_in("alex", PASSWORD).await).await;
     done(alex.post("/open", Value::Null).await).await;
     done(riley.sign_in("riley", PASSWORD).await).await;
-    place.home.start_worker_again().await;
+    signal(&place.home.worker, "-CONT").await;
     let cant_tell = async {
         let why = "can't see yet which sessions an agent daemon has";
         while !place.home.server.log().contains(why) {
