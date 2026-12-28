@@ -44,6 +44,9 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(20);
 const DELIVER_EVERY: Duration = Duration::from_secs(2);
 /// How long someone waits to hear that their key is gone everywhere.
 const FORGET_TIMEOUT: Duration = Duration::from_secs(10);
+/// Why a prompt with files didn't start.
+const NO_FILES_YET: &str = "The host of this machine can't give files to agents yet. Ask its \
+    administrator to update the worker there, or send your prompt without files.";
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// Comparing a large workspace takes time, and so does starting a daemon for it.
 const CHANGES_TIMEOUT: Duration = Duration::from_secs(90);
@@ -938,9 +941,21 @@ impl Inner {
                 "plan": prompt.plan,
                 "first": prompt.first,
             });
-            let path = format!("sessions/{}/prompts", prompt.session_id);
+            // An older daemon takes any prompt and says nothing about files that it doesn't know.
+            // It has no such address for those with files.
+            let with_files = files.is_none_or(|files| !files.is_empty());
+            let kind = if with_files {
+                "prompts-with-files"
+            } else {
+                "prompts"
+            };
+            let path = format!("sessions/{}/{kind}", prompt.session_id);
             match self.ask(agent, &path, &body).await?.status() {
                 StatusCode::NO_CONTENT => {}
+                StatusCode::NOT_FOUND if with_files => {
+                    self.drop_prompt(&prompt.id, prompt.session_id, NO_FILES_YET, keys)
+                        .await?;
+                }
                 StatusCode::PRECONDITION_REQUIRED => {
                     let ready = Ready {
                         prompt: prompt.id,

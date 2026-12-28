@@ -155,7 +155,7 @@ impl Place {
 }
 
 /// The folder with the agent daemon, where this comes before its program.
-fn changed_daemon(before: &str) -> TempDir {
+pub(super) fn changed_daemon(before: &str) -> TempDir {
     let from = Path::new(env!("CARGO_BIN_EXE_swarm-server")).with_file_name("../sandbox");
     let folder = tempfile::tempdir().unwrap();
     for file in fs::read_dir(from).unwrap() {

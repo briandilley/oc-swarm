@@ -78,6 +78,9 @@ the model can do. Pictures are also shown to the AI, which is the only way for i
   the audit log says nothing about files.
 - Devices can now send files for their owner's prompts, but can't read any from the server.
   Apart from that, only a browser can move files, as before.
+- An agent daemon ignores what it doesn't know, so an older one would start without the files and
+  say nothing. That is why prompts with files go to an address of their own, which older daemons
+  don't have. The server then takes the prompt back and says that the worker needs an update.
 - A new encryption key takes back the prompts that wait with files, because nobody can read
   those files any more.
 - The daemon remembers refused pictures only while it runs. After that, the service refuses them

@@ -97,7 +97,8 @@ async function serve(sessions: Sessions, request: http.IncomingMessage, response
     response.writeHead(204).end()
   } else if (kind === "plan" && id === "sign-out") {
     response.writeHead((await claude.signOut()) ? TAKEN.taken : TAKEN.later).end()
-  } else if (kind === "sessions" && id && more === "prompts") {
+    // The second is for prompts with files. Older daemons don't know it, and would start without them.
+  } else if (kind === "sessions" && id && (more === "prompts" || more === "prompts-with-files")) {
     const exit = await Effect.runPromiseExit(sessions.prompt(id, body as Prompt))
     if (Exit.isFailure(exit)) say(`can't take a prompt: ${exit.cause}`)
     response.writeHead(Exit.isFailure(exit) ? 500 : TAKEN[exit.value]).end()

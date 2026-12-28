@@ -360,6 +360,50 @@ async fn an_agent_sees_pictures() {
     assert_eq!(of(&third, "text")[0]["text"], "Alive");
 }
 
+/// Older daemons take every prompt, and would leave out the files without a word.
+const NO_FILES: &str = r#"
+import { Server as WithoutFiles } from "node:http"
+{
+    const emit = WithoutFiles.prototype.emit
+    WithoutFiles.prototype.emit = function (name, request, response) {
+        if (name === "request" && request.url.endsWith("/prompts-with-files"))
+            return response.writeHead(404).end()
+        return emit.apply(this, arguments)
+    }
+}
+"#;
+
+#[tokio::test]
+async fn an_older_worker_never_loses_files_silently() {
+    let daemon = usage::changed_daemon(NO_FILES);
+    let folder = daemon.path().to_str().unwrap();
+    let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
+    let riley = &place.home.riley;
+    let refused = async |session: &str, after: i64| {
+        let entries = until(&place, session, after, |entries| {
+            !of(entries, "dropped").is_empty()
+        })
+        .await;
+        let problem = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+        assert!(problem.contains("update the worker"), "{problem}");
+        assert_eq!(of(&entries, "prompt")[0]["files"][0]["name"], "notes.txt");
+        assert!(of(&entries, "started").is_empty(), "{entries:?}");
+        assert_eq!(place.home.database.count("prompt_files").await, "0");
+        last_number(&entries)
+    };
+    // As the first prompt, and in a session that goes on without files.
+    let file = sent_file(riley, "notes.txt", "x").await;
+    let session = place.start_with("say: Never", &[file], json!({})).await;
+    let mut after = refused(&session, 0).await;
+    place.prompt(&session, "say: Without").await;
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(of(&entries, "text")[0]["text"], "Without");
+    after = last_number(&entries);
+    let file = sent_file(riley, "notes.txt", "x").await;
+    place.prompt_with(&session, "say: Never", &[file]).await;
+    refused(&session, after).await;
+}
+
 /// Making one of these smaller takes almost half of the daemon's memory, and one daemon has all
 /// sessions of a person. So they wait for each other, also with one that an agent reads itself.
 #[tokio::test]
