@@ -3,6 +3,8 @@
 //! the same way as the real one, and what it does is in `agent/tests/claude.mjs`.
 
 mod support;
+#[path = "claude_plans/together.rs"]
+mod together;
 
 use std::{
     cell::Cell,
@@ -143,6 +145,11 @@ struct Place {
 
 impl Place {
     async fn new() -> Self {
+        Self::with(&[]).await
+    }
+
+    /// With more settings for the server.
+    async fn with(server: &[(&str, &str)]) -> Self {
         let download = Arc::<Download>::default();
         let app = Router::new()
             .route("/v1/chat/completions", post(answer))
@@ -169,7 +176,7 @@ impl Place {
                 &format!("http://{address}/claude {sum}"),
             ),
         ];
-        let home = Home::with(&settings).await;
+        let home = Home::with_both(&settings, server).await;
         home.use_image("alpine:3.20").await;
         let riley = person(&home.alex, "riley").await;
         Self {

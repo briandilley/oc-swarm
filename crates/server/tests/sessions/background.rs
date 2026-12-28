@@ -61,7 +61,7 @@ impl Place {
         docker(&["inspect", "-f", "{{.State.Running}}", &daemon]).await == "true"
     }
 
-    async fn wait_for_commands(&self, count: usize) {
+    pub(super) async fn wait_for_commands(&self, count: usize) {
         let has = async {
             while self.commands().await.lines().count() != count {
                 sleep(Duration::from_millis(100)).await;

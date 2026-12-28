@@ -9,7 +9,7 @@ impl Place {
     }
 
     /// Waits until this session says that OpenCode is being updated.
-    async fn waits_for_update(&self, session: &str) {
+    pub(super) async fn waits_for_update(&self, session: &str) {
         let waits = |session: &Value| {
             let problem = session["problem"].as_str().unwrap_or_default();
             session["state"] == "starting" && problem.contains("OpenCode is being updated")

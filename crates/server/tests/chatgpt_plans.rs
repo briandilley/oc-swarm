@@ -3,6 +3,8 @@
 //! daemon does by itself is in `agent/tests`.
 
 mod support;
+#[path = "chatgpt_plans/together.rs"]
+mod together;
 
 use std::process::Stdio;
 
@@ -102,6 +104,11 @@ struct Place {
 impl Place {
     /// Alex and Riley may both use the machine.
     async fn new() -> Self {
+        Self::with(&[]).await
+    }
+
+    /// With more settings for the server.
+    async fn with(server: &[(&str, &str)]) -> Self {
         let openai = OpenAi::start().await;
         let names = ["api.openai.com", "auth.openai.com"];
         let names = names.map(|name| format!("{name}={}", openai.service));
@@ -112,7 +119,7 @@ impl Place {
         let settings = settings
             .each_ref()
             .map(|(name, value)| (*name, value.as_str()));
-        let home = Home::with(&settings).await;
+        let home = Home::with_both(&settings, server).await;
         home.use_image("alpine:3.20").await;
         let alex = person(&home.alex, "alex").await;
         set_access(&home.alex, &home.settings, &alex, true).await;

@@ -14,7 +14,7 @@ const LOOKS_AGAIN: Duration = Duration::from_secs(13);
 
 /// Another host of Alex's, with a machine that Riley may use.
 pub(super) struct Second {
-    host: String,
+    pub(super) host: String,
     settings: String,
     pub(super) machine: String,
     files: TestHost,
@@ -50,7 +50,7 @@ impl Second {
         place.home.alex.wait_until_online(&self.host, false).await;
     }
 
-    async fn come_back(&mut self, place: &Place) {
+    pub(super) async fn come_back(&mut self, place: &Place) {
         (self.worker, self.files.log) = self.files.run_logged();
         place.home.alex.wait_until_online(&self.host, true).await;
     }

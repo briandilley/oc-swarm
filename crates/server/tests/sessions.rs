@@ -42,6 +42,8 @@ mod sleeping;
 mod support;
 #[path = "sessions/team.rs"]
 mod team;
+#[path = "sessions/together.rs"]
+mod together;
 #[path = "sessions/updates.rs"]
 mod updates;
 #[path = "sessions/usage.rs"]
