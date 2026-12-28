@@ -298,7 +298,7 @@ async fn a_program_can_take_its_time_to_accept() {
             "exec node -e '
                 const server = require(\"net\").createServer((socket) =>
                     socket.on(\"data\", () => socket.end(String(process.getuid()))))
-                server.listen({port}, \"127.0.0.1\", () => {{ {busy} }})'"
+                server.listen({port}, \"127.0.0.1\", 1, () => {{ {busy} }})'"
         )
     };
     let _late = alex.helper.start(&listen(8000, "/tmp/go")).await;
@@ -320,9 +320,15 @@ async fn a_program_can_take_its_time_to_accept() {
         assert_eq!(alex.whose(8000).await, Ok(ALEX.to_string()));
     };
     let never = async {
-        let problem = alex.whose(8001).await.unwrap_err();
-        let expected = "The program on port 8001 hasn't accepted the connection for 15 seconds.";
-        assert!(problem.starts_with(expected), "{problem}");
+        // Linux only lets two of them wait for this program, and doesn't answer the others.
+        let ask = || alex.whose(8001);
+        let answers = tokio::join!(ask(), ask(), ask(), ask());
+        for answer in <[_; 4]>::from(answers) {
+            let problem = answer.unwrap_err();
+            let expected =
+                "The program on port 8001 hasn't accepted the connection for 15 seconds.";
+            assert!(problem.starts_with(expected), "{problem}");
+        }
     };
     tokio::join!(late, never);
 }

@@ -9,12 +9,18 @@ use std::{
     time::Duration,
 };
 
-use rustix::process::geteuid;
+use rustix::{
+    net::{
+        AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, netlink::SOCK_DIAG, recv,
+        send, socket_with,
+    },
+    process::geteuid,
+};
 use swarm_protocol::v1::{Port, Ports, helper_reply::Body};
 use tokio::{
     net::TcpStream,
     task::spawn_blocking,
-    time::{Instant, sleep},
+    time::{Instant, sleep, timeout_at},
 };
 
 use crate::{Around, Stop, around, own_port};
@@ -22,9 +28,10 @@ use crate::{Around, Stop, around, own_port};
 const MOST_PORTS: usize = 200;
 /// In bytes, enough to recognize it.
 const LONGEST_COMMAND: usize = 200;
-/// What Linux calls a socket that listens, and one that is connected.
-const LISTENS: &str = "0A";
-const CONNECTED: &str = "01";
+/// What Linux calls a socket that is connected, one that is about to be, and one that listens.
+const CONNECTED: u8 = 1;
+const ARRIVES: u8 = 3;
+const LISTENS: u8 = 10;
 /// The number of a socket that no program has open, such as one that waits to be accepted.
 const NOBODYS: &str = "0";
 /// How long a program may take to accept a connection. The server gives up after 20 seconds, and
@@ -34,11 +41,11 @@ pub const LONGEST_ACCEPT: Duration = Duration::from_secs(15);
 const FIRST_PAUSE: Duration = Duration::from_millis(1);
 const LONGEST_PAUSE: Duration = Duration::from_millis(250);
 
-/// A line of Linux's list.
+/// What Linux says about one.
 struct Socket {
     own: SocketAddr,
     other: SocketAddr,
-    state: String,
+    state: u8,
     user: u32,
     number: String,
 }
@@ -49,10 +56,20 @@ impl Socket {
         Some(Self {
             own: address_of(words.next()?)?,
             other: address_of(words.next()?)?,
-            state: words.next()?.into(),
+            state: u8::from_str_radix(words.next()?, 16).ok()?,
             user: words.nth(3)?.parse().ok()?,
             number: words.nth(1)?.into(),
         })
+    }
+
+    /// Whether this is the end at `own` of the connection with `other`, or what listens there.
+    fn is_at(&self, own: SocketAddr, other: Option<SocketAddr>) -> bool {
+        match other {
+            Some(other) => {
+                [CONNECTED, ARRIVES].contains(&self.state) && (self.own, self.other) == (own, other)
+            }
+            None => self.takes(own),
+        }
     }
 
     /// Whether connections to this place on this computer arrive here.
@@ -84,9 +101,98 @@ fn sockets() -> io::Result<Vec<Socket>> {
     Ok(all)
 }
 
-async fn look() -> io::Result<Vec<Socket>> {
-    // Elsewhere, because there can be many.
-    spawn_blocking(sockets).await?
+/// What is at the end at `own` of the connection with `other`, or what listens there.
+async fn find_at(own: SocketAddr, other: Option<SocketAddr>) -> io::Result<Option<Socket>> {
+    if let Ok(Some(socket)) = ask(own, other) {
+        return Ok(Some(socket));
+    }
+    // Nothing is there, or this Linux doesn't answer such questions. Its lists say which. They take
+    // much longer, even if they are almost empty, so they are read elsewhere.
+    let all = spawn_blocking(sockets).await??;
+    Ok(all.into_iter().find(|one| one.is_at(own, other)))
+}
+
+/// Asks Linux about a single socket, the way `ss` does.
+fn ask(own: SocketAddr, other: Option<SocketAddr>) -> io::Result<Option<Socket>> {
+    let linux = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        Some(SOCK_DIAG),
+    )?;
+    // The answer is there as soon as this returns.
+    send(&linux, &question(own, other), SendFlags::empty())?;
+    let mut answer = [0; 1024];
+    let (length, _) = recv(&linux, &mut answer[..], RecvFlags::empty())?;
+    let socket = read_answer(&answer[..length]);
+    Ok(socket.filter(|socket| socket.is_at(own, other)))
+}
+
+/// The kind of message that asks about sockets, and that answers.
+const ABOUT_SOCKETS: u16 = 20;
+
+/// Linux's `nlmsghdr` with an `inet_diag_req_v2`.
+fn question(own: SocketAddr, other: Option<SocketAddr>) -> Vec<u8> {
+    const LENGTH: u32 = 72;
+    const IS_REQUEST: u16 = 1;
+    const TCP: u8 = 6;
+    let family = if own.is_ipv4() {
+        AddressFamily::INET
+    } else {
+        AddressFamily::INET6
+    };
+    let address = |place: Option<SocketAddr>| {
+        let mut bytes = [0; 16];
+        match place.map(|place| place.ip()) {
+            Some(IpAddr::V4(ip)) => bytes[..4].copy_from_slice(&ip.octets()),
+            Some(IpAddr::V6(ip)) => bytes = ip.octets(),
+            None => {}
+        }
+        bytes
+    };
+    let mut all = Vec::new();
+    all.extend(LENGTH.to_ne_bytes());
+    all.extend(ABOUT_SOCKETS.to_ne_bytes());
+    all.extend(IS_REQUEST.to_ne_bytes());
+    all.extend([0; 8]);
+    #[expect(clippy::cast_possible_truncation, reason = "both are small")]
+    all.extend([family.as_raw() as u8, TCP, 0, 0]);
+    // In any state.
+    all.extend([0xff; 4]);
+    all.extend(own.port().to_be_bytes());
+    all.extend(other.map_or(0, |other| other.port()).to_be_bytes());
+    all.extend(address(Some(own)));
+    all.extend(address(other));
+    // On any network device, and without the number that Linux gave it.
+    all.extend([0; 4]);
+    all.extend([0xff; 8]);
+    all
+}
+
+/// Linux's `nlmsghdr` with an `inet_diag_msg`. Nothing if it says that there is no such socket.
+fn read_answer(bytes: &[u8]) -> Option<Socket> {
+    fn part<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+        bytes.get(at..at + N)?.try_into().ok()
+    }
+    if u16::from_ne_bytes(part(bytes, 4)?) != ABOUT_SOCKETS {
+        return None;
+    }
+    let is_ipv4 = u16::from(*bytes.get(16)?) == AddressFamily::INET.as_raw();
+    let place = |port: usize, address: usize| {
+        let ip = if is_ipv4 {
+            Ipv4Addr::from(part::<4>(bytes, address)?).into()
+        } else {
+            Ipv6Addr::from(part::<16>(bytes, address)?).to_canonical()
+        };
+        Some(SocketAddr::new(ip, u16::from_be_bytes(part(bytes, port)?)))
+    };
+    Some(Socket {
+        own: place(20, 24)?,
+        other: place(22, 40)?,
+        state: *bytes.get(17)?,
+        user: u32::from_ne_bytes(part(bytes, 80)?),
+        number: u32::from_ne_bytes(part(bytes, 84)?).to_string(),
+    })
 }
 
 /// Connects to a program with our user number, and never to one of somebody else. The error is
@@ -99,17 +205,24 @@ pub async fn connect_to_ours(places: [SocketAddr; 2]) -> io::Result<TcpStream> {
     let late = Instant::now() + LONGEST_ACCEPT;
     let mut problem = io::ErrorKind::ConnectionRefused;
     for place in places {
-        let all = look().await?;
-        if !all.iter().any(|one| one.user == us && one.takes(place)) {
+        let listens = find_at(place, None).await?;
+        if listens.is_none_or(|one| one.user != us) {
             continue;
         }
-        let Ok(stream) = TcpStream::connect(place).await else {
-            continue;
+        let stream = match timeout_at(late, TcpStream::connect(place)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(_)) => continue,
+            // So many wait for the program already that Linux doesn't take any more.
+            Err(_) => {
+                problem = io::ErrorKind::TimedOut;
+                continue;
+            }
         };
-        let mut other_end = OtherEnd::new(place, stream.local_addr()?);
+        let from = stream.local_addr()?;
+        let mut other_end = OtherEnd::default();
         let mut pause = FIRST_PAUSE;
         loop {
-            match other_end.see(&look().await?) {
+            match other_end.see(find_at(place, Some(from)).await?) {
                 Seen::Named(user) if user == us => return Ok(stream),
                 Seen::Named(_) | Seen::Gone => break,
                 Seen::Again => {}
@@ -127,10 +240,9 @@ pub async fn connect_to_ours(places: [SocketAddr; 2]) -> io::Result<TcpStream> {
     Err(problem.into())
 }
 
-/// Whoever is at the other end of our connection to `place`.
+/// Whoever is at the other end of our connection.
+#[derive(Default)]
 struct OtherEnd {
-    place: SocketAddr,
-    from: SocketAddr,
     /// The socket's number, once it has one.
     number: Option<String>,
 }
@@ -141,25 +253,14 @@ enum Seen {
     /// No program has it yet. Whose port that is now says nothing, because one may have taken the
     /// connection just before the port changed hands, and Linux only names it a moment later.
     Waits,
-    /// It has a name, but Linux doesn't read a line all at once. So the owner may be from before.
+    /// It has a name, but Linux doesn't read name and owner at once. So the owner may be from before.
     Again,
     Named(u32),
 }
 
 impl OtherEnd {
-    fn new(place: SocketAddr, from: SocketAddr) -> Self {
-        Self {
-            place,
-            from,
-            number: None,
-        }
-    }
-
-    fn see(&mut self, all: &[Socket]) -> Seen {
-        let is_it = |one: &&Socket| {
-            one.state == CONNECTED && (one.own, one.other) == (self.place, self.from)
-        };
-        let Some(end) = all.iter().find(is_it) else {
+    fn see(&mut self, end: Option<Socket>) -> Seen {
+        let Some(end) = end else {
             return Seen::Gone;
         };
         if end.number == NOBODYS {
@@ -168,7 +269,7 @@ impl OtherEnd {
         if self.number.as_ref() == Some(&end.number) {
             return Seen::Named(end.user);
         }
-        self.number = Some(end.number.clone());
+        self.number = Some(end.number);
         Seen::Again
     }
 }
@@ -283,6 +384,8 @@ fn printable(line: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -318,43 +421,74 @@ mod tests {
     #[test]
     fn a_connection_belongs_to_whoever_takes_it() {
         let (ours, others) = (70001, 70002);
-        let from = SocketAddr::from((Ipv4Addr::LOCALHOST, 50000));
-        let place = SocketAddr::from((Ipv4Addr::LOCALHOST, 8080));
-        let socket = |state: &str, user, number: &str| Socket {
-            own: place,
-            other: if state == CONNECTED {
-                from
-            } else {
-                (Ipv4Addr::UNSPECIFIED, 0).into()
-            },
-            state: state.into(),
-            user,
-            number: number.into(),
+        let end = |user, number: &str| {
+            Some(Socket {
+                own: (Ipv4Addr::LOCALHOST, 8080).into(),
+                other: (Ipv4Addr::LOCALHOST, 50000).into(),
+                state: CONNECTED,
+                user,
+                number: number.into(),
+            })
         };
-        let port = |user| socket(LISTENS, user, "1");
-        let taken = |user| socket(CONNECTED, user, "2");
-        let waits = |user| socket(CONNECTED, user, NOBODYS);
 
         // Others took it just before the port was ours. Newer Linux already names an owner while it
         // waits, which is whoever had the port.
-        let mut end = OtherEnd::new(place, from);
+        let mut other_end = OtherEnd::default();
         for early in [0, ours] {
-            assert!(matches!(end.see(&[port(ours), waits(early)]), Seen::Waits));
+            assert!(matches!(other_end.see(end(early, NOBODYS)), Seen::Waits));
         }
-        assert!(matches!(end.see(&[port(ours), taken(ours)]), Seen::Again));
-        let seen = end.see(&[port(ours), taken(others)]);
+        assert!(matches!(other_end.see(end(ours, "2")), Seen::Again));
+        let seen = other_end.see(end(others, "2"));
         assert!(matches!(seen, Seen::Named(user) if user == others));
 
-        let mut end = OtherEnd::new(place, from);
-        assert!(matches!(end.see(&[taken(0)]), Seen::Again));
-        let seen = end.see(&[port(others), taken(ours)]);
+        let mut other_end = OtherEnd::default();
+        assert!(matches!(other_end.see(end(0, "2")), Seen::Again));
+        let seen = other_end.see(end(ours, "2"));
         assert!(matches!(seen, Seen::Named(user) if user == ours));
+        assert!(matches!(other_end.see(None), Seen::Gone));
+    }
 
-        // Closed again, or somebody else's connection.
-        assert!(matches!(end.see(&[port(ours)]), Seen::Gone));
-        let mut other = taken(ours);
-        other.other.set_port(50001);
-        assert!(matches!(end.see(&[port(ours), other]), Seen::Gone));
+    /// Both ways have to say the same, because the lists are only for a Linux that doesn't answer.
+    #[test]
+    fn linux_answers_what_its_lists_say() {
+        let same = |own: SocketAddr, other: Option<SocketAddr>| {
+            let asked = ask(own, other).unwrap();
+            let mut listed = sockets().unwrap().into_iter();
+            let listed = listed.find(|one| one.is_at(own, other));
+            let all = |one: Socket| (one.own, one.other, one.state, one.user, one.number);
+            let (asked, listed) = (asked.map(all), listed.map(all));
+            assert_eq!(asked, listed);
+            asked.map(|(.., user, number)| (user, number != NOBODYS))
+        };
+        let us = geteuid().as_raw();
+        for (listens_at, reached_at) in [
+            ("127.0.0.1", "127.0.0.1"),
+            ("0.0.0.0", "127.0.0.1"),
+            ("::", "127.0.0.1"),
+            ("::", "::1"),
+            ("::1", "::1"),
+        ] {
+            let listens_at: IpAddr = listens_at.parse().unwrap();
+            let Ok(server) = TcpListener::bind((listens_at, 0)) else {
+                assert!(listens_at.is_ipv6(), "{listens_at}");
+                continue; // Without IPv6.
+            };
+            let port = server.local_addr().unwrap().port();
+            let place = SocketAddr::new(reached_at.parse().unwrap(), port);
+            assert_eq!(same(place, None), Some((us, true)));
+
+            let ours = std::net::TcpStream::connect(place).unwrap();
+            let from = ours.local_addr().unwrap();
+            let waits = same(place, Some(from)).unwrap();
+            assert!(!waits.1);
+            let (taken, _) = server.accept().unwrap();
+            assert_eq!(same(place, Some(from)), Some((us, true)));
+
+            drop(taken);
+            assert_eq!(same(place, Some(from)), None);
+            drop(server);
+            assert_eq!(same(place, None), None);
+        }
     }
 
     #[test]
