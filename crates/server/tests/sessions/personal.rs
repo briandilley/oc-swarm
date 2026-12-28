@@ -54,7 +54,7 @@ async fn a_person_sets_up_a_machine_once() {
     let theirs = format!("{}/sandboxes", home.machine);
     assert_eq!(home.riley.json(&theirs).await.as_array().unwrap().len(), 1);
     let name = "Personal sandbox";
-    let known = json!([{ "id": id(&one), "name": name, "unavailable": null, "full": null }]);
+    let known = json!([{ "id": id(&one), "name": name, "direct": false, "unavailable": null, "full": null }]);
     assert_eq!(home.riley.json(&home.machine).await["personal"], known);
     assert_eq!(home.riley.json("/machines").await[0]["personal"], known);
 
@@ -602,7 +602,8 @@ async fn resetting_says_what_is_lost_and_keeps_the_conversations() {
     assert_eq!(sleeping(&place, &new).await, "0");
     let known = riley.json(&place.home.machine).await["personal"].clone();
     let name = "Personal sandbox";
-    let only = json!({ "id": id(&new), "name": name, "unavailable": null, "full": null });
+    let only =
+        json!({ "id": id(&new), "name": name, "direct": false, "unavailable": null, "full": null });
     assert_eq!(known, json!([only]));
 
     // Nothing waits or works any more, and all of it can still be read.
