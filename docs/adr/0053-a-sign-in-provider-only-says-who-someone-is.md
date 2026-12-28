@@ -129,7 +129,8 @@ To confirm, the server asks the provider for a new sign-in. The linked account h
 time in the last 10 minutes. An older time means that the provider didn't ask, so it never counts.
 The server asks with `prompt=login`, and with these 10 minutes as `max_age`, so that the provider has to
 say the time. It doesn't use 0 there: Authelia 4.39.28 then refuses even the right password, and
-nobody could come back.
+nobody could come back. Authentik 2026.11.1 may not ask at all then, so confirming fails once the last
+sign-in there is older than that.
 
 Some providers never say the time, although they have to. Then only the new sign-in that the server
 asked for (`prompt=login`) is left, and nobody can tell whether the provider obeyed. That's enough for

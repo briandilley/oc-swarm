@@ -65,6 +65,60 @@ them under "People". If no administrator can sign in any more, run this where th
 It prints a link that works once, for one hour. Whoever opens it chooses how `alex` signs in, and
 everything that worked before ends.
 
+### Sign in with a service that you already have
+
+If people already have accounts at a sign-in service of yours, they can use those here too. The service
+has to support OpenID Connect and be at an `https://` address. You can connect one. Passwords and
+passkeys go on working, also while it is away.
+
+1. Open "People", and press "Connect one" next to "Sign-in provider". The page shows the redirect
+   address, which is your server's address with `/sign-in/provider` at the end.
+2. At the service, create an application for the swarm, often called a client. It needs a client secret
+   and exactly that redirect address. If it asks what the swarm may see, `openid` and `profile` are enough.
+3. Back on the page, enter a name for the button, the service's address, the client ID and the client
+   secret. The address is what the service calls its issuer. Nobody can see the secret here again.
+4. If browsers warn about the service's certificate, paste that certificate too, or the one of the
+   authority that made it. It only counts for this service. The page says so 30 days before it ends.
+
+These three were tried from start to end:
+
+- **Keycloak 26.8.4** works with just these steps.
+- **Authentik 2026.11.1** also needs a "Signing Key" in the provider's settings, and may ask for the
+  password twice. When someone confirms that it's them, it may ask for nothing if they signed in
+  there in the last ten minutes.
+- **Authelia 4.39.28** only tells the swarm the name of someone's account if its settings say so.
+  Without that, people can't see whose account they are about to link. Add this to what you have there:
+
+  ```yaml
+  identity_providers:
+    oidc:
+      claims_policies:
+        swarm:
+          id_token: ['preferred_username', 'name']
+      clients:
+        - client_id: 'swarm'
+          claims_policy: 'swarm'
+  ```
+
+  Authelia doesn't promise to keep this setting. If it goes away, only the name is missing again.
+
+**Everyone links their own account.** Someone new opens the sign-in link that you send them, and
+chooses the service there instead of a password. Whoever is here already presses "Link account" under
+"How you sign in" in the menu with their name. Nobody is linked by a name or an email address, and an
+account that nobody linked can't sign in.
+
+**The service only says who someone is.** You still add people yourself, and their roles, groups and
+machines are only decided here.
+
+**If you remove someone at the service, remove them under "People" too.** They can't sign in through
+the service any more, but until you do that:
+
+- They stay signed in here, in their browsers and in OpenCode, and their agents go on.
+- Their password and passkeys here still work.
+
+One administrator always keeps a password or a passkey, so that someone can get in if the service
+breaks. If `SWARM_URL` or the server's address changes, enter the new redirect address at the service.
+
 ### Settings
 
 Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
