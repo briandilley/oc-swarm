@@ -138,6 +138,7 @@ impl Links {
             sandbox_id: id.to_owned(),
             models: asks == Asks::Model,
             agent: asks == Asks::ModelForAgent,
+            program: Vec::new(),
         };
         let sent = streams::write(&mut stream, &from).await;
         sent.map(|()| stream).map_err(|_| NO_SERVER.into())

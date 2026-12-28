@@ -1882,6 +1882,8 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
             destinations: destinations.remove(&row.id).unwrap_or_default(),
             claude: claude(row.id).0,
             claude_asked: claude(row.id).1,
+            program: Vec::new(),
+            program_asked: 0,
         }),
         author: None,
         replaces: false,

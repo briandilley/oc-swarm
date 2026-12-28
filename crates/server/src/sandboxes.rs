@@ -874,6 +874,7 @@ impl Sandboxes {
             sandboxes: rows.into_iter().map(describe).chain(agents).collect(),
             machines: machines.into_iter().map(machine).collect(),
             limits: limits.map(v1::Limits::from),
+            programs: None,
         };
         if closed {
             // It may be the wrong backup, and another one could still know what this one doesn't.

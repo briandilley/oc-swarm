@@ -242,6 +242,8 @@ async fn serve(
                 }
                 Some(worker_message::Body::Backends(all)) => unsaved.add(News::Backends(all)),
                 Some(worker_message::Body::ClaudeCode(told)) => unsaved.add(News::Claude(told)),
+                // Nothing asks for these yet.
+                Some(worker_message::Body::Programs(_)) => {}
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),

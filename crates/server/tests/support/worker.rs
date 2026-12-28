@@ -270,6 +270,7 @@ impl FakeWorker {
                 sandbox_id: sandbox.into(),
                 models: !agent,
                 agent,
+                program: Vec::new(),
             };
             streams::write(&mut stream, &from).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
@@ -290,6 +291,7 @@ impl FakeWorker {
                 sandbox_id: sandbox.into(),
                 models: false,
                 agent: false,
+                program: Vec::new(),
             };
             streams::write(&mut stream, &from).await.unwrap();
             streams::write(&mut stream, &request).await.unwrap();

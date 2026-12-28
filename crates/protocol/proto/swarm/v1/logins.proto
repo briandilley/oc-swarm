@@ -13,6 +13,14 @@ message FromSandbox {
   bool models = 2;
   // The same from the agent daemon with this ID, which isn't a sandbox of anyone.
   bool agent = 3;
+  // The worker itself asks for the program with this `sha256`, so there is no sandbox. The answer is
+  // a `ProgramStart`, and then the packed file in `FilePart`s of up to 256 KB.
+  bytes program = 4;
+}
+
+// With a problem, nothing follows.
+message ProgramStart {
+  string problem = 1;
 }
 
 message LoginRequest {

@@ -26,6 +26,7 @@ message WorkerMessage {
     bytes tunnel = 4;
     Backends backends = 5;
     ClaudeCode claude_code = 6;
+    HostPrograms programs = 7;
   }
 }
 
@@ -169,6 +170,28 @@ message Sandboxes {
   reserved 4;
   // Those of the kept ones that somebody deleted. The worker deletes them too.
   repeated string removed_ids = 5;
+  // Missing if the server has nothing to say about them, such as while it is closed after a
+  // restore. The worker then fetches none and deletes none.
+  WantedPrograms programs = 6;
+}
+
+// The programs for agent daemons that this host should have ready. The worker fetches those that
+// are missing and tries each once in a container of its own. It deletes others, except those that
+// a daemon runs. The one that came with the worker isn't among them, and always stays.
+message WantedPrograms {
+  repeated AgentProgram programs = 1;
+}
+
+message AgentProgram {
+  // Of the unpacked file, in 32 bytes. This is also its name.
+  bytes sha256 = 1;
+  // The unpacked file, in bytes. The worker takes no larger one.
+  uint64 size = 2;
+  // As it is sent, compressed with gzip.
+  uint64 packed_size = 3;
+  // Another number each time an administrator has the host try it again. A program that failed
+  // its check is only tried again then, or after the worker started again.
+  int64 asked = 4;
 }
 
 message Machine {
@@ -251,6 +274,13 @@ message Agent {
   // Another number each time its owner asks to sign in, and 0 while they don't. If the
   // download failed, the worker then tries again sooner than it would by itself.
   int64 claude_asked = 3;
+  // The `sha256` of the program that this daemon should run. Empty means the one that came with the
+  // worker. The server only changes it when nobody's work is lost, so the worker does it at once:
+  // it lets the daemon end, tries the new program on a copy of its files, and goes on with the old
+  // one if that fails.
+  bytes program = 4;
+  // Another number each time an administrator has it try again after that failed.
+  int64 program_asked = 5;
 }
 
 // Whether agents can use Claude Code. Sent after it changes.
@@ -260,6 +290,41 @@ message ClaudeCode {
   string problem = 2;
   // How much of it has arrived.
   uint32 percent = 3;
+}
+
+// What this host has for its agent daemons. Sent after each Welcome and after each change.
+message HostPrograms {
+  // The one that came with the worker: its first line, which says what it is, without the
+  // comment around it. See `agent/label.mjs`. Empty if the worker can't read it.
+  string own_label = 1;
+  bytes own_sha256 = 2;
+  // This host's administrator only wants that one (SWARM_ONLY_OWN_AGENT). The worker then takes
+  // none from the server, whatever that asks for.
+  bool only_own = 3;
+  // One for each on the server's list, and those that a daemon still runs.
+  repeated ProgramState states = 4;
+}
+
+message ProgramState {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    // For room to try it, or for others to finish.
+    STATE_WAITING = 1;
+    STATE_FETCHING = 2;
+    STATE_CHECKING = 3;
+    STATE_READY = 4;
+    // It failed its check. Fetching never ends like this, because the worker repeats that.
+    STATE_FAILED = 5;
+  }
+  bytes sha256 = 1;
+  State state = 2;
+  // How much of it has arrived, while it is fetched.
+  uint32 percent = 3;
+  // Why it failed, why it waits, or why fetching didn't work the last time. In words to show
+  // administrators.
+  string problem = 4;
+  // The `asked` that this answers.
+  int64 asked = 5;
 }
 
 // The state of every sandbox on the server's list. Sent whenever it changes and
@@ -310,6 +375,20 @@ message SandboxReport {
   optional int64 wanted_number = 9;
   // Where its workspace is, which never changes. Empty if it doesn't run, and from older workers.
   string workspace = 10;
+  // Only for agent daemons. Missing until the worker knows it, and from older workers, whose
+  // daemons always run the program that came with them.
+  DaemonProgram program = 11;
+}
+
+message DaemonProgram {
+  // The `sha256` of what the daemon runs, or ran last. Also filled in for the worker's own.
+  bytes sha256 = 1;
+  // The one that it should have changed to, if that failed, and why, in words to show
+  // administrators. No file names, sessions or messages of the daemon's owner.
+  bytes failed_sha256 = 2;
+  string problem = 3;
+  // The `program_asked` that this answers.
+  int64 asked = 4;
 }
 
 // A connection that wasn't allowed.

@@ -867,6 +867,7 @@ impl Work {
                     .get(id)
                     .map(|one| one.backend.folders(id).workspace)
                     .unwrap_or_default(),
+                program: None,
             }
         };
         SandboxReports {
