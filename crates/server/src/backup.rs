@@ -13,8 +13,8 @@ use crate::{
     ai::AiConnections,
     audit::{Action, Entry},
     database::{Database, newest_schema},
-    delegations,
-    hosts::Hosts,
+    delegations, direct,
+    hosts::{Hosts, lock_host},
     identity::SignedIn,
     redact::Keys,
     sessions::{drop_unsent, stop_in},
@@ -206,6 +206,10 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         .await?;
     for host in hosts {
         stop_all_on(&mut change, host, Because::Restored).await?;
+        if let Some(name) = lock_host(&mut change, host).await? {
+            let why = "The server was restored from a backup, and may be on another computer now";
+            direct::turn_off(&mut change, host, &name, None, why).await?;
+        }
     }
     for (session, owner) in waiting {
         let keys = &secrets[&owner];

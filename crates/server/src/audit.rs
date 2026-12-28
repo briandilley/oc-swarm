@@ -48,6 +48,8 @@ actions! {
     HostDrained "host.drained" "Started draining a host"
     HostUndrained "host.undrained" "Stopped draining a host"
     HostRevoked "host.revoked" "Revoked a host"
+    DirectAllowed "host.direct_allowed" "Let sandboxes run directly on a host"
+    DirectStopped "host.direct_stopped" "Turned off sandboxes directly on a host"
     OutageLimitChanged "host.outage_limit_changed" "Changed a host's outage limit"
     SleepChanged "host.sleep_changed" "Changed when unused sandboxes on a host go to sleep"
     MachineDrained "machine.drained" "Started draining a machine"

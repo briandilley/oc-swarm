@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     access::{Access, Grant, Holder, PersonOn},
+    direct::ServerIs,
     hosts::{Host, Hosts, Machine, NetworkChange, SandboxSettings, System},
     limits::{AgentSizeChange, LimitsChange, NEGATIVE, OwnShare, Share, SharesChange, TakenView},
     name::Name,
@@ -33,6 +34,7 @@ pub fn router() -> Router<App> {
         .route("/hosts/{id}", get(show).patch(change).delete(remove))
         .route("/hosts/{id}/code", post(create_code))
         .route("/hosts/{id}/revoke", post(revoke))
+        .route("/hosts/{id}/direct", put(allow_direct).delete(stop_direct))
         .route("/hosts/{id}/delete-unowned", post(delete_unowned))
         .route("/hosts/{id}/machines", post(add_machine))
         .route(
@@ -231,6 +233,32 @@ async fn revoke(
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
     hosts.revoke(&by, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What an administrator said when they let sandboxes run directly on a host.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Direct {
+    server: ServerIs,
+}
+
+async fn allow_direct(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Ids(id): Ids<Uuid>,
+    Body(said): Body<Direct>,
+) -> Result<StatusCode, Problem> {
+    let saved = hosts.allow_direct(&by, id, said.server).await?;
+    saved.or_problem("host", "")
+}
+
+async fn stop_direct(
+    State(hosts): State<Hosts>,
+    Administrator(by): Administrator,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    hosts.stop_direct(&by, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

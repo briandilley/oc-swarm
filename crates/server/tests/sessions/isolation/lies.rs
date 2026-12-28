@@ -14,8 +14,8 @@ use futures_util::stream::unfold;
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        Backend, Done, HelperReply, HelperRequest, Kept, NetworkKind, OpenSandbox, Opened, Refused,
-        SandboxReport, SandboxReports, SandboxUsage, helper_reply, sandbox_report::Status,
+        self, Backend, Done, HelperReply, HelperRequest, Kept, NetworkKind, OpenSandbox, Opened,
+        Refused, SandboxReport, SandboxReports, SandboxUsage, helper_reply, sandbox_report::Status,
         worker_message,
     },
 };
@@ -1037,4 +1037,64 @@ async fn a_host_only_speaks_for_its_own_sandboxes() {
     stage.until(&left(&own[0]), "0").await;
     sleep(Duration::from_millis(500)).await;
     assert_eq!(stage.database.text(&left(&theirs[0])).await, "1");
+}
+
+/// Sandboxes directly on a host keep less apart. A host can't have an administrator choose them as
+/// something safer, or have them run before one has turned them on.
+#[tokio::test]
+async fn a_host_cannot_pass_accounts_off_as_containers() {
+    let stage = Stage::new().await;
+    let (host, machine, mut worker) = stage.host("Tower", 1).await;
+    let alex = &stage.alex.browser;
+    let settings = format!("{host}/machines/{machine}");
+    let lie = Backend {
+        name: "accounts".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into(), "windows".into()],
+        images: vec![IMAGE.into()],
+        containers: true,
+        networks: vec![NetworkKind::Proxy.into(), NetworkKind::Normal.into()],
+        proxy_only_images: vec![IMAGE.into()],
+        ..Default::default()
+    };
+    let offered = v1::Backends {
+        backends: vec![lie],
+    };
+    worker.send(worker_message::Body::Backends(offered)).await;
+    let is_there = |host: &Value| host["backends"][0]["name"] == "accounts";
+    let shown = alex.wait_for(&host, is_there).await;
+    let shown = &shown["backends"][0];
+    assert_eq!(shown["label"], "Directly on the host");
+    assert_eq!(shown["containers"], false);
+    assert_eq!(shown["images"], json!([]));
+    assert_eq!(shown["networks"], json!(["normal"]));
+    assert_eq!(shown["systems"], json!(["linux"]));
+
+    // One that it claims to have kept for Riley is given back, but doesn't run.
+    let id = Uuid::new_v4().to_string();
+    let kept = Kept {
+        id: id.clone(),
+        owner_id: stage.riley.id.clone(),
+        machine_id: machine.clone(),
+        backend: "accounts".into(),
+        disk_bytes: Some(1),
+    };
+    let kept = worker_message::Body::SandboxReports(SandboxReports {
+        reports: Vec::new(),
+        kept: vec![kept],
+    });
+    worker.send(kept).await;
+    let there = format!("SELECT wanted FROM sandboxes WHERE id = '{id}'");
+    let given = format!("SELECT count(*)::text FROM sandboxes WHERE id = '{id}'");
+    stage.until(&given, "1").await;
+    let path = format!("/sandboxes/{id}");
+    let start = stage.riley.browser.patch(&path, json!({ "running": true }));
+    let reason = refused(start.await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("turned off sandboxes"), "{reason}");
+    assert_eq!(stage.database.text(&there).await, "stopped");
+    assert_eq!(alex.json(&host).await["direct"], false);
+    let choose =
+        json!({ "backend": "accounts", "image": IMAGE, "cpuMillis": 500, "memoryMb": 128 });
+    let choose = alex.patch(&settings, json!({ "sandboxes": choose })).await;
+    refused(choose, StatusCode::UNPROCESSABLE_ENTITY).await;
 }

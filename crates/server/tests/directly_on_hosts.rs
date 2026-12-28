@@ -1,0 +1,502 @@
+//! Sandboxes in accounts directly on a host, with a stand-in for the worker. What the real one
+//! does with them is in its own tests.
+
+mod support;
+
+use std::time::Duration;
+
+use ed25519_dalek::SigningKey;
+use reqwest::{Method, Response, StatusCode};
+use serde_json::{Value, json};
+use support::{
+    Server, TestDatabase,
+    browser::{
+        Browser, add, add_machine, audit, done, invite, person, refused, set_access, set_up,
+    },
+    home::shares,
+    worker::{FakeWorker, add_host, create_code},
+};
+use swarm_protocol::{
+    ACCOUNTS, OLDEST_WORKER, PROTOCOL_VERSION, boot_id,
+    v1::{Backend, Backends, NetworkKind, sandbox::Wanted, sandbox_report::Status, worker_message},
+};
+use tokio::time::sleep;
+
+/// What an honest worker says about them.
+fn accounts(problem: &str) -> Backend {
+    Backend {
+        name: ACCOUNTS.into(),
+        label: "Directly on the host".into(),
+        systems: vec!["linux".into()],
+        problem: problem.into(),
+        networks: vec![NetworkKind::Normal.into()],
+        least_memory_mb: 64,
+        ..Default::default()
+    }
+}
+
+fn docker() -> Backend {
+    Backend {
+        name: "docker".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into()],
+        containers: true,
+        networks: vec![NetworkKind::Proxy.into(), NetworkKind::Normal.into()],
+        ..Default::default()
+    }
+}
+
+/// Alex's host, with a machine that Riley may use.
+struct Tower {
+    database: TestDatabase,
+    server: Server,
+    alex: Browser,
+    riley: Browser,
+    host: String,
+    settings: String,
+    machine: String,
+}
+
+impl Tower {
+    async fn new() -> Self {
+        let (database, server, alex) = set_up().await;
+        let (_, riley) = invite(&server, &alex, "riley").await;
+        let host = add_host(&alex, "Tower").await;
+        let settings = add_machine(&alex, &host, "Linux", "linux").await;
+        set_access(&alex, &settings, &person(&alex, "riley").await, true).await;
+        let machine = format!("/machines/{}", id(&settings));
+        Self {
+            database,
+            server,
+            alex,
+            riley,
+            host,
+            settings,
+            machine,
+        }
+    }
+
+    /// With this key, and this ID of the computer's last start.
+    async fn connect(&self, key: u8, boot_id: &str, backends: Vec<Backend>) -> FakeWorker {
+        let known = self.alex.json(&self.host).await["joined"] == true;
+        let code = if known {
+            String::new()
+        } else {
+            create_code(&self.alex, &self.host).await
+        };
+        self.connect_with(key, &code, boot_id, backends).await
+    }
+
+    async fn connect_with(
+        &self,
+        key: u8,
+        code: &str,
+        boot_id: &str,
+        backends: Vec<Backend>,
+    ) -> FakeWorker {
+        let mut worker = FakeWorker::connect(&self.server).await;
+        let mut hello = worker.hello(&SigningKey::from_bytes(&[key; 32]), code);
+        hello.boot_id = boot_id.into();
+        hello.backends = backends;
+        worker.introduce(hello).await.unwrap();
+        worker
+    }
+
+    async fn allow(&self, server: &str) -> Response {
+        let path = format!("{}/direct", self.host);
+        let body = json!({ "server": server });
+        self.alex.send(Method::PUT, &path, body).await
+    }
+
+    async fn turn_off(&self) {
+        let path = format!("{}/direct", self.host);
+        done(self.alex.delete(&path).await).await;
+    }
+
+    async fn is_on(&self) -> Value {
+        self.alex.json(&self.host).await["direct"].clone()
+    }
+
+    /// The host shows what its worker said last.
+    async fn shows(&self, problem: &str) {
+        let shown = |host: &Value| {
+            let mut all = host["backends"].as_array().unwrap().iter();
+            all.any(|one| one["name"] == ACCOUNTS && one["problem"] == problem)
+        };
+        self.alex.wait_for(&self.host, shown).await;
+    }
+
+    async fn choose(&self, backend: &str) -> Response {
+        let image = if backend == ACCOUNTS { "" } else { "test" };
+        let sandboxes =
+            json!({ "backend": backend, "image": image, "cpuMillis": 500, "memoryMb": 128 });
+        let change = json!({ "sandboxes": sandboxes, "shares": shares(5, 5) });
+        self.alex.patch(&self.settings, change).await
+    }
+
+    async fn network(&self, network: &str) -> Response {
+        let change = json!({ "network": { "network": network } });
+        self.alex.patch(&self.settings, change).await
+    }
+
+    async fn create(&self, name: &str) -> String {
+        let list = format!("{}/sandboxes", self.machine);
+        let made = add(&self.riley, &list, json!({ "name": name })).await;
+        id(&made).into()
+    }
+
+    async fn state(&self, sandbox: &str, expected: &str) -> Value {
+        let path = format!("/sandboxes/{sandbox}");
+        let is_so = |sandbox: &Value| sandbox["state"] == expected;
+        self.riley.wait_for(&path, is_so).await
+    }
+
+    async fn run(&self, sandbox: &str, running: bool) -> Response {
+        let path = format!("/sandboxes/{sandbox}");
+        let change = json!({ "running": running });
+        self.riley.patch(&path, change).await
+    }
+
+    /// What the audit log says about turning it on and off.
+    async fn log(&self) -> Vec<[String; 3]> {
+        let all = audit(&self.alex).await.into_iter();
+        let ours = all.filter(|[_, label, ..]| label.contains("directly on a host"));
+        ours.map(|[actor, label, about, detail]| {
+            assert_eq!(about, "Tower");
+            [actor, label, detail]
+        })
+        .collect()
+    }
+}
+
+fn id(path: &str) -> &str {
+    path.rsplit('/').next().unwrap()
+}
+
+const ON: &str = "Let sandboxes run directly on a host";
+const OFF: &str = "Turned off sandboxes directly on a host";
+const ELSEWHERE: &str = "They said that the swarm's server runs on another computer";
+const NORMAL: NetworkKind = NetworkKind::Normal;
+
+#[tokio::test]
+async fn alex_turns_them_on_for_a_host_that_can() {
+    let tower = Tower::new().await;
+    // Nobody knows yet what it can.
+    let reason = refused(
+        tower.allow("elsewhere").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert!(reason.await.contains("Connect it first"));
+
+    let problem = "This computer has no systemd.";
+    let mut worker = tower
+        .connect(1, "another", vec![docker(), accounts(problem)])
+        .await;
+    tower.shows(problem).await;
+    let told = refused(
+        tower.allow("elsewhere").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert_eq!(told.await, problem);
+    assert_eq!(tower.is_on().await, false);
+
+    let fixed = Backends {
+        backends: vec![docker(), accounts("")],
+    };
+    worker.send(worker_message::Body::Backends(fixed)).await;
+    tower.shows("").await;
+    // Off by default, also for whoever goes around the page.
+    let reason = refused(
+        tower.choose(ACCOUNTS).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert!(reason.await.contains("Turn on"));
+    for wrong in [
+        json!({}),
+        json!({ "server": "maybe" }),
+        json!({ "server": "here", "on": true }),
+    ] {
+        let path = format!("{}/direct", tower.host);
+        let answer = tower.alex.send(Method::PUT, &path, wrong.clone()).await;
+        assert!(answer.status().is_client_error(), "{wrong}");
+    }
+    let path = format!("{}/direct", tower.host);
+    for method in [Method::PUT, Method::DELETE] {
+        let answer = tower
+            .riley
+            .send(method, &path, json!({ "server": "here" }))
+            .await;
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(tower.is_on().await, false);
+
+    // Twice is once.
+    for _ in 0..2 {
+        done(tower.allow("elsewhere").await).await;
+    }
+    assert_eq!(tower.is_on().await, true);
+    done(tower.allow("here").await).await;
+    for _ in 0..2 {
+        tower.turn_off().await;
+    }
+    assert_eq!(tower.is_on().await, false);
+    let here = "The swarm's server may run on this computer too, which they accepted";
+    let expected = [
+        ["alex", ON, ELSEWHERE],
+        ["alex", ON, here],
+        ["alex", OFF, ""],
+    ];
+    assert_eq!(tower.log().await, expected);
+}
+
+#[tokio::test]
+async fn riley_works_in_one_until_alex_turns_them_off() {
+    let tower = Tower::new().await;
+    let mut worker = tower
+        .connect(1, "another", vec![docker(), accounts("")])
+        .await;
+    done(tower.allow("elsewhere").await).await;
+
+    // They never have the proxy, whichever is chosen first.
+    done(tower.network("proxy").await).await;
+    let reason = refused(
+        tower.choose(ACCOUNTS).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert!(reason.await.contains("always have the normal network"));
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    let reason = refused(
+        tower.network("proxy").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert!(reason.await.contains("always have the normal network"));
+
+    let [runs, sleeps, stopped] = [
+        tower.create("Runs").await,
+        tower.create("Sleeps").await,
+        tower.create("Stopped").await,
+    ];
+    let (running, off) = (Status::Running, Status::Stopped);
+    for one in [&runs, &sleeps, &stopped] {
+        let follow = worker.follow_with(one, Wanted::Running, running, NORMAL);
+        follow.await;
+        tower.state(one, "running").await;
+    }
+    done(tower.run(&stopped, false).await).await;
+    worker.follow(&stopped, Wanted::Stopped, off).await;
+    tower.state(&stopped, "stopped").await;
+    tower
+        .database
+        .run(&format!(
+            "UPDATE sandboxes SET wanted = 'stopped', reported = 'stopped', asleep_since = now()
+             WHERE id = '{sleeps}'"
+        ))
+        .await;
+    tower.state(&sleeps, "asleep").await;
+
+    tower.turn_off().await;
+    worker.follow(&runs, Wanted::Stopped, off).await;
+    for one in [&runs, &sleeps] {
+        let shown = tower.state(one, "stopped").await;
+        let why = shown["stoppedBecause"].as_str().unwrap();
+        assert!(why.contains("turned off this kind of sandbox"), "{why}");
+    }
+    // Riley stopped this one, and nobody else did.
+    let shown = tower.state(&stopped, "stopped").await;
+    assert_eq!(shown["stoppedBecause"], Value::Null);
+    for one in [&runs, &sleeps, &stopped] {
+        let reason = refused(tower.run(one, true).await, StatusCode::CONFLICT).await;
+        assert!(reason.contains("turned off sandboxes"), "{reason}");
+    }
+    let shown = tower.riley.json(&tower.machine).await;
+    let reason = shown["unavailable"].as_str().unwrap();
+    assert!(reason.contains("turned off sandboxes"), "{reason}");
+    let list = format!("{}/sandboxes", tower.machine);
+    let more = tower.riley.post(&list, json!({ "name": "More" })).await;
+    refused(more, StatusCode::CONFLICT).await;
+    // Getting rid of one still works.
+    done(tower.riley.delete(&format!("/sandboxes/{stopped}")).await).await;
+    let gone = Status::Gone;
+    worker.follow(&stopped, Wanted::Deleted, gone).await;
+
+    // On again, nothing starts by itself. The machine is as it was.
+    done(tower.allow("elsewhere").await).await;
+    assert_eq!(tower.alex.json(&tower.settings).await["backend"], ACCOUNTS);
+    tower.state(&runs, "stopped").await;
+    done(tower.run(&runs, true).await).await;
+    let follow = worker.follow_with(&runs, Wanted::Running, running, NORMAL);
+    follow.await;
+    tower.state(&runs, "running").await;
+    let off = ["alex", OFF, "1 sandbox stopped"];
+    let expected = [["alex", ON, ELSEWHERE], off, ["alex", ON, ELSEWHERE]];
+    assert_eq!(tower.log().await, expected);
+}
+
+/// Its sandbox would start by itself as soon as there is a place, and keep the prompt waiting for days.
+#[tokio::test]
+async fn a_prompt_that_waits_for_one_starts_nothing_later() {
+    let tower = Tower::new().await;
+    let mut worker = tower
+        .connect(1, "another", vec![docker(), accounts("")])
+        .await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    let one = json!({ "shares": shares(5, 1) });
+    done(tower.alex.patch(&tower.settings, one).await).await;
+    let first = tower.create("First").await;
+    let running = Status::Running;
+    let follow = worker.follow_with(&first, Wanted::Running, running, NORMAL);
+    follow.await;
+    let connection = json!({
+        "name": "AI", "provider": "compatible", "address": "https://model.test/v1",
+        "key": "sk-test-0123456789",
+    });
+    let ai = done(tower.riley.post("/ai-connections", connection).await).await;
+    let new = json!({
+        "machineId": id(&tower.machine), "aiConnectionId": ai["id"], "model": "small",
+        "text": "Hello",
+    });
+    let session = done(tower.riley.post("/sessions", new).await).await;
+    let session = format!("/sessions/{}", session["id"].as_str().unwrap());
+    let waits = "SELECT (waits_since IS NOT NULL)::text FROM sessions";
+    assert_eq!(tower.database.text(waits).await, "true");
+
+    tower.turn_off().await;
+    assert_eq!(tower.database.text(waits).await, "false");
+    let shown = tower.riley.json(&session).await.to_string();
+    assert!(shown.contains("turned off this kind of sandbox"), "{shown}");
+    done(tower.allow("elsewhere").await).await;
+    // Longer than the server takes to look who can go on.
+    sleep(Duration::from_secs(11)).await;
+    let running = "SELECT count(*)::text FROM sandboxes WHERE wanted = 'running'";
+    assert_eq!(tower.database.text(running).await, "0");
+}
+
+#[tokio::test]
+async fn turning_them_off_leaves_containers_alone() {
+    let tower = Tower::new().await;
+    let mut worker = tower
+        .connect(1, "another", vec![docker(), accounts("")])
+        .await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    let direct = tower.create("Direct").await;
+    let running = Status::Running;
+    let follow = worker.follow_with(&direct, Wanted::Running, running, NORMAL);
+    follow.await;
+    tower.state(&direct, "running").await;
+    // The one that is there stays as it is.
+    done(tower.choose("docker").await).await;
+    let container = tower.create("Container").await;
+    let follow = worker.follow_with(&container, Wanted::Running, running, NORMAL);
+    follow.await;
+    tower.state(&container, "running").await;
+    tower.turn_off().await;
+    let stopped = Status::Stopped;
+    worker.follow(&direct, Wanted::Stopped, stopped).await;
+    tower.state(&direct, "stopped").await;
+    tower.state(&container, "running").await;
+    refused(tower.run(&direct, true).await, StatusCode::CONFLICT).await;
+
+    // One that runs directly on the host can't get the proxy, so it stops with that.
+    done(tower.allow("elsewhere").await).await;
+    done(tower.run(&direct, true).await).await;
+    let follow = worker.follow_with(&direct, Wanted::Running, running, NORMAL);
+    follow.await;
+    done(tower.network("proxy").await).await;
+    worker.follow(&direct, Wanted::Stopped, stopped).await;
+    tower.state(&direct, "stopped").await;
+    let reason = refused(tower.run(&direct, true).await, StatusCode::CONFLICT).await;
+    assert!(reason.contains("only allows the proxy"), "{reason}");
+    let log = audit(&tower.alex).await;
+    let changed = log.iter().rfind(|entry| entry[1].contains("may connect"));
+    let detail = &changed.unwrap()[3];
+    assert!(detail.ends_with(". 1 sandbox stopped"), "{detail}");
+}
+
+/// Only Linux has something that both can compare.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_servers_own_computer_needs_more() {
+    let tower = Tower::new().await;
+    let worker = tower.connect(1, &boot_id(), vec![accounts("")]).await;
+    assert_eq!(tower.alex.json(&tower.host).await["besideServer"], true);
+    // Whoever says something else is surely wrong.
+    let reason = refused(
+        tower.allow("elsewhere").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    assert!(reason.await.contains("runs on this computer too"));
+    assert_eq!(tower.is_on().await, false);
+    done(tower.allow("here").await).await;
+    assert_eq!(tower.is_on().await, true);
+    // It stays on when it connects again.
+    drop(worker);
+    let worker = tower.connect(1, &boot_id(), vec![accounts("")]).await;
+    assert_eq!(tower.is_on().await, true);
+
+    // Someone said that the server is elsewhere, and later it turns out to be here.
+    drop(worker);
+    let worker = tower.connect(1, "another", vec![accounts("")]).await;
+    assert_eq!(tower.alex.json(&tower.host).await["besideServer"], false);
+    done(tower.allow("elsewhere").await).await;
+    drop(worker);
+    let _worker = tower.connect(1, &boot_id(), vec![accounts("")]).await;
+    assert_eq!(tower.is_on().await, false);
+    let log = tower.log().await;
+    let why = "The swarm's server runs on this computer too, which nobody had accepted";
+    assert_eq!(*log.last().unwrap(), ["", OFF, why]);
+}
+
+/// They were turned on for the computer that had the old key.
+#[tokio::test]
+async fn a_host_that_joins_again_starts_without_them() {
+    let tower = Tower::new().await;
+    let worker = tower.connect(1, "another", vec![accounts("")]).await;
+    done(tower.allow("here").await).await;
+    done(tower.network("normal").await).await;
+    done(tower.choose(ACCOUNTS).await).await;
+    let sandbox = tower.create("Tests").await;
+    drop(worker);
+    let code = create_code(&tower.alex, &tower.host).await;
+    let mut worker = tower
+        .connect_with(2, &code, "third", vec![accounts("")])
+        .await;
+    assert_eq!(tower.is_on().await, false);
+    let stopped = Status::Stopped;
+    worker.follow(&sandbox, Wanted::Stopped, stopped).await;
+    tower.state(&sandbox, "stopped").await;
+    let why = "The host joined again, and may be another computer now. 1 sandbox stopped";
+    assert_eq!(*tower.log().await.last().unwrap(), ["", OFF, why]);
+}
+
+#[tokio::test]
+async fn older_workers_go_on_without_them() {
+    let tower = Tower::new().await;
+    for version in [OLDEST_WORKER, PROTOCOL_VERSION - 1] {
+        let code = match version {
+            OLDEST_WORKER => create_code(&tower.alex, &tower.host).await,
+            _ => String::new(),
+        };
+        let mut worker = FakeWorker::connect(&tower.server).await;
+        let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+        hello.protocol_version = version;
+        hello.backends = vec![docker()];
+        worker.introduce(hello).await.unwrap();
+        let shown = tower.alex.json(&tower.host).await;
+        assert_eq!(shown["direct"], false);
+        assert_eq!(shown["besideServer"], false);
+        let refusal = tower.allow("here").await;
+        let reason = refused(refusal, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert!(reason.contains("with a new worker"), "{reason}");
+        done(tower.network("proxy").await).await;
+        done(tower.choose("docker").await).await;
+        let sandbox = tower.create(&format!("With {version}")).await;
+        let (wanted, status) = (Wanted::Running, Status::Running);
+        worker.follow(&sandbox, wanted, status).await;
+        tower.state(&sandbox, "running").await;
+    }
+}

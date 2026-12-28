@@ -64,6 +64,8 @@ pub enum Because {
     Command,
     /// Its AI connection was disconnected or signed out. The same.
     Connection,
+    /// Sandboxes directly on the host were turned off, see `direct.rs`.
+    Direct,
     /// Nobody needed its daemon any more. That only ends commands that it left there on purpose, so it
     /// is never why an agent stopped.
     Unused,

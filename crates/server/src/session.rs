@@ -406,6 +406,11 @@ impl Row {
                 "The agent stopped because its AI connection was disconnected or signed out.",
                 "Send a prompt to continue.",
             ),
+            Because::Direct => (
+                "The agent stopped because an administrator turned off this kind of sandbox on \
+                 its machine.",
+                "Send a prompt to continue once it is on again.",
+            ),
             Because::Command => (
                 "A command ran for a day without an end, so it was ended.",
                 "Send a prompt to continue.",
@@ -469,6 +474,7 @@ impl Row {
             Because::Sandbox => "when the sandbox failed",
             Because::Plan => "when the plan ended",
             Because::Connection => "when the AI connection was disconnected or signed out",
+            Because::Direct => "when an administrator turned off this kind of sandbox",
             Because::Silent | Because::Unanswered => "when the sandbox fell asleep",
             Because::Unused => "after a while without use",
             // These say more, or don't end any.

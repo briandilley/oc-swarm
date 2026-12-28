@@ -8,7 +8,7 @@ use std::{
 use ed25519_dalek::{Signature, VerifyingKey};
 use sqlx::{Connection as _, PgConnection, PgExecutor, PgPool, types::Json};
 use swarm_protocol::{
-    HOST_MODEL_REQUESTS, OLDEST_WORKER, PROTOCOL_VERSION,
+    ACCOUNTS, HOST_MODEL_REQUESTS, OLDEST_WORKER, PROTOCOL_VERSION, boot_id,
     capacity::Need,
     proof,
     streams::Opener,
@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::{
     access,
     audit::{Action, Entry, listed, sentences},
-    backup,
+    backup, direct,
     identity::SignedIn,
     limits::{AgentSize, AgentSizeChange, Limits, LimitsChange, Share, Shares, SharesChange},
     name::{Name, name_taken},
@@ -66,6 +66,10 @@ pub struct Host {
     reaches_models: Option<bool>,
     pub draining: bool,
     pub revoked: bool,
+    /// Whether sandboxes may run directly on it, see `direct.rs`.
+    direct: bool,
+    /// Whether the server surely runs on the same computer. If not, nobody knows.
+    beside_server: bool,
     pub outage_limit_seconds: i32,
     #[serde(flatten)]
     #[sqlx(flatten)]
@@ -132,6 +136,25 @@ impl From<v1::Backend> for Backend {
             all.map(|name| shorten(name)).collect()
         };
         let networks = told.networks().take(MOST_BACKENDS);
+        // Nobody may take them for something safer, whatever the host calls them.
+        if told.name == ACCOUNTS {
+            let networks = networks.filter_map(NetworkKind::told);
+            return Self {
+                name: ACCOUNTS.into(),
+                label: DIRECTLY.into(),
+                systems: vec![System::Linux],
+                networks: networks.filter(|one| *one == NetworkKind::Normal).collect(),
+                problem: explain(&told.problem),
+                warning: explain(&told.warning),
+                images: Vec::new(),
+                containers: false,
+                least_memory_mb: told.least_memory_mb,
+                normal_network_problem: explain(&told.normal_network_problem),
+                normal_network_warning: explain(&told.normal_network_warning),
+                proxy_only_images: Vec::new(),
+                device_problem: String::new(),
+            };
+        }
         Self {
             name: shorten(&told.name),
             label: shorten(&told.label),
@@ -153,6 +176,10 @@ impl From<v1::Backend> for Backend {
 }
 
 impl Backend {
+    pub fn problem(&self) -> &str {
+        &self.problem
+    }
+
     /// What a worker tells about itself, kept within reason.
     fn all(told: &[v1::Backend]) -> Json<Vec<Self>> {
         let told = told.iter().take(MOST_BACKENDS).cloned();
@@ -251,6 +278,9 @@ pub struct Machine {
     host_backends: Vec<Backend>,
     #[serde(skip)]
     tells_networks: Option<bool>,
+    /// Whether an administrator lets sandboxes run directly on its host.
+    #[serde(skip)]
+    pub host_direct: bool,
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub sandboxes: SandboxSettings,
@@ -292,6 +322,13 @@ const TEAMS_SINCE: u32 = 41;
 
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
+/// What people read instead of the backend's name.
+pub const DIRECTLY: &str = "Directly on the host";
+const DIRECT_IS_OFF: &str = "Turn on sandboxes directly on this host first, on the host's page.";
+const DIRECT_NEEDS_NORMAL: &str = "Sandboxes directly on the host always have the normal network. \
+     This machine has the proxy. Choose the normal network first, or another way to make sandboxes.";
+const DIRECT_HAS_NO_PROXY: &str = "Sandboxes directly on the host always have the normal network. \
+     To use the proxy, choose another way to make sandboxes first.";
 const TOO_OLD_TO_SIGN_IN: &str = "This host needs an update first. Its worker is too old to sign \
      in from here. Ask an administrator to update it.";
 
@@ -468,7 +505,7 @@ impl SandboxSettings {
         let allowed = |c: char| c.is_ascii_alphanumeric() || "._-/:@".contains(c);
         let starts_well = self.image.starts_with(|c: char| c.is_ascii_alphanumeric());
         let named = starts_well && self.image.len() <= 255 && self.image.chars().all(allowed);
-        if self.backend.is_some() && !named {
+        if self.backend.is_some() && !self.is_direct() && !named {
             Some("Enter an image, such as docker.io/library/debian:stable.")
         } else if !(100..=1_024_000).contains(&self.cpu_millis) {
             Some("Choose at least 0.1 processors.")
@@ -477,6 +514,11 @@ impl SandboxSettings {
         } else {
             None
         }
+    }
+
+    /// Whether they run directly on the host, in accounts. Those have no image.
+    pub fn is_direct(&self) -> bool {
+        self.backend.as_deref() == Some(ACCOUNTS)
     }
 
     /// What a new sandbox takes.
@@ -494,13 +536,13 @@ impl SandboxSettings {
             return "Off".into();
         };
         let backend = offered.iter().find(|backend| backend.name == *name);
-        format!(
-            "{}, {}, {} CPU, {} MB",
-            backend.map_or(name, |backend| &backend.label),
-            self.image,
-            f64::from(self.cpu_millis) / 1000.0,
-            self.memory_mb
-        )
+        let made = match backend {
+            _ if self.is_direct() => DIRECTLY.into(),
+            Some(backend) => format!("{}, {}", backend.label, self.image),
+            None => format!("{name}, {}", self.image),
+        };
+        let cpu = f64::from(self.cpu_millis) / 1000.0;
+        format!("{made}, {cpu} CPU, {} MB", self.memory_mb)
     }
 }
 
@@ -538,6 +580,7 @@ impl Machine {
 pub const MACHINE: &str = "SELECT m.id, host_id, m.name, system, m.draining,
         h.draining AS host_draining, backend, image, cpu_millis, memory_mb,
         network, public_internet, destinations, h.backends AS host_backends, tells_networks,
+        h.direct AS host_direct,
         m.max_running, m.max_cpu_millis, m.max_memory_mb, m.max_storage_mb,
         max_sandboxes, person_sandboxes, person_running, sandbox_agents
     FROM machines m JOIN hosts h ON h.id = host_id";
@@ -603,7 +646,7 @@ pub enum Admission {
 
 const HOST: &str = "SELECT id, name, public_key IS NOT NULL AS joined, platform, worker_version,
     last_seen_at, may_work_until, needs_update, tells_networks, reaches_models, draining,
-    revoked, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
+    revoked, direct, beside_server, outage_limit_seconds, backends, max_running, max_cpu_millis, max_memory_mb,
     max_storage_mb, agent_cpu_millis, agent_memory_mb, idle_minutes, most_awake_hours
     FROM hosts";
 
@@ -615,6 +658,10 @@ impl Hosts {
             changed: watch::Sender::new(()),
             access_changed: watch::Sender::new(()),
         }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     pub async fn list(&self) -> sqlx::Result<Vec<Host>> {
@@ -869,8 +916,21 @@ impl Hosts {
         let Some(machine) = lock_machine(&mut change, id).await? else {
             return Ok(Saved::Missing);
         };
+        let mut settings = settings.clone();
+        if settings.is_direct() {
+            settings.image.clear();
+        }
+        let settings = &settings;
         if machine.sandboxes == *settings {
             return Ok(Saved::Done);
+        }
+        if settings.is_direct() && !machine.sandboxes.is_direct() {
+            if !machine.host_direct {
+                return Ok(Saved::Refused(DIRECT_IS_OFF.into()));
+            }
+            if machine.network.network == Some(NetworkKind::Proxy) {
+                return Ok(Saved::Refused(DIRECT_NEEDS_NORMAL.into()));
+            }
         }
         let offered = &machine.host_backends;
         if let Some(name) = &settings.backend {
@@ -940,6 +1000,9 @@ impl Hosts {
         if machine.network == settings {
             return Ok(Saved::Done);
         }
+        if settings.network == Some(NetworkKind::Proxy) && machine.sandboxes.is_direct() {
+            return Ok(Saved::Refused(DIRECT_HAS_NO_PROXY.into()));
+        }
         if settings.network == Some(NetworkKind::Normal) && machine.tells_networks == Some(false) {
             return Ok(Saved::Refused(NEEDS_UPDATE.into()));
         }
@@ -965,10 +1028,20 @@ impl Hosts {
         .bind(&settings.destinations)
         .execute(&mut *change)
         .await?;
+        // It can still have some from before it made its sandboxes in another way. They can't
+        // have the proxy.
+        let stopped = if settings.network == Some(NetworkKind::Proxy) {
+            direct::stop_those_in(&mut change, id).await?
+        } else {
+            String::new()
+        };
         Entry::new(Action::MachineNetworkChanged)
             .by(&by.username)
             .about(&machine.name)
-            .detail(&network_change(&machine.network, &settings))
+            .detail(&sentences([
+                network_change(&machine.network, &settings),
+                stopped,
+            ]))
             .record(&mut *change)
             .await?;
         change.commit().await?;
@@ -1682,6 +1755,19 @@ async fn admit_known(
     if hello.locked {
         stop_all_on(change, id, Because::Outage).await?;
     }
+    let beside_server = !hello.boot_id.is_empty() && hello.boot_id == boot_id();
+    let accepted: bool = sqlx::query_scalar(
+        "UPDATE hosts SET beside_server = $2 WHERE id = $1 RETURNING direct_beside_server",
+    )
+    .bind(id)
+    .bind(beside_server)
+    .fetch_one(&mut *change)
+    .await?;
+    // The server has moved here since, or whoever turned it on was wrong.
+    if beside_server && !accepted {
+        let why = "The swarm's server runs on this computer too, which nobody had accepted";
+        direct::turn_off(change, id, &name, None, why).await?;
+    }
     // Their daemons can only delete them from now on. That is only about numbers, so a problem
     // with it doesn't turn the host away.
     let mut waiting = change.begin().await?;
@@ -1782,6 +1868,8 @@ async fn register(
         .bind(&hello.public_key)
         .execute(&mut *change)
         .await?;
+    let why = "The host joined again, and may be another computer now";
+    direct::turn_off(change, id, &name, None, why).await?;
     Entry::new(Action::HostJoined)
         .about(&name)
         .record(change)

@@ -125,6 +125,8 @@ pub const ADMINISTRATORS: &[&str] = &[
     "DELETE /api/hosts/{host}",
     "POST /api/hosts/{host}/code",
     "POST /api/hosts/{host}/delete-unowned",
+    "PUT /api/hosts/{host}/direct",
+    "DELETE /api/hosts/{host}/direct",
     "POST /api/hosts/{host}/machines",
     "GET /api/hosts/{host}/machines/{settings}",
     "PATCH /api/hosts/{host}/machines/{settings}",

@@ -1110,6 +1110,8 @@ const BEFORE_SHARES: &str = "
 /// The same for the ones about commands in the background. They need the one that lets sandboxes
 /// sleep. The next ones to run replace both views, so these only have to be there.
 const BEFORE_COMMANDS: &str = "
+    ALTER TABLE hosts DROP COLUMN direct, DROP COLUMN direct_beside_server,
+        DROP COLUMN beside_server;
     CREATE OR REPLACE VIEW active_sessions AS
     SELECT id, agent_id, ai_connection_id, model FROM sessions WHERE false;
     CREATE OR REPLACE VIEW sandbox_uses AS
@@ -1117,7 +1119,7 @@ const BEFORE_COMMANDS: &str = "
     DROP VIEW unfinished_sessions, kept_commands, awaited_commands, last_uses;
     DROP TABLE session_commands;
     ALTER TABLE sessions DROP COLUMN ended_commands, DROP COLUMN ended_by;
-    DELETE FROM _sqlx_migrations WHERE version IN (59, 68, 71)";
+    DELETE FROM _sqlx_migrations WHERE version IN (59, 68, 71, 75)";
 
 /// The same for the one that lets sandboxes sleep. It also changes why sessions stop, and never
 /// comes before the one for shares.

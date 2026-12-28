@@ -14,6 +14,7 @@ mod commands;
 mod database;
 mod delegations;
 mod devices;
+mod direct;
 mod files;
 mod folders;
 mod follower;

@@ -17,7 +17,7 @@ use crate::{
     access::{Access, usable_machine},
     agents,
     audit::{Action, Entry},
-    background, backup, git,
+    background, backup, direct, git,
     hosts::{
         Hosts, Kept, MACHINE, MOST_KEPT, Machine, NetworkKind, Refused, Reported, SandboxUsage,
         has_old_worker, lock_host, lock_host_of_machine,
@@ -160,6 +160,7 @@ struct Row {
     stopped_because: Option<Because>,
     network: Option<NetworkKind>,
     machine_network: Option<NetworkKind>,
+    host_direct: bool,
     asleep_since: Option<OffsetDateTime>,
     awake_until: Option<OffsetDateTime>,
     ended_programs: Option<Vec<String>>,
@@ -168,7 +169,8 @@ struct Row {
     workspace: String,
 }
 
-const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network, idle_minutes,
+const SANDBOX: &str = "SELECT s.*, host_id, m.network AS machine_network,
+        h.direct AS host_direct, idle_minutes,
         most_awake_hours
     FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id";
 
@@ -206,6 +208,10 @@ impl Row {
                 "It was stopped because its machine lost contact with the server or restarted."
             }
             Because::Restored => "It was stopped because the server was restored from a backup.",
+            Because::Direct => {
+                "It was stopped because an administrator turned off this kind of sandbox on its \
+                 machine."
+            }
         });
         let reported = hosts.reported(row.host_id);
         let reported = reported.and_then(|mut all| all.remove(&row.id));
@@ -511,7 +517,9 @@ impl Sandboxes {
             all.entry(machine.id).or_default().push(Personal {
                 id: row.id,
                 name: row.name,
-                unavailable: self.why_closed(machine).map(String::from),
+                unavailable: self
+                    .why_closed(machine, Some(&row.backend))
+                    .map(String::from),
                 full: line.and_then(|line| line.why_full(machine, &start)),
             });
         }
@@ -532,13 +540,14 @@ impl Sandboxes {
             return Ok(Err(Denied::Missing));
         };
         let found = lock(change, by, id).await?;
-        if !found.is_some_and(|found| found.personal && found.machine_id == machine.id) {
+        let found = found.filter(|found| found.personal && found.machine_id == machine.id);
+        let Some(found) = found else {
             return Ok(Denied::unavailable(
                 "Your sandbox on this machine was reset or deleted. Choose the machine again.",
             ));
-        }
+        };
         // Also if it runs already, because a session is new work.
-        if let Some(reason) = self.why_closed(&machine) {
+        if let Some(reason) = self.why_closed(&machine, Some(&found.backend)) {
             return Ok(Denied::unavailable(reason));
         }
         Ok(
@@ -568,7 +577,7 @@ impl Sandboxes {
         let Some(machine) = usable_machine(&mut *change, by.user_id, machine).await? else {
             return Ok(Err(Denied::Missing));
         };
-        if let Some(reason) = self.why_closed(&machine) {
+        if let Some(reason) = self.why_closed(&machine, None) {
             return Ok(Denied::unavailable(reason));
         }
         let personal = new != New::Separate;
@@ -641,10 +650,17 @@ impl Sandboxes {
         Ok(Ok((id, machine, full.map(|full| full.waits))))
     }
 
-    /// Why nothing new can run on a machine, if so, whether or not there is room.
-    fn why_closed(&self, machine: &Machine) -> Option<&'static str> {
+    /// Why nothing new can run on a machine, if so, whether or not there is room. An existing sandbox
+    /// has the `backend` that it was made with.
+    fn why_closed(&self, machine: &Machine, backend: Option<&str>) -> Option<&'static str> {
+        let backend = backend.or(machine.sandboxes.backend.as_deref());
+        let network = machine.network.network;
         if machine.sandboxes.backend.is_none() {
             Some("An administrator hasn't chosen how this machine runs sandboxes yet.")
+        } else if let Some(reason) =
+            backend.and_then(|one| direct::why_not(one, machine.host_direct, network))
+        {
+            Some(reason)
         } else if machine.network.network.is_none() {
             Some("An administrator hasn't chosen this machine's network yet.")
         } else if machine.needs_update() {
@@ -668,7 +684,7 @@ impl Sandboxes {
         let lines = self.lines(machines).await?;
         let opening = |machine: &Machine| {
             let closed = restored.then_some(backup::CLOSED);
-            let closed = closed.or_else(|| self.why_closed(machine));
+            let closed = closed.or_else(|| self.why_closed(machine, None));
             let closed = closed.map(String::from);
             let start = Start {
                 owner: of.user_id,
@@ -774,7 +790,7 @@ impl Sandboxes {
                 {
                     return Ok(Denied::unavailable(WORKER_TOO_OLD));
                 }
-                if let Some(reason) = self.why_closed(&machine) {
+                if let Some(reason) = self.why_closed(&machine, Some(&found.backend)) {
                     return Ok(Denied::unavailable(reason));
                 }
             }
@@ -828,7 +844,13 @@ impl Sandboxes {
             owner_id: row.owner_id.to_string(),
             machine_id: row.machine_id.to_string(),
             wanted: match row.wanted.as_str() {
-                "running" if !waiting.contains(&row.id) => Wanted::Running,
+                "running"
+                    if !waiting.contains(&row.id)
+                        && direct::why_not(&row.backend, row.host_direct, row.machine_network)
+                            .is_none() =>
+                {
+                    Wanted::Running
+                }
                 "deleted" => Wanted::Deleted,
                 _ => Wanted::Stopped,
             }
@@ -1192,6 +1214,7 @@ struct Found {
     host_id: Uuid,
     personal: bool,
     wanted: String,
+    backend: String,
     cpu_millis: i32,
     memory_mb: i32,
     network: Option<NetworkKind>,
@@ -1269,7 +1292,7 @@ pub(crate) async fn lock_host_of(
 /// other. This weaker lock doesn't get in the way of that check.
 async fn lock(change: &mut PgConnection, by: &SignedIn, id: Uuid) -> sqlx::Result<Option<Found>> {
     sqlx::query_as(
-        "SELECT machine_id, m.name AS machine_name, host_id, personal, wanted,
+        "SELECT machine_id, m.name AS machine_name, host_id, personal, wanted, s.backend,
              s.cpu_millis, s.memory_mb, s.network, tells_networks
          FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
          WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR NO KEY UPDATE OF s",
