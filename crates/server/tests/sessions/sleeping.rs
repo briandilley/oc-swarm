@@ -353,9 +353,15 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     assert_eq!(shown["state"], "running");
     assert!(shown["sleeps"].is_null(), "{shown}");
 
+    // The server was updated meanwhile, and hosts only say where a workspace is while it runs.
+    let guessed = "UPDATE sandboxes SET workspace = '/guessed'";
+    place.home.database.run(guessed).await;
+
     // It still does after the server restarted.
     place.home.restart_server().await;
     place.stays(&sandbox, "asleep").await;
+    let shown = place.home.riley.json(&sandbox).await;
+    assert_eq!(shown["workspace"], "/guessed");
     place.prompt(&session, "say: Two").await;
     let entries = turn(&place, &session, after).await;
     assert_eq!(said(&entries), ["Two"]);
@@ -363,6 +369,8 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     assert!(shown["sandboxState"].is_null(), "{shown}");
     assert!(shown["sandboxNote"].is_null(), "{shown}");
     assert!(shown["endedPrograms"].is_null(), "{shown}");
+    let shown = place.home.riley.json(&sandbox).await;
+    assert_eq!(shown["workspace"], "/workspace");
     let kept = place.home.inside(&sandbox, "cat /workspace/kept").await;
     assert_eq!(kept, "kept");
     place.stays(&sandbox, "running").await;
