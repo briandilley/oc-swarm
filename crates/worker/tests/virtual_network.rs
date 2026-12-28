@@ -39,6 +39,9 @@ const NOBODY: u16 = 7999;
 /// What runs in the sandbox.
 const CLIENT: &str = r#"
 const net = require('net'), dgram = require('dgram'), dns = require('dns'), crypto = require('crypto')
+// Closed at the end, so that Node ends by itself. With `process.exit()`, Node 24 sometimes waits for
+// one of its threads forever, after everything was printed (nodejs/node#64274).
+const opened = []
 const HERE = '198.51.100.1'
 // Its usual 250 ms for each address of a name can be too short on a busy computer. With more, it also
 // has to notice at once that the other one leads nowhere.
@@ -46,6 +49,7 @@ net.setDefaultAutoSelectFamilyAttemptTimeout(5000)
 const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const open = (port, host = HERE) => new Promise((done, fail) => {
   const socket = net.connect({ port, host, allowHalfOpen: true }, () => done(socket))
+  opened.push(() => socket.destroy())
   socket.once('error', fail)
 })
 const rest = async (socket) => { const all = []; for await (const part of socket) all.push(part); return Buffer.concat(all) }
@@ -75,6 +79,7 @@ const todo = {
   blocked: (...hosts) => Promise.all(hosts.map((host) => failure(() => open(7003, host)))),
   async datagrams() {
     const socket = dgram.createSocket('udp4'), sizes = []
+    opened.push(() => socket.close())
     for (const size of [1, 1400, 9000, 65507]) {
       const sent = crypto.randomBytes(size)
       socket.send(sent, 7006, HERE)
@@ -89,7 +94,7 @@ const todo = {
   both: () => timed(async () => (await dns.promises.lookup('both.test', { all: true })).length && (await open(7003, 'both.test')).remoteAddress),
 }
 const [what, ...how] = process.argv.slice(2)
-todo[what](...how.map((one) => (isNaN(one) ? one : Number(one)))).then((all) => console.log(String(all)), (error) => console.log('FAILED', error)).finally(() => process.exit())
+todo[what](...how.map((one) => (isNaN(one) ? one : Number(one)))).then((all) => console.log(String(all)), (error) => console.log('FAILED', error)).finally(() => opened.forEach((close) => close()))
 "#;
 
 /// An image with Node, and its sandboxes' way out.

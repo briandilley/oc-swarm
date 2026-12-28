@@ -42,8 +42,12 @@ const NOBODY: u16 = 7999;
 /// What runs in the sandbox.
 const CLIENT: &str = r#"
 const net = require('net'), dgram = require('dgram'), dns = require('dns').promises, crypto = require('crypto')
+// Closed at the end, so that Node ends by itself. With `process.exit()`, Node 24 sometimes waits for
+// one of its threads forever, after everything was printed (nodejs/node#64274).
+const opened = []
 const open = (host, port) => new Promise((done, fail) => {
   const socket = net.connect({ host, port, allowHalfOpen: true }, () => done(socket))
+  opened.push(() => socket.destroy())
   socket.once('error', fail)
 })
 const rest = async (socket) => { const all = []; for await (const part of socket) all.push(part); return Buffer.concat(all) }
@@ -65,10 +69,11 @@ const todo = {
   async cut() { const socket = await open('shop.test', 7005); console.log(await failure(() => rest(socket))) },
   async datagram(host) {
     const socket = dgram.createSocket('udp4'), start = performance.now()
+    opened.push(() => socket.close())
     const heard = new Promise((done) => socket.once('error', (error) => done(error.code)).once('message', () => done('answer')))
     await new Promise((done) => socket.connect(7003, host, done))
     socket.send('hello')
-    console.log(await Promise.race([heard, new Promise((done) => setTimeout(done, 5000, 'nothing'))]), Math.round(performance.now() - start))
+    console.log(await Promise.race([heard, new Promise((done) => setTimeout(done, 5000, 'nothing').unref())]), Math.round(performance.now() - start))
   },
   async names() {
     const one = await dns.resolve4('shop.test'), same = await dns.resolve4('SHOP.test'), other = await dns.resolve4('other.test')
@@ -83,7 +88,7 @@ const todo = {
   },
 }
 const [what, ...how] = process.argv.slice(2)
-todo[what](...how.map((one) => (isNaN(one) ? one : Number(one)))).catch((error) => console.log('FAILED', error)).finally(() => process.exit())
+todo[what](...how.map((one) => (isNaN(one) ? one : Number(one)))).catch((error) => console.log('FAILED', error)).finally(() => opened.forEach((close) => close()))
 "#;
 
 /// Docker's own address on this computer. An address like [`OWN`] always means the sandbox itself
