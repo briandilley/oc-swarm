@@ -1,7 +1,7 @@
 import pty, { type IPty } from "@lydell/node-pty"
 import xterm from "@xterm/headless"
 import { execFileSync } from "node:child_process"
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -67,7 +67,8 @@ export class Computer {
   }
 
   static async start(more: Record<string, string> = {}) {
-    const computer = new Computer(await mkdtemp(join(tmpdir(), "oc-laptop-")), more)
+    // On a Mac, that folder has two names, and OpenCode uses the real one.
+    const computer = new Computer(await realpath(await mkdtemp(join(tmpdir(), "oc-laptop-"))), more)
     const config = join(computer.home, ".config/opencode")
     await mkdir(join(computer.home, "project"))
     await mkdir(config, { recursive: true })

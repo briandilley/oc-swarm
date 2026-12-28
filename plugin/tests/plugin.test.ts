@@ -3046,7 +3046,8 @@ test("Alex uses ports of a sandbox on the laptop, and only until they close", as
   await terminal.command("/swarm-pages")
   await terminal.shows("Remote sessions")
   await terminal.enter()
-  await terminal.shows(/● Ready/)
+  // Its title comes later than the answer.
+  await terminal.shows(/Checking the kernel\s+● Ready/)
   await terminal.command("/swarm-ports")
   await terminal.shows("In Checking the kernel on Linux containers")
   await terminal.shows(new RegExp(`127\\.0\\.0\\.1:${port} Port 4000 of Linux containers Open`))
