@@ -98,8 +98,7 @@ export function Answered(props: { settled: Settled; about?: string }) {
   )
 }
 
-/** What the person asked for. */
-/** With `from`, another agent of the same plan wrote it. */
+/** What the person asked for, or with `from`, what another agent of the same plan wrote. */
 export function Prompt(props: {
   text: string
   from?: string | undefined

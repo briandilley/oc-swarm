@@ -27,6 +27,7 @@ import {
   type Session,
   session,
   sessions,
+  type Who,
 } from "./server.ts"
 import { sleeps } from "./state.ts"
 import { inLine, titleOf, visible } from "./text.ts"
@@ -130,9 +131,9 @@ export async function upload(file: NewFile, left: AbortSignal): Promise<void> {
 }
 
 /** The files are the IDs of those that the server got already. */
-export const send = (to: string, id: string, text: string, files: string[], left: AbortSignal) =>
+export const send = (to: string, id: string, text: string, files: string[], left: AbortSignal, who?: Who) =>
   once(
-    async (access) => (await prompt(access, to, id, text, files), true),
+    async (access) => (await prompt(access, to, id, text, files, who), true),
     async (access) => (await arrived(access, id)) !== undefined || undefined,
     left,
   )
@@ -197,9 +198,12 @@ export async function read(id: string, left: AbortSignal): Promise<Conversation>
   return conversation
 }
 
-/** What a session does right now, in words. */
+const STOPPED =
+  "It was stopped, and waits for a prompt. If the person stopped it, only they can continue it, by writing to it in its session."
+
+/** What a session does right now, in words for a local agent. */
 export function stateOf(session: Session): string {
-  const { state, stopping, stoppedBecause, endedBecause, problem, offline } = session
+  const { state, stopping, stoppedBecause, stoppedNote, endedBecause, problem, offline } = session
   if (endedBecause) return `It can't continue. ${endedBecause}`
   if (offline) return "Its machine is offline."
   // A sandbox that falls asleep stops its agents too, and that takes a moment.
@@ -208,6 +212,7 @@ export function stateOf(session: Session): string {
   if (state === "asking") return "It waits for the person to answer a question. Only the person can do that."
   if (state === "notCloned") return "Its repository couldn't be cloned."
   if (state === "idle" && stoppedBecause) return `It stopped. ${stoppedBecause}`
+  if (state === "idle" && stoppedNote) return STOPPED
   if (sleeps(session)) return `It is done. Its sandbox is asleep, and the next prompt wakes it up. ${session.endedPrograms ?? ""}`.trim()
   if (state === "idle") return "It is done and waits for a prompt."
   return state === "cloning" ? "It clones its repository." : state === "starting" ? "It is starting." : "It is working."
@@ -223,7 +228,7 @@ function cut(text: string, most: number) {
 function inWords(item: Item): string | undefined {
   switch (item.kind) {
     case "prompt":
-      return `Prompt: ${cut(item.text, LONGEST_PART)}${item.dropped ? `\n(${item.dropped})` : ""}`
+      return `${item.from ? `Message from the agent for ${nameOf(item.from)}` : "Prompt"}: ${cut(item.text, LONGEST_PART)}${item.dropped ? `\n(${item.dropped})` : ""}`
     case "text":
       return `Agent: ${cut(item.text, LONGEST_PART)}`
     case "tool": {

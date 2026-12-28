@@ -35,6 +35,7 @@ import {
   prepareFolder,
   PROVIDER,
   repeated,
+  sayWho,
   type Start,
 } from "./native-session.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, send, SIGN_IN, upload } from "./remote.ts"
@@ -865,7 +866,8 @@ class Native {
           seen = number
           return save()
         }
-        if (!begun) return say(emit, `Meanwhile, from another device: ${visible(entry.text)}`, entry.id)
+        if (!begun)
+          return say(emit, entry.message ? sayWho(entry) : `Meanwhile, from another device: ${visible(entry.text)}`, entry.id)
         // The next one gets an answer of its own in the local session too.
         if (!shown) say(emit, "The agent answers this together with what comes next.")
         await finish(number - 1)

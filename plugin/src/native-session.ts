@@ -7,8 +7,9 @@ import { isAbsolute, join, relative, sep } from "node:path"
 import { Rpc } from "@opencode/plugin/rpc"
 
 import { folder } from "./account.ts"
-import type { Entry } from "./conversation.ts"
+import { type Entry, type Message, wordsOf } from "./conversation.ts"
 import { type Access, entries } from "./server.ts"
+import { inLine, visible } from "./text.ts"
 
 export const PROVIDER = "swarm"
 
@@ -71,12 +72,18 @@ export const instead = (name: string, mention?: object) => ({
   ...(mention && { mention }),
 })
 
-type FromRemote = { id: string; text: string; files?: { name: string }[] }
+type FromRemote = { id: string; text: string; message?: Message | null; files?: { name: string }[] }
+/** OpenCode shows every prompt as the person's, so one from another agent says that it isn't. */
+export function sayWho(prompt: Pick<FromRemote, "id" | "text" | "message">) {
+  const { text, from } = wordsOf(prompt)
+  return from === undefined ? text : `From the agent for “${inLine(from)}”, not from you:\n\n${visible(text)}`
+}
+
 /** A prompt from a remote session, for the local one. The ID has it there once. */
-export const repeated = (local: string, { id, text, files }: FromRemote) => ({
+export const repeated = (local: string, { id, files, ...prompt }: FromRemote) => ({
   sessionID: local,
   id: `msg_${createHash("sha256").update(`${local}/${id}`).digest("hex").slice(0, 26)}`,
-  text,
+  text: sayWho({ id, ...prompt }),
   ...(files?.length && { files: files.map(({ name }) => instead(name)) }),
   metadata: { swarm: { entry: id } },
 })
@@ -102,8 +109,9 @@ export async function entriesAfter(access: Access, remote: string, seen: number,
   return found
 }
 
+/** The one that the session began with, which never is a message from another agent. */
 export async function firstPrompt(access: Access, remote: string, left: AbortSignal) {
-  const found = (await entriesAfter(access, remote, 0, left)).find((entry) => entry.type === "prompt")
+  const found = (await entriesAfter(access, remote, 0, left)).find((entry) => entry.type === "prompt" && !entry.message)
   return found?.type === "prompt" ? found : undefined
 }
 

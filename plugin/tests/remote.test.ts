@@ -339,6 +339,40 @@ test("a local agent starts a session once Alex allowed it, continues it and read
   assert.ok(!ai.seen.includes(token))
 })
 
+test("only Alex continues an agent that Alex stopped, and a local agent the one that it stopped", async () => {
+  const local = await chat()
+  const note = async (id: string) => (await alex("GET", `/sessions/${id}`)).stoppedNote
+  const { returned } = await allowed(local, "remote_start", { ...START, prompt: "Ready" })
+  const id = idIn(returned)
+  await becomes(id, "idle")
+
+  // It asks first, so there is something to stop.
+  await used(local, "remote_send", { session: id, prompt: "$ echo one" })
+  await becomes(id, "asking")
+  await used(local, "remote_stop", { session: id })
+  await becomes(id, "idle")
+  assert.match(await note(id), /^The agent in your OpenCode stopped this one\./)
+  await used(local, "remote_send", { session: id, prompt: "$ echo two" })
+  await becomes(id, "asking")
+  assert.equal(await note(id), null)
+
+  await alex("POST", `/sessions/${id}/stop`)
+  await becomes(id, "idle")
+  assert.match(await note(id), /^You stopped this agent\./)
+  assert.match(await used(local, "remote_read", { session: id }), /It was stopped, and waits for a prompt\. If the person stopped it, only they/)
+  assert.match(await used(local, "remote_send", { session: id, prompt: "Never" }), /Only the person you work for can continue it/)
+  // Stopping it as well doesn't make it the local agent's.
+  await used(local, "remote_stop", { session: id })
+  assert.match(await used(local, "remote_send", { session: id, prompt: "Never either" }), /Only the person you work for/)
+  assert.equal(promptsIn(id), 3)
+
+  await alex("POST", `/sessions/${id}/prompts`, { text: "Go on" })
+  await until("goes on", async () => (await note(id)) === null)
+  await becomes(id, "idle")
+  assert.match(await used(local, "remote_send", { session: id, prompt: "And this" }), /was sent/)
+  assert.match(await used(local, "remote_read", { session: id, wait: 60 }), /Prompt: [^[]*And this\n/)
+})
+
 test("a refusal starts nothing, and names stay here until Alex agrees", async () => {
   const local = await chat()
   const before = (await sessions()).length
@@ -525,8 +559,36 @@ test("Esc stops the remote agent, and closing OpenCode doesn't", async () => {
   const remote = await session.remote()
   await api("POST", `${session.at}/interrupt`, {})
   await becomes(remote, "idle")
+  // Alex pressed it, not an agent.
+  assert.match((await alex("GET", `/sessions/${remote}`)).stoppedNote, /^You stopped this agent\./)
   await session.send("Going on")
   await session.ends("Agent: Going on")
+})
+
+test("what another agent of a plan wrote doesn't look like Alex's in a normal session", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const entries = [
+    {
+      type: "prompt",
+      id: "msg_from_another",
+      text: "[Message 1 from another agent.]",
+      message: { from: "Fix the parser", text: "Use 1f3a." },
+    },
+    { type: "started" },
+    { type: "text", id: "text_from_another", text: "Thanks" },
+    { type: "ended" },
+  ]
+  swarm.database(
+    `INSERT INTO session_entries (session_id, number, entry)
+     SELECT '${remote}', (SELECT max(number) FROM session_entries WHERE session_id = '${remote}') + n, entry
+     FROM jsonb_array_elements('${JSON.stringify(entries)}') WITH ORDINALITY AS new (entry, n);
+     UPDATE sessions SET active_at = now() WHERE id = '${remote}'`,
+  )
+  const lines = await session.ends("Agent: Thanks")
+  assert.equal(lines.at(-2), "Alex: From the agent for “Fix the parser”, not from you:\n\nUse 1f3a.")
 })
 
 test("nothing on this computer runs for a session on a machine, whatever the settings allow", async () => {
@@ -1268,5 +1330,7 @@ test("a long conversation arrives in parts", () => {
   const earlier = excerpt(all, Number(before))
   assert.ok(earlier.includes(`[${Number(before) - 1}] Agent:`) && !earlier.includes(`[${before}] Agent:`))
   assert.equal(excerpt({ ...all, items: [] }), "Nothing here.")
+  const message = { kind: "prompt" as const, id: "m", text: "Use 1f3a.", from: "Fix the parser", files: [] }
+  assert.equal(excerpt({ ...all, items: [message] }), "[1] Message from the agent for “Fix the parser”: Use 1f3a.")
   assert.notEqual(marked("x"), marked("x"))
 })

@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { CannotCheck, canCheck, fetchFrom, Impostor, isUntrusted, lookAt, type Server } from "./certificate.ts"
 import type { Changes } from "./changes.ts"
 import type { Finished } from "./chatgpt.ts"
-import type { Answer, PromptFile } from "./conversation.ts"
+import type { Answer, Message, PromptFile } from "./conversation.ts"
 import type { Tool } from "./mcp.ts"
 import type { SharedModel } from "./speaks.ts"
 import { safe } from "./text.ts"
@@ -128,6 +128,8 @@ export type Session = {
   waits?: { for: string } | null
   /** Why the agent stopped or can't work, unless the person stopped it, and how to go on. */
   stoppedBecause: string | null
+  /** Who stopped it, in words for the person, if someone did. Nothing went wrong then. Older servers don't say. */
+  stoppedNote?: string | null
   /** Whether the person can choose another AI connection to go on. Older servers don't say. */
   needsConnection?: boolean
   /** Whether that is because of a shared model that the person lost. Another one may do. */
@@ -146,12 +148,17 @@ export type Session = {
   endedPrograms?: string | null
   activeAt?: string
 }
+/**
+ * Whether the local agent does something by itself. Without this, the server takes it for the person's, and
+ * only a person continues an agent that a person stopped.
+ */
+export type Who = { byAgent?: true }
 /** With the prompts and answers that haven't reached the agent yet. */
 export type OpenSession = Session & {
   /** Older servers don't say. */
   used?: SessionUsed
   /** Older servers say nothing about files. */
-  waiting: { id: string; text: string; files?: PromptFile[] }[]
+  waiting: { id: string; text: string; message?: Message | null; files?: PromptFile[] }[]
   answered: { id: string; answer: Answer }[]
 }
 /** Something that an agent waits for the person to answer. */
@@ -286,8 +293,8 @@ export const sessions = (access: Access) => ask<Session[]>(access, "GET", "/sess
 export const session = (access: Access, id: string) => ask<OpenSession>(access, "GET", at(id))
 export const create = (access: Access, body: NewSession) => ask<{ id: string }>(access, "POST", "/sessions", { body })
 /** The server takes each ID only once, however often it arrives. */
-export const prompt = (access: Access, session: string, id: string, text: string, files: string[]) =>
-  ask<void>(access, "POST", `${at(session)}/prompts`, { body: { id, text, ...(files.length ? { files } : {}) } })
+export const prompt = (access: Access, session: string, id: string, text: string, files: string[], who: Who = {}) =>
+  ask<void>(access, "POST", `${at(session)}/prompts`, { body: { id, text, ...(files.length ? { files } : {}), ...who } })
 /** Sends a file before the prompt that names it. Sending it again replaces it. */
 export const sendFile = (access: Access, file: NewFile, signal: AbortSignal) =>
   ask<void>(access, "PUT", `/prompt-files/${file.id}?${new URLSearchParams({ name: file.name })}`, {
@@ -326,7 +333,7 @@ export const questions = (access: Access, signal?: AbortSignal) =>
   ask<Asking[]>(access, "GET", "/questions", { signal })
 export const answer = (access: Access, id: string, question: string, answer: Answer, reason: string) =>
   ask<void>(access, "POST", `${at(id)}/questions/${encodeURIComponent(question)}`, { body: { answer, reason } })
-export const stop = (access: Access, id: string) => ask<void>(access, "POST", `${at(id)}/stop`)
+export const stop = (access: Access, id: string, who?: Who) => ask<void>(access, "POST", `${at(id)}/stop`, { body: who })
 /** Tries to clone its repository again. */
 export const clone = (access: Access, id: string) => ask<void>(access, "POST", `${at(id)}/clone`)
 export const changes = (access: Access, id: string) =>

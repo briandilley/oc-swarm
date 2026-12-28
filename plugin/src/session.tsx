@@ -3,7 +3,7 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
-import { ANSWERS, type Conversation, EMPTY, follow, isTold, missed, newest, type Question, wanted } from "./conversation.ts"
+import { ANSWERS, type Conversation, EMPTY, follow, isTold, missed, newest, type Question, wanted, wordsOf } from "./conversation.ts"
 import { ItemView, Prompt, useReplyStyle } from "./items.tsx"
 import { Composer, Keys, Lost, Notice, reasonOf, useCurrent, useTone } from "./parts.tsx"
 import { QuestionView } from "./question.tsx"
@@ -351,7 +351,7 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             <text fg={context.theme.text.muted}>Earlier parts are in the server's web pages.</text>
           </Show>
           <For each={talk.items}>{(item) => <ItemView item={item} style={style} />}</For>
-          <For each={waiting()}>{(one) => <Prompt text={one.text} files={one.files} note="Not delivered yet" />}</For>
+          <For each={waiting()}>{(one) => <Prompt {...wordsOf(one)} files={one.files} note="Not delivered yet" />}</For>
           <For each={questions()}>
             {(question) => (
               <Notice tone="warning">
@@ -411,10 +411,12 @@ export function SessionPage(props: { swarm: Swarm; id: string; question: string;
             )}
           </Show>
         </scrollbox>
-        <Show when={stopped()}>
-          <Notice tone="muted">
-            <text fg={context.theme.text.base}>{stopped()}</text>
-          </Notice>
+        <Show when={stopped() ?? current.value?.stoppedNote}>
+          {(why) => (
+            <Notice tone="muted">
+              <text fg={context.theme.text.base}>{why()}</text>
+            </Notice>
+          )}
         </Show>
         <Show when={choosing()}>
           <text fg={tone("warning")} flexShrink={0}>

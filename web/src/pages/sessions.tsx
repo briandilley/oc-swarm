@@ -720,7 +720,13 @@ function Talk({ session }: { session: OpenSession }) {
         ))}
         {ready && <Missed session={session} />}
         {session.state === "notCloned" ? (
-          <NotCloned session={session} prompt={waiting.find(({ message }) => !message) ?? items.filter((item) => item.kind === "prompt").find(({ from }) => !from)} />
+          <NotCloned
+            session={session}
+            prompt={
+              waiting.find(({ message }) => !message) ??
+              items.filter((item) => item.kind === "prompt").find(({ from }) => !from)
+            }
+          />
         ) : session.offline ? null : problem ? (
           <Alert color="yellow">
             <Stack gap="sm">
