@@ -17,6 +17,8 @@ const MOST_BYTES: usize = 64;
 #[derive(Debug, PartialEq)]
 pub enum Request {
     List,
+    Make(Id),
+    Delete(Id),
 }
 
 impl Request {
@@ -37,6 +39,8 @@ impl Request {
         }
         match request {
             ["list"] => Ok(Self::List),
+            ["make", id] => Ok(Self::Make(Id::parse(id)?)),
+            ["delete", id] => Ok(Self::Delete(Id::parse(id)?)),
             _ => Err(NOT_ALLOWED.into()),
         }
     }
@@ -105,7 +109,15 @@ mod tests {
 
     #[test]
     fn only_knows_these_requests() {
-        assert_eq!(Request::parse("1 list"), Ok(Request::List));
+        let id = || Id::parse(ID).unwrap();
+        for (line, request) in [
+            ("1 list".into(), Request::List),
+            (format!("1 make {ID}"), Request::Make(id())),
+            (format!("1 delete {ID}"), Request::Delete(id())),
+        ] {
+            assert!(line.len() <= MOST_BYTES);
+            assert_eq!(Request::parse(&line), Ok(request), "{line}");
+        }
         for line in [
             "",
             "1",
@@ -115,6 +127,11 @@ mod tests {
             "1 list all",
             "1  list",
             "1 List",
+            "1 make",
+            "1 delete",
+            "1 delete ../../etc",
+            &format!("1 make {ID} root"),
+            &format!("1 delete {ID}/"),
             &format!("1 run {ID}"),
         ] {
             assert!(Request::parse(line).is_err(), "{line}");

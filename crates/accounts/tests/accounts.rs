@@ -17,6 +17,13 @@ const WORKER: u32 = 1500;
 /// Of an ordinary person on the computer.
 const RILEY: u32 = 1501;
 const SETTINGS: &str = "worker = 1500\nfolder = /var/lib/swarm-sandboxes\nmost-accounts = 5\n";
+/// Everything that belongs to one of our accounts, wherever it is.
+const LEFT: &str = "find / -xdev \\( -uid +69999 -uid -100000 -o -gid +69999 -gid -100000 \\) \
+     -not -path '/proc/*'; cat /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/subuid \
+     /etc/subgid | grep swarm-7; ls /var/lib/swarm-sandboxes /var/lib/swarm-accounts";
+/// What is there after everything was deleted.
+const NOTHING_LEFT: &str =
+    "/var/lib/swarm-accounts:\nnext\nnumbers.lock\n\n/var/lib/swarm-sandboxes:\n";
 
 /// Ends when dropped.
 struct Computer(String);
@@ -107,6 +114,10 @@ fn image() -> String {
     name
 }
 
+fn sandbox(number: u32) -> String {
+    format!("0b1c2d3e-4f50-4a6b-8c7d-9e8f{number:08}")
+}
+
 #[test]
 fn only_the_worker_may_ask() {
     let computer = Computer::new(&[]);
@@ -148,4 +159,276 @@ fn only_root_changes_the_settings() {
         "mv /x {file}; mkdir -m 777 /var/lib/swarm-accounts"
     ));
     computer.refuses("1 list", "only root can open");
+}
+
+#[test]
+fn makes_and_deletes_an_account() {
+    let computer = Computer::new(&[]);
+    let (alex, riley) = (sandbox(1), sandbox(2));
+    // Asked twice, as after an answer that got lost.
+    for _ in 0..2 {
+        assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    }
+    assert_eq!(computer.ask(&format!("1 make {riley}")), "1 ok\n");
+    let all = computer.ask("1 list");
+    let mut all: Vec<_> = all.lines().collect();
+    all[1..].sort_unstable();
+    assert_eq!(
+        all,
+        ["1 ok", &format!("{alex} ready"), &format!("{riley} ready")]
+    );
+
+    let home = "/var/lib/swarm-sandboxes/70000/home";
+    let account =
+        format!("swarm-70000:x:70000:70000:Sandbox of OpenCode Swarm:{home}:/usr/sbin/nologin\n");
+    assert_eq!(computer.root("getent passwd 70000"), account);
+    assert_eq!(computer.run(70000, "id -G"), "70000\n");
+    // No password, and expired since 1970.
+    assert_eq!(
+        computer.root("grep swarm-70000 /etc/shadow | cut -d: -f2,8"),
+        "!:1\n"
+    );
+    assert_eq!(
+        computer.root("cat /etc/subuid /etc/subgid | grep swarm"),
+        ""
+    );
+    let rights = "cd /var/lib/swarm-sandboxes; stat -c '%n %a %u %g' . 70000 70000/*";
+    assert_eq!(
+        computer.root(rights),
+        ". 711 0 0\n70000 710 0 70000\n70000/home 700 70000 70000\n\
+         70000/programs 750 0 70000\n70000/workspace 700 70000 70000\n"
+    );
+    // Its own folders are all that it can change, and nobody else gets in.
+    let own = "cd /var/lib/swarm-sandboxes/70000 && echo mine > home/a && echo mine > workspace/a
+         ls programs; for place in . .. programs ../70001 ../70001/home; do
+             touch $place/b 2>/dev/null && echo wrote to $place; done";
+    assert_eq!(computer.run(70000, own), "");
+    let others = "cat /var/lib/swarm-sandboxes/70000/*/a /var/lib/swarm-sandboxes/70000/home/a \
+         2>/dev/null; ls /var/lib/swarm-sandboxes 2>/dev/null";
+    for other in [70001, WORKER, RILEY] {
+        assert_eq!(computer.run(other, others), "");
+    }
+
+    assert_eq!(computer.ask(&format!("1 delete {alex}")), "1 ok\n");
+    assert_eq!(
+        computer.root("getent passwd 70000 70001 | cut -d: -f1"),
+        "swarm-70001\n"
+    );
+    // Asked again, and for one that never existed.
+    for one in [&alex, &riley, &sandbox(3)] {
+        assert_eq!(computer.ask(&format!("1 delete {one}")), "1 ok\n");
+    }
+    assert_eq!(computer.root(LEFT), NOTHING_LEFT);
+    // The same sandbox would get another number.
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    assert_eq!(computer.root("ls /var/lib/swarm-sandboxes"), "70002\n");
+}
+
+#[test]
+fn what_it_didnt_make_stays() {
+    let computer = Computer::new(&[]);
+    // Everything looks like ours, but there is no record of it.
+    computer.root(
+        "cd /var/lib; mkdir -p swarm-sandboxes/70000/home swarm-sandboxes/70003/home
+         useradd -u 70000 -d /var/lib/swarm-sandboxes/70000/home swarm-70000
+         groupadd -g 70001 friends
+         useradd -u 5000 swarm-70002
+         echo kept | tee swarm-sandboxes/70000/home/file swarm-sandboxes/70003/home/file",
+    );
+    let others = "cat /var/lib/swarm-sandboxes/7000[03]/home/file; getent group 70001
+         getent passwd swarm-70000 swarm-70002 | cut -d: -f3";
+    let before = computer.root(others);
+    assert_eq!(before, "kept\nkept\nfriends:x:70001:\n70000\n5000\n");
+    let alex = sandbox(1);
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    assert_eq!(
+        computer.root("cut -d' ' -f1 /var/lib/swarm-accounts/*-*[0-9]"),
+        "70004\n"
+    );
+    assert_eq!(computer.ask(&format!("1 delete {alex}")), "1 ok\n");
+    assert_eq!(computer.ask(&format!("1 delete {}", sandbox(2))), "1 ok\n");
+    assert_eq!(computer.root(others), before);
+
+    // Somebody has replaced the account by one with the same name.
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    computer.root("userdel swarm-70005; useradd -u 5001 swarm-70005");
+    computer.refuses(&format!("1 delete {alex}"), "has the number 5001 now");
+    assert_eq!(computer.root("id -u swarm-70005"), "5001\n");
+    assert_eq!(computer.ask("1 list"), format!("1 ok\n{alex} deleting\n"));
+    computer.refuses(&format!("1 make {alex}"), "Delete it first");
+    computer.root("userdel swarm-70005");
+    assert_eq!(computer.ask(&format!("1 delete {alex}")), "1 ok\n");
+    assert_eq!(computer.root(others), before);
+}
+
+#[test]
+fn some_places_are_refused() {
+    let computer = Computer::new(&[]);
+    let make = format!("1 make {}", sandbox(1));
+    let set = |folder: &str| {
+        let settings = SETTINGS.replace("/var/lib/swarm-sandboxes", folder);
+        computer.write("/etc/swarm-accounts.conf", &settings);
+    };
+    let long = |length| format!("/srv/{}", "x".repeat(length - "/srv//70000/home".len()));
+    set(&long(83));
+    computer.refuses(&make, "would have 83 bytes, and only 82 work");
+    computer.root(&format!(
+        "mkdir /srv/riley; chown {RILEY} /srv/riley; ln -s /etc /srv/link"
+    ));
+    set("/srv/riley/sandboxes");
+    computer.refuses(&make, "Somebody else than root can change");
+    set("/tmp/sandboxes");
+    computer.refuses(&make, "Somebody else than root can change");
+    set("/srv/link/sandboxes");
+    computer.refuses(&make, "Can't open");
+    // Nothing was recorded or made on the way.
+    assert_eq!(computer.ask("1 list"), "1 ok\n");
+    let made = "ls /etc | grep sandboxes; ls /srv /srv/riley; getent passwd 70000";
+    assert_eq!(computer.root(made), "/srv:\nlink\nriley\n\n/srv/riley:\n");
+    set(&long(82));
+    assert_eq!(computer.ask(&make), "1 ok\n");
+
+    // The folder that it was made in counts, whatever the settings say later.
+    set("/var/lib/swarm-sandboxes");
+    for number in 2..=5 {
+        assert_eq!(
+            computer.ask(&format!("1 make {}", sandbox(number))),
+            "1 ok\n"
+        );
+    }
+    computer.refuses(&format!("1 make {}", sandbox(6)), "already has 5 sandboxes");
+    computer.root("mv /srv/x* /srv/away");
+    let delete = format!("1 delete {}", sandbox(1));
+    computer.refuses(&delete, "Can't open");
+    computer.root("mkdir $(cut -d' ' -f3 /var/lib/swarm-accounts/*01)");
+    computer.refuses(&delete, "is missing");
+    computer.root("rmdir /srv/x*; mv /srv/away $(cut -d' ' -f3 /var/lib/swarm-accounts/*01)");
+    assert_eq!(computer.ask(&delete), "1 ok\n");
+    assert_eq!(computer.root("ls /srv/x*; getent passwd 70000"), "");
+}
+
+#[test]
+fn deleting_never_leaves_the_folder() {
+    let computer = Computer::new(&[]);
+    let alex = sandbox(1);
+    assert_eq!(computer.ask(&format!("1 make {alex}")), "1 ok\n");
+    computer.root(
+        "mkdir -p /srv/shared/inside; echo kept > /srv/shared/inside/file
+         echo kept > /srv/shared/file; chmod 777 /srv/shared /srv/shared/inside",
+    );
+    let tricks = "cd /var/lib/swarm-sandboxes/70000/workspace || exit 1
+         ln -s /srv/shared to-folder; ln -s /srv/shared/file to-file; ln -s ../../.. up
+         mkdir -p moved-1/moved-2/moved-3 moved-4 a/b; echo x > moved-5; ln -s /srv/shared a/b/c
+         ln -s /srv/shared moved-6; echo x > \"$(printf 'line\\nand \\377 spaces')\"
+         mkfifo a/pipe; mkdir a/closed; echo x > a/closed/file; chmod 0 a/closed/file a/closed
+         for i in $(seq 3000); do echo x > a/b/$i; done
+         perl -e 'for (1..3500) { mkdir \"d\"; chdir \"d\" or die \"$_ $!\" } mkdir \"../moved-\"'
+         echo done";
+    assert_eq!(computer.run(70000, tricks), "done\n");
+    // Files of others in there go as well, but one that has a second name stays under that.
+    computer.root(
+        "cd /var/lib/swarm-sandboxes/70000/home; echo x > of-root; chmod 600 of-root
+         ln /srv/shared/file second; mkdir -p roots/own; echo x > roots/own/file
+         mkdir -p /var/spool/cron/crontabs; cd /var/spool/cron/crontabs
+         echo x | tee mine others; chown 70000 mine; chown 1501 others",
+    );
+
+    let sleeps = computer.root(
+        "(setpriv --reuid 70000 --regid 70000 --clear-groups sleep 300 & echo $! > /sleeps) \
+         > /dev/null 2>&1; cat /sleeps",
+    );
+    computer.refuses(&format!("1 delete {alex}"), "Stop it first");
+    assert_eq!(computer.ask("1 list"), format!("1 ok\n{alex} ready\n"));
+    computer.root(&format!("kill -9 {sleeps}"));
+
+    assert_eq!(computer.ask(&format!("1 delete {alex}")), "1 ok\n");
+    assert_eq!(computer.root(LEFT), NOTHING_LEFT);
+    let shared = "cat /srv/shared/file /srv/shared/inside/file; stat -c %h /srv/shared/file
+         ls /var/spool/cron/crontabs";
+    assert_eq!(computer.root(shared), "kept\nkept\n1\nothers\n");
+}
+
+/// Both kinds: another file system, and a part of one that is mounted at a second place.
+#[test]
+fn deleting_stops_at_what_is_mounted() {
+    let below = "/srv/70050/workspace/a/b";
+    let part = format!("--volume={below}/part");
+    let disk = format!("--tmpfs={below}/disk");
+    let computer = Computer::new(&[&part, &disk, "--tmpfs=/srv/70050/top"]);
+    let alex = sandbox(1);
+    assert_eq!(computer.ask("1 list"), "1 ok\n");
+    let record = format!("/var/lib/swarm-accounts/{alex}");
+    computer.root(&format!(
+        "echo 70050 ready /srv > {record}
+         echo kept | tee {below}/disk/file {below}/part/file /srv/70050/top/file /srv/70050/file"
+    ));
+    computer.refuses(&format!("1 delete {alex}"), "mounted at /srv/70050/");
+    let kept = format!("cat {below}/*/file /srv/70050/top/file /srv/70050/file {record}");
+    assert_eq!(
+        computer.root(&kept),
+        "kept\nkept\nkept\nkept\n70050 ready /srv\n"
+    );
+}
+
+/// A power cut, or an administrator who ends the program, can come at any moment. So this ends it at
+/// each of its calls to Linux that change something, one after the other.
+#[test]
+fn it_can_be_interrupted_anywhere() {
+    let computer = Computer::new(&[]);
+    let alex = sandbox(1);
+    computer.write(
+        "/interrupt",
+        &format!(
+            r#"
+export LC_ALL=C
+nothing=$(cat /nothing)
+asks() {{ setpriv --reuid 1500 --regid 1500 --clear-groups perl /ask "1 $1 {alex}"; }}
+fails() {{ echo "$what at $call $at: $*"; exit 1; }}
+interrupted() {{
+  strace="strace -qq -o /dev/null -e trace=$call -e inject=$call:signal=KILL:when=$at"
+  echo "$strace /accounts" > /program
+  answer=$(asks $1); echo /accounts > /program
+}}
+count=0
+asks make > /dev/null; asks delete > /dev/null
+for what in make delete; do
+  for call in fsync ?rename,?renameat,?renameat2 ?mkdir,?mkdirat fchown ?fchmod ?unlink,?unlinkat \
+      ?clone,?clone3,?vfork,?fork wait4; do
+    at=1
+    while :; do
+      [ $at -lt 200 ] || fails "never ends"
+      if [ $what = delete ]; then
+        [ "$(asks make)" = "1 ok" ] || fails "can't make it"
+        own=$(ls -d /var/lib/swarm-sandboxes/7*)
+        mkdir -p $own/home/a/b/c/d; echo x > $own/home/a/b/c/file
+      fi
+      interrupted $what
+      if [ "$answer" != "1 ok" ]; then
+        [ -z "$answer" ] || fails "$answer"
+        count=$((count + 1))
+        # Nothing of it is there without a record.
+        if ! ls /var/lib/swarm-accounts/{alex} > /dev/null 2>&1; then
+          found=$(getent passwd | grep swarm-7; ls /var/lib/swarm-sandboxes 2>/dev/null)
+          [ -z "$found" ] || fails "no record, but $found"
+        fi
+      fi
+      [ "$(asks delete)" = "1 ok" ] || fails "can't delete: $(asks delete)"
+      mkdir -p /var/lib/swarm-sandboxes; chmod 711 /var/lib/swarm-sandboxes
+      rm -f /var/lib/swarm-accounts/next.new # The next sandbox replaces it.
+      left=$({LEFT})
+      [ "$left" = "$nothing" ] || fails "left: $left"
+      [ "$answer" = "1 ok" ] && break
+      at=$((at + 1))
+    done
+  done
+done
+echo "interrupted $count times""#
+        ),
+    );
+    computer.write("/nothing", NOTHING_LEFT.trim_end());
+    let done = computer.root("timeout 280 sh /interrupt 2>&1");
+    println!("{done}");
+    let count = done.trim().strip_prefix("interrupted ");
+    let count = count.and_then(|text| text.strip_suffix(" times")?.parse::<u32>().ok());
+    assert!(count.is_some_and(|count| count > 40), "{done}");
 }

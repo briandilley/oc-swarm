@@ -2,7 +2,7 @@
 
 Sandboxes directly on a host run in accounts of that computer, one for each sandbox. Only root can
 make and delete accounts, and the worker doesn't have those rights. So it asks this program, which is
-small enough to read before you install it. **It isn't used yet, and can't make any accounts so far.**
+small enough to read before you install it. **It isn't used yet.**
 
 systemd listens on a Unix socket and starts the program for each connection. It answers one request
 and ends.
@@ -12,19 +12,46 @@ and ends.
 | Request | What happens |
 | --- | --- |
 | `list` | Says which sandboxes there are, and whether they are complete |
+| `make` and an ID | Makes an account, its group, and three folders. Nothing runs in it |
+| `delete` and an ID | Deletes these folders with everything in them, the account and its group |
 
 ## What it never does, and where to check that
 
 | Rule | Where |
 | --- | --- |
 | Only answers the worker. Linux says who is connected | `work` in `lib.rs` |
-| Takes nothing but these words: no path, command, name or setting | `Request::parse` in `request.rs` |
+| Takes nothing but these words and a sandbox's ID: no path, command, name or setting | `Request::parse` and `Id::parse` in `request.rs` |
 | Reads at most 64 bytes, for at most 5 seconds in total | `read_line` in `request.rs` |
 | Only follows settings that nobody but root can change | `Settings::read` in `settings.rs` |
-| Only gives out numbers from 70000 to 99999, never one twice, and none that something else has | `Records::add` in `records.rs` |
+| Runs no shell, and only the six tools at the top of `accounts.rs`, with an empty environment | `output` in `accounts.rs` |
+| Touches no account or folder without its own record of it | `delete` in `accounts.rs` |
+| Only gives out numbers from 70000 to 99999, never one twice, and none that something else has | `Records::add` in `records.rs`, and `make` in `accounts.rs` |
 | Makes no more accounts than the administrator allows | `Records::add` in `records.rs` |
+| Gives accounts no password, no shell to sign in, no other group, and no `cron` or `at` | `add_account` in `accounts.rs` |
+| Never removes an account that has our name but another number | `remove_account` in `accounts.rs` |
+| Follows no link while it deletes, and never goes into something that is mounted there | `open_within` and `empty` in `folders.rs` |
+| Only uses a folder for sandboxes that nobody but root can change, all the way up | `open_parent` in `folders.rs` |
 
 It contains no `unsafe` code. Its only dependency is `nix`, for calls to Linux.
+
+## What gets deleted
+
+Everything in the sandbox's own folder, **whoever it belongs to**. If you put a file of yours in there,
+it goes too. A file that also has a name somewhere else stays there. If something is mounted in the
+folder, nothing gets deleted, and the answer says where it is.
+
+Outside of that folder, only files of the account's number in the folders of `cron`, `at` and mail.
+
+## If it's interrupted
+
+Each step is on disk before the next one begins, in `/var/lib/swarm-accounts`:
+
+- **`make`:** the number is used up, then there is a record that says `making`, then come the account
+  and the folders, and last the record says `ready`.
+- **`delete`:** the record says `deleting`, then the files go, the account, and last the record.
+
+So whatever is left has a record, and asking for `delete` again goes on with it. A test ends the
+program at each of its calls that change something.
 
 ## Settings
 

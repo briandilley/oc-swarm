@@ -1,8 +1,9 @@
-//! Will make and delete the accounts that sandboxes directly on a host run in. It has root rights, so
+//! Makes and deletes the accounts that sandboxes directly on a host run in. It has root rights, so
 //! that the worker needs none. `README.md` says what it may do, and where each rule is.
 #![cfg(target_os = "linux")]
 
-#[allow(dead_code, reason = "making accounts comes next")]
+mod accounts;
+mod folders;
 mod records;
 mod request;
 mod settings;
@@ -64,6 +65,8 @@ fn work(worker: &UnixStream) -> Result<String, String> {
             let lines = all.map(|(id, record)| format!("{id} {}\n", record.stage.name()));
             Ok(lines.collect())
         }
+        Request::Make(id) => accounts::make(&settings, &records, &id).map(|()| String::new()),
+        Request::Delete(id) => accounts::delete(&records, &id).map(|()| String::new()),
     }
 }
 
