@@ -2484,7 +2484,8 @@ test("a remote agent starts from the repository that Alex works in", async () =>
   const cloned = async () => {
     await terminal.shows(/● Cloning .*Cloning the repository…/, 60_000)
     assert.doesNotMatch(terminal.text(), /ctrl\+g/)
-    for (; terminal.text().includes("● Cloning"); await sleep(200)) swarm.finishClone()
+    await swarm.finishClone()
+    await terminal.hides("● Cloning")
   }
   await terminal.shows(/● Cloning/, 60_000)
   await terminal.capture("cloning")

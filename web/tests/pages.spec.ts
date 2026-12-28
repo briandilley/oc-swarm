@@ -1478,7 +1478,7 @@ test("Riley starts from a Git repository", async () => {
   await expect(riley.getByText("git.test/shop, branch nxet")).toBeVisible()
   await riley.waitForTimeout(1000)
   await riley.screenshot({ path: "test-results/session-cloning.png" })
-  swarm.finishClone()
+  await swarm.finishClone()
   await expect(talk.getByRole("alert")).toContainText("The repository has no such branch.", { timeout: 30_000 })
   await expect(riley.getByText("Not cloned", { exact: true })).toBeVisible()
   await riley.waitForTimeout(300)
@@ -1486,7 +1486,7 @@ test("Riley starts from a Git repository", async () => {
   await press(riley, "Try again")
   await expect(talk.getByText("Cloning the repository")).toBeVisible({ timeout: 30_000 })
   await riley.waitForTimeout(1000)
-  swarm.finishClone()
+  await swarm.finishClone()
   await expect(talk.getByRole("alert")).toContainText("The repository has no such branch.", { timeout: 30_000 })
 
   // Without an AI connection, trying again can't help.
@@ -1511,7 +1511,7 @@ test("Riley starts from a Git repository", async () => {
   await press(riley, "Start")
   await expect(talk.getByText("Cloning the repository")).toBeVisible({ timeout: 30_000 })
   await riley.waitForTimeout(1000)
-  swarm.finishClone()
+  await swarm.finishClone()
   await choose(talk.getByRole("region", { name: "The agent asks" }), "Allow once")
   await expect(talk.getByRole("article", { name: "Reply" })).toHaveText("It is a shop.", { timeout: 60_000 })
   await talk.getByRole("button", { name: /README/ }).click()
@@ -1749,7 +1749,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
     if (repository) {
       await expect(talk.getByText("Cloning the repository")).toBeVisible({ timeout: 30_000 })
       await riley.waitForTimeout(1000)
-      swarm.finishClone()
+      await swarm.finishClone()
     }
     await choose(talk.getByRole("region", { name: "The agent asks" }), "Allow once")
     await expect(talk.getByRole("article", { name: "Reply" })).toHaveText(prompt.split("\n").at(-1)!, { timeout: 60_000 })

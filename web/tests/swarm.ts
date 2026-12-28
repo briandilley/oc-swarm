@@ -39,8 +39,8 @@ export class Swarm {
   title = "Checking the kernel"
   /** The host has only half of Claude Code until this is over. */
   download = Promise.resolve()
-  /** Lets the Git host answer. */
-  finishClone = () => {}
+  /** Answers the request that the Git host has let wait. */
+  private answerClone: (() => void) | undefined
   /** Whether GitHub isn't answering. */
   gitHubIsDown = false
   /** Where a stand-in for Ollama is, with a key. */
@@ -348,6 +348,14 @@ export class Swarm {
     return JSON.parse(text)
   }
 
+  /** Lets the Git host answer. "Cloning" is on the screen before Git asks, sometimes by seconds. */
+  async finishClone() {
+    for (const end = Date.now() + 60_000; !this.answerClone; await sleep(50))
+      if (Date.now() > end) throw new Error("Git never asked for the repository")
+    this.answerClone()
+    this.answerClone = undefined
+  }
+
   /** Has one public repository, for `git.test/shop`. Waits before each answer about it. */
   private async startGitHost() {
     const folder = join(this.folder, "shop")
@@ -369,7 +377,7 @@ export class Swarm {
       const parts: Buffer[] = []
       for await (const part of request) parts.push(part)
       const asks = request.url === "/shop/info/refs?service=git-upload-pack"
-      if (asks) await new Promise<void>((finish) => (this.finishClone = finish))
+      if (asks) await new Promise<void>((finish) => (this.answerClone = finish))
       const answer = execFileSync("git", ["upload-pack", "--stateless-rpc", ...(asks ? ["--advertise-refs"] : []), folder], {
         env: settings,
         input: Buffer.concat(parts),
