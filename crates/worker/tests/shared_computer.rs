@@ -3,21 +3,27 @@
 
 mod support;
 
-use std::{env::consts::ARCH, process::Stdio};
+use std::{env::consts::ARCH, process::Stdio, time::Duration};
 
-use support::{Helper, TestDocker, helpers};
+use support::{Helper, TestDocker, helpers, reply};
 use swarm_protocol::{
     SHARES_COMPUTER, WORKSPACE,
     streams::{self, Stream},
-    v1::{Login, LoginRequest},
+    v1::{
+        Connect, ListPorts, Login, LoginRequest, helper_reply::Body,
+        helper_request::Body as Request,
+    },
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
+    time::{sleep, timeout},
 };
 
 const ALEX: u32 = 70001;
 const RILEY: u32 = 70002;
+/// Longer than small programs take to start, also on a busy computer.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// What Git runs to get a login.
 const GIT: &str =
     "printf 'protocol=https\\nhost=github.com\\n\\n' | /programs/helper git-login get 2>&1";
@@ -117,6 +123,48 @@ impl Account {
         let (stdout, stderr, _) = self.helper.shell(script).await;
         stdout + &stderr
     }
+
+    async fn ports(&self) -> Vec<u32> {
+        let mut stream = self.helper.ask(Request::ListPorts(ListPorts {})).await;
+        let Some(Body::Ports(all)) = reply(&mut stream).await else {
+            panic!("no list of ports");
+        };
+        all.ports.iter().map(|port| port.number).collect()
+    }
+
+    async fn wait_for(&self, expected: &[u32]) {
+        let mut ports = Vec::new();
+        let wait = async {
+            while ports != expected {
+                sleep(Duration::from_millis(50)).await;
+                ports = self.ports().await;
+            }
+        };
+        let waited = timeout(PATIENCE, wait).await;
+        assert!(waited.is_ok(), "never {expected:?}, but {ports:?}");
+    }
+
+    /// Starts a program that tells everyone on this port whose it is.
+    async fn listen(&self, address: &str, port: u32) -> Stream {
+        let tell = format!("exec nc -lk -s {address} -p {port} -e sh -c 'read line; id -u'");
+        self.helper.start(&tell).await
+    }
+
+    /// Whose program answers on a port, or why none does.
+    async fn whose(&self, port: u32) -> Result<String, String> {
+        let mut stream = self.helper.ask(Request::Connect(Connect { port })).await;
+        match reply(&mut stream).await {
+            Some(Body::Done(_)) => {}
+            Some(Body::Problem(problem)) => return Err(problem),
+            other => panic!("{other:?}"),
+        }
+        let mut answer = String::new();
+        // It may end before it hears this.
+        let _ = stream.write_all(b"whose?\n").await;
+        let _ = stream.flush().await;
+        let _ = stream.read_to_string(&mut answer).await;
+        Ok(answer.trim().into())
+    }
 }
 
 #[tokio::test]
@@ -184,4 +232,80 @@ async fn logins_stay_with_the_account_that_they_are_for() {
     assert!(alex.run(GIT).await.contains(&gives("ghu_later")));
     let rights = alex.run(&format!("stat -c '%u %a' {folder}")).await;
     assert_eq!(rights, format!("{ALEX} 700\n"));
+}
+
+#[tokio::test]
+async fn each_account_only_has_its_own_ports() {
+    let computer = Computer::new().await;
+    let alex = computer.account(ALEX, "").await;
+    let riley = computer.account(RILEY, "").await;
+    let nothing = |port: u32| Err(format!("Nothing answers on port {port}."));
+
+    // The helper has none of its own here, so these are free.
+    let _one = alex.listen("127.0.0.1", 3128).await;
+    let _two = alex.listen("0.0.0.0", 3129).await;
+    let _three = riley.listen("0.0.0.0", 8000).await;
+    alex.wait_for(&[3128, 3129]).await;
+    riley.wait_for(&[8000]).await;
+    let models = "echo ${SWARM_MODELS_URL-none}";
+    assert_eq!(alex.run(models).await, "none\n");
+    for port in [3128, 3129] {
+        assert_eq!(alex.whose(port).await, Ok(ALEX.to_string()));
+        assert_eq!(riley.whose(port).await, nothing(port));
+    }
+    assert_eq!(riley.whose(8000).await, Ok(RILEY.to_string()));
+
+    // Nobody even notices that others tried. This one ends with its first connection.
+    let once = "nc -l -s 127.0.0.1 -p 8001 -e true; echo ended";
+    let _once = riley.helper.start(once).await;
+    riley.wait_for(&[8000, 8001]).await;
+    assert_eq!(alex.whose(8001).await, nothing(8001));
+    riley.wait_for(&[8000, 8001]).await;
+
+    // Both have the same port, at different addresses.
+    let _four = riley.listen("127.0.0.1", 8002).await;
+    let _five = alex.listen("::1", 8002).await;
+    alex.wait_for(&[3128, 3129, 8002]).await;
+    riley.wait_for(&[8000, 8001, 8002]).await;
+    assert_eq!(alex.whose(8002).await, Ok(ALEX.to_string()));
+    assert_eq!(riley.whose(8002).await, Ok(RILEY.to_string()));
+}
+
+/// Looking at whose port it is before connecting isn't enough: here, that went wrong for about one in
+/// four connections.
+#[tokio::test]
+async fn a_port_that_changes_hands_never_leads_to_others() {
+    let computer = Computer::new().await;
+    let alex = computer.account(ALEX, "").await;
+    let riley = computer.account(RILEY, "").await;
+    let take_turns = "exec node -e '
+        const take = () => {
+            const server = require(\"net\").createServer((socket) => {
+                socket.on(\"error\", () => {})
+                socket.on(\"data\", () => socket.end(String(process.getuid())))
+            })
+            server.on(\"error\", () => setTimeout(take))
+            server.listen(8000, \"127.0.0.1\", () => setTimeout(() => {
+                server.close()
+                setTimeout(take, 2)
+            }, 4))
+        }
+        take()'";
+    let _alex = alex.helper.start(take_turns).await;
+    let _riley = riley.helper.start(take_turns).await;
+    let (mut answered, mut refused) = (0, 0);
+    let ask = async {
+        while answered < 200 {
+            match alex.whose(8000).await.as_deref() {
+                Ok("70001") => answered += 1,
+                // It has just closed the port.
+                Ok("") => {}
+                Ok(other) => panic!("{other} answered after {answered} right answers"),
+                Err(_) => refused += 1,
+            }
+        }
+    };
+    let asked = timeout(2 * PATIENCE, ask).await;
+    assert!(asked.is_ok(), "{answered} answered, {refused} refused");
+    assert!(refused > 0);
 }

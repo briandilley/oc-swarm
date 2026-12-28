@@ -342,8 +342,8 @@ async fn pass_on(mut stream: Stream, to: Connect) {
     let program = if let Some(problem) = own_port(port) {
         Err(problem)
     } else {
-        let program = TcpStream::connect(&places[..]).await;
-        program.map_err(|_| format!("Nothing answers on port {}.", to.port))
+        let program = connect(places).await;
+        program.ok_or_else(|| format!("Nothing answers on port {}.", to.port))
     };
     let body = match &program {
         Ok(_) => DONE,
@@ -357,6 +357,14 @@ async fn pass_on(mut stream: Stream, to: Connect) {
         Ok(mut program) => drop(copy_bidirectional(&mut stream, &mut program).await),
         Err(_) => drop(stream.shutdown().await),
     }
+}
+
+async fn connect(places: [SocketAddr; 2]) -> Option<TcpStream> {
+    #[cfg(target_os = "linux")]
+    if around() == Around::Others {
+        return ports::connect_to_ours(places).await;
+    }
+    TcpStream::connect(&places[..]).await.ok()
 }
 
 /// Why nobody can open this port, if the helper needs it.
