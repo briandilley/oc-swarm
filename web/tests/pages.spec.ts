@@ -586,6 +586,7 @@ test("Riley adds an AI connection that nobody else sees", async () => {
   await dialog(riley).getByRole("button", { name: "Disconnect" }).click()
   await expect(riley.getByText("No connections yet.")).toBeVisible()
   await expect(riley.getByText("You can also use your own ChatGPT plan. Run /swarm-chatgpt in OpenCode")).toBeVisible()
+  await expect(dialog(riley)).toHaveCount(0)
   await riley.screenshot({ path: "test-results/ai-connections-empty.png", fullPage: true })
 })
 

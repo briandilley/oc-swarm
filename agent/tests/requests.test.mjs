@@ -24,6 +24,9 @@ const RILEY_AT_WORK = { sub: "riley-at-work", email: "r.jones@example.org" }
 const MODEL = "gpt-6.2-sol"
 /** An AI connection with a key, to a service of its own. */
 const WITH_KEY = "33333333-3333-4333-8333-333333333333"
+/** One dot. */
+const PICTURE =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const LIMIT = /has reached a limit. OpenAI doesn't say until when/
 
 const home = mkdtempSync(join(tmpdir(), "requests-"))
@@ -67,11 +70,12 @@ before(async () => {
   tls.setDefaultCACertificates([readFileSync(openai.certificate, "utf8")])
 
   const options = { bundle: true, splitting: true, packages: "external", platform: "node", format: "esm" }
-  const entryPoints = ["chatgpt", "chosen", "connections"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
+  const entryPoints = ["chatgpt", "chosen", "connections", "refusals"].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)))
   await build({ ...options, entryPoints, outdir: built, outExtension: { ".js": ".mjs" } })
   const { ChatGPT } = await import(join(built, "chatgpt.mjs"))
   const { Connections, model: modelOf } = await import(join(built, "connections.mjs"))
   const { onlyChosen } = await import(join(built, "chosen.mjs"))
+  const { Refusals } = await import(join(built, "refusals.mjs"))
   model = modelOf
   chatgpt = new ChatGPT((message) => (log += `${chatgpt.redact(message)}\n`))
   connections = new Connections()
@@ -81,7 +85,7 @@ before(async () => {
     events: { persist: true },
     models: { fetch: false },
     // Without the one that tells agents earlier, because this has to hold by itself.
-    plugins: [onlyChosen, chatgpt.plugin, connections.plugin],
+    plugins: [onlyChosen, chatgpt.plugin, connections.plugin, new Refusals().plugin],
     config: {
       directory: join(home, "config"),
       claude: false,
@@ -150,10 +154,10 @@ async function answerWithKey(request, response) {
 }
 
 /** Sends a prompt and waits until the agent is done. Returns what happened since. */
-async function ask(session, text) {
+async function ask(session, text, files = []) {
   const seen = async () => [...(await run(Stream.runCollect(opencode.experimental.session.log({ sessionID: session.id, follow: false }))))]
   const before = (await seen()).length
-  await run(opencode.sessions.prompt({ sessionID: session.id, text }))
+  await run(opencode.sessions.prompt({ sessionID: session.id, text, files }))
   let events
   const isOver = ({ type }) => ["session.execution.succeeded", "session.execution.failed"].includes(type)
   await until(async () => (events = (await seen()).slice(before)).some(isOver))
@@ -268,6 +272,32 @@ test("a limit ends the work without another try, and only for its account", asyn
   openai.limits.clear()
   assert.match((await ask(one, "Again")).said, /^riley-at-home heard: Again/)
   await until(() => !plans.get(HOME_PLAN).limited)
+})
+
+test("agents see pictures, and a limit never counts as a refused one", async () => {
+  const session = await start(HOME_PLAN)
+  await ask(session, "Hello")
+  await until(() => asked().length >= 2)
+  const hasPicture = ({ body }) => body.includes(PICTURE)
+  openai.requests = []
+  assert.match((await ask(session, "Look", [{ uri: PICTURE, name: "dot.png" }])).said, /heard: Look/)
+  assert.deepEqual(asked().map(hasPicture), [true])
+  // Asking again without the picture would be another try after the limit.
+  for (const how of ["now", "late"]) {
+    openai.limits.set(RILEY.sub, how)
+    openai.requests = []
+    const { problem, retries } = await ask(session, "And this?", [{ uri: PICTURE, name: "dot.png" }])
+    assert.match(problem, LIMIT)
+    assert.deepEqual([retries, asked().map(hasPicture)], [[], [true]])
+  }
+  openai.limits.clear()
+  // One that OpenAI doesn't take doesn't end the session.
+  openai.refusals = [[400, "invalid_image"]]
+  openai.requests = []
+  const { said, problem, retries } = await ask(session, "Go on")
+  assert.deepEqual([problem, retries.length], [undefined, 1])
+  assert.match(said, /heard: Go on/)
+  assert.deepEqual(asked().map(hasPicture), [true, false])
 })
 
 test("a short outage only takes longer", async () => {

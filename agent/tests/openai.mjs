@@ -239,7 +239,7 @@ export class OpenAI {
       response.end()
     }
     send({ type: "response.created", response: { id } })
-    const said = body.input.filter(({ role }) => role === "user").map(({ content }) => content.at(-1).text)
+    const said = body.input.filter(({ role }) => role === "user").map(({ content }) => content.findLast(({ text }) => text)?.text)
     const tools = body.input.filter(({ type }) => type === "additional_tools").flatMap(({ tools }) => tools)
     const since = body.input.slice(body.input.findLastIndex(({ role }) => role === "user"))
     const results = since.filter(({ type }) => ["function_call_output", "custom_tool_call_output"].includes(type))
