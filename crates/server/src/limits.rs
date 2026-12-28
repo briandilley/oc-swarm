@@ -3,15 +3,16 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer};
-use sqlx::{PgConnection, PgExecutor};
+use sqlx::{PgConnection, PgExecutor, types::Json};
 use swarm_protocol::{
+    ACCOUNTS,
     capacity::{Need, Taken, Whose},
     v1,
 };
 use uuid::Uuid;
 
 use crate::{
-    hosts::{Hosts, Machine},
+    hosts::{Backend, Hosts, Machine},
     line::{Full, Waits},
 };
 
@@ -355,7 +356,19 @@ pub struct Capacity {
 struct OnHost {
     limits: v1::Limits,
     taken: Taken,
+    /// The same only for sandboxes directly on it, as root there decides. The host would refuse
+    /// more, and nobody should wait for that in vain.
+    direct_limits: v1::Limits,
+    direct_taken: Taken,
     online: bool,
+}
+
+impl OnHost {
+    /// Everything that a sandbox counts for, depending on whether it runs directly on the host.
+    fn taken_by(&mut self, direct: bool) -> impl Iterator<Item = &mut Taken> {
+        let direct = direct.then_some(&mut self.direct_taken);
+        direct.into_iter().chain([&mut self.taken])
+    }
 }
 
 impl Capacity {
@@ -374,6 +387,7 @@ impl Capacity {
             owner_id: Uuid,
             running: bool,
             goes: bool,
+            direct: bool,
             cpu_millis: i32,
             memory_mb: i32,
         }
@@ -382,9 +396,10 @@ impl Capacity {
             id: Uuid,
             #[sqlx(flatten)]
             limits: Limits,
+            backends: Json<Vec<Backend>>,
         }
         let limits: Vec<HostRow> = sqlx::query_as(
-            "SELECT id, max_running, max_cpu_millis, max_memory_mb, max_storage_mb
+            "SELECT id, max_running, max_cpu_millis, max_memory_mb, max_storage_mb, backends
              FROM hosts WHERE id = ANY($1)",
         )
         .bind(hosts)
@@ -392,11 +407,12 @@ impl Capacity {
         .await?;
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT s.id, machine_id, host_id, owner_id, wanted = 'running' AS running,
-                 wanted = 'deleted' AS goes,
+                 wanted = 'deleted' AS goes, s.backend = $2 AS direct,
                  s.cpu_millis, s.memory_mb
              FROM sandboxes s JOIN machines m ON m.id = machine_id WHERE host_id = ANY($1)",
         )
         .bind(hosts)
+        .bind(ACCOUNTS)
         .fetch_all(&mut *change)
         .await?;
         let agents: Vec<(Uuid, i32, i32)> = sqlx::query_as(
@@ -415,7 +431,14 @@ impl Capacity {
             people: HashMap::new(),
             exceptions,
         };
-        for HostRow { id, limits } in limits {
+        for row in limits {
+            let HostRow {
+                id,
+                limits,
+                backends,
+            } = row;
+            let direct = backends.iter().find(|one| one.name == ACCOUNTS);
+            let direct = direct.and_then(|one| one.most);
             let from_host = connected.reported(id);
             let kept = connected.kept(id).into_iter();
             let kept = kept.filter_map(|kept| kept.disk_bytes);
@@ -425,6 +448,8 @@ impl Capacity {
                     storage_bytes: kept.fold(0, u64::saturating_add),
                     ..Default::default()
                 },
+                direct_limits: direct.map(Into::into).unwrap_or_default(),
+                direct_taken: Taken::default(),
                 online: from_host.is_some(),
             };
             all.hosts.insert(id, host);
@@ -436,11 +461,12 @@ impl Capacity {
             let usage = usage.filter(|_| !row.goes);
             let storage = usage.and_then(|usage| usage.disk_bytes).unwrap_or_default();
             let host = all.hosts.get_mut(&row.host_id);
-            let host = host.map(|host| &mut host.taken);
+            let on_host = host.map(|host| host.taken_by(row.direct));
             let machine = all.machines.entry(row.machine_id).or_default();
             let person = (row.machine_id, row.owner_id);
             let person = all.people.entry(person).or_default();
-            for taken in host.into_iter().chain([machine, person]) {
+            let on_host = on_host.into_iter().flatten();
+            for taken in on_host.chain([machine, person]) {
                 taken.storage_bytes = taken.storage_bytes.saturating_add(storage);
                 taken.sandboxes += u64::from(!row.goes);
                 if row.running {
@@ -470,8 +496,9 @@ impl Capacity {
         let host = self.hosts.get_mut(&machine.host_id);
         let person = self.people.entry((machine.id, person)).or_default();
         let on_machine = self.machines.entry(machine.id).or_default();
-        let host = host.map(|host| &mut host.taken);
-        for taken in [person, on_machine].into_iter().chain(host) {
+        let on_host = host.map(|host| host.taken_by(machine.sandboxes.is_direct()));
+        let on_host = on_host.into_iter().flatten();
+        for taken in on_host.chain([person, on_machine]) {
             taken.add(sandbox);
         }
     }
@@ -537,7 +564,7 @@ impl Capacity {
             Some(Full {
                 waits: match whose {
                     Whose::Person => Waits::Share,
-                    Whose::Machine | Whose::Host => Waits::Room,
+                    Whose::Machine | Whose::Host | Whose::Direct => Waits::Room,
                 },
                 whole_host: is_host,
                 reason: reached?.explain(whose),
@@ -575,6 +602,8 @@ impl Capacity {
         let share = self.exceptions.share(machine, person);
         let theirs = self.people.get(&(machine.id, person)).copied();
         let host = self.hosts.get(&machine.host_id);
+        let direct = host.filter(|_| machine.sandboxes.is_direct());
+        let direct = direct.map(|host| (Whose::Direct, host.direct_limits, host.direct_taken));
         let host = host.map(|host| (Whose::Host, host.limits, host.taken));
         [
             (Whose::Person, share.into(), theirs.unwrap_or_default()),
@@ -585,6 +614,7 @@ impl Capacity {
             ),
         ]
         .into_iter()
+        .chain(direct)
         .chain(host)
     }
 

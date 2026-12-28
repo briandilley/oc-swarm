@@ -2,7 +2,7 @@ import { Alert, Button, Checkbox, Group, List as Points, Radio, Stack, Text } fr
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 
-import { DIRECT, type Host, type MachineSettings, request, useChange } from "../api"
+import { type Backend, DIRECT, type Host, type MachineSettings, request, useChange } from "../api"
 import { confirm, openForm, Section, Setting } from "../parts"
 
 /** Sandboxes in accounts directly on a host, which an administrator has to turn on. Hosts that never
@@ -27,7 +27,7 @@ export function DirectSandboxes({ host }: { host: Host }) {
         title={host.direct ? "On" : "Off"}
         about={
           host.direct
-            ? "Its machines can be set up to use them."
+            ? ["Its machines can be set up to use them.", offered?.most && aboutMost(offered.most)].filter(Boolean).join(" ")
             : "No machine here can use them. If some were made before, they are stopped and keep their files."
         }
       >
@@ -61,6 +61,17 @@ export function DirectSandboxes({ host }: { host: Host }) {
       </Setting>
     </Section>
   )
+}
+
+/** Root on the host decides that, so nobody can change it here. */
+function aboutMost({ sandboxes, cpuMillis, memoryMb }: NonNullable<Backend["most"]>) {
+  const together = [cpuMillis && `${cpuMillis / 1000} CPU`, memoryMb && `${memoryMb / 1024} GB of memory`].filter(Boolean)
+  return [
+    sandboxes && `This computer's settings allow ${sandboxes === 1 ? "1 sandbox" : `${sandboxes} sandboxes`}.`,
+    together.length > 0 && `All that run can use ${together.join(" and ")} together.`,
+  ]
+    .filter(Boolean)
+    .join(" ")
 }
 
 /** Says what it means first. If the swarm's server may be on the same computer, it asks once more. */

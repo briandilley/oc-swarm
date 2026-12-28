@@ -18,7 +18,10 @@ use support::{
 };
 use swarm_protocol::{
     ACCOUNTS, OLDEST_WORKER, PROTOCOL_VERSION, boot_id,
-    v1::{Backend, Backends, NetworkKind, sandbox::Wanted, sandbox_report::Status, worker_message},
+    v1::{
+        Backend, Backends, Limits, NetworkKind, sandbox::Wanted, sandbox_report::Status,
+        worker_message,
+    },
 };
 use tokio::time::sleep;
 
@@ -415,6 +418,57 @@ async fn turning_them_off_leaves_containers_alone() {
     let changed = log.iter().rfind(|entry| entry[1].contains("may connect"));
     let detail = &changed.unwrap()[3];
     assert!(detail.ends_with(". 1 sandbox stopped"), "{detail}");
+}
+
+/// Root on the host decides that, whatever an administrator allows here.
+#[tokio::test]
+async fn all_of_them_together_have_the_limits_of_the_host() {
+    let tower = Tower::new().await;
+    let mut offered = accounts("");
+    offered.most = Some(Limits {
+        sandboxes: Some(3),
+        cpu_millis: Some(9000),
+        memory_mb: Some(300),
+        ..Default::default()
+    });
+    let mut worker = tower.connect(1, "another", vec![docker(), offered]).await;
+    done(tower.allow("elsewhere").await).await;
+    done(tower.network("normal").await).await;
+    // Containers don't count for it, before or after.
+    done(tower.choose("docker").await).await;
+    let running = Status::Running;
+    let container = tower.create("Container").await;
+    let follow = worker.follow_with(&container, Wanted::Running, running, NORMAL);
+    follow.await;
+    done(tower.choose(ACCOUNTS).await).await;
+    assert_eq!(tower.riley.json(&tower.machine).await["room"], 2);
+    let mut all = Vec::new();
+    for name in ["One", "Two"] {
+        let one = tower.create(name).await;
+        let follow = worker.follow_with(&one, Wanted::Running, running, NORMAL);
+        follow.await;
+        all.push(one);
+    }
+    // Each has 128 MB. The third may exist, but not run.
+    let shown = tower.riley.json(&tower.machine).await;
+    let reason = shown["full"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("memory limit for sandboxes that run directly"),
+        "{reason}"
+    );
+    let third = tower.create("Three").await;
+    refused(tower.run(&third, true).await, StatusCode::CONFLICT).await;
+    done(tower.run(&all[0], false).await).await;
+    done(tower.run(&third, true).await).await;
+    let list = format!("{}/sandboxes", tower.machine);
+    let fourth = tower.riley.post(&list, json!({ "name": "Four" })).await;
+    let reason = refused(fourth, StatusCode::CONFLICT).await;
+    assert!(
+        reason.contains("sandbox limit for sandboxes that run directly"),
+        "{reason}"
+    );
+    done(tower.choose("docker").await).await;
+    tower.create("Another container").await;
 }
 
 /// Only Linux has something that both can compare.

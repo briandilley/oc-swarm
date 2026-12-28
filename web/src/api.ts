@@ -152,6 +152,8 @@ export type Backend = {
   proxyOnlyImages: string[]
   /** Why programs in some sandboxes can only use the proxy right now. */
   deviceProblem: string
+  /** What all its sandboxes may take together, as root on the host decided. Only for `DIRECT`. */
+  most?: { sandboxes: number | null; cpuMillis: number | null; memoryMb: number | null }
 }
 export type SandboxSettings = { backend: string | null; image: string; cpuMillis: number; memoryMb: number }
 export type MachineSetup = {

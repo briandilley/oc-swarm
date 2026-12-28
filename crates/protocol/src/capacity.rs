@@ -59,6 +59,8 @@ pub enum Whose {
     Person,
     Machine,
     Host,
+    /// What the host itself allows all sandboxes that run directly on it.
+    Direct,
 }
 
 impl Reached {
@@ -79,6 +81,10 @@ impl Reached {
             Whose::Machine => format!("This machine has reached its {self} limit."),
             Whose::Host => format!(
                 "The computer behind this machine has reached its {self} limit for sandboxes."
+            ),
+            Whose::Direct => format!(
+                "The computer behind this machine has reached its {self} limit for sandboxes that \
+                 run directly on it."
             ),
         }
     }

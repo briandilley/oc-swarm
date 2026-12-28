@@ -125,6 +125,29 @@ pub struct Backend {
     /// Why programs in some sandboxes can only use the proxy right now.
     #[serde(default)]
     device_problem: String,
+    /// What all its sandboxes may take together, whatever is set here. Only for those directly on
+    /// a host, where root there decides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<Most>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Most {
+    sandboxes: Option<u32>,
+    cpu_millis: Option<u32>,
+    memory_mb: Option<u32>,
+}
+
+impl From<Most> for v1::Limits {
+    fn from(most: Most) -> Self {
+        Self {
+            sandboxes: most.sandboxes,
+            cpu_millis: most.cpu_millis,
+            memory_mb: most.memory_mb,
+            ..Default::default()
+        }
+    }
 }
 
 impl From<v1::Backend> for Backend {
@@ -153,6 +176,11 @@ impl From<v1::Backend> for Backend {
                 normal_network_warning: explain(&told.normal_network_warning),
                 proxy_only_images: Vec::new(),
                 device_problem: String::new(),
+                most: told.most.map(|most| Most {
+                    sandboxes: most.sandboxes,
+                    cpu_millis: most.cpu_millis,
+                    memory_mb: most.memory_mb,
+                }),
             };
         }
         Self {
@@ -171,6 +199,7 @@ impl From<v1::Backend> for Backend {
             normal_network_warning: explain(&told.normal_network_warning),
             proxy_only_images: images(&told.proxy_only_images),
             device_problem: explain(&told.device_problem),
+            most: None,
         }
     }
 }

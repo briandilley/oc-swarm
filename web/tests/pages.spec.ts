@@ -273,7 +273,7 @@ test("Alex learns what a host needs for virtual machines", async () => {
 
 test("Alex reads what sandboxes directly on a host mean before turning them on", async () => {
   // Stands in for the program on the host that makes the accounts. The server has its own tests.
-  const accounts = { name: "accounts", label: "Directly on the host", systems: ["linux"], problem: "This computer has no systemd.", warning: "", deviceProblem: "", images: [], containers: false, leastMemoryMb: 64, networks: ["normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [] }
+  const accounts = { name: "accounts", label: "Directly on the host", systems: ["linux"], problem: "This computer has no systemd.", warning: "", deviceProblem: "", images: [], containers: false, leastMemoryMb: 64, networks: ["normal"], normalNetworkProblem: "", normalNetworkWarning: "", proxyOnlyImages: [], most: { sandboxes: 20, cpuMillis: 2000, memoryMb: 4096 } }
   const host = { direct: false, besideServer: false }
   const said: unknown[] = []
   const change = ({ backends, ...rest }: { backends: { name: string }[] }) =>
@@ -296,9 +296,10 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   })
   const section = alex.getByRole("region", { name: "Sandboxes directly on this host" })
   const turnOn = section.getByRole("button", { name: "Turn on" })
-  const picture = async (name: string, page = alex) => {
-    await page.waitForTimeout(400)
-    await page.screenshot({ path: `test-results/direct-${name}.png`, fullPage: true })
+  const picture = async (name: string) => {
+    await alex.waitForTimeout(400)
+    if (!(await dialog(alex).count())) await section.scrollIntoViewIfNeeded()
+    await alex.screenshot({ path: `test-results/direct-${name}.png` })
   }
 
   await alex.goto(hostPage)
@@ -328,6 +329,7 @@ test("Alex reads what sandboxes directly on a host mean before turning them on",
   await next.click()
   await expect(dialog(alex)).toHaveCount(0)
   await expect(section.getByText("On", { exact: true })).toBeVisible()
+  await expect(section.getByText("allow 20 sandboxes. All that run can use 2 CPU and 4 GB of memory together.")).toBeVisible()
   await picture("on")
 
   await section.getByRole("button", { name: "Turn off" }).click()
