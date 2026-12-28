@@ -224,6 +224,19 @@ impl Line {
         Ok(line)
     }
 
+    /// Whether a session that waits here can start now. Nothing if it doesn't wait.
+    pub fn turn_of(&self, session: Uuid) -> Option<Result<(), Full>> {
+        let waiting = self.waiting.iter().find(|one| one.session == session)?;
+        Some(match waiting.waits {
+            None => Ok(()),
+            Some(waits) => Err(Full {
+                waits,
+                whole_host: false,
+                reason: waits.explain(),
+            }),
+        })
+    }
+
     pub fn why_no_more(&self, machine: &Machine, person: Uuid) -> Option<String> {
         self.capacity.why_no_more(machine, person)
     }

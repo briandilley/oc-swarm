@@ -27,7 +27,7 @@ use crate::{
     prompt_files::{self, LISTED, Listed},
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
-    sandboxes::{Denied, New, Sandboxes, delete_in},
+    sandboxes::{Denied, New, Sandboxes, Work, delete_in},
     session::{NO_CONNECTION, Row, SESSION, Session},
     shared_calls,
     stops::stop_one,
@@ -394,9 +394,10 @@ impl Sessions {
         .bind(id)
         .fetch_one(&mut *change)
         .await?;
+        let work = if works { Work::Nothing } else { Work::Of(id) };
         let started = self
             .sandboxes
-            .set_running_in(&mut change, by, sandbox, true, agent, !works)
+            .set_running_in(&mut change, by, sandbox, true, agent, work)
             .await?;
         let waits = match started {
             Ok(_) => None,
@@ -805,7 +806,7 @@ impl Sessions {
         // The sandbox runs already, but there has to be room for the agent daemon.
         let room = self
             .sandboxes
-            .set_running_in(&mut change, by, sandbox, true, agent, false)
+            .set_running_in(&mut change, by, sandbox, true, agent, Work::Nothing)
             .await?;
         if let Err(denied) = room {
             return Ok(Err(denied));

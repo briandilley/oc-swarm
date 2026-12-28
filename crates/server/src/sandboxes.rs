@@ -205,6 +205,16 @@ pub struct Personal {
     pub full: Option<Full>,
 }
 
+/// The agent that a sandbox starts for.
+#[derive(Clone, Copy)]
+pub enum Work {
+    Nothing,
+    /// That of a new session.
+    New,
+    /// That of this session, which may wait for it already.
+    Of(Uuid),
+}
+
 /// What a new sandbox is for.
 #[derive(Clone, Copy, PartialEq)]
 pub enum New {
@@ -470,7 +480,7 @@ impl Sandboxes {
         }
         Ok(
             match self
-                .set_running_in(change, by, id, true, agent, true)
+                .set_running_in(change, by, id, true, agent, Work::New)
                 .await?
             {
                 Ok(_) => Ok((id, machine, None)),
@@ -647,7 +657,7 @@ impl Sandboxes {
         let mut change = self.pool.begin().await?;
         lock_host_of(&mut change, id).await?;
         let changed = self
-            .set_running_in(&mut change, by, id, running, None, false)
+            .set_running_in(&mut change, by, id, running, None, Work::Nothing)
             .await?;
         let host = match changed {
             Ok(host) => host,
@@ -662,7 +672,7 @@ impl Sandboxes {
         Ok(Ok(()))
     }
 
-    /// Like `create_in`, for one that exists. `works` says whether one more agent goes to work
+    /// Like `create_in`, for one that exists. `work` says whether one more agent goes to work
     /// there. Returns its host.
     pub async fn set_running_in(
         &self,
@@ -671,14 +681,14 @@ impl Sandboxes {
         id: Uuid,
         running: bool,
         agent: Option<Need>,
-        works: bool,
+        work: Work,
     ) -> sqlx::Result<Result<Uuid, Denied>> {
         let Some(found) = lock(change, by, id).await? else {
             return Ok(Err(Denied::Missing));
         };
         // It has its place already, but the agent daemon beside it may have none.
         let runs = found.wanted == "running";
-        if running && runs && agent.is_none() && !works {
+        if running && runs && agent.is_none() && matches!(work, Work::Nothing) {
             return Ok(Ok(found.host_id));
         }
         if running {
@@ -701,10 +711,15 @@ impl Sandboxes {
                 owner: by.user_id,
                 sandbox: (!runs).then(|| need(found.cpu_millis, found.memory_mb)),
                 agent,
-                works_in: works.then_some(id),
+                works_in: (!matches!(work, Work::Nothing)).then_some(id),
             };
             let mut line = Line::on(change, &self.hosts, found.host_id).await?;
-            if let Err(full) = line.join(&machine, &start) {
+            // One that waits already is in the line, and must not take a second place there.
+            let turn = match work {
+                Work::Of(session) => line.turn_of(session),
+                _ => None,
+            };
+            if let Err(full) = turn.unwrap_or_else(|| line.join(&machine, &start)) {
                 return Ok(Err(Denied::Full(full)));
             }
             if runs {
