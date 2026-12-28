@@ -362,6 +362,15 @@ test("Riley uses a sandbox", async () => {
   await expect(async () => {
     await expect((await run("pgrep -x yes || echo all quiet")).first().getByText("all quiet", { exact: true })).toBeVisible({ timeout: 1000 })
   }).toPass({ timeout: 10_000 })
+  // What waits for connections there, until it ends.
+  const ports = riley.getByRole("region", { name: "Ports" })
+  await expect(ports.getByText("No program waits for connections right now.")).toBeVisible()
+  const listens = await run("exec nc -lk -p 3000 -e true")
+  await expect(ports.getByRole("row", { name: "3000 nc -lk -p 3000 -e true" })).toBeVisible({ timeout: 15_000 })
+  await riley.screenshot({ path: "test-results/ports.png", fullPage: true })
+  await listens.getByRole("button", { name: "Cancel" }).click()
+  await expect(ports.getByRole("row", { name: "3000" })).toHaveCount(0, { timeout: 15_000 })
+  await run("exec nc -lk -p 5173 -e true")
   // Alex decides where Riley's sandbox may connect.
   await press(alex, "Change network")
   await expect(dialog(alex).getByRole("textbox", { name: "Approved destinations" })).toHaveValue(/github\.com/)

@@ -30,6 +30,7 @@ mod password;
 mod people;
 mod picture;
 mod plans;
+mod ports;
 mod prompt_files;
 mod providers;
 mod redact;

@@ -13,6 +13,7 @@ mod hosts;
 mod machines;
 mod passkeys;
 mod people;
+mod ports;
 mod problem;
 mod prompt_files;
 mod request;
@@ -48,6 +49,7 @@ use crate::{
     lasting::Lasting,
     people::People,
     plans::Plans,
+    ports::Ports,
     prompt_files::PromptFiles,
     repositories::Clones,
     sandboxes::Sandboxes,
@@ -88,6 +90,7 @@ struct App {
     identity: Identity,
     lasting: Lasting,
     people: People,
+    ports: Ports,
     prompt_files: PromptFiles,
     sandboxes: Sandboxes,
     sessions: Sessions,
@@ -146,6 +149,7 @@ pub fn router(
             views,
         ),
         claude_sign_ins,
+        ports: Ports::new(sandboxes.clone(), lasting.clone()),
         lasting,
         sandboxes,
         sharing: agents.sharing().clone(),
@@ -177,6 +181,7 @@ pub fn router(
         .merge(machines::router())
         .merge(passkeys::router())
         .merge(people::router())
+        .merge(ports::router())
         .merge(prompt_files::router())
         .merge(sandboxes::router())
         .merge(sessions::router())
