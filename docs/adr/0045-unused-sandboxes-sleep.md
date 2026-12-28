@@ -42,7 +42,10 @@ about access.
 - A prompt whose session has no AI connection any more doesn't count, because no agent can begin with
   it. It stays while the sandbox sleeps, and goes on once its owner chooses another connection. Like
   any other, it waits for a day at most.
-- A title that comes after its turn belongs to that turn.
+- A title is never use, because it can come long after its prompt, such as while the agent waits for an
+  answer.
+- What an agent does while its sandbox falls asleep isn't use either. If a command ends with the sandbox,
+  OpenCode wakes the agent for a moment, before the agent hears that it has to stop.
 
 A question counts for a day only. A forgotten one would hold a place for ever otherwise, and by
 default people have only one. Then it is taken back, the session says so, and the next prompt goes on.

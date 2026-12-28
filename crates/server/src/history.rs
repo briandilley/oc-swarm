@@ -8,7 +8,9 @@ use crate::{
     live::Update,
     prompt_files::{LISTED, Listed},
     redact::Keys,
-    shared_calls, team, usage,
+    shared_calls,
+    sleep::FALLS_ASLEEP,
+    team, usage,
 };
 
 pub const LONGEST_ID: usize = 200;
@@ -94,25 +96,27 @@ pub async fn store(
         _ => None,
     };
     // What an agent did before a restore doesn't make it active now, or it would get its key without
-    // its owner. That ends once they go on. Neither does a title that comes just after the turn that
-    // it belongs to, which isn't new work.
-    let past: Option<bool> = sqlx::query_scalar(
-        "UPDATE sessions s SET active_at = CASE WHEN past OR late THEN active_at ELSE now() END,
-             working = CASE WHEN past AND $2 THEN working ELSE coalesce($2, working) END,
+    // its owner. That ends once they go on. Neither does a title, which is no work of the agent. It
+    // may come long after the prompt that it is for, such as while the agent waits for an answer.
+    let store = format!(
+        "UPDATE sessions s SET active_at = CASE WHEN past OR sleeps OR $3::text IS NOT NULL
+                 THEN active_at ELSE now() END,
+             working = CASE WHEN (past OR sleeps) AND $2 THEN working ELSE coalesce($2, working) END,
              title = coalesce($3, title)
          FROM (
              SELECT o.id, after_restore IS NOT NULL AND NOT working AND NOT helping
                  AND active_at < now() - interval '15 minutes' AS past,
-                 $3::text IS NOT NULL AND NOT working AND NOT helping AS late
+                 {FALLS_ASLEEP} AS sleeps
              FROM sessions o LEFT JOIN agents a ON a.id = agent_id WHERE o.id = $1
          ) found
-         WHERE s.id = found.id RETURNING past",
-    )
-    .bind(session)
-    .bind(working)
-    .bind(title.map(String::from_iter))
-    .fetch_optional(&mut *change)
-    .await?;
+         WHERE s.id = found.id RETURNING past"
+    );
+    let past: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(store))
+        .bind(session)
+        .bind(working)
+        .bind(title.map(String::from_iter))
+        .fetch_optional(&mut *change)
+        .await?;
     let Some(past) = past else {
         return Ok(Vec::new());
     };

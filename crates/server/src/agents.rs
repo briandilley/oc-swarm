@@ -42,6 +42,7 @@ use crate::{
     repeated::Repeated,
     shared_calls::{self, SharedCalls, Wanted as WantedCall},
     sharing::{Returned, Sharing, is_for_team},
+    sleep::FALLS_ASLEEP,
     stops,
     team::{self, Place},
     usage,
@@ -1035,7 +1036,12 @@ impl Inner {
             }
             (None, "helping") => {
                 let helping = entry["helping"] == true;
-                let changed = sqlx::query("UPDATE sessions SET active_at = now(), helping = $2 WHERE id = $1 AND helping <> $2")
+                let change = format!(
+                    "UPDATE sessions SET helping = $2,
+                         active_at = CASE WHEN {FALLS_ASLEEP} THEN active_at ELSE now() END
+                     WHERE id = $1 AND helping <> $2 AND NOT ($2 AND {FALLS_ASLEEP})"
+                );
+                let changed = sqlx::query(sqlx::AssertSqlSafe(change))
                     .bind(session)
                     .bind(helping)
                     .execute(&self.pool)
@@ -1063,15 +1069,16 @@ impl Inner {
             }
             (None, "used") => {
                 followed.has_used(session);
-                // Subagents have no entries here, so this is all that tells how long they work. The
-                // last one often comes after everything ended, which isn't new work.
-                sqlx::query(
-                    "UPDATE sessions SET active_at = now() WHERE id = $1 AND (working OR helping)
-                         AND active_at < now() - interval '1 minute'",
-                )
-                .bind(session)
-                .execute(&self.pool)
-                .await?;
+                // Subagents have no entries here, so this is all that tells how long they work. What
+                // the agent does itself has entries. For it, this may only be about a title.
+                let use_it = format!(
+                    "UPDATE sessions SET active_at = now() WHERE id = $1 AND helping
+                         AND active_at < now() - interval '1 minute' AND NOT {FALLS_ASLEEP}"
+                );
+                sqlx::query(sqlx::AssertSqlSafe(use_it))
+                    .bind(session)
+                    .execute(&self.pool)
+                    .await?;
                 Vec::new()
             }
             (None, "copied") => {

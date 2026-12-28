@@ -793,28 +793,33 @@ async fn whatever_people_do_wakes_their_sandbox() {
 }
 
 #[tokio::test]
-async fn a_title_that_comes_after_its_turn_isnt_use() {
+async fn a_title_that_comes_late_isnt_use() {
     let place = Place::new().await;
     let sandbox = place.home.set_up_machine().await;
     place.asked.3.lock().unwrap().push(LATE_TITLES.into());
-    place.asked.hold(true);
-    let session = place.start_in(&sandbox, "say: One", json!({})).await;
-    let entries = turn(&place, &session, 0).await;
-    assert!(of(&entries, "title").is_empty(), "{entries:?}");
-    // Not an hour, because its daemon ends a quarter of an hour after the turn.
-    for (table, at) in [("sandboxes", "used_at"), ("sessions", "active_at")] {
-        let change = format!("UPDATE {table} SET {at} = {at} - interval '10 minutes'");
-        place.home.database.run(&change).await;
+    // After the turn, and while the agent waits for an answer.
+    for (work, last) in [("say: One", "ended"), ("shell: echo Hello", "asks")] {
+        place.asked.hold(true);
+        let session = place.start_in(&sandbox, work, json!({})).await;
+        let entries = until(&place, &session, 0, |all| !of(all, last).is_empty()).await;
+        assert!(of(&entries, "title").is_empty(), "{entries:?}");
+        // Not an hour, because its daemon ends a quarter of an hour after the turn.
+        for (table, at) in [("sandboxes", "used_at"), ("sessions", "active_at")] {
+            let change = format!("UPDATE {table} SET {at} = {at} - interval '10 minutes'");
+            place.home.database.run(&change).await;
+        }
+        let lately = format!(
+            "SELECT (last_used_at > now() - interval '5 minutes')::text
+             FROM sandbox_uses WHERE id = '{}'",
+            id(&sandbox)
+        );
+        assert_eq!(place.home.database.text(&lately).await, "false");
+        place.asked.hold(false);
+        until(&place, &session, 0, |all| !of(all, "title").is_empty()).await;
+        // What it cost may come later.
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(place.home.database.text(&lately).await, "false", "{work}");
     }
-    let lately = format!(
-        "SELECT (in_use OR last_used_at > now() - interval '5 minutes')::text
-         FROM sandbox_uses WHERE id = '{}'",
-        id(&sandbox)
-    );
-    assert_eq!(place.home.database.text(&lately).await, "false");
-    place.asked.hold(false);
-    until(&place, &session, 0, |all| !of(all, "title").is_empty()).await;
-    assert_eq!(place.home.database.text(&lately).await, "false");
 }
 
 /// The server hears little of them, but they may work for longer than a day.

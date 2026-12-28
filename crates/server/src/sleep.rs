@@ -79,6 +79,11 @@ struct Unused {
     kept: Option<String>,
 }
 
+/// Whether the agent of a session has to stop because its sandbox went to sleep. Its commands may end
+/// before it hears of that, which wakes it for a moment. That is neither work nor use.
+pub const FALLS_ASLEEP: &str = "(stopping AND EXISTS (
+    SELECT 1 FROM sandboxes b WHERE b.id = sandbox_id AND asleep_since IS NOT NULL))";
+
 impl Sandboxes {
     /// Like `host_of_running`, for someone who does something there now. Pages that only look by
     /// themselves, such as at the list of terminals, must not call this.

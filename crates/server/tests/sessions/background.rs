@@ -198,6 +198,38 @@ async fn a_sandbox_stays_awake_for_a_command_that_its_agent_waits_for() {
     assert_eq!(count, 1, "{}", place.last_question());
 }
 
+/// The end of the command wakes the agent, before it hears that it has to stop.
+#[tokio::test]
+async fn a_command_that_ends_with_its_sandbox_isnt_use() {
+    let daemon = usage::changed_daemon(SLOW_TO_HEAR);
+    let folder = [("SWARM_HELPER_DIR", daemon.path().to_str().unwrap())];
+    let place = Place::with_both("", &folder, &[("SWARM_TEST_SLEEP_LOOKS", "1")]).await;
+    let sandbox = place.home.set_up_machine().await;
+    place.keeps_for(0).await;
+    let work = "background: sleep 4246\nsay: Started";
+    let session = place.start_in(&sandbox, work, json!({})).await;
+    allowed_turn(&place, &session, 0).await;
+    place.wait_for_commands(1).await;
+    let asked = place.asked.all().len();
+    place.falls_asleep(&sandbox).await;
+    let wakes = |all: &[Value]| of(all, "started").len() == 2;
+    until(&place, &session, 0, wakes).await;
+    assert_eq!(place.uses(&sandbox).await, (false, false));
+
+    let daemon = place.daemon().await;
+    docker(&["exec", &daemon, "touch", "/tmp/tell"]).await;
+    let has_stopped = |shown: &Value| shown["state"] == "idle" && shown["stopping"] == false;
+    place.home.riley.wait_for(&session, has_stopped).await;
+    assert_eq!(place.uses(&sandbox).await, (false, false));
+    assert_eq!(place.home.riley.json(&sandbox).await["state"], "asleep");
+    let more = place.asked.all().split_off(asked);
+    let more: Vec<_> = more
+        .iter()
+        .filter(|(_, one)| one["tools"].is_array())
+        .collect();
+    assert!(more.is_empty(), "{more:?}");
+}
+
 #[tokio::test]
 async fn an_agent_hears_of_a_command_of_its_subagent() {
     let place = Place::new().await;
