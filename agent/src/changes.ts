@@ -6,8 +6,8 @@ import { structuredPatch } from "diff"
 import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join, posix } from "node:path"
 
-import { type File, listFiles, makeFolder, readFile as readFromSandbox, Refused } from "./helper"
-import { directoryOf, type Place } from "./ids"
+import { directoryOf, type File, listFiles, makeFolder, readFile as readFromSandbox, Refused } from "./helper"
+import type { Place } from "./ids"
 
 /** `patch` is missing if `note` says why. */
 export type Change = {
@@ -132,8 +132,8 @@ export class Starts {
   }
 
   /** Only knows what was in the workspace, so a link can't lead anywhere else. */
-  at = async (session: string, folder: string | null): Promise<Start> => {
-    const top = directoryOf({ folder })
+  at = async (session: string, place: Place): Promise<Start> => {
+    const top = await directoryOf(place)
     const { files, links = {} } = (await this.read(session)) ?? { files: {} }
     const [versions, targets] = [new Map(Object.entries(files)), new Map(Object.entries(links))]
     return {

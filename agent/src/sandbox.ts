@@ -6,11 +6,13 @@ import { type EnvironmentDriver, EnvironmentFiles, WorkspaceDriver } from "@open
 import { Effect, PlatformError, Redacted, Sink, Stream } from "effect"
 import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 
-import { endGroups, resolvePath, type Running, run } from "./helper"
-import { AGENTS_FILE, isIn, WORKSPACE } from "./ids"
+import { endGroups, type Folders, foldersOf, resolvePath, type Running, run } from "./helper"
+import { AGENTS_FILE, folderOf, isIn } from "./ids"
 
-/** Where the worker puts its programs in every sandbox. */
-const SEARCH = "/.swarm/rg"
+/** Where containers and virtual machines have them. */
+const USUAL: Folders = { workspace: "/workspace", home: "/home/agent", programs: "/.swarm" }
+/** How OpenCode names the program to search with, which the worker puts in every sandbox. */
+const SEARCH = `${USUAL.programs}/rg`
 /** How much normal output, and how many errors, may wait for OpenCode to read them. */
 const MOST_WAITING = 1024 * 1024
 /** OpenCode gives every command of an agent this variable. */
@@ -19,8 +21,6 @@ const SESSION = "OPENCODE_SESSION_ID"
 const KILLED = 137
 /** How OpenCode's own scripts say that a file is missing. */
 const NOT_FOUND = 44
-/** Those in the folder of a session that shares its sandbox. */
-const INSTRUCTIONS = new RegExp(`^(${WORKSPACE}/[0-9a-f-]{36})/(?:[^\0]*/)?${AGENTS_FILE.replace(".", "\\.")}$`)
 
 const failed = (error: unknown) =>
   PlatformError.systemError({
@@ -41,6 +41,7 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
     const line = [command.command, ...command.args].map((word) =>
       Redacted.isRedacted(word) ? Redacted.value(word) : word,
     )
+    if (line[0] === SEARCH) line[0] = `${(yield* attempt(() => foldersOf(sandbox))).programs}/rg`
     if (yield* attempt(() => leadsAway(sandbox, line))) line.splice(0, line.length, "sh", "-c", `exit ${NOT_FOUND}`)
     const shell = typeof options.shell === "string" ? options.shell : "sh"
     const input = Stream.isStream(options.stdin) ? options.stdin : undefined
@@ -48,7 +49,7 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
       attempt(() =>
         run(sandbox, {
           command: options.shell ? [shell, "-c", line.join(" ")] : line,
-          folder: options.cwd ?? WORKSPACE,
+          folder: options.cwd ?? "",
           environment: Object.fromEntries(
             Object.entries(options.env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined),
           ),
@@ -90,11 +91,14 @@ const spawnIn = (sandbox: string) => (command: ChildProcess.Command) =>
  * repository could have a link there to someone's sign-ins.
  */
 async function leadsAway(sandbox: string, line: string[]) {
-  const at = line.findIndex((word) => INSTRUCTIONS.test(word))
+  const at = line.findIndex((word) => word.startsWith("/") && word.endsWith(`/${AGENTS_FILE}`))
   const path = line[at]
-  const folder = path && INSTRUCTIONS.exec(path)?.[1]
   // Its script for reading gets more after the path, such as how much. That for writing doesn't.
-  if (!path || !folder || at === line.length - 1) return false
+  if (!path || at === line.length - 1) return false
+  // Those of a session that shares its sandbox.
+  const { workspace } = await foldersOf(sandbox)
+  const folder = path.slice(0, path.indexOf("/", workspace.length + 1))
+  if (!isIn(workspace, path) || !folderOf(folder)) return false
   return !isIn(folder, (await resolvePath(sandbox, path)).path)
 }
 
@@ -205,19 +209,43 @@ export async function endLeftovers(sandbox: string, sessions: string[]) {
   const each = (signal: string) =>
     `for process in /proc/[0-9]*; do ${find} && kill -${signal} "\${process#/proc/}"; done 2>/dev/null`
   const command = ["sh", "-c", `${each("KILL")}; ${each("KILL")}; true`]
-  const { replies } = await run(sandbox, { command, folder: WORKSPACE, environment: {}, input: false, group: "" })
+  const { replies } = await run(sandbox, { command, folder: "", environment: {}, input: false, group: "" })
   for await (const { problem } of replies) if (problem) throw new Error(problem)
   if (problem) throw problem
 }
 
+const options = { shell: "/bin/sh", rg: Effect.succeed(SEARCH) }
+
+const driver = (sandbox: string) => {
+  const spawner = ChildProcessSpawner.make(spawnIn(sandbox))
+  return { spawner, overrides: { read: readWhole(spawner) } }
+}
+
 /** The sandbox already exists. The server and the worker decide when it runs. */
-export const sandboxes = WorkspaceDriver.make({
-  options: { shell: "/bin/sh", home: Effect.succeed("/home/agent"), rg: Effect.succeed(SEARCH) },
+const base = {
   create: () => Effect.die("sandboxes are only attached"),
-  connect: ({ binding }) => {
-    const spawner = ChildProcessSpawner.make(spawnIn(String(binding.sandbox)))
-    return Effect.succeed({ spawner, overrides: { read: readWhole(spawner) } })
-  },
   suspendForIdle: () => Effect.void,
   destroy: () => Effect.void,
+}
+
+/** OpenCode wants to know the home folder before it connects. */
+export const sandboxes = WorkspaceDriver.make({
+  ...base,
+  options: { ...options, home: Effect.succeed(USUAL.home) },
+  connect: ({ binding }) => Effect.succeed(driver(String(binding.sandbox))),
 })
+
+/** For those that have their folders in other places, each in its own. */
+const elsewhere = WorkspaceDriver.make({
+  ...base,
+  options,
+  connect: ({ binding }) => {
+    const sandbox = String(binding.sandbox)
+    const home = attempt(() => foldersOf(sandbox)).pipe(Effect.map((folders) => folders.home))
+    return Effect.succeed({ ...driver(sandbox), options: { ...options, home } })
+  },
+})
+
+export const providers = { sandbox: sandboxes, elsewhere }
+/** A sandbox keeps the one that it has first. */
+export const providerOf = ({ home }: Folders): keyof typeof providers => (home === USUAL.home ? "sandbox" : "elsewhere")

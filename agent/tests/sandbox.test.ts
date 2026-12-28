@@ -18,19 +18,30 @@ const proto = (name: string) => readFileSync(here(`../../crates/protocol/proto/s
 const { root } = protobuf.parse(proto("sandbox"))
 protobuf.parse(proto("terminal"), root)
 protobuf.parse(proto("ports"), root)
+const HelperRequest = root.lookupType("swarm.v1.HelperRequest")
 const HelperReply = root.lookupType("swarm.v1.HelperReply")
 
 type Reply = { stdout: Uint8Array } | { stderr: Uint8Array } | { exit: number }
 /** What the next command prints. Without an exit code, its connection is lost after that. */
 let replies: Reply[] = []
+type Asked = { askFolders?: object; resolve?: { path: string }; run?: { command: string[]; folder: string } }
+/** What arrived, apart from questions about folders. */
+let requests: Asked[] = []
+/** What the helper says about them. */
+let folders = { workspace: "/workspace", home: "/home/agent", programs: "/.swarm" }
+/** Where paths lead. */
+let resolved = (path: string) => ({ path, folder: false })
 
 const worker = net.createServer(async (socket: Socket) => {
   socket.on("error", () => {})
   const asked = socket[Symbol.asyncIterator]()
   await asked.next()
   socket.write("HTTP/1.1 200 Connection established\r\n\r\n")
-  await asked.next()
-  for (const reply of replies) {
+  const { value } = await asked.next()
+  const request = HelperRequest.decode(value.subarray(4)) as protobuf.Message & Asked
+  if (!request.askFolders) requests.push(request)
+  const answers = request.askFolders ? [{ folders }] : request.resolve ? [{ resolved: resolved(request.resolve.path) }] : replies
+  for (const reply of answers) {
     const body = HelperReply.encode(HelperReply.create(reply)).finish()
     const size = Buffer.alloc(4)
     size.writeUInt32BE(body.length)
@@ -39,7 +50,7 @@ const worker = net.createServer(async (socket: Socket) => {
   socket.end()
 })
 
-const { sandboxes } = await load()
+const { providers, providerOf } = await load()
 /** Node can't read the daemon's files as they are, because they include those of the protocol. */
 async function load(): Promise<typeof import("../src/sandbox")> {
   // In here, because it needs the packages.
@@ -62,10 +73,10 @@ before(async () => {
 })
 after(() => worker.close())
 
-const connect = () => {
-  const binding = { sandbox: "one" }
-  const input = { workspaceID: "one", binding, saveBinding: () => Effect.void }
-  return sandboxes.connect(input as never) as Effect.Effect<import("@opencode/sdk/effect").EnvironmentDriver.Driver>
+const connect = (sandbox = "one", provider: keyof typeof providers = "sandbox") => {
+  const binding = { sandbox }
+  const input = { workspaceID: sandbox, binding, saveBinding: () => Effect.void }
+  return providers[provider].connect(input as never) as Effect.Effect<import("@opencode/sdk/effect").EnvironmentDriver.Driver>
 }
 const start = Effect.flatMap(connect(), ({ spawner }) => spawner.spawn(ChildProcess.make("print", [])))
 const collect = <E>(output: Stream.Stream<Uint8Array, E>) => Effect.map(Stream.runCollect(output), (all) => Buffer.concat(all))
@@ -149,3 +160,41 @@ test("a file that arrives shortened is an error", async () => {
   assert.equal(await read(0, "text", "/proc/version"), "text")
   assert.equal(await read(4096, "up", "/sys/class/net/eth0/operstate"), "up")
 })
+
+const SESSION = "0e7a1c52-6f0b-4d0e-9a53-5d1f0c3b2a11"
+for (const [name, at] of [
+  ["one", folders],
+  ["two", { workspace: "/srv/two/workspace", home: "/srv/two/home", programs: "/srv/two/programs" }],
+] as const)
+  test(`OpenCode finds everything in ${at.workspace}`, async () => {
+    folders = at
+    const provider = providerOf(at)
+    assert.equal(provider, name === "one" ? "sandbox" : "elsewhere")
+    const command = async (...line: [string, ...string[]]) => {
+      requests = []
+      replies = [{ exit: 0 }]
+      const spawned = Effect.flatMap(connect(name, provider), ({ spawner }) => spawner.spawn(ChildProcess.make(line[0], line.slice(1))))
+      await run(Effect.flatMap(spawned, ({ exitCode }) => exitCode))
+      return requests.at(-1)?.run
+    }
+    const driver = await run(connect(name, provider))
+    const home = providers[provider].options?.home ?? driver.options?.home
+    assert.ok(home)
+    assert.equal(await Effect.runPromise(home), at.home)
+
+    const search = providers[provider].options?.rg
+    assert.ok(search)
+    const found = await command(await run(search), "needle")
+    assert.deepEqual(found?.command, [`${at.programs}/rg`, "needle"])
+    // The helper knows where that is.
+    assert.equal(found?.folder, "")
+
+    // Instructions in the folder of a session that shares its sandbox may not lead out of it.
+    const file = `${at.workspace}/${SESSION}/AGENTS.md`
+    assert.deepEqual((await command("read", file, "10"))?.command, ["read", file, "10"])
+    resolved = () => ({ path: `${at.home}/login`, folder: false })
+    assert.deepEqual((await command("read", file, "10"))?.command, ["sh", "-c", "exit 44"])
+    const own = `${at.workspace}/AGENTS.md`
+    assert.deepEqual((await command("read", own, "10"))?.command, ["read", own, "10"])
+    resolved = (path) => ({ path, folder: false })
+  })

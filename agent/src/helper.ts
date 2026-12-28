@@ -8,7 +8,7 @@ import protobuf from "protobufjs"
 import definitions from "../../crates/protocol/proto/swarm/v1/sandbox.proto"
 import ports from "../../crates/protocol/proto/swarm/v1/ports.proto"
 import terminals from "../../crates/protocol/proto/swarm/v1/terminal.proto"
-import { directoryOf, type Place } from "./ids"
+import type { Place } from "./ids"
 
 const { root } = protobuf.parse(definitions)
 // The daemon doesn't use these, but messages of the first file name them.
@@ -41,9 +41,12 @@ export type Run = {
 export type Reply = { stdout?: Uint8Array; stderr?: Uint8Array; exit?: number; problem?: string }
 type AnyReply = Reply & {
   resolved?: Resolved
+  folders?: Folders
   contents?: Uint8Array; file?: FileReply; done?: object }
 /** Where a path really leads. */
 export type Resolved = { path: string; folder: boolean }
+/** Where things are in a sandbox. `programs` has what the worker brings. */
+export type Folders = { workspace: string; home: string; programs: string }
 type FileReply = { path: string; kind: number; bytes: number | bigint; version: Uint8Array; contents?: Uint8Array }
 
 export type File = {
@@ -99,9 +102,42 @@ export async function run(sandbox: string, run: Run): Promise<Running> {
   }
 }
 
+/** They stay the same for as long as a sandbox exists. */
+const known = new Map<string, Promise<Folders>>()
+
+export function foldersOf(sandbox: string): Promise<Folders> {
+  const found = known.get(sandbox) ?? askFolders(sandbox)
+  known.set(sandbox, found)
+  // The next one asks again.
+  found.catch(() => known.get(sandbox) === found && known.delete(sandbox))
+  return found
+}
+
+async function askFolders(sandbox: string): Promise<Folders> {
+  const { socket, replies } = await ask(sandbox, { askFolders: {} })
+  socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
+  try {
+    for await (const { folders, problem } of replies) {
+      if (problem !== undefined) throw new Refused(problem)
+      if (!folders) continue
+      const { workspace, home, programs } = folders
+      if ([workspace, home, programs].every((path) => path.startsWith("/"))) return { workspace, home, programs }
+    }
+    throw new Error("The sandbox sent something damaged.")
+  } finally {
+    socket.destroy()
+  }
+}
+
+/** Where a session works. */
+export async function directoryOf({ sandbox, folder }: Place) {
+  const { workspace } = await foldersOf(sandbox)
+  return folder ? `${workspace}/${folder}` : workspace
+}
+
 /** Makes the folder of a session, unless it is there already. */
 export async function makeFolder(place: Place) {
-  const command = ["mkdir", "-p", directoryOf(place)]
+  const command = ["mkdir", "-p", await directoryOf(place)]
   const { replies } = await run(place.sandbox, { command, folder: "", environment: {}, input: false, group: "" })
   let said = ""
   for await (const { stderr, exit, problem } of replies) {
@@ -138,7 +174,8 @@ export async function resolvePath(sandbox: string, path: string, signal?: AbortS
 
 /** Every file where a session works. Those up to `withContents` bytes come with their contents. */
 export async function* listFiles(place: Place, withContents = 0, signal?: AbortSignal): AsyncGenerator<File> {
-  const { socket, replies } = await ask(place.sandbox, { listFiles: { path: directoryOf(place), withContents } }, signal)
+  const path = await directoryOf(place)
+  const { socket, replies } = await ask(place.sandbox, { listFiles: { path, withContents } }, signal)
   socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
   let count = 0
   let size = 0
@@ -166,7 +203,7 @@ export async function* listFiles(place: Place, withContents = 0, signal?: AbortS
 /** Returns nothing if it is larger, or can't be read. */
 export async function readFile(place: Place, path: string, largest: number): Promise<Buffer | undefined> {
   // Text would be taken for base64, because this path can be any bytes.
-  const full = Buffer.from(`${directoryOf(place)}/${path}`)
+  const full = Buffer.from(`${await directoryOf(place)}/${path}`)
   const { socket, replies } = await ask(place.sandbox, { readFile: { path: full } })
   socket.setTimeout(LONGEST_SILENCE, () => socket.destroy())
   try {
@@ -196,7 +233,7 @@ async function* replies(bytes: Bytes): AsyncGenerator<AnyReply> {
     if (length > LARGEST_MESSAGE) throw new Error("The sandbox sent something damaged.")
     const reply = HelperReply.decode(await bytes.take(length)) as protobuf.Message & AnyReply & { body?: string }
     yield { [String(reply.body)]: reply[reply.body as keyof AnyReply] }
-    if (["exit", "done", "problem", "resolved"].includes(String(reply.body))) return
+    if (["exit", "done", "problem", "resolved", "folders"].includes(String(reply.body))) return
   }
 }
 

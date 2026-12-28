@@ -6,7 +6,7 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 
 import { resolvePath } from "./helper"
-import { sandboxOf, WORKSPACE } from "./ids"
+import { sandboxOf } from "./ids"
 
 const LOOK_EVERY = 500
 /** Someone who doesn't answer for this long counts as gone too. */
@@ -26,7 +26,7 @@ export const present: Plugin = {
     if (!sandbox) return Effect.void
     /** Shared by an agent and its subagents, or each would wait that long after the other. */
     let absent: { since: number; seen: number } | undefined
-    const look = Effect.tryPromise((signal) => resolvePath(sandbox, WORKSPACE, signal)).pipe(
+    const look = Effect.tryPromise((signal) => resolvePath(sandbox, ".", signal)).pipe(
       Effect.timeout(LONGEST_LOOK),
       Effect.match({ onSuccess: () => true, onFailure: () => false }),
     )

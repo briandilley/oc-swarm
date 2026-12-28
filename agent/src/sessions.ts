@@ -14,11 +14,12 @@ import { type Connections, connectionOf, model } from "./connections"
 import { type Entry, type Problem, type Question, type Settled, toEntry } from "./entries"
 import type { Attached, Files, PromptFile } from "./files"
 import type { Guidances } from "./guidance"
-import { directoryOf, folderOf, idOf, isOurs, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
+import { folderOf, idOf, isOurs, type Place, sandboxOf, sessionID, workspaceID } from "./ids"
 import type { Interrupted } from "./interrupted"
 import * as memory from "./memory"
 import { Questions, type Reply, rootOf } from "./questions"
-import { endLeftovers } from "./sandbox"
+import { directoryOf, foldersOf } from "./helper"
+import { endLeftovers, providerOf } from "./sandbox"
 import type { Call, Shared } from "./shared"
 import type { Counted, Portion, Usage } from "./usage"
 import { type Writes, Writing } from "./writing"
@@ -108,7 +109,6 @@ export type Line =
 /** What the server already has of each session. */
 export type Positions = Record<string, number>
 
-const PROVIDER = "sandbox"
 /** The server reads no more than 4 MB of them. */
 const MOST_KNOWN = 5000
 /** How often stopping looks again for work that started in the meantime. */
@@ -304,15 +304,17 @@ export class Sessions {
         return true
       }
       if (!found) {
-        const start = yield* Effect.promise(() => this.starts.at(id, prompt.folder))
+        const start = yield* Effect.promise(() => this.starts.at(id, prompt))
         yield* Effect.promise(() => this.guidances.record(prompt, start))
         // Another session may have done so before, and may be at work there. It notices nothing.
+        const provider = providerOf(yield* Effect.promise(() => foldersOf(prompt.sandbox)))
         const attached = yield* workspace.attach({
           id: workspaceID(prompt.sandbox),
-          provider: PROVIDER,
+          provider,
           binding: { sandbox: prompt.sandbox },
         })
-        const location = Location.Ref.make({ directory: AbsolutePath.make(directoryOf(prompt)), workspaceID: attached })
+        const directory = AbsolutePath.make(yield* Effect.promise(() => directoryOf(prompt)))
+        const location = Location.Ref.make({ directory, workspaceID: attached })
         yield* sessions.create({ id: session, location, model: chosen })
       } else {
         if (found.model?.id !== chosen.id || found.model.providerID !== chosen.providerID)

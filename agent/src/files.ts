@@ -10,8 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import photonWasm from "swarm:photon-wasm"
 import photonWorker from "swarm:photon-worker"
 
-import { readFile } from "./helper"
-import { directoryOf, type Place } from "./ids"
+import { directoryOf, readFile } from "./helper"
+import type { Place } from "./ids"
 import { isOtherPicture, sizeOf } from "./picture-size"
 
 export type PromptFile = {
@@ -100,9 +100,10 @@ export class Files {
 
   private async attach(prompt: WithFiles): Promise<Attached> {
     const attached: Attached = { files: [], entries: [] }
+    const directory = await directoryOf(prompt)
     for (const file of prompt.files) {
       const { name, bytes } = file
-      const path = `${directoryOf(prompt)}/${file.path}`
+      const path = `${directory}/${file.path}`
       const seen = await this.look(prompt, file)
       if (seen && "data" in seen) {
         // OpenCode shows the agent where this is, and then the picture.

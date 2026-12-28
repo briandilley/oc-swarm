@@ -9,12 +9,11 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { posix } from "node:path"
 
-import { type Resolved, resolvePath } from "./helper"
-import { isIn, sandboxOf, WORKSPACE } from "./ids"
+import { foldersOf, resolvePath } from "./helper"
+import { folderOf, isIn, sandboxOf } from "./ids"
 
 /** What OpenCode calls leaving the folder. */
 export const LEAVE_FOLDER = "external_directory"
-const HOME = "/home/agent"
 
 /** The paths that a tool is about to use, as it got them. */
 function pathsOf({ action, resources, metadata }: { action: string; resources: readonly string[]; metadata?: Record<string, unknown> }) {
@@ -24,6 +23,14 @@ function pathsOf({ action, resources, metadata }: { action: string; resources: r
   return []
 }
 
+/** Which place a path names, and where that really is. */
+async function follow(sandbox: string, directory: string, path: string) {
+  const home = /^~(?=\/|$)/
+  const full = home.test(path) ? path.replace(home, (await foldersOf(sandbox)).home) : path
+  const named = posix.resolve(directory, full)
+  return { named, real: await resolvePath(sandbox, named) }
+}
+
 export const borders: Plugin = {
   id: "swarm-borders",
   effect: (context) =>
@@ -31,6 +38,8 @@ export const borders: Plugin = {
       const { directory, workspaceID } = context.location
       const sandbox = sandboxOf(workspaceID)
       if (!sandbox) return
+      /** Works where nothing else is. */
+      const alone = !folderOf(directory)
       /** Calls of commands. Their owner sees and allows each as a whole. */
       const commands = new Set<string>()
       yield* context.tool.hook("execute.before", ({ tool, messageID, id }) =>
@@ -45,20 +54,18 @@ export const borders: Plugin = {
           if (event.effect === "deny") return
           if (action === LEAVE_FOLDER) {
             const isCommand = source && commands.has(`${source.messageID} ${source.id}`)
-            if (directory === WORKSPACE || isCommand) event.effect = "allow"
+            if (alone || isCommand) event.effect = "allow"
             return
           }
-          if (directory === WORKSPACE) return
+          if (alone) return
           for (const path of pathsOf(event)) {
-            const named = posix.resolve(directory, path.replace(/^~(?=\/|$)/, HOME))
-            const real: Resolved | undefined = yield* Effect.promise(() =>
-              resolvePath(sandbox, named).catch(() => undefined),
-            )
-            if (!real) {
+            const found = yield* Effect.promise(() => follow(sandbox, directory, path).catch(() => undefined))
+            if (!found) {
               event.effect = "deny"
               event.message = `Nobody can tell where ${path} leads.`
               return
             }
+            const { named, real } = found
             // OpenCode has asked about the name itself.
             if (real.path === named || isIn(directory, real.path)) continue
             const all = posix.join(real.folder ? real.path : posix.dirname(real.path), "*")

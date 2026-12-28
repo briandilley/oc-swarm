@@ -7,11 +7,12 @@ import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { AbsolutePath, Skill } from "@opencode/sdk/effect"
 import { Effect } from "effect"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { join } from "node:path"
 import { parse } from "yaml"
 
 import type { Start } from "./changes"
-import { AGENTS_FILE, directoryOf, type Place, sandboxOf, WORKSPACE } from "./ids"
+import { directoryOf } from "./helper"
+import { AGENTS_FILE, folderOf, type Place, sandboxOf } from "./ids"
 
 type Guidance = { instructions?: string; skills: SkillText[] }
 type SkillText = { id: string; name: string; description?: string; hidden: boolean; path: string; content: string }
@@ -28,7 +29,7 @@ export class Guidances {
 
   /** Keeps what a workspace said when it started, for whenever OpenCode loads it. */
   record = async (place: Place, start: Start) => {
-    const top = directoryOf(place)
+    const top = await directoryOf(place)
     const instructions = await start.read(AGENTS_FILE)
     const skills = new Map<string, SkillText>()
     for (const path of start.paths) {
@@ -66,7 +67,7 @@ export class Guidances {
       Effect.gen({ self: this }, function* () {
         const { directory, workspaceID } = context.location
         const sandbox = sandboxOf(workspaceID)
-        const folder = directory === WORKSPACE ? null : basename(directory)
+        const folder = folderOf(directory)
         const { instructions, skills } = sandbox
           ? yield* Effect.promise(() => this.read({ sandbox, folder }))
           : { instructions: undefined, skills: [] }

@@ -21,7 +21,7 @@ import { Interrupted } from "./interrupted"
 import { present } from "./present"
 import type { Reply } from "./questions"
 import { Refusals } from "./refusals"
-import { sandboxes } from "./sandbox"
+import { providers } from "./sandbox"
 import { type Count, type Line, type Positions, type Prompt, type Remove, Sessions, type Stop } from "./sessions"
 import { type Returned, Shared, SHARED } from "./shared"
 import { Usage } from "./usage"
@@ -73,7 +73,7 @@ const opencode = OpenCode.create({
     borders,
     subagents,
   ],
-  workspaceProviders: { sandbox: sandboxes },
+  workspaceProviders: providers,
   // Nothing from a project may change how the daemon works. What it may tell agents
   // comes from the plugin above.
   config: {
