@@ -10,7 +10,12 @@ import { join } from "node:path"
 import type { Server } from "./certificate.ts"
 import { isFingerprint, parseAddress } from "./server.ts"
 
-export type Account = Server & { username: string; token: string }
+export type Account = Server & {
+  username: string
+  token: string
+  /** The server's version when the person approved this device. Missing from before 7. */
+  version?: number | undefined
+}
 
 const folder = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "oc-swarm")
 const file = join(folder, "device.json")
@@ -20,10 +25,10 @@ export async function load(): Promise<Account | undefined> {
   try {
     const opened = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {
-      const { server, fingerprint, username, token } = JSON.parse(await opened.readFile("utf8"))
+      const { server, fingerprint, username, token, version } = JSON.parse(await opened.readFile("utf8"))
       if (typeof username !== "string" || typeof token !== "string") return
       if (fingerprint !== undefined && !isFingerprint(fingerprint)) return
-      return { server: parseAddress(String(server)), fingerprint, username, token }
+      return { server: parseAddress(String(server)), fingerprint, username, token, version: typeof version === "number" ? version : undefined }
     } finally {
       await opened.close()
     }

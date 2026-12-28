@@ -49,8 +49,8 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// 1 is what devices spoke before they sent a number. 2 added IDs for prompts. 3 added personal
 /// sandboxes. A device that doesn't name one still gets a new sandbox for each session. 4 lets
 /// devices add AI connections. 5 added files of prompts, which a device doesn't send to an
-/// older server. 6 lets devices sign in to ChatGPT accounts.
-const VERSION: u16 = 6;
+/// older server. 6 lets devices sign in to ChatGPT accounts. 7 lets them open ports of sandboxes.
+const VERSION: u16 = 7;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;

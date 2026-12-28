@@ -7,7 +7,7 @@ import { type AddressInfo, connect, createServer, type Server as Listener, type 
 import type { Account } from "./account.ts"
 import { connectTo } from "./certificate.ts"
 import { Pace, type Link } from "./link.ts"
-import { type Access, ask, Problem, VERSION, VERSION_HEADER, whereIs } from "./server.ts"
+import { type Access, ask, HAS_PORTS, Problem, VERSION, VERSION_HEADER, whereIs } from "./server.ts"
 import { safe } from "./text.ts"
 
 /** Something in a sandbox that waits for connections. */
@@ -47,7 +47,7 @@ const QUIET = 30_000
 
 /** The programs in a sandbox that wait for connections. */
 export const listening = (access: Access, sandbox: string) =>
-  ask<{ ports: Listening[]; more: boolean }>(access, "GET", `/sandboxes/${encodeURIComponent(sandbox)}/ports`)
+  ask<{ ports: Listening[]; more: boolean }>(access, "GET", `/sandboxes/${encodeURIComponent(sandbox)}/ports`, { oldest: HAS_PORTS })
 
 /** What the person calls this computer. Browsers send the swarm's cookies to every port of its host,
  * and the server refuses those, so this is another host. */
@@ -82,7 +82,7 @@ export class Forwards {
     const account = await this.outside.load()
     if (!account) throw new Problem("This device isn't signed in to a swarm.", 401)
     const path = `/sandboxes/${encodeURIComponent(sandbox)}/forwards`
-    const { id } = await this.outside.request(account, (access) => ask<{ id: string }>(access, "POST", path, { body: { port } }))
+    const { id } = await this.outside.request(account, (access) => ask<{ id: string }>(access, "POST", path, { body: { port }, oldest: HAS_PORTS }))
     const sockets = new Set<Socket>()
     const listener = createServer({ allowHalfOpen: true, pauseOnConnect: true }, (local) => void this.pass(one, local))
     const one: Open = { id, sandbox, port, local: 0, address: "", problem: "", account, listener, sockets, left: new AbortController() }

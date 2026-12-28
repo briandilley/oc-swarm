@@ -851,16 +851,17 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         Some("3"),
         Some("4"),
         Some("5"),
+        Some("6"),
         Some("999"),
     ] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "6");
+        assert_eq!(answer.headers()["swarm-device-version"], "7");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "6");
+            assert_eq!(answer.headers()["swarm-device-version"], "7");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }
@@ -894,7 +895,7 @@ async fn an_update_asks_to_approve_devices_again() {
 
     // As if the server had been older until now.
     database
-        .run("DELETE FROM _sqlx_migrations WHERE version = 38")
+        .run("DELETE FROM _sqlx_migrations WHERE version = 55")
         .await;
     let server = Server::start(&database.url()).await;
     server.wait_for_ready(200).await;

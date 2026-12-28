@@ -2917,6 +2917,34 @@ test("only what Alex chose is shared, and stopping it or closing the laptop ends
 })
 
 // The swarm has another address and its own certificate after this, so it has to be the last one.
+test("after an update that lets devices do more, OpenCode says why Alex has to approve it again", async () => {
+  // The account of a device from before, which the server forgot.
+  const account = { server: swarm.url, username: "alex", token: "forgotten" }
+  const says = async (account: object, title: string) => {
+    await mkdir(dirname(laptop.account), { recursive: true })
+    await writeFile(laptop.account, JSON.stringify(account), { mode: 0o600 })
+    const terminal = await laptop.opencode()
+    await terminal.command("/swarm")
+    await terminal.shows(title)
+    return terminal
+  }
+  const terminal = await says(account, "Approve this device again")
+  await terminal.shows("open ports of your sandboxes on this computer")
+  assert.doesNotMatch(terminal.line(), /isn't available|signed out/)
+  await terminal.capture("approve-again")
+  await terminal.enter()
+  await terminal.shows("Enter the address of the server.")
+  await terminal.enter()
+  const [, code] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4})/)
+  await alex("POST", "/device-requests/answer", { code, approve: true })
+  await terminal.shows("Remote sessions")
+  await terminal.close()
+  // From now on, there is another reason.
+  const now = JSON.parse(await readFile(laptop.account, "utf8"))
+  assert.equal(now.version, VERSION)
+  await (await says({ ...now, token: "forgotten" }, "This device was signed out")).close()
+})
+
 /** Has a program in Alex's sandbox repeat what arrives at a port. */
 async function repeatAt(sandbox: string, port: number) {
   while ((await alex("GET", `/sandboxes/${sandbox}`)).state !== "running") await sleep(200)

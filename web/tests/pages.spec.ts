@@ -2020,6 +2020,7 @@ test("Riley connects a device", async () => {
   await expect(question.getByText("Read all your sessions")).toBeVisible()
   await expect(question.getByText("Start agents on those machines and tell them what to do")).toBeVisible()
   await expect(question.getByText("Allow what those agents ask before they do it")).toBeVisible()
+  await expect(question.getByText("Open ports of your sandboxes on this device, where every program")).toBeVisible()
   await expect(question.getByText("Put files from this device in your sessions' sandboxes")).toBeVisible()
   await expect(question.getByText("Add an AI connection with a key from this device. It stays")).toBeVisible()
   await expect(question.getByText(/own AI plans on a machine's host.* They stay when you sign the device out/)).toBeVisible()

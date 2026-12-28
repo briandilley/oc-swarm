@@ -29,6 +29,7 @@ import {
   type Machine,
   machines,
   models,
+  needsApproval,
   type NewConnection,
   type NewSession,
   parseAddress,
@@ -45,6 +46,7 @@ import {
   start,
   type Started,
   Unknown,
+  versionAt,
   whereIs,
 } from "./server.ts"
 import { chooseShared } from "./share.ts"
@@ -1027,13 +1029,22 @@ export class Swarm {
     if (!(await forget(account))) return
     this.leave()
     this.forgetAll()
-    const again = await this.context.ui.dialog.confirm({
-      title: "This device was signed out",
-      message:
-        "Someone signed it out, your password changed, it wasn't used for 30 days, or the server was " +
-        "updated and lets devices do more, which you have to allow again. Sign in again?",
-      label: { confirm: "Sign in", cancel: "Not now" },
-    })
+    const again = await this.context.ui.dialog.confirm(
+      needsApproval(account.server, account.version)
+        ? {
+            title: "Approve this device again",
+            message:
+              "The swarm's server was updated, and devices can do more now, such as open ports of your sandboxes on this " +
+              "computer. Nobody allowed that for this device yet, so please approve it once more in your browser. " +
+              "Nothing is wrong, and your remote sessions go on meanwhile.",
+            label: { confirm: "Get a code", cancel: "Not now" },
+          }
+        : {
+            title: "This device was signed out",
+            message: "Someone signed it out, your password changed, or it wasn't used for 30 days. Sign in again?",
+            label: { confirm: "Sign in", cancel: "Not now" },
+          },
+    )
     if (again) await this.signIn(account)
   }
 
@@ -1148,7 +1159,7 @@ export class Swarm {
   }
 
   private async signedIn({ server, fingerprint, shown }: Waiting, { token, username }: { token: string; username: string }) {
-    const account = { server, fingerprint, username, token }
+    const account = { server, fingerprint, username, token, version: versionAt(server) }
     try {
       await save(account)
     } catch (error) {

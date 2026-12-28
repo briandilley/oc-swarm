@@ -132,6 +132,9 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
               Allow what those agents ask before they do it, such as running a command in their sandbox
             </List.Item>
             <List.Item>Stop agents, and see every file they changed</List.Item>
+            <List.Item>
+              Open ports of your sandboxes on this device, where every program and every person on it can use them
+            </List.Item>
           </List>
           <Title order={4} fz="sm" fw={600} mt="sm">
             Give them things from this device

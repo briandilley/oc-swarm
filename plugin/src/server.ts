@@ -14,7 +14,7 @@ import type { SessionUsed } from "./used.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 6
+export const VERSION = 7
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
@@ -24,6 +24,10 @@ const TAKES_KEYS = 4
 const TAKES_FILES = 5
 /** The same for ChatGPT accounts. */
 const HAS_CHATGPT = 6
+/** The same for ports of sandboxes. */
+export const HAS_PORTS = 7
+/** Since then, a server only knows devices that were approved for what they can do now. */
+const APPROVED_SINCE = 7
 export const VERSION_HEADER = "swarm-device-version"
 const FINGERPRINT_HEADER = "swarm-fingerprint"
 const TOO_OLD = 426
@@ -349,6 +353,7 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
   const tooLong = AbortSignal.timeout(options.patience ?? PATIENCE)
   const signal = options.signal ? AbortSignal.any([options.signal, tooLong]) : tooLong
   const response = await send(to, method, path, { ...options, signal })
+  versions.set(to.server, versionOf(response))
   if (options.file && [404, 405].includes(response.status) && versionOf(response) < TAKES_FILES)
     throw new Problem(`${to.server} doesn't take files yet. Ask its administrator to update it, or remove the files.`, TOO_OLD)
   const answer = await read(to, response, options.exact && response.ok)
@@ -365,6 +370,14 @@ function checkVersion({ server }: To, response: Response, oldest = OLDEST_SERVER
   const reason = "is too old for the swarm's plugin in this OpenCode. Ask its administrator to update the server."
   throw new Problem(`${server} ${reason}`, TOO_OLD)
 }
+
+/** The version that each server had in its last answer. */
+const versions = new Map<string, number>()
+export const versionAt = (server: string) => versions.get(server)
+
+/** Whether a device was signed out because its server was updated, and lets devices do more. */
+export const needsApproval = (server: string, approvedAt = 1) =>
+  approvedAt < APPROVED_SINCE && (versionAt(server) ?? 1) >= APPROVED_SINCE
 
 /** Servers from before the first number don't send one. */
 const versionOf = ({ headers }: Response) => Number(headers.get(VERSION_HEADER) ?? 1)
