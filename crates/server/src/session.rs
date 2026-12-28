@@ -5,8 +5,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    agent_models, agents::Agents, background::on_one_line, hosts::Hosts, line::Waits, plans::Usable,
-    sleep::explain_ended, stops::Because,
+    agent_models, agents::Agents, background::on_one_line, hosts::Hosts, line::Waits,
+    plans::Usable, sleep::explain_ended, stops::Because,
 };
 
 pub const NO_CONNECTION: &str =
