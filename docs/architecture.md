@@ -88,6 +88,10 @@ and hosts open no ports.
 4. Plain HTTP only leads to HTTPS. None of it reaches the rest of the server.
 5. Wrong passwords have to wait longer each time, up to a minute, whoever tries. Links, codes for
    hosts and tokens are too long to guess. Codes for devices only work for someone signed in.
+6. Passkeys only work at `SWARM_URL`, if that has a name and a certificate from someone else, or is
+   `http://localhost`. The server compares what the browser signed with that address. Changing
+   how someone signs in needs a proof from the last ten minutes. See
+   [ADR 0040](adr/0040-passkeys-belong-to-one-address.md).
 
 `SWARM_OPEN_TO=computer` limits all this to the server's own computer, which is also how it
 starts on a computer with a public address. With `SWARM_URL`, a proxy or your own certificate
@@ -607,6 +611,7 @@ that is newer than the server is refused, so the server always goes first.
 - [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
 - [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)
+- [Passkeys belong to the server's one address](adr/0040-passkeys-belong-to-one-address.md)
 - [Backups have the database, and one key stays apart](adr/0030-back-up-restore-and-upgrade.md)
 
 ## First version

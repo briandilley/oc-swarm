@@ -71,7 +71,8 @@ trust only the authorities that the app and the computer know. They would refuse
 - iPhones refuse WebSockets to a server whose certificate a person only accepted in a warning.
   Our live updates are ordinary requests, which work. A terminal on the web pages has to work
   without WebSockets too, or need a certificate that the phone trusts.
-- Passkeys need a name and a certificate that the browser trusts, so they need a domain.
+- Passkeys need a name and a certificate that the browser trusts, so they need a domain. See
+  [ADR 0040](0040-passkeys-belong-to-one-address.md).
 - Whoever gets `deploy/secrets/certificate-key` can pretend to be the server. If that happens,
   delete the file and run `deploy/start --force-recreate`. All hosts and devices then have to
   join again.

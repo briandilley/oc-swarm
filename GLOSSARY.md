@@ -19,7 +19,10 @@ _Avoid_: Host code
 
 **Fingerprint**: What **Hosts** and **Devices** recognize a server by if it made its certificate itself. It belongs to the certificate's key, so it stays the same when the certificate or the address changes.
 
-**Sign-in link**: A private, one-time link where a **User** chooses a password. An **Administrator** creates it to invite someone or replace a forgotten password. The server prints the first one, which sets up the installation.
+**Passkey**: What a **User** can sign in with instead of a password. It stays in their device, password manager or security key, and works at only one address of the server.
+_Avoid_: Security key (that is one place to keep a **Passkey**), WebAuthn credential
+
+**Sign-in link**: A private, one-time link where a **User** chooses a password or a **Passkey**, which ends everything they signed in with before. An **Administrator** creates it to invite someone, or for someone who lost their way in. The server prints the first one, which sets up the installation, and whoever runs the server can print one for anyone.
 _Avoid_: Invitation
 
 **Group**: A set of **Users** who can be assigned a **Role** together.

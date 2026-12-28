@@ -41,6 +41,27 @@ see [Upgrade](#upgrade). Better, give it a fixed address in your router's
 settings, so that hosts and people still find it. The computer's name with `.local`, such as
 `https://home-server.local:8080`, also works on many networks.
 
+### Sign in with passkeys
+
+A passkey signs you in with your phone, computer, password manager or security key. You can use it
+instead of a password: choose it when you open your link, or add it later under "How you sign in" in
+the menu with your name.
+
+Browsers only allow passkeys at `http://localhost`, or if the server has a domain and a certificate
+that they trust. So they don't work at an address like `https://192.168.1.10:8080`. See "With a
+domain" below. They belong to that name. If you change it, people sign in with their password,
+or need a new link.
+
+If someone loses their passkeys or forgets their password, an administrator creates a new link for
+them under "People". If no administrator can sign in any more, run this where the server runs:
+
+```sh
+./deploy/sign-in-link alex
+```
+
+It prints a link that works once, for one hour. Whoever opens it chooses how `alex` signs in, and
+everything that worked before ends.
+
 ### Settings
 
 Put settings in `deploy/.env`, one per line, and run `./deploy/start` again:
@@ -68,7 +89,8 @@ there, unless everyone on the internet may reach the sign-in page.
 `./deploy/start` after each renewal. The server uses the new one within an hour. Or put an HTTPS
 proxy on the same computer and set only `SWARM_URL`. The server then stays at
 `http://localhost:8080` for the proxy. If you change to a domain later, join hosts again with a
-new code from their page, and connect OpenCode again.
+new code from their page, and connect OpenCode again. Passkeys only work at the address where people
+added them.
 
 If you run `swarm-server` without Compose, `swarm-server --help` lists its settings.
 
@@ -129,11 +151,15 @@ first.
    ```
 
 4. Sign in as an administrator. What was removed after the backup is back, such as people,
-   administrators, hosts, access and AI keys, and so are passwords that changed. Look through "People"
+   administrators, hosts, access and AI keys, and so are passwords that changed and passkeys that
+   people removed. Look through "People"
    first, and remove whoever shouldn't be there or be an administrator any more. Then look under
    "Hosts" how the sandboxes of each machine connect, because one may have the
    [normal network](#choose-how-sandboxes-connect) again although you took it away.
 5. Press "Open the server".
+
+Passkeys only work if the server still has the same name. Otherwise, people sign in with their
+password or need a new link. If you can't sign in yourself, run `./deploy/sign-in-link <username>`.
 
 The server is closed until then. Only administrators can sign in, nothing runs, and hosts delete
 nothing. So if it was the wrong backup, you can still restore another one with `--replace`. Once the
