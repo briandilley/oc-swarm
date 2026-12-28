@@ -13,6 +13,8 @@ export class LocalAi {
   tools: string[] = []
   /** Everything that it was sent. */
   seen = ""
+  /** Each request: the session of OpenCode that it was for, how that began, and what came last. */
+  asked: { session: string; first: string; last: string }[] = []
   /** What the last tool returned. */
   returned = ""
 
@@ -22,6 +24,8 @@ export class LocalAi {
       for await (const part of request) body += part
       this.seen += body
       const { messages, tools } = JSON.parse(body) as { messages: Message[]; tools?: { function: { name: string } }[] }
+      const [first, last] = [messages.find(({ role }) => role === "user"), messages.at(-1)].map((one) => (one ? textOf(one).slice(0, 300) : ""))
+      this.asked.push({ session: `${request.headers["x-session-id"]}`, first: first!, last: last! })
       const send = (delta: object, finish_reason: string | null = null) =>
         response.write(
           `data: ${JSON.stringify({ id: "x", created: 1, model: "test", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,

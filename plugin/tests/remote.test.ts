@@ -98,13 +98,13 @@ async function api(method: string, path: string, body?: object) {
   return { status: response.status, body: text ? JSON.parse(text) : undefined }
 }
 
-/** A local session. */
-async function chat() {
-  const { body } = await api("POST", "/session", { location: { directory: join(laptop.home, "project") } })
-  const at = `/session/${body.data.id}`
+/** A local session, by default a new one. */
+async function chat(known?: string) {
+  const id = known ?? ((await api("POST", "/session", { location: { directory: join(laptop.home, "project") } })).body.data.id as string)
+  const at = `/session/${id}`
   const messages = async () => (await api("GET", `${at}/message`)).body.data
   return {
-    id: body.data.id as string,
+    id,
     /** How often the chat heard something about a plan, whether the local agent has read it or not. */
     heard: async (what: string) => {
       const all = JSON.stringify([(await api("GET", `${at}/inbox`)).body, await messages()])
@@ -549,6 +549,10 @@ test("the terminal asks before a local agent uses remote sessions", async () => 
   await terminal.shows("This counts for the whole chat.")
   await terminal.capture("remote-permission")
   await terminal.close()
+  // Otherwise the chat stays at work, and OpenCode has it go on after every restart in the tests below.
+  const local = await chat(ai.asked.at(-1)!.session)
+  await local.answer((await local.asks()).id, "reject", "Not now")
+  await local.done()
 })
 
 test("a plan of a local agent starts once Alex has read and approved it in the terminal", async () => {
@@ -1005,11 +1009,20 @@ test("a prompt that wasn't sent stays unsent when OpenCode goes on after a resta
 })
 
 test("what an agent does without a new prompt appears by itself, once, and asks no AI", async () => {
+  // A plan that still runs, whose chat has heard everything.
+  const local = await chat()
+  const tasks = [{ ...START, title: "Plan ahead", prompt: "Planned" }]
+  const plan = idIn((await allowed(local, "remote_plan", { tasks })).returned)
+  await alex("POST", `/delegations/${plan}/approve`, { version: 1, hours: 4, messages: 30 })
+  const update = "Plan ahead on Linux containers is done"
+  await until("the update", async () => ai.asked.some(({ session, last }) => session === local.id && last.includes(plan) && last.startsWith("An update")))
+  await local.done()
+
   const session = await onMachine()
   await session.send("One")
   await session.ends("Agent: One")
   const remote = await session.remote()
-  const before = [ai.seen.length, promptsIn(remote)]
+  const before = [ai.asked.length, promptsIn(remote)] as const
   // Such as after a command in the background ended.
   const goesOn = (text: string) =>
     adds(remote, [{ type: "started" }, { type: "text", id: `text_${text}`, text }, { type: "ended" }])
@@ -1021,11 +1034,17 @@ test("what an agent does without a new prompt appears by itself, once, and asks 
   laptop.run("service", "start")
   // Every app of OpenCode asks for this when it shows a session, and only then does our part start in its folder.
   await api("GET", `/agent${inFolder()}`)
+  await api("GET", `/agent?location[directory]=${encodeURIComponent(join(laptop.home, "project"))}`)
   const all = await session.ends("Agent: While it was closed")
-  await sleep(8_000)
+  // Longer than the plugin waits before it looks at a plan again.
+  await sleep(12_000)
   assert.deepEqual(await session.story(), all)
   assert.deepEqual(all, ["Alex: One", "Agent: One", "Agent: By itself", "Agent: While it was closed"])
-  assert.deepEqual([ai.seen.length, promptsIn(remote)], before)
+  assert.equal(promptsIn(remote), before[1])
+  // Neither for this session nor for the chat of the plan, nor for any other. This names those that did.
+  assert.deepEqual(ai.asked.slice(before[0]), [])
+  assert.equal(await local.heard(update), 1)
+  await alex("POST", `/delegations/${plan}/end`)
   // The next prompt goes on from there.
   await session.send("Two")
   assert.deepEqual(await session.ends("Agent: Two"), [...all, "Alex: Two", "Agent: Two"])
