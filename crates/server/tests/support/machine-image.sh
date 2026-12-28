@@ -1,10 +1,13 @@
 #!/bin/sh
 # Makes an image for virtual machines with the same files as one for containers, unless
 # an earlier test did, and prints its name. All tests outside of the worker share them.
+# The name also says how images were made, so another version of this project makes its own.
 set -eu
-target=$(cd "$(dirname "$0")/../../../../target" && pwd)
+top=$(cd "$(dirname "$0")/../../../.." && pwd)
+target=$top/target
 state=$target/qemu-sessions
-name=test-$(docker image inspect -f '{{.Id}}' "$1" | cut -d : -f 2 | cut -c 1-12)
+made=$(cat "$top/crates/worker/src/qemu/image.rs" "$top/crates/helper/src/boot.rs" | cksum | cut -d " " -f 1)
+name=test-$(docker image inspect -f '{{.Id}}' "$1" | cut -d : -f 2 | cut -c 1-12)-$made
 mkdir -p "$state"
 exec 9>"$state/lock"
 flock 9

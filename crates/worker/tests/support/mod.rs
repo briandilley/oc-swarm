@@ -7,6 +7,7 @@ pub mod tools;
 use std::{
     collections::HashMap,
     fs::{self, File},
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -107,12 +108,20 @@ impl TestQemu {
 
     pub fn for_host(host: &str) -> Self {
         let state = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/qemu-test");
-        fs::create_dir_all(state).unwrap();
+        // Another version of this project makes images of its own.
+        let made = [
+            include_str!("../../src/qemu/image.rs"),
+            include_str!("../../../helper/src/boot.rs"),
+        ];
+        let mut version = DefaultHasher::new();
+        made.hash(&mut version);
+        let state = format!("{state}/{:08x}", version.finish() as u32);
+        fs::create_dir_all(&state).unwrap();
         let only = File::create(format!("{state}/lock")).unwrap();
         only.lock().unwrap();
-        let folder = PathBuf::from(state).join("qemu");
+        let folder = PathBuf::from(&state).join("qemu");
         if !folder.join("images").join(image::NAME).exists() {
-            prepare(&["--state-dir", state]);
+            prepare(&["--state-dir", &state]);
         }
         Self::with(host, folder)
     }
