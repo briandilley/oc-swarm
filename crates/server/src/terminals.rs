@@ -127,6 +127,14 @@ impl Terminals {
         tool: Tool,
         size: TerminalSize,
     ) -> sqlx::Result<Result<(), Denied>> {
+        match self.sandboxes.host_of_running(by, sandbox).await? {
+            Ok(host) => {
+                if let Some(reason) = self.sandboxes.hosts.refuses_sign_ins(host) {
+                    return Ok(Err(Denied::Unavailable(reason)));
+                }
+            }
+            Err(denied) => return Ok(Err(denied)),
+        }
         let start = StartTerminal {
             id: tool.terminal().to_string(),
             // Not where people work, so that settings of a project don't count.

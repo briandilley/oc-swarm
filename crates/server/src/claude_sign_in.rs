@@ -191,6 +191,9 @@ impl Hosts {
     /// Asks a worker for something about signing in to Claude. Otherwise says why it can't, in
     /// words to show the owner.
     async fn claude_sign_in(&self, daemon: Daemon, asked: Asked) -> Result<Stream, String> {
+        if let Some(reason) = self.refuses_sign_ins(daemon.host_id) {
+            return Err(reason);
+        }
         let asked = ClaudeSignIn { body: Some(asked) };
         self.open_claude_sign_in(daemon.host_id, daemon.agent_id, daemon.owner_id, asked)
             .await
@@ -203,6 +206,10 @@ impl Hosts {
 
     /// Returns once nothing of it runs any more, so it can't write a login after that.
     pub async fn end_claude_sign_in(&self, daemon: Daemon, which: Which) -> Result<(), String> {
+        // Such a worker starts none, and signing out still has to work there.
+        if self.refuses_sign_ins(daemon.host_id).is_some() {
+            return Ok(());
+        }
         let end = Asked::End(EndTerminals {
             which: Some(which),
             unless_busy: false,

@@ -1,6 +1,6 @@
 mod support;
 
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Stdio, time::Duration};
 
 use ed25519_dalek::SigningKey;
 use reqwest::{Method, StatusCode};
@@ -10,14 +10,25 @@ use support::{
     browser::{Browser, add, add_machine, audit, done, person, refused, set_access, set_up},
     command,
     home::shares,
+    terminals::size,
     worker::{FakeWorker, TestHost, add_host, create_code, running_host, signal},
 };
 use swarm_protocol::v1::{
-    Backend, Disk, Heartbeat, HostUsage, NetworkKind, rejected::Reason, sandbox::Wanted,
+    Backend, Disk, Done, Heartbeat, HelperReply, HelperRequest, HostUsage, NetworkKind,
+    OpenSandbox, Opened, helper_reply, helper_request, rejected::Reason, sandbox::Wanted,
     sandbox_report::Status, server_message, worker_message,
 };
-use swarm_protocol::{OLDEST_WORKER, PROTOCOL_VERSION};
-use tokio::{process::Command, time::Instant};
+use swarm_protocol::{
+    OLDEST_WORKER, PROTOCOL_VERSION,
+    streams::{self, Stream},
+};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader, copy_bidirectional},
+    net::{TcpListener, TcpStream},
+    process::Command,
+    sync::mpsc,
+    time::{Instant, timeout},
+};
 
 fn text(output: &std::process::Output) -> String {
     String::from_utf8([&*output.stdout, &*output.stderr].concat()).unwrap()
@@ -355,6 +366,125 @@ async fn the_oldest_worker_still_runs_sandboxes() {
     worker.follow(id, Wanted::Deleted, Status::Gone).await;
     alex.wait_for(&sandboxes, |all| all.as_array().is_some_and(Vec::is_empty))
         .await;
+}
+
+/// Answers what the server asks an older host's sandboxes and agent daemons, and passes on
+/// whether that was about signing in.
+async fn answer(mut stream: Stream, daemon: u16, signs_in: mpsc::UnboundedSender<bool>) {
+    let Ok(open) = streams::read::<OpenSandbox>(&mut stream).await else {
+        return;
+    };
+    let _ = signs_in.send(open.claude_sign_in.is_some());
+    let _ = streams::write(&mut stream, &Opened::default()).await;
+    if open.agent {
+        // Such a worker doesn't know the field for signing in to Claude, and does this anyway.
+        let mut daemon = TcpStream::connect(("127.0.0.1", daemon)).await.unwrap();
+        let _ = copy_bidirectional(&mut stream, &mut daemon).await;
+    } else if let Ok(request) = streams::read::<HelperRequest>(&mut stream).await {
+        let start = matches!(request.body, Some(helper_request::Body::StartTerminal(_)));
+        let _ = signs_in.send(start);
+        let body = Some(helper_reply::Body::Done(Done {}));
+        let _ = streams::write(&mut stream, &HelperReply { body }).await;
+    }
+}
+
+/// It would open an empty shell instead, or send the agent daemon something that it can't read.
+#[tokio::test]
+async fn nobody_signs_in_through_the_oldest_worker_but_signing_out_works() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let program = here.join(format!(
+        "../protocol/oldest/{OLDEST_WORKER}/agent-daemon.mjs"
+    ));
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut daemon = Command::new("node")
+        .arg(program)
+        .env("PORT", port.to_string())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(daemon.stderr.take().unwrap()).lines();
+    assert_eq!(said.next_line().await.unwrap().unwrap(), "ready");
+
+    let (_database, server, alex) = set_up().await;
+    let host = add_host(&alex, "Old laptop").await;
+    let code = create_code(&alex, &host).await;
+    let (signs_in, mut asked) = mpsc::unbounded_channel();
+    let connect = async |version: u32| {
+        let mut worker = FakeWorker::connect(&server).await;
+        let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+        hello.protocol_version = version;
+        hello.backends = vec![Backend {
+            name: "docker".into(),
+            label: "Docker".into(),
+            systems: vec!["linux".into()],
+            containers: true,
+            least_memory_mb: 64,
+            ..Default::default()
+        }];
+        worker.introduce(hello).await.unwrap();
+        worker
+    };
+    let run = |worker: FakeWorker| {
+        let signs_in = signs_in.clone();
+        tokio::spawn(worker.serve(move |stream| answer(stream, port, signs_in.clone())))
+    };
+    let new = run(connect(PROTOCOL_VERSION).await);
+    let settings = add_machine(&alex, &host, "Linux", "linux").await;
+    let limits = json!({ "backend": "docker", "image": "test", "cpuMillis": 500, "memoryMb": 128 });
+    let change = json!({ "sandboxes": limits, "network": { "network": "proxy" } });
+    done(alex.patch(&settings, change).await).await;
+    set_access(&alex, &settings, &person(&alex, "alex").await, true).await;
+    let machine = settings.rsplit('/').next().unwrap();
+    let claude = json!({ "machineId": machine });
+    let plan = done(alex.post("/claude-plans", claude.clone()).await).await;
+    let plan = format!("/claude-plans/{}", plan["id"].as_str().unwrap());
+    let sandboxes = format!("/machines/{machine}/sandboxes");
+    let sandbox = add(&alex, &sandboxes, json!({ "name": "Tests" })).await;
+    let sandbox = format!("/sandboxes/{}", sandbox.rsplit('/').next().unwrap());
+
+    // Somebody goes back to the version from before.
+    new.abort();
+    alex.wait_until_online(&host, false).await;
+    run(connect(OLDEST_WORKER).await);
+    alex.wait_until_online(&host, true).await;
+    alex.wait_for(&sandbox, |sandbox| sandbox["state"] == "running")
+        .await;
+    while asked.try_recv().is_ok() {}
+    let sign_in = format!("{plan}/sign-in");
+    let account = json!({ "account": "plan", "size": size() });
+    let tool = json!({ "size": size() });
+    for refusal in [
+        alex.post("/claude-plans", claude).await,
+        alex.get(&sign_in).await,
+        alex.post(&sign_in, account).await,
+        alex.post(&format!("{sandbox}/logins/npm"), tool.clone())
+            .await,
+        alex.post(&format!("{sandbox}/logins/gh"), tool).await,
+    ] {
+        let reason = refused(refusal, StatusCode::CONFLICT).await;
+        assert!(reason.contains("This host needs an update"), "{reason}");
+    }
+
+    done(alex.delete(&plan).await).await;
+    alex.wait_for("/claude-plans", |all| *all == json!([]))
+        .await;
+    while let Ok(signs_in) = asked.try_recv() {
+        assert!(!signs_in);
+    }
+    let understood = async {
+        while let Some(line) = said.next_line().await.unwrap() {
+            assert!(!line.contains("wrong request"), "{line}");
+            if line == "understood plan/sign-out" {
+                return;
+            }
+        }
+        panic!("the daemon ended");
+    };
+    let understood = timeout(Duration::from_secs(10), understood).await;
+    understood.expect("nobody signed out");
 }
 
 /// It would start a container with the normal network again, and never say so.

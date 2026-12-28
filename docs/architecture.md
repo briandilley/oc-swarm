@@ -604,7 +604,9 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 
 The server also lets in older workers, from `OLDEST_WORKER` in `crates/protocol/src/lib.rs`, so
 that hosts can be updated after it. The host's page says which ones still wait for that. A worker
-that is newer than the server is refused, so the server always goes first.
+that is newer than the server is refused, so the server always goes first. While a worker is
+connected, the server knows its version. On a host that is too old for it, nobody can sign in to
+Claude, npm or `gh` from the page, which says so before anything opens there.
 
 ## Decisions
 

@@ -106,7 +106,7 @@ async fn serve(
         // The only thing that a host asks this way.
         move |stream| git.clone().answer(id, stream),
     );
-    let (presence, mut changed) = hosts.connect(id, opener);
+    let (presence, mut changed) = hosts.connect(id, hello.protocol_version, opener);
     // After `connect`, so that opening the server either counts here already or is heard below.
     let removed = hosts.removed_among(&hello.earlier_host_ids).await?;
     let closed = hosts.are_closed().await?;

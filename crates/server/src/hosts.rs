@@ -258,9 +258,14 @@ pub struct Machine {
 /// with the proxy, but leave a container connected that has the normal network already, and
 /// don't say so.
 const NETWORKS_SINCE: u32 = 28;
+/// The first one where people sign in to Claude and to tools in a terminal. Workers before it
+/// would open an empty shell for a tool, and connect to the agent daemon itself for Claude.
+const SIGN_INS_SINCE: u32 = 30;
 
 pub const NEEDS_UPDATE: &str = "This host needs an update first. Its worker is too old for the \
      normal network.";
+const TOO_OLD_TO_SIGN_IN: &str = "This host needs an update first. Its worker is too old to sign \
+     in from here. Ask an administrator to update it.";
 
 impl Machine {
     /// Whether nothing can run there until someone updates the worker.
@@ -1244,8 +1249,19 @@ impl Hosts {
     /// Marks the host online until the returned value is dropped. An earlier
     /// connection from the same host ends. The receiver gets a message whenever the
     /// host's list of sandboxes changes, and closes when it should disconnect.
-    pub fn connect(&self, id: Uuid, opener: Opener) -> (Presence, mpsc::Receiver<()>) {
-        self.connected.add(id, opener)
+    pub fn connect(
+        &self,
+        id: Uuid,
+        protocol_version: u32,
+        opener: Opener,
+    ) -> (Presence, mpsc::Receiver<()>) {
+        self.connected.add(id, protocol_version, opener)
+    }
+
+    /// Why nobody can sign in to Claude or a tool in a terminal there, if its worker is too old.
+    pub fn refuses_sign_ins(&self, host: Uuid) -> Option<String> {
+        let version = self.connected.lock().get(&host)?.protocol_version;
+        (version < SIGN_INS_SINCE).then(|| TOO_OLD_TO_SIGN_IN.into())
     }
 
     /// Confirms that a connected host still belongs to the swarm, and returns its
@@ -1761,6 +1777,8 @@ pub struct SandboxUsage {
 struct Connection {
     /// Asks the connection to send the list of sandboxes. Dropping this ends it.
     sender: mpsc::Sender<()>,
+    /// What its worker knows. It can be older than this server.
+    protocol_version: u32,
     usage: Option<Usage>,
     sandboxes: HashMap<Uuid, Reported>,
     kept: Vec<Kept>,
@@ -1804,7 +1822,12 @@ impl Connected {
         self.lock().remove(&host);
     }
 
-    fn add(&self, host: Uuid, opener: Opener) -> (Presence, mpsc::Receiver<()>) {
+    fn add(
+        &self,
+        host: Uuid,
+        protocol_version: u32,
+        opener: Opener,
+    ) -> (Presence, mpsc::Receiver<()>) {
         let (sender, receiver) = mpsc::channel(1);
         let presence = Presence {
             connected: self.clone(),
@@ -1813,6 +1836,7 @@ impl Connected {
         };
         let connection = Connection {
             sender,
+            protocol_version,
             usage: None,
             sandboxes: HashMap::new(),
             kept: Vec::new(),

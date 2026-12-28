@@ -166,6 +166,10 @@ impl Plans {
             Ok(ready) => ready,
             Err(denied) => return Ok(Err(denied)),
         };
+        // Before it downloads Claude Code for nothing.
+        if let Some(reason) = self.hosts.refuses_sign_ins(host) {
+            return Ok(Err(Denied::Unavailable(reason)));
+        }
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
              VALUES ($1, $2, $3, 'claude-plan', $4)
