@@ -289,7 +289,9 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
         // A lost device may have its passkey again.
         | ["confirm" | "passkeys" | "password", ..]
         | ["hosts", _, "code" | "revoke" | "machines"]
-        | ["hosts", _, "machines", _, "access", _] => true,
+        | ["hosts", _, "machines", _, "access", _]
+        // One that was removed since the backup is back.
+        | ["hosts", _, "model-addresses", ..] => true,
         ["hosts", _] | ["hosts", _, "machines", _] => method != Method::DELETE,
         _ => false,
     }
@@ -434,6 +436,7 @@ mod tests {
             (Method::POST, "/hosts/1/code", true),
             (Method::PATCH, "/hosts/1/machines/2", true),
             (Method::DELETE, "/hosts/1/machines/2/access/person-3", true),
+            (Method::DELETE, "/hosts/1/model-addresses/2", true),
             (Method::DELETE, "/model-servers/1", true),
             (
                 Method::DELETE,
