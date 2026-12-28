@@ -8,8 +8,8 @@ use support::{Helper, IMAGE, TestDocker, TestQemu, reply, spec};
 use swarm_protocol::{
     streams::{self, Stream},
     v1::{
-        EndTerminals, ListTerminals, ShowTerminal, StartTerminal, Terminal, TerminalInput,
-        TerminalShown, TerminalSize, end_terminals::Which, helper_reply::Body,
+        EndTerminals, ListTerminals, NetworkKind, ShowTerminal, StartTerminal, Terminal,
+        TerminalInput, TerminalShown, TerminalSize, end_terminals::Which, helper_reply::Body,
         helper_request::Body as Request,
     },
 };
@@ -251,7 +251,7 @@ in_both! {
     running_out_of_memory_ends_only_what_used_it
 }
 
-async fn programs_find_a_real_terminal(sandbox: Sandbox) {
+async fn programs_find_a_real_terminal(mut sandbox: Sandbox) {
     let mut page = sandbox.start("one").await;
     assert_eq!(page.shown.from, 0);
     let seen = page.run("tty; stty size; echo $TERM; id -u; pwd").await;
@@ -262,6 +262,12 @@ async fn programs_find_a_real_terminal(sandbox: Sandbox) {
     let (found, ..) = sandbox.helper.shell(find).await;
     assert!(found.contains("/.swarm/helper git-login\n"), "{found}");
     let seen = page.run(find).await;
+    assert!(seen.starts_with(&found), "{seen}, not {found}");
+    // And the same way to the network.
+    let proxy = "env | grep -i _proxy= | sort; echo end";
+    let (found, ..) = sandbox.helper.shell(proxy).await;
+    assert_eq!(found.matches("=http://127.0.0.1:3128\n").count(), 4);
+    let seen = page.run(proxy).await;
     assert!(seen.starts_with(&found), "{seen}, not {found}");
     // Nothing of its supervisor's, such as the socket to the helper.
     // Without a pipe, because the shell would briefly have that open too.
@@ -331,6 +337,20 @@ async fn programs_find_a_real_terminal(sandbox: Sandbox) {
             .await
             .starts_with("hello from riley\n")
     );
+
+    // With the normal network, nothing leads to a proxy that isn't there.
+    drop(page);
+    let host = sandbox.host.backend();
+    host.stop(&sandbox.id).await.unwrap();
+    let start = host.start(&sandbox.id, NetworkKind::Normal);
+    start.await.unwrap();
+    sandbox.helper = Helper::connect(host, &sandbox.id).await;
+    assert_eq!(sandbox.helper.shell(proxy).await.0, "end\n");
+    let mut page = sandbox.start("two").await;
+    let seen = page.run(proxy).await;
+    assert!(seen.starts_with("end\n"), "{seen}");
+    let seen = page.run(find).await;
+    assert!(seen.contains("/.swarm/helper git-login"), "{seen}");
 }
 
 async fn closing_ends_only_what_was_started_there(sandbox: Sandbox) {
