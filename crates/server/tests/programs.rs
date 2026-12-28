@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use support::{
     PATIENCE, Server, TestDatabase,
     browser::{Browser, PASSWORD, add_machine, done, invite, refused, set_access, set_up},
+    builder::StandIn,
     worker::{FakeWorker, Fetching, add_host, create_code},
 };
 use swarm_protocol::{
@@ -1201,4 +1202,35 @@ async fn a_host_that_was_offline_hears_that_it_should_try_again() {
     };
     worker.send(Body::Programs(told(&own, vec![again]))).await;
     working.shows(|host| host["state"] == "failed").await;
+}
+
+/// The container beside the server, which builds programs with other versions of OpenCode.
+#[tokio::test]
+async fn the_server_waits_for_what_builds_programs() {
+    let mut place = Place::new().await;
+    place.bring(&label("2.6.7", 'a', 44, 42)).await;
+    let socket = place.folder.path().join("builder.sock");
+    // Left by a server that was ended.
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let setting =
+        |name: &str, path: &std::path::Path| (name.to_owned(), path.to_str().unwrap().to_owned());
+    let settings = [
+        setting("SWARM_AGENT_PROGRAM", &place.file()),
+        setting("SWARM_BUILDER", &socket),
+    ];
+    place.server.process.kill().await.unwrap();
+    place.server.start_again(&place.database, &settings).await;
+    let late = tokio::time::Instant::now() + PATIENCE;
+    while tokio::net::UnixStream::connect(&socket).await.is_err() {
+        assert!(tokio::time::Instant::now() < late, "it never listens");
+        sleep(Duration::from_millis(20)).await;
+    }
+    let source = "a".repeat(64);
+    let container = StandIn::connect(socket.clone(), &source).await;
+    let container = container.unwrap_or_else(|status| panic!("refused with {status}"));
+    let second = StandIn::connect(socket.clone(), &source).await;
+    assert_eq!(second.err().unwrap(), StatusCode::CONFLICT);
+    // Nobody wants anything built, so nothing can be had.
+    let (status, _) = container.get("/@opencode%2fcore").await;
+    assert_eq!(status, StatusCode::GONE);
 }

@@ -276,28 +276,34 @@ async fn the_older_open_code_goes_the_whole_way() {
     assert_eq!(label.open_code, older().number());
     let tested = both.server.builder.registry().tested().number();
     assert_eq!(label.goes_back_to, [tested]);
-    // Nobody asked for a package twice, or for one that npm didn't choose.
-    let asked = both.server.place.asked();
-    println!("{} requests, {} bytes", asked.len(), program.size);
+    println!("the program has {} bytes", program.size);
     both.is_ready().await;
 }
 
-/// How long each part takes, and how much memory it needs.
+/// How long each part takes, and how much memory it needs. Files count too.
 async fn tell(both: &Both) {
     let began = Instant::now();
-    let mut before = None;
+    let (mut before, mut most) = (None, 0);
     loop {
         let parts = both.server.builder.progress().map(|it| it.parts);
         let running = parts.and_then(|all| {
             let one = all.into_iter().find(|one| one.state == PartIs::Running);
             one.map(|one| one.part)
         });
-        if running.is_some() && running != before {
-            let peak = both.inside(&["cat", "/sys/fs/cgroup/memory.peak"]).await;
-            let peak = peak.trim().parse::<u64>().unwrap_or_default() >> 20;
-            println!("{:?}: {running:?}, {peak} MB until now", began.elapsed());
-            before = running;
+        if running != before {
+            println!(
+                "{:?}: {running:?}, {} MB before",
+                began.elapsed(),
+                most >> 20
+            );
+            (before, most) = (running, 0);
         }
+        // It may just be ending.
+        let mut now = Command::new("docker");
+        now.args(["exec", &both.name, "cat", "/sys/fs/cgroup/memory.current"]);
+        let now = now.output().await.unwrap().stdout;
+        let now = String::from_utf8_lossy(&now).trim().parse::<u64>();
+        most = most.max(now.unwrap_or_default());
         sleep(Duration::from_millis(500)).await;
     }
 }
