@@ -244,14 +244,14 @@ const adds = (id: string, entries: object[]) =>
      UPDATE sessions SET active_at = now() WHERE id = '${id}'`,
   )
 
-async function signIn(address: string) {
-  const started = await start({ server: address }, "laptop")
-  await alex("POST", "/device-requests/answer", { code: started.code, approve: true })
+async function signIn(address: string, computer = laptop, person = alex) {
+  const started = await start({ server: address }, computer === laptop ? "laptop" : "desktop")
+  await person("POST", "/device-requests/answer", { code: started.code, approve: true })
   const answer = await progress({ server: address }, started.secret)
   assert.equal(answer.state, "approved")
   if (answer.state !== "approved") return
-  await mkdir(dirname(laptop.account), { recursive: true, mode: 0o700 })
-  await writeFile(laptop.account, JSON.stringify({ server: address, username: answer.username, token: answer.token }), {
+  await mkdir(dirname(computer.account), { recursive: true, mode: 0o700 })
+  await writeFile(computer.account, JSON.stringify({ server: address, username: answer.username, token: answer.token }), {
     mode: 0o600,
   })
 }
@@ -441,6 +441,25 @@ test("a refusal starts nothing, and names stay here until Alex agrees", async ()
   assert.deepEqual(asked.resources, ["See the names of your machines, AI connections, shared tools and remote sessions"])
   assert.match(returned, /“Linux containers”, linux/)
   assert.match(returned, /“Work”/)
+})
+
+test("without any machine, /swarm says whom to ask for one", async () => {
+  const { id } = (await alex("GET", "/people")).find((one: { username: string }) => one.username === "riley")
+  const [host] = await alex("GET", "/hosts")
+  const access = `/hosts/${host.id}/machines/${machine}/access/person-${id}`
+  await alex("DELETE", access)
+  const desktop = await Computer.start()
+  try {
+    await signIn(swarm.url, desktop, riley)
+    const terminal = await desktop.opencode()
+    await terminal.shows("ctrl+p commands")
+    await terminal.command("/swarm")
+    await terminal.shows("You can't use any machine yet. Ask an administrator to add you to one.")
+    await terminal.capture("native-no-machines")
+  } finally {
+    await desktop.stop()
+    await alex("PUT", access)
+  }
 })
 
 test("sessions that Alex started need an answer of their own, and Riley's don't exist", async () => {

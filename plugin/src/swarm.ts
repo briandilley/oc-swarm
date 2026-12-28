@@ -103,6 +103,7 @@ const MACHINES_EVERY = 60_000
 
 const NOT_SENT = "The connection was lost before this was sent. Press enter to send it."
 const NOT_ANSWERED = "The connection was lost before your answer arrived, so the agent still waits for it."
+const NO_MACHINES = ["No machines yet", "You can't use any machine yet. Ask an administrator to add you to one."] as const
 const NOT_ADDED = "The connection was lost before the key arrived, so nothing was added."
 /** What the server takes as the name of an AI connection. */
 const LONGEST_NAME = 60
@@ -303,6 +304,7 @@ export class Swarm {
       return this.showSessions()
     }
     const [all, earlier] = await this.patiently(Promise.all([this.ask(machines), this.ask(sessions)]))
+    if (!all.length && !earlier.length) return this.tell(...NO_MACHINES)
     const waits = (one: Session) => stateOf(one).tone === "warning"
     const row = (one: Session) => ({
       title: titleOf(one),
@@ -1177,7 +1179,7 @@ export class Swarm {
     for (;;) {
       const all = await this.patiently(this.ask(machines))
       if (!all.length) {
-        await this.tell("No machines yet", "You can't use any machine yet. Ask an administrator to add you to one.")
+        await this.tell(...NO_MACHINES)
         return
       }
       const places = all.flatMap((machine) => machine.personal.map((sandbox) => ({ machine, ...sandbox })))
