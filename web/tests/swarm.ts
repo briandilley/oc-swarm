@@ -411,7 +411,14 @@ export class Swarm {
   addUnownedSandbox() {
     const labels = Object.entries({ host: this.host, sandbox: randomUUID(), owner: randomUUID(), machine: randomUUID() })
     const all = labels.map(([name, value]) => `--label=swarm.${name}=${value}`)
-    execFileSync("docker", ["run", "-d", "--init", ...all, "alpine:3.20", "sh", "-c", "echo kept > file; sleep 1000"])
+    // The worker deletes sandboxes that it doesn't know and that never ran. This is one until it has started.
+    const worker = this.worker!.child
+    worker.kill("SIGSTOP")
+    try {
+      execFileSync("docker", ["run", "-d", "--init", ...all, "alpine:3.20", "sh", "-c", "echo kept > file; sleep 1000"])
+    } finally {
+      worker.kill("SIGCONT")
+    }
   }
 
   /** Changes something in the database that nobody can change on the pages, or reads it. */
