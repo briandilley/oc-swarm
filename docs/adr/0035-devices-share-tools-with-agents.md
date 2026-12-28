@@ -34,7 +34,7 @@ inputs are cut there, and say so.
 
 A browser can allow it, or the device that shares the tool. Any other device can only refuse.
 Otherwise a stolen token of one device could use the tools of another. The server tells the device
-which answer allowed a call and whether it was given there. The plugin remembers its own answers, and
+which answer allowed a call and whether it was given there. The plugin remembers its own answers in a file next to the token, and
 refuses a call that names one it doesn't know. So somebody who only has the token, on another
 computer, can't have the plugin on Alex's laptop run its tools.
 

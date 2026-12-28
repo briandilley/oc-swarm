@@ -11,6 +11,7 @@ import { createHash } from "node:crypto"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { load } from "./account.ts"
+import { allow } from "./allowed.ts"
 import { careful } from "./careful.ts"
 import {
   add,
@@ -910,7 +911,10 @@ async function answerIn(context: Context, local: string, remote: string, questio
         continue
       }
       const given = state.status === "answered" ? (state.answer as { answer?: Answer; reason?: string }) : {}
-      await ask((access) => answer(access, remote, question.id, given.answer ?? "refuse", given.reason ?? ""))
+      const { answer: decision = "refuse", reason = "" } = given
+      // First, because the call may arrive before this hears that the answer did.
+      if (question.shared && decision !== "refuse") await allow(question.id)
+      await ask((access) => answer(access, remote, question.id, decision, reason))
       return
     }
   } catch (error) {

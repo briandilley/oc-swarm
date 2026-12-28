@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -10,6 +10,7 @@ import { test, type TestContext } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Account } from "../src/account.ts"
+import { allow, isAllowed } from "../src/allowed.ts"
 import { type Configured, keysIn, markOf, playwright, problemWith, secretsOf, type Web, without } from "../src/configured.ts"
 import { Link } from "../src/link.ts"
 import type { Tool } from "../src/mcp.ts"
@@ -231,7 +232,7 @@ test("nothing runs that Alex didn't see and allow", async (context) => {
   // Someone with the token says elsewhere that Alex allowed it on this computer.
   const stolen = await here.use("echo", {}, { question: "q", onDevice: true })
   assert.ok(stolen.failed && stolen.text.includes("doesn't know that the person allowed this"))
-  await here.sharing.allow("q")
+  await allow("q", join(here.folder, "sign-ins"))
   assert.equal((await here.use("echo", {}, { question: "q", onDevice: true })).failed, false)
   assert.equal((await here.use("other")).failed, true)
 
@@ -495,6 +496,22 @@ test("secrets of the shell are taken out too, and nothing else of it", () => {
   const address = { DATABASE_URL: "postgres://alex:in-address@localhost:5432/shop", HOMEPAGE: "http://localhost:3000/a@b" }
   const secrets = secretsOf(local, { ...secret, ...harmless, ...address })
   assert.deepEqual(new Set(secrets), new Set([...Object.values(secret), "in-address"]))
+})
+
+test("what Alex allowed here is remembered for a while, and only Alex can change it", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "swarm-allowed-"))
+  context.after(() => rm(folder, { recursive: true }))
+  assert.equal(await isAllowed("one", folder), false)
+  const all = Array.from({ length: 20 }, () => randomUUID())
+  await Promise.all(all.map((one) => allow(one, folder)))
+  for (const one of all) assert.equal(await isAllowed(one, folder), true)
+  assert.equal(await isAllowed(all[0]!.slice(1), folder), false)
+  await assert.rejects(allow("one\ntwo", folder))
+  assert.equal((await stat(join(folder, "allowed"))).mode & 0o777, 0o600)
+  await writeFile(join(folder, "allowed"), Array.from({ length: 5_000 }, (_, at) => `${at}-${all[0]}\n`).join(""))
+  await allow(all[1]!, folder)
+  assert.deepEqual([await isAllowed(all[1]!, folder), await isAllowed(`10-${all[0]}`, folder)], [true, false])
+  assert.deepEqual(await readdir(folder), ["allowed"])
 })
 
 test("on Windows, Alex hears at once that sharing doesn't work there", async () => {

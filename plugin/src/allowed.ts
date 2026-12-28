@@ -1,0 +1,59 @@
+// Which questions about shared tools the person answered with yes on this device. The server says that too, but
+// whoever has only the device's token could have told it so from elsewhere. Questions show in a terminal and
+// in OpenCode's server, which are two programs. So this is a file next to the device's token.
+
+import { randomUUID } from "node:crypto"
+import { constants } from "node:fs"
+import { open, rename, rm } from "node:fs/promises"
+import { join } from "node:path"
+
+import { folder as usual, prepare } from "./account.ts"
+
+const MOST = 1_000
+/** Then only the last ones stay. */
+const LARGEST = 100_000
+const fileIn = (folder: string) => join(folder, "allowed")
+
+async function lines(folder: string) {
+  try {
+    const opened = await open(fileIn(folder), constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      return (await opened.readFile("utf8")).split("\n").filter(Boolean)
+    } finally {
+      await opened.close()
+    }
+  } catch {
+    return []
+  }
+}
+
+export const isAllowed = async (question: string, folder = usual) => (await lines(folder)).includes(question)
+
+/** Remembers it before the server hears of it. */
+export async function allow(question: string, folder = usual) {
+  if (!/^[\w-]{1,100}$/.test(question)) throw new Error("the server asked something without a proper ID")
+  await prepare(folder)
+  // Two programs can add something at once this way.
+  const opened = await open(fileIn(folder), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+  let size: number
+  try {
+    await opened.write(`${question}\n`)
+    size = (await opened.stat()).size
+  } finally {
+    await opened.close()
+  }
+  if (size <= LARGEST) return
+  const unfinished = `${fileIn(folder)}.${randomUUID()}`
+  try {
+    const next = await open(unfinished, "wx", 0o600)
+    try {
+      await next.writeFile(`${(await lines(folder)).slice(-MOST).join("\n")}\n`)
+    } finally {
+      await next.close()
+    }
+    await rename(unfinished, fileIn(folder))
+  } catch (error) {
+    await rm(unfinished, { force: true })
+    throw error
+  }
+}

@@ -9,6 +9,7 @@ import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Account } from "./account.ts"
+import { isAllowed } from "./allowed.ts"
 import { type Configured, folderOf, isWeb, type Local, longEnough, markOf, playwright, secretsOf, type Web, without } from "./configured.ts"
 import { Pace, type Link } from "./link.ts"
 import { Copy, Failure, type Result, type Tool } from "./mcp.ts"
@@ -51,8 +52,7 @@ export type Choice = {
 }
 export type Kept = {
   choices: Choice[]
-  /** What the person allowed on this device. The server names one of them for each call that it
-   * says was allowed here. */
+  /** What the person allowed on this device with an earlier plugin. Newer answers are in a file. */
   allowed: string[]
 }
 export type Keep = readonly [Readonly<Kept>, (change: (kept: Kept) => void) => Promise<void>]
@@ -71,7 +71,6 @@ const LOOK_AT_SETTINGS = 5_000
 const SOON = 500
 const LONGEST_LOOK = 5_000
 const LONGEST_WAIT = 15_000
-const MOST_ALLOWED = 1_000
 /** The server's limits. */
 const LONGEST_TEXT = 100_000
 /** Of what an MCP server says when it refuses something. */
@@ -102,7 +101,7 @@ type Outside = {
   request: <T>(account: Account, ask: (access: Access) => Promise<T>) => Promise<T>
   /** Tells the person why something isn't shared. */
   tell: (name: string, why: string) => void
-  /** Where sign-ins are, if not in the usual folder. */
+  /** For sign-ins and what the person allowed, if not the usual one. */
   folder?: string
 }
 
@@ -167,9 +166,6 @@ export class Sharing {
     await this.signIns.save(id, signIn)
     this.told.delete(`sign in ${id}`)
   }
-
-  /** Remembers that the person allowed something here, before the server hears it. */
-  allow = (question: string) => this.change((kept) => void (kept.allowed = [...kept.allowed, question].slice(-MOST_ALLOWED)))
 
   private change = (change: (kept: Kept) => void) => this.outside.keep[1](change)
 
@@ -344,7 +340,8 @@ export class Sharing {
     const choice = this.now.find(({ id }) => id === order.server)
     if (!choice?.tools.some(({ name }) => name === order.tool)) return problem(NOT_SHARED)
     // Whoever has only the token, on another computer, can't say that this happened here.
-    if (order.onDevice && !this.outside.keep[0].allowed.includes(order.question))
+    const { keep, folder } = this.outside
+    if (order.onDevice && !keep[0].allowed.includes(order.question) && !(await isAllowed(order.question, folder)))
       return problem("This device doesn't know that the person allowed this. Nothing happened.")
     const is = await this.settingsOf(choice)
     if (!is) return problem(CHANGED)

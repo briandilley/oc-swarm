@@ -14,6 +14,7 @@ import { agentOf } from "../src/native-session.ts"
 import { excerpt, marked } from "../src/remote.ts"
 import { progress, questions, start, VERSION } from "../src/server.ts"
 import { Cable } from "./cable.ts"
+import { Elsewhere } from "./elsewhere.ts"
 import { LocalAi } from "./local-ai.ts"
 import { Computer } from "./terminal.ts"
 
@@ -877,6 +878,56 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   assert.ok(existsSync(join(laptop.home, "project", "started-here")))
   assert.ok(!existsSync(join(folder(), "started-here")), "an MCP server started for the machine")
   await terminal.close()
+})
+
+test("Alex sees where a shared tool works before a session on a machine uses it", async () => {
+  const there = await Elsewhere.start()
+  await laptop.configure({ ...localAi, mcp: { servers: { tracker: { type: "remote", url: there.url, oauth: false } } } })
+  laptop.run("service", "restart")
+  const terminal = await laptop.opencode()
+  try {
+    await terminal.shows("ctrl+p commands")
+    await terminal.command("/swarm-share")
+    await terminal.shows("Which MCP server should your remote agents use?")
+    await terminal.command("tracker")
+    await terminal.shows("Is this the “tracker” that you mean?")
+    await terminal.enter()
+    await terminal.shows("Agents get what you can do there")
+    await terminal.enter()
+    await terminal.shows("Don't share")
+    await terminal.command("Share it")
+    await terminal.shows("Your remote agents can use “tracker”")
+    type Device = { away: boolean; servers: unknown[] }
+    await until("shared", async () => (await alex("GET", "/shared-tools")).some(({ away, servers }: Device) => !away && servers.length))
+
+    const session = await onMachine()
+    const use = (text: string) => session.send(`shared_tracker_echo: ${JSON.stringify({ text })}\nDone.`)
+    const reply = async (answer: string) => {
+      const { id, fields } = await session.form()
+      const { origin } = new URL(there.url)
+      assert.ok(fields[0].description.includes(`This is a tool of the MCP server “tracker” at ${origin}, which you share from there.`), fields[0].description)
+      assert.ok(fields[0].description.includes("can do what you can do at that address"))
+      await api("POST", `${session.at}/form/${id}/reply`, { answer: { answer } })
+    }
+    await use("one")
+    await reply("refuse")
+    await session.ends(/Done\.$/)
+    assert.deepEqual(there.uses, [])
+    await use("two")
+    await reply("once")
+    await session.ends(/You said two.*Done\.$/s)
+    await use("three")
+    await reply("session")
+    await session.ends(/You said three.*Done\.$/s)
+    await use("four")
+    await session.ends(/You said four.*Done\.$/s)
+    assert.deepEqual(there.uses, ["echo", "echo", "echo"])
+  } finally {
+    await terminal.close()
+    await laptop.configure(localAi)
+    laptop.run("service", "restart")
+    there.stop()
+  }
 })
 
 test("a long conversation arrives in parts", () => {

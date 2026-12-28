@@ -7,6 +7,7 @@ import { createSignal } from "solid-js"
 
 import { openAccounts } from "./accounts.ts"
 import { type Account, forget, load, prepare, save } from "./account.ts"
+import { allow } from "./allowed.ts"
 import { openInBrowser } from "./browser.ts"
 import type { Server } from "./certificate.ts"
 import { PRIVACY } from "./chatgpt.ts"
@@ -796,7 +797,7 @@ export class Swarm {
     this.sending.add(key)
     try {
       // First, because the agent may go on before this hears that the answer arrived.
-      if (shared && decision !== "refuse") await this.sharing?.allow(question)
+      if (shared && decision !== "refuse") await allow(question)
       await this.once(
         key,
         async (access) => (await answer(access, session, question, decision, reason), true),
