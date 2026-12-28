@@ -1098,6 +1098,69 @@ async function goesOnAfterRestart({ at, story }: ReturnType<typeof native>) {
 }
 const times = (lines: string[], line: string) => lines.filter((one) => one === line).length
 
+test("an answer goes on where it was after the connection was lost, and everything is there once", async () => {
+  const session = await onMachine()
+  await session.send("Once upon ... a time")
+  const finish = await half()
+  await until("the first half", async () => (await session.story()).at(-1) === "Agent: Once upon")
+  const remote = await session.remote()
+  // Nothing arrives any more, and no connection ends, as after the laptop was closed or changed its network.
+  cable.silence()
+  finish()
+  await becomes(remote, "idle")
+  await alex("POST", `/sessions/${remote}/prompts`, { text: "Meanwhile" })
+  await until("the browser's prompt", async () => readBy(remote).length === 2)
+  await becomes(remote, "idle")
+  cable.change()
+  // It can take a while until the old connection counts as dead. The rest may come as another part.
+  const lines = await session.ends("Agent: Meanwhile")
+  const [asked, ...answer] = lines.slice(0, lines.indexOf("Alex: Meanwhile"))
+  assert.equal(asked, "Alex: Once upon ... a time")
+  assert.equal(answer.map((part) => part.replace(/^Agent: /, "")).join(""), "Once upon a time", lines.join("\n"))
+  assert.deepEqual(lines.slice(answer.length + 1), ["Alex: Meanwhile", "Agent: Meanwhile"])
+})
+
+test("two computers and a browser show the same session, and any of them can continue it", async () => {
+  const session = await onMachine()
+  await session.send("$ echo first\nOne is done")
+  await session.form()
+  const remote = await session.remote()
+  const desktop = await Computer.start()
+  try {
+    await desktop.configure(localAi)
+    await signIn(swarm.url, desktop)
+    const terminal = await desktop.opencode()
+    await terminal.shows("ctrl+p commands")
+    await terminal.command("/swarm")
+    // Those that need Alex come first, and no other one does.
+    await terminal.shows(/Remote agents .*Needs you/)
+    await terminal.enter()
+    // It is open on both, and one answer counts for both.
+    await terminal.shows(/echo first .*Allow once/)
+    await terminal.enter()
+    await session.ends("Agent: [shell first\n] | One is done")
+    assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
+
+    await terminal.shows("One is done")
+    await terminal.command("From the desktop")
+    await session.ends("Agent: From the desktop")
+    await session.send("From the laptop")
+    await session.ends("Agent: From the laptop")
+    await until("the laptop's prompt", async () => terminal.count("From the laptop") === 2)
+    await alex("POST", `/sessions/${remote}/prompts`, { text: "From the browser" })
+    await until("the browser's prompt", async () => terminal.count("From the browser") === 2)
+    const lines = await session.ends("Agent: From the browser")
+    await terminal.capture("native-two-computers")
+    for (const from of ["desktop", "laptop", "browser"]) {
+      assert.equal(times(lines, `Alex: From the ${from}`), 1, lines.join("\n"))
+      assert.equal(terminal.count(`From the ${from}`), 2, terminal.text())
+    }
+    assert.deepEqual(readBy(remote).filter((line) => line.startsWith("From")), ["From the desktop", "From the laptop", "From the browser"])
+  } finally {
+    await desktop.stop()
+  }
+})
+
 test("a prompt from here never comes back as one of another device, however slowly this looks for those", async () => {
   const session = await onMachine()
   await session.send("One")
