@@ -24,6 +24,7 @@ mod own_usage;
 mod password;
 mod people;
 mod picture;
+mod plans;
 mod prompt_files;
 mod providers;
 mod redact;

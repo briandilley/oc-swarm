@@ -32,9 +32,9 @@ use swarm_protocol::{WORKER_PATH, address::is_this_computer};
 use url::Url;
 
 use crate::{
-    access::Access, agents::Agents, ai::AiConnections, claude::ClaudePlans, database::Database,
-    devices::Devices, files::Files, git::GitConnections, hosts::Hosts, identity::Identity,
-    lasting::Lasting, people::People, prompt_files::PromptFiles, repositories::Clones,
+    access::Access, agents::Agents, ai::AiConnections, database::Database, devices::Devices,
+    files::Files, git::GitConnections, hosts::Hosts, identity::Identity, lasting::Lasting,
+    people::People, plans::Plans, prompt_files::PromptFiles, repositories::Clones,
     sandboxes::Sandboxes, sessions::Sessions, sharing::Sharing, terminals::Terminals, worker,
 };
 use problem::Problem;
@@ -57,7 +57,7 @@ struct App {
     access: Access,
     agents: Agents,
     ai: AiConnections,
-    claude: ClaudePlans,
+    plans: Plans,
     clones: Clones,
     cookies: Cookies,
     database: Database,
@@ -107,7 +107,7 @@ pub fn router(
             agents.clone(),
             clones.clone(),
         ),
-        claude: ClaudePlans::new(
+        plans: Plans::new(
             database.pool.clone(),
             hosts.clone(),
             agents.clone(),

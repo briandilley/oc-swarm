@@ -31,10 +31,10 @@ use tokio::{
 
 use crate::{
     agents::Agents,
-    claude::ClaudePlans,
     database::is_away,
     git::GitConnections,
     hosts::{Admission, Hosts},
+    plans::Plans,
     repositories::Clones,
     sandboxes::Sandboxes,
 };
@@ -50,7 +50,7 @@ pub async fn connect(
     State(hosts): State<Hosts>,
     State(sandboxes): State<Sandboxes>,
     State(agents): State<Agents>,
-    State(claude): State<ClaudePlans>,
+    State(plans): State<Plans>,
     State(clones): State<Clones>,
     State(git): State<GitConnections>,
     upgrade: WebSocketUpgrade,
@@ -59,7 +59,7 @@ pub async fn connect(
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, sandboxes, agents, claude, clones, git).await {
+            if let Err(error) = serve(socket, hosts, sandboxes, agents, plans, clones, git).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -70,7 +70,7 @@ async fn serve(
     hosts: Hosts,
     sandboxes: Sandboxes,
     agents: Agents,
-    claude: ClaudePlans,
+    plans: Plans,
     clones: Clones,
     git: GitConnections,
 ) -> anyhow::Result<()> {
@@ -188,7 +188,7 @@ async fn serve(
                 .await
                 .map_err(Into::into),
                 News::Backends(all) => hosts.offer(id, &all.backends).await.map_err(Into::into),
-                News::Claude(told) => claude.report(id, told).await.map_err(Into::into),
+                News::Claude(told) => plans.report_claude(id, told).await.map_err(Into::into),
             };
             if unless_away(saved)?.is_none() {
                 unsaved.keep(next);

@@ -31,6 +31,7 @@ use crate::{
     history::{self, drop_prompts, lock_session},
     hosts::{Hosts, lock_host},
     live::Live,
+    plans,
     prompt_files::{PromptFiles, Ready},
     providers::Service,
     redact::Keys,
@@ -753,7 +754,7 @@ impl Inner {
         if session.is_none() && entry.get("type") == Some(&json!("plan")) {
             let mut told = Value::Object(entry);
             keys.clean(&mut told);
-            claude::heard(&self.pool, agent.id, &told).await?;
+            plans::heard(&self.pool, agent.id, &told).await?;
             // Prompts may wait for that.
             followed.more.notify_one();
             return Ok(());
@@ -1133,7 +1134,7 @@ impl Inner {
 
     /// Has a daemon delete its owner's Claude login, if it has to.
     async fn sign_out_of_claude(&self, agent: &Agent) -> anyhow::Result<()> {
-        let Some(plan) = claude::to_sign_out(&self.pool, agent.id).await? else {
+        let Some(plan) = plans::to_sign_out(&self.pool, agent.id).await? else {
             return Ok(());
         };
         let status = self.ask(agent, "plan/sign-out", &()).await?.status();
@@ -1144,7 +1145,7 @@ impl Inner {
         if !status.is_success() {
             bail!("it answered with {status} when it had to sign out");
         }
-        claude::forget(&self.pool, agent.id, plan).await?;
+        plans::forget(&self.pool, agent.id, plan).await?;
         self.hosts.sync(agent.host_id);
         Ok(())
     }
@@ -1161,7 +1162,7 @@ impl Inner {
         let had = sent.iter().flat_map(|given| &given.needed);
         let has: Vec<Uuid> = had.map(|(id, _)| *id).collect();
         let had_plan = sent.as_ref().is_some_and(|given| given.plan);
-        let plan = claude::is_wanted(&self.pool, agent.id, had_plan).await?;
+        let plan = plans::is_wanted(&self.pool, agent.id, had_plan).await?;
         let needed: Needed = sqlx::query_as(
             "SELECT a.ai_connection_id, array_agg(DISTINCT a.model ORDER BY a.model)
              FROM active_sessions a JOIN sessions s ON s.id = a.id

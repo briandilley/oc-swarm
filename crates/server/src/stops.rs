@@ -14,7 +14,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::claude::sign_out_without_access;
+use crate::plans::sign_out_without_access;
 
 /// Why the swarm stopped an agent or a sandbox, if its owner didn't.
 #[derive(Clone, Copy, sqlx::Type)]

@@ -3,7 +3,7 @@
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{agents::Agents, claude::Usable, hosts::Hosts, stops::Because};
+use crate::{agents::Agents, hosts::Hosts, plans::Usable, stops::Because};
 
 pub const NO_CONNECTION: &str =
     "The AI connection of this session was disconnected. Choose another one to continue.";

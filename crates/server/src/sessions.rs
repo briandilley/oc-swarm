@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     access::usable_machine,
     agents::{Agents, Changes, KeyHolder, delete_unneeded},
-    claude, folders,
+    folders,
     follower::Follower,
     git,
     history::{drop_prompts, lock_session},
@@ -22,6 +22,7 @@ use crate::{
     name::Name,
     own_usage::{self, SessionUsage},
     people::lock_owner,
+    plans,
     prompt_files::{self, LISTED, Listed},
     redact::Keys,
     repositories::{Clones, DISCONNECTED, Repository, STOPPED},
@@ -266,7 +267,7 @@ impl Sessions {
         if connection.is_none() {
             return Ok(Err(Denied::Missing));
         }
-        if let Some(reason) = claude::why_not(&mut change, new.ai_connection, host).await? {
+        if let Some(reason) = plans::why_not(&mut change, new.ai_connection, host).await? {
             return Ok(Err(Denied::Unavailable(reason)));
         }
         let agent = needs_agent(&mut change, host, by.user_id).await?;
@@ -409,7 +410,7 @@ impl Sessions {
                 .await?;
         match connected {
             Some(Some(connection)) => {
-                if let Some(reason) = claude::why_not(&mut change, connection, host).await? {
+                if let Some(reason) = plans::why_not(&mut change, connection, host).await? {
                     return Ok(Err(Denied::Unavailable(reason)));
                 }
             }
@@ -546,7 +547,7 @@ impl Sessions {
             return Ok(Err(Denied::Missing));
         }
         if let Some(host) = row.host_id
-            && let Some(reason) = claude::why_not(&mut change, connection, host).await?
+            && let Some(reason) = plans::why_not(&mut change, connection, host).await?
         {
             return Ok(Err(Denied::Unavailable(reason)));
         }

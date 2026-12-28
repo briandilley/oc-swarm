@@ -21,10 +21,11 @@ use super::{
 use crate::{
     access::Access,
     ai::{Added, AiConnections},
-    claude::{self, ClaudePlans},
+    claude,
     devices::{CODE_WORKS_FOR_SECONDS, Code, DeviceName, Devices, Entered, Progress},
     hosts::Hosts,
     identity::{Identity, SignedIn},
+    plans::Plans,
     providers::{Provider, Service},
     sandboxes::Sandboxes,
     sharing::Sharing,
@@ -216,10 +217,10 @@ struct Choice {
 
 async fn ai_connections(
     State(connections): State<AiConnections>,
-    State(claude): State<ClaudePlans>,
+    State(plans): State<Plans>,
     by: SignedIn,
 ) -> Result<Json<Vec<Choice>>, Problem> {
-    let plans = claude.list(&by).await?.into_iter();
+    let plans = plans.claude(&by).await?.into_iter();
     let plans = plans.filter(|plan| plan.usable).map(|plan| Choice {
         id: plan.id,
         name: claude::NAME.into(),

@@ -15,9 +15,9 @@ use super::{
 };
 use crate::{
     ai::{AiConnection, AiConnections},
-    claude::ClaudePlans,
     identity::SignedIn,
     name::Name,
+    plans::Plans,
     providers::{Checked, Model, Provider, Service, key_problem},
     sessions::Sessions,
     vault::Secret,
@@ -123,11 +123,11 @@ async fn check(
 
 pub async fn models(
     State(connections): State<AiConnections>,
-    State(claude): State<ClaudePlans>,
+    State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<Json<Vec<Model>>, Problem> {
-    if let Some(models) = claude.models(&by, id).await? {
+    if let Some(models) = plans.models(&by, id).await? {
         return Ok(Json(models));
     }
     let models = connections.models(&by, id).await?;

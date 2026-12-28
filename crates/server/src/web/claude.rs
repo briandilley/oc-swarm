@@ -14,10 +14,7 @@ use super::{
     App, Problem,
     request::{Body, Ids},
 };
-use crate::{
-    claude::{ClaudePlans, Plan},
-    identity::SignedIn,
-};
+use crate::{claude::Plan, identity::SignedIn, plans::Plans};
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -25,8 +22,8 @@ pub fn router() -> Router<App> {
         .route("/claude-plans/{id}", delete(sign_out))
 }
 
-async fn list(State(plans): State<ClaudePlans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
-    Ok(Json(plans.list(&by).await?))
+async fn list(State(plans): State<Plans>, by: SignedIn) -> Result<Json<Vec<Plan>>, Problem> {
+    Ok(Json(plans.claude(&by).await?))
 }
 
 #[derive(Deserialize)]
@@ -41,17 +38,17 @@ struct Started {
 }
 
 async fn start(
-    State(plans): State<ClaudePlans>,
+    State(plans): State<Plans>,
     by: SignedIn,
     Body(new): Body<Start>,
 ) -> Result<Json<Started>, Problem> {
-    let id = plans.start(&by, new.machine_id).await??;
+    let id = plans.start_claude(&by, new.machine_id).await??;
     Ok(Json(Started { id }))
 }
 
 /// The login itself is gone once its host is connected.
 async fn sign_out(
-    State(plans): State<ClaudePlans>,
+    State(plans): State<Plans>,
     by: SignedIn,
     Ids(id): Ids<Uuid>,
 ) -> Result<StatusCode, Problem> {
