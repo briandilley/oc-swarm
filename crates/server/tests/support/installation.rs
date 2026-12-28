@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    net::TcpListener,
+    net::{TcpListener, UdpSocket},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Stdio,
@@ -24,11 +24,16 @@ const CURRENT: &str = "oc-swarm-server:local";
 
 /// It has to stay free while the server restarts. Systems give away ports above these when a
 /// program doesn't choose one, and the servers of other tests do that for their previews.
-fn free_port() -> u16 {
+/// Whoever has the socket has the port: it keeps other installations from taking the same one
+/// while no server listens there. It isn't in the way of the server, because it is for UDP.
+fn free_port() -> (u16, UdpSocket) {
     loop {
         let port = 10_000 + (Uuid::new_v4().as_u128() % 18_000) as u16;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
+        let place = ("127.0.0.1", port);
+        if let Ok(held) = UdpSocket::bind(place)
+            && TcpListener::bind(place).is_ok()
+        {
+            return (port, held);
         }
     }
 }
@@ -38,6 +43,7 @@ pub struct Installation {
     container: Container,
     pub url: String,
     port: u16,
+    _held: UdpSocket,
 }
 
 pub struct Ended {
@@ -93,13 +99,14 @@ impl Installation {
         .await;
         let container = Container(container);
         let address = docker(&["port", &container.0, "5432/tcp"]).await;
-        let port = free_port();
+        let (port, held) = free_port();
         let installation = Self {
             // Previews are at the other one.
             url: format!("http://localhost:{port}"),
             folder,
             container,
             port,
+            _held: held,
         };
         let real = std::env::var("PATH").unwrap();
         let real = std::env::split_paths(&real).map(|folder| folder.join("docker"));
