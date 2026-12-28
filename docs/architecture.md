@@ -357,6 +357,34 @@ flowchart LR
 5. As soon as Riley signs out or loses the sandbox, the answer ends in the middle of whatever it
    shows. On signing out, the server also has the helper end the programs.
 
+## How agents use tools on a device
+
+People can share MCP servers of their own computer, such as a browser, with their agents. The
+sandbox can't reach them. Only the agent daemon has a tool that leads there, through the server.
+
+```mermaid
+sequenceDiagram
+  participant A as Agent daemon
+  participant S as Server
+  participant D as Alex's laptop
+  D->>S: Shares these tools
+  S->>A: Offers them to Alex's agents
+  A->>S: Uses one
+  S->>S: Asks Alex, unless this session may
+  D->>S: Is there something to do?
+  S->>D: The call, only once
+  D->>S: What it returned
+  S->>A: Passes that on
+```
+
+- The server asks, and not OpenCode in the daemon. The question is an entry of the session like
+  others, but the daemon can neither answer nor close it.
+- The server looks again every second whether the session may work and the device is still signed
+  in, and at once if Alex stops the session. If not, it takes the call back.
+- The tools, inputs and results are only in the server's memory while they are on their way.
+- After a lost connection, each side says which calls it knows. A call that one of them doesn't
+  know has failed, and is never sent again.
+
 ## How OpenCode connects
 
 The plugin runs in OpenCode's terminal interface, next to the user's local work. It
@@ -473,6 +501,7 @@ to raise it, and in `plugin/src/server.ts`. A test compares the two. It has noth
 - [Devices can add AI keys, but only when their owner confirms it](adr/0034-devices-can-add-ai-keys.md)
 - [Each person has their own GitHub App](adr/0031-each-person-has-their-own-github-app.md)
 - [Files of a prompt wait on the server, and agents get them as files](adr/0032-files-of-a-prompt-wait-on-the-server.md)
+- [Devices share tools with agents, and the server asks about them](adr/0035-devices-share-tools-with-agents.md)
 
 ## First version
 

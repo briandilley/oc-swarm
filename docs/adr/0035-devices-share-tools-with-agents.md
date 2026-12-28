@@ -1,0 +1,84 @@
+# Devices share tools with agents, and the server asks about them
+
+Alex uses MCP servers on their laptop, such as Playwright with its browser, and wants remote
+agents to use them too. Alex picks each one in OpenCode. Their agents then get its tools, such as
+`shared_playwright_browser_navigate`. Our plugin runs the calls on the laptop. The laptop only
+ever asks the swarm's server for work, so it opens no port, and the sandbox gets no new way out.
+
+These tools act outside the sandbox. Someone has to allow the first use of each MCP server in
+each session, for one call or for the whole session.
+
+## The way of a call
+
+1. While OpenCode is open, the plugin asks `/api/device/sharing/next` again and again. The server
+   answers once there is something to do, or after 20 seconds.
+2. An agent uses a tool. Its daemon tells the server on the connection that it has anyway.
+3. The server checks that the session may work, and that the device belongs to the same person and
+   is signed in. It asks the owner if they haven't allowed these tools for the session yet.
+4. The server gives the call to the device once, and the result to the daemon.
+
+What a device shares, and all inputs and results, are only in the server's memory. The session's
+history has the call and its text, like that of any other tool, and only the name of a picture.
+The logs and the audit log have none of it.
+
+## The server asks, not OpenCode
+
+[ADR 0016](0016-agents-ask-before-they-run-commands.md) has OpenCode ask in the agent daemon. That
+is enough for commands, because they can't leave the sandbox. A shared tool can. If somebody took
+over a daemon, it could skip its own question. So this is an exception: the server asks, and the
+daemon has no part in it.
+
+The question has a `kind`, so older plugins can't allow it. A daemon can't use that kind, and can't
+answer or close such a question. It shows the device, the MCP server, the tool and its input. Long
+inputs are cut there, and say so.
+
+A browser can allow it, or the device that shares the tool. Any other device can only refuse.
+Otherwise a stolen token of one device could use the tools of another. The server tells the device
+which answer allowed a call and whether it was given there. The plugin remembers its own answers, and
+refuses a call that names one it doesn't know. So somebody who only has the token, on another
+computer, can't have the plugin on Alex's laptop run its tools.
+
+"Allow for this session" is for one MCP server of one device, and for exactly the tools it had
+then. If a name, a description or an input changes, the session asks again. Subagents are part of
+their session.
+
+The question protects Alex from their agents, but not from other programs on the laptop. A program
+that runs there as Alex can read the device's token
+([ADR 0017](0017-devices-sign-in-with-a-code.md)). With that it can offer tools of its own that look
+like Alex's, and answer the question that allows them. It can also change what the plugin
+remembers. An agent then trusts what such a tool returns, and sends it whatever it has. Whoever has
+the token can do that from elsewhere too, while no OpenCode shares from that device. Signing out the
+device ends it.
+
+If somebody takes over the swarm's server, it can use what is shared without asking. We accept
+that, because the server already decides everything else. It can only reach what is shared at that
+moment, and nothing else on the laptop.
+
+## No call happens twice
+
+Nobody can know whether a tool did something before the connection broke. So nothing repeats a
+call: not the daemon, the server or the plugin. A device says which calls it works on each time
+it asks. If it doesn't know one that it was given, or was away for 30 seconds, the agent hears that
+nobody knows whether it happened. The same goes for calls that a restarted server doesn't know. A
+call that never reached the device certainly didn't happen, and the agent hears that instead.
+
+## Consequences
+
+- Sharing works while OpenCode is open on the device. There is no service in the background, and
+  closing OpenCode ends it. If several are open, one of them shares. Agents keep seeing the tools
+  for up to an hour, and a call says that the device is away.
+- Stopping the session, no longer sharing, signing out the device and losing the machine end a call
+  within about a second. What the tool did until then can't be undone.
+- A device can share 8 MCP servers with 64 tools each and 256 KB of descriptions, and all devices of
+  a person 100 tools, because some AI services refuse requests with more than 128. An input can have
+  256 KB. A result can have 100,000 characters and 4 pictures, and 7 MB in all. A call takes up to 2
+  minutes, not counting the time until somebody answers. There are at most 4 at once for a
+  session and 8 for a device. All results together take up to 64 MB of the server's memory.
+- A question that nobody answers ends after a day. Claude Code would give up on the tool after about
+  28 hours. We measured that it has no shorter limit for tools that OpenCode gives it.
+- The audit log says that a person started or stopped sharing, but not what. It can't say more,
+  because administrators can't know that a session exists. The person has a list of their own, with
+  the time, device, MCP server, tool and outcome of each call. It goes back 30 days and ends with the
+  person. Administrators can't open it.
+- What these tools return is as untrusted as a web page. The agent that reads it still works in its
+  sandbox and asks before it runs commands.

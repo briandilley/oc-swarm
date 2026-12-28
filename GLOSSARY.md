@@ -121,6 +121,8 @@ _Avoid_: Shared sandbox, home
 
 **Approval**: The answer of a **Session**'s owner to something its **Agent** asks before it acts. It counts once or for the rest of the **Session**.
 
+**Shared tool**: A tool of an MCP server on a **User**'s **Device**, such as its browser, that their own **Agents** may use. It runs on the **Device** and not in the **Sandbox**, so each **Session** needs an **Approval** first.
+
 **Repository**: The Git repository that a **Session** can start from. The **Sandbox** clones it into the **Session folder** before the **Agent** begins.
 
 **Repository guidance**: The `AGENTS.md` and skills in a **Session**'s **Starting point**. They tell its **Agent** how to work, but can't run anything or change its permissions.
