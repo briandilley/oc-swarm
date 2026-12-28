@@ -84,13 +84,13 @@ struct Now {
     /// How many downloads and uploads each person has.
     busy: HashMap<Uuid, usize>,
     packs: HashMap<Uuid, Pack>,
-    attempts: HashMap<Uuid, Attempt>,
+    /// By the sign-in, and the ID that its page chose.
+    attempts: HashMap<(Uuid, Uuid), Attempt>,
 }
 
 /// Someone tapped a link to download something. The page can't see the answer to that, so it
 /// asks what became of it.
 struct Attempt {
-    sign_in: Uuid,
     at: Instant,
     now: Start,
 }
@@ -484,26 +484,25 @@ impl Files {
         let mut now = self.now();
         let attempts = &mut now.attempts;
         attempts.retain(|_, one| one.at.elapsed() < REMEMBER_ATTEMPTS);
-        let theirs = attempts.iter().filter(|(_, one)| one.sign_in == by.id);
+        let theirs = attempts
+            .iter()
+            .filter(|((sign_in, _), _)| *sign_in == by.id);
         if theirs.clone().count() >= MOST_ATTEMPTS
             && let Some(oldest) = theirs.min_by_key(|(_, one)| one.at).map(|(id, _)| *id)
         {
             attempts.remove(&oldest);
         }
         let one = Attempt {
-            sign_in: by.id,
             at: Instant::now(),
             now: started,
         };
-        attempts.insert(attempt, one);
+        attempts.insert((by.id, attempt), one);
     }
 
     pub fn attempt(&self, by: &SignedIn, attempt: Uuid) -> Start {
         let now = self.now();
-        let found = now.attempts.get(&attempt);
-        found
-            .filter(|one| one.sign_in == by.id)
-            .map_or(Start::Waiting, |one| one.now.clone())
+        let found = now.attempts.get(&(by.id, attempt));
+        found.map_or(Start::Waiting, |one| one.now.clone())
     }
 
     /// Sends a folder that was prepared, and its name.

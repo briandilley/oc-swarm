@@ -763,3 +763,25 @@ async fn a_refused_download_is_never_taken_for_the_file() {
     assert_eq!(answer.text().await.unwrap(), "here\n");
     assert_eq!(said(next).await, json!({ "state": "started" }));
 }
+
+/// Pages choose the number of an attempt, so two can choose the same.
+#[tokio::test]
+async fn an_attempt_belongs_to_whoever_made_it() {
+    let (_database, server, alex) = set_up().await;
+    let (_, riley) = invite(&server, &alex, "riley").await;
+    let attempt = Uuid::new_v4();
+    let download = format!(
+        "/sandboxes/{}/files/download?path=a&attempt={attempt}",
+        Uuid::new_v4()
+    );
+    let state = format!("/download-attempts/{attempt}");
+    let refused = json!({ "state": "refused", "problem": "This doesn't exist." });
+    let status = riley.get(&download).await.status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(riley.json(&state).await, refused);
+    assert_eq!(alex.json(&state).await["state"], "waiting");
+    let status = alex.get(&download).await.status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(alex.json(&state).await, refused);
+    assert_eq!(riley.json(&state).await, refused);
+}
