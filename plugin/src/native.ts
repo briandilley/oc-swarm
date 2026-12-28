@@ -46,7 +46,7 @@ import {
 } from "./native-session.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
-import { answer, arrived, entries, entryOf, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
+import { answer, arrived, entries, entryOf, machines, modelOf, models, Problem, questions, type Session, session as sessionOf, stop, stopFirst } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
 import { inLine, visible } from "./text.ts"
 import { onlyWebLinks } from "./web-links.ts"
@@ -556,10 +556,11 @@ class Native {
   private async refresh() {
     // Without regard to capitals, because the server and some computers don't tell them apart either.
     const own = this.name.toLowerCase()
-    const place = (await places()).find(({ machine }) => agentOf(machine.name).toLowerCase() === own)
-    if (!place) return
+    // Also if the person never set it up. Without any model, OpenCode couldn't say what to do.
+    const machine = (await reach(machines)).find(({ name }) => agentOf(name).toLowerCase() === own)
+    if (!machine) return
     const lists = await Promise.all(
-      (await connectionsFor(place.machine.id)).map(async ({ id, name }) => {
+      (await connectionsFor(machine.id)).map(async ({ id, name }) => {
         // The service may not answer right now.
         const all = await reach((access) => models(access, id)).catch(() => undefined)
         return { connection: id, name, all }
@@ -580,7 +581,7 @@ class Native {
     const found = new Map(
       [...listed, ...kept.filter(({ id }) => !listed.some((one) => one.id === id))].map((one) => [one.id, one]),
     )
-    this.offered = { machine: place.machine.id, models: [...found.values()] }
+    this.offered = { machine: machine.id, models: [...found.values()] }
     await this.context.storage.set(`machine/${this.name}`, this.offered)
   }
 
@@ -1119,6 +1120,14 @@ class Native {
     }
   }
 
+  /** Why a new session can't start here. A phone offers every machine, also one that the person never set up. */
+  private async whyNowhere(id: string) {
+    const machine = (await reach(machines)).find((one) => one.id === id)
+    if (machine && !machine.personal.length && !machine.unavailable)
+      return `Not sent. Set up “${inLine(machine.name)}” on the swarm's web page first, then send this again.`
+    return "This machine or its AI connection isn't there any more."
+  }
+
   private async pass(local: string, model: string, prompts: string[], signal: AbortSignal, emit: Emit) {
     const began = Date.now()
     const messages = await this.context.session.context({ sessionID: local as never })
@@ -1179,7 +1188,7 @@ class Native {
         (one) => one.machine.id === machine && (!begins.sandbox || one.sandbox === begins.sandbox),
       )
       if (!place || !(await connectionsFor(machine)).some(({ id }) => id === connection))
-        throw new Problem("This machine or its AI connection isn't there any more.")
+        throw new Problem(await this.whyNowhere(machine))
       const what = {
         machineId: machine,
         sandboxId: place.sandbox,

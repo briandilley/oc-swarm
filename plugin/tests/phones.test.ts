@@ -251,6 +251,23 @@ test("without a name from the server, a new session is called like its prompt, a
   assert.equal((await phones.local(remote)).id, id)
 })
 
+test("a machine that nobody set up says what to do, and works after that", async () => {
+  const { server } = phones
+  const { id } = await phones.post("/api/session", { location: { directory: phones.folder("Attic") } })
+  const answers = async () => ((await phones.get(`/api/session/${id}/message?limit=200&order=asc`)) as any[]).filter(({ type }) => type === "assistant")
+  await phones.post(`/api/session/${id}/prompt`, { text: "Look around" })
+  const [refused] = await eventually("a reason", async () => {
+    const all = await answers()
+    return all.some(({ error }) => error) && all
+  })
+  assert.match(refused.error.message, /^Not sent\. Set up “Attic” on the swarm's web page first, then send this again\.$/)
+  assert.ok(!server.asked.some(({ body }) => body?.text === "Look around"))
+  server.machines[2]!.personal.push({ id: "s-3", unavailable: null })
+  await phones.post(`/api/session/${id}/prompt`, { text: "Look around again" })
+  const started = await eventually("it starts", async () => server.asked.find(({ body }) => body?.text === "Look around again"))
+  assert.equal(started.body.sandboxId, "s-3")
+})
+
 test("an archived session stays archived, and a name from the phone stays", async () => {
   const { server } = phones
   const change = async (remote: string, body: object) => {

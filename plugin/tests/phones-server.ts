@@ -30,6 +30,8 @@ export class PhonesServer {
   readonly machines = [
     { id: "m-1", name: "Linux Containers", system: "linux", state: "online", unavailable: null, personal: [{ id: "s-1", unavailable: null }] },
     { id: "m-2", name: "Büro", system: "linux", state: "online", unavailable: null, personal: [{ id: "s-2", unavailable: null }] },
+    // Its person never set it up.
+    { id: "m-3", name: "Attic", system: "linux", state: "online", unavailable: null, personal: [] as { id: string; unavailable: null }[] },
   ]
   readonly sessions: Remote[] = []
   /** What was asked here that changes something. */
