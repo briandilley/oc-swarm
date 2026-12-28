@@ -54,6 +54,24 @@ impl Place {
         }
     }
 
+    /// Like the server does it when it gets a new encryption key, just before the agent gets this
+    /// prompt.
+    async fn lose_connection(&self, session: &str, prompt: &str, text: &str) {
+        let lose = format!(
+            "WITH lost AS (DELETE FROM ai_connections)
+             INSERT INTO session_prompts (id, session_id, text)
+             VALUES ('{prompt}', '{}', '{text}')",
+            id(session)
+        );
+        self.home.database.run(&lose).await;
+    }
+
+    async fn choose(&self, session: &str, name: &str) {
+        let chosen = json!({ "aiConnectionId": self.connect(name).await, "model": "test-model" });
+        let path = format!("{session}/ai-connection");
+        done(self.home.riley.post(&path, chosen).await).await;
+    }
+
     /// Everything that waits for the host's row now does so for a while, in the order in which it
     /// came.
     async fn hold_host(&self) {
@@ -409,17 +427,17 @@ async fn a_prompt_without_an_ai_connection_keeps_no_sandbox_awake() {
     let sandbox = place.home.set_up_machine().await;
     let session = place.start_in(&sandbox, "say: One", json!({})).await;
     let after = last_number(&turn(&place, &session, 0).await);
-    // Like the server does it when it gets a new encryption key, just before the agent gets the
-    // prompt.
-    let lose = format!(
-        "WITH lost AS (DELETE FROM ai_connections)
-         INSERT INTO session_prompts (id, session_id, text)
-         VALUES ('msg_2bb68f8e80003dd08a547e4046', '{}', 'say: Two')",
-        id(&session)
-    );
-    place.home.database.run(&lose).await;
+    place
+        .lose_connection(&session, "msg_2bb68f8e80003dd08a547e4046", "say: Two")
+        .await;
+    // As after an outage. The prompt is new anyway.
+    let outage = "UPDATE sessions SET active_at = now() - interval '1 day'";
+    place.home.database.run(outage).await;
     place.falls_asleep(&sandbox).await;
-    place.stays(&sandbox, "asleep").await;
+    // Longer than it takes until the server looks for prompts that are too old.
+    for _ in 0..3 {
+        place.stays(&sandbox, "asleep").await;
+    }
     let shown = riley.json(&session).await;
     assert_eq!(shown["waiting"][0]["text"], "say: Two", "{shown}");
     for nothing in ["waits", "problem"] {
@@ -428,9 +446,66 @@ async fn a_prompt_without_an_ai_connection_keeps_no_sandbox_awake() {
     let why = shown["stoppedBecause"].as_str().unwrap();
     assert!(why.contains("Choose another one"), "{why}");
 
-    let chosen = json!({ "aiConnectionId": place.connect("Second").await, "model": "test-model" });
-    let path = format!("{session}/ai-connection");
-    done(riley.post(&path, chosen).await).await;
+    place.choose(&session, "Second").await;
+    let entries = turn(&place, &session, after).await;
+    assert_eq!(said(&entries), ["Two"]);
+    let after = last_number(&entries);
+
+    // After a day, it is taken back, and its owner can still read it.
+    place
+        .lose_connection(&session, "msg_2bb68f8e90003dd08a547e4046", "say: Three")
+        .await;
+    place.falls_asleep(&sandbox).await;
+    let late = "UPDATE sessions SET waits_since = waits_since - interval '1 day'";
+    place.home.database.run(late).await;
+    let entries = until(&place, &session, after, |all| {
+        !of(all, "dropped").is_empty()
+    })
+    .await;
+    assert_eq!(of(&entries, "prompt")[0]["text"], "say: Three");
+    let why = of(&entries, "dropped")[0]["problem"].as_str().unwrap();
+    assert!(
+        why.contains("waited a day") && why.contains("Send it again"),
+        "{why}"
+    );
+    let shown = riley.json(&session).await;
+    assert_eq!(shown["waiting"], json!([]));
+    assert_eq!(shown["needsConnection"], true);
+    place.choose(&session, "Third").await;
+    place.stays(&sandbox, "asleep").await;
+    let shown = riley.json(&session).await;
+    let why = shown["stoppedBecause"].as_str().unwrap();
+    assert!(why.contains("waited a day"), "{why}");
+}
+
+/// The host stopped everything, which says nothing about how long the prompt has waited.
+#[tokio::test]
+async fn an_outage_doesnt_use_up_the_day_of_a_prompt() {
+    let mut place = Place::new().await;
+    let sandbox = place.home.set_up_machine().await;
+    let session = place.start_in(&sandbox, "say: One", json!({})).await;
+    let after = last_number(&turn(&place, &session, 0).await);
+    let short = json!({ "outageLimitSeconds": 10 });
+    done(place.home.alex.patch(&place.home.host, short).await).await;
+    // The worker hears of that.
+    sleep(Duration::from_secs(6)).await;
+    place
+        .lose_connection(&session, "msg_2bb68f8e80003dd08a547e4046", "say: Two")
+        .await;
+    place.home.server.process.kill().await.unwrap();
+    place.home.worker_files.log.wait_for_line(" locked").await;
+    place.home.start_server_again().await;
+    place
+        .home
+        .alex
+        .wait_until_online(&place.home.host, true)
+        .await;
+    place.stays_stopped(&sandbox).await;
+    let shown = place.home.riley.json(&session).await;
+    assert_eq!(shown["waiting"][0]["text"], "say: Two", "{shown}");
+
+    place.choose(&session, "Second").await;
+    place.run_it(&sandbox, true).await;
     let entries = turn(&place, &session, after).await;
     assert_eq!(said(&entries), ["Two"]);
 }
@@ -746,8 +821,10 @@ async fn an_agent_that_says_nothing_for_a_day_keeps_no_sandbox_awake() {
     let after = last_number(&turn(&place, &session, 0).await);
     let hours_ago = async |hours: i32| {
         place.an_hour_passes().await;
-        let change = format!("UPDATE sessions SET active_at = now() - interval '{hours} hours'");
-        place.home.database.run(&change).await;
+        for (table, at) in [("sessions", "active_at"), ("session_prompts", "created_at")] {
+            let change = format!("UPDATE {table} SET {at} = now() - interval '{hours} hours'");
+            place.home.database.run(&change).await;
+        }
     };
 
     place.asked.hold(true);

@@ -31,10 +31,12 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 const MOST_HOURS: i32 = 24;
 
 const TOO_OLD: &str = "The repository wasn't cloned, because this waited a day.";
-/// Prompts that wait for a place, or for an agent daemon that can't start. `s` is the session.
-const TOO_LATE: &str = "coalesce(waits_since, CASE WHEN EXISTS (SELECT 1 FROM session_prompts p
-        WHERE p.session_id = s.id AND NOT p.sent) THEN active_at END)
-    < now() - make_interval(hours => $2)";
+/// Since when prompts of a session `s` wait for a place, or for an agent that can't begin with
+/// them. Null if none does. An outage or a restore sets `active_at` back, but a prompt that came
+/// later has only waited since then.
+pub const WAITS_SINCE: &str = "coalesce(waits_since, (
+        SELECT greatest(s.active_at, max(p.created_at)) FROM session_prompts p
+        WHERE p.session_id = s.id AND NOT p.sent HAVING count(*) > 0))";
 const NOT_READ: &str = "This waited a day and no agent could begin with it. Send it again, and add its files again \
     if it had any.";
 
@@ -424,7 +426,7 @@ impl Sessions {
     async fn take_old_back(&self, host: Uuid) -> anyhow::Result<()> {
         let query = format!(
             "SELECT s.id, s.owner_id FROM sessions s JOIN agents a ON a.id = agent_id
-             WHERE host_id = $1 AND {TOO_LATE}"
+             WHERE host_id = $1 AND {WAITS_SINCE} < now() - make_interval(hours => $2)"
         );
         let old: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(host)
@@ -436,7 +438,7 @@ impl Sessions {
             let mut change = self.pool.begin().await?;
             let query = format!(
                 "UPDATE sessions s SET waits_since = NULL, waits_for = NULL, stopped_because = $3
-                 WHERE id = $1 AND {TOO_LATE}"
+                 WHERE id = $1 AND {WAITS_SINCE} < now() - make_interval(hours => $2)"
             );
             let still = sqlx::query(sqlx::AssertSqlSafe(query))
                 .bind(session)

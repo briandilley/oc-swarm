@@ -35,7 +35,8 @@ about access.
   time, even from a program in the background: a model works for the sandbox. Asking which models there
   are doesn't count, and neither does a request that is refused.
 - A prompt whose session has no AI connection any more doesn't count, because no agent can begin with
-  it. It stays while the sandbox sleeps, and goes on once its owner chooses another connection.
+  it. It stays while the sandbox sleeps, and goes on once its owner chooses another connection. Like
+  any other, it waits for a day at most.
 - A title that comes after its turn belongs to that turn.
 
 A question counts for a day only. A forgotten one would hold a place for ever otherwise, and by
@@ -47,6 +48,9 @@ minutes at most, and after every answer of an agent or a subagent, the daemon sa
 
 A prompt that no agent could begin with for a day is taken back too, as if it had waited for a
 place. That is also so if its host was offline, because nobody expects an agent to start days later.
+The session keeps its text and says why. The day never begins before the prompt was sent, whatever an
+outage or a restore did to the session.
+
 When a sandbox stays awake although nobody used it, the server's log says why.
 
 ## Sleeping is stopping

@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     hosts::lock_host,
     identity::SignedIn,
+    line::WAITS_SINCE,
     sandboxes::{Denied, Sandboxes, lock_host_of},
     stops::{Because, stop_in_sandboxes},
     terminals::{Quiet, are_quiet},
@@ -292,16 +293,18 @@ impl Sandboxes {
             return Ok(false);
         }
         // Prompts that are still here have no AI connection. Once their owner chose another one, the
-        // line wakes the sandbox for them. The day that they may wait has begun already.
-        sqlx::query(
-            "UPDATE sessions s SET waits_since = coalesce(waits_since, active_at),
+        // line wakes the sandbox for them. The day that they may wait has begun already, and after
+        // it the line takes them back.
+        let wait = format!(
+            "UPDATE sessions s SET waits_since = {WAITS_SINCE},
                  waits_for = coalesce(waits_for, 'room')
              WHERE sandbox_id = $1 AND NOT lost AND clone IS DISTINCT FROM 'failed'
-                 AND EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND NOT sent)",
-        )
-        .bind(id)
-        .execute(&mut *change)
-        .await?;
+                 AND EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND NOT sent)"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(wait))
+            .bind(id)
+            .execute(&mut *change)
+            .await?;
         // Only an agent that is silent for too long, or whose question is too old, can still be at
         // work.
         stop_in_sandboxes(&mut change, &[id], Because::Silent).await?;
