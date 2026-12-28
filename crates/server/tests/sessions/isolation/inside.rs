@@ -1,7 +1,10 @@
 //! What a program in Riley's sandbox can try, and one next to Riley's agent daemon.
 
 use super::*;
-use crate::support::worker::{FakeWorker, add_host, create_code};
+use crate::{
+    shared_models::{as_session, asks_from, question},
+    support::worker::{FakeWorker, add_host, create_code},
+};
 use base64::{Engine, prelude::BASE64_STANDARD as STANDARD};
 use ed25519_dalek::SigningKey;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -269,6 +272,45 @@ async fn nothing_inside_leads_to_someone_elses_work() {
     let unknown = in_sandbox(riley, &ask(nobodys)).await;
     assert!(said.contains(" 404 "), "{said}");
     assert_eq!(said.replace(&theirs, nobodys), unknown);
+
+    // An agent daemon asks for the models of its sessions, which are its own person's.
+    let mut sessions = Vec::new();
+    for own in [alex, riley] {
+        let new = json!({
+            "machineId": id(&place.home.machine), "sandboxId": own.ids["sandbox"],
+            "aiConnectionId": own.ids["agents"], "model": own.ids["model"], "text": "answer",
+        });
+        let session = done(own.browser.post("/sessions", new).await).await;
+        let session = format!("/sessions/{}", session["id"].as_str().unwrap());
+        let ends = |entries: &[Value]| !of(entries, "ended").is_empty();
+        let entries = until_by(place, &own.browser, &session, 0, ends).await;
+        assert_eq!(of(&entries, "text")[0]["text"], "Hi", "{entries:?}");
+        sessions.push(session);
+    }
+    let ask = async |daemon: &str, session: &str, model: &str| {
+        let (path, question) = ("/v1/chat/completions", question(model, "answer"));
+        asks_from(daemon, &as_session(session), path, &question).await
+    };
+    let models = [&alex.ids["model"], &riley.ids["model"]];
+    for (n, daemon) in [&alexs, &rileys].into_iter().enumerate() {
+        let said = ask(daemon, &sessions[n], models[n]).await;
+        assert!(said.contains("\"status\":200"), "{said}");
+    }
+    // Riley's with a session of Alex's, a model of Alex's, or both.
+    let nobodys = Uuid::new_v4().to_string();
+    for (theirs, unknown) in [
+        ((&sessions[0], models[0]), (&nobodys, &nobodys)),
+        ((&sessions[0], models[1]), (&nobodys, models[1])),
+        ((&sessions[1], models[0]), (&sessions[1], &nobodys)),
+    ] {
+        let said = ask(&rileys, theirs.0, theirs.1).await;
+        let unknown = ask(&rileys, unknown.0, unknown.1).await;
+        assert!(
+            !said.is_empty() && !said.contains("\"status\":200"),
+            "{said}"
+        );
+        assert_eq!(said.replace(models[0], &nobodys), unknown);
+    }
 
     another_host_has_nothing(&two).await;
 }

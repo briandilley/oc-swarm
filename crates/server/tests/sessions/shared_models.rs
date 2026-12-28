@@ -113,25 +113,31 @@ impl Place {
 
     /// What the agent daemon hears if it sends this to a shared model.
     async fn asks_from_daemon(&self, session: &str, path: &str, body: &Value) -> String {
-        let headers = json!({
-            "swarm-session": format!("ses_{}", id(session)), "swarm-session-is-root": "true",
-        });
-        self.asks_with(&headers, path, body).await
+        self.asks_with(&as_session(session), path, body).await
     }
 
     async fn asks_with(&self, headers: &Value, path: &str, body: &Value) -> String {
-        let script = format!(
-            "const request = require('node:http').request(
-                 {{ host: 'models.swarm', path: '{path}', method: 'POST',
-                    headers: {headers} }},
-                 (answer) => answer.setEncoding('utf8').on('data', (text) => console.log(text)))
-             request.on('error', (error) => console.log(error.message)).end(`{body}`)"
-        );
-        let daemon = self.daemon().await;
-        let run = ["exec", &daemon, "sh", "-c"];
-        let command = "NODE_USE_ENV_PROXY=1 node -e \"$0\"";
-        docker(&[&run[..], &[command, &script]].concat()).await
+        asks_from(&self.daemon().await, headers, path, body).await
     }
+}
+
+/// How OpenCode in a daemon says which session asks.
+pub(super) fn as_session(session: &str) -> Value {
+    json!({ "swarm-session": format!("ses_{}", id(session)), "swarm-session-is-root": "true" })
+}
+
+/// The same for any agent daemon, by its container.
+pub(super) async fn asks_from(daemon: &str, headers: &Value, path: &str, body: &Value) -> String {
+    let script = format!(
+        "const request = require('node:http').request(
+             {{ host: 'models.swarm', path: '{path}', method: 'POST',
+                headers: {headers} }},
+             (answer) => answer.setEncoding('utf8').on('data', (text) => console.log(text)))
+         request.on('error', (error) => console.log(error.message)).end(`{body}`)"
+    );
+    let run = ["exec", daemon, "sh", "-c"];
+    let command = "NODE_USE_ENV_PROXY=1 node -e \"$0\"";
+    docker(&[&run[..], &[command, &script]].concat()).await
 }
 
 /// Why a turn ended.
@@ -143,7 +149,7 @@ fn problem(entries: &[Value]) -> String {
         .into()
 }
 
-fn question(model: &str, text: &str) -> Value {
+pub(super) fn question(model: &str, text: &str) -> Value {
     json!({
         "model": model, "stream": true, "messages": [{ "role": "user", "content": text }],
         "tools": [{ "type": "function", "function": { "name": "read", "parameters": {} } }],

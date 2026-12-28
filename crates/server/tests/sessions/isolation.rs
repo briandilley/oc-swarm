@@ -1,10 +1,14 @@
 //! Whether two people on one host can reach each other's work: every route with the other's IDs,
 //! what shows without access, and what a sandbox or an agent daemon can try from inside.
 
+#[path = "isolation/accounts.rs"]
+mod accounts;
 #[path = "isolation/inside.rs"]
 mod inside;
 #[path = "isolation/leaks.rs"]
 mod leaks;
+#[path = "isolation/plans.rs"]
+mod plans;
 #[path = "isolation/routes.rs"]
 mod routes;
 
@@ -263,11 +267,26 @@ impl Work {
         let shares = by.json("/shared-tools").await;
         ids.insert("laptop", text(&shares[0]["id"]));
         ids.insert("shared", laptop.server.to_string());
+        let server = json!({
+            "name": format!("{word} server"), "address": models.url(),
+            "key": format!("model-{word}"), "mostRequests": 1,
+        });
+        let server = add(by, "/model-servers", server).await;
+        ids.insert("server", id(&server).into());
+        let model = json!({
+            "name": format!("{word} model"), "model": "small", "protocol": "chat-completions",
+            "context": 8192, "longestAnswer": 1024, "tools": true, "pictures": false,
+            "mostRequests": null, "everyone": false,
+        });
+        let model = add(by, &format!("{server}/models"), model).await;
+        ids.insert("model", id(&model).into());
+        ids.insert("agents", text(&by.json("/agent-models").await["id"]));
+
         let version = Uuid::new_v4().to_string();
         let plan = json!({
             "id": version, "chat": word, "tasks": [{
                 "title": word, "brief": format!("say: {word}"), "machineId": id(&home.machine),
-                "sandboxId": ids["sandbox"], "aiConnectionId": ids["ai"], "model": "test-model",
+                "sandboxId": ids["sandbox"], "aiConnectionId": ids["agents"], "model": ids["model"],
                 "tools": [{ "device": ids["laptop"], "server": ids["shared"] }],
             }],
         });
@@ -309,20 +328,6 @@ impl Work {
         let mut of_phone = of_phone.filter(|one| one.to_string().contains(" phone"));
         ids.insert("sign_in", text(&of_phone.next().unwrap()["id"]));
 
-        let server = json!({
-            "name": format!("{word} server"), "address": models.url(),
-            "key": format!("model-{word}"), "mostRequests": 1,
-        });
-        let server = add(by, "/model-servers", server).await;
-        ids.insert("server", id(&server).into());
-        let model = json!({
-            "name": format!("{word} model"), "model": "small", "protocol": "chat-completions",
-            "context": 8192, "longestAnswer": 1024, "tools": true, "pictures": false,
-            "mostRequests": null, "everyone": false,
-        });
-        let model = add(by, &format!("{server}/models"), model).await;
-        ids.insert("model", id(&model).into());
-
         // These need a real service or a browser with a passkey, and only the rows matter here.
         let owner = format!(
             "SELECT owner_id::text FROM sandboxes WHERE id = '{}'",
@@ -333,6 +338,11 @@ impl Work {
         for (kind, name, more) in [
             (
                 "claude",
+                "claude-plan",
+                "INSERT INTO plans (id, login) VALUES ('{id}', false);",
+            ),
+            (
+                "folder",
                 "claude-plan",
                 "INSERT INTO plans (id, login) VALUES ('{id}', false);",
             ),
@@ -355,8 +365,10 @@ impl Work {
                      VALUES ('{new}', {owner}, '{word}', 'localhost', '{word}', '{{}}')"
                 ),
                 _ => format!(
-                    "BEGIN; INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
-                     SELECT '{new}', owner_id, '{word} {kind}', '{name}', id FROM agents
+                    "BEGIN; INSERT INTO ai_connections
+                         (id, owner_id, name, provider, agent_id, own_folder)
+                     SELECT '{new}', owner_id, '{word} {kind}', '{name}', id, '{kind}' = 'folder'
+                     FROM agents
                      WHERE owner_id = {owner}; {} COMMIT",
                     more.replace("{id}", &new)
                 ),
@@ -379,7 +391,38 @@ impl Work {
         let session = work.calls_laptop(place).await;
         let given = work.gives_result(place, &session).await;
         assert_eq!(given, StatusCode::NO_CONTENT);
+        work.leaves_command(place).await;
         work
+    }
+
+    /// Has an agent of theirs leave a command in the background, which goes on after its turn.
+    async fn leaves_command(&mut self, place: &Place) {
+        let (by, word) = (&self.browser, self.word);
+        let new = json!({
+            "machineId": id(&place.home.machine), "sandboxId": self.ids["sandbox"],
+            "aiConnectionId": self.ids["ai"], "model": "test-model",
+            "text": format!("background: sleep 4248; echo {word}\nsay: {word}"),
+        });
+        let session = done(by.post("/sessions", new).await).await;
+        let session = format!("/sessions/{}", session["id"].as_str().unwrap());
+        let question = asks_by(place, by, &session).await;
+        let answer = path(&session, &question);
+        done(by.post(&answer, json!({ "answer": "once" })).await).await;
+        let ends = |entries: &[Value]| !of(entries, "ended").is_empty();
+        until_by(place, by, &session, 0, ends).await;
+        let count = format!(
+            "SELECT count(*)::text FROM session_commands WHERE session_id = '{}'",
+            id(&session)
+        );
+        let known = async {
+            while place.home.database.text(&count).await != "1" {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), known).await.unwrap();
+        let is_done = |session: &Value| session["title"] != "" && session["state"] == "idle";
+        by.wait_for(&session, is_done).await;
+        self.ids.insert("commands", id(&session).into());
     }
 
     /// Has an agent of theirs call a tool on their laptop. It waits two minutes for the result.
@@ -637,7 +680,7 @@ async fn still_works(work: &mut Work) {
     let said = work.terminal.run(by, "echo still; cat words").await;
     work.terminal.rest(by).await;
     assert!(said.contains("still") && said.contains(word), "{said}");
-    let look = "ls; ls folder; cat folder/*; pgrep -f 'while slee[p]'";
+    let look = "ls; ls folder; cat folder/*; pgrep -f 'while slee[p]' && pgrep -f 'sleep 424[8]'";
     let (said, errors, code) = Running::start(by, &work.sandbox, look).await.ended().await;
     assert_eq!(code, 0, "{said} {errors}");
     assert!(
@@ -882,12 +925,14 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
         "delegation_versions",
         "delegations",
         "git_connections",
+        "known_models",
         "model_servers",
         "passkeys",
         "plans",
         "prompt_files",
         "prompt_ids",
         "sandboxes",
+        "session_commands",
         "session_questions",
         "sessions",
         "shared_models",

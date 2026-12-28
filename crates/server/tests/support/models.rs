@@ -313,7 +313,10 @@ fn chat(shared: &Shared, (whole, call): (&'static str, &'static str), body: &[u8
         )
             .into_response(),
         elsewhere => {
-            let to = elsewhere.strip_prefix("go to ").unwrap();
+            // Such as a request for a title.
+            let Some(to) = elsewhere.strip_prefix("go to ") else {
+                return (events, whole).into_response();
+            };
             (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response()
         }
     }

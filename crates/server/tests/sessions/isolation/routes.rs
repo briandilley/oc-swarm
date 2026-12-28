@@ -15,14 +15,21 @@ pub const OPEN: &[&str] = &[
     "GET /git/created",
     "GET /git/allowed",
     "GET /git/installed",
+    // The same for the sign-in provider.
+    "GET /sign-in/provider",
     "GET /api/status",
     "GET /api/setup/{link}",
     "POST /api/setup/{link}",
     "POST /api/setup/{link}/passkey/start",
     "POST /api/setup/{link}/passkey",
+    "POST /api/setup/{link}/provider/start",
+    // With the cookie of a browser that had such a link, see `accounts.rs`.
+    "GET /api/setup-account",
+    "POST /api/setup-account",
     "POST /api/sign-in",
     "POST /api/sign-in/passkey/start",
     "POST /api/sign-in/passkey",
+    "POST /api/sign-in/provider/start",
     "POST /api/device/start",
     "POST /api/device/token",
     // At the ports for previews, with the secret of a link.
@@ -32,6 +39,7 @@ pub const OPEN: &[&str] = &[
 
 /// These only know whoever asks, and take no ID.
 pub const OWN: &[&str] = &[
+    "GET /api/agent-models",
     "GET /api/ai-connections",
     "POST /api/ai-connections",
     "GET /api/chatgpt-plans",
@@ -41,10 +49,16 @@ pub const OWN: &[&str] = &[
     "POST /api/confirm",
     "POST /api/confirm/passkey",
     "POST /api/confirm/passkey/start",
+    "POST /api/confirm/provider/start",
     "POST /api/device-requests/answer",
     "POST /api/device-requests/find",
     "GET /api/git-connections",
     "POST /api/git-connections",
+    // Which account someone came back with goes by a cookie, see `accounts.rs`.
+    "GET /api/linked-account",
+    "POST /api/linked-account",
+    "DELETE /api/linked-account",
+    "POST /api/linked-account/start",
     "GET /api/machines",
     "POST /api/passkeys",
     "POST /api/passkeys/start",
@@ -71,6 +85,7 @@ pub const OWN: &[&str] = &[
     "GET /api/device/questions",
     "GET /api/device/sessions",
     "GET /api/device/shared-models",
+    "GET /api/device/shared-tools",
     "POST /api/device/shared-models/api/chat",
     "POST /api/device/shared-models/v1/chat/completions",
     "POST /api/device/shared-models/v1/messages",
@@ -144,6 +159,14 @@ const PLAN: &str = r#"{"id":"3b6ff0d2-5d3c-4b9e-9f0e-0c9c56e8a111","delegationId
     "chat":"mine","tasks":[{"title":"Mine","brief":"say: Mine","machineId":"{machine}",
     "sandboxId":"{sandbox}","aiConnectionId":"{ai}","model":"test-model",
     "tools":[{"device":"{laptop}","server":"{shared}"}]}]}"#;
+// The same with shared models, which have one connection for each person.
+const SHARED: &str = r#"{"machineId":"{machine}","sandboxId":"{sandbox}",
+    "aiConnectionId":"{agents}","model":"{model}","text":"answer"}"#;
+const PLAN_SHARED: &str = r#"{"id":"3b6ff0d2-5d3c-4b9e-9f0e-0c9c56e8a112","chat":"mine",
+    "tasks":[{"title":"Mine","brief":"answer","machineId":"{machine}",
+    "aiConnectionId":"{agents}","model":"{model}"}]}"#;
+const CHOOSE_SHARED: &str = r#"{"aiConnectionId":"{agents}","model":"{model}"}"#;
+const ON_MACHINE: &str = r#"{"machineId":"{machine}"}"#;
 const APPROVE: &str = r#"{"version":1,"hours":1,"messages":0}"#;
 const CHOOSE: &str = r#"{"aiConnectionId":"{ai}","model":"other-model"}"#;
 const MODEL: &str = r#"{"name":"Mine","model":"small","protocol":"chat-completions",
@@ -170,10 +193,12 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"byAgent":true}"#,
     ),
     ("POST /api/device/delegations", PLAN),
+    ("POST /api/device/delegations", PLAN_SHARED),
     ("PATCH /api/ai-connections/{ai}", TITLE),
     ("DELETE /api/ai-connections/{ai}", ""),
     ("POST /api/ai-connections/{ai}/check", ""),
     ("GET /api/ai-connections/{ai}/models", ""),
+    ("GET /api/ai-connections/{agents}/models", ""),
     (
         "POST /api/chatgpt-plans",
         r#"{"machineId":"{machine}","name":"Mine"}"#,
@@ -189,8 +214,16 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"address":"http://localhost/?code=1"}"#,
     ),
     ("DELETE /api/chatgpt-sign-outs/{sign_out}", ""),
-    ("POST /api/claude-plans", r#"{"machineId":"{machine}"}"#),
+    (
+        "POST /api/claude-plans",
+        r#"{"machineId":"{machine}","name":"Mine as well"}"#,
+    ),
     ("DELETE /api/claude-plans/{claude}", ""),
+    ("POST /api/claude-plans/{claude}/start", ON_MACHINE),
+    // One with a folder of its own, next to the one from before.
+    ("DELETE /api/claude-plans/{folder}", ""),
+    ("POST /api/claude-plans/{folder}/start", ON_MACHINE),
+    ("GET /api/claude-plans/{folder}/sign-in", ""),
     ("GET /api/claude-plans/{claude}/sign-in", ""),
     (
         "POST /api/claude-plans/{claude}/sign-in",
@@ -287,9 +320,11 @@ pub const THEIRS: &[(&str, &str)] = &[
     ),
     ("POST /api/sessions", SESSION),
     ("POST /api/sessions", CLONE),
+    ("POST /api/sessions", SHARED),
     ("GET /api/sessions/{session}", ""),
     ("DELETE /api/sessions/{session}", ""),
     ("POST /api/sessions/{session}/ai-connection", CHOOSE),
+    ("POST /api/sessions/{session}/ai-connection", CHOOSE_SHARED),
     ("POST /api/sessions/{session}/changes", ""),
     ("POST /api/sessions/{session}/clone", ""),
     ("GET /api/sessions/{session}/entries", ""),
@@ -299,6 +334,8 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"answer":"once"}"#,
     ),
     ("POST /api/sessions/{session}/stop", ""),
+    // It would also end what this one left in the background.
+    ("POST /api/sessions/{commands}/stop", ""),
     ("GET /api/shared-tools/calls?before={call}", ""),
     ("DELETE /api/sign-ins/{sign_in}", ""),
     (
@@ -306,6 +343,7 @@ pub const THEIRS: &[(&str, &str)] = &[
         r#"{"at":0,"typed":"aWQN","size":{"columns":80,"rows":24},"shown":0,"active":true}"#,
     ),
     ("GET /api/device/ai-connections/{ai}/models", ""),
+    ("GET /api/device/ai-connections/{agents}/models", ""),
     (
         "POST /api/device/chatgpt-plans",
         r#"{"machineId":"{machine}","name":"Mine too"}"#,
@@ -455,6 +493,7 @@ fn plain(route: &str) -> String {
 const IDS: &[&str] = &[
     "chatgpt New.machine_id",
     "chatgpt Start.machine_id",
+    "claude New.machine_id",
     "claude Start.machine_id",
     "delegations New.delegation_id",
     "delegations New.id",
