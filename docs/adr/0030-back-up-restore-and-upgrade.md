@@ -95,8 +95,9 @@ database. What the daemon has counts, and the page shows it once the server is o
 - **A login whose account isn't in the backup** ends. Nobody could see it or sign out of it any
   more. After a restore, each daemon says once which logins it has. For those that the server
   doesn't know, it adds an account that is already signing out, so all goes as if its owner had
-  done that. If OpenAI doesn't confirm it, they hear that too, with the name "From before the
-  restore", because nobody knows the real one.
+  done that. If a daemon can't say it yet, the server keeps asking. If OpenAI doesn't confirm the
+  end, they hear that too, with the name "From before the restore", because nobody knows the real
+  one.
 
 Each daemon starts once for that after an administrator opens the server, also if nobody works
 there. It waits for room like any other, and no agent goes on. Until then, such a login stays on its

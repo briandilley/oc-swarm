@@ -440,14 +440,20 @@ impl Inner {
         // Before it has any keys, so that nothing goes on in a deleted session.
         self.delete(agent, true).await;
         // Also before it hears of any plan, so that nobody signs in at the same time.
-        if let Err(error) = self.check_logins(agent).await {
+        let mut checked = self.check_logins(agent).await;
+        if let Err(error) = &checked {
             let error = format!("{error:#}");
-            tracing::warn!(agent = %agent.id, error, "can't see yet which logins an agent daemon has");
+            tracing::warn!(agent = %agent.id, error, "can't see yet which logins an agent daemon has, trying again");
         }
         let deleting = async {
             loop {
                 sleep(DELIVER_EVERY).await;
                 self.delete(agent, false).await;
+                // People can work with it meanwhile. A plan is saved here before anyone signs in
+                // to it, so this never takes a new login for an unknown one.
+                if !matches!(checked, Ok(true)) {
+                    checked = self.check_logins(agent).await;
+                }
             }
         };
         tokio::select! {
@@ -1162,25 +1168,29 @@ impl Inner {
         Ok(())
     }
 
-    /// After a restore, has a daemon end the logins that nobody here knows any more.
-    async fn check_logins(&self, agent: &Agent) -> anyhow::Result<()> {
+    /// After a restore, has a daemon end the logins that nobody here knows any more. Returns
+    /// whether that were all of them.
+    async fn check_logins(&self, agent: &Agent) -> anyhow::Result<bool> {
         let unchecked: Option<bool> =
             sqlx::query_scalar("SELECT logins_unchecked FROM agents WHERE id = $1")
                 .bind(agent.id)
                 .fetch_optional(&self.pool)
                 .await?;
         if unchecked != Some(true) {
-            return Ok(());
+            return Ok(true);
         }
         let answer = self.ask(agent, "logins", &()).await?;
         if !answer.status().is_success() {
             bail!("it answered with {}", answer.status());
         }
         let answer = timeout(ANSWER_TIMEOUT, read(answer, LONGEST_LINE)).await??;
-        plans::end_unknown(&self.pool, agent.id, &serde_json::from_slice(&answer)?).await?;
-        // It may have run only for this.
-        self.hosts.sync(agent.host_id);
-        Ok(())
+        let has = serde_json::from_slice(&answer)?;
+        let all = plans::end_unknown(&self.pool, agent.id, &has).await?;
+        if all {
+            // It may have run only for this.
+            self.hosts.sync(agent.host_id);
+        }
+        Ok(all)
     }
 
     /// Has a daemon delete those of its owner's logins that it has to.

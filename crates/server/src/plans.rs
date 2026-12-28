@@ -27,7 +27,7 @@ use crate::{
 /// How long the agent daemon runs for someone who signs in.
 pub const SIGN_IN_MINUTES: i32 = 15;
 const MOST_MODELS: usize = 100;
-/// How many unknown logins of one agent daemon this ends.
+/// How many unknown logins of one agent daemon end at the same time.
 const MOST_LOGINS: usize = 100;
 const LONGEST_TEXT: usize = 200;
 pub const LONGEST_PROBLEM: usize = 1000;
@@ -440,7 +440,8 @@ pub struct Logins {
 
 /// Has an agent daemon end those logins that are newer than the backup which was restored. Their
 /// plans come back for that, as ones that are signing out. Nobody can use them until they are gone.
-pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Result<()> {
+/// Returns whether that were all of them. The others have to wait until some of these are gone.
+pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Result<bool> {
     let mut change = pool.begin().await?;
     let found: Option<(Uuid, Uuid)> =
         sqlx::query_as("SELECT owner_id, host_id FROM agents WHERE id = $1")
@@ -448,23 +449,31 @@ pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Resu
             .fetch_optional(&mut *change)
             .await?;
     let Some((owner, host)) = found else {
-        return Ok(());
+        return Ok(true);
     };
     lock_owner(&mut change, owner).await?;
     lock_host(&mut change, host).await?;
-    let all: Vec<Uuid> = has.chatgpt.iter().copied().take(MOST_LOGINS).collect();
+    let ending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai_connections JOIN plans USING (id)
+         WHERE agent_id = $1 AND signing_out",
+    )
+    .bind(agent)
+    .fetch_one(&mut *change)
+    .await?;
+    let room = MOST_LOGINS.saturating_sub(usize::try_from(ending).unwrap_or(MOST_LOGINS));
     let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM ai_connections WHERE id = ANY($1)")
-        .bind(&all)
+        .bind(&has.chatgpt)
         .fetch_all(&mut *change)
         .await?;
     let known: HashSet<Uuid> = known.into_iter().collect();
-    let unknown: HashSet<Uuid> = all.into_iter().filter(|id| !known.contains(id)).collect();
+    let unknown: HashSet<Uuid> = has.chatgpt.iter().copied().collect();
+    let unknown: Vec<Uuid> = unknown.difference(&known).copied().collect();
     let mut names = (1..=1000).map(|number| match number {
         1 => GIVEN_BACK.to_owned(),
         _ => format!("{GIVEN_BACK} {number}"),
     });
     let mut plans = Vec::new();
-    for id in unknown {
+    for &id in unknown.iter().take(room) {
         // Nobody knows what they were called, and names can't be the same.
         for name in names.by_ref() {
             let added = sqlx::query(
@@ -483,6 +492,7 @@ pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Resu
             }
         }
     }
+    let all = plans.len() == unknown.len();
     if has.claude {
         let added: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO ai_connections (id, owner_id, name, provider, agent_id)
@@ -500,11 +510,13 @@ pub async fn end_unknown(pool: &PgPool, agent: Uuid, has: &Logins) -> sqlx::Resu
         .bind(plans)
         .execute(&mut *change)
         .await?;
-    sqlx::query("UPDATE agents SET logins_unchecked = false WHERE id = $1")
+    sqlx::query("UPDATE agents SET logins_unchecked = $2 WHERE id = $1")
         .bind(agent)
+        .bind(!all)
         .execute(&mut *change)
         .await?;
-    change.commit().await
+    change.commit().await?;
+    Ok(all)
 }
 
 pub fn shorten(text: &str, longest: usize) -> String {
