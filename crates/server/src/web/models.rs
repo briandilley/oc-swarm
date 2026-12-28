@@ -59,7 +59,7 @@ pub async fn usable(
     State(models): State<Models>,
     by: SignedIn,
 ) -> Result<Json<Vec<UsableModel>>, Problem> {
-    Ok(Json(models.usable(&by).await?))
+    Ok(Json(models.usable(by.user_id).await?))
 }
 
 async fn audiences(

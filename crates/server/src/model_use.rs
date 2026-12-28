@@ -17,7 +17,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    identity::{Identity, SignedIn},
+    identity::Identity,
     lasting::lost,
     model_request::{self, Refusal},
     model_server::{At, Protocol},
@@ -37,8 +37,22 @@ pub const LARGEST: usize = 32 * 1024 * 1024;
 const MOST_OF_ONE: usize = 3 * LARGEST;
 const MOST_OF_ALL: usize = 8 * LARGEST;
 const LONGEST_PROBLEM: usize = 64 * 1024;
+pub const NOT_RUNNING: &str = "This sandbox isn't running any more.";
 const TOO_MANY: &str = "Too many of your requests are waiting for this model already. Wait until \
     some are done.";
+
+/// Who asks a model, and for how long they may.
+pub struct By {
+    pub person: Uuid,
+    pub through: Through,
+}
+
+pub enum Through {
+    /// With its sign-in.
+    Device(Identity, Uuid),
+    /// The person's own.
+    Sandbox { id: Uuid, host: Uuid },
+}
 
 /// What someone asks a model.
 pub struct Request {
@@ -111,6 +125,8 @@ pub enum Part {
     Text(Bytes),
     /// It ends here in the middle, and nobody should take it for a whole one.
     Broken,
+    /// This was all of it. Without this, something is missing too.
+    End,
 }
 
 /// Where the parts of an answer go.
@@ -226,7 +242,7 @@ const CHOSEN: &str =
 impl Models {
     /// Asks a model for someone. The answer ends when nobody takes it any more, or when they may
     /// not use the model any more.
-    pub fn ask(&self, identity: Identity, by: SignedIn, request: Request) -> mpsc::Receiver<Part> {
+    pub fn ask(&self, by: By, request: Request) -> mpsc::Receiver<Part> {
         let (to, from) = mpsc::channel(1);
         let models = self.clone();
         tokio::spawn(async move {
@@ -237,9 +253,13 @@ impl Models {
                 began: None,
             };
             let work = async {
-                let done = models.pass(&identity, &by, request, &mut answer).await;
-                if let Err(End::Why(why)) = done {
-                    let _ = answer.refuse(&why).await;
+                let done = match models.pass(&by, request, &mut answer).await {
+                    Ok(()) => Ok(()),
+                    Err(End::Why(why)) => answer.refuse(&why).await,
+                    Err(End::Left) => Err(Left),
+                };
+                if done.is_ok() {
+                    let _ = answer.send(Part::End).await;
                 }
             };
             tokio::select! {
@@ -251,13 +271,7 @@ impl Models {
         from
     }
 
-    async fn pass(
-        &self,
-        identity: &Identity,
-        by: &SignedIn,
-        request: Request,
-        answer: &mut Answer,
-    ) -> Result<(), End> {
+    async fn pass(&self, by: &By, request: Request, answer: &mut Answer) -> Result<(), End> {
         let Request {
             protocol,
             body,
@@ -268,7 +282,10 @@ impl Models {
         let checked = spawn_blocking(move || (model_request::check(protocol, &body.text), body));
         let (checked, body) = checked.await.map_err(failed)?;
         let checked = checked?;
-        let model = self.chosen(by, &checked.model).await.map_err(failed)?;
+        let model = self
+            .chosen(by.person, &checked.model)
+            .await
+            .map_err(failed)?;
         let model = model.ok_or_else(Refusal::unknown_model)?;
         if model.protocol != protocol {
             let text = format!("This model needs requests to {}.", model.protocol.path());
@@ -280,7 +297,7 @@ impl Models {
             room: body.room,
         };
         let asker = Asker {
-            person: by.user_id,
+            person: by.person,
             model: model.id,
             session,
             title,
@@ -289,33 +306,72 @@ impl Models {
         let place = place.ok_or_else(|| Refusal::new(429, TOO_MANY))?;
         let why = tokio::select! {
             biased;
-            () = identity.ended(by.id) => Refusal::new(403, "You are signed out of the swarm."),
-            why = self.lost(by, model.id) => why,
+            why = self.ended(&by.through) => why,
+            why = self.lost(by.person, model.id) => why,
             done = self.answer(&model, body, place, answer) => return done,
         };
         Err(why.into())
     }
 
     /// People choose a model by its name, and OpenCode by its ID, which stays the same.
-    async fn chosen(&self, by: &SignedIn, model: &str) -> sqlx::Result<Option<Chosen>> {
+    async fn chosen(&self, person: Uuid, model: &str) -> sqlx::Result<Option<Chosen>> {
         let query = format!(
             "{CHOSEN} AND (m.id = $2 OR m.name = $3) ORDER BY m.id = $2 DESC NULLS LAST LIMIT 1"
         );
         sqlx::query_as(sqlx::AssertSqlSafe(query))
-            .bind(by.user_id)
+            .bind(person)
             .bind(Uuid::parse_str(model).ok())
             .bind(model)
             .fetch_optional(&self.pool)
             .await
     }
 
+    /// Returns once they can't ask from there any more, and says why.
+    async fn ended(&self, through: &Through) -> Refusal {
+        match through {
+            Through::Device(identity, sign_in) => {
+                identity.ended(*sign_in).await;
+                Refusal::new(403, "You are signed out of the swarm.")
+            }
+            Through::Sandbox { id, host } => {
+                let gone = lost(self.hosts.changes(), || async {
+                    let owner = self.owner_in(*host, *id).await?;
+                    Ok(owner.is_none().then_some(()))
+                });
+                match gone.await {
+                    Some(()) => Refusal::new(403, NOT_RUNNING),
+                    None => unknown(),
+                }
+            }
+        }
+    }
+
+    /// Whose models a sandbox may use right now. A host can only ask for its own sandboxes.
+    pub async fn owner_in(&self, host: Uuid, sandbox: Uuid) -> sqlx::Result<Option<Uuid>> {
+        // Its worker may not have heard yet that it has to stop.
+        if self.hosts.are_closed().await? {
+            return Ok(None);
+        }
+        sqlx::query_scalar(
+            "SELECT owner_id FROM sandboxes s JOIN machines m ON m.id = machine_id
+                 JOIN hosts h ON h.id = host_id
+             WHERE s.id = $1 AND h.id = $2 AND NOT revoked AND wanted = 'running'
+                 AND EXISTS (SELECT 1 FROM runners r
+                     WHERE r.machine_id = m.id AND r.user_id = owner_id)",
+        )
+        .bind(sandbox)
+        .bind(host)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
     /// Returns once the person may not use a model any more, however that happens. Until then, the
     /// line keeps up with how many requests may run at once.
-    async fn lost(&self, by: &SignedIn, model: Uuid) -> Refusal {
+    async fn lost(&self, person: Uuid, model: Uuid) -> Refusal {
         let query = format!("{CHOSEN} AND m.id = $2");
         let lost = lost(self.hosts.changes(), || async {
             let found: Option<Chosen> = sqlx::query_as(sqlx::AssertSqlSafe(&*query))
-                .bind(by.user_id)
+                .bind(person)
                 .bind(model)
                 .fetch_optional(&self.pool)
                 .await?;

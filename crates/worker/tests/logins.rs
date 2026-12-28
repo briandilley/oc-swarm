@@ -12,7 +12,7 @@ use std::{
 
 use support::{Helper, TestDocker, no_agents, spec};
 use swarm_protocol::{
-    HOST_QUESTIONS, HOST_REQUESTS,
+    HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, SANDBOX_MODEL_REQUESTS,
     streams::{self, End, Stream},
     v1::{
         self, Author, FromSandbox, Login, LoginRequest, Machine, NetworkKind, Sandbox, Sandboxes,
@@ -25,7 +25,13 @@ use swarm_worker::{
     keeper::Keeper,
     network::Network,
 };
-use tokio::{process::Command, sync::watch, task::JoinSet, time::sleep};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    sync::watch,
+    task::JoinSet,
+    time::sleep,
+};
 
 /// Has `git`, and no `gh`. The tests of the server use it too.
 const IMAGE: &str = "swarm-test-git-hosts";
@@ -82,6 +88,9 @@ impl Home {
             let (login, asked) = (login.clone(), asked.clone());
             async move {
                 let from: FromSandbox = streams::read(&mut stream).await.unwrap();
+                if from.models {
+                    return answer_as_model(stream, &from.sandbox_id).await;
+                }
                 let request: LoginRequest = streams::read(&mut stream).await.unwrap();
                 let one = (from.sandbox_id, request.host, request.clone);
                 asked.lock().unwrap().push(one);
@@ -89,8 +98,9 @@ impl Home {
                 streams::write(&mut stream, &login).await.unwrap();
             }
         };
-        let near = End::Near(HOST_REQUESTS, HOST_QUESTIONS);
-        let far = End::Far(HOST_REQUESTS, HOST_QUESTIONS);
+        let asked = HOST_QUESTIONS + HOST_MODEL_REQUESTS;
+        let near = End::Near(HOST_REQUESTS, asked);
+        let far = End::Far(HOST_REQUESTS, asked);
         let (_, answering) = streams::connect(server, near, answer);
         let (opener, asking) = streams::connect(worker, far, streams::refuse);
         self.server = JoinSet::new();
@@ -185,6 +195,22 @@ impl Home {
     }
 }
 
+/// Takes until the program leaves if it asks for that.
+async fn answer_as_model(mut stream: Stream, sandbox: &str) {
+    let mut request = [0; 1024];
+    let length = stream.read(&mut request).await.unwrap();
+    if request[..length].starts_with(b"GET /slow ") {
+        while stream
+            .read(&mut request)
+            .await
+            .is_ok_and(|length| length > 0)
+        {}
+        return;
+    }
+    let answer = format!("HTTP/1.1 200 OK\r\n\r\na model for {sandbox}");
+    stream.write_all(answer.as_bytes()).await.unwrap();
+}
+
 async fn make_image() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../server/tests/support");
     let built = Command::new("docker")
@@ -258,6 +284,46 @@ async fn git_gets_the_login_only_for_its_own_host() {
         .run("grep -rlE 'ghu_(first|second|third)' /workspace /home /tmp /var /etc /run /dev/shm /.swarm 2>/dev/null")
         .await;
     assert_eq!(left, "");
+}
+
+#[tokio::test]
+async fn logins_never_wait_for_models() {
+    let home = Home::new().await;
+    home.want(None);
+    home.give("ghu_first");
+    // Keeps its side open, as programs do. Each has a file of its own for what it hears.
+    let ask = "ask() { (printf \"GET /$1 HTTP/1.1\\r\\n\\r\\n\"; sleep $2) | nc 127.0.0.1 3129; }";
+    let all = SANDBOX_MODEL_REQUESTS;
+    let script = format!(
+        "{ask}
+        for one in $(seq {all}); do ask slow 60 > /tmp/said-$one 2>&1 & done
+        for try in $(seq 100); do
+            ask quick 1 > /tmp/last
+            grep -q 'at once' /tmp/last && break
+        done
+        cat /tmp/last; echo
+        printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill
+        pgrep nc | wc -l
+        pkill nc"
+    );
+    let said = home.run(&script).await;
+    assert!(said.starts_with("HTTP/1.1 503 "), "{said}");
+    assert!(said.contains("Too many programs in this sandbox"), "{said}");
+    assert!(said.contains("password=ghu_first\n"), "{said}");
+    assert!(said.ends_with(&format!("\n{all}\n")), "{said}");
+
+    // Their places are free again once they leave.
+    let script = format!(
+        "{ask}
+        for try in $(seq 100); do
+            ask quick 1 > /tmp/last
+            grep -q 'a model' /tmp/last && break
+        done
+        cat /tmp/last"
+    );
+    let said = home.run(&script).await;
+    let expected = format!("a model for {}", home.sandbox.id);
+    assert!(said.ends_with(&expected), "{said}");
 }
 
 #[tokio::test]

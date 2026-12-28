@@ -69,6 +69,10 @@ impl Problem {
         }
     }
 
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

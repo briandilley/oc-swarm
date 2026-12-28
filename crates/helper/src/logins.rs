@@ -43,7 +43,7 @@ const PAUSE: Duration = Duration::from_millis(250);
 const LOOK_TIME_LIMIT: Duration = Duration::from_secs(5);
 const LONGEST_HEAD: usize = 4096;
 
-const NO_HELPER: &str =
+pub const NO_HELPER: &str =
     "This sandbox isn't connected to OpenCode Swarm right now. Try again shortly.";
 const NO_GH: &str = "gh isn't installed in this sandbox. Ask an administrator to use an image \
     that has it for this machine, such as the one in the README of OpenCode Swarm. New sandboxes \
@@ -210,12 +210,7 @@ fn has_own(gh: &Path) -> bool {
 async fn ask(host: &str) -> io::Result<Login> {
     let answer = timeout(TIME_LIMIT, async {
         let mut stream = connect().await?;
-        let head = open(&mut stream, &format!("{LOGINS}:80")).await?;
-        if !head.starts_with("HTTP/1.1 200 ") {
-            let mut lines = head.lines();
-            let problem = lines.find_map(|line| line.strip_prefix("X-Swarm-Problem: "));
-            return Err(io::Error::other(problem.unwrap_or(NO_HELPER).to_owned()));
-        }
+        reach(&mut stream, LOGINS).await?;
         let request = LoginRequest {
             host: host.into(),
             clone: var("SWARM_CLONE").unwrap_or_default(),
@@ -234,6 +229,21 @@ async fn ask(host: &str) -> io::Result<Login> {
     } else {
         Err(io::Error::other(login.problem))
     }
+}
+
+/// Asks the worker for a connection to a part of the server. An error with the kind `Other` has
+/// words to show.
+pub async fn reach(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    part: &str,
+) -> io::Result<()> {
+    let head = open(stream, &format!("{part}:80")).await?;
+    if head.starts_with("HTTP/1.1 200 ") {
+        return Ok(());
+    }
+    let mut lines = head.lines();
+    let problem = lines.find_map(|line| line.strip_prefix("X-Swarm-Problem: "));
+    Err(io::Error::other(problem.unwrap_or(NO_HELPER).to_owned()))
 }
 
 /// Asks the worker for a connection, and returns the head of its answer.

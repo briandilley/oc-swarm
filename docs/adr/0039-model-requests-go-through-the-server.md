@@ -39,6 +39,18 @@ who waits hears their place in line, and a new session's title costs no turn of 
 
 Someone who loses access, signs out or leaves also loses their place, in the middle of an answer too.
 
+## Programs in a sandbox need no key
+
+Every sandbox has the models of its owner at an address of its own, from the start. The worker says
+which sandbox asks, as it does for `git` logins
+([the architecture](../architecture.md#how-git-gets-a-login)), and the server checks that the sandbox runs
+on that host and that its owner still has access. A key in the sandbox would be one more secret that
+could leak, and someone would have to set it up.
+
+So every program there can use up its owner's turns, also one that the owner doesn't trust. It
+can't use more than that. A web page that a browser in the sandbox shows can't use it: requests that
+name another site as their origin are refused.
+
 ## Who can add a model server
 
 Administrators, and people whom an administrator allows to. This is a real power: whoever has it

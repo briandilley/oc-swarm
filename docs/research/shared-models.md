@@ -142,6 +142,23 @@ to turn it into words that OpenCode knows.
 model class, and told what it printed, in two of two tries. So did Chat Completions. It took three to twelve minutes each, because the first
 prompt has about 21 KB and this ran without a graphics card.
 
+**Through the swarm's server:** version 0.40.26 with `qwen3:0.6b` and `OLLAMA_CONTEXT_LENGTH=8192`, in a container
+without a way out and without a graphics card. All requests went through the server as a device sends them.
+
+| | Messages | Responses | Own API |
+| --- | --- | --- | --- |
+| An ordinary answer, streamed | works | works | works |
+| A tool is offered | called | called | accepted, but this model answered with text |
+| The next step, with the tool's result | works | works | not tried |
+| 16,011 tokens | **cut to 4,098, status 200** | status 400 | status 400 with `truncate: false` |
+
+- Messages took everything that Claude Code sends: `context_management`, `output_config`, `thinking`, `metadata`, and
+  messages with the role `system` in the middle. We copied the shape of its requests, and didn't run Claude Code.
+- Both errors say "exceeds the available context size", which OpenCode understands.
+- So with Messages, as with Chat Completions, an agent would forget its task without anyone noticing, and long before the
+  context is full. The own API is the better choice for OpenCode. For Claude Code there is only Messages.
+- The model loaded once for all three protocols.
+
 The first trial used `smollm2:135m`, which can't use tools. Ollama refused requests with tools on all
 four paths, each in that protocol's own form, and answered Chat Completions and `/api/chat` without
 tools. All three protocols of llama.cpp streamed a real answer. The first bytes came after about
@@ -151,7 +168,8 @@ second later.
 **Downloads:** in the first round, Ollama's archive twice (1.76 GB each, because of a mistake in the
 script), a model (271 MB) and llama.cpp's image twice (886 MB each, as Docker counts it). In the second
 round, each thing once: Ollama's archive (1.76 GB), `qwen3:1.7b` (1.36 GB), `Qwen2.5-0.5B-Instruct`
-(1.0 GB) and vLLM's image for processors (1.84 GB, 5.77 GB unpacked).
+(1.0 GB) and vLLM's image for processors (1.84 GB, 5.77 GB unpacked). For the trial through the server,
+Ollama's archive again, of which 90 MB were kept, and `qwen3:0.6b` (0.5 GB). Everything was removed.
 
 ## What a request may contain
 
@@ -179,8 +197,8 @@ checks: OpenCode 2.6.7 with all three protocols, and Claude Code 2.1.301 with Me
 - **Claude Code's web search is refused.** It asks the model server to run `web_search_20250305`, in a
   request of its own. The rest of the session goes on.
 - Claude Code sends `context_management`, `output_config`, `thinking` and `metadata`, and has
-  messages with the role `system` in the middle. Whether a model server takes those depends on it. We
-  haven't tried that with vLLM or Ollama.
+  messages with the role `system` in the middle. Whether a model server takes those depends on it.
+  Ollama does. We haven't tried vLLM.
 - Claude Code didn't use `/v1/messages/count_tokens`, so there is no such path.
 - OpenCode sends pictures and PDFs inside the request in all three protocols, also in the results of
   tools.
@@ -197,8 +215,7 @@ or load models, or put the server to sleep. vLLM's key doesn't protect all of it
 
 ## From a sandbox
 
-From the code of the helper and the worker, also of the normal network's branch (#54). Not tried,
-because nothing listens there yet.
+Built and tested with containers and virtual machines. The port is 3129.
 
 `git` logins already go this way: a program talks to the helper, the helper opens a stream to the
 worker, and the worker opens one to the server. The worker writes the sandbox's ID first. It takes
@@ -220,9 +237,10 @@ models has to start like the logins, not along with the proxy.
 Another program in the sandbox could take the port first. It would only see requests of its own
 sandbox, as with the proxy's port today.
 
-Two limits don't fit. A sandbox may ask the server 4 things at once, and a host 128. Those are
-meant for logins that take a moment. An answer can take minutes, so models need places of their own,
-or `git` would wait for them.
+A sandbox may ask the server for 4 logins at once, and a host for 128. Those take a moment, but an
+answer of a model can take minutes. So models have places of their own: 16 for each sandbox and 128
+for each host. When they are taken, a program hears that at once, because waiting would use up
+the connections that `git` needs too.
 
 Agent daemons have the same connection, but may only reach sandboxes by name and approved
 addresses. They need the new name too. Their placeholder never becomes a real key.

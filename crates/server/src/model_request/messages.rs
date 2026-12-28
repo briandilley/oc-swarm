@@ -75,6 +75,10 @@ const IN_A_MESSAGE: &Kinds = &[
         ],
     ),
 ];
+/// Parts of tools that an AI service ran itself. OpenCode sends them along when someone chooses
+/// another model in the middle of a session.
+const RAN_ELSEWHERE: &str = "another AI service ran that tool itself, earlier in this session. \
+    Start a new session to use this model.";
 const SOURCE: &Kinds = &[
     ("base64", &["type", "media_type", "data"]),
     ("text", &["type", "media_type", "data"]),
@@ -87,7 +91,7 @@ pub fn check(text: &str) -> Result<Checked, Refusal> {
     }
     if let Some(tools) = request.get("tools") {
         each(tools, "tools", |tool, at| {
-            one_of(tool, at, TOOL, TOOLS).map(|_| ())
+            one_of(tool, at, TOOL, |_| TOOLS).map(|_| ())
         })?;
     }
     if let Some(management) = request.get("context_management") {
@@ -106,7 +110,10 @@ pub fn check(text: &str) -> Result<Checked, Refusal> {
 
 fn blocks(content: &RawValue, at: &str, kinds: &Kinds) -> Result<(), Refusal> {
     text_or_each(content, at, |block, at| {
-        let (kind, block) = one_of(block, at, kinds, UNKNOWN)?;
+        let (kind, block) = one_of(block, at, kinds, |kind| {
+            let ran = kind == "server_tool_use" || kind.ends_with("_tool_result");
+            if ran { RAN_ELSEWHERE } else { UNKNOWN }
+        })?;
         let media = match kind {
             "image" => "image/",
             "video" => "video/",
@@ -121,7 +128,7 @@ fn blocks(content: &RawValue, at: &str, kinds: &Kinds) -> Result<(), Refusal> {
         let at = format!("{at}.source");
         let source = block.get("source");
         let source = source.ok_or_else(|| Refusal::part(at.clone(), NOT_INSIDE))?;
-        let (form, source) = one_of(source, &at, SOURCE, NOT_INSIDE)?;
+        let (form, source) = one_of(source, &at, SOURCE, |_| NOT_INSIDE)?;
         if form == "text" && kind == "document" {
             return Ok(());
         }
@@ -180,6 +187,31 @@ mod tests {
         let checked = check(opencode).unwrap();
         let expected = opencode.replace("Coder", "org/a");
         assert_eq!(checked.with_model(opencode, "org/a"), expected);
+    }
+
+    /// As OpenCode sends it after a search at Anthropic, and after one at OpenAI.
+    #[test]
+    fn tools_that_another_service_ran_need_a_new_session() {
+        for result in [
+            r#"[{"type":"web_search_result","url":"https://a.test","title":"A","encrypted_content":"eA=="}]"#,
+            r#"{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"news"}}"#,
+        ] {
+            let call = r#"{"type":"server_tool_use","id":"ws_1","name":"web_search","input":{"query":"news"}}"#;
+            let result = format!(
+                r#"{{"type":"web_search_tool_result","tool_use_id":"ws_1","content":{result}}}"#
+            );
+            for parts in [format!("{call},{result}"), result] {
+                let text = format!(
+                    r#"{{"model":"Coder","messages":[
+                        {{"role":"user","content":[{{"type":"text","text":"What is new?"}}]}},
+                        {{"role":"assistant","content":[{parts},{{"type":"text","text":"Nothing."}}]}}],
+                        "stream":true,"max_tokens":32000}}"#
+                );
+                let refusal = check(&text).unwrap_err();
+                assert_eq!(refusal.part.unwrap(), "messages[1].content[0]");
+                assert!(refusal.text.contains("Start a new session"));
+            }
+        }
     }
 
     #[test]

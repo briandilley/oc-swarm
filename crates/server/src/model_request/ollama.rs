@@ -55,7 +55,7 @@ pub fn check(text: &str) -> Result<Checked, Refusal> {
     }
     if let Some(tools) = request.get("tools") {
         each(tools, "tools", |tool, at| {
-            one_of(tool, at, TOOL, TOOLS).map(|_| ())
+            one_of(tool, at, TOOL, |_| TOOLS).map(|_| ())
         })?;
     }
     let messages = request.get("messages").ok_or_else(Refusal::unreadable)?;

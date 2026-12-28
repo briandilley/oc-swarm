@@ -17,24 +17,27 @@ use axum::{
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use prost::Message;
 use swarm_protocol::{
-    HOST_QUESTIONS, HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
+    HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, LARGEST_MESSAGE, PROTOCOL_VERSION,
     streams::{self, End, Tunnel},
     v1::{
-        Authorized, Backends, Challenge, ClaudeCode, Rejected, SandboxReports, ServerMessage,
-        Welcome, WorkerMessage, rejected::Reason, server_message, worker_message,
+        Authorized, Backends, Challenge, ClaudeCode, FromSandbox, Rejected, SandboxReports,
+        ServerMessage, Welcome, WorkerMessage, rejected::Reason, server_message, worker_message,
     },
 };
 use tokio::{
     sync::{Notify, mpsc},
     time::{interval, sleep, timeout},
 };
+use uuid::Uuid;
 
 use crate::{
     database::is_away,
     git::GitConnections,
     hosts::{Admission, Hosts},
+    models::Models,
     plans::Plans,
     sessions::Sessions,
+    web::sandbox_models,
 };
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,6 +51,7 @@ pub async fn connect(
     State(hosts): State<Hosts>,
     State(plans): State<Plans>,
     State(git): State<GitConnections>,
+    State(models): State<Models>,
     State(sessions): State<Sessions>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -55,7 +59,7 @@ pub async fn connect(
         .max_message_size(LARGEST_MESSAGE)
         .max_frame_size(LARGEST_MESSAGE)
         .on_upgrade(async move |socket| {
-            if let Err(error) = serve(socket, hosts, plans, git, sessions).await {
+            if let Err(error) = serve(socket, hosts, plans, git, models, sessions).await {
                 tracing::warn!(error = format!("{error:#}"), "worker connection failed");
             }
         })
@@ -66,6 +70,7 @@ async fn serve(
     hosts: Hosts,
     plans: Plans,
     git: GitConnections,
+    models: Models,
     sessions: Sessions,
 ) -> anyhow::Result<()> {
     let Sessions {
@@ -102,9 +107,8 @@ async fn serve(
     } = tunnel;
     let (opener, requests) = streams::connect(
         io,
-        End::Near(HOST_REQUESTS, HOST_QUESTIONS),
-        // The only thing that a host asks this way.
-        move |stream| git.clone().answer(id, stream),
+        End::Near(HOST_REQUESTS, HOST_QUESTIONS + HOST_MODEL_REQUESTS),
+        move |stream| answer(id, stream, git.clone(), models.clone()),
     );
     let (presence, mut changed) = hosts.connect(id, hello.protocol_version, opener);
     // After `connect`, so that opening the server either counts here already or is heard below.
@@ -253,6 +257,22 @@ async fn serve(
             reject(&mut sink, reason).await
         }
         Ending::Closed => Ok(()),
+    }
+}
+
+/// Answers a program in a sandbox. Hosts ask nothing else this way.
+async fn answer(host: Uuid, mut stream: streams::Stream, git: GitConnections, models: Models) {
+    let from = streams::read::<FromSandbox>(&mut stream);
+    let Ok(Ok(from)) = timeout(HELLO_TIMEOUT, from).await else {
+        return;
+    };
+    let Ok(sandbox) = Uuid::parse_str(&from.sandbox_id) else {
+        return;
+    };
+    if from.models {
+        sandbox_models::serve(models, host, sandbox, stream).await;
+    } else {
+        git.answer(host, sandbox, stream).await;
     }
 }
 

@@ -452,8 +452,14 @@ and checks each address before it connects.
 A signed-in device can use those models with the protocol that each one has: Chat Completions,
 Anthropic Messages, OpenAI Responses or Ollama's own. `model_request.rs` reads each request and
 refuses what could do more than use the model, `turns.rs` decides who comes next, and `model_use.rs` passes the request and the answer on. The answer begins at once, with a line of JSON
-whenever the place in line changes. It ends as soon as the person loses access. OpenCode, agents and
-sandboxes don't use this yet.
+whenever the place in line changes. It ends as soon as the person loses access.
+
+Programs in a sandbox use the models of its owner at `http://127.0.0.1:3129`, which
+`SWARM_MODELS_URL` has. They need no key, and this works with every network. The helper listens there
+and passes each request to the worker, which adds the sandbox's ID and has places of its own for this,
+so that `git` never waits for a model. `web/sandbox_models.rs` finds the owner, and answers with the
+plain protocol, without lines about waiting. It also answers the lists, `GET /v1/models` and
+`GET /api/tags`. Any other path is refused there. OpenCode and agents don't use shared models yet.
 
 [ADR 0039](adr/0039-model-requests-go-through-the-server.md) says why requests go through the server,
 and [the research](research/shared-models.md) has the design.

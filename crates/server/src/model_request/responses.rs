@@ -91,12 +91,12 @@ pub fn check(text: &str) -> Result<Checked, Refusal> {
     let request = request(text, REQUEST)?;
     if let Some(tools) = request.get("tools") {
         each(tools, "tools", |tool, at| {
-            one_of(tool, at, TOOL, TOOLS).map(|_| ())
+            one_of(tool, at, TOOL, |_| TOOLS).map(|_| ())
         })?;
     }
     let input = request.get("input").ok_or_else(Refusal::unreadable)?;
     text_or_each(input, "input", |item, at| {
-        let (kind, item) = one_of(item, at, ITEM, UNKNOWN)?;
+        let (kind, item) = one_of(item, at, ITEM, |_| UNKNOWN)?;
         let name = match kind {
             "" | "message" => "content",
             "function_call_output" | "custom_tool_call_output" => "output",
@@ -110,7 +110,7 @@ pub fn check(text: &str) -> Result<Checked, Refusal> {
 }
 
 fn part(part: &RawValue, at: &str) -> Result<(), Refusal> {
-    let (kind, part) = one_of(part, at, PART, UNKNOWN)?;
+    let (kind, part) = one_of(part, at, PART, |_| UNKNOWN)?;
     let (name, media) = match kind {
         "input_image" => ("image_url", "image/"),
         "input_video" => ("video_url", "video/"),
@@ -151,6 +151,14 @@ mod tests {
         let expected = text.replace("Coder", "org/a");
         assert_eq!(checked.with_model(text, "org/a"), expected);
         assert!(check(r#"{"model":"Coder","input":"Hi"}"#).is_ok());
+
+        // After a search that another AI service did itself, before someone chose this model.
+        let switched = r#"{"model":"coder","input":[
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"What is new?"}]},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"[{\"type\":\"web_search_result\",\"url\":\"https://a.test\"}]"}]},
+            {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Nothing."}]}],
+            "stream":true,"store":false,"include":["reasoning.encrypted_content"]}"#;
+        assert!(check(switched).is_ok());
     }
 
     #[test]

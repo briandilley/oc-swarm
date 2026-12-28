@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 /// Raise it with every change to the messages between the server and workers, or to what the
 /// server and agent daemons say to each other. Daemons and helpers come with the worker, so this
 /// one number says what all of them know.
-pub const PROTOCOL_VERSION: u32 = 32;
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// Workers from this version on are let in, so that hosts can be updated after their server.
 ///
@@ -44,6 +44,10 @@ pub const SANDBOX_REQUESTS: usize = 128;
 /// How many programs on one host, and in one sandbox, can wait for a login at the same time.
 pub const HOST_QUESTIONS: usize = 128;
 pub const SANDBOX_QUESTIONS: usize = 4;
+
+/// The same for requests to shared models, which can take minutes. So logins never wait for them.
+pub const HOST_MODEL_REQUESTS: usize = 128;
+pub const SANDBOX_MODEL_REQUESTS: usize = 16;
 
 /// How many connections to the internet one sandbox can have at the same time.
 pub const SANDBOX_CONNECTIONS: usize = 128;
@@ -79,6 +83,13 @@ pub const NO_PROXY: &str = "no-proxy";
 /// What the helper connects to in the same way as to the internet, to reach the part of the
 /// server that gives out logins. No other name can end like this.
 pub const LOGINS: &str = "logins.swarm";
+
+/// The same for the part that lets sandboxes use shared models.
+pub const MODELS: &str = "models.swarm";
+
+/// Where the helper offers those, inside the sandbox only, and what tells programs there.
+pub const MODELS_PORT: u16 = 3129;
+pub const MODELS_URL: &str = "SWARM_MODELS_URL";
 
 /// Git's settings for the whole system in every sandbox. The second file has the name and email
 /// for commits. Everything that people set themselves counts more than both.

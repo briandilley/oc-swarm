@@ -9,7 +9,8 @@ use std::{
 };
 
 use swarm_protocol::{
-    GIT_AUTHOR, LOGINS, SANDBOX_CONNECTIONS, SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
+    GIT_AUTHOR, HOST_MODEL_REQUESTS, LOGINS, MODELS, SANDBOX_CONNECTIONS, SANDBOX_MODEL_REQUESTS,
+    SANDBOX_QUESTIONS, SANDBOX_REQUESTS,
     streams::{self, CantOpen, End, Opener, Stream},
     v1::{Author, FromSandbox, NetworkKind},
 };
@@ -22,7 +23,7 @@ use tokio::{
 use crate::{
     agents,
     backend::{Backend, Failure, Problems},
-    network::{Inside, Network},
+    network::{Inside, Network, Within},
 };
 
 pub const NOT_RUNNING: &str = "This sandbox isn't running.";
@@ -31,6 +32,11 @@ const NO_SERVER: &str =
     "This machine has no connection to the server right now. Try again shortly.";
 
 const NO_PROXY_HERE: &str = "This sandbox connects by itself, without a proxy.";
+
+const TOO_MANY_HERE: &str = "Too many programs in this sandbox use shared models at once. Wait \
+    until some are done.";
+const TOO_MANY: &str = "Too many programs on this machine use shared models at once. Try again \
+    shortly.";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -42,6 +48,8 @@ pub struct Links {
     problems: Problems,
     /// Opens streams to the server, while it is connected.
     server: Mutex<Option<Opener>>,
+    /// Shared by all sandboxes, for their requests to shared models.
+    models: Arc<Semaphore>,
     /// Whose name each sandbox got for commits.
     authors: Mutex<HashMap<String, Option<Author>>>,
     /// Which network each sandbox should have.
@@ -88,6 +96,7 @@ impl Links {
             links: Mutex::default(),
             problems: Problems::default(),
             server: Mutex::default(),
+            models: Arc::new(Semaphore::new(HOST_MODEL_REQUESTS)),
             authors: Mutex::default(),
             chosen: Mutex::default(),
         }
@@ -98,16 +107,17 @@ impl Links {
         *server = Some(opener);
     }
 
-    /// Lets a program in a sandbox ask the server for a login. This is the only thing that
-    /// sandboxes can ask it, and the server decides.
-    async fn ask_server(&self, id: &str) -> Result<Stream, String> {
+    /// Lets a program in a sandbox ask the server for a login, or a shared model something. These
+    /// are the only things that sandboxes can ask it, and the server decides.
+    async fn ask_server(&self, id: &str, models: bool) -> Result<Stream, String> {
         let server = {
             let server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
             server.clone().ok_or(NO_SERVER)?
         };
         let mut stream = server.open().await.map_err(|_| NO_SERVER)?;
         let sandbox_id = id.to_owned();
-        let sent = streams::write(&mut stream, &FromSandbox { sandbox_id }).await;
+        let from = FromSandbox { sandbox_id, models };
+        let sent = streams::write(&mut stream, &from).await;
         sent.map(|()| stream).map_err(|_| NO_SERVER.into())
     }
 
@@ -217,17 +227,33 @@ impl Links {
         };
         let places = Arc::new(Semaphore::new(SANDBOX_CONNECTIONS));
         let questions = Arc::new(Semaphore::new(SANDBOX_QUESTIONS));
+        let models = Arc::new(Semaphore::new(SANDBOX_MODEL_REQUESTS));
         let (network, id) = (self.network.clone(), Arc::<str>::from(id));
         // Weak, because this connection belongs to them.
         let links = Arc::downgrade(self);
         let proxy = move |stream| {
             let (network, id) = (network.clone(), id.clone());
             let links = links.clone();
-            let (owner, from, questions) = (owner.clone(), id.clone(), questions.clone());
+            let (owner, from) = (owner.clone(), id.clone());
+            let (questions, models) = (questions.clone(), models.clone());
             let inside: Inside = Box::new(move |name: &str| {
                 if agent {
                     let id = name.strip_suffix(agents::SUFFIX)?;
-                    return Some(links.upgrade()?.open_for(id.into(), owner));
+                    let opening = links.upgrade()?.open_for(id.into(), owner);
+                    return Some(Box::pin(async { opening.await.map(Within::Sandbox) }));
+                }
+                if name == MODELS {
+                    let links = links.upgrade()?;
+                    return Some(Box::pin(async move {
+                        // Nobody waits here, because that could take all connections of the sandbox.
+                        let own = models.try_acquire_owned().map_err(|_| TOO_MANY_HERE)?;
+                        let shared = links.models.clone().try_acquire_owned();
+                        let shared = shared.map_err(|_| TOO_MANY)?;
+                        let mut stream = links.ask_server(&from, true).await?;
+                        stream.hold(own);
+                        stream.hold(shared);
+                        Ok(Within::Server(stream))
+                    }));
                 }
                 if name != LOGINS {
                     // A sandbox with the normal network has no use for the proxy. Refused here,
@@ -238,9 +264,9 @@ impl Links {
                 let links = links.upgrade()?;
                 Some(Box::pin(async move {
                     let place = questions.acquire_owned().await;
-                    let mut stream = links.ask_server(&from).await?;
+                    let mut stream = links.ask_server(&from, false).await?;
                     stream.hold(place.map_err(|_| NO_SERVER)?);
-                    Ok(stream)
+                    Ok(Within::Server(stream))
                 }))
             });
             // The helper should keep to this by itself, but may be hostile.
@@ -376,7 +402,8 @@ mod tests {
         let (server, worker) = duplex(64 * 1024);
         let answer = |mut stream: Stream| async move {
             let from: FromSandbox = streams::read(&mut stream).await.unwrap();
-            let said = format!("a login for {}", from.sandbox_id);
+            let what = if from.models { "models" } else { "a login" };
+            let said = format!("{what} for {}", from.sandbox_id);
             stream.write_all(said.as_bytes()).await.unwrap();
         };
         work.spawn(streams::connect(server, End::Near(1, 1), answer).1);
@@ -402,7 +429,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_logins_are_left_with_the_normal_network() {
+    async fn only_logins_and_models_are_left_with_the_normal_network() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let reached = Arc::new(Mutex::new(0));
@@ -414,22 +441,31 @@ mod tests {
                 let _ = stream.write_all(b"reached").await;
             }
         });
-        let logins = format!("{LOGINS}:80");
+        let (logins, models) = (format!("{LOGINS}:80"), format!("{MODELS}:80"));
         let (address, name) = (format!("127.0.0.1:{port}"), format!("localhost:{port}"));
         let similar = format!("{LOGINS}.test:80");
-        let wanted = [&*logins, &*address, &*name, &*similar, "nowhere.invalid:80"];
+        let wanted = [
+            &*logins,
+            &*address,
+            &*name,
+            &*similar,
+            "nowhere.invalid:80",
+            &*models,
+        ];
 
         let said = answers(NetworkKind::Proxy, &wanted).await;
         assert!(said[0].ends_with("a login for one"), "{said:?}");
         assert!(said[1].ends_with("reached") && said[2].ends_with("reached"));
         assert!(!said[3].contains("a login") && !said[4].contains(NO_PROXY_HERE));
+        assert!(said[5].ends_with("models for one"), "{said:?}");
         assert_eq!(std::mem::take(&mut *reached.lock().unwrap()), 2);
 
         // Without a look at whether there is such a name, or the last two would say so.
         for kind in [NetworkKind::Normal, NetworkKind::Unspecified] {
             let said = answers(kind, &wanted).await;
             assert!(said[0].ends_with("a login for one"), "{said:?}");
-            for refused in &said[1..] {
+            assert!(said[5].ends_with("models for one"), "{said:?}");
+            for refused in &said[1..5] {
                 assert!(refused.starts_with("HTTP/1.1 502"), "{refused}");
                 assert!(refused.contains(NO_PROXY_HERE), "{refused}");
             }

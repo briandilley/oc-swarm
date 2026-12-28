@@ -1,0 +1,274 @@
+//! Using shared models from programs in a sandbox, through everything between them and a stand-in
+//! for the model server.
+
+mod support;
+
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::SigningKey;
+use serde_json::{Value, json};
+use support::{
+    browser::{Browser, add, done, person, set_access, set_up_with},
+    commands::Running,
+    home::{Home, id},
+    models::{ANSWER, KEY, Kind, MESSAGES_ANSWER, ModelServer, RESPONSES_ANSWER, SETTING},
+    worker::{FakeWorker, add_host, create_code},
+};
+use tokio::time::{sleep, timeout};
+
+const NOT_THERE: &str = "This shared model doesn't exist, or you can't use it.";
+
+/// Alex's machine, and a model server with "Coder", which only Riley may use.
+struct Place {
+    home: Home,
+    models: ModelServer,
+    coder: String,
+    access: String,
+}
+
+impl Place {
+    async fn new() -> Self {
+        let models = ModelServer::start(Kind::Vllm, true).await;
+        let home = Home::on(set_up_with(&[(SETTING, &models.at)]).await, &[]).await;
+        home.use_image("node:24-alpine").await;
+        let new = json!({
+            "name": "Tower", "address": models.url(), "key": KEY, "mostRequests": 2,
+        });
+        let tower = add(&home.alex, "/model-servers", new).await;
+        let mut new = settings("chat-completions");
+        new["model"] = "org/real-coder".into();
+        new["everyone"] = false.into();
+        let coder = add(&home.alex, &format!("{tower}/models"), new).await;
+        let riley = person(&home.alex, "riley").await;
+        let access = format!("{coder}/access/{}", riley.replace("/people/", "person-"));
+        done(home.alex.put(&access).await).await;
+        // Whoever publishes a model is the first who may use it.
+        let alex = person(&home.alex, "alex").await;
+        let first = format!("{coder}/access/{}", alex.replace("/people/", "person-"));
+        done(home.alex.delete(&first).await).await;
+        Self {
+            home,
+            models,
+            coder,
+            access,
+        }
+    }
+
+    /// Waits until this many requests are at the model server.
+    async fn running(&self, count: usize) {
+        let wait = async {
+            while self.models.running() != count {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let waited = timeout(Duration::from_secs(20), wait).await;
+        assert!(waited.is_ok(), "{} are running", self.models.running());
+    }
+}
+
+fn settings(protocol: &str) -> Value {
+    json!({
+        "name": "Coder", "protocol": protocol, "context": 65536, "longestAnswer": 8192,
+        "tools": true, "pictures": true, "mostRequests": null,
+    })
+}
+
+fn request(list: &str, text: &str) -> String {
+    let mut request = json!({ "model": "Coder", "stream": true });
+    request[list] = json!([{ "role": "user", "content": text }]);
+    request.to_string()
+}
+
+/// A script that sends this and prints everything it hears. `nc` would either hang up as soon as it
+/// has sent everything, or never.
+fn asks(first_line: &str, headers: &str, body: &str) -> String {
+    let length = body.len();
+    let head = format!("{first_line}\r\nHost: 127.0.0.1\r\nContent-Length: {length}\r\n");
+    sends(&format!("{head}{headers}\r\n{body}"), 0)
+}
+
+/// The same with more bytes after that.
+fn sends(text: &str, more: usize) -> String {
+    let text = STANDARD.encode(text);
+    format!(
+        "node -e '
+            const server = require(\"net\").connect(3129, \"127.0.0.1\")
+            server.on(\"error\", (error) => console.log(error.code)).pipe(process.stdout)
+            server.write(Buffer.from(\"{text}\", \"base64\"))
+            server.write(Buffer.alloc({more}))'"
+    )
+}
+
+async fn hears(by: &Browser, sandbox: &str, script: &str) -> String {
+    let command = Running::start(by, sandbox, script).await;
+    let (output, errors, code) = command.ended().await;
+    assert_eq!(code, 0, "{output} {errors}");
+    output
+}
+
+#[tokio::test]
+async fn programs_use_the_models_of_their_owner() {
+    let place = Place::new().await;
+    let home = &place.home;
+    let sandbox = home.create("one").await;
+    home.wait_until(&sandbox, "running").await;
+    // Without a key, and with the address that every program there has.
+    let list = "wget -Y off -qO- $SWARM_MODELS_URL/v1/models";
+    let list: Value = serde_json::from_str(&home.inside(&sandbox, list).await).unwrap();
+    assert_eq!(list["data"][0]["id"], "Coder");
+    assert_eq!(list["data"].as_array().unwrap().len(), 1);
+    let list = "wget -Y off -qO- $SWARM_MODELS_URL/api/tags";
+    assert_eq!(home.inside(&sandbox, list).await, r#"{"models":[]}"#);
+
+    // Each protocol as it is, with nothing around it.
+    for (protocol, path, list, whole) in [
+        (
+            "chat-completions",
+            "/v1/chat/completions",
+            "messages",
+            ANSWER,
+        ),
+        ("messages", "/v1/messages", "messages", MESSAGES_ANSWER),
+        ("responses", "/v1/responses", "input", RESPONSES_ANSWER),
+    ] {
+        done(home.alex.patch(&place.coder, settings(protocol)).await).await;
+        let post = format!("POST {path} HTTP/1.0");
+        let ask = asks(&post, "", &request(list, "answer"));
+        let said = hears(&home.riley, &sandbox, &ask).await;
+        assert!(said.starts_with("HTTP/1.0 200 OK\r\n"), "{said}");
+        assert!(
+            said.contains("content-type: text/event-stream\r\n"),
+            "{said}"
+        );
+        assert!(said.ends_with(&format!("\r\n\r\n{whole}")), "{said}");
+        let sent = request(list, "answer").replace("Coder", "org/real-coder");
+        assert_eq!(place.models.sent(), [sent]);
+        assert_eq!(place.models.asked(), [format!("POST {path}")]);
+
+        let wrong = request(list, "answer").replace("\"stream\"", "\"mcp_servers\":[],\"stream\"");
+        let said = hears(&home.riley, &sandbox, &asks(&post, "", &wrong)).await;
+        assert!(said.starts_with("HTTP/1.0 400 "), "{said}");
+        let (_, error) = said.split_once("\r\n\r\n").unwrap();
+        let error: Value = serde_json::from_str(error).unwrap();
+        let problem = error["error"]["message"].as_str().unwrap();
+        assert!(problem.contains("doesn't pass on mcp_servers"), "{problem}");
+    }
+
+    // An answer that ends in the middle doesn't look like a whole one.
+    let post = "POST /v1/responses HTTP/1.1";
+    let ask = asks(post, "", &request("input", "stop in the middle"));
+    let said = hears(&home.riley, &sandbox, &ask).await;
+    assert!(said.starts_with("HTTP/1.1 200 OK\r\n"), "{said}");
+    assert!(said.contains("stopped in the middle"), "{said}");
+    place.models.asked();
+
+    // Nothing else gets through, however it is asked.
+    let web_page = "Origin: https://evil.test\r\n";
+    let marked = "x-swarm-to-model-server: 1\r\n";
+    let good = request("input", "answer");
+    for (first_line, headers, status) in [
+        ("POST /v1/embeddings HTTP/1.0", "", "404"),
+        ("DELETE /v1/responses HTTP/1.0", "", "404"),
+        ("POST /api/pull HTTP/1.0", "", "404"),
+        ("GET /api/me HTTP/1.0", "", "404"),
+        ("POST http://169.254.169.254/ HTTP/1.0", "", "404"),
+        ("POST /v1/responses HTTP/1.0", web_page, "403"),
+        ("POST /v1/responses HTTP/1.0", "Origin: null\r\n", "403"),
+        ("POST /v1/responses HTTP/1.0", marked, "508"),
+    ] {
+        let said = hears(&home.riley, &sandbox, &asks(first_line, headers, &good)).await;
+        assert!(
+            said.starts_with(&format!("HTTP/1.0 {status} ")),
+            "{first_line}: {said}"
+        );
+    }
+    assert!(place.models.asked().is_empty(), "it heard something");
+
+    // Also hears the answer if it still sends when that comes.
+    let large = "POST /v1/messages/count_tokens HTTP/1.0\r\nContent-Length: 4000000\r\n\r\n";
+    let large = sends(large, 4_000_000);
+    let said = hears(&home.riley, &sandbox, &large).await;
+    assert!(said.contains("There are only shared models"), "{said}");
+}
+
+#[tokio::test]
+async fn a_sandbox_only_counts_as_its_own_owner() {
+    let place = Place::new().await;
+    let home = &place.home;
+    let rileys = home.create("rileys").await;
+    home.wait_until(&rileys, "running").await;
+    let alex = person(&home.alex, "alex").await;
+    set_access(&home.alex, &home.settings, &alex, true).await;
+    let sandboxes = format!("{}/sandboxes", home.machine);
+    let added = home.alex.post(&sandboxes, json!({ "name": "alexs" })).await;
+    let added = done(added).await;
+    let alexs = format!("/sandboxes/{}", added["id"].as_str().unwrap());
+    let runs = |sandbox: &Value| sandbox["state"] == "running";
+    home.alex.wait_for(&alexs, runs).await;
+
+    // On the same host. Being an administrator changes nothing.
+    let ask = asks(
+        "POST /v1/chat/completions HTTP/1.0",
+        "",
+        &request("messages", "answer"),
+    );
+    let said = hears(&home.riley, &rileys, &ask).await;
+    assert!(said.ends_with(ANSWER), "{said}");
+    let said = hears(&home.alex, &alexs, &ask).await;
+    assert!(said.starts_with("HTTP/1.0 404 "), "{said}");
+    assert!(said.contains(NOT_THERE), "{said}");
+    let list = "wget -Y off -qO- $SWARM_MODELS_URL/v1/models";
+    let list = hears(&home.alex, &alexs, list).await;
+    assert!(list.contains("\"data\":[]"), "{list}");
+
+    // Another host can't ask as if it had Riley's sandbox.
+    let host = add_host(&home.alex, "Attic").await;
+    let code = create_code(&home.alex, &host).await;
+    let mut worker = FakeWorker::connect(&home.server).await;
+    let hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    assert_eq!(worker.introduce(hello).await, Ok(()));
+    let list = "GET /v1/models HTTP/1.0\r\n\r\n";
+    let said = worker.ask_models(id(&rileys), list).await;
+    assert!(said.starts_with("HTTP/1.0 403 "), "{said}");
+    assert!(!said.contains("Coder"), "{said}");
+}
+
+#[tokio::test]
+async fn an_answer_ends_with_the_access_or_the_program() {
+    let place = Place::new().await;
+    let home = &place.home;
+    let sandbox = home.create("one").await;
+    home.wait_until(&sandbox, "running").await;
+    let post = "POST /v1/chat/completions HTTP/1.1";
+    let endless = asks(post, "", &request("messages", "go on"));
+
+    // In the middle, and says why in the protocol's own form.
+    let command = Running::start(&home.riley, &sandbox, &endless).await;
+    place.running(1).await;
+    done(home.alex.delete(&place.access).await).await;
+    let (said, _, _) = command.ended().await;
+    assert!(
+        said.contains("can't use this shared model any more"),
+        "{said}"
+    );
+    place.running(0).await;
+    done(home.alex.put(&place.access).await).await;
+
+    // A program that leaves gives its place back.
+    let leaves = format!(
+        "({endless}) > /tmp/said & until grep -q word /tmp/said; do sleep 0.1; done
+        sleep 1; pkill node"
+    );
+    let command = Running::start(&home.riley, &sandbox, &leaves).await;
+    place.running(1).await;
+    command.ended().await;
+    place.running(0).await;
+
+    // So does someone who loses the machine.
+    let _command = Running::start(&home.riley, &sandbox, &endless).await;
+    place.running(1).await;
+    let riley = person(&home.alex, "riley").await;
+    set_access(&home.alex, &home.settings, &riley, false).await;
+    place.running(0).await;
+}

@@ -149,7 +149,7 @@ impl Checked {
 }
 
 const CONTEXT: &str = "options.num_ctx";
-const FETCHES: &str = "the model server would fetch it from its own network. Send the picture \
+const FETCHES: &str = "the model server would fetch it from its own network. Send the file \
     itself as a data: address.";
 const NOT_INSIDE: &str = "the model server would get it from somewhere else. Send the file itself \
     as base64.";
@@ -233,7 +233,7 @@ fn chat_completions(text: &str) -> Result<Checked, Refusal> {
     }
     if let Some(tools) = request.get("tools") {
         each(tools, "tools", |tool, at| {
-            one_of(tool, at, TOOL, TOOLS).map(|_| ())
+            one_of(tool, at, TOOL, |_| TOOLS).map(|_| ())
         })?;
     }
     let messages = request.get("messages").ok_or_else(Refusal::unreadable)?;
@@ -271,7 +271,7 @@ fn chat_part(part: &RawValue, at: &str) -> Result<(), Refusal> {
         ("input_audio", &["type", "input_audio", "cache_control"]),
         ("file", &["type", "file", "cache_control"]),
     ];
-    let (kind, part) = one_of(part, at, PART, UNKNOWN)?;
+    let (kind, part) = one_of(part, at, PART, |_| UNKNOWN)?;
     let at = format!("{at}.{kind}");
     let inner = |known: &'static [&'static str]| {
         let inner = part.get(kind);
@@ -352,12 +352,12 @@ fn request<'a>(text: &'a str, known: &'static [&'static str]) -> Result<Fields<'
 type Kinds = [(&'static str, &'static [&'static str])];
 
 /// Reads an object whose `type` says what it may have. Model servers that don't look at the type
-/// go by the names of the fields, so both have to fit.
+/// go by the names of the fields, so both have to fit. `otherwise` says why any other type is refused.
 fn one_of<'a>(
     object: &'a RawValue,
     at: &str,
     kinds: &Kinds,
-    otherwise: &str,
+    otherwise: impl Fn(&str) -> &'static str,
 ) -> Result<(&'static str, Fields<'a>), Refusal> {
     #[derive(Deserialize)]
     struct Kind {
@@ -367,7 +367,7 @@ fn one_of<'a>(
     let kind = kind.map_err(|_| Refusal::part(at.into(), FORM))?;
     let kind = kind.r#type.unwrap_or_default();
     let found = kinds.iter().find(|(one, _)| *one == kind);
-    let (kind, known) = found.ok_or_else(|| Refusal::part(at.into(), otherwise))?;
+    let (kind, known) = found.ok_or_else(|| Refusal::part(at.into(), otherwise(&kind)))?;
     Ok((kind, fields(object, at, known)?))
 }
 

@@ -18,8 +18,8 @@ use rustls::{
     pki_types::{CertificateDer, pem::PemObject},
 };
 use swarm_protocol::{
-    HOST_QUESTIONS, HOST_REQUESTS, LARGEST_FROM_SERVER, PROTOCOL_VERSION, WORKER_PATH, fingerprint,
-    proof,
+    HOST_MODEL_REQUESTS, HOST_QUESTIONS, HOST_REQUESTS, LARGEST_FROM_SERVER, PROTOCOL_VERSION,
+    WORKER_PATH, fingerprint, proof,
     streams::{self, End, Tunnel},
     v1::{
         Authorized, Backend, Backends, Challenge, Heartbeat, OpenSandbox, Opened, Rejected,
@@ -243,7 +243,7 @@ impl Connection {
             }
         };
         let relay = |stream| relay(keeper.clone(), stream);
-        let end = End::Far(HOST_REQUESTS, HOST_QUESTIONS);
+        let end = End::Far(HOST_REQUESTS, HOST_QUESTIONS + HOST_MODEL_REQUESTS);
         let (opener, relaying) = streams::connect(requests, end, relay);
         keeper.reach_server(opener);
         tokio::select! {

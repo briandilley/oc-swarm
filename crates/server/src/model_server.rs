@@ -155,14 +155,42 @@ impl At {
     pub fn hide(&self, text: &str) -> String {
         const HIDDEN: &str = "[address removed]";
         let host = self.address.host_str().unwrap_or_default();
-        let mut text = text.replace(self.address.as_str().trim_end_matches('/'), HIDDEN);
+        let whole = self.address.as_str().trim_end_matches('/');
+        let mut text = replace_name(text, whole, HIDDEN);
         if let Some(port) = self.address.port() {
-            text = text.replace(&format!("{host}:{port}"), HIDDEN);
+            text = replace_name(&text, &format!("{host}:{port}"), HIDDEN);
         }
+        let host = host.trim_matches(['[', ']']);
         let mut keys = Keys::default();
         keys.add(self.key.iter().map(|key| Secret::new(key.reveal())));
-        keys.remove(&text.replace(host, HIDDEN))
+        keys.remove(&replace_name(&text, host, HIDDEN))
     }
+}
+
+/// Leaves everything that only looks like this name. A short one such as `model` is also a word,
+/// which OpenCode has to find in some errors. So it only counts where an address would be.
+fn replace_name(text: &str, name: &str, with: &str) -> String {
+    let in_name = |one: char| one.is_alphanumeric() || "-_.".contains(one);
+    let is_word = !name.contains(['.', ':']);
+    let mut new = String::with_capacity(text.len());
+    let mut done = 0;
+    for (start, _) in text.match_indices(name) {
+        let end = start + name.len();
+        let (before, after) = (&text[..start], &text[end..]);
+        // It may be at the end of a sentence.
+        let next = after.strip_prefix('.').unwrap_or(after);
+        let port = after.strip_prefix(':').unwrap_or_default();
+        let is_address = before.ends_with(['/', '@', '=', '\''])
+            || port.starts_with(|one: char| one.is_ascii_digit());
+        if before.ends_with(in_name) || next.starts_with(in_name) || is_word && !is_address {
+            continue;
+        }
+        new.push_str(&text[done..start]);
+        new.push_str(with);
+        done = end;
+    }
+    new.push_str(&text[done..]);
+    new
 }
 
 impl ModelServers {
@@ -526,6 +554,26 @@ mod tests {
             ("http://tower/?key=1", "?"),
         ] {
             assert!(parsed(entered).unwrap_err().contains(reason), "{entered}");
+        }
+    }
+
+    #[test]
+    fn only_whole_names_are_hidden() {
+        let hide = |text: &str, name: &str| replace_name(text, name, "-");
+        // OpenCode has to find these words, to shorten a conversation.
+        let too_long = "This model's maximum context length is 8192 tokens. Please chain less.";
+        for name in ["ai", "model", "tokens", "context"] {
+            assert_eq!(hide(too_long, name), too_long, "{name}");
+        }
+        for (text, name, hidden) in [
+            ("can't reach http://ai/v1", "ai", "can't reach http://-/v1"),
+            ("host='ai', port=80", "ai", "host='-', port=80"),
+            ("ai:8000 is away", "ai:8000", "- is away"),
+            ("at 10.0.0.1.", "10.0.0.1", "at -."),
+            ("at 10.0.0.11", "10.0.0.1", "at 10.0.0.11"),
+            ("ai.home and my.ai.home", "ai.home", "- and my.ai.home"),
+        ] {
+            assert_eq!(hide(text, name), hidden);
         }
     }
 

@@ -113,10 +113,10 @@ impl Audience {
 #[serde(rename_all = "camelCase")]
 pub struct UsableModel {
     id: Uuid,
-    name: String,
+    pub name: String,
     #[sqlx(try_from = "String")]
-    protocol: Protocol,
-    context: i32,
+    pub protocol: Protocol,
+    pub context: i32,
     longest_answer: i32,
     tools: bool,
     pictures: bool,
@@ -608,13 +608,13 @@ impl Models {
     }
 
     /// The models that this person may use right now. They shouldn't learn of any others.
-    pub async fn usable(&self, by: &SignedIn) -> sqlx::Result<Vec<UsableModel>> {
+    pub async fn usable(&self, person: Uuid) -> sqlx::Result<Vec<UsableModel>> {
         sqlx::query_as(
             "SELECT id, name, protocol, context, longest_answer, tools, pictures
              FROM shared_models JOIN model_users ON model_id = id
              WHERE user_id = $1 ORDER BY lower(name)",
         )
-        .bind(by.user_id)
+        .bind(person)
         .fetch_all(&self.pool)
         .await
     }

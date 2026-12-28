@@ -9,6 +9,8 @@ package swarm.v1;
 // Sent by the worker, because a sandbox can't be trusted to say which one it is.
 message FromSandbox {
   string sandbox_id = 1;
+  // What follows is one HTTP request to a shared model, and not a `LoginRequest`.
+  bool models = 2;
 }
 
 message LoginRequest {

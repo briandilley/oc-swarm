@@ -1,0 +1,190 @@
+//! Where programs in sandboxes use shared models, with the plain protocol of each. They need no
+//! key: the worker says which sandbox asks, and its owner's models are the ones that count.
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{MethodRouter, get, post},
+};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use serde_json::{Value, json};
+use std::time::Duration;
+use swarm_protocol::streams::Stream;
+use tokio::sync::mpsc;
+use url::Url;
+use uuid::Uuid;
+
+use super::{
+    Problem,
+    model_requests::{body, receive},
+};
+use crate::{
+    model_request::Refusal,
+    model_server::{MARK, Protocol},
+    model_use::{self, By, NOT_RUNNING, Part, Through},
+    models::{Models, UsableModel},
+};
+
+/// How long a program may take to say what it wants.
+const SAYS_NOTHING: Duration = Duration::from_secs(30);
+const PATHS: &str = "There are only shared models at this address, with requests to \
+    /v1/chat/completions, /v1/messages, /v1/responses and /api/chat. The lists are at /v1/models \
+    and /api/tags.";
+const OTHER_SITE: &str = "This request came from a web page of another site.";
+
+#[derive(Clone)]
+struct From {
+    models: Models,
+    sandbox: Uuid,
+    host: Uuid,
+}
+
+/// Answers one request that a program in a sandbox sent through its worker.
+pub async fn serve(models: Models, host: Uuid, sandbox: Uuid, stream: Stream) {
+    let from = From {
+        models,
+        sandbox,
+        host,
+    };
+    let lists = Router::new()
+        .route("/v1/models", get(list))
+        .route("/api/tags", get(list_for_ollama));
+    let router = Protocol::ALL.into_iter().fold(lists, |router, protocol| {
+        router.route(protocol.path(), asks(protocol))
+    });
+    let nothing = async || refusal(&Refusal::new(404, PATHS), Protocol::Messages);
+    let router = router
+        .fallback(nothing)
+        .method_not_allowed_fallback(nothing)
+        .layer(middleware::from_fn(guard))
+        .with_state(from);
+    // Only one, so that each is checked anew and nothing stays open afterwards. This also ends once
+    // the program or the sandbox is gone, and the request to the model with it.
+    let _ = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(SAYS_NOTHING)
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
+        .await;
+}
+
+/// A browser in the sandbox may show pages of anyone, and they could ask here too.
+async fn guard(request: Request, next: Next) -> Response {
+    if request.headers().contains_key(MARK) {
+        return Problem::IS_THE_SWARM.into_response();
+    }
+    let from_here = |origin: &header::HeaderValue| {
+        let origin = Url::parse(origin.to_str().ok()?).ok()?;
+        Some(["localhost", "127.0.0.1", "[::1]"].contains(&origin.host_str()?))
+    };
+    match request.headers().get(header::ORIGIN).map(from_here) {
+        None | Some(Some(true)) => next.run(request).await,
+        _ => refusal(&Refusal::new(403, OTHER_SITE), Protocol::Messages),
+    }
+}
+
+fn asks(protocol: Protocol) -> MethodRouter<From> {
+    post(move |State(from): State<From>, request| async move {
+        let answer = from.ask(protocol, request).await;
+        answer.unwrap_or_else(|why| refusal(&why, protocol))
+    })
+}
+
+impl From {
+    async fn owner(&self) -> Result<Uuid, Refusal> {
+        let owner = self.models.owner_in(self.host, self.sandbox).await;
+        let owner = owner.map_err(|error| told(&error.into()))?;
+        owner.ok_or_else(|| Refusal::new(403, NOT_RUNNING))
+    }
+
+    async fn usable(&self) -> Result<Vec<UsableModel>, Refusal> {
+        let usable = self.models.usable(self.owner().await?).await;
+        usable.map_err(|error| told(&error.into()))
+    }
+
+    async fn ask(&self, protocol: Protocol, request: Request) -> Result<Response, Refusal> {
+        let person = self.owner().await?;
+        let body = receive(&self.models, person, request).await;
+        let request = model_use::Request {
+            protocol,
+            body: body.map_err(|problem| told(&problem))?,
+            // Only OpenCode has these, and a program here could say anything.
+            session: None,
+            title: false,
+        };
+        let through = Through::Sandbox {
+            id: self.sandbox,
+            host: self.host,
+        };
+        Ok(plain(self.models.ask(By { person, through }, request)).await)
+    }
+}
+
+fn told(problem: &Problem) -> Refusal {
+    Refusal::new(problem.status().as_u16(), problem.text())
+}
+
+fn refusal(why: &Refusal, protocol: Protocol) -> Response {
+    let status = StatusCode::from_u16(why.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    (status, Json(why.body(protocol))).into_response()
+}
+
+/// As the model server gave it. Programs expect nothing before that, so they just wait.
+async fn plain(mut from: mpsc::Receiver<Part>) -> Response {
+    let (status, kind) = loop {
+        match from.recv().await {
+            Some(Part::Waiting(_)) => {}
+            Some(Part::Start { status, kind }) => break (status, kind),
+            _ => return Body::empty().into_response(),
+        }
+    };
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    (status, [(header::CONTENT_TYPE, kind)], body(from)).into_response()
+}
+
+/// Programs that ask for this list speak one of the protocols from OpenAI or Anthropic. This has
+/// what both expect.
+async fn list(State(from): State<From>) -> Response {
+    lists(from, |all| {
+        let model = |one: &UsableModel| {
+            json!({
+                "id": one.name, "object": "model", "type": "model", "display_name": one.name,
+                "created": 0, "created_at": "1970-01-01T00:00:00Z", "owned_by": "swarm",
+                "max_model_len": one.context,
+            })
+        };
+        let all = all.iter().filter(|one| one.protocol != Protocol::Ollama);
+        let all: Vec<_> = all.map(model).collect();
+        json!({ "object": "list", "data": all, "has_more": false })
+    })
+    .await
+}
+
+async fn list_for_ollama(State(from): State<From>) -> Response {
+    lists(from, |all| {
+        let model = |one: &UsableModel| {
+            json!({
+                "name": one.name, "model": one.name, "modified_at": "1970-01-01T00:00:00Z",
+                "size": 0, "digest": "", "details": { "context_length": one.context },
+            })
+        };
+        let all = all.iter().filter(|one| one.protocol == Protocol::Ollama);
+        json!({ "models": all.map(model).collect::<Vec<_>>() })
+    })
+    .await
+}
+
+async fn lists(from: From, show: impl Fn(&[UsableModel]) -> Value) -> Response {
+    match from.usable().await {
+        Ok(all) => Json(show(&all)).into_response(),
+        Err(why) => refusal(&why, Protocol::Messages),
+    }
+}

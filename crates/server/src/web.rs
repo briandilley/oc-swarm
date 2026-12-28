@@ -21,6 +21,7 @@ mod previews;
 mod problem;
 mod prompt_files;
 mod request;
+pub mod sandbox_models;
 mod sandboxes;
 mod sessions;
 mod sharing;

@@ -214,7 +214,7 @@ async fn a_passkey_signs_in_without_a_username() {
     let status = browser.json("/status").await;
     assert_eq!(
         status["user"],
-        json!({ "username": "alex", "administrator": true })
+        json!({ "username": "alex", "administrator": true, "mayAddModels": true })
     );
     let ways = browser.json("/ways-to-sign-in").await;
     assert_eq!(ways["confirmed"], true);
@@ -489,7 +489,7 @@ async fn a_server_can_do_without_any_password() {
     let status = alex.json("/status").await;
     assert_eq!(
         status["user"],
-        json!({ "username": "alex", "administrator": true })
+        json!({ "username": "alex", "administrator": true, "mayAddModels": true })
     );
     assert_eq!(alex.json("/ways-to-sign-in").await["password"], false);
     refused(

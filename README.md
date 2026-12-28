@@ -417,6 +417,25 @@ Hidden files can contain saved logins, such as the one of `gh` in your sandbox. 
 shows them if you ask, and leaves them out of a folder's download unless you include them. Take
 care where you keep such a download.
 
+### Use shared models in a sandbox
+
+Programs in your sandbox can use the shared models that you may use, without a key.
+`SWARM_MODELS_URL` has their address, which only works inside the sandbox:
+
+```sh
+curl $SWARM_MODELS_URL/v1/models
+```
+
+Most programs want `$SWARM_MODELS_URL/v1` as the address of an OpenAI-compatible service, and any
+text as its key. Claude Code wants the address
+in `ANTHROPIC_BASE_URL`, any text in `ANTHROPIC_API_KEY`, and the name of the model in both
+`ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL`.
+
+Each model only works with the one protocol that whoever shared it chose. `/v1/models` lists those
+that speak a protocol of OpenAI or Anthropic, and `/api/tags` those with Ollama's own API. If a request
+uses the wrong one, the error names the right one. What programs ask counts as yours when people
+take turns.
+
 ### Work with an agent
 
 To work on existing code, enter the address of a Git repository, and a branch if

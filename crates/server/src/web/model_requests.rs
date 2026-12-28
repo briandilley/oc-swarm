@@ -13,13 +13,17 @@ use axum::{
 use futures_util::{StreamExt, stream};
 use hyper::body::Body as _;
 use serde_json::json;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::{
+    sync::mpsc,
+    time::{Instant, timeout, timeout_at},
+};
+use uuid::Uuid;
 
 use super::{App, Problem, models, prompt_files::let_finish};
 use crate::{
     identity::{Identity, SignedIn},
     model_server::Protocol,
-    model_use::{self, LARGEST, Part, Text},
+    model_use::{self, By, LARGEST, Part, Text, Through},
     models::Models,
 };
 
@@ -64,12 +68,17 @@ async fn ask(
         protocol,
         session: session.map(Into::into),
         title: text(TITLE).is_some(),
-        body: receive(&models, &by, request).await?,
+        body: receive(&models, by.user_id, request).await?,
     };
-    Ok(framed(models.ask(identity, by, request)))
+    let by = By {
+        person: by.user_id,
+        through: Through::Device(identity, by.id),
+    };
+    Ok(framed(models.ask(by, request)))
 }
 
-async fn receive(models: &Models, by: &SignedIn, request: Request) -> Result<Text, Problem> {
+/// Takes a whole request, if there is room for it.
+pub async fn receive(models: &Models, person: Uuid, request: Request) -> Result<Text, Problem> {
     let bytes = request.body().size_hint().exact();
     let bytes = bytes.map_or(LARGEST, |bytes| {
         usize::try_from(bytes).unwrap_or(usize::MAX)
@@ -81,7 +90,7 @@ async fn receive(models: &Models, by: &SignedIn, request: Request) -> Result<Tex
             "This request is too large. Start a new session, or leave out some pictures.",
         ))
     } else {
-        models.room.take(by.user_id, bytes).ok_or(Problem::new(
+        models.room.take(person, bytes).ok_or(Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "Too many large requests are waiting. Try again shortly.",
         ))
@@ -114,22 +123,32 @@ async fn receive(models: &Models, by: &SignedIn, request: Request) -> Result<Tex
 /// Begins at once, so that nothing on the way gives up while someone waits for their turn: with a
 /// line of JSON for each change and now and then, then one with the status, then the answer itself
 /// as it is.
-fn framed(from: tokio::sync::mpsc::Receiver<Part>) -> Response {
-    let parts = stream::unfold(from, async |mut from| {
-        let part: io::Result<Bytes> = match from.recv().await? {
-            Part::Waiting(turns) => Ok(line(json!({ "waiting": turns }))),
-            Part::Start { status, kind } => Ok(line(json!({ "status": status, "type": kind }))),
-            Part::Text(text) => Ok(text),
-            Part::Broken => Err(io::Error::other("the answer ends in the middle")),
-        };
-        Some((part, from))
-    });
+fn framed(from: mpsc::Receiver<Part>) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         // Asks proxies such as nginx to pass each part on at once.
         (header::HeaderName::from_static("x-accel-buffering"), "no"),
     ];
-    (headers, Body::from_stream(parts)).into_response()
+    (headers, body(from)).into_response()
+}
+
+/// Breaks off if the answer does.
+pub fn body(from: mpsc::Receiver<Part>) -> Body {
+    let parts = stream::unfold(Some(from), async |from| {
+        let mut from = from?;
+        let part = match from.recv().await {
+            Some(Part::Waiting(turns)) => line(json!({ "waiting": turns })),
+            Some(Part::Start { status, kind }) => line(json!({ "status": status, "type": kind })),
+            Some(Part::Text(text)) => text,
+            Some(Part::End) => return None,
+            Some(Part::Broken) | None => {
+                let error = io::Error::other("the answer ends in the middle");
+                return Some((Err(error), None));
+            }
+        };
+        Some((Ok::<_, io::Error>(part), Some(from)))
+    });
+    Body::from_stream(parts)
 }
 
 fn line(of: serde_json::Value) -> Bytes {

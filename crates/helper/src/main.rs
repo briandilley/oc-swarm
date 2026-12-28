@@ -12,6 +12,8 @@ mod kept;
 #[cfg(target_os = "linux")]
 mod logins;
 #[cfg(target_os = "linux")]
+mod models;
+#[cfg(target_os = "linux")]
 mod network;
 #[cfg(target_os = "linux")]
 mod ports;
@@ -29,7 +31,7 @@ use std::{
 
 use rustix::process::{WaitOptions, wait};
 use swarm_protocol::{
-    NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, own_port,
+    MODELS_PORT, NO_PROXY, PROXY_PORT, SANDBOX_CONNECTIONS, SANDBOX_REQUESTS, own_port,
     streams::{self, End, Opener, Stream},
     v1::{Connect, Done, HelperReply, HelperRequest, helper_reply, helper_request::Body},
 };
@@ -68,6 +70,7 @@ async fn main() -> ExitCode {
             tokio::select! {
                 () = work => {}
                 () = proxy(opener.clone()), if !alone => {}
+                () = models(opener.clone()) => {}
                 () = logins(opener) => {}
             }
             Ok(())
@@ -114,7 +117,7 @@ async fn main() -> ExitCode {
 /// What commands get besides what is there already.
 fn environment() -> Vec<(OsString, OsString)> {
     #[cfg(target_os = "linux")]
-    return logins::environment();
+    return [logins::environment(), vec![models::address()]].concat();
     #[cfg(not(target_os = "linux"))]
     Vec::new()
 }
@@ -140,8 +143,19 @@ async fn init() -> io::Result<()> {
 
 /// Passes connections to the worker, which decides what they may reach.
 async fn proxy(opener: Opener) {
+    listen(PROXY_PORT, |program| {
+        connect_to_worker(program, opener.clone())
+    })
+    .await;
+}
+
+/// Handles every connection that a program in the sandbox makes to one of our ports.
+async fn listen<F>(port: u16, handle: impl Fn(TcpStream) -> F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let listener = loop {
-        match TcpListener::bind((Ipv4Addr::LOCALHOST, PROXY_PORT)).await {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => break listener,
             // Another program may be using it, or the last helper is just leaving.
             Err(_) => sleep(Duration::from_secs(1)).await,
@@ -153,8 +167,22 @@ async fn proxy(opener: Opener) {
             sleep(Duration::from_millis(100)).await;
             continue;
         };
-        tokio::spawn(connect_to_worker(program, opener.clone()));
+        tokio::spawn(handle(program));
     }
+}
+
+/// Offers the shared models of the sandbox's owner. Works without the proxy too.
+#[cfg(target_os = "linux")]
+async fn models(opener: Opener) {
+    listen(MODELS_PORT, |program| {
+        models::pass_on(program, opener.clone())
+    })
+    .await;
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn models(_: Opener) {
+    std::future::pending().await
 }
 
 /// The same for `git` and `gh`, which ask the server for a login. Works without the proxy, and

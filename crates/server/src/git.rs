@@ -14,7 +14,7 @@ use std::{
 use sqlx::{PgConnection, PgPool};
 use swarm_protocol::{
     streams::{self, Stream},
-    v1::{self, FromSandbox, LoginRequest},
+    v1::{self, LoginRequest},
 };
 use time::OffsetDateTime;
 use tokio::{
@@ -488,16 +488,9 @@ impl GitConnections {
     }
 
     /// Answers a program in a sandbox that needs a login.
-    pub async fn answer(self, host: Uuid, mut stream: Stream) {
-        let ask = async {
-            let from: FromSandbox = streams::read(&mut stream).await?;
-            let request: LoginRequest = streams::read(&mut stream).await?;
-            std::io::Result::Ok((from, request))
-        };
-        let Ok(Ok((from, request))) = timeout(ASK_TIMEOUT, ask).await else {
-            return;
-        };
-        let Ok(sandbox) = Uuid::parse_str(&from.sandbox_id) else {
+    pub async fn answer(self, host: Uuid, sandbox: Uuid, mut stream: Stream) {
+        let request = streams::read::<LoginRequest>(&mut stream);
+        let Ok(Ok(request)) = timeout(ASK_TIMEOUT, request).await else {
             return;
         };
         let login = self.login(host, sandbox, &request).await;

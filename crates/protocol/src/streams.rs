@@ -14,7 +14,9 @@ use bytes::Bytes;
 use futures_util::{SinkExt, stream};
 use prost::Message;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter, ReadBuf, join},
+    io::{
+        AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter, ReadBuf, copy, join, split,
+    },
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinSet,
 };
@@ -196,6 +198,28 @@ fn config(most: usize) -> Config {
     config
 }
 
+/// Passes on a request and its answer. Unlike when copying in both directions, everything is over
+/// as soon as the answer is, even if whoever asked stays.
+pub async fn pass_answer(
+    asks: impl AsyncRead + AsyncWrite + Unpin,
+    answers: impl AsyncRead + AsyncWrite + Unpin,
+) {
+    let (mut request, mut to_asker) = split(asks);
+    let (mut answer, mut to_answerer) = split(answers);
+    let asking = async {
+        let _ = copy(&mut request, &mut to_answerer).await;
+        // This is also how the other side hears that nobody waits any more.
+        let _ = to_answerer.shutdown().await;
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = asking => {}
+        _ = copy(&mut answer, &mut to_asker) => {
+            let _ = to_asker.shutdown().await;
+        }
+    }
+}
+
 /// A connection whose bytes travel inside other messages.
 pub struct Tunnel {
     /// Where to put the bytes that arrive. This never waits, so that the messages
@@ -247,10 +271,7 @@ pub async fn read<M: Message + Default>(from: &mut (impl AsyncRead + Unpin)) -> 
 mod tests {
     use std::time::Duration;
 
-    use tokio::{
-        io::{copy, duplex, split},
-        time::timeout,
-    };
+    use tokio::{io::duplex, time::timeout};
 
     use super::*;
 

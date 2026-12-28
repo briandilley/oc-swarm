@@ -22,8 +22,8 @@ flate2 = "1.1.11"
 futures-util = { version = "0.3.34", features = ["sink"] }
 getrandom = "0.4.4"
 http-body-util = "0.1.5"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1.22", features = ["tokio"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["service", "tokio"] }
 p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 percent-encoding = "2.3.2"
 prost = "0.14.6"

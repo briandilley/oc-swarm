@@ -13,7 +13,7 @@ use std::{
 
 use swarm_protocol::{
     address::is_public,
-    streams::Stream,
+    streams::{Stream, pass_answer},
     v1::{Refused, Sandboxes},
 };
 use sysinfo::Networks;
@@ -45,11 +45,20 @@ const MOST_LOOKUPS_EACH: usize = 16;
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
-/// Connects an agent daemon to what it can reach besides the internet, if a name
+/// Connects a sandbox or an agent daemon to what it can reach besides the internet, if a name
 /// belongs to that.
-pub type Inside = Box<
-    dyn FnOnce(&str) -> Option<Pin<Box<dyn Future<Output = Result<Stream, String>> + Send>>> + Send,
->;
+pub type Inside =
+    Box<dyn FnOnce(&str) -> Option<Pin<Box<dyn Future<Output = Reached> + Send>>> + Send>;
+
+type Reached = Result<Within, String>;
+
+pub enum Within {
+    /// Goes on until both sides are done.
+    Sandbox(Stream),
+    /// Over once the server has answered. Otherwise a program that just stays would keep one of
+    /// the places that all sandboxes of this host share.
+    Server(Stream),
+}
 
 pub struct Network {
     may_reach: fn(IpAddr) -> bool,
@@ -202,6 +211,7 @@ impl Network {
         let place = self.connections.try_acquire();
         let is_agent = inside.is_some();
         let mut allowed = None;
+        let mut one_answer = false;
         let result = match Request::parse(&head) {
             Some(_) if place.is_err() => Err(Problem::Failed(
                 "This host has too many connections open. Try again shortly.".into(),
@@ -209,10 +219,14 @@ impl Network {
             Some(request) => {
                 let inside = inside.and_then(|inside| inside(&request.host.to_string()));
                 let to = match inside {
-                    Some(open) => open
-                        .await
-                        .map(|to| Box::new(to) as _)
-                        .map_err(Problem::Failed),
+                    Some(open) => match open.await {
+                        Ok(Within::Sandbox(to)) => Ok(Box::new(to) as _),
+                        Ok(Within::Server(to)) => {
+                            one_answer = true;
+                            Ok(Box::new(to) as _)
+                        }
+                        Err(problem) => Err(Problem::Failed(problem)),
+                    },
                     None => {
                         allowed = is_agent.then(|| self.while_allowed(sandbox, &request));
                         self.connect(sandbox, &request).await
@@ -233,7 +247,12 @@ impl Network {
                     server.write_all(&request.first).await?;
                     server.flush().await
                 };
-                if started.await.is_ok() {
+                if started.await.is_err() {
+                    return;
+                }
+                if one_answer {
+                    pass_answer(client, server).await;
+                } else {
                     let copy = copy_bidirectional(&mut client, &mut server);
                     match allowed {
                         Some(allowed) => tokio::select! {

@@ -1,6 +1,6 @@
 //! The real host worker program, and a stand-in that can misbehave.
 
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{future::pending, path::PathBuf, process::Stdio, time::Duration};
 
 use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
@@ -8,16 +8,16 @@ use prost::Message;
 use serde_json::{Value, json};
 use swarm_protocol::{
     HOST_REQUESTS, PROTOCOL_VERSION, WORKER_PATH, proof,
-    streams::{self, End, Stream, Tunnel},
+    streams::{self, End, Opener, Stream, Tunnel},
     v1::{
-        Heartbeat, NetworkKind, Sandbox, SandboxReport, SandboxReports, ServerMessage, WorkerHello,
-        WorkerMessage, rejected::Reason, sandbox::Wanted, sandbox_report::Status, server_message,
-        worker_message,
+        FromSandbox, Heartbeat, NetworkKind, Sandbox, SandboxReport, SandboxReports, ServerMessage,
+        WorkerHello, WorkerMessage, rejected::Reason, sandbox::Wanted, sandbox_report::Status,
+        server_message, worker_message,
     },
 };
 use tempfile::TempDir;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     process::{Child, Command},
     time::{interval, timeout},
@@ -249,12 +249,43 @@ impl FakeWorker {
 
     /// Says that every sandbox is as the server wants it, and lets `handle` answer all requests
     /// to them. Goes on until it is dropped or the server disconnects.
-    pub async fn serve<F>(mut self, handle: impl FnMut(Stream) -> F)
+    pub async fn serve<F>(self, handle: impl FnMut(Stream) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.serve_while(handle, async |_| pending::<()>().await)
+            .await;
+    }
+
+    /// Sends the server's models a request, and claims that it comes from this sandbox.
+    pub async fn ask_models(self, sandbox: &str, request: &str) -> String {
+        let ask = async |opener: Opener| {
+            let mut stream = opener.open().await.unwrap();
+            let from = FromSandbox {
+                sandbox_id: sandbox.into(),
+                models: true,
+            };
+            streams::write(&mut stream, &from).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut said = String::new();
+            let read = timeout(PATIENCE, stream.read_to_string(&mut said));
+            read.await.unwrap().unwrap();
+            said
+        };
+        let said = self.serve_while(streams::refuse, ask).await;
+        said.expect("the server disconnected")
+    }
+
+    async fn serve_while<F, T>(
+        mut self,
+        handle: impl FnMut(Stream) -> F,
+        work: impl AsyncFnOnce(Opener) -> T,
+    ) -> Option<T>
     where
         F: Future<Output = ()> + Send + 'static,
     {
         let (mut tunnel, io) = Tunnel::new();
-        let (_, requests) = streams::connect(io, End::Far(HOST_REQUESTS, 0), handle);
+        let (opener, requests) = streams::connect(io, End::Far(HOST_REQUESTS, 1), handle);
         let connection = async {
             let mut heartbeat = interval(Duration::from_secs(5));
             loop {
@@ -279,8 +310,9 @@ impl FakeWorker {
             }
         };
         tokio::select! {
-            () = connection => {}
-            () = requests => {}
+            () = connection => None,
+            () = requests => None,
+            done = work(opener) => Some(done),
         }
     }
 }
