@@ -27,7 +27,9 @@ use uuid::Uuid;
 
 use crate::{
     commands::LOST_HOST,
+    files::NOT_ALLOWED,
     identity::SignedIn,
+    lasting::Lasting,
     sandboxes::{Denied, Sandboxes},
 };
 
@@ -41,6 +43,7 @@ const LONGEST_WRITE: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct Terminals {
     sandboxes: Sandboxes,
+    lasting: Lasting,
     views: Views,
 }
 
@@ -75,9 +78,10 @@ pub struct Typed {
 }
 
 impl Terminals {
-    pub fn new(sandboxes: Sandboxes) -> Self {
+    pub fn new(sandboxes: Sandboxes, lasting: Lasting) -> Self {
         Self {
             sandboxes,
+            lasting,
             views: Views::default(),
         }
     }
@@ -154,22 +158,14 @@ impl Terminals {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
-        let opened = self
-            .sandboxes
-            .hosts
-            .open_sandbox(host, sandbox, by.user_id, false);
-        let mut stream = match opened.await {
-            Ok(stream) => stream,
-            Err(problem) => return Ok(Err(Denied::Unavailable(problem))),
+        let hosts = &self.sandboxes.hosts;
+        let open = async {
+            let mut stream = hosts.open_sandbox(host, sandbox, by.user_id, false).await?;
+            let sent = send(&mut stream, Request::ShowTerminal(show)).await;
+            sent.map_err(|_| LOST_HOST)?;
+            self.views.open(by.user_id, by.id, stream)
         };
-        if send(&mut stream, Request::ShowTerminal(show))
-            .await
-            .is_err()
-        {
-            return Ok(Denied::unavailable(LOST_HOST));
-        }
-        let shown = self.views.open(by.user_id, by.id, stream);
-        Ok(shown.map_err(Denied::Unavailable))
+        Ok(self.while_allowed(by, sandbox, open).await)
     }
 
     /// See [`Views::take`].
@@ -187,8 +183,25 @@ impl Terminals {
             Ok(host) => host,
             Err(denied) => return Ok(Err(denied)),
         };
-        let answer = ask(&self.sandboxes, host, sandbox, by.user_id, request).await;
-        Ok(answer.map_err(Denied::Unavailable))
+        let answer = ask(&self.sandboxes, host, sandbox, by.user_id, request);
+        Ok(self.while_allowed(by, sandbox, answer).await)
+    }
+
+    /// Drops `work` once the person may not use the sandbox any more, and says why. A host that is
+    /// stuck can take a while, and must not start or show a terminal for them after that.
+    async fn while_allowed<T>(
+        &self,
+        by: &SignedIn,
+        sandbox: Uuid,
+        work: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, Denied> {
+        let lost = self.lasting.clone().sandbox_lost(by.clone(), sandbox);
+        let done = tokio::select! {
+            biased;
+            why = lost => Err(why.unwrap_or(NOT_ALLOWED.into())),
+            done = work => done,
+        };
+        done.map_err(Denied::Unavailable)
     }
 }
 

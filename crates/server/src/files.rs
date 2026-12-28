@@ -242,7 +242,7 @@ fn answer(
 }
 
 const UNEXPECTED: &str = "The sandbox gave an answer that makes no sense.";
-const NOT_ALLOWED: &str = "You are signed out, or the server couldn't check that you aren't.";
+pub const NOT_ALLOWED: &str = "You are signed out, or the server couldn't check that you aren't.";
 const TOO_LARGE: &str = "A download can have up to 10 GB of files, and this folder has more. \
     Download the folders in it one by one.";
 const TOO_MANY: &str =

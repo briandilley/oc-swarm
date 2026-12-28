@@ -11,15 +11,28 @@ use std::{
     time::Duration,
 };
 
+use ed25519_dalek::SigningKey;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    browser::{Browser, PASSWORD, choice, create_link, done, person, refused, set_access},
+    browser::{
+        Browser, PASSWORD, add_machine, choice, create_link, done, invite, person, refused,
+        set_access, set_up,
+    },
     commands::Running,
     home::{Home, id},
     terminals::{Page, end, show, size, start},
+    worker::{FakeWorker, add_host, create_code},
+};
+use swarm_protocol::{
+    streams,
+    v1::{
+        Backend, Done, HelperReply, HelperRequest, OpenSandbox, Opened,
+        helper_reply::Body as Reply, helper_request::Body as Request,
+    },
 };
 use tokio::{
+    sync::{mpsc, watch},
     task::JoinSet,
     time::{Instant, sleep, timeout},
 };
@@ -378,6 +391,114 @@ async fn losing_the_sandbox_closes_its_terminals_at_once() {
         assert!(since.elapsed() < Duration::from_secs(2));
     }
     home.wait_until_nothing_runs().await;
+}
+
+/// A stand-in for the worker says when it is asked for the way to the sandbox, and opens it only
+/// once Riley may not use it any more.
+#[tokio::test]
+async fn nobody_gets_a_terminal_that_opens_after_they_lost_access() {
+    let (_database, server, alex) = set_up().await;
+    let (account, riley) = invite(&server, &alex, "riley").await;
+    let host = add_host(&alex, "Tower").await;
+    let code = create_code(&alex, &host).await;
+    let mut worker = FakeWorker::connect(&server).await;
+    let mut hello = worker.hello(&SigningKey::from_bytes(&[1; 32]), &code);
+    hello.backends = vec![Backend {
+        name: "docker".into(),
+        label: "Docker".into(),
+        systems: vec!["linux".into()],
+        containers: true,
+        ..Default::default()
+    }];
+    assert_eq!(worker.introduce(hello).await, Ok(()));
+    let (open, is_open) = watch::channel(true);
+    let (asked, mut asks) = mpsc::unbounded_channel();
+    let (arrived, mut arrivals) = mpsc::unbounded_channel();
+    tokio::spawn(worker.serve(move |mut stream| {
+        let (mut is_open, asked, arrived) = (is_open.clone(), asked.clone(), arrived.clone());
+        async move {
+            let _: OpenSandbox = streams::read(&mut stream).await.unwrap();
+            asked.send(()).unwrap();
+            is_open.wait_for(|open| *open).await.unwrap();
+            let _ = streams::write(&mut stream, &Opened::default()).await;
+            let Ok(request) = streams::read::<HelperRequest>(&mut stream).await else {
+                return;
+            };
+            // Signing out also ends terminals.
+            if !matches!(request.body, Some(Request::EndTerminals(_))) {
+                arrived.send(request).unwrap();
+            }
+            let body = Some(Reply::Done(Done {}));
+            let _ = streams::write(&mut stream, &HelperReply { body }).await;
+        }
+    }));
+
+    let settings = add_machine(&alex, &host, "Linux containers", "linux").await;
+    let sandboxes =
+        json!({ "backend": "docker", "image": "alpine:3.20", "cpuMillis": 500, "memoryMb": 192 });
+    let change = json!({ "sandboxes": sandboxes });
+    done(alex.patch(&settings, change).await).await;
+    set_access(&alex, &settings, &account, true).await;
+    let machine = format!("/machines/{}/sandboxes", id(&settings));
+    let sandbox = done(riley.post(&machine, json!({ "name": "Tests" })).await).await;
+    let sandbox = format!("/sandboxes/{}", sandbox["id"].as_str().unwrap());
+    let until = async |state: &str| {
+        riley.wait_for(&sandbox, |one| one["state"] == state).await;
+    };
+    until("running").await;
+    let terminal = start(&riley, &sandbox, "").await;
+    asks.recv().await.unwrap();
+    assert!(arrivals.recv().await.is_some());
+
+    let (all, page) = (format!("{sandbox}/terminals"), format!("{terminal}/show"));
+    for signs_out in [false, true] {
+        open.send_replace(false);
+        let lose = async {
+            for _ in 0..3 {
+                asks.recv().await.unwrap();
+            }
+            if signs_out {
+                done(riley.post("/sign-out", Value::Null).await).await;
+            } else {
+                set_access(&alex, &settings, &account, false).await;
+            }
+            Instant::now()
+        };
+        let requests = async {
+            tokio::join!(
+                riley.post(&all, json!({ "folder": "", "size": size() })),
+                riley.post(&page, show("page")),
+                riley.get(&all),
+                lose,
+            )
+        };
+        let ended = timeout(Duration::from_secs(20), requests).await;
+        let (new, shown, listed, lost) = ended.expect("they go on without access");
+        assert!(
+            lost.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            lost.elapsed()
+        );
+        for answer in [new, shown, listed] {
+            let reason = refused(answer, StatusCode::CONFLICT).await;
+            let expected = if signs_out {
+                "You are signed out"
+            } else {
+                "You can't use this machine any more."
+            };
+            assert!(reason.starts_with(expected), "{reason}");
+        }
+        // The way opens too late.
+        open.send_replace(true);
+        sleep(Duration::from_millis(500)).await;
+        assert!(arrivals.try_recv().is_err());
+        if !signs_out {
+            set_access(&alex, &settings, &account, true).await;
+            until("stopped").await;
+            done(riley.patch(&sandbox, json!({ "running": true })).await).await;
+            until("running").await;
+        }
+    }
 }
 
 #[tokio::test]
