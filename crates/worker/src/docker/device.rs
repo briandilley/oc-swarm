@@ -27,7 +27,7 @@ use swarm_protocol::{
 };
 use tokio::{
     io::AsyncReadExt,
-    sync::{RwLock, mpsc, oneshot},
+    sync::{RwLock, Semaphore, mpsc, oneshot},
     time::{sleep, timeout},
 };
 
@@ -39,6 +39,9 @@ const DEVICE: &str = "swarm.device";
 /// Where Linux makes them.
 pub const TUN: &str = "/dev/net/tun";
 const MEMORY_MB: u32 = 32;
+/// How many are made at the same time. After the worker restarts, every sandbox on the host needs one,
+/// and a small host shouldn't have to start that many containers at once.
+const AT_ONCE: usize = 8;
 /// Usually half a second.
 const MAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a sandbox that starts waits for its device. Then it goes on with only the proxy, and
@@ -67,6 +70,7 @@ pub struct Devices {
     pub tun: String,
     /// Taken alone to remove the image or to make a new one.
     image: RwLock<()>,
+    places: Semaphore,
     /// Why containers don't have one right now.
     problems: Mutex<HashMap<String, &'static str>>,
 }
@@ -78,6 +82,7 @@ impl Devices {
             programs,
             tun: TUN.into(),
             image: RwLock::default(),
+            places: Semaphore::new(AT_ONCE),
             problems: Mutex::default(),
         }
     }
@@ -117,9 +122,14 @@ impl Devices {
         mut tried: Option<oneshot::Sender<()>>,
     ) {
         while !programs.is_closed() {
+            let place = self.places.acquire().await;
+            if programs.is_closed() {
+                break;
+            }
             // To the end, so that nothing is left if nobody waits any more.
             let made = timeout(MAKE_TIMEOUT, self.make(&api, &container)).await;
             let made = made.unwrap_or_else(|_| Err(anyhow!("it took too long").into()));
+            drop(place);
             self.note(&container, made.as_ref().err());
             if let Some(tried) = tried.take() {
                 let _ = tried.send(());

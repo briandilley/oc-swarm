@@ -508,6 +508,24 @@ async fn everyday_tools_need_no_settings_in_containers_with_the_proxy() {
     tools::work_with(open, Duration::from_secs(2)).await;
 }
 
+/// As after the worker restarts. More than are made at the same time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_containers_get_their_devices_at_once() {
+    let docker = TestDocker::new();
+    let sandboxes: Vec<_> = (0..12).map(|_| spec(support::IMAGE)).collect();
+    for sandbox in &sandboxes {
+        docker.backend.create(sandbox).await.unwrap();
+    }
+    let connect = sandboxes.iter().map(async |sandbox| {
+        let connections = docker.backend.connections(&sandbox.id).await.unwrap();
+        let on = docker.inside(&sandbox.id, "ls /sys/class/net").await;
+        assert_eq!(on, "lo\nnet0");
+        connections
+    });
+    let _connections = futures_util::future::join_all(connect).await;
+    assert_eq!(docker.backend.readiness().await.device_problem, None);
+}
+
 /// Neither its programs nor root in there, which has no rights either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nobody_in_a_container_can_take_or_change_its_device() {
