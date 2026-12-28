@@ -1,0 +1,86 @@
+# Phones only reach a list of an OpenCode's routes
+
+Alex wants to see their sessions in OpenCode Mobile while all their own computers are off. The app only
+knows computers with OpenCode, so the swarm has to look like one. A stock OpenCode with our plugin runs
+for each person in a container next to the server, and the server stands between it and the phones.
+
+All of this is off unless the installation has that container (`SWARM_PHONES`). Without it, there are no
+such routes, and no page mentions phones.
+
+## The server pairs phones itself
+
+OpenCode's own pairing gives every phone the same access, which can do everything, never ends and can't
+be taken back for one phone. So we don't use it. Each phone gets a token of its own from our server and
+is a **Sign-in** like a device: it has a name, ends after 30 days without use, and its person can sign it
+out alone. The database has only the token's hash.
+
+**A token only works for the kind of thing it was given to.** Browsers, devices and phones can't use each
+other's. A phone's request names itself with `Authorization: Basic`, and from there on only the part for
+phones answers it, which never looks at cookies.
+
+1. Alex opens **Add a phone** and gets a QR code. It works once, for five minutes, and a new one ends the
+   last one. It also ends with the browser sign-in that made it.
+2. The app sends the code. The code is used up before anything else happens, so two phones can't both get
+   in with it.
+3. **The page asks "A phone read your code. Is it yours?"** Otherwise, whoever scans the code first would
+   be Alex. The app gives up after 15 seconds, so the server waits for 12. That is too short to type a
+   name, so the page asks for the name before.
+
+On the phone itself, a button opens the app with a code. It doesn't ask, because the code never leaves
+the phone. A browser that opens such an address uses nothing up, and neither does a preview in a chat.
+
+Codes are only in the server's memory. After a restart, Alex makes a new one.
+
+## Everything is refused unless it is listed
+
+OpenCode 2.6.7 has 214 routes. Many run programs or read files on the computer where it is, and here that
+is the swarm's own. Plugins can't close them. So the server lets 36 through: sessions, their messages,
+prompts, stopping, questions, events, and lists such as machines and models. It answers all others with
+404, as if this OpenCode didn't have them.
+
+**A list of routes isn't enough.** A normal prompt with an attachment at `file:///etc/hosts` made
+OpenCode read that file. So the server also reads what is in each request, and writes a new one that only
+has what it knows:
+
+- Only known fields. A phone can't give a session other permissions.
+- Attachments have to come with the prompt (`data:`).
+- Each folder has to be exactly that of a machine that the person may use, or where they have sessions
+  from before.
+- Only two headers of the phone go on, and only the type of the answer comes back. No answer can do
+  anything if a browser shows it.
+
+`tests/phones/routes.rs` has a decision with a reason for each route. The test gets the routes from
+OpenCode itself, so it fails for a new version until someone has decided about each new route. Until then
+the server refuses those.
+
+## Who an OpenCode belongs to
+
+The server alone decides that, from the phone's token. Nothing in a request can name another person, and
+administrators have no way into someone else's either.
+
+The plugin there has no token. The server knows whose it is by the connection that the container opened
+for it, and answers only what sessions need. It can't share tools, open ports, add AI keys, sign in to
+plans or start several agents at once. Each person's OpenCode can have 64 connections, so that one can't use up what
+everyone needs.
+
+**Signing out ends everything at once:** requests under way, the events, and with the last phone also
+what the plugin asks. An answer that was cut off looks broken to the app, and not complete.
+
+## The container isn't trusted
+
+The server checks what it says like anything from outside: how long it is, how long it takes, no unknown
+fields, a plain version and a plain folder. The password of someone's OpenCode can't be printed, and an
+answer that makes no sense is logged without its text. If the container is away or full, the app hears
+that it should try again, and everything else in the swarm goes on.
+
+## Consequences
+
+- One swarm can only be one person on each phone, because the app keeps one computer for each address.
+- Phones need HTTPS, as everything outside of the server's own computer does
+  ([ADR 0022](0022-the-server-makes-its-own-certificate.md)). The app can't accept a certificate that
+  the server made itself, and the page says so.
+- OpenCode counts a copied session as changed when it was copied. So the server puts in when the session
+  was really used, but only for the person's own.
+- A phone has a computer's rights to someone's sessions, so whoever has it unlocked can start agents and
+  allow what they ask. The page says that before it shows a code.
+- A new version of OpenCode needs someone to look at its new routes.

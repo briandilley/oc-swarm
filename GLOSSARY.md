@@ -9,10 +9,13 @@ People use their own AI accounts and share computing capacity.
 **User**: A person with an individual identity on the platform.
 _Avoid_: Account, client
 
-**Sign-in**: One browser or device where a **User** is signed in. They can end it from any browser.
+**Sign-in**: One browser, **Device** or **Phone** where a **User** is signed in. They can end it from any browser.
 _Avoid_: Session
 
 **Device**: A computer where a **User** connected OpenCode with our plugin. It can work with its **User**'s **Remote sessions** and give **Approvals**, but do less than a browser, and never anything that needs an **Administrator**.
+
+**Phone**: A phone where a **User** added the swarm to OpenCode Mobile. It is a **Sign-in** of its own, and can only use their **Remote sessions**.
+_Avoid_: Device
 
 **Device code**: A short code that a **Device** shows and its **User** enters in a browser to approve it. It works once, for ten minutes.
 _Avoid_: Host code

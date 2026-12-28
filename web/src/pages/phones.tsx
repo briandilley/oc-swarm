@@ -6,6 +6,7 @@ import { encode } from "uqr"
 
 import { type PhoneCode, request, type ShownPhoneCode, type Status, useApi, useChange } from "../api"
 import { NotFound, Page, Section } from "../parts"
+import { Card } from "./sign-in"
 
 /** Where someone adds a phone with OpenCode Mobile. Only there if the server has what that needs. */
 export function AddPhone({ status }: { status: Status }) {
@@ -71,6 +72,14 @@ export function AddPhone({ status }: { status: Status }) {
     </Page>
   )
 }
+
+/** The address that the app asks with a code. The server only takes the code from the app. */
+export const PhoneLink = () => (
+  <Card
+    title="This is for OpenCode Mobile"
+    about="A browser can't use this link, and opening it here changed nothing. Scan the QR code with the app instead of the camera."
+  />
+)
 
 /** One code, until a phone got in with it or nobody can any more. */
 function Added({ code, again }: { code: PhoneCode & { onThisPhone: boolean }; again: () => void }) {

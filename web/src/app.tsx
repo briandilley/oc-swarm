@@ -50,7 +50,7 @@ import { MachinePage, Machines } from "./pages/machines"
 import { ModelServerPage, ModelServers, SharedModelPage } from "./pages/models"
 import { GroupPage, People, PersonPage } from "./pages/people"
 import { AgentPlanPage, AgentPlans } from "./pages/plans"
-import { AddPhone } from "./pages/phones"
+import { AddPhone, PhoneLink } from "./pages/phones"
 import { SignInProviderPage } from "./pages/provider"
 import { ChatgptPrivacy } from "./pages/privacy"
 import { SandboxPage } from "./pages/sandbox"
@@ -84,6 +84,7 @@ export function App() {
   if (!status.data.setUp) return <NotSetUp />
   // The way back from the sign-in provider, for whoever left with a sign-in link.
   if (pathname === "/setup") return <AccountForLink provider={status.data.signInProvider?.name} />
+  if (status.data.phones && pathname.startsWith("/auth/connect/")) return <PhoneLink />
   if (!status.data.user) return <SignInPage status={status.data} />
 
   const { user, closed, backupMadeAt } = status.data

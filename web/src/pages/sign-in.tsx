@@ -11,7 +11,7 @@ import { leave, leaveToSignIn, problemText, useReturned } from "../provider"
 
 const SHORTEST_PASSWORD = 12
 
-function Card({ title, about, children }: { title: string; about?: ReactNode; children?: ReactNode }) {
+export function Card({ title, about, children }: { title: string; about?: ReactNode; children?: ReactNode }) {
   useDocumentTitle(`${title} · OpenCode Swarm`)
   return (
     <Center component="main" mih="100vh" p="md">

@@ -680,6 +680,11 @@ offline can't slow OpenCode down.
 Devices use `/api/device/` and send their token with each request. The server only
 answers what is listed there. Web pages use the rest of `/api/` with a cookie.
 
+With `SWARM_PHONES`, people can also add phones with OpenCode Mobile. The app takes the swarm for a
+computer with OpenCode. The server passes a list of its requests on to an OpenCode that runs for that
+person in a container, and refuses all others. `crates/server/src/phones/rules.rs` has the list. See
+[ADR 0056](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md).
+
 Remote sessions have pages of their own in OpenCode, because its native sessions belong to
 the local server. The list of them also opens as a panel next to a local session. While a
 page or the panel is open, the plugin asks the server for what is new. Closing it ends that,
@@ -804,6 +809,7 @@ and the tests run the daemon with only that.
 - [Previews with a domain need a second one](adr/0047-previews-with-a-domain-need-a-second-one.md)
 - [Each Claude plan has a folder of its own](adr/0049-each-claude-plan-has-a-folder-of-its-own.md)
 - [Devices forward ports as raw bytes](adr/0046-devices-forward-ports-as-raw-bytes.md)
+- [Phones only reach a list of an OpenCode's routes](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md)
 - [A sign-in provider only says who someone is](adr/0053-a-sign-in-provider-only-says-who-someone-is.md)
 - [Usage is counted from OpenCode's log](adr/0028-count-usage-from-opencodes-log.md)
 - [Files pass through the server and are never run there](adr/0029-files-pass-through-the-server.md)

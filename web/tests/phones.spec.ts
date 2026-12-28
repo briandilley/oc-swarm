@@ -56,6 +56,11 @@ test("Alex adds a phone, and refuses one that isn't theirs", async ({ browser })
     await page.screenshot({ path: "test-results/phone-code-dark.png", fullPage: true })
     await page.emulateMedia({ colorScheme: null })
 
+    // Someone whose camera opens the link instead of the app learns why, and the code still works.
+    const other = await context.newPage()
+    await other.goto(`/auth/connect/${await newest(1)}`)
+    await expect(other.getByRole("heading", { name: "This is for OpenCode Mobile" })).toBeVisible()
+    await other.close()
     let phone = connect(swarm.url, await newest(1))
     const question = page.getByRole("region", { name: "A phone read your code. Is it yours?" })
     await expect(question).toBeVisible()
