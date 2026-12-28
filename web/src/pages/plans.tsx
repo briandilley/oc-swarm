@@ -253,7 +253,7 @@ function Decide({ plan, ready }: { plan: OpenAgentPlan; ready: boolean }) {
         </Group>
         <Text size="sm" c="dimmed">
           The time counts from your approval, also for an agent that has to wait for its machine. Then all of them stop. Messages
-          are those that your agent in OpenCode sends them. What you write yourself doesn't count.
+          are those that these agents and your agent in OpenCode send each other. What you write yourself doesn't count.
         </Text>
         {lost && <Text size="sm">This can't start any more. Have your agent propose it again.</Text>}
         {approve.error && (
